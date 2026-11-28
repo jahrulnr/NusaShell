@@ -36,8 +36,10 @@ type conversationDTO struct {
 	AgentID   string       `json:"agentId,omitempty"`
 	ProjectID string       `json:"projectId,omitempty"`
 	Pinned    bool         `json:"pinned,omitempty"`
-	MemoryOff bool         `json:"memoryOff,omitempty"`
-	Label     string       `json:"label,omitempty"`
+	// Resident marks the permanent resident assistant: no delete, no project.
+	Resident  bool   `json:"resident,omitempty"`
+	MemoryOff bool   `json:"memoryOff,omitempty"`
+	Label     string `json:"label,omitempty"`
 	// Routing is the room's reply routing override; absent = the default.
 	Routing        *valueobject.Routing   `json:"routing,omitempty"`
 	Workspace      string                 `json:"workspace,omitempty"`
@@ -205,6 +207,7 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		AgentID:        i.AgentID,
 		ProjectID:      i.ProjectID,
 		Pinned:         i.Pinned,
+		Resident:       i.Resident,
 		MemoryOff:      i.MemoryOff,
 		Label:          i.Label,
 		Routing:        i.Routing,
@@ -301,6 +304,10 @@ type messageDTO struct {
 	// then. Present beside userType ("relay") and nowhere else — the head is
 	// never stored, so a client renders its header from this record.
 	Relay *relayDTO `json:"relay,omitempty"`
+	// Event is a system event's provenance beside userType ("event"): its
+	// source, severity, incident key and title. A client draws the event card
+	// from these fields, never from the body text.
+	Event *eventDTO `json:"event,omitempty"`
 	// InputID is the client request that submitted the message — a steer's
 	// requestId — so a reloaded history line can be matched against the live
 	// steering bubble the turn journal replays. Present on steer-written user
@@ -355,6 +362,9 @@ func toMessage(m entity.Message) messageDTO {
 		out.InputID = m.InputID()
 		if r := m.Relay(); r.ID != "" {
 			out.Relay = &relayDTO{ID: r.ID, Label: r.Label, Title: r.Title}
+		}
+		if e := m.Event(); e.Set() {
+			out.Event = &eventDTO{Key: e.Key, Source: e.Source, Severity: e.Severity.String(), Title: e.Title}
 		}
 	}
 	for _, t := range m.ToolCalls() {
@@ -422,4 +432,13 @@ type relayDTO struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 	Title string `json:"title"`
+}
+
+// eventDTO is a system event's provenance. Every field is a string; severity
+// is "routine" or "urgent".
+type eventDTO struct {
+	Key      string `json:"key"`
+	Source   string `json:"source"`
+	Severity string `json:"severity"`
+	Title    string `json:"title"`
 }

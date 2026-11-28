@@ -185,6 +185,10 @@ export function applyFrame(t, f) {
           s.userType = 'relay';
           s.relay = p.relay;
         }
+        if (!s.event && p.userType === 'event' && p.event) {
+          s.userType = 'event';
+          s.event = p.event;
+        }
       } else {
         settleTools(t, 'Model activity resumed');
         const seg = { id: `${t.turnId}:${++t.n}`, kind: 'steer', inputId: p.inputId, text: p.text || '', attachments: p.attachments || [] };
@@ -194,6 +198,12 @@ export function applyFrame(t, f) {
         if (p.userType === 'relay' && p.relay) {
           seg.userType = 'relay';
           seg.relay = p.relay;
+        }
+        // A system event steered into the turn is drawn as its card, from
+        // the record the frame carries.
+        if (p.userType === 'event' && p.event) {
+          seg.userType = 'event';
+          seg.event = p.event;
         }
         t.segments.push(seg);
       }
@@ -295,6 +305,10 @@ export function snapshotSegments(t, parts) {
           seg.userType = 'relay';
           seg.relay = p.relay;
         }
+        if (p.userType === 'event' && p.event) {
+          seg.userType = 'event';
+          seg.event = p.event;
+        }
         t.segments.push(seg);
         break;
       }
@@ -392,9 +406,20 @@ export function userLayout(relayed) {
 // isPrompt answers whether a stored line is a prompt the room owes an answer
 // to. Synthetic rows are never prompts: a note (system) is a report, a
 // compaction checkpoint is a boundary — the domain's SystemPayload(). A
-// relayed prompt stays a prompt: its answer is still this room's to give.
+// relayed prompt stays a prompt: its answer is still this room's to give. A
+// system event is the harness's report to the resident assistant, not the
+// owner's prompt — it is drawn as its own card.
 export function isPrompt(m) {
-  return m.role === 'user' && m.userType !== 'system' && m.userType !== 'compaction';
+  return m.role === 'user' && m.userType !== 'system' && m.userType !== 'compaction' && m.userType !== 'event';
+}
+
+// QUIET_REPLY is the resident assistant's whole answer when a heartbeat or
+// event leaves nothing for the owner; the transcript draws it as a quiet
+// all-clear line, never as a message.
+export const QUIET_REPLY = 'HEARTBEAT_OK';
+
+export function isQuietReply(text) {
+  return typeof text === 'string' && text.trim() === QUIET_REPLY;
 }
 
 // A tool's stored output signals failure by convention.
@@ -525,7 +550,7 @@ export function liveSegments(live, items) {
   const byCall = new Map();
   for (const x of items || []) {
     if (x.kind === 'tool' && x.callId) { calls.add(x.callId); byCall.set(x.callId, x); }
-    if (x.kind === 'user' && x.steerInput) rows.set(x.steerInput, x);
+    if ((x.kind === 'user' || x.kind === 'event') && x.steerInput) rows.set(x.steerInput, x);
   }
   // The history row is the one on screen once this prefix is dropped, so a
   // later key frame has to land on it or the card would keep the old keys.
@@ -591,13 +616,16 @@ export function historyItems(messages, cwd = '') {
       out.push({
         // A compaction checkpoint is a boundary in the history, not the
         // owner's word — its own row, so it never renders as a message.
-        id: m.id, kind: isPrompt(m) ? 'user' : m.userType === 'compaction' ? 'compaction' : 'note', msg: m,
+        id: m.id, kind: isPrompt(m) ? 'user' : m.userType === 'compaction' ? 'compaction' : m.userType === 'event' && m.event ? 'event' : 'note', msg: m,
         steerInput: m[STEER_INPUT] || '',
         // A prompt another thread sent is the server's to say (userType), never
         // something the transcript guesses from the text. Its provenance rides
         // as data — the header reads it, the body stays untouched.
         relayed: m.userType === 'relay',
         relay: m.relay,
+        // A system event's card reads its record — source, severity,
+        // incident, title — never the body text.
+        event: m.event,
       });
       continue;
     }
@@ -688,7 +716,7 @@ export function ghostCountText(n) {
     : `${n} agent events with no recorded detail`;
 }
 
-const TURN_EDGE = new Set(['user', 'note', 'compaction']);
+const TURN_EDGE = new Set(['user', 'note', 'compaction', 'event']);
 
 // foldGhosts replaces the empty failed tool rows of one turn with a single
 // quiet line, placed after the last tool row that remains. A turn with none
@@ -914,8 +942,9 @@ export function turnEnds(items) {
     last = -1;
   };
   items.forEach((it, i) => {
-    if (it.kind === 'user') { close(); return; }
-    if (it.kind === 'text' && it.text?.trim()) texts.push(it.text.trim());
+    if (it.kind === 'user' || it.kind === 'event') { close(); return; }
+    // The quiet all-clear is not an answer to copy.
+    if (it.kind === 'text' && it.text?.trim() && !isQuietReply(it.text)) texts.push(it.text.trim());
     last = i;
   });
   close();

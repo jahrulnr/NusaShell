@@ -142,7 +142,7 @@ func (harnessExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Co
 			return err
 		}
 		if conv.SystemPrompt() == "" {
-			conv.SetSystemPrompt(prompt.SystemPrompt("conversation"))
+			conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident()))
 		}
 	}
 	if workspace != "" {

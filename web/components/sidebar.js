@@ -4,7 +4,7 @@
 // Search filters both by name.
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, setPref } from '../lib/store.js';
-import { loadConversations, loadProjects, loadProjectThreads, PROJECT_THREADS, newThreadIn, annotateRoom, removeRoomById, watching, rowWorkTitle, rowStatus } from '../lib/chat.js';
+import { loadConversations, loadProjects, loadProjectThreads, PROJECT_THREADS, newThreadIn, annotateRoom, removeRoomById, watching, rowWorkTitle, rowStatus, isBossRoom } from '../lib/chat.js';
 import { api, errorText } from '../lib/api.js';
 import { toast } from '../lib/store.js';
 import { Icon, Logo } from './icons.js';
@@ -60,7 +60,8 @@ export function Sidebar() {
   const projects = s.projects.items;
   const known = new Set(projects.map((p) => p.id));
   const inProject = (x) => x.projectId && known.has(x.projectId);
-  const loose = c.items.filter((x) => !inProject(x) && match(x.title || 'Untitled thread'));
+  // NusaBoss has its own fixed entry above the lists, never a row in them.
+  const loose = c.items.filter((x) => !isBossRoom(x) && !inProject(x) && match(x.title || 'Untitled thread'));
   const collapsed = new Set(s.prefs.collapsedProjects || []);
   const toggle = (id) => {
     const next = new Set(collapsed);
@@ -108,6 +109,7 @@ export function Sidebar() {
         class=${cx('flex items-center gap-2.5 h-8 px-2.5 rounded-lg hover:bg-hover text-left', s.route.view === 'home' && !s.newProjectId && 'bg-hover')}>
         <${Icon} name="plus" /> New thread
       </button>
+      <${BossEntry} row=${c.items.find(isBossRoom)} boss=${s.boss} active=${!!activeId && (activeId === s.boss?.conversationId || isBossRoom(c.items.find((x) => x.id === activeId)))} />
       <a href="#/settings" class=${cx('flex items-center gap-2.5 h-8 px-2.5 rounded-lg hover:bg-hover text-muted hover:text-fg', s.route.view === 'settings' && 'bg-hover text-fg')}>
         <${Icon} name="settings" /> Settings
       </a>
@@ -201,6 +203,43 @@ function ProjectRow({ project: p, open, count, onToggle, target }) {
   </div>`;
 }
 
+// bossLine is the one line under NusaBoss's name: what most needs the owner
+// first — an urgent incident, then work in progress, then the heartbeat.
+export function bossLine(boss, row, now = Date.now()) {
+  const urgent = (boss?.incidents || []).filter((i) => i.severity === 'urgent').length;
+  if (urgent) return { tone: 'bad', text: urgent === 1 ? '1 urgent incident' : `${urgent} urgent incidents` };
+  if (row && watching(row)) return { tone: 'muted', text: 'Working…' };
+  const hb = boss?.heartbeat;
+  if (!boss) return { tone: 'faint', text: 'Resident assistant' };
+  if (!hb?.on) return { tone: 'faint', text: 'Heartbeat off' };
+  const next = hb.nextAt ? new Date(hb.nextAt) : null;
+  if (next && next.getTime() > now) {
+    return { tone: 'faint', text: 'Next check ' + next.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
+  }
+  return { tone: 'faint', text: 'Heartbeat on' };
+}
+
+// BossEntry is NusaBoss's permanent place in the sidebar: always there, never
+// in a project, never deleted. Its line says what needs the owner.
+function BossEntry({ row, boss, active }) {
+  const id = row?.id || boss?.conversationId;
+  if (!id) return null;
+  const line = bossLine(boss, row);
+  const live = row && watching(row);
+  return html`<a href=${'#/c/' + encodeURIComponent(id)} data-boss-entry aria-current=${active ? 'page' : undefined}
+    class=${cx('flex items-center gap-2.5 min-h-10 py-1 px-2 rounded-lg hover:bg-hover', active ? 'bg-hover text-fg' : 'text-muted hover:text-fg')}>
+    <span class="relative flex items-center justify-center size-6 shrink-0 rounded-md bg-accent/15 text-accent">
+      <${Icon} name="shield" size=${14} />
+      ${line.tone === 'bad' && html`<span class="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-bad ring-2 ring-panel" aria-hidden="true"></span>`}
+    </span>
+    <span class="min-w-0 flex-1 leading-tight">
+      <span class="block text-[13px] font-medium text-fg">NusaBoss</span>
+      <span class=${cx('block truncate text-[11px]', line.tone === 'bad' ? 'text-bad' : line.tone === 'muted' ? 'text-muted' : 'text-faint')}>${line.text}</span>
+    </span>
+    ${live && html`<span class="orb live" title="Working"></span>`}
+  </a>`;
+}
+
 function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
   const s = useStore();
   const [menu, setMenu] = useState(false);
@@ -235,7 +274,7 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
           ${x.projectId && html`<${MenuItem} icon="x" onClick=${() => { close(); annotateRoom(x.id, { projectId: '' }); }}>No project</${MenuItem}>`}
           ${!projects.length && html`<p class="px-3 py-1.5 text-[12px] text-faint">No projects yet.</p>`}`
         : html`<${MenuItem} icon="pin" onClick=${() => { close(); annotateRoom(x.id, { pinned: !x.pinned }); }}>${x.pinned ? 'Unpin' : 'Pin to top'}</${MenuItem}>
-          <${MenuItem} icon="layers" onClick=${() => setMoving(true)}>Move to project…</${MenuItem}>
+          ${!x.resident && html`<${MenuItem} icon="layers" onClick=${() => setMoving(true)}>Move to project…</${MenuItem}>`}
           <${MenuItem} icon="shield" onClick=${() => { close(); annotateRoom(x.id, { memoryOff: !x.memoryOff }); }}>${x.memoryOff ? 'Use memory here' : 'Keep memory out of here'}</${MenuItem}>
           <div class="my-1 border-t border-line"></div>
           <${MenuItem} icon="trash" danger onClick=${() => { close(); onDelete(); }}>Delete thread</${MenuItem}>`}

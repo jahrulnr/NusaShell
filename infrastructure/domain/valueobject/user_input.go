@@ -18,12 +18,21 @@ type UserInput struct {
 	// it so the line the turn folds is born with its provenance, and a reader
 	// renders the head from data.
 	Relay *Relay
+	// Event is the provenance of a system event the harness delivered to the
+	// resident assistant. Like a relay, it is accepted with a stored line
+	// before delivery, so steer, queue, and follow-up carry one record.
+	Event *SystemEvent
 	// InputID is the submitting request's id when the transport issued one —
 	// a steer's requestId. An ordinary send submits as itself, so it carries
 	// none. The id rides into the user message a steer writes, where a
 	// reloaded history can match it against the live steering bubble.
 	InputID string
 }
+
+// Recorded reports whether the input carries provenance its accepting room
+// must write as one line before delivery — a relay or a system event. Such
+// an input is never folded as a fresh owner line.
+func (u UserInput) Recorded() bool { return u.Relay != nil || u.Event != nil }
 
 // Empty reports whether the input carries nothing — no text, uploads,
 // marks, or recording. An empty submission would mint an empty room and

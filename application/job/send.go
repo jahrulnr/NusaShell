@@ -113,6 +113,10 @@ type SendOptions struct {
 	// it. The job records it on the user message; the head is rendered from it
 	// at request time, never stored.
 	Relay *valueobject.Relay
+	// Event is the system event this input delivers to the resident
+	// assistant. Like a relay, the accepting room writes its line first and
+	// the job runs on that record.
+	Event *valueobject.SystemEvent
 	// LiveTurn names the transport's live turn for this send — a websocket
 	// turnId — when one exists. The app binds the turn's mailbox to it, so a
 	// steer naming that exact turn reaches this job whether it is queued or
@@ -194,7 +198,7 @@ func (j *Send) rescueFailed(step, msgID string, err error) {
 // both, and the text the turn never reached becomes the next turn.
 func (j *Send) rescueSteers() {
 	for _, e := range j.mailbox().detachPending() {
-		if e.input.Relay == nil {
+		if !e.input.Recorded() {
 			// Waiting text whose turn answered without it is the next turn —
 			// never a draft, never a silent drop. A composition without the
 			// hook (the CLI's) has no queue to hand it to.
@@ -224,7 +228,7 @@ func (j *Send) rescueSteers() {
 		// would hide the acceptance failure. The mailbox rejects this shape,
 		// so reaching it is a loud invariant breach.
 		if j.Deps.Log != nil {
-			j.Deps.Log.Error("relayed steer has no acceptance record", "conversation", j.ConvID(), "relay", e.input.Relay.ID)
+			j.Deps.Log.Error("recorded steer has no acceptance record", "conversation", j.ConvID())
 		}
 	}
 }
@@ -505,7 +509,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// applied to the live aggregate every turn, never persisted — a
 		// template upgrade reaches every room on its next send.
 		if conv.SystemPrompt() == "" {
-			conv.SetSystemPrompt(prompt.SystemPrompt("conversation"))
+			conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident()))
 		}
 		if j.Receipt == nil {
 			return apperror.NewInternalError("send persistence receipt missing", nil)

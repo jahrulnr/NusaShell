@@ -220,3 +220,20 @@ func relayOf(r valueobject.Relay) *relayRecord {
 	}
 	return &relayRecord{ID: r.ID, Label: r.Label, Title: r.Title}
 }
+
+// eventRecord is the stored provenance of a system event line.
+type eventRecord struct {
+	Key      string `json:"key,omitempty"`
+	Source   string `json:"source"`
+	Severity string `json:"severity"`
+	Title    string `json:"title,omitempty"`
+}
+
+// eventOf answers the record for a message's system event, nil when it
+// carries none.
+func eventOf(e valueobject.SystemEvent) *eventRecord {
+	if !e.Set() {
+		return nil
+	}
+	return &eventRecord{Key: e.Key, Source: e.Source, Severity: e.Severity.String(), Title: e.Title}
+}

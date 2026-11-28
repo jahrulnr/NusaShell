@@ -25,6 +25,9 @@ export const state = {
   threadDefault: null,         // models.threads: { agent, provider, model } a new thread starts on
   rooms: {},                   // conversationId (or fresh key) -> Room
   update: null,
+  // boss: NusaBoss's status from /api/boss — its room id, heartbeat, open
+  // incidents and report deliveries. null until the first read.
+  boss: null,
   auth: { phase: 'checking', required: false, hasPassword: false, error: null }, // checking | login | ready
   toasts: [],
   preview: null,               // { url, name, line, key } — the file preview dialog

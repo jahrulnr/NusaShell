@@ -42,7 +42,7 @@ func (app *ConversationApp) ContextFooterStats(ctx context.Context, convID, prov
 			// applied every request, not restored from the conversation
 			// record.
 			if conv.SystemPrompt() == "" {
-				conv.SetSystemPrompt(prompt.SystemPrompt("conversation"))
+				conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident()))
 			}
 			driver := deps.Environments[conv.Environment()]
 			if driver == nil {

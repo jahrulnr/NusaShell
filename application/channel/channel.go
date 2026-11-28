@@ -602,7 +602,9 @@ func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, e
 	// work the owner scheduled, and its results belong where he pointed
 	// them; if that ever gets noisy, the decision lives in automation,
 	// not in a turn-origin filter.
-	if origin.Kind == enum.TurnOriginCompletion {
+	// An event turn is the resident assistant's: it delivers its own report
+	// to its chats, with its own retry, and keeps a quiet heartbeat silent.
+	if origin.Kind == enum.TurnOriginCompletion || origin.Kind == enum.TurnOriginEvent {
 		return
 	}
 	info, ierr := a.rooms.Info(ctx, convID)

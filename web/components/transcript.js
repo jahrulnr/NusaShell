@@ -3,13 +3,14 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, splitReplyQuote, turnEnds, turnSeconds } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, splitReplyQuote, turnEnds, turnSeconds, isQuietReply } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
 import { ElicitationCard } from './elicitation.js';
 import { referencesFromStored } from '../lib/references.js';
-import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, workingBlind } from '../lib/chat.js';
+import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, workingBlind, isBossRoom } from '../lib/chat.js';
+import { BossIntro } from './boss.js';
 import { emit, state } from '../lib/store.js';
 import { openPreview } from './preview.js';
 import { fileURL } from '../lib/api.js';
@@ -100,6 +101,70 @@ function RelayHead({ relay }) {
   return relay.id
     ? html`<a data-relay-head href=${'#/c/' + encodeURIComponent(relay.id)} title="Open the thread that sent this" class=${cx(cls, 'hover:bg-accent/10 transition-colors')}>${inner}</a>`
     : html`<div data-relay-head class=${cls}>${inner}</div>`;
+}
+
+// clockTime is a message's wall-clock time, "" when it has none (a live
+// segment carries no timestamp until history holds its row).
+function clockTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+// EventCard draws a system event the harness delivered to NusaBoss, from the
+// record the server stored (source, severity, incident, title) — never from
+// the body text. It is not the owner speaking, so it sits on the left as an
+// operational card, not a right-hand bubble.
+//
+// A heartbeat is routine and frequent: one quiet rule, its snapshot a click
+// away. Any other event is a card; an urgent one is marked in the alert
+// colour and opens its detail, because it is the reason the turn was steered.
+export function EventCard({ room, event, text, at, steer }) {
+  const time = clockTime(at);
+  if (event.source === 'heartbeat') {
+    return html`<details data-event-card="heartbeat" class="text-[12px] text-faint">
+      <summary class="list-none cursor-pointer py-1" title="Scheduled heartbeat — read what the harness sent">
+        <span role="separator" aria-label="Heartbeat" class="flex items-center gap-3">
+          <span class="flex-1 border-t border-dashed border-line"></span>
+          <span class="shrink-0 inline-flex items-center gap-1.5"><${Icon} name="pulse" size=${12} /> Heartbeat${time && html` · ${time}`}</span>
+          <span class="flex-1 border-t border-dashed border-line"></span>
+        </span>
+      </summary>
+      <pre class="rawtext mt-1">${text}</pre>
+    </details>`;
+  }
+  const urgent = event.severity === 'urgent';
+  return html`<div data-event-card=${urgent ? 'urgent' : 'routine'} role="note" aria-label=${(urgent ? 'Urgent system event: ' : 'System event: ') + (event.title || event.source)}
+    class=${cx('w-full sm:max-w-[85%] self-start rounded-2xl border bg-raised overflow-hidden', urgent ? 'border-bad/40' : 'border-line')}>
+    <div class=${cx('flex items-start gap-2.5 px-3 py-2', text && 'border-b', urgent ? 'bg-bad/[0.07] border-bad/25' : 'bg-hover/50 border-line')}>
+      <span class=${cx('mt-0.5 flex items-center justify-center size-8 shrink-0 rounded-xl', urgent ? 'bg-bad/15 text-bad' : 'bg-hover text-muted')}>
+        <${Icon} name=${urgent ? 'alert' : 'bell'} size=${16} />
+      </span>
+      <span class="min-w-0 flex-1 leading-tight">
+        <span class="flex flex-wrap items-center gap-x-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em]">
+          <span class=${urgent ? 'text-bad' : 'text-muted'}>${urgent ? 'Urgent event' : 'System event'}</span>
+          <span class="text-faint font-medium normal-case tracking-normal">· ${event.source}${time && ` · ${time}`}</span>
+          ${steer && html`<span class="text-faint font-medium normal-case tracking-normal" title="Delivered into the turn that was already running">· arrived mid-turn</span>`}
+        </span>
+        <span class="block text-[13.5px] font-medium text-fg mt-0.5 break-words">${event.title || event.source}</span>
+        ${event.key && event.key !== event.source && html`<span class="block text-[11px] text-faint mt-0.5 font-mono truncate" title="Incident key">${event.key}</span>`}
+      </span>
+    </div>
+    ${text && html`<details open=${urgent} class="group/ev">
+      <summary class="list-none cursor-pointer px-3.5 py-1.5 text-[12px] text-muted hover:text-fg flex items-center gap-1">
+        <${Icon} name="info" size=${12} /> <span class="group-open/ev:hidden">Show details</span><span class="hidden group-open/ev:inline">Details</span>
+      </summary>
+      <div class="px-3.5 pb-2.5"><${Markdown} text=${text} room=${room} /></div>
+    </details>`}
+  </div>`;
+}
+
+// QuietLine is NusaBoss's "nothing needs you" — the quiet acknowledgement a
+// heartbeat or event ends with — drawn as one muted line, never a message.
+function QuietLine() {
+  return html`<div data-quiet-reply class="flex items-center gap-1.5 text-[12px] text-faint">
+    <${Icon} name="check" size=${12} class="text-ok" /> All clear — nothing needs you
+  </div>`;
 }
 
 function CopyButton({ text, label = 'Copy' }) {
@@ -429,7 +494,7 @@ export function Transcript({ room, scroller }) {
   // live segment sits, so the text that streamed before it stays above it. The
   // row is then not drawn again in its history place.
   const liveItems = liveSegments(r.live, hist);
-  const moved = new Set(liveItems.filter((x) => x.kind === 'user').map((x) => x.id));
+  const moved = new Set(liveItems.filter((x) => x.kind === 'user' || x.kind === 'event').map((x) => x.id));
   // Neighbouring text is one block: a part boundary is where the store seals a
   // step, not where the answer breaks. Joining before group() also keeps the
   // copy button's text identical to what was written.
@@ -510,7 +575,10 @@ export function Transcript({ room, scroller }) {
       // renders as the same bubble a sent message does, marked steered.
       // Provenance comes only from the frame (userType/relay), never from
       // parsing the body; without it the bubble has no head (owner steer).
-      case 'steer': return html`<${UserMessage} key=${it.id} room=${r} text=${it.text} files=${it.attachments} annotations=${it.annotations}
+      case 'event': return html`<${EventCard} key=${it.id} room=${r} event=${it.event} text=${it.msg.content} at=${it.msg.createdAt} />`;
+      case 'steer': return it.userType === 'event' && it.event
+        ? html`<${EventCard} key=${it.id} room=${r} event=${it.event} text=${it.text} steer />`
+        : html`<${UserMessage} key=${it.id} room=${r} text=${it.text} files=${it.attachments} annotations=${it.annotations}
         steer relayed=${it.userType === 'relay' && !!it.relay} msg=${it.userType === 'relay' && it.relay ? { userType: 'relay', relay: it.relay } : null} />`;
       case 'note': return html`<details key=${it.id} class="text-[13px] text-muted">
         <summary class="cursor-pointer py-1">Context note</summary>
@@ -530,7 +598,7 @@ export function Transcript({ room, scroller }) {
         </summary>
         <pre class="rawtext mt-1">${it.msg.content}</pre>
       </details>`;
-      case 'text': return html`<${Markdown} key=${it.id} text=${it.text} room=${r} quote />`;
+      case 'text': return isQuietReply(it.text) ? html`<${QuietLine} key=${it.id} />` : html`<${Markdown} key=${it.id} text=${it.text} room=${r} quote />`;
       case 'activity': return html`<${Activity} key=${it.id} room=${r} item=${it} live=${live} cwd=${cwd} />`;
       case 'subagent': return html`<${SubagentCard} key=${it.id} item=${it} />`;
       case 'delegated': return html`<${DelegatedRow} key=${it.id} item=${it} />`;
@@ -560,7 +628,9 @@ export function Transcript({ room, scroller }) {
             <div class="flex flex-col gap-2"><div class="skeleton h-4 w-4/5"></div><div class="skeleton h-4 w-3/5"></div></div>
           </div>`}
     </div>`}
-    ${empty && r.infoStatus === 'ready' && html`<p class="text-center text-faint text-[13px] py-10">This thread has no messages yet.</p>`}
+    ${empty && r.infoStatus === 'ready' && (isBossRoom({ id: r.id, ...r.info })
+      ? html`<${BossIntro} />`
+      : html`<p class="text-center text-faint text-[13px] py-10">This thread has no messages yet.</p>`)}
     ${items.map((it, i) => (moved.has(it.id) ? null : withCopy(histEnds)(it, i, false)))}
     ${!!(r.pendingOpen?.text || r.pendingOpen?.files?.length || r.pendingOpen?.recording) && r.pendingOpen.kind === 'send' && html`<${UserMessage} room=${r} text=${r.pendingOpen.text} refs=${r.pendingOpen.references} files=${r.pendingOpen.files} recording=${r.pendingOpen.recording} pending />`}
     ${!!(r.live?.userText || r.live?.userFiles?.length || r.live?.userRecording) && html`<${UserMessage} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} recording=${r.live.userRecording} pending=${!r.live.terminal} />`}

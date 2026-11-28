@@ -113,6 +113,8 @@ tags:
     description: MCP servers the owner configures, and the relay to the built-in ones.
   - name: notifications
     description: Desktop notifications on the machine the server runs on.
+  - name: boss
+    description: NusaBoss, the resident assistant — status, heartbeat, system events.
   - name: browser
     description: A thread's browser - live view, annotations, saved logins, recordings, and installing one.
   - name: workspace
@@ -2271,6 +2273,86 @@ paths:
                   reason: { type: string, description: Why notifications are unavailable. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
+  /api/boss:
+    get:
+      operationId: getBoss
+      tags: [boss]
+      summary: NusaBoss status
+      description: The resident room, its workspace, the heartbeat schedule, open incidents, and recent report deliveries.
+      responses:
+        "200":
+          description: The status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BossStatus" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/boss/heartbeat:
+    post:
+      operationId: bossHeartbeat
+      tags: [boss]
+      summary: Run one heartbeat now
+      description: 'Delivers a heartbeat tick at once. While NusaBoss works the tick is dropped (`delivery: "dropped"`), never queued.'
+      responses:
+        "200":
+          description: How the tick travelled, and the status after it.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [delivery, status]
+                properties:
+                  delivery: { type: string, enum: [turn, dropped] }
+                  status: { $ref: "#/components/schemas/BossStatus" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/boss/events:
+    post:
+      operationId: bossEvent
+      tags: [boss]
+      summary: Report a system event to NusaBoss
+      description: |
+        A local producer reports an operational event, or closes an incident
+        with `resolved: true`. The first sample of an incident, or an
+        escalation to urgent, is delivered; a repeat updates it silently.
+        Idle NusaBoss starts a turn; busy, an urgent event steers the running
+        turn (an agent runtime reads it as the prompt after the one in
+        flight) and a routine one waits as the next turn.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                key: { type: string, description: Incident key; defaults to the source. Required with `resolved`. }
+                source: { type: string, description: 'Producer name; `heartbeat` is reserved.' }
+                severity: { type: string, enum: [routine, urgent] }
+                title: { type: string }
+                body: { type: string, description: The detail NusaBoss reads. }
+                resolved: { type: boolean }
+      responses:
+        "200":
+          description: The incident was closed.
+          content:
+            application/json:
+              schema: { type: object, required: [delivery], properties: { delivery: { type: string, enum: [resolved] } } }
+        "202":
+          description: Accepted, with how it travelled.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [delivery]
+                properties:
+                  delivery: { type: string, enum: [turn, steer, after_prompt, queued, coalesced] }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+
   /api/notifications/test:
     post:
       operationId: testNotification
@@ -4232,6 +4314,60 @@ components:
           description: Derived convenience — totalInputTokens + outputTokens.
       additionalProperties: false
 
+    SystemEvent:
+      type: object
+      description: 'Present beside `userType: "event"` (and on a `turn.steer` frame that delivers one): the typed provenance of a system event. The body is the event detail; a client draws the event card from these fields, never from the text.'
+      required: [key, source, severity, title]
+      properties:
+        key: { type: string, description: Incident key; repeated samples of one incident share it. }
+        source: { type: string, description: 'Producer, e.g. `heartbeat` or `disk`.' }
+        severity: { type: string, enum: [routine, urgent], description: Set by the producer from source facts; missing or unknown reads as routine. }
+        title: { type: string, description: The event in one line. }
+    BossStatus:
+      type: object
+      required: [conversationId, workspace, heartbeat, incidents, deliveries]
+      properties:
+        conversationId: { type: string, description: The NusaBoss room. }
+        workspace: { type: string, description: The resolved folder NusaBoss works in (`boss.workspace`). }
+        workspaceError: { type: string, description: Why that folder could not be bound, when it could not. }
+        heartbeat:
+          type: object
+          required: [on, interval]
+          properties:
+            on: { type: boolean }
+            interval: { type: string, description: 'Go duration, e.g. `30m0s`.' }
+            lastAt: { type: string, format: date-time }
+            lastOutcome: { type: string, enum: [ran, skipped_busy, failed] }
+            lastError: { type: string }
+            nextAt: { type: string, format: date-time }
+        incidents:
+          type: array
+          description: Open incidents; one silent for an hour closes.
+          items:
+            type: object
+            required: [key, source, severity, title, since, lastSeen]
+            properties:
+              key: { type: string }
+              source: { type: string }
+              severity: { type: string, enum: [routine, urgent] }
+              title: { type: string }
+              since: { type: string, format: date-time }
+              lastSeen: { type: string, format: date-time }
+        deliveries:
+          type: array
+          description: 'Recent report trips to linked chats, newest first. Held in memory: a restart forgets them. `pending` retries after 30s, 60s, 5m while the channel is not running, within 10 minutes; `unknown` is a send that errored and may have arrived, never replayed.'
+          items:
+            type: object
+            required: [messageId, chat, channel, state, attempts, createdAt]
+            properties:
+              messageId: { type: string }
+              chat: { type: string }
+              channel: { type: string }
+              state: { type: string, enum: [pending, sent, failed, unknown] }
+              attempts: { type: integer, minimum: 0 }
+              reason: { type: string }
+              createdAt: { type: string, format: date-time }
+              nextAt: { type: string, format: date-time }
     Conversation:
       type: object
       required: [id, providerId, modelId, runtime, environment, usage, createdAt, updatedAt, messageCount, activeCount, sealedSegments, lifecycle]
@@ -4270,6 +4406,9 @@ components:
           type: string
           enum: [local, ssh, docker]
           description: Persisted execution environment binding. Only registered drivers are available; currently local is registered.
+        resident:
+          type: boolean
+          description: 'Present and true on NusaBoss, the one permanent resident assistant. It cannot be deleted (`DELETE` answers 409 `resident_permanent`) or moved into a project; clear and compact remain.'
         usage: { $ref: "#/components/schemas/Usage" }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -4396,8 +4535,8 @@ components:
           items: { $ref: "#/components/schemas/MessagePart" }
         userType:
           type: string
-          enum: [origin, system, compaction, relay]
-          description: 'Present on `role: "user"` messages only — `origin` is real user input, `system` is a synthetic user-role artifact (e.g. a compaction instruction), `compaction` is the checkpoint a fold writes, `relay` is a prompt another thread sent.'
+          enum: [origin, system, compaction, relay, event]
+          description: 'Present on `role: "user"` messages only — `origin` is real user input, `system` is a synthetic user-role artifact (e.g. a compaction instruction), `compaction` is the checkpoint a fold writes, `relay` is a prompt another thread sent, `event` is a system event the harness delivered to NusaBoss.'
         relay:
           type: object
           description: 'Present beside `userType: "relay"` and nowhere else: who sent this prompt. The stored body is the sender''s text alone — a client renders the header from this record, never by parsing the message; the head is assembled at request time only.'
@@ -4412,6 +4551,8 @@ components:
             title:
               type: string
               description: The sender''s title at write time, else empty. A client falls back to the id when empty.
+        event:
+          $ref: "#/components/schemas/SystemEvent"
         inputId:
           type: string
           description: 'Present on a user message a steer wrote: the `turn.steer` requestId that submitted it. A reloaded history can match the line against the live steering bubble the turn journal replays, so one submission renders once. Absent on every other message — an ordinary send or an edit carries none.'

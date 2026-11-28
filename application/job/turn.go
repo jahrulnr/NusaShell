@@ -155,7 +155,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 					}
 					continue
 				}
-				if input.input.Relay != nil {
+				if input.input.Recorded() {
 					// Relay acceptance writes provenance before delivery. Meeting
 					// one without its record means the accepting room broke that
 					// contract; folding it as a new line would hide the defect.

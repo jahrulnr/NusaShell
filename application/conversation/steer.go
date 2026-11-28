@@ -125,7 +125,7 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 	if box == nil && w == nil {
 		return false, nil, nil, nil
 	}
-	if in.Relay != nil {
+	if in.Recorded() {
 		found, available := false, false
 		if box != nil {
 			found, available = true, box.Available(app.cfg.MailboxCap)
@@ -140,9 +140,9 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 		}
 	}
 	var record *entity.Message
-	if in.Relay != nil {
+	if in.Recorded() {
 		var err error
-		record, err = app.persistRelayLine(ctx, convID, in)
+		record, err = app.persistAcceptedLine(ctx, convID, in)
 		if err != nil {
 			return false, nil, nil, err
 		}
@@ -152,7 +152,7 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 		// already running, so the input lands on the turn that was named.
 		receipt, err := box.SubmitBefore(in, app.cfg.MailboxCap, record)
 		if errors.Is(err, appjob.ErrMailboxFull) {
-			if in.Relay != nil {
+			if in.Recorded() {
 				return false, record, nil, nil
 			}
 			return true, nil, nil, apperror.New(429, "that thread's steering mailbox is full — nothing was written; try again once its turn folds the input it holds", nil)
@@ -168,7 +168,7 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 		return false, record, nil, nil
 	}
 	if !accepted {
-		if in.Relay != nil {
+		if in.Recorded() {
 			// The preflight lost a race. The line already exists, so this is no
 			// longer a clean 429: the queue can accept the same record instead.
 			return false, record, nil, nil
@@ -178,16 +178,23 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 	return true, record, receipt, nil
 }
 
-// persistRelayLine is the room's one writer of a relayed prompt's provenance:
-// one relay-typed user message carrying relay{id,label,title}. Delivery paths
-// decide when the prompt runs; they never decide whether this line exists.
-func (app *ConversationApp) persistRelayLine(ctx context.Context, convID string, in valueobject.UserInput) (*entity.Message, error) {
+// persistAcceptedLine is the room's one writer of a recorded input's
+// provenance: one relay-typed user message carrying relay{id,label,title}, or
+// one event-typed message carrying the system event. Delivery paths decide
+// when the input runs; they never decide whether this line exists.
+func (app *ConversationApp) persistAcceptedLine(ctx context.Context, convID string, in valueobject.UserInput) (*entity.Message, error) {
 	msg, err := entity.NewUserMessage(in)
 	if err != nil {
-		return nil, apperror.New(400, "invalid relayed message", err)
+		return nil, apperror.New(400, "invalid recorded message", err)
 	}
-	msg.SetUserType(enum.LLMUserTypeRelay)
-	msg.SetRelay(*in.Relay)
+	switch {
+	case in.Relay != nil:
+		msg.SetUserType(enum.LLMUserTypeRelay)
+		msg.SetRelay(*in.Relay)
+	case in.Event != nil:
+		msg.SetUserType(enum.LLMUserTypeEvent)
+		msg.SetEvent(*in.Event)
+	}
 	// The line's own id is the identity the live steer event names: a frontend
 	// pairs them and draws one bubble, never the row plus a second live copy.
 	msg.SetInputID(msg.ID())
@@ -221,4 +228,11 @@ func (app *ConversationApp) RecallSteer(convID string) (string, bool) {
 		return "", false
 	}
 	return w.RecallSteer()
+}
+
+// AcceptEvent writes the line of a system event the harness delivers to the
+// room — one event-typed user message carrying the event's record — and
+// answers it, so a turn, steer, or queue can carry that one line.
+func (app *ConversationApp) AcceptEvent(ctx context.Context, convID, body string, ev valueobject.SystemEvent) (*entity.Message, error) {
+	return app.persistAcceptedLine(ctx, convID, valueobject.UserInput{Text: body, Event: &ev})
 }

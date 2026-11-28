@@ -34,6 +34,8 @@ type ConversationInfo struct {
 	// ProjectID names the owning project; empty = none.
 	ProjectID string
 	Pinned    bool
+	// Resident marks the permanent resident assistant (NusaBoss).
+	Resident bool
 	// MemoryOff keeps memory out of the room.
 	MemoryOff bool
 	// Label is the room's @handle; empty = none.

@@ -6,7 +6,9 @@ package enum
 // checkpoint that fold leaves behind (a system payload too, but one the UI
 // draws as the boundary between sealed history and the live tail), relay is a
 // prompt another thread sent into this room — user content the owner did not
-// type here, so the room never offers to edit it.
+// type here, so the room never offers to edit it — and event is an operational
+// event the harness delivered to the resident assistant (a heartbeat tick or a
+// monitoring source), a system payload the UI draws as its own card.
 type LLMUserType string
 
 const (
@@ -21,6 +23,9 @@ const (
 	// tool: it reads as owner input to the model, but the owner cannot rewrite
 	// another room's words from this room.
 	LLMUserTypeRelay LLMUserType = "relay"
+	// event for a system event the harness delivered to the resident
+	// assistant; the message carries its SystemEvent record.
+	LLMUserTypeEvent LLMUserType = "event"
 )
 
 func (t LLMUserType) String() string {
@@ -33,12 +38,12 @@ func (t LLMUserType) String() string {
 // differ only on the wire, where a checkpoint's boundary is drawn and a plain
 // note's is not.
 func (t LLMUserType) SystemPayload() bool {
-	return t == LLMUserTypeSystem || t == LLMUserTypeCompaction
+	return t == LLMUserTypeSystem || t == LLMUserTypeCompaction || t == LLMUserTypeEvent
 }
 
 func ParseLLMUserType(v string) (LLMUserType, bool) {
 	switch t := LLMUserType(v); t {
-	case LLMUserTypeOrigin, LLMUserTypeSystem, LLMUserTypeCompaction, LLMUserTypeRelay:
+	case LLMUserTypeOrigin, LLMUserTypeSystem, LLMUserTypeCompaction, LLMUserTypeRelay, LLMUserTypeEvent:
 		return t, true
 	}
 	return "", false

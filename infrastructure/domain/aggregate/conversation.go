@@ -40,12 +40,16 @@ type Conversation struct {
 	agentTitle   string                       // the title an agent last gave the room; a title that differs is the owner's
 	projectID    string                       // owning project; empty = none
 	pinned       bool                         // kept at the top of the owner's list
-	memoryOff    bool                         // the owner keeps memory out of this room
-	label        string                       // short @handle chats use to name the room; "" = none
-	routing      *valueobject.Routing         // nil = the server's default routing
-	messages     []entity.Message
-	tools        []valueobject.ToolSchema
-	usage        valueobject.Usage
+	// resident marks the one permanent owner-facing assistant room
+	// (NusaBoss). It is never deleted, never joins a project, and a fork of
+	// it is an ordinary room.
+	resident  bool
+	memoryOff bool                 // the owner keeps memory out of this room
+	label     string               // short @handle chats use to name the room; "" = none
+	routing   *valueobject.Routing // nil = the server's default routing
+	messages  []entity.Message
+	tools     []valueobject.ToolSchema
+	usage     valueobject.Usage
 	// symbolMapRefusedAt is the root whose marker probe refused this room's
 	// symbol-map record; "" = no verdict. It is keyed by root so a workspace
 	// rebind re-evaluates by comparison, and it is a cache of a deterministic
@@ -537,6 +541,9 @@ func (c Conversation) AgentOptions() valueobject.ConfigSelections {
 // a project the room works in the project's folders rather than its own
 // workspace binding.
 func (c *Conversation) SetProject(projectID string) error {
+	if projectID != "" && c.resident {
+		return ErrResidentNoProject
+	}
 	if projectID != "" {
 		if err := valueobject.ValidID(projectID); err != nil {
 			return fmt.Errorf("project id: %w", err)
@@ -573,6 +580,23 @@ func (c Conversation) RoutingOr(def valueobject.Routing) valueobject.Routing {
 	}
 	return def
 }
+
+// ErrResidentNoProject refuses moving the resident assistant into a project:
+// it works in its own workspace, not in a project's folders.
+var ErrResidentNoProject = errors.New("the resident assistant works in its own workspace and cannot join a project")
+
+// SetResident marks the room as the installation's resident assistant. A
+// resident room leaves any project it was in.
+func (c *Conversation) SetResident(resident bool) {
+	c.resident = resident
+	if resident {
+		c.projectID = ""
+	}
+}
+
+// Resident reports whether the room is the permanent resident assistant.
+// It cannot be deleted; clear and compact remain available.
+func (c Conversation) Resident() bool { return c.resident }
 
 // SetPinned keeps the room at the top of the owner's list.
 func (c *Conversation) SetPinned(pinned bool) { c.pinned = pinned }

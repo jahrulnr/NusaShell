@@ -353,6 +353,8 @@ type steerPayload struct {
 	Final    bool               `json:"final"`
 	UserType string             `json:"userType,omitempty"`
 	Relay    *valueobject.Relay `json:"relay,omitempty"`
+	// Event is a system event's provenance when the steered line is one.
+	Event *valueobject.SystemEvent `json:"event,omitempty"`
 	// Attachments are the uploads the steered input carried — sent on
 	// the first chunk only, with the provenance.
 	Attachments []attachmentPayload `json:"attachments,omitempty"`

@@ -30,6 +30,7 @@ type Config struct {
 	WebSearch     WebSearchConfig     `json:"websearch"`
 	Browser       BrowserConfig       `json:"browser"`
 	Symbols       SymbolsConfig       `json:"symbols"`
+	Boss          BossConfig          `json:"boss"`
 }
 
 // Normalize runs each section's normalization — invalid values clamp to
@@ -51,6 +52,7 @@ func (c *Config) Normalize() {
 	c.WebSearch.Normalize()
 	c.Browser.Normalize()
 	c.Symbols.Normalize()
+	c.Boss.Normalize()
 }
 
 // NewConfig returns the defaults — scalar tunables read their `default`
@@ -157,6 +159,9 @@ func validate(raw []byte, strict bool) (Config, error) {
 		return Config{}, apperror.NewInternalError("config load failed", err)
 	}
 	if err := fresh.Conversation.validate(); err != nil {
+		return Config{}, apperror.NewInternalError("config load failed", err)
+	}
+	if err := fresh.Boss.validate(); err != nil {
 		return Config{}, apperror.NewInternalError("config load failed", err)
 	}
 	return fresh, nil

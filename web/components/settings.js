@@ -4,7 +4,7 @@
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, setPref, toast, emit, state, askConfirm } from '../lib/store.js';
 import { api, errorText, setCsrf } from '../lib/api.js';
-import { loadProviders, navigate, deleteAllRooms } from '../lib/chat.js';
+import { loadProviders, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
 import { useSettingsDoc, getPath } from '../lib/settings.js';
 import { ensureSkillsRoute, skillsRouteState, watchSkillsRoute } from '../lib/skills.js';
 import { API_STYLES, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue } from '../lib/providers.js';
@@ -41,6 +41,7 @@ export const SECTION_GROUPS = [
     { id: 'automations', label: 'Automations', icon: 'clock', desc: 'Scheduled prompts' },
   ] },
   { label: 'App', items: [
+    { id: 'boss', label: 'NusaBoss', icon: 'shield', desc: 'Resident assistant, heartbeat' },
     { id: 'general', label: 'General', icon: 'sliders', desc: 'Appearance, limits, account' },
     { id: 'about', label: 'About', icon: 'info', desc: 'Version and updates' },
   ] },
@@ -126,6 +127,7 @@ export function SettingsView() {
         ${!hidden && section === 'skills' && html`<${Skills} />`}
         ${section === 'web' && html`<${WebSearch} />`}
         ${section === 'general' && html`<${General} />`}
+        ${section === 'boss' && html`<${BossSettings} />`}
         ${section === 'tools' && html`<${Tools} />`}
         ${section === 'about' && html`<${About} />`}
       </div>
@@ -562,7 +564,7 @@ function General() {
     </section>
     ${doc.status === 'loading' && html`<div class="flex flex-col gap-2"><div class="skeleton h-5 w-40"></div><div class="skeleton h-40 rounded-xl"></div></div>`}
     ${doc.status === 'error' && html`<${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${reload} />`}
-    ${doc.status === 'ready' && html`<${Notifications} on=${getPath(doc.d, 'notifications.desktop') !== 'off'} onSaved=${(d) => setDoc({ status: 'ready', d })} />`}
+    ${doc.status === 'ready' && html`<${Notifications} on=${getPath(doc.d, 'notifications.desktop') !== 'off'} onSaved=${saved} />`}
     ${doc.status === 'ready' && FIELDS.map((g) => html`<section key=${g.group}>
       <${SectionTitle} title=${g.group} desc=${g.note} />
       <${Card}>${g.items.map((f) => html`<${SettingField} key=${f.key} field=${f} value=${getPath(doc.d, f.key)} onSaved=${saved} />`)}</${Card}>
@@ -612,6 +614,96 @@ function DeleteAllData() {
       </div>
     </${Dialog}>`}
   </section>`;
+}
+
+// ---------------- NusaBoss ----------------
+
+const BOSS_DELIVERY = {
+  sent: ['Sent', 'text-ok'],
+  pending: ['Retrying', 'text-muted'],
+  failed: ['Not delivered', 'text-bad'],
+  unknown: ['Unconfirmed', 'text-warn'],
+};
+
+// BossSettings is NusaBoss's page: where it works, how often it checks in,
+// and where its reports went. The assistant itself is permanent, so there is
+// nothing to create or remove here.
+function BossSettings() {
+  const s = useStore();
+  const [doc, { reload, saved }] = useSettingsDoc();
+  const [busy, setBusy] = useState('');
+  useEffect(() => { loadBoss(); }, []);
+  const b = s.boss;
+  const hb = b?.heartbeat || {};
+  const afterSave = (d) => { saved(d); loadBoss(); };
+  const toggle = async (v) => {
+    setBusy('toggle');
+    try { afterSave(await api.setSetting('boss.heartbeat', v ? 'on' : 'off')); } catch (e) { toast(errorText(e), 'error'); }
+    setBusy('');
+  };
+  const check = async () => {
+    setBusy('check');
+    try {
+      const how = await bossHeartbeat();
+      toast(how === 'dropped' ? 'NusaBoss is busy — this check was skipped.' : 'NusaBoss is checking now.');
+    } catch (e) { toast(errorText(e), 'error'); }
+    setBusy('');
+  };
+  const last = hb.lastAt
+    ? `${new Date(hb.lastAt).toLocaleString()} — ${({ ran: 'checked', skipped_busy: 'skipped, it was busy', failed: 'failed' })[hb.lastOutcome] || hb.lastOutcome}${hb.lastError ? ': ' + hb.lastError : ''}`
+    : 'No check since the server started.';
+  return html`<div class="flex flex-col gap-8">
+    <section>
+      <${SectionTitle} title="NusaBoss" desc="Your resident assistant: one permanent thread that watches over this NusaShell and reports what needs you. It can be cleared or compacted, never deleted."
+        action=${b?.conversationId && html`<a href=${'#/c/' + encodeURIComponent(b.conversationId)}
+          class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-line bg-raised text-[13px] hover:bg-hover shrink-0"><${Icon} name="message" size=${14} /> Open</a>`} />
+    </section>
+    ${doc.status === 'loading' && html`<div class="flex flex-col gap-2"><div class="skeleton h-5 w-40"></div><div class="skeleton h-32 rounded-xl"></div></div>`}
+    ${doc.status === 'error' && html`<${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${reload} />`}
+    ${doc.status === 'ready' && html`<section>
+      <${SectionTitle} title="Workspace" desc="Applies the next time NusaBoss is idle." />
+      <${Card}>
+        <${SettingField} field=${{ key: 'boss.workspace', label: 'Folder', desc: 'Where NusaBoss works. ~ is your home folder; the folder is created if missing.', type: 'text' }}
+          value=${getPath(doc.d, 'boss.workspace')} onSaved=${afterSave} />
+        ${b?.workspace && html`<${Row} title="Resolved path" desc=${b.workspaceError || 'The folder its turns run in.'}>
+          <span class=${cx('font-mono text-[12px] break-all', b.workspaceError ? 'text-bad' : 'text-muted')}>${b.workspace}</span>
+        </${Row}>`}
+      </${Card}>
+    </section>
+    <section>
+      <${SectionTitle} title="Heartbeat" desc="A scheduled check for what raises no alert of its own — stuck threads, automations that did not run, tightening resources. A check due while NusaBoss is working is skipped, not queued." />
+      <${Card}>
+        <${Row} title="Check in on its own" desc=${hb.on && hb.nextAt ? 'Next check at ' + new Date(hb.nextAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.' : 'Each check is one model turn in the NusaBoss thread.'}>
+          <${Toggle} checked=${getPath(doc.d, 'boss.heartbeat') !== 'off'} disabled=${busy === 'toggle'} onChange=${toggle} label="Heartbeat" />
+        </${Row}>
+        <${SettingField} field=${{ key: 'boss.heartbeat_interval', label: 'Every', desc: 'Time between checks, at least 5m, e.g. 30m or 1h.', type: 'duration' }}
+          value=${getPath(doc.d, 'boss.heartbeat_interval')} onSaved=${afterSave} />
+        <${Row} title="Last check" desc=${last}>
+          <${Button} busy=${busy === 'check'} disabled=${!b?.conversationId} onClick=${check}><${Icon} name="refresh" size=${13} /> Check now</${Button}>
+        </${Row}>
+      </${Card}>
+    </section>`}
+    <section>
+      <${SectionTitle} title="Reports" desc="A report — anything but a quiet all-clear — shows on this machine's desktop and goes to every chat linked to the NusaBoss thread. Link a chat by sending /room @nusaboss from it." />
+      <${Card}>
+        ${!b && html`<div class="px-4 py-3.5"><div class="skeleton h-4 w-1/2"></div></div>`}
+        ${b && !b.deliveries?.length && html`<p class="px-4 py-3.5 text-[13px] text-faint">No report has gone to a chat since the server started.</p>`}
+        ${b?.deliveries?.slice(0, 8).map((d) => {
+          const [label, tone] = BOSS_DELIVERY[d.state] || BOSS_DELIVERY.unknown;
+          return html`<${Row} key=${d.messageId + d.chat} title=${(d.chat || d.channel) + ' · ' + d.channel}
+            desc=${new Date(d.createdAt).toLocaleString() + (d.reason ? ' — ' + d.reason : '')}>
+            <span class=${cx('text-[12px] font-medium', tone)}>${label}${d.attempts > 1 ? ` · ${d.attempts} tries` : ''}</span>
+          </${Row}>`;
+        })}
+      </${Card}>
+    </section>
+    ${(b?.incidents || []).length > 0 && html`<section>
+      <${SectionTitle} title="Open incidents" desc="Conditions a monitor reported that have not cleared. A repeat of the same incident updates it instead of alerting again." />
+      <${Card}>${b.incidents.map((i) => html`<${Row} key=${i.key} title=${i.title} desc=${i.key + ' · since ' + new Date(i.since).toLocaleString()}>
+        <span class=${cx('text-[12px] font-medium', i.severity === 'urgent' ? 'text-bad' : 'text-muted')}>${i.severity === 'urgent' ? 'Urgent' : 'Routine'}</span>
+      </${Row}>`)}</${Card}>
+    </section>`}
+  </div>`;
 }
 
 // Desktop notifications show on the machine the server runs on — useful

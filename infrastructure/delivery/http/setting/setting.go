@@ -103,6 +103,11 @@ var leaves = map[string]bool{
 	"models.vision.provider": true,
 	"models.vision.model":    true,
 	"media.reading_consent":  true,
+	// NusaBoss's own folder and heartbeat. The workspace is a path the owner
+	// chooses for the assistant to work in, not a storage location.
+	"boss.workspace":          true,
+	"boss.heartbeat":          true,
+	"boss.heartbeat_interval": true,
 }
 
 // project reduces the persisted config document to the whitelisted

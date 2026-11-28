@@ -104,7 +104,7 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 			return err
 		}
 		if conv.SystemPrompt() == "" {
-			conv.SetSystemPrompt(prompt.SystemPrompt("conversation"))
+			conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident()))
 		}
 		driver, err := d.environment(conv)
 		if err != nil {

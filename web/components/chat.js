@@ -1,6 +1,7 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, state, emit, toast } from '../lib/store.js';
-import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navigate, annotateRoom, watching, rowWorkTitle, rowStatus } from '../lib/chat.js';
+import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navigate, annotateRoom, watching, rowWorkTitle, rowStatus, isBossRoom } from '../lib/chat.js';
+import { BossStrip } from './boss.js';
 import { useCommands } from '../lib/commands.js';
 import { Icon, Logo } from './icons.js';
 import { Popover, IconButton, Dialog, Button, ErrorBlock, Spinner } from './ui.js';
@@ -32,6 +33,8 @@ export function Header({ room: r, browser, pane, setPane }) {
   // Compact in this menu is the native action. An agent-reported compact is
   // a turn the composer sends; this button does not run it.
   const compact = useCommands(r).find((c) => c.name === 'compact' && c.native);
+  // NusaBoss is permanent: clear and compact are its resets, never delete.
+  const boss = isBossRoom({ id: r.id, ...r.info });
 
   // The field holds what is being typed, not the room's record: a refresh
   // that lands mid-edit must not rewrite the text under the cursor, and the
@@ -54,6 +57,8 @@ export function Header({ room: r, browser, pane, setPane }) {
             onBlur=${() => closeTitle('save')}
             class="flex-1 min-w-0 h-8 rounded-lg bg-raised border border-accent px-2 outline-none text-base sm:text-[14px]" />`
         : html`<button type="button" onClick=${editTitle} title="Rename" class="min-w-0 truncate text-left font-medium hover:text-fg px-1 rounded">${title}</button>`}
+      ${boss && html`<span class="hidden sm:inline-flex items-center gap-1 h-5 px-1.5 rounded-md bg-accent/15 text-accent text-[10.5px] font-semibold uppercase tracking-[0.06em] shrink-0"
+        title="The resident assistant — permanent, one per installation"><${Icon} name="shield" size=${11} /> Resident</span>`}
       <${LabelChip} room=${r} />
       ${r.info?.memoryOff && html`<span class="hidden sm:flex items-center gap-1 text-[11px] text-faint shrink-0" title="Memory is off for this thread">
         <${Icon} name="shield" size=${12} /> No memory</span>`}
@@ -87,9 +92,16 @@ export function Header({ room: r, browser, pane, setPane }) {
           <${Icon} name="download" size=${15} /> Export as JSON
         </a>
         <div class="my-1 border-t border-line"></div>
-        <button type="button" class="w-full flex items-center gap-2.5 px-3 h-9 hover:bg-hover text-bad" onClick=${() => { setMenu(false); setConfirm(true); }}>
-          <${Icon} name="trash" size=${15} /> Delete thread
-        </button>
+        ${boss
+          ? html`<button type="button" disabled=${isBusy(r) || !!r.command || !r.info?.messageCount}
+              title=${!r.info?.messageCount ? 'Nothing to clear' : 'Start NusaBoss over with an empty history — it stays, only the conversation goes'}
+              class="w-full flex items-center gap-2.5 px-3 h-9 hover:bg-hover text-bad disabled:opacity-40 disabled:hover:bg-transparent"
+              onClick=${() => { setMenu(false); runCommand(r, 'clear'); }}>
+              <${Icon} name="eraser" size=${15} /> Clear history
+            </button>`
+          : html`<button type="button" class="w-full flex items-center gap-2.5 px-3 h-9 hover:bg-hover text-bad" onClick=${() => { setMenu(false); setConfirm(true); }}>
+              <${Icon} name="trash" size=${15} /> Delete thread
+            </button>`}
       </${Popover}>
     </div>`}
     <${Dialog} open=${confirm} onClose=${() => setConfirm(false)} title="Delete this thread?"
@@ -126,6 +138,7 @@ export function ChatView({ id }) {
   return html`<div class="flex h-full min-w-0">
   <div class="flex-1 flex flex-col h-full min-w-0">
     <${Header} room=${r} browser=${browser} pane=${pane} setPane=${setPane} />
+    ${isBossRoom({ id: r.id, ...r.info }) && html`<${BossStrip} room=${r} />`}
     ${r.infoStatus === 'error' && html`<div class="px-4 pt-3"><${ErrorBlock} title="Could not load thread details" message=${r.infoError} onRetry=${() => openRoom(r.id)} /></div>`}
     <div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto">
       <div class="mx-auto w-full max-w-3xl px-4 sm:px-6">

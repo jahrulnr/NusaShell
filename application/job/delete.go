@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+
 	"github.com/jahrulnr/nusashell/infrastructure/worker"
 )
 
@@ -30,6 +32,11 @@ func (j *Delete) Execute(context.Context) (err error) {
 	// What the agent holds for the room is read before the room is gone.
 	var agentID, agentSession string
 	if info, ierr := j.Deps.Convs.Info(context.Background(), j.ConvID()); ierr == nil {
+		if info.Resident {
+			// The resident assistant is permanent: clear and compact are its
+			// only resets.
+			return apperror.NewCoded(409, "resident_permanent", "NusaBoss is permanent — clear or compact it instead of deleting", nil)
+		}
 		agentID, agentSession = info.AgentID, info.AgentSession
 	}
 	if err = j.Deps.Convs.Delete(context.Background(), j.ConvID()); err != nil {

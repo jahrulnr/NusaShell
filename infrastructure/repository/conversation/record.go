@@ -25,6 +25,7 @@ type metaRecord struct {
 	AgentID        string                       `json:"agentId,omitempty"`
 	ProjectID      string                       `json:"projectId,omitempty"`
 	Pinned         bool                         `json:"pinned,omitempty"`
+	Resident       bool                         `json:"resident,omitempty"`
 	MemoryOff      bool                         `json:"memoryOff,omitempty"`
 	Label          string                       `json:"label,omitempty"`
 	Routing        *routingRecord               `json:"routing,omitempty"`
@@ -70,6 +71,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		AgentID:      conv.AgentID(),
 		ProjectID:    conv.ProjectID(),
 		Pinned:       conv.Pinned(),
+		Resident:     conv.Resident(),
 		MemoryOff:    conv.MemoryOff(),
 		Label:        conv.Label(),
 		AgentSession: conv.AgentSession(),
@@ -146,6 +148,9 @@ type messageRecord struct {
 	// Relay is a relayed prompt's provenance: who asked. Its own record, never
 	// text inside Content — the head is rendered at request time.
 	Relay *relayRecord `json:"relay,omitempty"`
+	// Event is a system event's provenance on a line the harness delivered to
+	// the resident assistant. Its own record, never text inside Content.
+	Event *eventRecord `json:"event,omitempty"`
 	// InputID names the client request that submitted the message — a steer's
 	// requestId. Absent on every other message, and on records written before
 	// the field existed.
@@ -230,6 +235,7 @@ func encodeMessage(m entity.Message) messageRecord {
 		Content:         m.Content(),
 		UserType:        m.UserType().String(),
 		Relay:           relayOf(m.Relay()),
+		Event:           eventOf(m.Event()),
 		InputID:         m.InputID(),
 		FinishReason:    m.FinishReason().String(),
 		CreatedAt:       m.CreatedAt(),
@@ -340,6 +346,9 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 	}
 	if r.Relay != nil {
 		m.SetRelay(valueobject.NewRelay(r.Relay.ID, r.Relay.Label, r.Relay.Title))
+	}
+	if r.Event != nil {
+		m.SetEvent(valueobject.NewSystemEvent(r.Event.Key, r.Event.Source, enum.EventSeverity(r.Event.Severity), r.Event.Title))
 	}
 	if r.FinishReason != "" {
 		fr, ok := enum.ParseFinishReason(r.FinishReason)

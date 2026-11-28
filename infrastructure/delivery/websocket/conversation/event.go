@@ -168,7 +168,11 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 		if r := ev.SteerRelay(); r.ID != "" {
 			relay = &r
 		}
-		t.live.steer(inputID, ev.Delta(), atts, userType, relay)
+		var sysEvent *valueobject.SystemEvent
+		if e := ev.SteerEvent(); e.Set() {
+			sysEvent = &e
+		}
+		t.live.steer(inputID, ev.Delta(), atts, userType, relay, sysEvent)
 		// The job persisted this line before announcing it: a retry later in
 		// the turn must keep it in the live document.
 		t.live.markCommitted()
@@ -183,6 +187,7 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 				p.Attachments = atts
 				p.UserType = userType
 				p.Relay = relay
+				p.Event = sysEvent
 			}
 			if !h.emitLocked(t, "turn.steer", p, false) {
 				h.markOverflowedLocked(t)

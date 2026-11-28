@@ -157,8 +157,14 @@ func New(
 	// A line the room already wrote reaches a following turn through the same
 	// accept path: the job carries the record, so no second line is written.
 	app.deps.FollowUp = func(convID string, rec entity.Message) error {
+		// A system event keeps its own origin on the turn it reaches, so the
+		// follow-up is reported as the event it is — not as a completion.
+		origin := valueobject.TurnOrigin{Kind: enum.TurnOriginCompletion}
+		if e := rec.Event(); e.Set() {
+			origin = valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: e.Source}
+		}
 		_, err := app.Enqueue(context.Background(), convID, "", "", rec.Content(), rec.Attachments(),
-			appjob.SendOptions{Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginCompletion}, AcceptedRecord: &rec})
+			appjob.SendOptions{Origin: origin, AcceptedRecord: &rec})
 		return err
 	}
 	app.deps.Completions = app

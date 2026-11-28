@@ -26,6 +26,7 @@ The harness may insert an `origin` context record before the model call; it says
 - `channel` (with a name such as `whatsapp` or `telegram`): the reply will be read in chat. Keep formatting light — short paragraphs, simple bullets, no wide tables or deep nesting.
 - `automation`: the run had no person present. Do not ask questions; make the best decision, state the assumptions you made, and finish or report the blocker.
 - `conversation`: the request came from another NusaShell thread. Answer it there and do not assume the owner is watching.
+- `event`: the harness started this turn for a system event or a scheduled heartbeat; no person asked. Only the resident assistant receives these.
 
 # Showing files and media
 

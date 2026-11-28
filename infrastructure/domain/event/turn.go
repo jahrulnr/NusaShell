@@ -29,6 +29,7 @@ type TurnEvent struct {
 	steerAttachments []valueobject.Attachment
 	steerUserType    enum.LLMUserType
 	steerRelay       valueobject.Relay
+	steerEvent       valueobject.SystemEvent
 	// steerRecordID names the history line an accepted prompt already has, when
 	// one exists: the identity that lets a frontend draw the live steer and the
 	// row as one.
@@ -111,6 +112,7 @@ func NewSteerRecordEvent(record entity.Message) TurnEvent {
 	ev := NewRecordedSteerEvent(record.Content(), record.ID(), record.Attachments()...)
 	ev.steerUserType = record.UserType()
 	ev.steerRelay = record.Relay()
+	ev.steerEvent = record.Event()
 	return ev
 }
 
@@ -196,19 +198,20 @@ func (e TurnEvent) SteerAttachments() []valueobject.Attachment {
 
 // SteerRecordID names the line a folded prompt already had in history; empty for
 // a steer whose only trace is this event.
-func (e TurnEvent) SteerRecordID() string           { return e.steerRecordID }
-func (e TurnEvent) SteerUserType() enum.LLMUserType { return e.steerUserType }
-func (e TurnEvent) SteerRelay() valueobject.Relay   { return e.steerRelay }
-func (e TurnEvent) ToolCall() entity.ToolCall       { return e.toolCall }
-func (e TurnEvent) ToolFailed() bool                { return e.toolFailed }
-func (e TurnEvent) FinishReason() enum.FinishReason { return e.finishReason }
-func (e TurnEvent) Usage() valueobject.Usage        { return e.usage }
-func (e TurnEvent) Err() error                      { return e.err }
-func (e TurnEvent) Status() enum.TurnStatus         { return e.status }
-func (e TurnEvent) Wait() time.Duration             { return e.wait }
-func (e TurnEvent) Clock() string                   { return e.clock }
-func (e TurnEvent) PromptedAt() int64               { return e.promptedAt }
-func (e TurnEvent) LastUpdateAt() int64             { return e.lastUpdateAt }
+func (e TurnEvent) SteerRecordID() string               { return e.steerRecordID }
+func (e TurnEvent) SteerUserType() enum.LLMUserType     { return e.steerUserType }
+func (e TurnEvent) SteerRelay() valueobject.Relay       { return e.steerRelay }
+func (e TurnEvent) SteerEvent() valueobject.SystemEvent { return e.steerEvent }
+func (e TurnEvent) ToolCall() entity.ToolCall           { return e.toolCall }
+func (e TurnEvent) ToolFailed() bool                    { return e.toolFailed }
+func (e TurnEvent) FinishReason() enum.FinishReason     { return e.finishReason }
+func (e TurnEvent) Usage() valueobject.Usage            { return e.usage }
+func (e TurnEvent) Err() error                          { return e.err }
+func (e TurnEvent) Status() enum.TurnStatus             { return e.status }
+func (e TurnEvent) Wait() time.Duration                 { return e.wait }
+func (e TurnEvent) Clock() string                       { return e.clock }
+func (e TurnEvent) PromptedAt() int64                   { return e.promptedAt }
+func (e TurnEvent) LastUpdateAt() int64                 { return e.lastUpdateAt }
 func (e TurnEvent) Approval() valueobject.ApprovalRequest {
 	return e.approval
 }

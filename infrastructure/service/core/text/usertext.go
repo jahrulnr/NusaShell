@@ -14,5 +14,8 @@ func UserText(m entity.Message) string {
 	if r := m.Relay(); r.ID != "" {
 		return r.Head() + m.Content()
 	}
+	if e := m.Event(); e.Set() {
+		return e.Head() + m.Content()
+	}
 	return m.Content()
 }

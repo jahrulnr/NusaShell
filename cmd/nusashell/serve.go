@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	appboss "github.com/jahrulnr/nusashell/application/boss"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -467,6 +468,32 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}, eng.conversations, admin.ProductName, slog.Default())
 	hub.OnFinished(alerts.TurnFinished)
 	hub.OnEvent(alerts.TurnEvent)
+	// NusaBoss, the resident assistant: its room exists before anything can
+	// address it, and its heartbeat and probes run with the server.
+	appboss.UseDiskProbe(system.DiskSpace)
+	boss := appboss.New(appboss.Deps{
+		Rooms: eng.convs, Inbox: eng.conversations, Runner: hub, Chats: channelRepo,
+		Sender: bossSender{chats: chats}, Alerts: alerts, DataDir: eng.storageDir,
+		Settings: func() (config.BossConfig, error) {
+			c, err := liveConfig()
+			return c.Boss, err
+		},
+		Route: func() appboss.Route {
+			c, err := liveConfig()
+			if err != nil {
+				return appboss.Route{}
+			}
+			r := c.Models.Threads
+			return appboss.Route{Agent: r.Agent, Provider: r.Provider, Model: r.Model}
+		},
+		Log: slog.Default(),
+	})
+	if _, err := boss.Ensure(ctx); err != nil {
+		slog.Error("NusaBoss is unavailable", "err", err)
+	} else {
+		hub.OnFinished(boss.TurnFinished)
+		boss.Start(ctx)
+	}
 	chats.Start(context.WithoutCancel(ctx))
 	stopChats := sync.OnceFunc(func() { chats.Stop() })
 	defer stopChats()
@@ -576,6 +603,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Channels:           chats,
 		Automations:        automations,
 		Notifications:      alerts,
+		Boss:               boss,
 		Browser:            browsers,
 		BrowserWS:          wsdelivery.NewBrowserHandler(browsers, authorities).Serve,
 		TerminalWS:         terminals.Serve,

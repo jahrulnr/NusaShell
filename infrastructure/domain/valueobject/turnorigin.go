@@ -27,7 +27,7 @@ func (o TurnOrigin) Normalized() (TurnOrigin, bool) {
 	switch o.Kind {
 	case enum.TurnOriginWeb, enum.TurnOriginConversation, enum.TurnOriginCompletion:
 		o.Name = ""
-	case enum.TurnOriginChannel, enum.TurnOriginAutomation:
+	case enum.TurnOriginChannel, enum.TurnOriginAutomation, enum.TurnOriginEvent:
 	}
 	return o, true
 }
@@ -55,6 +55,14 @@ func (o TurnOrigin) Description() string {
 		return "another NusaShell thread"
 	case enum.TurnOriginCompletion:
 		return "a background completion"
+	case enum.TurnOriginEvent:
+		if o.Name == EventSourceHeartbeat {
+			return "a scheduled heartbeat"
+		}
+		if o.Name == "" {
+			return "a system event"
+		}
+		return "system event source " + o.Name
 	}
 	return ""
 }

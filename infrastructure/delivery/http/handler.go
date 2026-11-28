@@ -13,6 +13,7 @@ package http
 
 import (
 	"context"
+	httpboss "github.com/jahrulnr/nusashell/infrastructure/delivery/http/boss"
 	"io/fs"
 	"net/http"
 	"strings"
@@ -81,6 +82,8 @@ type Deps struct {
 	// Notifications reports and tests desktop notifications; nil leaves
 	// the routes unregistered.
 	Notifications notify.Service
+	// Boss is NusaBoss's state and event intake; nil registers nothing.
+	Boss httpboss.Service
 	// Browser shows threads' browser sessions; nil leaves the routes
 	// unregistered. BrowserWS upgrades the live view.
 	Browser   httpbrowser.Service
@@ -185,6 +188,9 @@ func NewHandler(d Deps) *gin.Engine {
 	channel.Register(api, d.Channels)
 	automation.Register(api, d.Automations)
 	notify.Register(api, d.Notifications)
+	if d.Boss != nil {
+		httpboss.Register(api, d.Boss)
+	}
 	provider.Register(api, provider.Deps{Reads: d.Providers, Writes: d.ProviderWrites, Jobs: d.Jobs})
 	setting.Register(api, setting.Deps{Reads: d.Settings, Writes: d.SettingsWriter})
 	tool.Register(api, tool.Deps{Tools: d.Tools})

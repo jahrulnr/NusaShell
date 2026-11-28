@@ -138,7 +138,7 @@ func (s *SteeringInput) Submit(input valueobject.UserInput) *SteeringReceipt {
 // relayed input before its provenance. A relayed input without that line is a
 // broken acceptance and is refused rather than delivered unrecorded.
 func (s *SteeringInput) SubmitBefore(input valueobject.UserInput, limit int, record *entity.Message) (*SteeringReceipt, error) {
-	if input.Relay != nil && record == nil {
+	if input.Recorded() && record == nil {
 		return nil, ErrRelayRecordMissing
 	}
 	r := newSteeringReceipt()

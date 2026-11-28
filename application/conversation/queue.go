@@ -37,7 +37,7 @@ func (app *ConversationApp) OnQueueChanged(fn func(convID string)) {
 // runs — a server that stops first loses the message, and its sender was told
 // only that it was accepted.
 func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, modelID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions) (int, error) {
-	if opts.Origin.Kind != enum.TurnOriginCompletion {
+	if opts.Origin.Kind != enum.TurnOriginCompletion && opts.Origin.Kind != enum.TurnOriginEvent {
 		app.noteOwnerTurn(convID)
 	}
 	// Capacity is preflighted before provenance is written: an uncontended full
@@ -51,11 +51,12 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 	// that lives only in memory must never be the only copy of a prompt another
 	// room already handed over. The job uses this record instead of writing a
 	// second one when it runs.
-	if opts.Relay != nil && opts.AcceptedRecord == nil {
-		record, err := app.persistRelayLine(ctx, convID, valueobject.UserInput{
+	if (opts.Relay != nil || opts.Event != nil) && opts.AcceptedRecord == nil {
+		record, err := app.persistAcceptedLine(ctx, convID, valueobject.UserInput{
 			Text:        text,
 			Attachments: attachments,
 			Relay:       opts.Relay,
+			Event:       opts.Event,
 		})
 		if err != nil {
 			return 0, err

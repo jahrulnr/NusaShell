@@ -443,6 +443,12 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 	// to their own once per session, with the folders the room works in;
 	// the others get the same text ahead of their first input.
 	instructions := prompt.SystemPrompt("agent-session") + workspaceNote(cwd, listed) + builtinSkillsNote(r.opts.BuiltinSkillsDir)
+	if conv.Resident() {
+		// The resident assistant's role rides the same standing
+		// instructions; the flag never changes for a room, so a reused
+		// session already carries it.
+		instructions += "\n\n" + prompt.SystemPrompt("resident")
+	}
 	var system *acp.SystemPrompt
 	takesSystemPrompt := client.Capabilities().SupportsSystemPrompt()
 	if takesSystemPrompt {

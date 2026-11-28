@@ -126,7 +126,7 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		// Same embedded-prompt contract as send: applied per execution,
 		// never persisted — an edit turn runs under the same rules.
 		if conv.SystemPrompt() == "" {
-			conv.SetSystemPrompt(prompt.SystemPrompt("conversation"))
+			conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident()))
 		}
 		driver, err := d.environment(conv)
 		if err != nil {

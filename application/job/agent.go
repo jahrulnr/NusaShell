@@ -178,6 +178,12 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 						}
 						if !d.AgentRuntime.Steer(live, convID, in.input, in.record, settle) {
 							steers.requeue(entries[i:])
+							if in.input.Event != nil {
+								// A system event never cuts the agent's
+								// prompt short: it waits, typed, and is the
+								// prompt that follows this one.
+								return
+							}
 							// Leave subsequent input pending behind the
 							// first missed steer — a later attempt must not
 							// jump the queue — and join this yield before
@@ -401,6 +407,7 @@ func joinedInput(entries []steeringEntry) (entity.Message, error) {
 	if len(entries) == 1 {
 		nextIn.InputID = entries[0].input.InputID
 		nextIn.Relay = entries[0].input.Relay
+		nextIn.Event = entries[0].input.Event
 	}
 	return entity.NewUserMessage(nextIn)
 }

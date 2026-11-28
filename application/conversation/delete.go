@@ -79,6 +79,16 @@ func (app *ConversationApp) DeleteAll(ctx context.Context) (int, error) {
 	deleted := 0
 	var failed []string
 	for _, info := range infos {
+		if info.Resident {
+			// The resident room stays; its history goes with everything else,
+			// so no line keeps pointing at an upload the purge removes.
+			if info.MessageCount > 0 {
+				if err := app.Clear(ctx, info.ID); err != nil {
+					failed = append(failed, info.ID)
+				}
+			}
+			continue
+		}
 		err := app.Delete(ctx, info.ID)
 		if err == nil || apperror.As(err).StatusCode() == 404 {
 			deleted++

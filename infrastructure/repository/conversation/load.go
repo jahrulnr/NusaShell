@@ -71,6 +71,7 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 		return nil, err
 	}
 	c.SetPinned(meta.Pinned)
+	c.SetResident(meta.Resident)
 	c.SetMemoryOff(meta.MemoryOff)
 	if meta.SymbolMapRefusedAt != "" {
 		c.RefuseSymbolMap(meta.SymbolMapRefusedAt)

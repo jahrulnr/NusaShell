@@ -85,6 +85,19 @@ func (a *App) Mute() { a.muted.Store(true) }
 // is the room whose title labels the notification; the lookup happens
 // inside. The guards are checked before any work: shutdown-mute, an
 // unusable backend, or the owner's switch all skip silently.
+// Report tells the owner the resident assistant has something to say: a
+// result of a heartbeat or a system event that was not quiet. An urgent
+// event's report is critical.
+func (a *App) Report(convID, body string, urgent bool) {
+	a.send(convID, func(room string) dservice.Notification {
+		urgency := dservice.UrgencyNormal
+		if urgent {
+			urgency = dservice.UrgencyCritical
+		}
+		return dservice.Notification{Title: "NusaBoss", Body: body, Urgency: urgency}
+	})
+}
+
 func (a *App) send(convID string, n func(room string) dservice.Notification) {
 	if a.muted.Load() || !a.sender.Available() || !a.enabled() {
 		return
@@ -126,7 +139,9 @@ func (a *App) TurnFinished(convID, _ string, origin valueobject.TurnOrigin, exte
 	// firing on its schedule — is not a reply, and notifying for it is the
 	// noise that makes an owner switch notifications off, taking the real
 	// ones with them.
-	if origin.Kind == enum.TurnOriginCompletion || origin.Kind == enum.TurnOriginAutomation {
+	// An event turn belongs to the resident assistant, which reports its
+	// own results (Report) and keeps a quiet heartbeat silent.
+	if origin.Kind == enum.TurnOriginCompletion || origin.Kind == enum.TurnOriginAutomation || origin.Kind == enum.TurnOriginEvent {
 		return
 	}
 	if err == nil {

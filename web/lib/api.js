@@ -256,6 +256,8 @@ export const api = {
   approvals: (cid) => request('GET', `/api/conversations/${id(cid)}/approvals`),
   answerApproval: (cid, rid, optionId) => request('POST', `/api/conversations/${id(cid)}/approvals/${id(rid)}`, { body: { optionId } }),
 
+  boss: () => request('GET', '/api/boss'),
+  bossHeartbeat: () => request('POST', '/api/boss/heartbeat'),
   settings: () => request('GET', '/api/settings'),
   setSetting: (key, value) => request('PATCH', '/api/settings', { body: { values: { [key]: value } } }),
   // setSettings writes several keys as one change: all land or none do.

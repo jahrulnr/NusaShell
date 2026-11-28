@@ -452,6 +452,10 @@ export function start() {
     onOpen: reattach,
   });
   loadConversations();
+  loadBoss();
+  // NusaBoss's heartbeat and incidents change on the server's clock, not on a
+  // frame; a slow read keeps the sidebar and its room strip honest.
+  setInterval(() => { if (!document.hidden) loadBoss(); }, 60_000);
   loadProviders();
   loadThreadDefault();
   loadAgents();
@@ -461,6 +465,30 @@ export function start() {
   startViews();
   loadView(freshRoom());
   applyRoute();
+}
+
+// loadBoss reads NusaBoss's status. A failed read keeps the last one: the
+// sidebar entry still opens the room, and the next read corrects it.
+export async function loadBoss() {
+  try {
+    state.boss = await api.boss();
+    emit();
+  } catch { /* the next read retries */ }
+}
+
+// bossHeartbeat runs one heartbeat now and answers how it went: "turn" when
+// NusaBoss started checking, "dropped" when it was already working.
+export async function bossHeartbeat() {
+  const out = await api.bossHeartbeat();
+  state.boss = out.status;
+  emit();
+  return out.delivery;
+}
+
+// isBossRoom says whether a thread is NusaBoss's room — the server's mark on
+// the row, or the id its status names.
+export function isBossRoom(x) {
+  return !!x && (x.resident === true || (!!state.boss?.conversationId && x.id === state.boss.conversationId));
 }
 
 export async function loadConversations(more = false) {
@@ -538,6 +566,7 @@ function refreshConversationsSoon(ms = 250) {
   clearTimeout(convTimer);
   convTimer = setTimeout(() => {
     loadConversations();
+    loadBoss();
     // Thread counts and the project lists change with the threads.
     loadProjects();
     for (const pid of Object.keys(state.projectThreads)) loadProjectThreads(pid);
@@ -1119,7 +1148,7 @@ let writes = 0;
 // would re-render the list (and the header) for the same values, which is
 // what a stream of refreshes does all day. A different key is a change, and
 // the record is applied.
-const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'memoryOff', 'label', 'runtime', 'providerId', 'modelId',
+const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'label', 'runtime', 'providerId', 'modelId',
   'agentId', 'effort', 'upstream', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive',
   'lifecycle', 'agentClass', 'retry', 'retryAt', 'agentMessage'];
 const recordKey = (x) => (x ? RECORD_FIELDS.map((k) => (typeof x[k] === 'object' && x[k] !== null ? JSON.stringify(x[k]) : x[k]) ?? '').join('\u0000') : '');

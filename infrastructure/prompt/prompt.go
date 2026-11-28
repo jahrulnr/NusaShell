@@ -32,3 +32,14 @@ func UserPrompt(name string) string {
 	}
 	return string(data)
 }
+
+// ConversationPrompt is the system prompt of a harness-run thread: the
+// NusaShell assistant prompt, with the resident assistant's role appended
+// for the one resident thread. It is fixed per room, so the prompt cache
+// holds across turns.
+func ConversationPrompt(resident bool) string {
+	if resident {
+		return SystemPrompt("conversation") + "\n" + SystemPrompt("resident")
+	}
+	return SystemPrompt("conversation")
+}

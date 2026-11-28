@@ -38,6 +38,7 @@ func (r *ConversationRepository) Info(ctx context.Context, convID string) (drepo
 		Runtime:        aggregate.RuntimeOfBinding(meta.AgentID),
 		ProjectID:      meta.ProjectID,
 		Pinned:         meta.Pinned,
+		Resident:       meta.Resident,
 		MemoryOff:      meta.MemoryOff,
 		Label:          meta.Label,
 		AgentOptions:   meta.AgentOptions,
