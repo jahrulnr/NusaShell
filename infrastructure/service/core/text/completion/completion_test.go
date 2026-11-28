@@ -105,9 +105,8 @@ func TestUnaryRoundtrip(t *testing.T) {
 	if captured.PromptCacheKey != conv.ID() {
 		t.Fatalf("prompt cache key: %+v", captured)
 	}
-	if _, sent := raw["prompt_cache_options"]; sent {
-		t.Fatalf("prompt_cache_options must stay absent until TTL is configurable and provider capability is known: %s", raw["prompt_cache_options"])
-	}
+	// The option's presence is the contract matrix in prompt_cache_test.go:
+	// nothing declares it for this model, so its absence here is one row of it.
 	if captured.Messages[0].Role != "system" || captured.Messages[1].Role != "user" {
 		t.Fatalf("message order: %+v", captured.Messages)
 	}

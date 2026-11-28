@@ -60,7 +60,10 @@ async function request(method, path, { body, timeout = TIMEOUT_MS, signal, keepa
   try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
   if (res.status === 401 && data?.code === 'unauthenticated' && !path.startsWith('/api/auth/')) unauthenticated();
   if (!res.ok) {
-    throw new ApiError(res.status, data?.code || 'http_' + res.status, data?.detail || data?.title || `Request failed (HTTP ${res.status})`, Boolean(data?.code));
+    const err = new ApiError(res.status, data?.code || 'http_' + res.status, data?.detail || data?.title || `Request failed (HTTP ${res.status})`, Boolean(data?.code));
+    // overage is the budget 409's own number. The sentence in detail is not parsed for it.
+    if (typeof data?.overage === 'number' && Number.isFinite(data.overage)) err.overage = data.overage;
+    throw err;
   }
   return data;
 }
@@ -144,12 +147,28 @@ export const api = {
   // retries, because the same digest sent again answers 409 again.
   moveSkillLevel: (name, { workspace = '', level, digest }) =>
     request('POST', `/api/skills/${id(name)}/level` + q({ workspace }), { body: { level, digest } }),
-  // skillProposals is the queue above the Skills list. Reading writes nothing.
-  // decideSkillProposal records one decision. Dismiss sends the owner's reason;
-  // this page does not send accept, which needs a body the wire does not give.
+  // deleteSkill removes one learned skill. The body carries the digest the
+  // page showed — the same witness as a level move.
+  deleteSkill: (name, { workspace = '', digest }) =>
+    request('DELETE', `/api/skills/${id(name)}` + q({ workspace }), { body: { digest } }),
+  // skillProposals is the queue above the Skills list. skillProposal is one
+  // proposal the owner reads before accepting: the whole file and its digest.
+  // Reading writes nothing. decideSkillProposal records one decision. Dismiss
+  // sends the owner's reason. Accept sends the digest from that read, and a
+  // level only when a create offers the choice.
   skillProposals: (workspace = '') => request('GET', '/api/skill-proposals' + q({ workspace })),
-  decideSkillProposal: (pid, { workspace = '', action, reason }) =>
-    request('POST', `/api/skill-proposals/${id(pid)}/decide` + q({ workspace }), { body: { action, reason } }),
+  skillProposal: (pid, workspace = '') => request('GET', `/api/skill-proposals/${id(pid)}` + q({ workspace })),
+  decideSkillProposal: (pid, { workspace = '', action, reason, digest, level }) => {
+    const body = { action };
+    if (action === 'dismiss') body.reason = reason;
+    if (action === 'accept') {
+      body.digest = digest;
+      if (level) body.level = level;
+    }
+    return request('POST', `/api/skill-proposals/${id(pid)}/decide` + q({ workspace }), { body });
+  },
+  // skillDecisions is the decided history under the catalog. Reading writes nothing.
+  skillDecisions: (limit) => request('GET', '/api/skill-decisions' + q({ limit })),
   webSearch: () => request('GET', '/api/websearch'),
   updateWebSearch: (values) => request('PATCH', '/api/websearch', { body: values }),
   setWebSearchKey: (source, value) => request('PUT', `/api/websearch/keys/${id(source)}`, { body: { value } }),

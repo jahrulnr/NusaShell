@@ -2,17 +2,17 @@ package config
 
 import "fmt"
 
-// SkillsConfig turns skill improvement on or off. "off" registers nothing.
-// "observe" logs one line per eligible finished turn that shows a signal, and
-// writes nothing else.
-// "suggest" runs the proposal pass and serves the Skills page. The mode is
-// read once at boot. Changing it takes a restart, because the hooks and the
-// page are registered only for the mode that was read.
+// SkillsConfig selects the finished-turn skill improvement loop. "off"
+// registers neither hook. "observe" logs one line per eligible finished turn
+// that shows a signal, and writes nothing else. "suggest" runs the proposal
+// pass. The mode is read once at boot, so changing it takes a restart.
+// Skills admin routes are independent of it and stay mounted in every mode.
 //
-// CatalogMaxBytes is the catalog's byte budget. The owner sets it. Suggest
-// copies it onto the pass and onto an accept. Off and observe do not read it.
+// CatalogMaxBytes is the catalog's byte budget. The owner sets it. An
+// accept re-checks it in every mode, because pending proposals stay
+// decidable after the loop is switched off.
 type SkillsConfig struct {
-	Improvement     string `json:"improvement" default:"off"`
+	Improvement     string `json:"improvement" default:"suggest"`
 	CatalogMaxBytes int    `json:"catalog_max_bytes" default:"32768"`
 }
 

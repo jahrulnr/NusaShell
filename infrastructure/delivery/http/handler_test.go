@@ -209,7 +209,7 @@ func TestGetNeedsNoOrigin(t *testing.T) {
 
 func TestUnmountedAPIPathIsRouteNotMounted(t *testing.T) {
 	h := newTestHandler(t, Deps{})
-	for _, path := range []string{"/api/skills", "/api/skill-proposals", "/api/no-such-route"} {
+	for _, path := range []string{"/api/skills", "/api/skill-proposals", "/api/skill-proposals/sprop_x", "/api/no-such-route"} {
 		rec := do(t, h, "GET", path, "", "")
 		doc := decodeBody(t, rec)
 		if rec.Code != 404 || doc["code"] != "route_not_mounted" || doc["detail"] != "no such route" {
@@ -842,6 +842,9 @@ func (noSkillProposals) Seen(context.Context, string, enum.SkillProposalOp, time
 func (noSkillProposals) Declined(context.Context, time.Time, int) ([]*aggregate.SkillProposal, error) {
 	return nil, nil
 }
+func (noSkillProposals) Decided(context.Context, int) ([]*aggregate.SkillProposal, error) {
+	return nil, nil
+}
 
 // noSkillDecisions and noSkillWriter are the write ports Register requires: an
 // accept writes through them, so without either the feature registers nothing.
@@ -851,15 +854,37 @@ func (noSkillDecisions) Commit(context.Context, *aggregate.SkillProposal, *aggre
 	return nil
 }
 
+type noSkillDeletions struct{}
+
+func (noSkillDeletions) DeleteLearned(context.Context, *aggregate.SkillOwnership, *aggregate.SkillProposalRetirement, string) error {
+	return nil
+}
+
 type noSkillWriter struct{}
 
 func (noSkillWriter) Write(context.Context, enum.SkillRoot, drepo.SkillDocument, string) (drepo.SkillWritten, error) {
 	return drepo.SkillWritten{}, nil
 }
-func (noSkillWriter) Digest(drepo.SkillDocument) (string, error) { return "", nil }
+func (noSkillWriter) Render(drepo.SkillDocument) (string, string, error) { return "", "", nil }
+func (noSkillWriter) Digest(drepo.SkillDocument) (string, error)         { return "", nil }
 func (noSkillWriter) Archive(context.Context, enum.SkillRoot, string, string) error {
 	return nil
 }
+func (noSkillWriter) PrepareDelete(context.Context, enum.SkillRoot, string, string) (drepo.SkillFileDelete, error) {
+	return noSkillFileDelete{}, nil
+}
+func (noSkillWriter) PendingDeletes(context.Context, enum.SkillRoot) ([]drepo.SkillFileDelete, error) {
+	return nil, nil
+}
+
+type noSkillFileDelete struct{}
+
+func (noSkillFileDelete) Name() string { return "" }
+func (noSkillFileDelete) LiveExists(context.Context) (bool, error) {
+	return false, nil
+}
+func (noSkillFileDelete) Finish(context.Context) error  { return nil }
+func (noSkillFileDelete) Restore(context.Context) error { return nil }
 
 // oneWorkspace is the explicit single-workspace answer: no other folder holds
 // a skill. Register refuses a nil source, so a test writes the answer out.
@@ -873,6 +898,7 @@ func TestSkillsRoutesRegisterThroughTheConstructor(t *testing.T) {
 		Ownership: noSkillOwnership{},
 		Proposals: noSkillProposals{},
 		Decisions: noSkillDecisions{},
+		Deletions: noSkillDeletions{},
 		Writer:    noSkillWriter{},
 		Folders:   oneWorkspace{},
 	}
@@ -884,6 +910,10 @@ func TestSkillsRoutesRegisterThroughTheConstructor(t *testing.T) {
 	rec = do(t, h, "GET", "/api/skill-proposals", "", "")
 	if rec.Code != 200 {
 		t.Fatalf("with the ports wired the queue answered %d: %s", rec.Code, rec.Body)
+	}
+	rec = do(t, h, "GET", "/api/skill-decisions", "", "")
+	if rec.Code != 200 {
+		t.Fatalf("with the ports wired the decision audit answered %d: %s", rec.Code, rec.Body)
 	}
 	// The decision route is mounted: an unknown proposal is the handler's own
 	// 404, not the router's.
@@ -903,9 +933,11 @@ func TestSkillsRoutesRegisterThroughTheConstructor(t *testing.T) {
 	noDecisions.Decisions = nil
 	noWriter := full
 	noWriter.Writer = nil
+	noDeletions := full
+	noDeletions.Deletions = nil
 	noFolders := full
 	noFolders.Folders = nil
-	for name, partial := range map[string]httpskill.Deps{"decisions": noDecisions, "writer": noWriter, "folders": noFolders} {
+	for name, partial := range map[string]httpskill.Deps{"decisions": noDecisions, "deletions": noDeletions, "writer": noWriter, "folders": noFolders} {
 		h := newTestHandler(t, Deps{Skills: partial})
 		if rec := do(t, h, "GET", "/api/skills", "", ""); rec.Code != 404 {
 			t.Fatalf("without %s the page answered %d, want no route: %s", name, rec.Code, rec.Body)

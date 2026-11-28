@@ -872,9 +872,9 @@ func TestAgentOptionsKeepApplyOrderThroughStorage(t *testing.T) {
 	}
 }
 
-// Rooms written when picks were a {id: value} object still load — as the
-// list in id order, with no value lost.
-func TestAgentOptionsFromTheOldMapForm(t *testing.T) {
+// A stored {id: value} object is corrupt now: the room must fail loudly
+// rather than lose the unordered picks or invent an order for them.
+func TestAgentOptionsObjectFormIsCorrupt(t *testing.T) {
 	root := t.TempDir()
 	repo := NewConversationRepository(root)
 	room := newConv(t, "c_oldopts")
@@ -904,18 +904,11 @@ func TestAgentOptionsFromTheOldMapForm(t *testing.T) {
 	if err := os.WriteFile(meta, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	live, err := repo.Load(t.Context(), room.ID())
-	if err != nil {
-		t.Fatal(err)
+	_, err = repo.Load(t.Context(), room.ID())
+	if err == nil {
+		t.Fatal("object-form agentOptions loaded")
 	}
-	got := live.AgentOptions()
-	want := []string{"effort=high", "mode=build", "strict=true"}
-	if len(got) != 3 {
-		t.Fatalf("picks = %v", got)
-	}
-	for i, w := range want {
-		if got[i].ID+"="+got[i].Value != w {
-			t.Fatalf("pick %d = %v, want %s in %v", i, got[i], w, got)
-		}
+	if !strings.Contains(err.Error(), "meta corrupt") || !strings.Contains(err.Error(), "cannot unmarshal object") || !strings.Contains(err.Error(), "agentOptions") {
+		t.Fatalf("object-form error is not clear: %v", err)
 	}
 }

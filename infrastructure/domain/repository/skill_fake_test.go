@@ -3,6 +3,8 @@ package repository
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +30,9 @@ type skillProposalStore struct{ db *skillDB }
 type skillOwnershipStore struct{ db *skillDB }
 type skillDecisionStore struct{ db *skillDB }
 type skillWriter struct{ db *skillDB }
+
+var _ SkillProposals = (*skillProposalStore)(nil)
+var _ SkillWriter = (*skillWriter)(nil)
 
 func newSkillFakes() (*skillProposalStore, *skillOwnershipStore, *skillDecisionStore, *skillWriter) {
 	db := &skillDB{
@@ -103,6 +108,76 @@ func (f *skillProposalStore) Pending(_ context.Context) ([]*aggregate.SkillPropo
 			return nil, err
 		}
 		out = append(out, c)
+	}
+	return out, nil
+}
+
+// Seen mirrors the port's cooldown read: pending holds the name whatever its
+// op; a decision holds it for its op when accepted or refused while open.
+func (f *skillProposalStore) Seen(_ context.Context, name string, op enum.SkillProposalOp, since time.Time) (bool, error) {
+	for _, p := range f.db.proposals {
+		if p.Name() != name {
+			continue
+		}
+		if p.Status() == enum.SkillProposalPending {
+			return true, nil
+		}
+		superseded := strings.HasPrefix(p.DismissReason(), aggregate.SupersededReasonPrefix)
+		holds := p.Status() == enum.SkillProposalAccepted || p.DecidedOpen()
+		if p.Op() == op && !p.DecidedAt().Before(since) && !superseded && holds {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// Declined mirrors the port's refusal read: dismissals while open, newest
+// first, retirements excluded.
+func (f *skillProposalStore) Declined(_ context.Context, since time.Time, limit int) ([]*aggregate.SkillProposal, error) {
+	var out []*aggregate.SkillProposal
+	for _, p := range f.db.proposals {
+		if p.Status() != enum.SkillProposalDismissed || !p.DecidedOpen() || p.DecidedAt().Before(since) || strings.HasPrefix(p.DismissReason(), aggregate.SupersededReasonPrefix) {
+			continue
+		}
+		c, err := copySkillProposal(p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].DecidedAt().Equal(out[j].DecidedAt()) {
+			return out[i].DecidedAt().After(out[j].DecidedAt())
+		}
+		return out[i].ID() > out[j].ID()
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// Decided mirrors the audit read: decided rows newest first, capped at limit.
+func (f *skillProposalStore) Decided(_ context.Context, limit int) ([]*aggregate.SkillProposal, error) {
+	var out []*aggregate.SkillProposal
+	for _, p := range f.db.proposals {
+		if p.Status() == enum.SkillProposalPending {
+			continue
+		}
+		c, err := copySkillProposal(p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].DecidedAt().Equal(out[j].DecidedAt()) {
+			return out[i].DecidedAt().After(out[j].DecidedAt())
+		}
+		return out[i].ID() > out[j].ID()
+	})
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }
@@ -237,8 +312,14 @@ func (f *skillWriter) Write(_ context.Context, root enum.SkillRoot, doc SkillDoc
 	return written, nil
 }
 
+func (f *skillWriter) Render(doc SkillDocument) (string, string, error) {
+	rendered := renderSkillDoc(doc)
+	return rendered, valueobject.SkillDigest(rendered), nil
+}
+
 func (f *skillWriter) Digest(doc SkillDocument) (string, error) {
-	return valueobject.SkillDigest(renderSkillDoc(doc)), nil
+	_, digest, err := f.Render(doc)
+	return digest, err
 }
 
 func (f *skillWriter) Archive(_ context.Context, root enum.SkillRoot, name, expectDigest string) error {
@@ -256,6 +337,52 @@ func (f *skillWriter) Archive(_ context.Context, root enum.SkillRoot, name, expe
 	delete(f.db.files, key)
 	f.db.archived[key] = cur
 	return nil
+}
+
+type fakeSkillFileDelete struct {
+	db      *skillDB
+	key     string
+	name    string
+	content string
+}
+
+func (d *fakeSkillFileDelete) Name() string { return d.name }
+func (d *fakeSkillFileDelete) LiveExists(context.Context) (bool, error) {
+	_, ok := d.db.files[d.key]
+	return ok, nil
+}
+func (d *fakeSkillFileDelete) Finish(context.Context) error {
+	return nil
+}
+func (d *fakeSkillFileDelete) Restore(context.Context) error {
+	if _, exists := d.db.files[d.key]; exists {
+		return fmt.Errorf("the live skill file was recreated")
+	}
+	d.db.files[d.key] = d.content
+	return nil
+}
+
+func (f *skillWriter) PrepareDelete(_ context.Context, root enum.SkillRoot, name, expectDigest string) (SkillFileDelete, error) {
+	if err := learnedSkillRoot(root); err != nil {
+		return nil, err
+	}
+	key := skillKey(root, name)
+	cur, ok := f.db.files[key]
+	if !ok {
+		return nil, apperror.NewNotFoundError("the skill "+key, nil)
+	}
+	if valueobject.SkillDigest(cur) != expectDigest {
+		return nil, apperror.New(apperror.StatusConflict, "the skill "+key+" changed since it was read", nil)
+	}
+	delete(f.db.files, key)
+	return &fakeSkillFileDelete{db: f.db, key: key, name: name, content: cur}, nil
+}
+
+func (f *skillWriter) PendingDeletes(_ context.Context, root enum.SkillRoot) ([]SkillFileDelete, error) {
+	if err := learnedSkillRoot(root); err != nil {
+		return nil, err
+	}
+	return nil, nil
 }
 
 func learnedSkillRoot(root enum.SkillRoot) error {
@@ -762,5 +889,71 @@ func TestSkillFakesAreOneDatabase(t *testing.T) {
 	proposals, ownership, decisions, writer := newSkillFakes()
 	if proposals.db != ownership.db || proposals.db != decisions.db || proposals.db != writer.db {
 		t.Error("the fake port views do not share one database")
+	}
+}
+
+func TestSkillProposalStoreDecidedIsNewestFirst(t *testing.T) {
+	proposals, _, decisions, _ := newSkillFakes()
+	ctx := context.Background()
+	old := newProposal(t, "p-old", "old-skill")
+	newer := newProposal(t, "p-new", "new-skill")
+	for _, p := range []*aggregate.SkillProposal{old, newer} {
+		if err := proposals.Add(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := old.Dismiss("too narrow", skillNow(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := decisions.Commit(ctx, old, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := newer.Dismiss("not now", skillNow().Add(time.Minute), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := decisions.Commit(ctx, newer, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := proposals.Decided(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID() != "p-new" || got[1].ID() != "p-old" {
+		t.Fatalf("decided = %v, want newest first", got)
+	}
+}
+
+func TestSkillWriterDelete(t *testing.T) {
+	_, _, _, writer := newSkillFakes()
+	ctx := context.Background()
+	if _, err := writer.PrepareDelete(ctx, enum.SkillRootNusashell, "missing", "x"); skillStatus(err) != 404 {
+		t.Errorf("deleting a missing skill: %v; want a 404", err)
+	}
+	written, err := writer.Write(ctx, enum.SkillRootNusashell, skillDoc(), "")
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := writer.PrepareDelete(ctx, enum.SkillRootNusashell, "release-notes", "stale"); skillStatus(err) != 409 {
+		t.Errorf("deleting against a stale digest: %v; want a 409", err)
+	}
+	deletion, err := writer.PrepareDelete(ctx, enum.SkillRootNusashell, "release-notes", written.Digest)
+	if err != nil {
+		t.Fatalf("preparing an existing skill delete was refused: %v", err)
+	}
+	if err := deletion.Restore(ctx); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if _, ok := writer.db.files[skillKey(enum.SkillRootNusashell, "release-notes")]; !ok {
+		t.Fatal("restore did not put the file back")
+	}
+	deletion, err = writer.PrepareDelete(ctx, enum.SkillRootNusashell, "release-notes", written.Digest)
+	if err != nil {
+		t.Fatalf("preparing the delete again was refused: %v", err)
+	}
+	if err := deletion.Finish(ctx); err != nil {
+		t.Errorf("finishing an existing skill delete was refused: %v", err)
+	}
+	if _, err := writer.PrepareDelete(ctx, enum.SkillRootGlobal, "release-notes", "x"); skillStatus(err) != 400 {
+		t.Errorf("a delete in the global root: %v; want a 400", err)
 	}
 }

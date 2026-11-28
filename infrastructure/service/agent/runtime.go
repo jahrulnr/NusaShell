@@ -272,6 +272,15 @@ func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, er
 	// hang it could cause: wait_for_exit is time-capped, and a timed-out
 	// terminal is killed and released by us rather than left to the agent.
 	caps.Terminal = true
+	// auth.terminal says this client can run a terminal sign-in method itself:
+	// launch the agent's own configured program with the method's args and env
+	// as a separate argv, show it in a terminal, and re-initialize when it
+	// exits. That path is AgentRuntime.SignInCommand + AgentApp.SignIn (the
+	// /api/agents/{id}/sign-in terminal) and the Agents page already renders
+	// the method and its exact command. Without this flag an agent MUST NOT
+	// advertise a terminal method at all, so the surface we do serve was
+	// invisible to it.
+	caps.Auth.Terminal = true
 	client, err := acp.Start(ctx, acp.ClientConfig{
 		Command:      a.Command(),
 		Args:         a.Args(),

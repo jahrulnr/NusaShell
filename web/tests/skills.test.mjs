@@ -9,10 +9,16 @@ import { ApiError } from '../lib/api.js';
 import { dismissToast, state } from '../lib/store.js';
 import { Skills } from '../components/skills.js';
 import {
-  ALREADY_DECIDED, DISMISS_CONFIRM_UNKNOWN, DISMISS_GONE, DISMISS_NOT_RECORDED, DISMISS_NOT_YET, DISMISS_READS, DISMISS_SUPERSEDED,
-  LEFTOVER_ROW, MOVE_UNKNOWN, QUEUE_EMPTY, QUEUE_LOAD_FAILED, QUEUE_PAUSED, QUEUE_STILL_READING, SKILL_GONE, UNTRACKED_REASON,
-  dismissClosedHelper, dismissDraft, dismissFailure, dismissSheetCopy, dismissedNotice, proposalCount, proposalNoLongerApplies, queueReadPhase,
-  resetDismissDrafts, resetSkillsRoute, skillLabel, skillMovable, skillMoveFailure, skillsRouteState, workspaceChoices,
+  ACCEPT_BODY, ACCEPT_BUDGET, ACCEPT_UNRECORDED, ACCEPT_WHO, ACCEPT_WRITES, ALREADY_DECIDED,
+  DECIDED_EMPTY, DECIDED_FAILED, DECIDED_HEADING, DELETE_GONE, DELETE_UNKNOWN, DISMISS_CONFIRM_UNKNOWN,
+  DISMISS_GONE, DISMISS_NOT_RECORDED, DISMISS_NOT_YET, DISMISS_READS, DISMISS_SUPERSEDED,
+  LEFTOVER_ROW, MODE_NO_MODEL, MODE_READ_FAILED, MODE_SAVED, MODE_SENTENCE, MOVE_UNKNOWN,
+  QUEUE_EMPTY, QUEUE_LOAD_FAILED, QUEUE_PAUSED, QUEUE_STILL_READING,
+  READ_AGAIN, READ_FAILED, READ_GONE, READ_UNREADABLE, SKILL_GONE, UNTRACKED_REASON,
+  acceptWaitNote, acceptedNotice, decisionTitle, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deletedNotice,
+  dismissClosedHelper, dismissDraft, dismissFailure, dismissSheetCopy, dismissedNotice, modeSentence, proposalCount,
+  proposalNoLongerApplies, proposalReadLine, queueReadPhase, resetDismissDrafts, resetSkillsRoute, savedImprovement,
+  skillDeletable, skillLabel, skillMovable, skillMoveFailure, skillsRouteState, utilityAssigned, workspaceChoices,
 } from '../lib/skills.js';
 
 installDOM();
@@ -48,8 +54,18 @@ const until = async (ok, message, ms = 1000) => {
 };
 
 const button = (root, text) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
+const dialogButton = (text) => [...doc.querySelectorAll('dialog')].filter((d) => d.open)
+  .flatMap((d) => [...d.querySelectorAll('button')]).find((el) => el.textContent.trim() === text);
 const submitMove = () => doc.querySelector('form').dispatchEvent(new Ev('submit', { bubbles: true }));
 const rowOf = (name) => [...doc.querySelectorAll('li')].find((el) => el.textContent.includes(name));
+
+// Absent mode leaf and an unmounted decisions route keep existing catalog
+// tests free of the strip and the Decided section.
+const skillsApi = (table = {}) => mockApi({
+  'GET /api/settings': {},
+  'GET /api/skill-decisions': [404, { code: 'route_not_mounted', detail: 'no such route' }],
+  ...table,
+});
 
 let host;
 
@@ -106,6 +122,32 @@ test('the four labels, and a locked source stays locked', () => {
   assert.equal(skillMovable(skill({ changed: true, level: 'user' })), true);
   assert.equal(skillMovable(skill({ tracked: false })), false);
   assert.equal(skillMovable(skill({ source: 'workspace', level: 'agent', tracked: true })), false);
+  assert.equal(skillDeletable(skill()), true);
+  assert.equal(skillDeletable(skill({ tracked: false })), true);
+  assert.equal(skillDeletable(skill({ source: 'builtin' })), false);
+  assert.equal(skillDeletable(skill({ source: 'global' })), false);
+  assert.equal(skillDeletable(skill({ source: 'workspace' })), false);
+  assert.equal(modeSentence('off'), MODE_SENTENCE.off);
+  assert.equal(modeSentence('observe'), MODE_SENTENCE.observe);
+  assert.equal(modeSentence('suggest'), MODE_SENTENCE.suggest);
+  assert.equal(savedImprovement({ skills: { improvement: 'suggest' } }), 'suggest');
+  assert.equal(savedImprovement({}), '');
+  assert.equal(utilityAssigned({ models: { utility: { model: 'm' } } }), true);
+  assert.equal(utilityAssigned({ models: { utility: { model: '' } } }), false);
+  assert.equal(decisionTitle({ decision: 'accepted', name: 'a' }), 'Accepted a');
+  assert.equal(decisionTitle({ decision: 'dismissed', name: 'b' }), 'Dismissed b');
+  assert.equal(deleteConfirmTitle('x'), 'Delete x?');
+  assert.match(deleteConfirmBody('x'), /file and the record of who may change it/);
+  assert.equal(deletedNotice('x'), 'Deleted x.');
+  const gone = deleteFailure(new ApiError(404, 'not_found', 'gone'));
+  assert.equal(gone.kind, 'gone');
+  assert.equal(gone.message, DELETE_GONE);
+  const unknown = deleteFailure(new ApiError(0, 'network', 'down'));
+  assert.equal(unknown.kind, 'unknown');
+  assert.equal(unknown.message, DELETE_UNKNOWN);
+  const refused = deleteFailure(new ApiError(400, 'invalid_argument', 'a builtin skill cannot be deleted'));
+  assert.equal(refused.kind, 'refused');
+  assert.equal(refused.message, 'a builtin skill cannot be deleted');
 });
 
 test('both move 404s are one sentence, and a 409 keeps the server\'s words', () => {
@@ -141,7 +183,7 @@ test('Skills sits under Memory in the settings nav', () => {
 });
 
 test('the list shows each state, the path, the counts, and no proposal action', async () => {
-  mockApi({
+  skillsApi({
     'GET /api/skills': page([
       skill({ pending: 2, pendingStale: 1 }),
       skill({ name: 'hand-edit', description: 'Edited locally', path: '/data/skills/hand-edit/SKILL.md', level: 'user', changed: true, changedCause: "the loop wrote this skill's file, but the decision was not recorded" }),
@@ -169,6 +211,11 @@ test('the list shows each state, the path, the counts, and no proposal action', 
   const loose = rowOf('loose-note');
   assert.equal(loose.textContent.includes(UNTRACKED_REASON), true);
   assert.equal(button(loose, 'Change'), undefined);
+  assert.ok(button(loose, 'Delete'), 'a learned row offers Delete');
+  assert.ok(button(rowOf('hand-edit'), 'Delete'));
+  assert.equal(button(rowOf('coding-workflow'), 'Delete'), undefined);
+  assert.equal(button(rowOf('shared'), 'Delete'), undefined);
+  assert.equal(button(rowOf('ws-skill'), 'Delete'), undefined);
   assert.match(body, /3 proposals waiting\. 1 can no longer be accepted\./);
   assert.match(body, /2 proposals waiting\. 1 can no longer be accepted\./);
   assert.match(body, /the name "gone" is still owned by the loop/);
@@ -178,12 +225,13 @@ test('the list shows each state, the path, the counts, and no proposal action', 
   assert.ok(button(rowOf('hand-edit'), 'Change'));
   const controls = [...doc.querySelectorAll('button, a')].map((el) => (el.textContent || '') + (el.getAttribute('href') || ''));
   assert.equal(controls.some((text) => /accept|dismiss|reject|proposal/i.test(text)), false);
+  assert.equal(body.includes(DECIDED_HEADING), false, 'an unmounted decisions route still showed Decided');
 });
 
 test('a changed row shows changedCause, and an empty cause adds no label', async () => {
   const wrote = "the loop wrote this skill's file, but the decision was not recorded";
   const drifted = "the skill's file changed since its row was written";
-  mockApi({
+  skillsApi({
     'GET /api/skills': page([
       skill({ name: 'quiet', level: 'user', changed: false, changedCause: '' }),
       skill({ name: 'blank', level: 'agent', changed: true, changedCause: '   ' }),
@@ -211,7 +259,7 @@ test('a changed row shows changedCause, and an empty cause adds no label', async
 
 test('a level move sends the digest the page showed', async () => {
   let level = 'agent';
-  mockApi({
+  skillsApi({
     'GET /api/skills': () => page([skill({ level })]),
     'POST /api/skills/': (call) => { level = call.body.level; return [204, null]; },
   });
@@ -235,7 +283,7 @@ test('a level move sends the digest the page showed', async () => {
 });
 
 test('a move uses the workspace the list was read with', async () => {
-  mockApi({
+  skillsApi({
     'GET /api/skills': page([skill()]),
     'POST /api/skills/': [204, null],
   });
@@ -260,7 +308,7 @@ test('a move uses the workspace the list was read with', async () => {
 
 test('a 409 is the server\'s sentence, and the next decision sees the new digest', async () => {
   let digest = 'd1';
-  mockApi({
+  skillsApi({
     'GET /api/skills': () => page([skill({ digest })]),
     'POST /api/skills/': () => {
       digest = 'd2';
@@ -289,7 +337,7 @@ test('a 404 from either cause is the one sentence, not the server\'s two', async
   ];
   for (const detail of details) {
     if (host) render(null, host);
-    mockApi({
+    skillsApi({
       'GET /api/skills': page([skill()]),
       'POST /api/skills/': [404, { code: 'not_found', detail }],
     });
@@ -308,7 +356,7 @@ test('a 404 from either cause is the one sentence, not the server\'s two', async
 
 test('a slow list must not replace the workspace the owner picked', async () => {
   let release;
-  mockApi({
+  skillsApi({
     'GET /api/skills': (call) => {
       if (call.url.includes('workspace=')) return page([skill({ name: 'ws-skill', source: 'workspace', level: 'user', tracked: false })]);
       return new Promise((resolve) => { release = () => resolve(page([skill({ name: 'late-skill' })])); });
@@ -327,11 +375,11 @@ test('a slow list must not replace the workspace the owner picked', async () => 
 });
 
 test('an empty catalog and a failed read stay different', async () => {
-  mockApi({ 'GET /api/skills': page([]) });
+  skillsApi({ 'GET /api/skills': page([]) });
   mount();
   await until(() => doc.body.textContent.includes('No skills in this list'), 'the empty list did not say so');
   render(null, host);
-  mockApi({ 'GET /api/skills': [500, { code: 'internal', detail: 'the catalog could not be read' }] });
+  skillsApi({ 'GET /api/skills': [500, { code: 'internal', detail: 'the catalog could not be read' }] });
   mount();
   await until(() => doc.body.textContent.includes('the catalog could not be read'), 'the failure was not shown');
   assert.equal(doc.body.textContent.includes('No skills in this list'), false);
@@ -347,7 +395,7 @@ function mountSettings() {
 }
 
 test('a server without the skills route shows neither the section nor its nav entry', async () => {
-  mockApi({ 'GET /api/skills': [404, { code: 'not_found', detail: 'no such route' }] });
+  skillsApi({ 'GET /api/skills': [404, { code: 'route_not_mounted', detail: 'no such route' }] });
   mountSettings();
   await until(() => skillsRouteState() === 'missing', 'the probe did not settle on missing');
   await until(() => state.route.section === 'providers', 'the dead link did not move to the first section');
@@ -358,7 +406,7 @@ test('a server without the skills route shows neither the section nor its nav en
 
 test('the nav has no Skills row until the route has answered', async () => {
   let answer;
-  mockApi({ 'GET /api/skills': () => new Promise((resolve) => { answer = () => resolve(page([skill()])); }) });
+  skillsApi({ 'GET /api/skills': () => new Promise((resolve) => { answer = () => resolve(page([skill()])); }) });
   state.route = { view: 'settings', section: 'providers' };
   host = doc.createElement('div');
   doc.body.appendChild(host);
@@ -372,7 +420,7 @@ test('the nav has no Skills row until the route has answered', async () => {
 });
 
 test('a direct link to skills on a server without it lands on the first settings section', async () => {
-  mockApi({ 'GET /api/skills': [404, { code: 'not_found', detail: 'no such route' }] });
+  skillsApi({ 'GET /api/skills': [404, { code: 'route_not_mounted', detail: 'no such route' }] });
   mountSettings();
   await until(() => state.route.section === 'providers', 'the dead link stayed on skills');
   assert.equal(location.hash, '#/settings/providers');
@@ -381,7 +429,7 @@ test('a direct link to skills on a server without it lands on the first settings
 });
 
 test('a skills read that fails for another reason stays an error with Retry', async () => {
-  mockApi({ 'GET /api/skills': [500, { code: 'internal', detail: 'the catalog could not be read' }] });
+  skillsApi({ 'GET /api/skills': [500, { code: 'internal', detail: 'the catalog could not be read' }] });
   mountSettings();
   await until(() => doc.body.textContent.includes('Could not load skills') && button(doc.body, 'Retry'), 'the failed read did not stay on the page');
   await until(() => skillsNavLink(), 'the nav did not offer Skills for a route that answered');
@@ -399,7 +447,7 @@ test('a move with no answer is the unknown outcome, not a failure', () => {
 
 test('a level move that gets no answer says the result is not known, and a reload shows the server\'s level', async () => {
   let level = 'agent';
-  mockApi({
+  skillsApi({
     'GET /api/skills': () => page([skill({ level })]),
     'POST /api/skills/': () => { throw new TypeError('Failed to fetch'); },
   });
@@ -430,7 +478,7 @@ test('a level move that gets no answer says the result is not known, and a reloa
 
 test('a reload that gets no answer keeps the unknown outcome on the page', async () => {
   let reading = false;
-  mockApi({
+  skillsApi({
     'GET /api/skills': () => { if (reading) throw new TypeError('Failed to fetch'); return page([skill()]); },
     'POST /api/skills/': () => { throw new TypeError('Failed to fetch'); },
   });
@@ -461,7 +509,7 @@ test('a gateway 502 or 504 on a move is the unknown outcome too, unless our own 
 });
 
 test('a level move that a gateway answers with 504 says the result is not known, with the reload offered', async () => {
-  mockApi({
+  skillsApi({
     'GET /api/skills': () => page([skill()]),
     'POST /api/skills/': [504, null],
   });
@@ -479,7 +527,7 @@ test('a level move that a gateway answers with 504 says the result is not known,
 });
 
 test('a level move that our own problem document answers with 502 is a plain failure, and the list is read again', async () => {
-  mockApi({
+  skillsApi({
     'GET /api/skills': () => page([skill()]),
     'POST /api/skills/': [502, { code: 'write_failed', detail: 'the change was not saved' }],
   });
@@ -552,7 +600,7 @@ test('a dismiss answer is the matrix sentence, and a dropped connection is not a
 });
 
 test('an empty queue says nothing is waiting, and it has no dismiss and no accept', async () => {
-  mockApi({
+  skillsApi({
     'GET /api/skills': page([]),
     'GET /api/skill-proposals': { data: [] },
   });
@@ -564,7 +612,7 @@ test('an empty queue says nothing is waiting, and it has no dismiss and no accep
 });
 
 test('a slow queue shows its skeleton while the skills list is already on the page', async () => {
-  mockApi({
+  skillsApi({
     'GET /api/skills': page([skill()]),
     'GET /api/skill-proposals': () => new Promise(() => {}),
   });
@@ -582,7 +630,7 @@ test('a slow queue shows its skeleton while the skills list is already on the pa
 
 test('a queue that fails to load says so, and Retry reads it again', async () => {
   let reads = 0;
-  mockApi({
+  skillsApi({
     'GET /api/skills': page([skill()]),
     'GET /api/skill-proposals': () => {
       reads += 1;
@@ -599,7 +647,7 @@ test('a queue that fails to load says so, and Retry reads it again', async () =>
 });
 
 test('a proposal that is not open shows its cause and can only be dismissed', async () => {
-  mockApi({
+  skillsApi({
     'GET /api/skills': page([skill({ name: 'fresh-idea', pending: 1 })], { pending: 2, pendingStale: 1 }),
     'GET /api/skill-proposals': {
       data: [
@@ -623,7 +671,7 @@ test('a proposal that is not open shows its cause and can only be dismissed', as
 });
 
 test('an open proposal needs a reason, and a reason the loop reserves is reworded', async () => {
-  mockApi({
+  skillsApi({
     'GET /api/skills': page([skill({ name: 'fresh-idea' })], { pending: 3, pendingStale: 0 }),
     'GET /api/skill-proposals': { data: [proposal()] },
     'POST /api/skill-proposals/': [400, { code: 'bad_request', detail: 'a dismissal may not open with "superseded:", the reason the pass writes for the proposals it retires' }],
@@ -649,7 +697,7 @@ test('an open proposal needs a reason, and a reason the loop reserves is reworde
 
 test('a dismiss the server already recorded is finished, without an error', async () => {
   let rows = [proposal()];
-  mockApi({
+  skillsApi({
     'GET /api/skills': page([skill({ name: 'fresh-idea' })]),
     'GET /api/skill-proposals': () => ({ data: rows }),
     'POST /api/skill-proposals/': () => {
@@ -674,9 +722,10 @@ test('a dismiss the server already recorded is finished, without an error', asyn
 test('a dismiss that gets no answer reloads, and a row that remains was not dismissed yet', async () => {
   let reads = 0;
   let release;
-  mockApi({
+  skillsApi({
     'GET /api/skills': page([skill({ name: 'fresh-idea' })]),
-    'GET /api/skill-proposals': () => {
+    'GET /api/skill-proposals': (call) => {
+      if (String(call.url).includes('/skill-proposals/')) return { id: 'sprop_open' };
       reads += 1;
       if (reads > 1) return new Promise((resolve) => { release = () => resolve({ data: [proposal()] }); });
       return { data: [proposal()] };
@@ -702,9 +751,10 @@ test('a dismiss that gets no answer reloads, and a row that remains was not dism
 test('a dismiss that gets no answer, and whose row is gone, was recorded', async () => {
   let reads = 0;
   let release;
-  mockApi({
+  skillsApi({
     'GET /api/skills': page([skill()]),
-    'GET /api/skill-proposals': () => {
+    'GET /api/skill-proposals': (call) => {
+      if (String(call.url).includes('/skill-proposals/')) return { id: 'sprop_open' };
       reads += 1;
       if (reads > 1) return new Promise((resolve) => { release = () => resolve({ data: [] }); });
       return { data: [proposal()] };
@@ -726,7 +776,7 @@ test('a dismiss that gets no answer, and whose row is gone, was recorded', async
 });
 
 test('a lapsed session keeps the dismiss reason and opens the sheet again, without sending it', async () => {
-  mockApi({
+  skillsApi({
     'GET /api/skills': page([]),
     'GET /api/skill-proposals': { data: [proposal()] },
     'POST /api/skill-proposals/': [401, { code: 'unauthenticated', detail: 'sign in' }],
@@ -750,4 +800,494 @@ test('a lapsed session keeps the dismiss reason and opens the sheet again, witho
     return field && (field.value === 'keep this' || field.getAttribute('value') === 'keep this');
   }, 'the sheet did not open again with the reason');
   assert.equal(calls.filter((call) => call.method === 'POST').length, 1, 'the page sent the dismissal on its own');
+});
+
+const FILE = '---\nname: fresh-idea\n---\nDo the thing.\n';
+const readDoc = (over = {}) => ({
+  id: 'sprop_open', op: 'create', kind: 'method', name: 'fresh-idea', target: '',
+  root: 'nusashell', level: 'agent', description: 'Use when starting a fresh idea',
+  file: FILE, digest: 'dig-1', evidence: { kind: 'repeat', quote: 'seen in the read' },
+  reason: 'the owner asked twice', open: true, staleCause: '', unreadable: false,
+  ...over,
+});
+const routeProposals = (list, read) => (call) => (
+  String(call.url).includes('/skill-proposals/') ? (typeof read === 'function' ? read(call) : read) : (typeof list === 'function' ? list(call) : list)
+);
+const panel = () => doc.querySelector('[id="proposal-panel"]');
+const acceptButton = () => button(doc.body, 'Accept') || button(doc.body, 'Accepting…');
+const openRow = async (name = 'fresh-idea') => {
+  await until(() => rowOf(name) && button(rowOf(name), 'Dismiss'), 'the proposal was not listed');
+  button(rowOf(name), 'Dismiss').click();
+};
+
+test('the proposal read uses the queue clock and names the accept outcome', () => {
+  assert.equal(proposalReadLine('quiet'), '');
+  assert.equal(proposalReadLine('skeleton'), '');
+  assert.equal(proposalReadLine('noted'), 'Reading the proposal.');
+  assert.equal(proposalReadLine('retry'), 'Still reading the proposal.');
+  assert.equal(proposalReadLine('gave-up'), READ_FAILED);
+  assert.equal(acceptWaitNote(9999), '');
+  assert.equal(acceptWaitNote(10000), 'Still writing. The file may already be on disk.');
+  assert.equal(acceptedNotice('fresh-idea', 'agent'), 'Accepted fresh-idea. The loop may change it from now on.');
+  assert.equal(acceptedNotice('fresh-idea', 'user'), 'Accepted fresh-idea. It stays yours; the loop may not change it.');
+});
+
+test('Accept is absent until the whole file is on screen, then a create can choose who changes it', async () => {
+  let release;
+  let rows = [proposal()];
+  let decided = false;
+  skillsApi({
+    'GET /api/skills': () => page(decided ? [skill({ name: 'written-skill', level: 'user' })] : []),
+    'GET /api/skill-proposals': routeProposals(
+      () => ({ data: rows }),
+      () => new Promise((resolve) => { release = () => resolve(readDoc()); }),
+    ),
+    'POST /api/skill-proposals/': () => { rows = []; decided = true; return [204, null]; },
+  });
+  mount();
+  await until(() => rowOf('fresh-idea') && button(rowOf('fresh-idea'), 'Dismiss'), 'the proposal was not listed');
+  assert.equal(acceptButton(), undefined, 'Accept was on the row');
+  button(rowOf('fresh-idea'), 'Dismiss').click();
+  await until(() => doc.querySelector('textarea'), 'the panel did not open');
+  assert.equal(acceptButton(), undefined, 'Accept was offered before the file');
+  assert.equal(doc.body.textContent.includes(FILE), false);
+  release();
+  await until(() => acceptButton(), 'Accept did not appear with the file');
+  assert.equal(doc.body.textContent.includes(FILE), true, 'the file was not on screen with Accept');
+  assert.equal(doc.body.textContent.includes(ACCEPT_BODY), true);
+  assert.equal(doc.body.textContent.includes(ACCEPT_WRITES), true);
+  assert.equal(doc.body.textContent.includes('New skill'), true);
+  assert.equal(doc.body.textContent.includes('root nusashell · level agent · method'), true);
+  assert.equal(doc.body.textContent.includes(ACCEPT_WHO), true);
+  assert.equal(doc.body.textContent.includes('The loop (agent)'), true);
+  assert.equal(doc.querySelector('input[value="agent"]').hasAttribute('checked'), true, 'the loop was not the preselected choice');
+  assert.equal(doc.querySelector('pre')?.getAttribute('tabindex'), '0', 'the file block cannot be scrolled from the keyboard');
+  doc.querySelector('input[value="user"]').dispatchEvent(new Ev('change', { bubbles: true }));
+  await until(() => doc.body.textContent.includes('root nusashell · level user · method'), 'the header did not follow the choice');
+  acceptButton().click();
+  await until(() => calls.some((call) => call.method === 'POST'), 'accept was not sent');
+  assert.deepEqual(calls.find((call) => call.method === 'POST').body, { action: 'accept', digest: 'dig-1', level: 'user' });
+  await until(() => state.toasts[0]?.message === acceptedNotice('fresh-idea', 'user'), 'the toast did not name the skill and who may change it');
+  await until(() => !queueOf().textContent.includes('fresh-idea'), 'the accepted proposal stayed in the queue');
+  await until(() => doc.body.textContent.includes('written-skill'), 'the catalog was not reloaded');
+});
+
+test('a patch accept sends the digest and no level choice', async () => {
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals(
+      { data: [proposal({ op: 'patch', target: 'release-notes' })] },
+      readDoc({ op: 'patch', target: 'release-notes', digest: 'dig-patch' }),
+    ),
+    'POST /api/skill-proposals/': [204, null],
+  });
+  mount();
+  await openRow();
+  await until(() => acceptButton(), 'Accept did not appear');
+  assert.equal(doc.body.textContent.includes('Change to release-notes'), true);
+  assert.equal(doc.body.textContent.includes(ACCEPT_WHO), false, 'a patch offered the level choice');
+  acceptButton().click();
+  await until(() => calls.some((call) => call.method === 'POST'), 'accept was not sent');
+  assert.deepEqual(calls.find((call) => call.method === 'POST').body, { action: 'accept', digest: 'dig-patch' });
+  await until(() => state.toasts[0]?.message === acceptedNotice('fresh-idea', 'agent'), 'the toast did not keep the loop as the one who may change it');
+});
+
+test('a rejected accept keeps the row, says why, and will not send the digest again until the file is back', async () => {
+  let reads = 0;
+  let release;
+  let posts = 0;
+  const rows = [proposal()];
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals(
+      () => ({ data: rows }),
+      () => {
+        reads += 1;
+        if (reads === 1) return readDoc({ file: 'ONE\n', digest: 'dig-1' });
+        return new Promise((resolve) => { release = () => resolve(readDoc({ file: 'TWO\n', digest: 'dig-2' })); });
+      },
+    ),
+    'POST /api/skill-proposals/': (call) => {
+      posts += 1;
+      if (posts === 1) return [409, { code: 'conflict', detail: 'the digest no longer matches' }];
+      rows.length = 0;
+      assert.equal(call.body.digest, 'dig-2');
+      return [204, null];
+    },
+  });
+  mount();
+  await openRow();
+  await until(() => doc.body.textContent.includes('ONE\n') && acceptButton(), 'the first file was not shown');
+  acceptButton().click();
+  await until(() => doc.body.textContent.includes('the digest no longer matches'), 'the server sentence was dropped');
+  await until(() => doc.body.textContent.includes(READ_AGAIN), 'the panel did not say to read it again');
+  assert.equal(acceptButton(), undefined, 'Accept stayed up on a digest the owner has not seen');
+  assert.equal(doc.body.textContent.includes('ONE\n'), true, 'the file the owner already read was taken away');
+  assert.ok(rowOf('fresh-idea'), 'the row left on a 409');
+  release();
+  await until(() => doc.body.textContent.includes('TWO\n') && acceptButton(), 'Accept did not return with the new file');
+  acceptButton().click();
+  await until(() => state.toasts[0]?.message === acceptedNotice('fresh-idea', 'agent'), 'the second accept was not recorded');
+});
+
+test('a budget conflict shows the overage number and leaves the proposal', async () => {
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals({ data: [proposal()] }, readDoc()),
+    'POST /api/skill-proposals/': [409, { code: 'conflict', detail: 'over by 1,234 bytes', overage: 1234 }],
+  });
+  mount();
+  await openRow();
+  await until(() => acceptButton(), 'Accept did not appear');
+  acceptButton().click();
+  await until(() => doc.body.textContent.includes('1234'), 'the overage number was not shown');
+  assert.equal(doc.body.textContent.includes(ACCEPT_BUDGET), true);
+  assert.equal(doc.body.textContent.includes(FILE), true, 'the file left the screen');
+  assert.ok(acceptButton(), 'Accept was removed after nothing was written');
+  assert.ok(rowOf('fresh-idea'), 'the row left');
+});
+
+test('a written file whose decision was not recorded stays open so Accept can finish it', async () => {
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals({ data: [proposal()] }, readDoc()),
+    'POST /api/skill-proposals/': [500, { code: 'internal', detail: 'the decision row failed' }],
+  });
+  mount();
+  await openRow();
+  await until(() => acceptButton(), 'Accept did not appear');
+  acceptButton().click();
+  await until(() => doc.body.textContent.includes(ACCEPT_UNRECORDED), 'the panel did not say the file was written');
+  assert.equal(doc.body.textContent.includes(FILE), true, 'the body the owner read was taken away');
+  assert.ok(acceptButton(), 'Accept was gone, so the decision cannot be finished');
+  assert.ok(rowOf('fresh-idea'));
+  assert.equal(state.toasts.some((t) => t.message?.startsWith('Accepted')), false);
+});
+
+test('an unreadable proposal shows the cause, no file, and Dismiss only', async () => {
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals(
+      { data: [proposal()] },
+      readDoc({ unreadable: true, unreadableCause: 'the renderer stopped', file: undefined, digest: undefined }),
+    ),
+  });
+  mount();
+  await openRow();
+  await until(() => doc.body.textContent.includes(READ_UNREADABLE), 'the unreadable state was not shown');
+  assert.equal(doc.body.textContent.includes('the renderer stopped'), true);
+  assert.equal(doc.body.textContent.includes(FILE), false, 'an unreadable proposal showed a file');
+  assert.equal(acceptButton(), undefined, 'Accept was offered for a file that was not rendered');
+  assert.ok(doc.querySelector('textarea'), 'Dismiss was removed');
+});
+
+test('a missing proposal closes the panel and leaves the queue', async () => {
+  let missing = false;
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals(
+      () => ({ data: missing ? [] : [proposal()] }),
+      () => { missing = true; return [404, { code: 'not_found', detail: 'no such route' }]; },
+    ),
+  });
+  mount();
+  await openRow();
+  await until(() => doc.body.textContent.includes(READ_GONE), 'the missing proposal was not said');
+  await until(() => !panel(), 'the panel stayed open');
+  await until(() => !rowOf('fresh-idea'), 'the row stayed in the queue');
+  assert.equal(doc.body.textContent.includes('Who may change each skill'), true, 'a missing proposal hid the Skills page');
+  assert.equal(skillsRouteState(), 'offered');
+});
+
+test('a read the server has not mounted is the same absent Skills page, not a missing proposal', async () => {
+  skillsApi({
+    'GET /api/skills': page([skill()]),
+    'GET /api/skill-proposals': routeProposals(
+      { data: [proposal()] },
+      [404, { code: 'route_not_mounted', detail: 'no such route' }],
+    ),
+  });
+  mountSettings();
+  await until(() => doc.body.textContent.includes('Who may change each skill'), 'the page did not open');
+  await openRow();
+  await until(() => skillsRouteState() === 'missing', 'the unmounted read did not take the skills route down');
+  await until(() => state.route.section === 'providers', 'the page stayed on Skills');
+  assert.equal(skillsNavLink(), false);
+  assert.equal(doc.body.textContent.includes('Who may change each skill'), false);
+  assert.equal(doc.body.textContent.includes(READ_GONE), false, 'an unmounted route was told as a missing proposal');
+  assert.equal(doc.body.textContent.includes('Could not load skills'), false);
+});
+
+test('Escape closes the panel and returns focus to the row', async () => {
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals({ data: [proposal()] }, readDoc()),
+  });
+  mount();
+  await openRow();
+  const opener = button(rowOf('fresh-idea'), 'Dismiss');
+  await until(() => panel() && doc.activeElement === panel(), 'focus did not move into the panel');
+  const ev = new Ev('keydown');
+  ev.key = 'Escape';
+  doc.dispatchEvent(ev);
+  await until(() => !panel(), 'Escape left the panel open');
+  assert.equal(doc.activeElement, opener, 'focus did not return to the row');
+});
+
+test('a failed read says why and Retry reads it again', async () => {
+  let reads = 0;
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals(
+      { data: [proposal()] },
+      () => {
+        reads += 1;
+        if (reads === 1) return [500, { code: 'internal', detail: 'the renderer did not answer' }];
+        return readDoc();
+      },
+    ),
+  });
+  mount();
+  await openRow();
+  await until(() => doc.body.textContent.includes(READ_FAILED), 'the failed read was not shown');
+  assert.equal(doc.body.textContent.includes('the renderer did not answer'), true);
+  assert.equal(acceptButton(), undefined);
+  button(panel(), 'Retry').click();
+  await until(() => acceptButton() && doc.body.textContent.includes(FILE), 'Retry did not show the file');
+});
+
+test('a slow read shows the skeleton and no Accept', async () => {
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals({ data: [proposal()] }, () => new Promise(() => {})),
+  });
+  mount();
+  await openRow();
+  await until(() => panel()?.querySelector('.skeleton'), 'the slow read did not show a skeleton', 2000);
+  assert.equal(acceptButton(), undefined, 'Accept was offered while the file was still being read');
+  assert.equal(doc.body.textContent.includes(FILE), false);
+});
+
+test('a proposal that is no longer open says so and offers Dismiss only', async () => {
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals(
+      { data: [proposal()] },
+      [409, { code: 'conflict', detail: 'the target moved' }],
+    ),
+  });
+  mount();
+  await openRow();
+  await until(() => doc.body.textContent.includes('No longer applies: the target moved'), 'the stale read was not shown');
+  assert.equal(acceptButton(), undefined, 'Accept was offered for a proposal that is no longer open');
+  assert.equal(doc.body.textContent.includes(FILE), false);
+  assert.ok(doc.querySelector('textarea'), 'Dismiss was removed');
+  assert.ok(rowOf('fresh-idea'), 'the row left the queue');
+});
+
+test('the mode strip shows the saved value, its sentence, and the restart line', async () => {
+  skillsApi({
+    'GET /api/settings': { skills: { improvement: 'suggest' }, models: { utility: { model: 'm' } } },
+    'GET /api/skills': page([skill()]),
+  });
+  mount();
+  await until(() => doc.body.textContent.includes(MODE_SENTENCE.suggest), 'the mode sentence was missing');
+  assert.match(doc.body.textContent, new RegExp(MODE_SAVED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.equal(doc.body.textContent.includes(MODE_NO_MODEL), false);
+  const selected = [...doc.querySelectorAll('[role="radio"]')].find((el) => el.getAttribute('aria-checked') === 'true');
+  assert.equal(selected?.textContent, 'Suggest');
+});
+
+test('suggest without a utility model says no proposal can be generated', async () => {
+  skillsApi({
+    'GET /api/settings': { skills: { improvement: 'suggest' }, models: { utility: { model: '' } } },
+    'GET /api/skills': page([]),
+  });
+  mount();
+  await until(() => doc.body.textContent.includes(MODE_NO_MODEL), 'the missing-model line was absent');
+  assert.equal(doc.body.textContent.includes(MODE_SENTENCE.off), false);
+});
+
+test('off and observe do not blame a missing utility model', async () => {
+  skillsApi({
+    'GET /api/settings': { skills: { improvement: 'off' }, models: { utility: { model: '' } } },
+    'GET /api/skills': page([]),
+  });
+  mount();
+  await until(() => doc.body.textContent.includes(MODE_SENTENCE.off), 'off sentence missing');
+  assert.equal(doc.body.textContent.includes(MODE_NO_MODEL), false);
+});
+
+test('an absent skills.improvement leaf hides the mode strip', async () => {
+  skillsApi({
+    'GET /api/settings': { models: { utility: { model: 'm' } } },
+    'GET /api/skills': page([skill()]),
+  });
+  mount();
+  await until(() => rowOf('release-notes'), 'list missing');
+  assert.equal(doc.body.textContent.includes('Skill improvement'), false);
+  assert.equal(doc.body.textContent.includes(MODE_SAVED), false);
+});
+
+test('a failed settings read shows Retry and keeps the control away', async () => {
+  skillsApi({
+    'GET /api/settings': [500, { code: 'internal', detail: 'settings down' }],
+    'GET /api/skills': page([]),
+  });
+  mount();
+  await until(() => doc.body.textContent.includes(MODE_READ_FAILED), 'read failure missing');
+  assert.equal(doc.querySelector('[role="radiogroup"][aria-label="Skill improvement mode"]'), null);
+  assert.ok(button(doc.body, 'Retry'));
+});
+
+test('choosing a mode writes skills.improvement and keeps the restart sentence', async () => {
+  let saved = 'observe';
+  skillsApi({
+    'GET /api/settings': () => ({ skills: { improvement: saved }, models: { utility: { model: 'm' } } }),
+    'PATCH /api/settings': (call) => {
+      saved = call.body.values['skills.improvement'];
+      return { skills: { improvement: saved }, models: { utility: { model: 'm' } } };
+    },
+    'GET /api/skills': page([]),
+  });
+  mount();
+  await until(() => button(doc.body, 'Suggest'), 'mode control missing');
+  button(doc.body, 'Suggest').click();
+  await until(() => calls.some((c) => c.method === 'PATCH'), 'no settings write');
+  const patch = calls.find((c) => c.method === 'PATCH');
+  assert.deepEqual(patch.body, { values: { 'skills.improvement': 'suggest' } });
+  await until(() => state.toasts[0]?.message === MODE_SAVED, 'restart toast missing');
+  assert.equal(doc.querySelector('[role="radiogroup"] [aria-checked="true"]')?.textContent, 'Suggest');
+});
+
+test('a refused mode write keeps the previous value and the server sentence', async () => {
+  skillsApi({
+    'GET /api/settings': { skills: { improvement: 'observe' }, models: { utility: { model: 'm' } } },
+    'PATCH /api/settings': [400, { code: 'invalid_argument', detail: 'skills.improvement' }],
+    'GET /api/skills': page([]),
+  });
+  mount();
+  await until(() => button(doc.body, 'Off'), 'mode control missing');
+  button(doc.body, 'Off').click();
+  await until(() => doc.body.textContent.includes('skills.improvement'), 'refusal sentence missing');
+  assert.equal(doc.querySelector('[role="radiogroup"] [aria-checked="true"]')?.textContent, 'Observe');
+});
+
+test('Delete asks once, names both losses, and removes the row on 204', async () => {
+  let items = [
+    skill(),
+    skill({ name: 'other', digest: 'd2', path: '/data/skills/other/SKILL.md', description: 'Another learned skill' }),
+  ];
+  skillsApi({
+    'GET /api/skills': () => page(items),
+    'DELETE /api/skills/': () => { items = items.filter((r) => r.name !== 'release-notes'); return [204, null]; },
+  });
+  mount();
+  await until(() => rowOf('release-notes') && button(rowOf('release-notes'), 'Delete'), 'Delete missing');
+  button(rowOf('release-notes'), 'Delete').click();
+  await until(() => doc.body.textContent.includes(deleteConfirmTitle('release-notes')), 'confirm missing');
+  assert.match(doc.body.textContent, /file and the record of who may change it/);
+  assert.match(doc.body.textContent, /Other skills and the proposals queue are untouched/);
+  assert.ok(dialogButton('Keep'));
+  dialogButton('Delete').click();
+  await until(() => calls.some((c) => c.method === 'DELETE'), 'delete not sent');
+  const del = calls.find((c) => c.method === 'DELETE');
+  assert.equal(del.url, '/api/skills/release-notes');
+  assert.deepEqual(del.body, { digest: 'd1' });
+  await until(() => state.toasts.some((t) => t.message === 'Deleted release-notes.') && rowOf('other') && !rowOf('release-notes'), 'row did not leave without reload');
+});
+
+test('a 404 delete treats the skill as already gone', async () => {
+  skillsApi({
+    'GET /api/skills': page([skill()]),
+    'DELETE /api/skills/': [404, { code: 'not_found', detail: 'unknown' }],
+  });
+  mount();
+  await until(() => rowOf('release-notes') && button(rowOf('release-notes'), 'Delete'), 'Delete missing');
+  button(rowOf('release-notes'), 'Delete').click();
+  await until(() => dialogButton('Keep'), 'confirm missing');
+  dialogButton('Delete').click();
+  await until(() => !rowOf('release-notes'), '404 did not remove the row');
+  assert.equal(state.toasts[0]?.message, DELETE_GONE);
+});
+
+test('a refused delete keeps the row and the server sentence', async () => {
+  skillsApi({
+    'GET /api/skills': page([skill()]),
+    'DELETE /api/skills/': [400, { code: 'invalid_argument', detail: 'a builtin skill cannot be deleted' }],
+  });
+  mount();
+  await until(() => rowOf('release-notes') && button(rowOf('release-notes'), 'Delete'), 'Delete missing');
+  button(rowOf('release-notes'), 'Delete').click();
+  await until(() => dialogButton('Keep'), 'confirm missing');
+  dialogButton('Delete').click();
+  await until(() => doc.body.textContent.includes('a builtin skill cannot be deleted'), 'refusal missing');
+  assert.ok(rowOf('release-notes'), 'row left after a refusal');
+});
+
+test('a delete with no answer keeps the row and says the result is unknown', async () => {
+  skillsApi({
+    'GET /api/skills': page([skill()]),
+    'DELETE /api/skills/': () => { throw new TypeError('Failed to fetch'); },
+  });
+  mount();
+  await until(() => rowOf('release-notes') && button(rowOf('release-notes'), 'Delete'), 'Delete missing');
+  button(rowOf('release-notes'), 'Delete').click();
+  await until(() => dialogButton('Keep'), 'confirm missing');
+  dialogButton('Delete').click();
+  await until(() => doc.body.textContent.includes(DELETE_UNKNOWN), 'unknown outcome missing');
+  assert.ok(rowOf('release-notes'));
+  assert.ok(button(doc.body, 'Reload list'));
+});
+
+test('Keep closes the confirm without sending a delete', async () => {
+  skillsApi({
+    'GET /api/skills': page([skill()]),
+    'DELETE /api/skills/': [204, null],
+  });
+  mount();
+  await until(() => rowOf('release-notes') && button(rowOf('release-notes'), 'Delete'), 'Delete missing');
+  button(rowOf('release-notes'), 'Delete').click();
+  await until(() => dialogButton('Keep'), 'confirm missing');
+  dialogButton('Keep').click();
+  await until(() => !doc.body.textContent.includes(deleteConfirmTitle('release-notes')), 'confirm stayed');
+  assert.equal(calls.some((c) => c.method === 'DELETE'), false);
+  assert.ok(rowOf('release-notes'));
+});
+
+test('Decided shows newest-first rows, empty, and never the empty sentence on error', async () => {
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-decisions': {
+      data: [
+        { id: '1', decision: 'accepted', op: 'create', name: 'new-one', target: '', level: 'agent', reason: '', decidedAt: '2026-11-28T12:00:00Z', createdAt: '2026-11-28T11:00:00Z' },
+        { id: '2', decision: 'dismissed', op: 'patch', name: 'old-one', target: 'old-one', level: '', reason: 'not useful', decidedAt: '2026-11-27T12:00:00Z', createdAt: '2026-11-27T11:00:00Z' },
+      ],
+    },
+  });
+  mount();
+  await until(() => doc.body.textContent.includes('Accepted new-one'), 'decided rows missing');
+  assert.match(doc.body.textContent, /Dismissed old-one/);
+  assert.match(doc.body.textContent, /not useful/);
+  assert.match(doc.body.textContent, /The most recent decisions/);
+  const titles = [...doc.querySelectorAll('section[aria-label="Decided"] li .font-medium')].map((el) => el.textContent);
+  assert.deepEqual(titles, ['Accepted new-one', 'Dismissed old-one']);
+
+  render(null, host);
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-decisions': { data: [] },
+  });
+  mount();
+  await until(() => doc.body.textContent.includes(DECIDED_EMPTY), 'empty sentence missing');
+
+  render(null, host);
+  skillsApi({
+    'GET /api/skills': page([skill()]),
+    'GET /api/skill-decisions': [500, { code: 'internal', detail: 'store down' }],
+  });
+  mount();
+  await until(() => doc.body.textContent.includes(DECIDED_FAILED), 'error missing');
+  assert.equal(doc.body.textContent.includes(DECIDED_EMPTY), false, 'empty sentence appeared on a failed read');
+  assert.match(doc.body.textContent, /store down/);
 });

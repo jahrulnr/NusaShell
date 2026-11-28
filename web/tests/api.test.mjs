@@ -82,12 +82,53 @@ test('a level move names the skill, the level, the digest the page read, and the
   assert.deepEqual(calls[0].body, { level: 'agent', digest: 'sha256:abc' });
 });
 
+test('a learned-skill delete sends the digest and workspace', async () => {
+  mockApi({ 'DELETE /api/skills/': [204, null] });
+  assert.equal(await api.deleteSkill('deploy check', { workspace: '/w/a', digest: 'sha256:abc' }), null);
+  assert.equal(calls[0].method, 'DELETE');
+  assert.equal(calls[0].url, '/api/skills/deploy%20check?workspace=%2Fw%2Fa');
+  assert.deepEqual(calls[0].body, { digest: 'sha256:abc' });
+});
+
+test('skill decisions are read with an optional limit', async () => {
+  mockApi({ 'GET /api/skill-decisions': { data: [] } });
+  await api.skillDecisions(20);
+  await api.skillDecisions();
+  assert.equal(calls[0].url, '/api/skill-decisions?limit=20');
+  assert.equal(calls[1].url, '/api/skill-decisions');
+});
+
 test('a move on a file that changed since the page loaded rejects with its 409, not a silent success', async () => {
   // The caller branches on the status to read the digest again; swallowing
   // the error here would leave the row holding the old digest.
   mockApi({ 'POST /api/skills/': [409, { code: 'conflict', detail: 'the skill changed since this page loaded' }] });
   await assert.rejects(api.moveSkillLevel('deploy', { level: 'agent', digest: 'old' }), (err) =>
     err instanceof ApiError && err.status === 409 && /changed since/.test(err.message));
+});
+
+test('accept sends the digest from the read, and a level only when one was chosen', async () => {
+  mockApi({
+    'GET /api/skill-proposals/': { id: 'sprop_1', file: 'body', digest: 'dig', unreadable: false },
+    'POST /api/skill-proposals/': [204, null],
+  });
+  const doc = await api.skillProposal('sprop 1', '/w/a');
+  assert.equal(calls[0].url, '/api/skill-proposals/sprop%201?workspace=%2Fw%2Fa');
+  assert.equal(doc.digest, 'dig');
+  await api.decideSkillProposal('sprop 1', { workspace: '/w/a', action: 'accept', digest: doc.digest, level: 'user' });
+  assert.deepEqual(calls[1].body, { action: 'accept', digest: 'dig', level: 'user' });
+  await api.decideSkillProposal('sprop 1', { action: 'accept', digest: 'dig' });
+  assert.deepEqual(calls[2].body, { action: 'accept', digest: 'dig' });
+  await api.decideSkillProposal('sprop 1', { action: 'dismiss', reason: 'not now' });
+  assert.deepEqual(calls[3].body, { action: 'dismiss', reason: 'not now' });
+});
+
+test('a budget conflict keeps the overage number on the error', async () => {
+  mockApi({ 'POST /api/skill-proposals/': [409, { code: 'conflict', detail: 'by 1,234 bytes', overage: 1234 }] });
+  await assert.rejects(api.decideSkillProposal('sprop_1', { action: 'accept', digest: 'dig' }), (err) => {
+    assert.equal(err.overage, 1234);
+    assert.equal(err.message.includes('1,234'), true);
+    return true;
+  });
 });
 
 test('errorText reads an ApiError, any Error, or a bare value', () => {

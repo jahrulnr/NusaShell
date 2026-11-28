@@ -29,6 +29,8 @@ type decideWorld struct {
 	afterWrite        func()
 	afterArchive      func()
 	afterOwnershipGet func()
+	renderErr         error
+	renderBlank       bool
 	// elsewhere names a skill that is live only in some other workspace
 	// folder, so the focus catalog does not carry it.
 	elsewhere map[string]string
@@ -112,6 +114,33 @@ func (d decideProposals) Declined(ctx context.Context, since time.Time, limit in
 	}
 	return out, nil
 }
+
+// Decided mirrors the store's audit read: every decided row, newest
+// decidedAt first.
+func (d decideProposals) Decided(ctx context.Context, limit int) ([]*aggregate.SkillProposal, error) {
+	var out []*aggregate.SkillProposal
+	for _, p := range d.w.proposals {
+		if p.Status() == enum.SkillProposalPending {
+			continue
+		}
+		q, err := d.Get(ctx, p.ID())
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, q)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].DecidedAt().Equal(out[j].DecidedAt()) {
+			return out[i].DecidedAt().After(out[j].DecidedAt())
+		}
+		return out[i].ID() > out[j].ID()
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (d decideProposals) Pending(ctx context.Context) ([]*aggregate.SkillProposal, error) {
 	var out []*aggregate.SkillProposal
 	for _, p := range d.w.proposals {
@@ -259,8 +288,20 @@ func (d decideWriter) Write(ctx context.Context, root enum.SkillRoot, doc reposi
 	}
 	return written, nil
 }
+func (d decideWriter) Render(doc repository.SkillDocument) (string, string, error) {
+	if d.w.renderErr != nil {
+		return "", "", d.w.renderErr
+	}
+	if d.w.renderBlank {
+		return " \n", "", nil
+	}
+	rendered := decideRender(doc)
+	return rendered, skillDigestString(rendered), nil
+}
+
 func (d decideWriter) Digest(doc repository.SkillDocument) (string, error) {
-	return skillDigestString(decideRender(doc)), nil
+	_, digest, err := d.Render(doc)
+	return digest, err
 }
 
 // Archive moves the file out only while it still holds the digest the caller
@@ -280,6 +321,46 @@ func (d decideWriter) Archive(ctx context.Context, root enum.SkillRoot, name, ex
 		d.w.afterArchive()
 	}
 	return nil
+}
+
+type decideFileDelete struct {
+	w       *decideWorld
+	key     string
+	name    string
+	content string
+}
+
+func (d decideFileDelete) Name() string { return d.name }
+func (d decideFileDelete) LiveExists(context.Context) (bool, error) {
+	_, ok := d.w.files[d.key]
+	return ok, nil
+}
+func (d decideFileDelete) Finish(context.Context) error {
+	return nil
+}
+func (d decideFileDelete) Restore(context.Context) error {
+	d.w.files[d.key] = d.content
+	return nil
+}
+
+// PrepareDelete hides the file only while it still holds the digest the
+// caller read, as the real writer does.
+func (d decideWriter) PrepareDelete(ctx context.Context, root enum.SkillRoot, name, expectDigest string) (repository.SkillFileDelete, error) {
+	key := string(root) + "/" + name
+	cur, ok := d.w.files[key]
+	if !ok {
+		return nil, apperror.NewNotFoundError("the skill "+name, nil)
+	}
+	if skillDigestString(cur) != expectDigest {
+		return nil, apperror.New(409, "the skill "+name+" changed since it was read", nil)
+	}
+	d.w.writeOrder("delete")
+	delete(d.w.files, key)
+	return decideFileDelete{w: d.w, key: key, name: name, content: cur}, nil
+}
+
+func (d decideWriter) PendingDeletes(context.Context, enum.SkillRoot) ([]repository.SkillFileDelete, error) {
+	return nil, nil
 }
 
 type decideCatalog struct{ w *decideWorld }
@@ -359,7 +440,16 @@ func (d decideCatalog) ListAcross(ctx context.Context, focus string, others []st
 	return cat, taken, nil
 }
 func (d decideCatalog) Read(ctx context.Context, workspace, name string) (repository.Skill, string, error) {
-	return repository.Skill{}, "", nil
+	catalog, err := d.List(ctx, workspace)
+	if err != nil {
+		return repository.Skill{}, "", err
+	}
+	for _, skill := range catalog.Skills {
+		if skill.Name == name {
+			return skill, skill.Digest, nil
+		}
+	}
+	return repository.Skill{}, "", apperror.NewNotFoundError("skill", nil)
 }
 
 func skillDigestString(s string) string {
@@ -406,13 +496,21 @@ func decideInput(id, action string) DecideInput {
 	return DecideInput{ID: id, Action: action, Now: validateTurnAt.AddDate(0, 0, 1)}
 }
 
+// acceptInput is an accept that echoes the digest the writer would record
+// for the proposal's whole file — the value Read returns and accept requires.
+func acceptInput(p *aggregate.SkillProposal) DecideInput {
+	in := decideInput(p.ID(), "accept")
+	in.Digest = skillDigestString(decideRender(repository.SkillDocument{Name: p.Name(), Description: p.Description(), Body: p.Body()}))
+	return in
+}
+
 func TestDecideAcceptCommitSurvivesClientCancellation(t *testing.T) {
 	w, deps := decideSetup()
 	p := decideProposal(t, enum.SkillProposalCreate)
 	w.proposals[p.ID()] = p
 	ctx, cancel := context.WithCancel(context.Background())
 	w.afterWrite = cancel
-	if err := Decide(ctx, deps, decideInput(p.ID(), "accept")); err != nil {
+	if err := Decide(ctx, deps, acceptInput(p)); err != nil {
 		t.Fatalf("accept with a client that disconnected after the write: %v", err)
 	}
 	if got := w.proposals[p.ID()].Status(); got != enum.SkillProposalAccepted {
@@ -479,7 +577,7 @@ func TestDecideAcceptOwnershipRaceAfterWriteIsAPartialWrite(t *testing.T) {
 		row := w.rows["nusashell/release-notes"]
 		w.rows["nusashell/release-notes"], _ = aggregate.NewSkillOwnership(row.Root(), row.Name(), enum.SkillLevelUser, row.Digest())
 	}
-	err := Decide(context.Background(), deps, decideInput("sprop_test", "accept"))
+	err := Decide(context.Background(), deps, acceptInput(w.proposals["sprop_test"]))
 	if apperror.As(err).StatusCode() != 500 {
 		t.Fatalf("accept racing a level move after the write = %v, want a partial-write 500", err)
 	}
@@ -492,7 +590,7 @@ func TestDecideAcceptsACreate(t *testing.T) {
 	w, deps := decideSetup()
 	p := decideProposal(t, enum.SkillProposalCreate)
 	w.proposals[p.ID()] = p
-	if err := Decide(context.Background(), deps, decideInput(p.ID(), "accept")); err != nil {
+	if err := Decide(context.Background(), deps, acceptInput(p)); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
 	stored := w.proposals[p.ID()]
@@ -541,10 +639,10 @@ func TestDecideRefusesADecidedProposal(t *testing.T) {
 	w, deps := decideSetup()
 	p := decideProposal(t, enum.SkillProposalCreate)
 	w.proposals[p.ID()] = p
-	if err := Decide(context.Background(), deps, decideInput(p.ID(), "accept")); err != nil {
+	if err := Decide(context.Background(), deps, acceptInput(p)); err != nil {
 		t.Fatalf("first accept: %v", err)
 	}
-	if err := Decide(context.Background(), deps, decideInput(p.ID(), "accept")); apperror.As(err).StatusCode() != 409 {
+	if err := Decide(context.Background(), deps, acceptInput(p)); apperror.As(err).StatusCode() != 409 {
 		t.Errorf("a second decide of the same proposal: %v; want a 409", err)
 	}
 }
@@ -555,7 +653,7 @@ func TestDecideRefusesAForeignFile(t *testing.T) {
 	w.proposals[p.ID()] = p
 	// A file the loop never wrote appeared after validation: create-only refuses.
 	w.files["nusashell/release-notes"] = "someone else's hand-written skill"
-	err := Decide(context.Background(), deps, decideInput(p.ID(), "accept"))
+	err := Decide(context.Background(), deps, acceptInput(p))
 	if apperror.As(err).StatusCode() != 409 {
 		t.Errorf("a create over a foreign file: %v; want a 409", err)
 	}
@@ -572,7 +670,7 @@ func TestDecideOverBudget(t *testing.T) {
 	deps.Budget = 1
 	p := decideProposal(t, enum.SkillProposalCreate)
 	w.proposals[p.ID()] = p
-	err := Decide(context.Background(), deps, decideInput(p.ID(), "accept"))
+	err := Decide(context.Background(), deps, acceptInput(p))
 	if apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "budget") {
 		t.Errorf("over budget: %v; want a 409 naming the budget", err)
 	}
@@ -594,7 +692,7 @@ func TestDecideOverBudgetNamesTheOverage(t *testing.T) {
 	w.proposals[p.ID()] = p
 	total := len(p.Name()) + len(p.Description()) + len("other") + otherDesc
 	deps.Budget = total - 1234
-	err := Decide(context.Background(), deps, decideInput(p.ID(), "accept"))
+	err := Decide(context.Background(), deps, acceptInput(p))
 	const want = "the catalog would be over its byte budget by 1,234 bytes; make room before accepting"
 	if apperror.As(err).StatusCode() != 409 || err.Error() != want {
 		t.Errorf("over budget: %v; want a 409 saying %q", err, want)
@@ -612,7 +710,7 @@ func TestDecideUnsetBudgetOmitsOverage(t *testing.T) {
 	deps.Budget = 0
 	p := decideProposal(t, enum.SkillProposalCreate)
 	w.proposals[p.ID()] = p
-	err := Decide(context.Background(), deps, decideInput(p.ID(), "accept"))
+	err := Decide(context.Background(), deps, acceptInput(p))
 	if apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "no catalog budget") {
 		t.Fatalf("unset budget: %v; want a 409 that says none is set", err)
 	}
@@ -633,7 +731,7 @@ func TestDecidePatchChangedTarget(t *testing.T) {
 	}
 	w.rows["nusashell/release-notes"] = row
 	p := w.proposals["sprop_test"]
-	err = Decide(context.Background(), deps, decideInput(p.ID(), "accept"))
+	err = Decide(context.Background(), deps, acceptInput(p))
 	if apperror.As(err).StatusCode() != 409 {
 		t.Errorf("a patch whose target changed: %v; want a 409", err)
 	}
@@ -676,7 +774,7 @@ func decidePatchWorld(t *testing.T, w *decideWorld) (string, string) {
 func TestDecidePatchAcceptedAsUserIsRefused(t *testing.T) {
 	w, deps := decideSetup()
 	decidePatchWorld(t, w)
-	in := decideInput("sprop_test", "accept")
+	in := acceptInput(w.proposals["sprop_test"])
 	in.Level = "user"
 	err := Decide(context.Background(), deps, in)
 	if apperror.As(err).StatusCode() != 400 {
@@ -690,7 +788,7 @@ func TestDecidePatchAcceptedAsUserIsRefused(t *testing.T) {
 func TestDecideAcceptsAPatch(t *testing.T) {
 	w, deps := decideSetup()
 	decidePatchWorld(t, w)
-	if err := Decide(context.Background(), deps, decideInput("sprop_test", "accept")); err != nil {
+	if err := Decide(context.Background(), deps, acceptInput(w.proposals["sprop_test"])); err != nil {
 		t.Fatalf("accept patch: %v", err)
 	}
 	row := w.rows["nusashell/release-notes"]
@@ -714,7 +812,7 @@ func TestDecideCommitFailureAndSecondAcceptFinishes(t *testing.T) {
 	// store is untouched, and the error tells the owner a retry finishes it.
 	decisions := deps.Decisions.(decideDecisions)
 	decisions.w.commitFail = true
-	err := Decide(context.Background(), deps, decideInput(p.ID(), "accept"))
+	err := Decide(context.Background(), deps, acceptInput(p))
 	if apperror.As(err).StatusCode() != 500 {
 		t.Errorf("a failed commit: %v; want a 500", err)
 	}
@@ -729,7 +827,7 @@ func TestDecideCommitFailureAndSecondAcceptFinishes(t *testing.T) {
 	if pending.Status() != enum.SkillProposalPending {
 		t.Fatalf("the stored proposal must still be pending, got %s", pending.Status())
 	}
-	if err := Decide(context.Background(), deps, decideInput(p.ID(), "accept")); err != nil {
+	if err := Decide(context.Background(), deps, acceptInput(p)); err != nil {
 		t.Fatalf("the second accept: %v", err)
 	}
 	if w.rows["nusashell/release-notes"] == nil {
@@ -758,7 +856,7 @@ func TestDecidePatchWithMovedTargetIsChanged(t *testing.T) {
 			if tc.removeFile {
 				delete(w.files, "nusashell/release-notes")
 			}
-			err := Decide(context.Background(), deps, decideInput("sprop_test", "accept"))
+			err := Decide(context.Background(), deps, acceptInput(w.proposals["sprop_test"]))
 			if apperror.As(err).StatusCode() != 409 {
 				t.Errorf("target moved: %v; want 409", err)
 			}
@@ -786,7 +884,7 @@ func TestDecideCreateWithAnExistingRowIsChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.rows["nusashell/release-notes"] = row
-	err = Decide(context.Background(), deps, decideInput(p.ID(), "accept"))
+	err = Decide(context.Background(), deps, acceptInput(p))
 	if apperror.As(err).StatusCode() != 409 {
 		t.Errorf("a create over an existing row: %v; want 409", err)
 	}
@@ -806,7 +904,7 @@ func TestDecideCreateWhoseNameIsLiveInAnotherRootIsRefused(t *testing.T) {
 		Name: "release-notes", Description: "Use when writing release notes", Source: "builtin",
 		Path: "/b/release-notes/SKILL.md", Digest: "bd1",
 	}}
-	err := Decide(context.Background(), deps, decideInput(p.ID(), "accept"))
+	err := Decide(context.Background(), deps, acceptInput(p))
 	if err == nil || apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "builtin") {
 		t.Errorf("a create over a builtin's name: %v; want 409 naming the builtin root", err)
 	}
@@ -825,7 +923,7 @@ func TestDecideCreateWhoseNameIsLiveOnlyInAnotherWorkspaceIsRefused(t *testing.T
 	p := decideProposal(t, enum.SkillProposalCreate)
 	w.proposals[p.ID()] = p
 	w.elsewhere = map[string]string{"release-notes": "workspace"}
-	err := Decide(context.Background(), deps, decideInput(p.ID(), "accept"))
+	err := Decide(context.Background(), deps, acceptInput(p))
 	if err == nil || apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "workspace") {
 		t.Errorf("a create over another workspace's name: %v; want 409 naming the workspace root", err)
 	}
@@ -841,7 +939,7 @@ func TestDecideZeroTimeRefusedBeforeTheWrite(t *testing.T) {
 	w, deps := decideSetup()
 	p := decideProposal(t, enum.SkillProposalCreate)
 	w.proposals[p.ID()] = p
-	in := decideInput(p.ID(), "accept")
+	in := acceptInput(p)
 	in.Now = time.Time{}
 	err := Decide(context.Background(), deps, in)
 	if apperror.As(err).StatusCode() != 400 {
@@ -860,7 +958,7 @@ func decideLeftover(t *testing.T) (*decideWorld, DecideDeps, *aggregate.SkillPro
 	p := decideProposal(t, enum.SkillProposalCreate)
 	w.proposals[p.ID()] = p
 	deps.Decisions.(decideDecisions).w.commitFail = true
-	if apperror.As(Decide(context.Background(), deps, decideInput(p.ID(), "accept"))).StatusCode() != 500 {
+	if apperror.As(Decide(context.Background(), deps, acceptInput(p))).StatusCode() != 500 {
 		t.Fatal("the first accept must fail at the commit")
 	}
 	if _, ok := w.files["nusashell/release-notes"]; !ok || w.rows["nusashell/release-notes"] != nil {
@@ -923,7 +1021,7 @@ func TestDecideAcceptRefusesAnEditedLeftover(t *testing.T) {
 	w, deps, p := decideLeftover(t)
 	w.files["nusashell/release-notes"] = "the owner's own edit of the same name"
 	calls := len(w.calls)
-	err := Decide(context.Background(), deps, decideInput(p.ID(), "accept"))
+	err := Decide(context.Background(), deps, acceptInput(p))
 	if apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "nusashell") {
 		t.Errorf("an accept over an edited file: %v; want a 409 naming the nusashell root", err)
 	}
@@ -937,7 +1035,7 @@ func TestDecideAcceptRefusesAnEditedLeftover(t *testing.T) {
 func TestDecideCountsTheLoopsOwnLeftoverOnce(t *testing.T) {
 	_, deps, p := decideLeftover(t)
 	deps.Budget = len(p.Name()) + len(p.Description())
-	if err := Decide(context.Background(), deps, decideInput(p.ID(), "accept")); err != nil {
+	if err := Decide(context.Background(), deps, acceptInput(p)); err != nil {
 		t.Fatalf("the retry counted the leftover twice: %v", err)
 	}
 }
@@ -952,12 +1050,12 @@ func TestDecidePatchCommitFailureLeavesAStaleProposal(t *testing.T) {
 	p := w.proposals["sprop_test"]
 	w.commitFail = true
 	const failed = "the loop wrote the skill file, but the decision was not recorded; this proposal no longer applies to that file, so dismiss it and set the skill's level on the Skills page"
-	if err := Decide(context.Background(), deps, decideInput(p.ID(), "accept")); err == nil || err.Error() != failed || apperror.As(err).StatusCode() != 500 {
+	if err := Decide(context.Background(), deps, acceptInput(p)); err == nil || err.Error() != failed || apperror.As(err).StatusCode() != 500 {
 		t.Fatalf("the first patch accept: %v; want a 500 saying %q", err, failed)
 	}
 	calls := len(w.calls)
-	const refused = "the loop wrote this skill's file, but the decision was not recorded; this proposal no longer applies"
-	err := Decide(context.Background(), deps, decideInput(p.ID(), "accept"))
+	const refused = "the loop wrote this skill's file, but the decision was not recorded"
+	err := Decide(context.Background(), deps, acceptInput(p))
 	if apperror.As(err).StatusCode() != 409 || err.Error() != refused {
 		t.Errorf("the second accept: %v; want a 409 saying %q", err, refused)
 	}
@@ -978,7 +1076,7 @@ func TestDecidePatchLeftoverDismissKeepsTheBytes(t *testing.T) {
 	decidePatchWorld(t, w)
 	p := w.proposals["sprop_test"]
 	w.commitFail = true
-	if apperror.As(Decide(context.Background(), deps, decideInput(p.ID(), "accept"))).StatusCode() != 500 {
+	if apperror.As(Decide(context.Background(), deps, acceptInput(p))).StatusCode() != 500 {
 		t.Fatal("the first patch accept must fail at the commit")
 	}
 	leftover := w.files["nusashell/release-notes"]
@@ -1023,7 +1121,7 @@ func TestPatchStaleCauseNamesTheLoopOnlyForItsOwnFailedCommit(t *testing.T) {
 	target, _ := decidePatchWorld(t, w)
 	p := w.proposals["sprop_test"]
 	w.commitFail = true
-	if apperror.As(Decide(context.Background(), deps, decideInput(p.ID(), "accept"))).StatusCode() != 500 {
+	if apperror.As(Decide(context.Background(), deps, acceptInput(p))).StatusCode() != 500 {
 		t.Fatal("the first patch accept must fail at the commit")
 	}
 	leftover := w.files["nusashell/release-notes"]
@@ -1098,7 +1196,7 @@ func TestReleaseOwnFileKeepsAPatchLeftover(t *testing.T) {
 	decidePatchWorld(t, w)
 	p := w.proposals["sprop_test"]
 	w.commitFail = true
-	if apperror.As(Decide(context.Background(), deps, decideInput(p.ID(), "accept"))).StatusCode() != 500 {
+	if apperror.As(Decide(context.Background(), deps, acceptInput(p))).StatusCode() != 500 {
 		t.Fatal("the first patch accept must fail at the commit")
 	}
 	st, err := learnedNow(context.Background(), deps.Catalog, deps.Folders, deps.Ownership, deps.Writer, "", []*aggregate.SkillProposal{p})
@@ -1128,8 +1226,8 @@ func TestDecidePatchTheOwnerMovedToOnlyYouSaysSo(t *testing.T) {
 		t.Fatalf("row: %v", err)
 	}
 	w.rows["nusashell/release-notes"] = row
-	err = Decide(context.Background(), deps, decideInput("sprop_test", "accept"))
-	const want = "the owner moved it to Only you since it was proposed; this proposal no longer applies"
+	err = Decide(context.Background(), deps, acceptInput(w.proposals["sprop_test"]))
+	const want = "the owner moved it to Only you since it was proposed"
 	if apperror.As(err).StatusCode() != 409 || err.Error() != want {
 		t.Errorf("accept after the owner's move: %v; want a 409 saying %q", err, want)
 	}

@@ -8,9 +8,11 @@
 export default class SlimSelect {
   constructor(config) {
     this.selectEl = config.select;
+    this.events = config.events || {};
     this.settings = { isOpen: false, ...config.settings };
     this.render = { content: { main: { contains: () => false } } };
     this.data = [];
+    if (config.select) config.select._slim = this;
   }
 
   setData(data) { this.data = data; }

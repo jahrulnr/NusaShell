@@ -166,6 +166,32 @@ func (p *SkillProposal) Accept(path string, level enum.SkillLevel, now time.Time
 // this prefix to tell the two apart. The owner's own reasons may not open with it.
 const SupersededReasonPrefix = "superseded: "
 
+// SkillProposalRetirement is the decision a retirement writes to every
+// still-pending row of one name. It carries values rather than a mutated
+// proposal because a delete must retire rows the transaction can see, not
+// only rows the caller happened to read before it began. Reason includes
+// SupersededReasonPrefix, and the retirement is never an open dismissal.
+type SkillProposalRetirement struct {
+	reason    string
+	decidedAt time.Time
+}
+
+// NewSkillProposalRetirement validates the same cause and timestamp rules as
+// Supersede without needing a proposal row to mutate.
+func NewSkillProposalRetirement(cause string, decidedAt time.Time) (*SkillProposalRetirement, error) {
+	cause = strings.TrimSpace(cause)
+	if cause == "" {
+		return nil, errors.New("a superseded proposal says what changed")
+	}
+	if decidedAt.IsZero() {
+		return nil, errors.New("a decision carries when it was made")
+	}
+	return &SkillProposalRetirement{reason: SupersededReasonPrefix + cause, decidedAt: decidedAt}, nil
+}
+
+func (r *SkillProposalRetirement) Reason() string       { return r.reason }
+func (r *SkillProposalRetirement) DecidedAt() time.Time { return r.decidedAt }
+
 // Dismiss records that the owner turned the proposal down, and why. The reason
 // may not open with SupersededReasonPrefix, the prefix the pass writes itself.
 // open says whether the proposal was still one the owner could accept when it
@@ -186,12 +212,12 @@ func (p *SkillProposal) Dismiss(reason string, now time.Time, open bool) error {
 // so accept would refuse it. The row stays, dismissed with the cause, so the
 // owner can read what was proposed and why it fell away.
 func (p *SkillProposal) Supersede(cause string, now time.Time) error {
-	cause = strings.TrimSpace(cause)
-	if cause == "" {
-		return errors.New("a superseded proposal says what changed")
+	retirement, err := NewSkillProposalRetirement(cause, now)
+	if err != nil {
+		return err
 	}
 	// A retirement is only ever of a proposal that is no longer open.
-	return p.dismiss(SupersededReasonPrefix+cause, now, false)
+	return p.dismiss(retirement.reason, retirement.decidedAt, false)
 }
 
 func (p *SkillProposal) dismiss(reason string, now time.Time, open bool) error {

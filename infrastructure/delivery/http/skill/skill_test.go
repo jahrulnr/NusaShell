@@ -66,6 +66,7 @@ func skillsRouterBudget(t *testing.T, home, nusashell, builtin string, budget in
 		Ownership: reposkill.NewOwnership(db),
 		Proposals: reposkill.NewProposals(db),
 		Decisions: reposkill.NewDecisions(db),
+		Deletions: reposkill.NewDeletions(db, catalog),
 		Writer:    catalog,
 		Budget:    budget,
 		Folders:   oneWorkspace{},
@@ -78,6 +79,40 @@ func get(t *testing.T, r *gin.Engine, path string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 	return w
+}
+
+// proposalDigest is the digest GET /api/skill-proposals/{id} returns for an
+// open proposal — the value accept must send back.
+func proposalDigest(t *testing.T, r *gin.Engine, id string) string {
+	t.Helper()
+	rec := get(t, r, "/api/skill-proposals/"+id)
+	if rec.Code != 200 {
+		t.Fatalf("reading %s answered %d: %s", id, rec.Code, rec.Body)
+	}
+	var doc struct {
+		File   string `json:"file"`
+		Digest string `json:"digest"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("reading %s: %v — %s", id, err, rec.Body)
+	}
+	if doc.File == "" || doc.Digest == "" {
+		t.Fatalf("reading %s omitted the file: %s", id, rec.Body)
+	}
+	return doc.Digest
+}
+
+func acceptBody(t *testing.T, digest, level string) string {
+	t.Helper()
+	body := map[string]string{"action": "accept", "digest": digest}
+	if level != "" {
+		body["level"] = level
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
 }
 
 func post(t *testing.T, r *gin.Engine, path, body string) *httptest.ResponseRecorder {
@@ -350,6 +385,7 @@ func TestRegisterNeedsEveryPort(t *testing.T) {
 		Ownership: reposkill.NewOwnership(db),
 		Proposals: reposkill.NewProposals(db),
 		Decisions: reposkill.NewDecisions(db),
+		Deletions: reposkill.NewDeletions(db, catalog),
 		Writer:    catalog,
 		Folders:   oneWorkspace{},
 	}

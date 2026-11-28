@@ -67,6 +67,12 @@ type ModelInput struct {
 	OutputLimit      int
 	MaxImages        int
 	SupportedEfforts []enum.Effort
+	// PromptCacheTtl is the prompt-cache token this model declares —
+	// capabilities.prompt_cache.ttl, one token: "" (not declared), 5m, or 1h.
+	// nil and "" both clear it: a PUT replaces the document, so absent means
+	// not declared. The vocabulary is this field alone; it is not
+	// conversation.prompt_cache_ttl.
+	PromptCacheTtl *string
 }
 
 // ProviderInfo is the sanitized read projection for transports: the whole
@@ -254,6 +260,13 @@ func (app *ProviderApp) buildModel(in ModelInput) (entity.Model, error) {
 		supported = append(supported, e)
 	}
 	m.SetSupportedEfforts(supported)
+	declared, err := promptCacheDeclaration(in)
+	if err != nil {
+		return entity.Model{}, err
+	}
+	if declared != "" {
+		m.SetPromptCacheDeclared([]string{declared})
+	}
 	if in.Pricing != nil {
 		m.SetPricing(*in.Pricing)
 	}
@@ -283,6 +296,24 @@ func (app *ProviderApp) parseModalities(mods []enum.Modality, modelID string) ([
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// promptCacheDeclaration reads the one prompt-cache token a provider model may
+// declare. Absent and "" both mean not declared, because a PUT replaces the
+// whole document. The admitted vocabulary is the model's own field — never the
+// conversation setting — and a value outside it is the caller's typo, reported
+// with the field and the model named so the owner can find the row.
+func promptCacheDeclaration(in ModelInput) (string, error) {
+	if in.PromptCacheTtl == nil {
+		return "", nil
+	}
+	switch token := *in.PromptCacheTtl; token {
+	case "", "5m", "1h":
+		return token, nil
+	default:
+		return "", apperror.New(400,
+			fmt.Sprintf("model %q: promptCacheTtl %q is not a value — the admitted tokens are \"\", \"5m\", \"1h\"", in.ID, token), nil)
+	}
 }
 
 func (app *ProviderApp) badModel(modelID, field, v string) error {

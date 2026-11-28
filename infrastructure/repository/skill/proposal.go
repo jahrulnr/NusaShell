@@ -110,6 +110,29 @@ func (r *Proposals) Declined(ctx context.Context, since time.Time, limit int) ([
 	return out, rows.Err()
 }
 
+// Decided is the audit list, newest decision first. It is a pure read of
+// rows; deciding writes happen only through the decision adapters.
+func (r *Proposals) Decided(ctx context.Context, limit int) ([]*aggregate.SkillProposal, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+proposalCols+`
+		FROM skill_proposals
+		WHERE status != ? AND decided_at != 0
+		ORDER BY decided_at DESC, id DESC
+		LIMIT ?`, string(enum.SkillProposalPending), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*aggregate.SkillProposal
+	for rows.Next() {
+		p, err := scanProposal(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 func boolInt(b bool) int {
 	if b {
 		return 1

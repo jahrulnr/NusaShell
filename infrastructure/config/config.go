@@ -156,6 +156,9 @@ func validate(raw []byte, strict bool) (Config, error) {
 	if err := fresh.Models.validate(); err != nil {
 		return Config{}, apperror.NewInternalError("config load failed", err)
 	}
+	if err := fresh.Conversation.validate(); err != nil {
+		return Config{}, apperror.NewInternalError("config load failed", err)
+	}
 	return fresh, nil
 }
 

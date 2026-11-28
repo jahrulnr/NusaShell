@@ -79,6 +79,9 @@ func (c *countedProposals) Pending(ctx context.Context) ([]*aggregate.SkillPropo
 	c.calls++
 	return decideProposals{c.w}.Pending(ctx)
 }
+func (c *countedProposals) Decided(ctx context.Context, limit int) ([]*aggregate.SkillProposal, error) {
+	return decideProposals{c.w}.Decided(ctx, limit)
+}
 func (c *countedProposals) Seen(ctx context.Context, name string, op enum.SkillProposalOp, since time.Time) (bool, error) {
 	return decideProposals{c.w}.Seen(ctx, name, op, since)
 }

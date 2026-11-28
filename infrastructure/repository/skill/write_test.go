@@ -298,3 +298,62 @@ func TestWriteRefusesAnUnreadableTargetInsteadOfClobbering(t *testing.T) {
 		t.Errorf("create after the obstruction is gone refused: %v", err)
 	}
 }
+
+func TestDeleteRemovesTheFileAndEmptyDirectoryOnlyAtTheReadDigest(t *testing.T) {
+	root := t.TempDir()
+	store := NewLocal("", root, "")
+	ctx := context.Background()
+	written, err := store.Write(ctx, enum.SkillRootNusashell, writeTestDoc(), "")
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	dir := filepath.Join(root, "release-notes")
+	if _, err := store.PrepareDelete(ctx, enum.SkillRootNusashell, "release-notes", "stale"); writeStatus(err) != 409 {
+		t.Fatalf("stale delete: %v; want 409", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err != nil {
+		t.Fatal("a stale delete removed the file")
+	}
+	deletion, err := store.PrepareDelete(ctx, enum.SkillRootNusashell, "release-notes", written.Digest)
+	if err != nil {
+		t.Fatalf("prepare delete: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("the live file survived preparation: %v", err)
+	}
+	if err := deletion.Finish(ctx); err != nil {
+		t.Fatalf("finish delete: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the empty skill directory survived: %v", err)
+	}
+	if _, err := store.PrepareDelete(ctx, enum.SkillRootNusashell, "release-notes", written.Digest); writeStatus(err) != 404 {
+		t.Errorf("deleting a missing skill did not report 404: %v", err)
+	}
+}
+
+func TestDeleteKeepsADirectoryWithSupportingFiles(t *testing.T) {
+	root := t.TempDir()
+	store := NewLocal("", root, "")
+	written, err := store.Write(context.Background(), enum.SkillRootNusashell, writeTestDoc(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "release-notes")
+	if err := os.WriteFile(filepath.Join(dir, "reference.txt"), []byte("owner notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deletion, err := store.PrepareDelete(context.Background(), enum.SkillRootNusashell, "release-notes", written.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deletion.Finish(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("SKILL.md survived: %v", err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "reference.txt")); err != nil || string(raw) != "owner notes" {
+		t.Fatalf("supporting file = %q, %v", raw, err)
+	}
+}

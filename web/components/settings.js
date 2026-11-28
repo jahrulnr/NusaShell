@@ -7,7 +7,7 @@ import { api, errorText, setCsrf } from '../lib/api.js';
 import { loadProviders, navigate, deleteAllRooms } from '../lib/chat.js';
 import { useSettingsDoc, getPath } from '../lib/settings.js';
 import { ensureSkillsRoute, skillsRouteState, watchSkillsRoute } from '../lib/skills.js';
-import { API_STYLES, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES } from '../lib/providers.js';
+import { API_STYLES, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue } from '../lib/providers.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, Dialog, Select, Toggle, ErrorBlock, Spinner, fmtTokens } from './ui.js';
 import { MenuButton } from './chat.js';
@@ -203,6 +203,8 @@ function Providers({ arg }) {
 
 function stripModel(m) {
   const { listed, ...rest } = m;
+  // An empty or unknown token is not a declaration. Absent clears it.
+  if (rest.promptCacheTtl !== '5m' && rest.promptCacheTtl !== '1h') delete rest.promptCacheTtl;
   return rest;
 }
 
@@ -392,6 +394,12 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
         <span class="text-xs text-muted">Display name</span>
         <input class=${inputCls} value=${m.name ?? ''} placeholder=${m.id} onChange=${(e) => put('name', e.target.value.trim())} />
       </label>
+      <label class="flex flex-col gap-1 sm:col-span-2">
+        <span class="text-xs text-muted">Prompt cache</span>
+        <${Select} label="Prompt cache" value=${promptCacheTtlValue(m.promptCacheTtl)}
+          options=${PROMPT_CACHE_TTLS} onChange=${(v) => put('promptCacheTtl', v)} />
+        <span class="text-xs text-faint">Not declared, or 5m, or 1h. Anything else is not declared.</span>
+      </label>
       <label class="flex flex-col gap-1">
         <span class="text-xs text-muted">Default reasoning effort</span>
         <${Select} label="Default reasoning effort" value=${m.effort || 'default'}
@@ -414,6 +422,7 @@ const FIELDS = [
     { key: 'conversation.compact_budget_pct', label: 'Auto-compact threshold', desc: 'Percent of the context window that triggers compaction.', type: 'int', suffix: '%' },
     { key: 'conversation.compact_keep_tail', label: 'Messages kept on compaction', desc: 'Most recent messages left verbatim.', type: 'int' },
     { key: 'conversation.mailbox_cap', label: 'Room queue size', desc: 'Pending jobs a thread may hold.', type: 'int' },
+    { key: 'conversation.prompt_cache_ttl', label: 'Prompt cache TTL', desc: 'Empty is off. 5m or 1h is kept. Anything else is refused.', type: 'text' },
   ] },
   { group: 'Agents', note: 'Checked every minute.', items: [
     { key: 'agents.idle_timeout', label: 'Stop idle agents after', desc: 'How long an agent may run no turn before it stops; the next message starts it again. At least 1m, e.g. 5m. Agents set to start with the server stay.', type: 'duration' },
@@ -440,9 +449,13 @@ function SettingField({ field, value, onSaved }) {
   const [text, setText] = useState(show(value));
   const [st, setSt] = useState({ s: 'idle' });
   useEffect(() => setText(show(value)), [JSON.stringify(value)]);
-  const save = async () => {
-    if (text === show(value)) return;
-    let v = text.trim();
+  const save = async (e) => {
+    // The box holds the commit. Reading it here keeps a keypress that lands
+    // before the typed state has rendered from saving the previous value.
+    const raw = e?.target && typeof e.target.value === 'string' ? e.target.value : text;
+    if (raw !== text) setText(raw);
+    if (raw === show(value)) return;
+    let v = raw.trim();
     if (field.type === 'int') {
       if (!/^\d+$/.test(v)) { setSt({ s: 'error', m: 'Enter a whole number.' }); return; }
       v = Number(v);
@@ -460,7 +473,8 @@ function SettingField({ field, value, onSaved }) {
         <input class=${cx(inputCls, field.type === 'list' || field.type === 'text' ? 'sm:w-64' : 'sm:w-32', st.s === 'error' && 'border-bad')} value=${text}
           inputmode=${field.type === 'int' ? 'numeric' : undefined} aria-label=${field.label}
           spellcheck=${field.key === 'server.bind' ? false : undefined} autocapitalize=${field.key === 'server.bind' ? 'none' : undefined}
-          onInput=${(e) => setText(e.target.value)} onBlur=${save} onKeyDown=${(e) => e.key === 'Enter' && e.target.blur()} />
+          onInput=${(e) => setText(e.target.value)} onBlur=${save}
+          onKeyDown=${(e) => { if (e.key !== 'Enter') return; e.preventDefault(); save(e); }} />
         <span class="w-4 flex justify-center">
           ${st.s === 'saving' && html`<${Spinner} size=${13} />`}
           ${st.s === 'saved' && html`<${Icon} name="check" size=${14} class="text-ok" />`}

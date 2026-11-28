@@ -5,6 +5,7 @@
 package skill
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -15,9 +16,9 @@ import (
 )
 
 // Deps are the ports the Skills page reads, moves, and decides through. Every
-// one is required: a nil catalog, ownership, proposals, decisions, writer, or
-// folders leaves every route unregistered, so a surface missing a port never
-// answers half-wired. Folders is the other workspace folders a name must be
+// one is required: a nil catalog, ownership, proposals, decisions, deletions,
+// writer, or folders leaves every route unregistered, so a surface missing a
+// port never answers half-wired. Folders is the other workspace folders a name must be
 // free in: the page must see them, and a test that means one workspace passes
 // an explicit empty source (oneWorkspace), never nil. Budget is the catalog
 // byte budget an accept re-checks. Log receives the decision failures that
@@ -27,6 +28,7 @@ type Deps struct {
 	Ownership drepo.SkillOwnership
 	Proposals drepo.SkillProposals
 	Decisions drepo.SkillDecisions
+	Deletions drepo.SkillDeletions
 	Writer    drepo.SkillWriter
 	Log       drepo.Logger
 	Budget    int
@@ -40,7 +42,7 @@ type Deps struct {
 // selects the workspace skill root the catalog joins — empty means no
 // workspace root, which is a page of the other three roots.
 func Register(api *gin.RouterGroup, d Deps) {
-	if d.Catalog == nil || d.Ownership == nil || d.Proposals == nil || d.Decisions == nil || d.Writer == nil || d.Folders == nil {
+	if d.Catalog == nil || d.Ownership == nil || d.Proposals == nil || d.Decisions == nil || d.Deletions == nil || d.Writer == nil || d.Folders == nil {
 		return
 	}
 	s := &server{
@@ -50,6 +52,10 @@ func Register(api *gin.RouterGroup, d Deps) {
 			Proposals: d.Proposals, Decisions: d.Decisions, Ownership: d.Ownership,
 			Catalog: d.Catalog, Writer: d.Writer, Log: d.Log, Budget: d.Budget, Folders: d.Folders,
 		},
+		deleteDeps: appskill.DeleteDeps{
+			Catalog: d.Catalog, Ownership: d.Ownership, Deletions: d.Deletions, Log: d.Log,
+		},
+		proposalStore: d.Proposals,
 	}
 	// The queue is not under /skills. A literal "proposals" segment there would
 	// win over :name in gin, so POST /skills/proposals/level would answer 404 and
@@ -57,14 +63,19 @@ func Register(api *gin.RouterGroup, d Deps) {
 	// prefix keeps the level route whole for every name.
 	api.GET("/skills", s.list)
 	api.POST("/skills/:name/level", s.move)
+	api.DELETE("/skills/:name", s.delete)
+	api.GET("/skill-decisions", s.decisions)
 	api.GET("/skill-proposals", s.proposals)
+	api.GET("/skill-proposals/:id", s.read)
 	api.POST("/skill-proposals/:id/decide", s.decide)
 }
 
 type server struct {
-	listDeps   appskill.ListDeps
-	moveDeps   appskill.MoveDeps
-	decideDeps appskill.DecideDeps
+	listDeps      appskill.ListDeps
+	moveDeps      appskill.MoveDeps
+	decideDeps    appskill.DecideDeps
+	deleteDeps    appskill.DeleteDeps
+	proposalStore drepo.SkillProposals
 }
 
 // row is the wire shape of one Skills-page line: the catalog entry the
@@ -155,6 +166,68 @@ func (s *server) move(c *gin.Context) {
 	c.Status(204)
 }
 
+// delete removes one learned skill. The body carries the digest of the file
+// the owner read; the use case resolves ownership before digest freshness,
+// and the store adapter commits the ownership removal, name-scoped proposal
+// retirements, and coordinated file removal as one decision.
+func (s *server) delete(c *gin.Context) {
+	var body struct {
+		Digest string `json:"digest"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	if err := appskill.DeleteLearned(c.Request.Context(), s.deleteDeps, appskill.DeleteInput{
+		Name: c.Param("name"), Digest: body.Digest, Workspace: c.Query("workspace"), Now: time.Now(),
+	}); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.Status(204)
+}
+
+// decisionRow is one audit row. Decision is accepted or dismissed; target is
+// empty for a create, level only for an accept, and reason only for a
+// dismissal — including a superseded retirement.
+type decisionRow struct {
+	ID        string    `json:"id"`
+	Decision  string    `json:"decision"`
+	Op        string    `json:"op"`
+	Name      string    `json:"name"`
+	Target    string    `json:"target"`
+	Level     string    `json:"level"`
+	Reason    string    `json:"reason"`
+	DecidedAt time.Time `json:"decidedAt"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// decisions answers the decision audit, newest decidedAt first. Limit is 50
+// by default and bounded by the use case at 200. Reading writes nothing.
+func (s *server) decisions(c *gin.Context) {
+	limit := 50
+	if raw := c.Query("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			limit = 0 // the use case answers the bounded-limit sentence
+		} else {
+			limit = n
+		}
+	}
+	decided, err := appskill.ListDecisions(c.Request.Context(), s.proposalStore, limit)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	rows := make([]decisionRow, len(decided))
+	for i, d := range decided {
+		rows[i] = decisionRow{
+			ID: d.ID, Decision: d.Decision, Op: d.Op, Name: d.Name, Target: d.Target,
+			Level: d.Level, Reason: d.Reason, DecidedAt: d.DecidedAt, CreatedAt: d.CreatedAt,
+		}
+	}
+	c.JSON(200, gin.H{"data": rows})
+}
+
 // proposalRow is one pending proposal on the wire. Open is whether the owner
 // can still accept it, by the same rule the page uses to label a row stale.
 // StaleCause says why it cannot: one sentence, empty while open.
@@ -210,9 +283,65 @@ func (s *server) proposals(c *gin.Context) {
 	c.JSON(200, gin.H{"data": rows})
 }
 
-// decide carries out one owner decision. Accept writes the skill. Dismiss
-// records only the decision, and it needs a reason: that reason is how the
-// owner teaches the loop. A proposal that was already decided answers 409.
+// proposalRead is one pending proposal plus the whole file accept would write.
+// File and digest are omitted when the renderer cannot produce the file;
+// unreadableCause is present only then. An empty file is never sent.
+type proposalRead struct {
+	ID              string           `json:"id"`
+	Op              string           `json:"op"`
+	Kind            string           `json:"kind"`
+	Name            string           `json:"name"`
+	Target          string           `json:"target"`
+	Root            string           `json:"root"`
+	Level           string           `json:"level"`
+	Description     string           `json:"description"`
+	File            string           `json:"file,omitempty"`
+	Digest          string           `json:"digest,omitempty"`
+	Evidence        proposalEvidence `json:"evidence"`
+	Reason          string           `json:"reason"`
+	Open            bool             `json:"open"`
+	StaleCause      string           `json:"staleCause"`
+	Unreadable      bool             `json:"unreadable"`
+	UnreadableCause string           `json:"unreadableCause,omitempty"`
+}
+
+// read returns the proposal the owner must read before accepting it. A missing
+// id is not_found. A pending proposal that is no longer open is 409 and the
+// detail is its stale cause. Reading writes nothing.
+func (s *server) read(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	got, err := appskill.Read(c.Request.Context(), s.listDeps, id, c.Query("workspace"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	body := proposalRead{
+		ID: got.ID, Op: got.Op, Kind: got.Kind, Name: got.Name, Target: got.Target,
+		Root: got.Root, Level: got.Level, Description: got.Description, Reason: got.Reason,
+		Evidence:        proposalEvidence{Kind: got.EvidenceKind, Quote: got.Evidence},
+		Open:            got.Open,
+		StaleCause:      got.StaleCause,
+		Unreadable:      got.Unreadable,
+		UnreadableCause: got.UnreadableCause,
+	}
+	if !got.EvidenceAt.IsZero() {
+		at := got.EvidenceAt
+		body.Evidence.Date = &at
+	}
+	if !got.Unreadable {
+		body.File = got.File
+		body.Digest = got.Digest
+	}
+	c.JSON(200, body)
+}
+
+// decide carries out one owner decision. Accept writes the skill and requires
+// the digest the read returned. Dismiss records only the decision, and it
+// needs a reason: that reason is how the owner teaches the loop. A digest on
+// a dismissal is ignored. A proposal that was already decided answers 409.
 func (s *server) decide(c *gin.Context) {
 	id, ok := transport.PathID(c)
 	if !ok {
@@ -222,12 +351,13 @@ func (s *server) decide(c *gin.Context) {
 		Action string `json:"action"`
 		Level  string `json:"level"`
 		Reason string `json:"reason"`
+		Digest string `json:"digest"`
 	}
 	if !transport.DecodeJSON(c, &body) {
 		return
 	}
 	err := appskill.Decide(c.Request.Context(), s.decideDeps, appskill.DecideInput{
-		ID: id, Action: body.Action, Level: body.Level, Reason: body.Reason,
+		ID: id, Action: body.Action, Level: body.Level, Reason: body.Reason, Digest: body.Digest,
 		Workspace: c.Query("workspace"), Now: time.Now(),
 	})
 	if err != nil {

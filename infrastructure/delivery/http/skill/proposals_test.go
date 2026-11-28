@@ -110,7 +110,7 @@ func TestTheOwnerListsPendingProposalsAndDecidesThem(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rec = post(t, r, "/api/skill-proposals/sprop_open/decide", `{"action":"accept","level":"user"}`)
+	rec = post(t, r, "/api/skill-proposals/sprop_open/decide", acceptBody(t, proposalDigest(t, r, "sprop_open"), "user"))
 	if rec.Code != 204 {
 		t.Fatalf("accept answered %d: %s", rec.Code, rec.Body)
 	}

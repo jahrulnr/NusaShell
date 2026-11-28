@@ -1122,3 +1122,30 @@ func TestOmittedAttachmentPlaceholderNamesFileAndReader(t *testing.T) {
 		})
 	}
 }
+
+// The responses leg never carries the chat-completions cache object — a model
+// that declares the TTL and a turn that configured it change nothing here. The
+// key still rides: it is the conversation id, the same pin as the other wire.
+func TestResponsesNeverSendsPromptCacheOptions(t *testing.T) {
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		_, _ = w.Write([]byte(`{"id":"resp_1","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},"status":"completed"}`))
+	})
+	model, err := entity.NewModel("m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.SetPromptCacheDeclared([]string{"5m", "1h"})
+	model.SetPromptCacheTTL("1h")
+	conv := newConv(t)
+	if err := svc.Send(t.Context(), conv, prov, model, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, sent := captured["prompt_cache_options"]; sent {
+		t.Fatalf("the responses leg sent prompt_cache_options: %v", captured["prompt_cache_options"])
+	}
+	if captured["prompt_cache_key"] != conv.ID() {
+		t.Fatalf("prompt_cache_key = %v, want %q", captured["prompt_cache_key"], conv.ID())
+	}
+}

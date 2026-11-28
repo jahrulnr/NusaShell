@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,6 +22,15 @@ import (
 func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool, fileRoot wire.MediaRoot, endpoint string) (*RequestBody, error) {
 	body := &RequestBody{Model: model.ID(), Stream: stream}
 	body.PromptCacheKey = conv.ID()
+	// The TTL object is opt-in twice: the owner configured a token AND this
+	// model's catalog declares it. Support is that declaration — the provider
+	// name, the endpoint host, and the model id are not evidence. A turn whose
+	// provider already refused the object never sends it again, and a declared
+	// token outside the contract's vocabulary is ignored rather than forwarded.
+	if ttl := model.PromptCacheTTL(); admittedPromptCacheTTL(ttl) &&
+		!conv.PromptCacheRejected() && slices.Contains(model.PromptCacheDeclared(), ttl) {
+		body.PromptCacheOption = &RequestPromptCacheOption{TTL: ttl}
+	}
 	if stream {
 		body.StreamOptions = &StreamOptions{IncludeUsage: true} // else usage never arrives
 	}

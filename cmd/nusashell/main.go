@@ -69,6 +69,8 @@ func main() {
 			os.Exit(admin.Browser(args[1:], os.Stdout, os.Stderr))
 		case "channel":
 			os.Exit(admin.Channel(args[1:], os.Stdin, os.Stdout, os.Stderr))
+		case "skill":
+			os.Exit(admin.Skill(args[1:], os.Stdout, os.Stderr))
 		case "automation":
 			os.Exit(admin.Automation(args[1:], os.Stdout, os.Stderr))
 		case "model":
@@ -142,6 +144,7 @@ Usage:
   ` + admin.CLIName + ` browser <...>    find or install the Chrome the threads' browser runs — status/install
   ` + admin.CLIName + ` channel <...>    WhatsApp/Telegram through the running server — list/show/set/send/search/contacts/groups/user
   ` + admin.CLIName + ` automation <...> scheduled prompts through the running server — list/get/add/set/pause/resume/remove/history/run
+  ` + admin.CLIName + ` skill <...>       skills through the running server — list/show/level/delete; proposal list/show/accept/dismiss
   ` + admin.CLIName + ` model <thread> [sel]  a thread's runtime binding — agent:<id>[/<model>] or <provider>/<model>
   ` + admin.CLIName + ` conversations <...>
                                work threads through the MCP endpoint — list/projects/search/export/read/wait/send/stop/spawn/report

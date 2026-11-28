@@ -288,3 +288,28 @@ func TestAgentIdleTimeoutHasAFloor(t *testing.T) {
 		t.Fatalf("the floor itself must be allowed: %v", err)
 	}
 }
+
+// conversation.prompt_cache_ttl admits exactly the contract's vocabulary: the
+// zero value (off) and the two tokens. Anything else is a typo the owner would
+// never see take effect, so it fails validation instead of being ignored.
+func TestPromptCacheTTLIsAClosedVocabulary(t *testing.T) {
+	good := []string{"", "5m", "1h", ` 5m `}
+	for _, ttl := range good {
+		doc := `{"conversation":{"prompt_cache_ttl":"` + ttl + `"}}`
+		cfg, err := Validate([]byte(doc))
+		if err != nil {
+			t.Fatalf("%q must validate: %v", ttl, err)
+		}
+		if want := strings.TrimSpace(ttl); cfg.Conversation.PromptCacheTTL != want {
+			t.Fatalf("%q normalized to %q, want %q", ttl, cfg.Conversation.PromptCacheTTL, want)
+		}
+	}
+	for _, ttl := range []string{"30m", "1d", "5", "1H"} {
+		doc := `{"conversation":{"prompt_cache_ttl":"` + ttl + `"}}`
+		if _, err := Validate([]byte(doc)); err == nil {
+			t.Fatalf("%q must fail validation", ttl)
+		} else if cause := apperror.As(err).Caused(); !strings.Contains(cause, "prompt_cache_ttl") {
+			t.Fatalf("%q error does not name the key: %v", ttl, err)
+		}
+	}
+}

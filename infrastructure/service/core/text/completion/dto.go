@@ -1,6 +1,9 @@
 package textcompletion
 
-import "maps"
+import (
+	"maps"
+	"strings"
+)
 
 import "encoding/json"
 
@@ -13,6 +16,13 @@ import "encoding/json"
 // request must not send it until capability and configuration are explicit.
 type RequestPromptCacheOption struct {
 	TTL string `json:"ttl,omitempty"`
+}
+
+// admittedPromptCacheTTL reports whether a TTL token is one the contract
+// admits. The vocabulary is closed: 5m and 1h, the pair a chat-completions
+// provider named when it rejected 30m with a 422.
+func admittedPromptCacheTTL(ttl string) bool {
+	return ttl == "5m" || ttl == "1h"
 }
 
 // RequestBody is POST /chat/completions. Params are omitempty throughout —
@@ -35,6 +45,22 @@ type RequestBody struct {
 	ReasoningEffort   string                     `json:"reasoning_effort,omitempty"`
 	StreamOptions     *StreamOptions             `json:"stream_options,omitempty"`
 	Extra             map[string]json.RawMessage `json:"-"` // flattened at marshal
+}
+
+// promptCacheTTLRejected reports whether an upstream 422 body names the TTL
+// object. It names it when the detail carries prompt_cache_options, or the word
+// ttl, or both 5m and 1h — the three ways the provider that rejected 30m said
+// so. Tokens are compared whole, so "settle" is not "ttl" and a model id that
+// happens to contain "ttl" is not an accusation.
+func promptCacheTTLRejected(body []byte) bool {
+	tokens := strings.FieldsFunc(strings.ToLower(string(body)), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_')
+	})
+	named := map[string]bool{}
+	for _, t := range tokens {
+		named[t] = true
+	}
+	return named["prompt_cache_options"] || named["ttl"] || (named["5m"] && named["1h"])
 }
 
 // MarshalJSON merges Extra into the top level — provider-specific params

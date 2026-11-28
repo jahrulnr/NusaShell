@@ -374,13 +374,14 @@ The config file holds tunables — never credentials — under these sections:
 | `conversation.max_turn_steps` | int | `512` | tool-call loop cap per turn |
 | `conversation.compact_budget_pct` | int | `80` | percent of the model's input budget that triggers compaction |
 | `conversation.compact_keep_tail` | int | `4` | messages kept live across a compaction |
+| `conversation.prompt_cache_ttl` | `""`/`"5m"`/`"1h"` | `""` | turns on chat-completions `prompt_cache_options` when the model's catalog (or a manual `promptCacheTtl` on the provider model) declares that token. Empty is off. Applies to the next submitted job; no restart. See [Prompt cache](api/contract.md#prompt-cache) |
 | `service.header_timeout` | duration | `"2m0s"` | deadline for the provider's first response byte |
 | `service.idle_timeout` | duration | `"90s"` | per-chunk deadline on a streaming body |
 | `agents.idle_timeout` | duration | `"5m0s"` | how long an agent's process may run no turn before the server stops it (at least `1m`); the next message starts it again. Read every minute, so a change needs no restart. An agent set `--auto-start` is never stopped |
 | `storage.dir` | string | `"./data"` | the data directory above |
 | `log.max_lines` | int | `2000` | rotate `active.jsonl` past this many records |
 | `log.max_files` | int | `9` | cap on compressed archives (10 files including active); oldest are pruned |
-| `skills.improvement` | `"off"`/`"observe"`/`"suggest"` | `"off"` | `off` registers nothing. `observe` logs one `skill_observe` line per eligible finished turn that shows a signal, and writes no skill file. `suggest` lets the loop propose skill changes; the owner accepts or dismisses each proposal over HTTP, and the Skills page has no controls for that yet. Read at startup, so a change needs a restart. See [Skill improvement](skills.md) |
+| `skills.improvement` | `"off"`/`"observe"`/`"suggest"` | `"suggest"` | Mode for the finished-turn loop only (D-37): `off` neither observes nor proposes; `observe` logs one `skill_observe` line per eligible finished turn that shows a signal; `suggest` (the default) may propose. Skills admin routes and the Skills page stay up in every mode — choosing `off` does not hide them. Projected and writable through `GET`/`PATCH /api/settings`; an illegal value is `400` naming the key. Read at startup, so a PATCH or `config set` needs a restart before the hooks change. See [Skill improvement](skills.md) |
 | `skills.catalog_max_bytes` | int | `32768` | the skill catalog's byte budget; read at startup and used only in `suggest`. A draft or an accept that would take the catalog over it is refused. Must be positive |
 | `websearch.enabled` | `"on"`/`"off"` | `"on"` | offer `web_search` and `web_fetch` to models; read live |
 | `websearch.backend` | string | `"auto"` | who serves searches: `auto` (the thread's provider when it has web search, else the metasearch), `searchwire` (always the metasearch), `provider` (the provider in `websearch.provider`) |
@@ -474,6 +475,32 @@ them), and `--policy ask|auto_safe|auto_all`:
 
 Log in with each agent's own CLI before first use. A running server picks
 up changes on the agent's next turn.
+
+## Managing skills: `nusashell skill`
+
+Learned skills and their proposals use the same HTTP routes as the Skills
+page. Exit codes match the other admin commands (`0` clean, `1` operation
+failed, `2` usage). A successful write prints one line; a failure prints
+the public message on stderr. The commands work in every
+`skills.improvement` mode — mode only gates whether new proposals appear.
+
+```text
+nusashell skill list [--workspace PATH]
+nusashell skill show <name> [--workspace PATH]
+nusashell skill level <name> <user|agent> --digest DIGEST [--workspace PATH]
+nusashell skill delete <name> --digest DIGEST [--workspace PATH]
+nusashell skill proposal list [--workspace PATH]
+nusashell skill proposal show <id> [--workspace PATH]
+nusashell skill proposal accept <id> --digest DIGEST [--level agent|user] [--workspace PATH]
+nusashell skill proposal dismiss <id> --reason TEXT [--workspace PATH]
+```
+
+`list` prints one row per catalog skill (name, level, pending count).
+`show` prints one skill's detail and digest. `level` and `delete` require
+`--digest` from `show` or the Skills page; `delete` removes only a learned
+skill. `proposal show` prints the whole file accept would write; `accept`
+sends that digest (a create may pass `--level user|agent`; a patch omits
+it). See [Skill improvement](skills.md).
 
 ## The threads' browser: `nusashell browser`
 

@@ -48,6 +48,9 @@ type modelRecord struct {
 	OutputLimit      int      `json:"outputLimit,omitempty"`
 	MaxImages        int      `json:"maxImages,omitempty"`
 	SupportedEfforts []string `json:"supportedEfforts,omitempty"`
+	// PromptCacheTTL is the catalog's prompt-cache vocabulary for this model —
+	// capabilities.prompt_cache.ttl. Absent means the catalog declared nothing.
+	PromptCacheTTL []string `json:"promptCacheTtl,omitempty"`
 }
 
 type pricingRecord struct {
@@ -90,6 +93,9 @@ func encodeProvider(g *aggregate.Provider) providerRecord {
 		}
 		for _, e := range m.SupportedEfforts() {
 			mr.SupportedEfforts = append(mr.SupportedEfforts, e.String())
+		}
+		if declared := m.PromptCacheDeclared(); len(declared) > 0 {
+			mr.PromptCacheTTL = append([]string(nil), declared...)
 		}
 		if p := m.Pricing(); p != (valueobject.Pricing{}) {
 			mr.Pricing = &pricingRecord{
@@ -229,6 +235,9 @@ func decodeProvider(rec providerRecord, apiKey string) (*aggregate.Provider, err
 			}
 		}
 		m.SetSupportedEfforts(efforts)
+		if len(mr.PromptCacheTTL) > 0 {
+			m.SetPromptCacheDeclared(append([]string(nil), mr.PromptCacheTTL...))
+		}
 		if mr.Pricing != nil {
 			p, err := valueobject.NewPricing(mr.Pricing.InputPerM, mr.Pricing.OutputPerM,
 				mr.Pricing.CacheReadPerM, mr.Pricing.CacheWritePerM)

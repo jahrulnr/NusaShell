@@ -87,9 +87,62 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	// prov.Endpoint() is the provider's base URL (e.g. https://api.openai.com/v1);
 	// this wire lives at /chat/completions under it.
 	url := strings.TrimRight(prov.Endpoint(), "/") + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	resp, err := s.post(ctx, url, prov, conv, raw)
 	if err != nil {
 		return err
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		failure, _ := wire.ReadBody(ctx, resp.Body, s.idle)
+		_ = resp.Body.Close()
+		s.logAppend(ctx, "provider.error", map[string]any{
+			"status": resp.StatusCode, "request_id": resp.Header.Get("x-request-id"), "body": json.RawMessage(failure),
+		})
+		// Our own optional field can be refused by the provider: one more
+		// attempt of the same post without it, and only while this call has
+		// committed nothing (a 422 arrives before any output). The drop lasts
+		// the turn — the conversation marks it, the config key is untouched, so
+		// the next turn may send the option again. There is no second retry.
+		if body.PromptCacheOption != nil && resp.StatusCode == http.StatusUnprocessableEntity && promptCacheTTLRejected(failure) {
+			conv.MarkPromptCacheRejected()
+			s.logAppend(ctx, "provider.prompt_cache_rejected", map[string]any{
+				"status": resp.StatusCode, "ttl": body.PromptCacheOption.TTL, "body": json.RawMessage(failure),
+			})
+			body.PromptCacheOption = nil
+			if raw, err = json.Marshal(body); err != nil {
+				return err
+			}
+			s.logAppend(ctx, "provider.request", json.RawMessage(raw))
+			if resp, err = s.post(ctx, url, prov, conv, raw); err != nil {
+				return err
+			}
+			if resp.StatusCode != http.StatusOK {
+				failure, _ := wire.ReadBody(ctx, resp.Body, s.idle)
+				_ = resp.Body.Close()
+				s.logAppend(ctx, "provider.error", map[string]any{
+					"status": resp.StatusCode, "request_id": resp.Header.Get("x-request-id"), "body": json.RawMessage(failure),
+				})
+				return statusError(resp.StatusCode, wire.RetryAfter(resp.Header.Get("Retry-After")), failure)
+			}
+		} else {
+			return statusError(resp.StatusCode, wire.RetryAfter(resp.Header.Get("Retry-After")), failure)
+		}
+	}
+	defer resp.Body.Close()
+
+	if stream {
+		return s.streamResponse(ctx, resp, conv, onEvent, att)
+	}
+	return s.unaryResponse(ctx, resp, conv, onEvent)
+}
+
+// post sends one prepared body to the completion endpoint. A retry is the same
+// request with a different body, so the headers are rebuilt per attempt rather
+// than carried across it.
+func (s *Service) post(ctx context.Context, url string, prov *aggregate.Provider, conv *aggregate.Conversation, raw []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+prov.ApiKey())
 	req.Header.Set("Content-Type", "application/json")
@@ -102,28 +155,14 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	if s.title != "" {
 		req.Header.Set("X-Title", s.title)
 	}
-
 	resp, err := s.client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil { // caller gave up — not an upstream failure
-			return apperror.New(408, "request canceled or timed out", ctx.Err())
+			return nil, apperror.New(408, "request canceled or timed out", ctx.Err())
 		}
-		return apperror.New(502, "upstream unreachable", err)
+		return nil, apperror.New(502, "upstream unreachable", err)
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		raw, _ := wire.ReadBody(ctx, resp.Body, s.idle)
-		s.logAppend(ctx, "provider.error", map[string]any{
-			"status": resp.StatusCode, "request_id": resp.Header.Get("x-request-id"), "body": json.RawMessage(raw),
-		})
-		return statusError(resp.StatusCode, wire.RetryAfter(resp.Header.Get("Retry-After")), raw)
-	}
-
-	if stream {
-		return s.streamResponse(ctx, resp, conv, onEvent, att)
-	}
-	return s.unaryResponse(ctx, resp, conv, onEvent)
+	return resp, nil
 }
 
 // unaryResponse decodes the full body, appends the message, and emits the

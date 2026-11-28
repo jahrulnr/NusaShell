@@ -66,14 +66,18 @@ func (s *Local) Write(ctx context.Context, root enum.SkillRoot, doc drepo.SkillD
 	if err := ctx.Err(); err != nil {
 		return written, err
 	}
-	rendered, err := renderSkill(doc)
+	rendered, digest, err := s.Render(doc)
 	if err != nil {
 		return written, err
 	}
-	digest := valueobject.SkillDigest(rendered)
 	dir := filepath.Join(s.nusashell, doc.Name)
 	path := filepath.Join(dir, "SKILL.md")
 	written = drepo.SkillWritten{Path: path, Digest: digest}
+	if _, err := os.Lstat(filepath.Join(dir, deleteMark)); err == nil {
+		return written, apperror.New(409, "an interrupted delete of "+doc.Name+" needs recovery before the skill can be written again", nil)
+	} else if !os.IsNotExist(err) {
+		return written, err
+	}
 
 	current, readErr := readSkillFile(path)
 	exists := readErr == nil
@@ -122,14 +126,21 @@ func (s *Local) Write(ctx context.Context, root enum.SkillRoot, doc drepo.SkillD
 	return written, nil
 }
 
+// Render is the exact SKILL.md Write would publish, and the digest of those
+// bytes. It writes nothing.
+func (s *Local) Render(doc drepo.SkillDocument) (string, string, error) {
+	rendered, err := renderSkill(doc)
+	if err != nil {
+		return "", "", err
+	}
+	return rendered, valueobject.SkillDigest(rendered), nil
+}
+
 // Digest is the digest a document renders to: the value Write records for it,
 // and the one a catalog read of the same file reports. It writes nothing.
 func (s *Local) Digest(doc drepo.SkillDocument) (string, error) {
-	rendered, err := renderSkill(doc)
-	if err != nil {
-		return "", err
-	}
-	return valueobject.SkillDigest(rendered), nil
+	_, digest, err := s.Render(doc)
+	return digest, err
 }
 
 // Archive moves a skill's directory under .archive/ inside the same root,

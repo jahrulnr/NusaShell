@@ -3,6 +3,7 @@ package reposkill
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
@@ -627,5 +629,252 @@ func TestSQLCommitDismissalAndValidation(t *testing.T) {
 	}
 	if n != 0 {
 		t.Errorf("a dismissal left a row behind: %d", n)
+	}
+}
+
+func TestSQLDecidedListsNewestFirstAndWritesNothing(t *testing.T) {
+	db := openSQL(t)
+	props, decisions := NewProposals(db), NewDecisions(db)
+	ctx := context.Background()
+	old := sqlProposal(t, "sprop_old_decision", "old-decision")
+	newer := sqlProposal(t, "sprop_new_decision", "new-decision")
+	pending := sqlProposal(t, "sprop_still_pending", "still-pending")
+	for _, p := range []*aggregate.SkillProposal{old, newer, pending} {
+		if err := props.Add(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := old.Dismiss("old refusal", sqlNow.Add(time.Minute), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := newer.Accept("/x/SKILL.md", enum.SkillLevelAgent, sqlNow.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := decisions.Commit(ctx, old, nil); err != nil {
+		t.Fatal(err)
+	}
+	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "new-decision", enum.SkillLevelAgent, "d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := decisions.Commit(ctx, newer, row); err != nil {
+		t.Fatal(err)
+	}
+	before, err := props.Pending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := props.Decided(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID() != "sprop_new_decision" || got[1].ID() != "sprop_old_decision" {
+		t.Fatalf("decided = %v, want newest first and no pending row", got)
+	}
+	after, err := props.Pending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) != len(after) || after[0].ID() != pending.ID() {
+		t.Fatalf("the audit read changed pending rows: before %v after %v", before, after)
+	}
+	got, err = props.Decided(ctx, 1)
+	if err != nil || len(got) != 1 || got[0].ID() != "sprop_new_decision" {
+		t.Fatalf("limit one = %v, %v", got, err)
+	}
+}
+
+func TestSQLDeleteLearnedCommitsFileRowAndRetirementsTogether(t *testing.T) {
+	db := openSQL(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	catalog := NewLocal("", root, "")
+	written, err := catalog.Write(ctx, enum.SkillRootNusashell, drepo.SkillDocument{
+		Name: "release-notes", Description: "Use when writing release notes", Body: "## Steps\n1. read\n2. write",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownership := NewOwnership(db)
+	// The file has moved since the loop's digest was granted; delete still
+	// witnesses the file the owner reads, while the row is only the CAS token.
+	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "release-notes", enum.SkillLevelAgent, "loop-written-digest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ownership.Save(ctx, row, ""); err != nil {
+		t.Fatal(err)
+	}
+	props := NewProposals(db)
+	p := sqlProposal(t, "sprop_delete_retire", "release-notes")
+	if err := props.Add(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	retirement, err := aggregate.NewSkillProposalRetirement("the skill was deleted", sqlNow.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deletions := NewDeletions(db, catalog)
+	if err := deletions.DeleteLearned(ctx, row, retirement, "stale"); sqlStatus(err) != 409 {
+		t.Fatalf("stale delete = %v, want 409", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "release-notes", "SKILL.md")); err != nil {
+		t.Fatal("a stale delete removed the file")
+	}
+	if _, err := ownership.Get(ctx, enum.SkillRootNusashell, "release-notes"); err != nil {
+		t.Fatal("a stale delete removed the ownership row")
+	}
+	if got, _ := props.Get(ctx, p.ID()); got.Status() != enum.SkillProposalPending {
+		t.Fatalf("a stale delete retired the proposal: %s", got.Status())
+	}
+	if err := deletions.DeleteLearned(ctx, row, retirement, written.Digest); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "release-notes")); !os.IsNotExist(err) {
+		t.Fatalf("the empty skill directory survived: %v", err)
+	}
+	if _, err := ownership.Get(ctx, enum.SkillRootNusashell, "release-notes"); sqlStatus(err) != 404 {
+		t.Fatalf("ownership after delete = %v, want 404", err)
+	}
+	got, err := props.Get(ctx, p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status() != enum.SkillProposalDismissed || !strings.HasPrefix(got.DismissReason(), aggregate.SupersededReasonPrefix) {
+		t.Fatalf("retired proposal = %s %q", got.Status(), got.DismissReason())
+	}
+}
+
+func TestSQLDeleteLearnedRowCompareAndSwapRefusesBeforeAnyWrite(t *testing.T) {
+	db := openSQL(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	catalog := NewLocal("", root, "")
+	written, err := catalog.Write(ctx, enum.SkillRootNusashell, drepo.SkillDocument{
+		Name: "row-moved", Description: "Use when testing row movement", Body: "## Steps\n1. read\n2. write",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownership := NewOwnership(db)
+	readRow, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "row-moved", enum.SkillLevelAgent, written.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ownership.Save(ctx, readRow, ""); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "row-moved", enum.SkillLevelUser, written.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ownership.Save(ctx, moved, written.Digest); err != nil {
+		t.Fatal(err)
+	}
+	retirement, err := aggregate.NewSkillProposalRetirement("the skill was deleted", sqlNow.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = NewDeletions(db, catalog).DeleteLearned(ctx, readRow, retirement, written.Digest)
+	if sqlStatus(err) != 409 {
+		t.Fatalf("row-moved delete = %v, want 409", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "row-moved", "SKILL.md")); err != nil {
+		t.Fatal("a row-moved delete hid the file")
+	}
+	stored, err := ownership.Get(ctx, enum.SkillRootNusashell, "row-moved")
+	if err != nil || stored.Level() != enum.SkillLevelUser {
+		t.Fatalf("row after refusal = %v, %v", stored, err)
+	}
+}
+
+func TestRecoverDeletesRestoresRolledBackRowsAndFinishesCommittedDeletes(t *testing.T) {
+	db := openSQL(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	catalog := NewLocal("", root, "")
+	write := func(name string) drepo.SkillWritten {
+		t.Helper()
+		written, err := catalog.Write(ctx, enum.SkillRootNusashell, drepo.SkillDocument{
+			Name: name, Description: "Use when testing " + name, Body: "## Steps\n1. read\n2. write",
+		}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return written
+	}
+	// A row survives: the database half rolled back, so recovery puts the
+	// quarantined file back live.
+	kept := write("restore-me")
+	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "restore-me", enum.SkillLevelAgent, kept.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewOwnership(db).Save(ctx, row, ""); err != nil {
+		t.Fatal(err)
+	}
+	restore, err := catalog.PrepareDelete(ctx, enum.SkillRootNusashell, "restore-me", kept.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No row survives: the delete committed, so recovery finishes the hidden
+	// file and removes its empty directory.
+	removed := write("finish-me")
+	finish, err := catalog.PrepareDelete(ctx, enum.SkillRootNusashell, "finish-me", removed.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := catalog.PendingDeletes(ctx, enum.SkillRootNusashell)
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("pending deletes = %v, %v", pending, err)
+	}
+	if err := NewDeletions(db, catalog).RecoverDeletes(ctx); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "restore-me", "SKILL.md")); err != nil {
+		t.Fatalf("the rolled-back file was not restored: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "finish-me")); !os.IsNotExist(err) {
+		t.Fatalf("the committed delete was not finished: %v", err)
+	}
+	if pending, err := catalog.PendingDeletes(ctx, enum.SkillRootNusashell); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after recovery = %v, %v", pending, err)
+	}
+	_ = restore
+	_ = finish
+}
+
+func TestSQLDeleteLearnedWritePhaseSurvivesCallerCancellation(t *testing.T) {
+	db := openSQL(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	catalog := NewLocal("", root, "")
+	written, err := catalog.Write(ctx, enum.SkillRootNusashell, drepo.SkillDocument{
+		Name: "cancel-delete", Description: "Use when testing cancellation", Body: "## Steps\n1. read\n2. write",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "cancel-delete", enum.SkillLevelAgent, written.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewOwnership(db).Save(ctx, row, ""); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	retirement, err := aggregate.NewSkillProposalRetirement("the skill was deleted", sqlNow.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewDeletions(db, catalog).DeleteLearned(canceled, row, retirement, written.Digest); err != nil {
+		t.Fatalf("the delete write phase did not survive cancellation: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "cancel-delete", "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("file after canceled caller = %v", err)
+	}
+	if _, err := NewOwnership(db).Get(ctx, enum.SkillRootNusashell, "cancel-delete"); sqlStatus(err) != 404 {
+		t.Fatalf("ownership after canceled caller = %v, want 404", err)
 	}
 }

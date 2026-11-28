@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The Skills page can read a proposal before accepting it: `GET /api/skill-proposals/{id}` returns the exact `SKILL.md` accept would write — a whole file, not a patch — with its digest, or the reason it cannot be rendered. Accept sends that digest; a digest that no longer matches what would be written, or a proposal that is no longer open, answers `409` and leaves the proposal pending. An unreadable proposal shows its cause with no body and only Dismiss; a proposal that is gone says so and closes the panel, while a server with no Skills route is treated as a surface that is not there, not as a deleted proposal.
+- The Skills page can say how skill improvement runs and change it: a three-way strip (`off`, `observe`, `suggest`) showing the **saved** value from the settings document, one sentence per value, and the fact that the change applies after NusaShell restarts — the mode is wired when the process starts, so the page never claims a running mode. When `suggest` is set and no utility model is assigned, the strip says no proposal can be generated; `off` and `observe` are their own reason.
+- A learned skill can be deleted from the page: the action appears only on rows the loop may change, asks once, and names both losses — the file and the record of who may change it. `DELETE /api/skills/{name}` takes the digest the page showed, removes the file and the ownership row, and retires any still-pending proposal for that name so it leaves the queue; a builtin or owner-authored file is refused with the reason, an unknown name is `404`, and a file that changed since the page read it is `409` before anything is written.
+- The page keeps a **Decided** list: `GET /api/skill-decisions?limit=` returns accepted and dismissed proposals newest first (50 by default, at most 200), each with its time, the dismiss reason, the patch target and the accepted level. Reading writes nothing, and an empty history says so instead of looking like a failed read.
+- `nusashell skill list|show|level|delete` and `nusashell skill proposal list|show|accept|dismiss` bring the same surface to a shell, with the same digests and the usual exit codes.
+- A provider model can declare that it accepts a prompt-cache TTL (`promptCacheTtl`: `""`, `5m`, or `1h`, set in Settings → Providers or on `PUT /api/providers/{id}`), and `conversation.prompt_cache_ttl` sets what this instance asks for. The option is sent only when the declaration and the setting name the same token; a value outside the vocabulary is refused with both the field and the model named. Nothing changes for models that declare nothing.
+- A provider that rejects the cache TTL (`422` naming the TTL) costs one retry, not the turn: the same request is posted again without the option when that call produced no output, the rest of the turn stays without it, and the next turn may ask again. A `422` that does not name the TTL ends the turn as before.
+- An agent that offers a terminal sign-in method can now be told so: `clientCapabilities` advertises `auth.terminal`, since the client already runs the method's own program with its arguments in an interactive terminal and re-initializes the agent on exit. Agents that only declare the method when the flag is true previously had no visible Sign in path.
+
+### Changed
+
+- **Skill improvement is on by default** (`skills.improvement: suggest`): a fresh install proposes skill changes after eligible finished turns. With no utility model assigned the pass answers `unavailable` and spends nothing, so the default costs nothing until a model exists. `skills.improvement` is now part of the projected settings document and writable through `PATCH /api/settings`; a value outside the three names is `400` naming the key.
+- The Skills page and the learned catalog are served in **every** mode: choosing `off` or `observe` stops new proposals but no longer removes the page, the catalog, or a pending proposal that still needs a decision. The learned root is created when the process starts in `suggest` and when an accept writes; elsewhere a missing root simply reads as an empty learned catalog.
+- Deleting a learned skill is witnessed by the file's live bytes: a moved ownership row does not block the delete (that digest is only the token for a level move), and a skill the owner edited stays deletable once the page has re-read it.
+- Relayed prompts stored before the provenance record keep their sender on the message instead of a `[From thread …]` line inside the text, and agent option picks are read only as an ordered `[{id,value}]` list: a stored `{id:value}` object is refused instead of silently becoming no picks, and `PUT /api/agents/{id}` answers `400 defaults must be an array of {id,value} entries`. The live store was repaired in place before the decoder was removed; `cmd/relayrepair` keeps the only parser for the historical form because it is a data tool, not a production path.
+
+### Fixed
+
+- Updating from 0.1.1 restarts the service instead of replacing the process in place: 0.1.1 decided "service" from the unit being active, so an update running as a child of the unit could restart the real service. 0.1.2 compares the unit's `MainPID` with this process and replaces itself in place when it is not the unit's own process; `TestRestarterModeFollowsProcessOwnership` locks the child case.
+
 ## [0.1.2] - 2026-11-28
 
 ### Added

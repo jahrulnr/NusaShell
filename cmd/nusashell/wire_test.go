@@ -33,10 +33,35 @@ func TestComposeRejectsEmptyWorkspaceRoot(t *testing.T) {
 	}
 }
 
+func TestExistingLearnedRootIsSweptInObserveWithoutBeingCreated(t *testing.T) {
+	storage := t.TempDir()
+	if got, err := learnedSkillRoot("observe", storage); err != nil || got != filepath.Join(storage, "skills") {
+		t.Fatalf("missing root = %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(storage, "skills")); !os.IsNotExist(err) {
+		t.Fatalf("observe created the learned root: %v", err)
+	}
+	skillDir := filepath.Join(storage, "skills", "demo")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orphan := filepath.Join(skillDir, ".skill-orphan")
+	if err := os.WriteFile(orphan, []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := learnedSkillRoot("observe", storage); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("observe left the orphan temp: %v", err)
+	}
+}
+
 func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := config.NewConfig()
 	cfg.Storage.Dir = t.TempDir()
+	cfg.Skills.Improvement = "off"
 	eng, err := compose(cfg, nil, "", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -67,16 +92,16 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cfg.Storage.Dir, "skills")); !os.IsNotExist(err) {
 		t.Fatalf("off created the learned skill root: %v", err)
 	}
-	if eng.skillBudget != 0 {
-		t.Fatalf("off read the catalog budget: %d", eng.skillBudget)
+	if eng.skillBudget != cfg.Skills.CatalogMaxBytes {
+		t.Fatalf("off lost the accept budget: %d", eng.skillBudget)
 	}
 	off := eng.skillSurface("off", "/srv/root")
-	if off.Hook != nil || off.Edits != nil || off.Page.Catalog != nil || off.Page.Ownership != nil || off.Page.Proposals != nil || off.Page.Decisions != nil || off.Page.Writer != nil || off.Page.Budget != 0 {
-		t.Fatalf("off surface = %+v, want nothing registered", off)
+	if off.Hook != nil || off.Edits != nil || off.Page.Catalog == nil || off.Page.Ownership == nil || off.Page.Proposals == nil || off.Page.Decisions == nil || off.Page.Deletions == nil || off.Page.Writer == nil || off.Page.Budget != cfg.Skills.CatalogMaxBytes {
+		t.Fatalf("off surface = %+v, want the admin page without the loop", off)
 	}
 	observed := eng.skillSurface("observe", "/srv/root")
-	if observed.Hook != nil || observed.Edits != nil || observed.Page.Catalog != nil {
-		t.Fatalf("observe surface = %+v, want nothing from the suggest path", observed)
+	if observed.Hook != nil || observed.Edits != nil || observed.Page.Catalog == nil {
+		t.Fatalf("observe surface = %+v, want the admin page without the suggest loop", observed)
 	}
 	launcher := "python3"
 	if runtime.GOOS == "windows" {

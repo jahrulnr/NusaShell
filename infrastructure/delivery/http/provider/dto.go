@@ -46,6 +46,10 @@ type modelDTO struct {
 	OutputLimit      int      `json:"outputLimit,omitempty"`
 	MaxImages        int      `json:"maxImages,omitempty"`
 	SupportedEfforts []string `json:"supportedEfforts,omitempty"`
+	// PromptCacheTtl is the model's prompt-cache declaration: "" (not
+	// declared), 5m, or 1h. It is always written — a client must be able to see
+	// "not declared" without guessing from an absent field.
+	PromptCacheTtl string `json:"promptCacheTtl"`
 }
 
 func toModel(m entity.Model) modelDTO {
@@ -91,7 +95,22 @@ func toModel(m entity.Model) modelDTO {
 	for _, e := range m.SupportedEfforts() {
 		out.SupportedEfforts = append(out.SupportedEfforts, e.String())
 	}
+	out.PromptCacheTtl = promptCacheDeclarationOf(m)
 	return out
+}
+
+// promptCacheDeclarationOf reports the one prompt-cache token this model
+// declares, "" when it declares none. The wire carries a single token by
+// contract; a catalog that declared more than one (no importer fills this yet)
+// answers the first admitted one, and one outside the vocabulary answers
+// nothing.
+func promptCacheDeclarationOf(m entity.Model) string {
+	for _, token := range m.PromptCacheDeclared() {
+		if token == "5m" || token == "1h" {
+			return token
+		}
+	}
+	return ""
 }
 
 type providerDTO struct {

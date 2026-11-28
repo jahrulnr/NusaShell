@@ -57,6 +57,15 @@ type Model struct {
 	inputModalities  []enum.Modality
 	outputModalities []enum.Modality
 	maxImages        int // per-request image cap the serving enforces, 0 = none declared
+	// promptCacheDeclared is the TTL vocabulary this model's catalog entry
+	// declares — `capabilities.prompt_cache.ttl`. Empty means the catalog did
+	// not declare prompt caching for this model, and the option is never sent.
+	// A token outside 5m/1h is ignored wherever it is read.
+	promptCacheDeclared []string
+	// promptCacheTTL is the TTL this call asked for, copied from
+	// conversation.prompt_cache_ttl when the turn was prepared. It is a request
+	// parameter for one call, not room state: the caller sets it per call.
+	promptCacheTTL string
 }
 
 // NewModel creates a catalog entry for model id.
@@ -149,6 +158,10 @@ func (m *Model) SetAliasOf(v string)                 { m.aliasOf = v }
 func (m Model) OutputLimit() int                     { return m.outputLimit }
 func (m *Model) SetOutputLimit(v int)                { m.outputLimit = v }
 func (m Model) SupportedEfforts() []enum.Effort      { return m.supportedEfforts }
+func (m Model) PromptCacheDeclared() []string        { return m.promptCacheDeclared }
+func (m *Model) SetPromptCacheDeclared(v []string)   { m.promptCacheDeclared = v }
+func (m Model) PromptCacheTTL() string               { return m.promptCacheTTL }
+func (m *Model) SetPromptCacheTTL(v string)          { m.promptCacheTTL = v }
 func (m *Model) SetSupportedEfforts(v []enum.Effort) { m.supportedEfforts = v }
 func (m Model) ModelType() enum.ModelType            { return m.mtype }
 func (m *Model) SetModelType(v enum.ModelType)       { m.mtype = v }

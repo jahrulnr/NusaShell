@@ -32,12 +32,15 @@ type DecideDeps struct {
 // DecideInput is one owner decision on a proposal. Level is the owner's choice
 // at accept and empty means agent, the default the use case applies — the
 // domain still receives it explicitly. Reason is the owner's why at dismiss.
-// Workspace selects the catalog the decision is read against.
+// Digest is the digest of the file the owner read; accept echoes it, and a
+// mismatch leaves the proposal pending. Dismiss does not use it. Workspace
+// selects the catalog the decision is read against.
 type DecideInput struct {
 	ID        string
 	Action    string
 	Level     string
 	Reason    string
+	Digest    string
 	Workspace string
 	Now       time.Time
 }
@@ -129,30 +132,25 @@ func Decide(ctx context.Context, deps DecideDeps, in DecideInput) error {
 	if err != nil {
 		return err
 	}
-	if p.Op() == enum.SkillProposalPatch {
-		// The same rule the queue reads: the file must still be the one the
-		// patch read, and the row must still describe it. A file that differs is
-		// refused here even when its bytes are the patch's own body, so a failed
-		// commit's leftover is not accepted a second time.
-		if !st.open(p) {
-			return apperror.New(409, st.supersedeCause(p)+"; this proposal no longer applies", nil)
-		}
-	} else {
-		// A create needs its name free in every root the owner can see, not only in
-		// this workspace: the fixed roots and every other workspace folder. The
-		// validator refuses a name live in any root at draft time, and any of them
-		// may take the name afterwards. The one file that does not count is the
-		// loop's own leftover, the nusashell file an accept whose commit failed
-		// left behind: the write finds those exact bytes and the commit finishes.
-		if root, held := st.elsewhere[p.Name()]; held {
-			return apperror.New(409, fmt.Sprintf("the name %q is already live in the %s root; this proposal can only be dismissed", p.Name(), root), nil)
-		}
-		if _, onDisk := st.onDisk[p.Name()]; onDisk && !st.own[p.ID()] {
-			return apperror.New(409, fmt.Sprintf("the name %q is already live in the %s root; this proposal can only be dismissed", p.Name(), string(enum.SkillRootNusashell)), nil)
-		}
-		if row != nil {
-			return apperror.New(409, "this skill already has an ownership row", nil)
-		}
+	// The same rule the queue reads. A proposal that is no longer open stays
+	// pending, and the refusal is the queue's stale cause, so the owner sees
+	// one sentence. A patch whose file differs is refused here even when its
+	// bytes are the patch's own body, so a failed commit's leftover is not
+	// accepted a second time. A create's own leftover — the nusashell file an
+	// accept whose commit failed left behind — stays open: the write finds
+	// those exact bytes and the commit finishes.
+	if !st.open(p) {
+		return apperror.New(409, st.supersedeCause(p), nil)
+	}
+	doc := proposalDocument(p)
+	_, digest, cause, unreadable := skillFile(deps.Writer, doc)
+	if unreadable {
+		return apperror.New(409, cause, nil)
+	}
+	// Accept echoes the digest the owner read. A mismatch is the file that
+	// would be written having moved since that read; nothing is written.
+	if strings.TrimSpace(in.Digest) != digest {
+		return apperror.New(409, "the digest no longer matches the file that would be written", nil)
 	}
 
 	// The catalog byte accounting is validation's, re-checked because the
@@ -179,7 +177,6 @@ func Decide(ctx context.Context, deps DecideDeps, in DecideInput) error {
 	if p.Op() == enum.SkillProposalPatch {
 		expectDigest = p.TargetDigest()
 	}
-	doc := repository.SkillDocument{Name: p.Name(), Description: p.Description(), Body: p.Body()}
 	written, err := deps.Writer.Write(ctx, enum.SkillRootNusashell, doc, expectDigest)
 	if err != nil {
 		// The writer's own refusal is the owner's answer: it names what moved

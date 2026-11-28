@@ -56,7 +56,21 @@ type Conversation struct {
 	// read. It is not a lifecycle — a list derives that from this word
 	// together with whether a turn is live.
 	terminal string
+	// promptCacheRejected marks that this turn's provider refused the optional
+	// prompt-cache TTL object. It is turn-scoped, not room state: the aggregate
+	// is loaded per turn and this field is never persisted, so the next turn
+	// starts allowed again. The provider call that met the rejection sets it,
+	// and later calls in the same turn omit the object.
+	promptCacheRejected bool
 }
+
+// MarkPromptCacheRejected records that the provider refused the prompt-cache
+// TTL object, so the rest of this turn sends the request without it.
+func (c *Conversation) MarkPromptCacheRejected() { c.promptCacheRejected = true }
+
+// PromptCacheRejected reports whether this turn already had the TTL object
+// refused. A new turn loads a fresh aggregate, so it is false again.
+func (c *Conversation) PromptCacheRejected() bool { return c.promptCacheRejected }
 
 // DefaultEnvironment is the execution binding every room starts with —
 // local until SetEnvironment rebinds it.

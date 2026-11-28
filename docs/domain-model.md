@@ -347,8 +347,10 @@ per-provider wire characteristics. The completion adapter already keys off
 it: an endpoint containing `enum.OpenCode` gets an `x-opencode-session`
 header (`service/core/text/completion/completion.go`), and the same
 mechanism is where OpenRouter-style behaviors hang — `HTTP-Referer` /
-`X-Title` attribution headers and the `prompt_cache_key` field
-(`dto.go`). `ParseProvider` (which returns `"unknown"`, not `""`, on a
+`X-Title` attribution headers. `prompt_cache_key` is the conversation id
+on chat-completions and on responses (`dto.go`); it is not host-gated.
+`prompt_cache_options` rides the catalog capability
+`capabilities.prompt_cache.ttl`, not the host. `ParseProvider` (which returns `"unknown"`, not `""`, on a
 miss) is there for adapters that need to branch on provider identity;
 nothing calls it yet — today the constants are consumed as
 endpoint-match strings, and new quirks are expected to land the same

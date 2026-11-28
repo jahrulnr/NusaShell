@@ -90,7 +90,7 @@ func TestCatalogBudgetOverageIsAnInteger(t *testing.T) {
 	if err := reposkill.NewProposals(db).Add(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	rec := post(t, r, "/api/skill-proposals/sprop_over/decide", `{"action":"accept"}`)
+	rec := post(t, r, "/api/skill-proposals/sprop_over/decide", acceptBody(t, proposalDigest(t, r, "sprop_over"), ""))
 	fields := problemFields(t, rec)
 	if rec.Code != 409 || rawCode(t, fields, "code") != `"invalid_argument"` {
 		t.Fatalf("over budget = %d %s", rec.Code, rec.Body)
@@ -122,7 +122,7 @@ func TestUnsetBudgetAndOtherConflictsOmitOverage(t *testing.T) {
 		}
 	}
 	add("sprop_unset", "notes", "Use when writing notes")
-	rec := post(t, unset, "/api/skill-proposals/sprop_unset/decide", `{"action":"accept"}`)
+	rec := post(t, unset, "/api/skill-proposals/sprop_unset/decide", acceptBody(t, proposalDigest(t, unset, "sprop_unset"), ""))
 	fields := problemFields(t, rec)
 	if rec.Code != 409 || !strings.Contains(string(fields["detail"]), "no catalog budget") {
 		t.Fatalf("unset budget = %d %s", rec.Code, rec.Body)

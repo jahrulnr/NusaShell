@@ -47,12 +47,14 @@ func (r *PersistenceReceipt) appendUserMessage(appendMessage func() (bool, error
 	return err
 }
 
-// useSelection applies the effort and upstream pin a turn runs with to the
-// model for that call: the turn's own choice, else the one stored on the
-// room, so a turn started anywhere runs the way the owner set the room up.
-// An explicit "default" effort asks for the model's configured one, which a
-// stored effort must not override.
-func useSelection(model *entity.Model, conv *aggregate.Conversation, opts SendOptions) {
+// useSelection applies the effort, upstream pin, and prompt-cache token a turn
+// runs with to the model for that call: the turn's own choice, else the one
+// stored on the room, so a turn started anywhere runs the way the owner set the
+// room up. An explicit "default" effort asks for the model's configured one,
+// which a stored effort must not override. The cache token is the owner's
+// setting for the whole process; the model still decides whether it is sent,
+// because support is the catalog declaration.
+func useSelection(model *entity.Model, conv *aggregate.Conversation, opts SendOptions, promptCacheTTL string) {
 	effort := opts.Effort
 	if effort == "" {
 		effort = conv.Effort()
@@ -65,6 +67,7 @@ func useSelection(model *entity.Model, conv *aggregate.Conversation, opts SendOp
 		upstream = conv.Upstream()
 	}
 	model.SetUpstream(upstream)
+	model.SetPromptCacheTTL(promptCacheTTL)
 }
 
 // rememberSelection stores what the owner chose for a turn as the room's

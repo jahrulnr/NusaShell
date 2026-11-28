@@ -278,36 +278,36 @@ func TestSuggestMountsThePageAndSweepsTheRoot(t *testing.T) {
 	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "no such skill proposal") {
 		t.Fatalf("decide through the constructor answered %d: %s", rec.Code, rec.Body)
 	}
-	off := eng.skillSurface("off", workspaceRoot)
-	if code := page(httpdelivery.Deps{Authorities: []string{authority}, Skills: off.Page}); code != 404 {
-		t.Fatalf("off page answered %d, want no route", code)
-	}
-	if code := page(httpdelivery.Deps{Authorities: []string{authority}, Skills: eng.skillSurface("observe", workspaceRoot).Page}); code != 404 {
-		t.Fatalf("observe page answered %d, want no route", code)
+	for _, mode := range []string{"off", "observe"} {
+		surface := eng.skillSurface(mode, workspaceRoot)
+		if surface.Hook != nil || surface.Edits != nil {
+			t.Fatalf("%s surface carries the loop: hook %v edits %v", mode, surface.Hook != nil, surface.Edits != nil)
+		}
+		if surface.Page.Catalog == nil || surface.Page.Writer == nil || surface.Page.Proposals == nil || surface.Page.Deletions == nil {
+			t.Fatalf("%s surface is missing the admin page: %+v", mode, surface.Page)
+		}
+		if code := page(httpdelivery.Deps{Authorities: []string{authority}, Skills: surface.Page}); code != 200 {
+			t.Fatalf("%s page answered %d, want the always-mounted admin surface", mode, code)
+		}
 	}
 }
 
-// The learned-skill writer is the port an accept writes through. Suggest needs
-// it, and a catalog that cannot write refuses suggest at compose. Compose has no
-// injection point for a read-only store, so the table tests the rule itself;
+// The learned-skill writer is the port accepts and deletes write through in
+// every mode. A catalog that cannot write refuses compose. Compose has no
+// injection point for a read-only store, so the test proves the rule itself;
 // TestSuggestMountsThePageAndSweepsTheRoot proves compose wires the writer it
 // decided, because the page's Writer is non-nil only through that path.
 func TestLearnedWriterRefusesACatalogThatCannotWrite(t *testing.T) {
 	read := readOnlyCatalog{}
-	if w, err := learnedWriter("suggest", read); err == nil || !strings.Contains(err.Error(), "cannot write") || w != nil {
-		t.Fatalf("suggest with a read-only catalog: writer %v, err %v; want a refusal that names the cause", w, err)
-	}
-	for _, mode := range []string{"off", "observe"} {
-		if w, err := learnedWriter(mode, read); err != nil || w != nil {
-			t.Fatalf("%s with a read-only catalog: writer %v, err %v; want none and no error", mode, w, err)
-		}
+	if w, err := learnedWriter(read); err == nil || !strings.Contains(err.Error(), "cannot write") || w != nil {
+		t.Fatalf("read-only catalog: writer %v, err %v; want a refusal that names the cause", w, err)
 	}
 	local := reposkill.NewLocal(t.TempDir(), t.TempDir(), t.TempDir())
-	if w, err := learnedWriter("suggest", local); err != nil || w == nil {
-		t.Fatalf("suggest with the real catalog: writer %v, err %v", w, err)
+	if w, err := learnedWriter(local); err != nil || w == nil {
+		t.Fatalf("real catalog: writer %v, err %v", w, err)
 	}
 }
 
 // readOnlyCatalog reads and does not write: it embeds the read port only, so
-// it has no Write and no Archive.
+// it has no Write, Archive, or Delete.
 type readOnlyCatalog struct{ drepo.Skills }

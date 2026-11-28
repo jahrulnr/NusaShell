@@ -312,9 +312,9 @@ Full schemas, typed errors, and examples live in
 | `DELETE /api/conversations` | Delete **every** room, then purge the artifacts only rooms own — uploads, page-mark picks, browser recordings, and saved views (the fresh-room view included). Body must be `{"confirm":"DELETE"}` — anything else is `400 confirm_required`. Each room's delete preempts a running turn rather than skipping it; a room that refuses to delete aborts the artifact purge so the survivors' files stay, and the error names the failed ids. Answers `{"deleted": N}` and clears the activity log below. |
 | `GET /api/conversation-control/activity?caller=&target=&limit=` | The cross-thread activity log — which thread called which `conversation` tool, newest first: `{ "entries": [{ at, caller, tool, target, outcome, durationMs }] }`. Metadata only — no message text or tool arguments. `caller`/`target` filter on thread ids (a target that never resolved to a thread is empty); `limit` default 50, max 500. |
 | `POST /api/conversations/{id}/commands` | Run one native command — an action, not a turn: body `{name, args, confirm}`, `200 {command, conversation}` with the room detail projection (the new room for `fork`). `compact` folds the live tail like the old compactions route, in harness/provider rooms that can (never as a native action in an agent room); `clear` empties history, folds, and tool output while keeping the room's identity and drops its agent session (`409 confirmation_required` without `confirm: true`, or the word `confirm` as the only argument); `fork` copies the whole logical history and its tool-output files into a new room titled `<source> (fork)` (a still-default title stays default) and answers that room. Refusals: `400 invalid_argument` for an unknown name or stray arguments, `400 nothing_to_compact` / `nothing_to_clear` / `nothing_to_fork`, `409 busy` while a transport turn runs, `409 unavailable` for a command that does not apply to the room kind (compaction in an agent room). |
-| `GET /api/providers?offset&limit` · `GET /api/providers/{id}` | Sanitized provider projections (paged list, sorted by id), including broken records. |
+| `GET /api/providers?offset&limit` · `GET /api/providers/{id}` | Sanitized provider projections (paged list, sorted by id), including broken records. Each model includes `promptCacheTtl`: `""` (not declared), `5m`, or `1h`. |
 | `GET /api/providers/{id}/upstreams?model={modelId}` | Upstream backends an aggregator provider can serve the model through — `{ "data": [{ "name", "slug" }] }`, empty for direct providers. `model` is required (`400` without it). The picker echoes `slug` back as `payload.upstream` on `turn.send`/`turn.edit`/`turn.resume`. |
-| `PUT /api/providers/{id}` | Full-replace upsert — the path id is authoritative (a body `id` is `400`); `apiKey` is tri-state write-only. After the replace, the provider catalog merges into the record: advertised ids the document lacked are appended, and entries already present backfill catalog-declared metadata (`contextWindow`, `outputLimit`, `modelType`, modalities, `supportedEfforts`, `name`, `canonical`, `aliasOf`, `pricing`) only on fields still unknown — an explicit value wins over the provider's declaration; clearing a field to zero re-derives it at the next import. A model's `style` pin fills the same way from the catalog's per-model API recommendation (models.dev `recommended_api`: chat-completions, responses, messages), and only when it differs from the provider's style; an explicit pin always wins, and clearing it re-derives at the next import. The response carries `added` (always present) plus `catalogError` when the merge failed — a catalog failure never fails the write. |
+| `PUT /api/providers/{id}` | Full-replace upsert — the path id is authoritative (a body `id` is `400`); `apiKey` is tri-state write-only. After the replace, the provider catalog merges into the record: advertised ids the document lacked are appended, and entries already present backfill catalog-declared metadata (`contextWindow`, `outputLimit`, `modelType`, modalities, `supportedEfforts`, `name`, `canonical`, `aliasOf`, `pricing`) only on fields still unknown — an explicit value wins over the provider's declaration; clearing a field to zero re-derives it at the next import. A model's `style` pin fills the same way from the catalog's per-model API recommendation (models.dev `recommended_api`: chat-completions, responses, messages), and only when it differs from the provider's style; an explicit pin always wins, and clearing it re-derives at the next import. The response carries `added` (always present) plus `catalogError` when the merge failed — a catalog failure never fails the write. Each model carries `promptCacheTtl`: `""` (not declared), `5m`, or `1h`. On write, `""` or an absent field clears the declaration, and `5m` or `1h` declares that one token. Any other value is `400` `invalid_argument` and `detail` names `promptCacheTtl` and the model id. No catalog importer fills the field yet — a declaration is manual until one does. |
 | `POST /api/providers/{id}/import-models` | Re-runs that same merge against the stored record — endpoint, style, and credential come from the record, not the request — and answers the same `added`/`catalogError` shape. `404` when the provider is absent. |
 | `DELETE /api/providers/{id}` | Remove provider + vaulted key; `404` when absent. |
 | `GET /api/settings` | Effective settings document (projected — see below). |
@@ -334,10 +334,13 @@ Full schemas, typed errors, and examples live in
 | `POST /api/update/check` | Forces a fresh release lookup and answers the same picture. |
 | `POST /api/update/install` | Starts the in-app install of the latest release as one background job: download, verify against `SHA256SUMS`, stage beside the binary, replace it, restart. Answers `202` with the first progress state. Only one install runs at a time; refusals are `409` (see the error model). |
 | `GET /api/update/install` | Progress of the current or most recent install: `{ state, phase, version, bytesDone, bytesTotal, restart, error }`. `state` is `idle`, `running`, `succeeded`, or `failed`; `succeeded` means the restart is queued, and the new version answers once it is up. |
-| `GET /api/skills?workspace=` | The Skills page — `{ data: [row…], diagnostics, pending, pendingStale }`. Each row carries `level` (who may change the skill now: `user` unless the row describes the file on disk), `changed`, `changedCause`, and `digest`, the whole file to send back on a move. Reading writes nothing. When the skills routes are not mounted, this path is `404` `route_not_mounted`. |
+| `GET /api/skills?workspace=` | The Skills page — `{ data: [row…], diagnostics, pending, pendingStale }`. Each row carries `level` (who may change the skill now: `user` unless the row describes the file on disk), `changed`, `changedCause`, and `digest`, the whole file to send back on a move or a delete. Reading writes nothing. Always mounted (D-37); mode does not hide this route. |
 | `POST /api/skills/{name}/level?workspace=` | Body `{level, digest}`: the owner hands a learned skill to the loop (`agent`) or takes it back (`user`); `digest` is the file the page showed. `204`; `400` for a builtin or an owner file; `404` when the skill is no longer live or has no ownership row; `409` when the file or the row moved since. The skill file is never written. |
-| `GET /api/skill-proposals?workspace=` | Pending proposals — `{ data: [proposal…] }`, each with `open` and `staleCause` (empty while open). Reading writes nothing. |
-| `POST /api/skill-proposals/{id}/decide?workspace=` | Body `{action, level?, reason?}`: `accept` writes the skill file and records the decision; `dismiss` records it with the owner's `reason`. `204`; `409` when the proposal was already decided, no longer applies, or the catalog would be over its byte budget (`overage` carries that number); `500` when the file was written but the decision was not recorded. |
+| `DELETE /api/skills/{name}?workspace=` | Body `{digest}`: removes one **learned** skill. Deletes `<storage.dir>/skills/<name>/SKILL.md` (and its empty parent dir), removes the ownership row, and retires every still-pending proposal for that name with a `superseded:` cause so they leave the waiting queue. Decided history rows stay. `digest` is the live file bytes the page showed — it must match the file on disk now. An ownership row that moved (for example a level change) does **not** block delete; that row's digest is only the CAS token for level moves. `204`; `400` when the name is a builtin or an owner-authored file (detail names which); `404` when the name is unknown or has no ownership row; `409` only when the file bytes changed since the page read them (before any write). A hand-edited learned skill stays deletable after the page re-reads (new digest). |
+| `GET /api/skill-proposals?workspace=` | Pending proposals — `{ data: [proposal…] }`, each with `open` and `staleCause` (empty while open). The list does not carry the file body. Reading writes nothing. |
+| `GET /api/skill-proposals/{id}?workspace=` | One pending proposal the owner must read before accepting — the whole `SKILL.md` accept would write, not a patch against the live file. `{ id, op, kind, name, target, root, level, description, file, digest, evidence, reason, open, staleCause, unreadable, unreadableCause? }`. `op` is `create` or `patch`. `root` is `nusashell`. `level` is `agent` (a create may still choose `user` on accept; a patch stays `agent`). `target` is the skill a patch changes, empty for a create. `file` is the exact bytes; `digest` is their digest and rides the accept. When the renderer cannot produce the file, `unreadable` is true, `file` is omitted, and `unreadableCause` says why — never an empty `file`. `404` when the id is not a pending proposal. `409` when it is pending but no longer open; `detail` is `staleCause` and the proposal stays pending. Reading writes nothing. |
+| `POST /api/skill-proposals/{id}/decide?workspace=` | Body `{action, digest?, level?, reason?}`: `accept` requires `digest` from the read, writes the skill file, and records the decision; `dismiss` records it with the owner's `reason` and omits `digest`. `204`; `409` when the proposal was already decided, no longer applies, the digest no longer matches what would be written, or the catalog would be over its byte budget (`overage` carries that number); `500` when the file was written but the decision was not recorded. |
+| `GET /api/skill-decisions?limit=` | Decided proposals — `{ data: [decision…] }`, newest `decidedAt` first. Each row is `{ id, decision, op, name, target, level, reason, decidedAt, createdAt }`: `decision` is `accepted` or `dismissed`; `target` is empty for a create; `level` is the accepted level (`agent` or `user`) and empty on a dismiss; `reason` is the dismiss reason (including a `superseded:` retirement) and empty on an accept. `limit` defaults to 50, at most 200 (`400` when outside that). Reading writes nothing. |
 | `GET /api/ws` | WebSocket upgrade — `101`; frames defined in [`websocket.md`](./websocket.md). |
 
 There is intentionally **no `POST /api/conversations`** and **no
@@ -427,23 +430,27 @@ what a restart would load, not a snapshot of the running process. It is
 projected to leaves that are safe to show a browser: `server.*`
 (`server.{port,bind,hosts,public_url}` — listen port, listen address, accepted host
 aliases, and the public URL a reverse proxy answers at; the URL opens no
-listener, and its host is folded into the accepted aliases), `conversation.*`, `service.*`, `log.*`, `notifications.desktop`, and
+listener, and its host is folded into the accepted aliases), `conversation.*`, `service.*`, `log.*`, `notifications.desktop`,
+`skills.improvement`, and
 `models.*` (`models.{threads,chat}.{agent,provider,model}` — `threads` is what a new WebUI thread starts on;
 `models.{utility,embedding,transcription,image,video,speech}.{provider,model}`). `server.hosts` is a JSON
 array of host aliases without ports. It excludes server internals (`App`
 metadata is never marshaled) and local paths (`storage.dir` — a
-filesystem location, not a UI concern).
+filesystem location, not a UI concern). `skills.catalog_max_bytes` is not
+projected.
 
 `PATCH /api/settings` takes `{"values": {key: value, …}}` where each
 `key` is a dotted path to a **leaf inside the projected document** (e.g.
-`conversation.max_turn_steps`, `server.hosts`, or
-`models.utility.model`) and each `value` is a JSON literal — `null` is
+`conversation.max_turn_steps`, `server.hosts`,
+`models.utility.model`, or `skills.improvement`) and each `value` is a JSON literal — `null` is
 rejected, and an empty `values` is `400`. Writes go through
 `application/setting.SetMany`, which applies every key, validates the
 whole resulting document once, and writes it atomically — all or
 nothing, so a role's provider and model change together. Keys outside
 the projected surface (`storage.dir`, section paths, unknown keys) are
-`400`.
+`400`. An illegal value for a projected leaf is `400` `invalid_argument`
+and `detail` names that leaf (for `skills.improvement`, only
+`off` / `observe` / `suggest` are legal).
 
 Timing nuance, documented because it is real behavior and not a promise
 to fix: config writes take effect **on next process start** for most
@@ -452,8 +459,46 @@ section on every job post (`reloadConfig`), so `conversation.*` changes
 apply to the *next submitted job*, `notifications.desktop` applies to
 the next notification, `models.*` to the next chat thread or title it
 picks a model for, while `server.*`, `service.*`,
-`log.*`, and `storage.dir` wait for restart. The response to `PATCH` does
-not imply the running process has already applied the value.
+`log.*`, `storage.dir`, and `skills.improvement` wait for restart — the
+skill mode is wired when the process starts, so a PATCH stores the value
+and the running hooks keep the previous mode until restart. The response
+to `PATCH` does not imply the running process has already applied the
+value.
+
+### Prompt cache
+
+`prompt_cache_key` is the conversation id. It rides chat-completions and
+responses, and it is not the TTL.
+
+`prompt_cache_options` is chat-completions only: the object
+`{ "ttl": "<token>" }`. It is sent only when the model's catalog
+declares `capabilities.prompt_cache.ttl` and
+`conversation.prompt_cache_ttl` is a token on that list. Otherwise
+the object is absent. Support is that declaration. The provider name, the
+endpoint host, and the model id do not declare it. No catalog importer
+fills that list yet. Until one does, the declaration is manual: each
+provider model carries `promptCacheTtl`, `""` (not declared), `5m`, or `1h`.
+
+The only vocabulary this contract admits is `5m` and `1h`. That is the
+pair a chat-completions provider required when it rejected `30m` with
+`422` `Input should be '5m' or '1h'`. A declared token other than those
+two is ignored. `30m` is not a value. `prompt_cache_retention` and
+messages `cache_control` are different fields and are not this object.
+
+`conversation.prompt_cache_ttl` turns the option on. The default is `""`,
+which is off. The only other legal values are `5m` and `1h`. Any other
+value fails config validation and nothing is sent. The key sits in
+`conversation.*`, so a change applies to the next submitted job.
+
+A `422` that names the TTL never ends the turn. It names the TTL when
+that request included `prompt_cache_options` and the upstream detail
+contains `prompt_cache_options`, or `ttl`, or both `5m` and `1h`. The
+same request is sent once more without the object, and only when that
+call committed no output. The rejection is logged; when the retry
+succeeds it is not the turn's outcome. The option stays off for the rest
+of that turn, and the config key is not rewritten. The next turn may send
+it again. A `422` that does not name the TTL, a `422` after committed
+output, or a failed retry ends the turn. There is no second retry.
 
 ### Error model
 
@@ -474,7 +519,7 @@ successful non-2xx and has no body.)
 | 403 | `forbidden_origin` | `Host`/`Origin` check failed. |
 | 403 | `agent_credential` | The agent's own sign-in was refused. Not the owner's login and not `forbidden_origin`. Agent honesty. A `401` with the same code is the same class. |
 | 404 | `not_found` | A resource on a mounted route does not exist: conversation, provider, model-in-catalog, message id, running turn, skill, or proposal. |
-| 404 | `route_not_mounted` | The `/api` path matched no mounted route. Skills answers this when those routes were not wired. `detail` is display text and is not the code; matching the words `no such route` is wrong. |
+| 404 | `route_not_mounted` | The `/api` path matched no mounted route. Skills admin routes stay mounted in every improvement mode (D-37); mode never produces this code. `detail` is display text and is not the code; matching the words `no such route` is wrong. |
 | 408 | `interrupted` | The request or turn was canceled (client cancel, shutdown race). |
 | 409 | `conflict` | The action conflicts with the current state. On `POST /api/skill-proposals/{id}/decide`, the catalog-budget case also carries `overage` (Skills wire). Every other `409` omits it. |
 | 409 | `busy` | A transport turn is live in the room; a native command waits for it to finish. |
@@ -687,6 +732,56 @@ The success path is `acp.subagent.success` `true` once the turn has finished. Th
 
 ## Skills wire
 
+### Skills admin
+
+`skills.improvement` defaults to **`suggest`** (D-36). The leaf is in the
+projected settings document and is writable through `PATCH /api/settings`
+with `off`, `observe`, or `suggest` only; any other value is `400`
+`invalid_argument` and `detail` names `skills.improvement`. The mode is
+read when the process starts, so a PATCH stores the value and needs a
+**restart** before the hooks change; the Skills page must not promise an
+immediate effect. With no utility model assigned, the candidate pass still
+answers `unavailable` and spends nothing.
+
+**Routes are always mounted** (D-37). `GET /api/skills`,
+`POST /api/skills/{name}/level`, `DELETE /api/skills/{name}`,
+`GET /api/skill-proposals`, `GET /api/skill-proposals/{id}`,
+`POST /api/skill-proposals/{id}/decide`, and `GET /api/skill-decisions`
+do not depend on the mode. Mode gates only the finished-turn loop:
+`observe` logs, `suggest` may propose, `off` does neither. Pending
+proposals stay readable and decidable in every mode. `off` and `observe`
+create no new proposals — an empty waiting queue then is expected, not a
+fault. A fresh install with the default `suggest` has the page at once;
+choosing `off` does **not** remove it.
+
+The learned root `<storage.dir>/skills` is **not** always present. Boot
+creates it only in `suggest`. An accept that writes a skill creates it
+lazily when missing. In `off` or `observe`, a missing root is an empty
+learned catalog; a root that already exists is still swept in every mode.
+
+A delete is only for a **learned** skill under that root. It removes that
+skill's `SKILL.md`, its ownership row, and every pending proposal for the
+name (retired with a `superseded:` cause). Builtin and owner-authored
+skills answer `400` with the reason. The body's `digest` witnesses the
+**live file bytes** the page showed — not the ownership row. A level move
+meanwhile does not refuse the delete; `409` is only when those file bytes
+changed since the read. A hand-edited learned skill is deleted after the
+page re-reads and sends the new digest.
+
+Decision history is `GET /api/skill-decisions`: accepted and dismissed rows
+only, newest first, bounded by `limit`. Reading it writes nothing. The
+pending queue (`GET /api/skill-proposals`) stays pending-only.
+
+The CLI mirrors the same routes: `nusashell skill list|show|level|delete`
+and `nusashell skill proposal list|show|accept|dismiss`. Exit codes match
+the other admin commands (`0` clean, `1` operation failed, `2` usage).
+Each successful write prints one line; a failure prints the public
+message on stderr.
+
+### Proposal body and page fields
+
+The proposal body the owner accepts is a **whole file**, not a patch: `GET /api/skill-proposals/{id}` returns the exact `SKILL.md` bytes accept would write (`file`) and their `digest`. The list route does not carry `file`. An unreadable proposal answers `200` with `unreadable: true` and omits `file` — never an empty string. Accept echoes that `digest`; a mismatch is `409` and the proposal stays pending.
+
 Three fields the Skills page reads. Each is written by the server. A client does not invent the label, the route check, or the byte count from prose.
 
 `changedCause` is on every skills row, the same kind of sentence as `staleCause`. It is `""` when `changed` is false. When `changed` is true it is one of these two sentences, and no other:
@@ -696,7 +791,7 @@ Three fields the Skills page reads. Each is written by the server. A client does
 
 `changed` stays the boolean, and it is true exactly when `changedCause` is not empty. The label is `changedCause`. "Edited by hand" and "edited outside the loop" are not this field.
 
-`route_not_mounted` is the `404` code for an `/api` path that matched no mounted route, including `GET /api/skills` and `GET /api/skill-proposals` when those routes were not wired. A missing skill or proposal on a route that is mounted stays `not_found`. A client matches the code. Matching the `detail` text `no such route` is wrong, including while that text is still the detail.
+`route_not_mounted` is the `404` code for an `/api` path that matched no mounted route. Skills admin routes are always wired when the skill ports are (D-37); mode never answers `route_not_mounted`. A missing skill or proposal on a mounted route stays `not_found`. A client matches the code. Matching the `detail` text `no such route` is wrong, including while that text is still the detail.
 
 `overage` is an integer on the `409` from `POST /api/skill-proposals/{id}/decide` when the accept would pass `skills.catalog_max_bytes`. It is `total - budget`, at least 1, with no thousands separators. `detail` may still say `by 1,234 bytes`; the number is `overage` (`1234`). A client does not parse `detail` for it. The `409` for an unset budget, and every other `409`, omits `overage`.
 

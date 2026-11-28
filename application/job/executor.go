@@ -78,7 +78,7 @@ func (harnessExec) resolve(ctx context.Context, d Deps, convID string, conv *agg
 	if len(conv.Messages()) == 0 && opts.Effort == "" && conv.Effort() == "" && !d.ThreadsEffort.IsUnset() {
 		opts.Effort = d.ThreadsEffort
 	}
-	useSelection(&model, conv, *opts)
+	useSelection(&model, conv, *opts, d.Config.PromptCacheTTL)
 	return resolvedRoute{prov: prov, model: model, svc: svc, providerID: prov.ID(), modelID: model.ID()}, nil
 }
 
@@ -121,7 +121,7 @@ func (harnessExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Co
 		return err
 	}
 	providerID, modelID := prov.ID(), model.ID()
-	useSelection(&model, conv, j.Opts)
+	useSelection(&model, conv, j.Opts, d.Config.PromptCacheTTL)
 	workspace := ""
 	if j.Opts.Workspace != "" {
 		if driver.Workspace() == nil {
@@ -169,7 +169,7 @@ func (harnessExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregat
 		return err
 	}
 	providerID, modelID := prov.ID(), model.ID()
-	useSelection(&model, conv, j.Opts)
+	useSelection(&model, conv, j.Opts, d.Config.PromptCacheTTL)
 	if j.Opts.Workspace != "" {
 		if driver.Workspace() == nil {
 			return apperror.New(500, "environment workspace unavailable", nil)

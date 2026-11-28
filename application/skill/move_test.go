@@ -87,7 +87,7 @@ func TestMoveLevelHandsBackTheBytesAFailedPatchLeft(t *testing.T) {
 	w, deps := decideSetup()
 	decidePatchWorld(t, w)
 	w.commitFail = true
-	if apperror.As(Decide(context.Background(), deps, decideInput("sprop_test", "accept"))).StatusCode() != 500 {
+	if apperror.As(Decide(context.Background(), deps, acceptInput(w.proposals["sprop_test"]))).StatusCode() != 500 {
 		t.Fatal("the first patch accept must fail at the commit")
 	}
 	disk := skillDigestString(w.files["nusashell/release-notes"])

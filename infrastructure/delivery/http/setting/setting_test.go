@@ -221,6 +221,25 @@ func TestPatchNamesTheLeafAndItsType(t *testing.T) {
 	}
 }
 
+// storedPreviewTTL reads the prompt-cache token the config file holds — the
+// write path pretty-prints, so the file is decoded rather than grepped.
+func storedPreviewTTL(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Conversation struct {
+			PromptCacheTTL string `json:"prompt_cache_ttl"`
+		} `json:"conversation"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("config file is not JSON: %v\n%s", err, raw)
+	}
+	return doc.Conversation.PromptCacheTTL
+}
+
 // doBody sends a JSON body with the content type the handler requires.
 func doBody(t *testing.T, r *gin.Engine, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -241,4 +260,113 @@ func problemDetail(t *testing.T, rec *httptest.ResponseRecorder) string {
 		t.Fatalf("body %q: %v", rec.Body.String(), err)
 	}
 	return body.Detail
+}
+
+// conversation.prompt_cache_ttl is a writable leaf: the owner can turn the
+// option on and read it back, and a token outside the contract's vocabulary is
+// refused with the vocabulary sentence — not with "not a writable leaf", which
+// would hide the real reason behind the whitelist.
+func TestPromptCacheTTLLeafIsWritableAndValidated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	// Accepting: 200, the value lands in the answers' projection, and a later
+	// GET reads the stored setting.
+	rec := doBody(t, r, "PATCH", "/api/settings", `{"values":{"conversation.prompt_cache_ttl":"1h"}}`)
+	if rec.Code != 200 {
+		t.Fatalf("PATCH 1h = %d: %s", rec.Code, rec.Body.String())
+	}
+	var doc map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(doc["conversation"]["prompt_cache_ttl"]); got != `"1h"` {
+		t.Fatalf("PATCH projection = %s, want the stored token", got)
+	}
+	rec = do(r, "GET", "/api/settings")
+	if rec.Code != 200 {
+		t.Fatalf("GET = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(doc["conversation"]["prompt_cache_ttl"]); got != `"1h"` {
+		t.Fatalf("GET exposes %s, want the stored token so the field can show it", got)
+	}
+	// It is on disk, not only in the projection.
+	if got := storedPreviewTTL(t, path); got != "1h" {
+		t.Fatalf("config file holds %q, want the stored token", got)
+	}
+
+	// Refusing: the vocabulary sentence, never the whitelist sentence.
+	rec = doBody(t, r, "PATCH", "/api/settings", `{"values":{"conversation.prompt_cache_ttl":"30m"}}`)
+	if rec.Code != 400 {
+		t.Fatalf("PATCH 30m = %d: %s", rec.Code, rec.Body.String())
+	}
+	detail := problemDetail(t, rec)
+	if !strings.Contains(detail, `"30m" is not a value — the admitted tokens are "", "5m", "1h"`) {
+		t.Fatalf("detail = %q, want the vocabulary sentence", detail)
+	}
+	if strings.Contains(detail, "not a writable settings leaf") {
+		t.Fatalf("detail = %q — the leaf is writable; the refusal is the vocabulary", detail)
+	}
+	// The refused value never reached the file.
+	if got := storedPreviewTTL(t, path); got != "1h" {
+		t.Fatalf("a refused token rewrote the file: %q", got)
+	}
+}
+
+// skills.improvement is a writable leaf: the owner can save one mode and read
+// it back, and a value outside the contract's vocabulary is refused with the
+// key named — never as an unwritable leaf. The running mode is intentionally
+// absent: the document value is what the API projects, and a restart applies it.
+func TestSkillsImprovementLeafIsWritableAndValidated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	rec := doBody(t, r, "PATCH", "/api/settings", `{"values":{"skills.improvement":"observe"}}`)
+	if rec.Code != 200 {
+		t.Fatalf("PATCH observe = %d: %s", rec.Code, rec.Body.String())
+	}
+	var doc map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(doc["skills"]["improvement"]); got != `"observe"` {
+		t.Fatalf("PATCH projection = %s, want the stored mode", got)
+	}
+	rec = do(r, "GET", "/api/settings")
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(doc["skills"]["improvement"]); got != `"observe"` {
+		t.Fatalf("GET exposes %s, want the stored mode", got)
+	}
+
+	rec = doBody(t, r, "PATCH", "/api/settings", `{"values":{"skills.improvement":"live"}}`)
+	if rec.Code != 400 {
+		t.Fatalf("PATCH invalid mode = %d: %s", rec.Code, rec.Body.String())
+	}
+	detail := problemDetail(t, rec)
+	if !strings.Contains(detail, "skills.improvement") || !strings.Contains(detail, "observe") || !strings.Contains(detail, "suggest") {
+		t.Fatalf("detail = %q, want the key and the admitted vocabulary", detail)
+	}
+	if strings.Contains(detail, "not a writable settings leaf") {
+		t.Fatalf("detail = %q — the leaf is writable; the refusal is the vocabulary", detail)
+	}
+	rec = do(r, "GET", "/api/settings")
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(doc["skills"]["improvement"]); got != `"observe"` {
+		t.Fatalf("the refused mode rewrote the setting: %s", got)
+	}
 }

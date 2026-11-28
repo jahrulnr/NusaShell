@@ -118,7 +118,7 @@ tags:
   - name: workspace
     description: Files, references, and uploads inside a thread's folders.
   - name: skills
-    description: The Skills page, the level each learned skill answers to, and the proposals waiting on the owner.
+    description: The Skills page — learned skills, levels, deletes, waiting proposals, and decision history.
   - name: memory
     description: Memories the owner lists and rewrites.
   - name: websearch
@@ -3362,13 +3362,13 @@ paths:
         recorded` when those bytes are a loop write whose decision was not
         recorded, and `the skill's file changed since its row was written`
         for any other mismatch. It does not say who edited the file.
-        `digest` is the whole file on disk: a level move sends it back
-        unchanged. Reading writes nothing. The page is not paged, because
+        `digest` is the whole file on disk: a level move or a delete sends it
+        back unchanged. Reading writes nothing. The page is not paged, because
         the catalog is bounded by the byte budget the loop enforces.
-        Both skill paths are mounted only when the server wires every skill
-        port; a build without them answers `404` with code `route_not_mounted`.
-        A client matches that code. Matching the detail text `no such route`
-        is wrong.
+        Skills admin routes are always mounted when the skill ports are wired
+        (D-37); `skills.improvement` does not hide them. A build without those
+        ports answers `404` with code `route_not_mounted`. A client matches
+        that code. Matching the detail text `no such route` is wrong.
       parameters:
         - name: workspace
           in: query
@@ -3393,6 +3393,47 @@ paths:
                 status: 404
                 code: "route_not_mounted"
                 detail: "no such route"
+        "500": { $ref: "#/components/responses/Internal" }
+  /api/skills/{name}:
+    delete:
+      operationId: deleteSkill
+      tags: [skills]
+      summary: Delete a learned skill
+      description: |
+        Removes one learned skill under the nusashell root. Deletes that skill's
+        `SKILL.md` (and its empty parent directory), removes the ownership row,
+        and retires every still-pending proposal for the name with a
+        `superseded:` cause so they leave the waiting queue. Decided history
+        rows stay. The body's `digest` witnesses the live `SKILL.md` bytes the
+        page showed — it must match the file on disk now. An ownership row that
+        moved (for example a level change) does not refuse the delete; that
+        row's digest is only the CAS token for level moves. `409` is only when
+        those file bytes changed since the read (before any write). A
+        hand-edited learned skill stays deletable after the page re-reads and
+        sends the new digest. A builtin or an owner-authored file answers `400`
+        and `detail` names which; an unknown name, or one with no ownership
+        row, answers `404`.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+          description: The learned skill's name.
+        - name: workspace
+          in: query
+          schema: { type: string }
+          description: The workspace folder whose skill root the delete reads. Empty means no workspace root.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SkillDeleteBody" }
+      responses:
+        "204": { description: The learned skill was deleted. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
   /api/skills/{name}/level:
     post:
@@ -3440,7 +3481,7 @@ paths:
         Every pending proposal. `open` says whether the owner can still accept it,
         by the rule accept applies before it writes. A proposal that is not open
         stays in the list with `staleCause`, the one sentence that says why, until
-        the owner dismisses it. Reading writes nothing.
+        the owner dismisses it. The list does not carry the file body. Reading writes nothing.
       parameters:
         - name: workspace
           in: query
@@ -3453,16 +3494,58 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SkillProposalPage" }
         "500": { $ref: "#/components/responses/Internal" }
+  /api/skill-proposals/{id}:
+    get:
+      operationId: getSkillProposal
+      tags: [skills]
+      summary: Read one proposal before accepting it
+      description: |
+        The whole `SKILL.md` accept would write, not a patch against the live
+        file. `file` is those exact bytes and `digest` is their digest; accept
+        sends that digest back. `root` is `nusashell`. `level` is `agent` (a
+        create may still choose `user` on accept; a patch stays `agent`).
+        `target` is the skill a patch changes, and empty for a create.
+        When the renderer cannot produce the file, `unreadable` is true,
+        `file` and `digest` are omitted, and `unreadableCause` says why.
+        The answer never carries an empty `file`. Reading writes nothing.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: The proposal's id.
+        - name: workspace
+          in: query
+          schema: { type: string }
+          description: The workspace folder whose catalog the read is judged against. Empty means no workspace root.
+      responses:
+        "200":
+          description: The proposal, including the file to accept, or an unreadable cause.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SkillProposalRead" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: |
+            The proposal is still pending but no longer open. `detail` is
+            `staleCause`. The proposal stays pending.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "500": { $ref: "#/components/responses/Internal" }
   /api/skill-proposals/{id}/decide:
     post:
       operationId: decideSkillProposal
       tags: [skills]
       summary: Accept or dismiss a proposal
       description: |
-        `accept` writes the skill file, then records the decision and the ownership
-        row in one transaction. A create writes the file under the nusashell root.
-        A patch rewrites its target and keeps the agent level, so `level` must be
-        empty or `agent`.
+        `accept` requires `digest` from the read, writes the skill file, then
+        records the decision and the ownership row in one transaction. A digest
+        that no longer matches the file that would be written answers `409`,
+        and the proposal stays pending. A create writes the file under the
+        nusashell root. A patch rewrites its target and keeps the agent level,
+        so `level` must be empty or `agent`.
 
         `dismiss` records the decision with the owner's `reason`, which is required
         and may not open with `superseded:`. A dismissal that closes a create whose
@@ -3505,9 +3588,10 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
           description: |
-            The proposal was already decided, no longer applies, or the
-            accept would pass the catalog byte budget. Only the budget
-            case carries `overage`. Every other 409 omits it.
+            The proposal was already decided, no longer applies, the digest
+            no longer matches the file that would be written, or the accept
+            would pass the catalog byte budget. Only the budget case carries
+            `overage`. Every other 409 omits it.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -3518,6 +3602,31 @@ paths:
                 code: "conflict"
                 detail: "the catalog would be over its byte budget by 1,234 bytes; make room before accepting"
                 overage: 1234
+        "500": { $ref: "#/components/responses/Internal" }
+  /api/skill-decisions:
+    get:
+      operationId: listSkillDecisions
+      tags: [skills]
+      summary: Accepted and dismissed proposals
+      description: |
+        Decided proposals only, newest `decidedAt` first. Each row carries the
+        decision (`accepted` or `dismissed`), when it closed, the dismiss
+        reason when one applies, the skill name and patch target, and the
+        accepted level. Reading writes nothing. Pending proposals stay on
+        `GET /api/skill-proposals`.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+          description: How many rows to return. Defaults to 50, at most 200.
+      responses:
+        "200":
+          description: The decided proposals.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SkillDecisionPage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/memories:
@@ -3870,6 +3979,50 @@ components:
         digest:
           type: string
           description: The file digest the page showed.
+    SkillDeleteBody:
+      type: object
+      required: [digest]
+      properties:
+        digest:
+          type: string
+          description: |
+            Digest of the live SKILL.md bytes the page showed. Must match the
+            file on disk now. A file that changed since the read is 409 before
+            any write. An ownership-row move does not produce 409.
+    SkillDecision:
+      type: object
+      required: [id, decision, op, name, target, level, reason, decidedAt, createdAt]
+      properties:
+        id: { type: string }
+        decision:
+          type: string
+          enum: [accepted, dismissed]
+        op:
+          type: string
+          enum: [create, patch]
+        name: { type: string }
+        target:
+          type: string
+          description: The skill a patch changed. Empty for a create.
+        level:
+          type: string
+          description: Accepted level (`agent` or `user`). Empty on a dismiss.
+        reason:
+          type: string
+          description: Dismiss reason, including a `superseded:` retirement. Empty on an accept.
+        decidedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+    SkillDecisionPage:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/SkillDecision" }
     SkillProposalEvidence:
       type: object
       required: [kind, quote, date]
@@ -3917,6 +4070,39 @@ components:
         staleCause:
           type: string
           description: One sentence saying why the owner can no longer accept it. Empty while open.
+    SkillProposalRead:
+      type: object
+      required: [id, op, kind, name, target, root, level, description, evidence, reason, open, staleCause, unreadable]
+      properties:
+        id: { type: string }
+        op: { type: string, enum: [create, patch] }
+        kind: { type: string }
+        name: { type: string }
+        target:
+          type: string
+          description: The skill a patch changes. Empty for a create.
+        root: { type: string, enum: [nusashell] }
+        level:
+          type: string
+          enum: [agent]
+          description: The level the file lands at. A create may still choose user on accept.
+        description: { type: string }
+        file:
+          type: string
+          description: The exact SKILL.md bytes accept would write. Omitted when unreadable, never an empty string.
+        digest:
+          type: string
+          description: Digest of `file`. Accept sends it back. Omitted when unreadable.
+        evidence: { $ref: "#/components/schemas/SkillProposalEvidence" }
+        reason: { type: string }
+        open: { type: boolean }
+        staleCause:
+          type: string
+          description: Why the owner can no longer accept it. Empty while open.
+        unreadable: { type: boolean }
+        unreadableCause:
+          type: string
+          description: Why the file could not be rendered. Present only when unreadable is true.
     SkillProposalPage:
       type: object
       required: [data]
@@ -3931,6 +4117,9 @@ components:
         action:
           type: string
           enum: [accept, dismiss]
+        digest:
+          type: string
+          description: Accept only. The digest from the proposal read. A mismatch is 409.
         level:
           type: string
           enum: [user, agent]
@@ -4530,7 +4719,7 @@ components:
 
     Model:
       type: object
-      required: [id]
+      required: [id, promptCacheTtl]
       description: |
         One catalog entry. Generation parameters that are unset are simply
         absent — "absent" means "don't send" and lets the provider default
@@ -4587,6 +4776,14 @@ components:
           type: array
           items: { type: string, enum: [none, minimal, low, medium, high, xhigh, max] }
           description: Effort levels the catalog declares; empty = unknown (picker fails open).
+        promptCacheTtl:
+          type: string
+          enum: ["", "5m", "1h"]
+          description: |
+            Prompt-cache declaration for this model, always present on read.
+            `""` means not declared. `5m` or `1h` declares that one token.
+            No catalog importer fills the field yet — a declaration is
+            manual until one does.
         pricing: { $ref: "#/components/schemas/Pricing" }
         inputModalities:
           type: array
@@ -4639,6 +4836,13 @@ components:
         supportedEfforts:
           type: array
           items: { type: string, enum: [none, minimal, low, medium, high, xhigh, max] }
+        promptCacheTtl:
+          type: string
+          enum: ["", "5m", "1h"]
+          description: |
+            `""` or absent clears the declaration. `5m` or `1h` declares
+            that one token. Any other value is `400` and `detail` names
+            `promptCacheTtl`.
         pricing: { $ref: "#/components/schemas/Pricing" }
         inputModalities:
           type: array
@@ -4693,7 +4897,7 @@ components:
 
     Settings:
       type: object
-      required: [server, conversation, service, agents, log, notifications, models]
+      required: [server, conversation, service, agents, log, notifications, skills, models]
       description: Effective settings, projected to browser-safe leaves. Durations serialize as Go duration strings (`"30s"`).
       properties:
         server:
@@ -4765,6 +4969,21 @@ components:
               type: string
               enum: ["on", "off"]
               description: Desktop notifications on the machine the server runs on; read on each notification, so a change applies at once.
+          additionalProperties: false
+        skills:
+          type: object
+          required: [improvement]
+          description: Skill improvement mode. Wired at process start, so a PATCH needs a restart before the hooks change.
+          properties:
+            improvement:
+              type: string
+              enum: [off, observe, suggest]
+              description: |
+                Default `suggest`. Mode gates only the finished-turn loop —
+                `off` neither observes nor proposes, `observe` logs only,
+                `suggest` may propose. Skills admin routes stay mounted in
+                every mode (D-37); pending proposals stay decidable. Any other
+                value is `400` and `detail` names `skills.improvement`.
           additionalProperties: false
         models:
           type: object

@@ -5,7 +5,9 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 
 	"github.com/gin-gonic/gin"
 
@@ -92,9 +94,9 @@ type putBody struct {
 	Env     map[string]string `json:"env"`
 	Policy  string            `json:"policy"`
 	// AutoStart keeps the agent's process running; Defaults are the session
-	// options its rooms start with, by option id.
-	AutoStart bool                         `json:"autoStart"`
-	Defaults  valueobject.ConfigSelections `json:"defaults"`
+	// options its rooms start with, as an ordered list of {id, value} picks.
+	AutoStart bool            `json:"autoStart"`
+	Defaults  json.RawMessage `json:"defaults"`
 }
 
 func (s *server) put(c *gin.Context) {
@@ -106,9 +108,18 @@ func (s *server) put(c *gin.Context) {
 	if !transport.DecodeJSON(c, &body) {
 		return
 	}
+	var defaults valueobject.ConfigSelections
+	if body.Defaults != nil {
+		dec := json.NewDecoder(bytes.NewReader(body.Defaults))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&defaults); err != nil {
+			transport.WriteProblem(c, 400, "invalid_argument", "defaults must be an array of {id,value} entries")
+			return
+		}
+	}
 	v, err := s.svc.Upsert(c.Request.Context(), appagent.Input{
 		ID: id, Name: body.Name, Command: body.Command, Args: body.Args, Env: body.Env, Policy: body.Policy,
-		AutoStart: body.AutoStart, Defaults: body.Defaults,
+		AutoStart: body.AutoStart, Defaults: defaults,
 	})
 	if err != nil {
 		transport.RespondError(c, err)

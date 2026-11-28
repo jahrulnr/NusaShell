@@ -10,11 +10,11 @@ export const SKILL_GONE = 'This skill changed since this page loaded. Reload the
 
 export const UNTRACKED_REASON = 'The loop did not learn this skill, and it only edits skills it learned.';
 
-// A 404 "no such route" means this server never mounted the skills page.
-// Any other failure, including a 404 with different words, means the page
-// is there and the read failed.
+// route_not_mounted means this server never mounted the skills routes.
+// The detail is display text. A 404 not_found is a missing skill or proposal
+// on a route that is there, even when the detail still says "no such route".
 export function skillRouteMissing(err) {
-  return err instanceof ApiError && err.status === 404 && err.message === 'no such route';
+  return err instanceof ApiError && err.status === 404 && err.code === 'route_not_mounted';
 }
 
 // unknown until the first read; missing hides the section; offered keeps it.
@@ -90,6 +90,97 @@ export function skillMovable(row) {
   return row?.source === 'nusashell' && row?.tracked === true && (row?.level === 'user' || row?.level === 'agent');
 }
 
+// Delete is only offered on a learned (nusashell) row. Builtin, global, and
+// workspace rows render no delete at all — not a disabled one.
+export function skillDeletable(row) {
+  return row?.source === 'nusashell';
+}
+
+// Mode strip: the saved skills.improvement value and its one sentence each.
+export const MODE_VALUES = ['off', 'observe', 'suggest'];
+export const MODE_LABEL = { off: 'Off', observe: 'Observe', suggest: 'Suggest' };
+export const MODE_SENTENCE = {
+  off: 'Off — nothing runs, and no proposal is ever generated.',
+  observe: 'Observe — the loop logs one line for each finished turn that shows a signal, and writes nothing.',
+  suggest: 'Suggest — the loop proposes changes above for you to read and accept.',
+};
+export const MODE_SAVED = 'Saved. Skill improvement is read at start, so this applies after NusaShell restarts.';
+export const MODE_NO_MODEL = 'Suggest needs a utility model. None is assigned in Settings, so no proposal will be generated.';
+export const MODE_READ_FAILED = 'Could not read the skill settings.';
+export const MODE_SAVING = 'Saving…';
+export const MODE_STILL_SAVING = 'Still saving. The stored value may already have changed.';
+
+export function modeSentence(value) {
+  return MODE_SENTENCE[value] || '';
+}
+
+// A utility model is assigned when models.utility.model is a non-empty string.
+export function utilityAssigned(doc) {
+  const model = doc?.models?.utility?.model;
+  return typeof model === 'string' && model.trim() !== '';
+}
+
+// The mode leaf is only the strip's saved value when the projected document
+// carries skills.improvement. An absent key means no strip — never a guess.
+export function savedImprovement(doc) {
+  const value = doc?.skills?.improvement;
+  if (value === 'off' || value === 'observe' || value === 'suggest') return value;
+  return '';
+}
+
+export function modeSaveNote(elapsedMs) {
+  if (elapsedMs < 200) return '';
+  if (elapsedMs < 10000) return MODE_SAVING;
+  return MODE_STILL_SAVING;
+}
+
+export const DELETE_ACTION = 'Delete';
+export const DELETE_KEEP = 'Keep';
+export const DELETE_BUSY = 'Deleting…';
+export const DELETE_STILL = 'Still deleting. The file may already be gone.';
+export const DELETE_GONE = 'This skill was already gone.';
+export const DELETE_UNKNOWN = 'The result is not known: the server did not answer, so the skill may or may not be gone. Reload the list to see.';
+
+export function deleteConfirmTitle(name) {
+  return `Delete ${name}?`;
+}
+
+export function deleteConfirmBody(name) {
+  return `This deletes ${name}'s file and the record of who may change it. Other skills and the proposals queue are untouched. It cannot be undone from this page.`;
+}
+
+export function deletedNotice(name) {
+  return `Deleted ${name}.`;
+}
+
+export function deleteWaitNote(elapsedMs) {
+  if (elapsedMs < 10000) return '';
+  return DELETE_STILL;
+}
+
+// A delete with no answer keeps the row and says the result is unknown.
+// A 404 is already-gone: the row leaves. Any other refusal keeps the row and
+// the server's own sentence.
+export function deleteFailure(err) {
+  if (skillMoveUnknown(err)) return { kind: 'unknown', message: DELETE_UNKNOWN };
+  if (err instanceof ApiError && err.status === 404) return { kind: 'gone', message: DELETE_GONE };
+  return { kind: 'refused', message: errorText(err) || 'The delete did not go through.' };
+}
+
+// Decided history under the catalog. Read-only; reading writes nothing.
+export const DECIDED_HEADING = 'Decided';
+export const DECIDED_SUB = 'The most recent decisions.';
+export const DECIDED_EMPTY = 'Nothing decided yet.';
+export const DECIDED_READING = 'Reading decisions.';
+export const DECIDED_FAILED = 'Could not read decisions.';
+
+export function decisionTitle(row) {
+  const name = row?.name || '';
+  if (row?.decision === 'accepted') return `Accepted ${name}`;
+  if (row?.decision === 'dismissed') return `Dismissed ${name}`;
+  return name;
+}
+
 // A level move that got no answer — the connection dropped, or the server
 // took too long — has an unknown outcome: the server may have written the
 // change before the answer was lost. It is not a failure, and the sentence
@@ -153,6 +244,36 @@ export function queueReadPhase(elapsedMs) {
   if (elapsedMs < 10000) return 'noted';
   if (elapsedMs < 30000) return 'retry';
   return 'gave-up';
+}
+
+// The proposal read uses the queue's clock. The words are the panel's.
+export const READ_PROPOSAL = 'Reading the proposal.';
+export const READ_STILL = 'Still reading the proposal.';
+export const READ_FAILED = 'Could not read the proposal.';
+export const READ_UNREADABLE = 'This proposal could not be rendered.';
+export const READ_GONE = 'This proposal no longer exists.';
+export const READ_AGAIN = 'Read it again before accepting.';
+export const ACCEPT_WRITES = 'Accepting writes this file and records the decision.';
+export const ACCEPT_BODY = 'Exactly what accepting writes';
+export const ACCEPT_STILL = 'Still writing. The file may already be on disk.';
+export const ACCEPT_UNRECORDED = 'The file was written, but the decision was not recorded. Accept again to finish it.';
+export const ACCEPT_BUDGET = 'The catalog is over its byte budget; nothing was written.';
+export const ACCEPT_WHO = 'Who may change it afterwards';
+
+export function proposalReadLine(phase) {
+  if (phase === 'noted') return READ_PROPOSAL;
+  if (phase === 'retry') return READ_STILL;
+  if (phase === 'gave-up') return READ_FAILED;
+  return '';
+}
+
+export function acceptedNotice(name, level) {
+  if (level === 'user') return `Accepted ${name}. It stays yours; the loop may not change it.`;
+  return `Accepted ${name}. The loop may change it from now on.`;
+}
+
+export function acceptWaitNote(elapsedMs) {
+  return elapsedMs >= 10000 ? ACCEPT_STILL : '';
 }
 
 // A dismiss shows its spinner once the wait is perceptible, then the two

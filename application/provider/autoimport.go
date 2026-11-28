@@ -265,6 +265,13 @@ func applyCatalogModel(m *entity.Model, cm dservice.CatalogModel, provStyle enum
 		m.SetSupportedEfforts(cm.SupportedEfforts)
 		changed = true
 	}
+	// The prompt-cache declaration fills the same way: only while the record
+	// declares nothing, so a provider's own answer wins and a catalog pass never
+	// rewrites what an earlier one said.
+	if len(m.PromptCacheDeclared()) == 0 && len(cm.PromptCacheTTL) > 0 {
+		m.SetPromptCacheDeclared(cm.PromptCacheTTL)
+		changed = true
+	}
 	if m.Pricing() == (valueobject.Pricing{}) && cm.Pricing != nil {
 		m.SetPricing(*cm.Pricing)
 		changed = true

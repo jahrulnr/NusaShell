@@ -66,6 +66,7 @@ func (b *upsertBody) toInput(id string) (appprovider.ProviderInput, error) {
 			AliasOf:          mb.AliasOf,
 			OutputLimit:      mb.OutputLimit,
 			MaxImages:        mb.MaxImages,
+			PromptCacheTtl:   mb.PromptCacheTtl,
 		}
 		for _, e := range mb.SupportedEfforts {
 			mi.SupportedEfforts = append(mi.SupportedEfforts, enum.Effort(e))
@@ -114,6 +115,10 @@ type modelInputBody struct {
 	OutputLimit      int         `json:"outputLimit"`
 	MaxImages        int         `json:"maxImages"`
 	SupportedEfforts []string    `json:"supportedEfforts"`
+	// PromptCacheTtl is capabilities.prompt_cache.ttl for this model: one token,
+	// "" or absent to clear. A pointer tells "absent" from "clear" the way apiKey
+	// does, though both end in the same place — a PUT replaces the document.
+	PromptCacheTtl *string `json:"promptCacheTtl"`
 }
 
 // put replaces the whole readable document at :id — Upsert owns apiKey

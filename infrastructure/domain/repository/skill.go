@@ -66,6 +66,9 @@ type SkillProposals interface {
 	// proposals that were still open, decided since the cutoff, newest first, at
 	// most limit. A retirement and a stale close are not refusals, as in Seen.
 	Declined(ctx context.Context, since time.Time, limit int) ([]*aggregate.SkillProposal, error)
+	// Decided is the audit list: decided rows, newest decidedAt first,
+	// capped at limit. It never reads or mutates a file.
+	Decided(ctx context.Context, limit int) ([]*aggregate.SkillProposal, error)
 }
 
 // SkillDecisions is the one write that decides a proposal. Commit stores the
@@ -116,6 +119,21 @@ type SkillWritten struct {
 	Digest string
 }
 
+// SkillFileDelete is one quarantined file removal. PrepareDelete hides the
+// file behind this handle before the database decision commits; Finish makes
+// the removal permanent, and Restore puts the bytes back when that decision
+// is not recorded. Both are idempotent where the filesystem state already
+// matches their outcome.
+type SkillFileDelete interface {
+	Name() string
+	// LiveExists reports whether SKILL.md is present again at the live path.
+	// Recovery uses it to tell a restorable rollback from debris left behind
+	// by a newer file of the same name.
+	LiveExists(ctx context.Context) (bool, error)
+	Finish(ctx context.Context) error
+	Restore(ctx context.Context) error
+}
+
 // SkillWriter writes learned skills into the nusashell root, the only root they
 // live in. It renders the document itself and every digest covers the rendered
 // whole file, frontmatter included. An empty expectDigest is create-only: the
@@ -129,6 +147,10 @@ type SkillWritten struct {
 // moves nothing.
 type SkillWriter interface {
 	Write(ctx context.Context, root enum.SkillRoot, doc SkillDocument, expectDigest string) (SkillWritten, error)
+	// Render is the exact SKILL.md Write would publish for doc, and the digest
+	// Write records for those bytes. It writes nothing. The error is why the
+	// file cannot be produced. An empty file is not a document.
+	Render(doc SkillDocument) (file, digest string, err error)
 	// Digest is the digest the document renders to: the value Write records for
 	// it, and the one a catalog read of the same file reports. It writes nothing,
 	// so the application can tell whether a file on disk is this document.
@@ -136,4 +158,26 @@ type SkillWriter interface {
 	// Archive moves the skill out of the root only while its file still holds
 	// expectDigest.
 	Archive(ctx context.Context, root enum.SkillRoot, name, expectDigest string) error
+	// PrepareDelete hides the skill's SKILL.md behind a restorable handle only
+	// while the file still holds expectDigest. The digest is checked again after
+	// the hiding rename, and a live file reappearing during the prepare is a
+	// conflict. An editor can still publish a replacement after that check; no
+	// local rename protocol can close that final window without a lock every
+	// editor honors. Finish also removes the directory when empty;
+	// supporting files keep it, since they are the owner's bytes.
+	PrepareDelete(ctx context.Context, root enum.SkillRoot, name, expectDigest string) (SkillFileDelete, error)
+	// PendingDeletes lists interrupted prepared deletions still restorable or
+	// finishable. Recovery decides each one from whether its ownership row
+	// survived; the writer itself does not know database state.
+	PendingDeletes(ctx context.Context, root enum.SkillRoot) ([]SkillFileDelete, error)
+}
+
+// SkillDeletions removes a learned skill as one store decision: the ownership
+// row goes away and every still-pending proposal for the name is retired in
+// the same transaction. The retirement carries the decision values; completeness
+// is the transaction's name-scoped write, never the caller's timing. The
+// implementation coordinates the file removal so a stale file or ownership row
+// refuses before either side is written.
+type SkillDeletions interface {
+	DeleteLearned(ctx context.Context, ownership *aggregate.SkillOwnership, retirement *aggregate.SkillProposalRetirement, expectDigest string) error
 }

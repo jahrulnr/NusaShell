@@ -9,13 +9,13 @@ import (
 
 // The settable leaves come from the marshaled defaults (application/setting
 // schemaLeaf), so a fresh config must carry the default on the wire.
-func TestSkillsImprovementDefaultsOffAndIsSettable(t *testing.T) {
+func TestSkillsImprovementDefaultsSuggestAndIsSettable(t *testing.T) {
 	raw, err := json.Marshal(NewConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"skills":{"improvement":"off","catalog_max_bytes":32768}`) {
-		t.Fatalf("defaults carry no settable skills leaves: %s", raw)
+	if !strings.Contains(string(raw), `"skills":{"improvement":"suggest","catalog_max_bytes":32768}`) {
+		t.Fatalf("defaults do not carry the documented skills defaults: %s", raw)
 	}
 }
 

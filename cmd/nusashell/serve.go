@@ -269,8 +269,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	if edits := wireSkillObserve(b.Config().Skills.Improvement, hub.OnFinished, eng.convs, slog.Default()); edits != nil {
 		eng.conversations.UseEditEvidence(edits)
 	}
-	// suggest is the only mode that mounts the page and the candidate pass.
-	// off and observe get the zero surface, so this process stays as it was.
+	// The page and decision routes mount in every mode; only the candidate
+	// pass is suggest's. Observe's hook is registered above.
 	learned := eng.skillSurface(b.Config().Skills.Improvement, home)
 	if learned.Hook != nil {
 		hub.OnFinished(learned.Hook)

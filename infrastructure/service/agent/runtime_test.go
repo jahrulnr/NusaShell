@@ -1312,13 +1312,13 @@ func TestCatalogFileCarriesNoSecrets(t *testing.T) {
 	}
 }
 
-// The handshake advertises a narrow surface: session.configOptions.boolean —
-// the gate codex's fast-mode option reads — elicitation form, the one mode
-// the owner-answer contract covers, and a _meta opt-in to Cursor's
-// parameterized model picker, whose knobs ride the config-option setter we
-// already serve. fs and terminal stay off (dead surface on codex), url stays
-// unpromised (nothing sends it yet). The fake agent dumps what it received,
-// so this proves the wire shape.
+// The handshake advertises the surface this client actually serves:
+// session.configOptions.boolean — the gate codex's fast-mode option reads —
+// elicitation form, the one mode the owner-answer contract covers, fs (reads
+// confined, writes behind approval), terminal (wait_for_exit capped), auth
+// terminal (the sign-in terminal the Agents page opens), and a _meta opt-in to
+// Cursor's parameterized model picker. url stays unpromised — nothing sends it
+// yet. The fake agent dumps what it received, so this proves the wire shape.
 func TestClientCapsAdvertiseOnlyBooleanConfigOptions(t *testing.T) {
 	rt, in := setup(t, "hello")
 	dump := filepath.Join(t.TempDir(), "caps.json")
@@ -1362,8 +1362,8 @@ func TestClientCapsAdvertiseOnlyBooleanConfigOptions(t *testing.T) {
 	if err := json.Unmarshal(caps["fs"], &fs); err != nil || !fs["readTextFile"] || !fs["writeTextFile"] {
 		t.Fatalf("fs = %s, want read and write advertised now that writes enforce approval", caps["fs"])
 	}
-	if err := json.Unmarshal(caps["auth"], &auth); err != nil || auth["terminal"] {
-		t.Fatalf("auth = %s, want terminal off", caps["auth"])
+	if err := json.Unmarshal(caps["auth"], &auth); err != nil || !auth["terminal"] {
+		t.Fatalf("auth = %s, want terminal advertised — the sign-in terminal runs the agent's own program with the method's args and re-initializes on exit", caps["auth"])
 	}
 }
 

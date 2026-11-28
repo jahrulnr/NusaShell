@@ -99,16 +99,40 @@ immediately and one instance serves all providers (`completion.go`).
   `reasoning_effort` only when `IsUnset()` is false. `max_tokens` is emitted
   as `max_completion_tokens`; `top_k` is an OpenRouter extension that the
   compatible wire tolerates.
-- `prompt_cache_key` is pinned to the conversation ID so providers can bucket
-  cache state per dialogue, and `prompt_cache_options.ttl` rides with it
-  unconditionally as `"30m"` — prompt caching is always requested, not
-  opt-in. `stream_options.include_usage` always rides with `stream: true`
-  because providers omit the final usage chunk otherwise.
+- `prompt_cache_key` is the conversation id on every chat-completions
+  request. It is not gated by the TTL capability, and it is not the TTL.
+- `prompt_cache_options` is the object `{ "ttl": "<token>" }`. It is sent
+  only when the model's catalog declares `capabilities.prompt_cache.ttl`
+  and `conversation.prompt_cache_ttl` is a token that declaration lists.
+  The only tokens this contract admits are `5m` and `1h` — the vocabulary
+  a chat-completions provider answered with when it rejected `30m` (`422`,
+  `Input should be '5m' or '1h'`). A missing declaration, an empty
+  setting, or a configured token the declaration does not list means the
+  object is absent: never an empty object, never `30m`. The provider
+  name, the endpoint host, and the model id are not a declaration.
+  No catalog importer fills `capabilities.prompt_cache.ttl` yet. Until
+  one does, the declaration is manual: `promptCacheTtl` on the provider
+  model is `""` (not declared), `5m`, or `1h`.
+  A token in the declaration other than `5m` or `1h` is ignored. This
+  object is not `prompt_cache_retention`, and it is not messages
+  `cache_control`. `stream_options.include_usage` always rides with
+  `stream: true` because providers omit the final usage chunk otherwise.
+- A `422` that names the TTL does not end the turn. It names the TTL when
+  that request included `prompt_cache_options` and the upstream detail
+  contains `prompt_cache_options`, or `ttl`, or both `5m` and `1h`. The
+  same POST is sent once more with the object omitted and every other
+  field unchanged, and only when that call committed no output. The
+  rejection is logged and is not the turn's outcome when the retry
+  succeeds. The option then stays off for later calls in that turn; the
+  config key is not rewritten, so the next turn may send it again. Any
+  other `422`, a `422` after committed output, or a failed retry ends
+  the turn as an upstream invalid request. There is no second retry.
 - Adapter-namespaced escape hatch: any `model.OptionalContent()` key of the
   form `completion.<param>` lands verbatim as a top-level request field —
   `RequestBody.Extra` is flattened into the body by a custom `MarshalJSON`.
-  This is how a provider-specific knob (a vendor beta flag, a cache TTL)
-  reaches the wire without a domain field.
+  This is how a provider-specific knob (a vendor beta flag) reaches the
+  wire without a domain field. `prompt_cache_options.ttl` does not use
+  this hatch.
 
 Headers: `Authorization: Bearer <gw.ApiKey()>`, `Content-Type: application/json`,
 plus optional `HTTP-Referer`/`X-Title` (OpenRouter attribution, fed from
@@ -277,7 +301,9 @@ output/input items rather than role messages: `message`, `function_call`,
 
 Two deliberate stances define the request leg:
 
-- **Stateless by construction.** `store: false` is sent always and the full
+- **Stateless by construction.** `prompt_cache_key` is the conversation id,
+  the same pin as chat-completions. This adapter does not send
+  `prompt_cache_options`. `store: false` is sent always and the full
   item list goes every turn — the repository is the record, and edits would
   break `previous_response_id` chains anyway. `include:
   reasoning.encrypted_content` opts into replayable reasoning so stateless

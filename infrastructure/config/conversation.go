@@ -1,5 +1,10 @@
 package config
 
+import (
+	"fmt"
+	"strings"
+)
+
 type ConversationConfig struct {
 	MailboxCap  int `json:"mailbox_cap" default:"128"`
 	MaxTurnStep int `json:"max_turn_steps" default:"512"` // heavy coding or debugging may need more steps
@@ -12,6 +17,11 @@ type ConversationConfig struct {
 	// CompactKeepTail is how many recent messages survive a compaction
 	// alongside the checkpoint.
 	CompactKeepTail int `json:"compact_keep_tail" default:"4"`
+	// PromptCacheTTL asks chat-completions providers for a prompt-cache TTL.
+	// "" is off; the only other legal values are 5m and 1h — the vocabulary the
+	// contract admits. The option is still absent unless the model's catalog
+	// declares that token under capabilities.prompt_cache.ttl.
+	PromptCacheTTL string `json:"prompt_cache_ttl"`
 }
 
 // Normalize clamps invalid values back to unconfigured, then fills zeros
@@ -30,5 +40,17 @@ func (c *ConversationConfig) Normalize() {
 	if c.CompactKeepTail < 1 {
 		c.CompactKeepTail = 0
 	}
+	c.PromptCacheTTL = strings.TrimSpace(c.PromptCacheTTL)
 	ApplyDefaults(c)
+}
+
+// validate rejects a prompt-cache token outside the contract's vocabulary.
+// The zero value is off and always legal.
+func (c ConversationConfig) validate() error {
+	switch c.PromptCacheTTL {
+	case "", "5m", "1h":
+		return nil
+	}
+	return fmt.Errorf(`conversation.prompt_cache_ttl %q is not a value — the admitted tokens are "", "5m", "1h"`,
+		c.PromptCacheTTL)
 }
