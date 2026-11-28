@@ -27,4 +27,4 @@ The [reference guides](cli-guide.md) explain setup and the command line. If you 
 
 ## About this guide
 
-These pages describe the released behavior in this repository. The guides are written and reviewed alongside the product; GitHub Actions checks the documentation build on pull requests and publishes updates to GitHub Pages after changes reach `master`.
+These pages describe the released behavior in this repository. The guides are written and reviewed alongside the product; GitHub Actions checks the documentation build on pull requests and, when the guide inputs change, publishes updates to GitHub Pages as part of release publication.

@@ -386,11 +386,12 @@ func (app *AgentApp) Options(ctx context.Context, id string) ([]dservice.AgentOp
 // interactive: SignIn runs it in the owner's terminal, and Command is the
 // same command line for a terminal of their own.
 type AuthMethod struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Type        string   `json:"type,omitempty"`
-	Command     []string `json:"command,omitempty"`
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	Description string             `json:"description,omitempty"`
+	Type        string             `json:"type,omitempty"`
+	Command     []string           `json:"command,omitempty"`
+	Env         *map[string]string `json:"env,omitempty"`
 }
 
 // Status is the agent process as the settings page shows it.
@@ -420,7 +421,15 @@ func (app *AgentApp) Status(ctx context.Context, id string) (Status, error) {
 		out.Logs = []string{}
 	}
 	for _, m := range st.AuthMethods {
-		out.AuthMethods = append(out.AuthMethods, AuthMethod{ID: m.ID, Name: m.Name, Description: m.Description, Type: m.Type, Command: m.Command})
+		am := AuthMethod{ID: m.ID, Name: m.Name, Description: m.Description, Type: m.Type, Command: m.Command}
+		if m.Type == "terminal" {
+			env := m.Env
+			if env == nil {
+				env = map[string]string{}
+			}
+			am.Env = &env
+		}
+		out.AuthMethods = append(out.AuthMethods, am)
 	}
 	return out, nil
 }

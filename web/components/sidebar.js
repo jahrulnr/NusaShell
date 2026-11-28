@@ -1,5 +1,6 @@
-// Sidebar: projects first (pinned ones lead, each folds open onto its
-// threads), then the threads outside any project grouped by recency.
+// Sidebar: projects first (pinned projects lead — server order), each folds
+// open onto its threads (pinned threads first, then newest), then loose
+// threads grouped by recency with the same pin-before-recency rule.
 // Search filters both by name.
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, setPref } from '../lib/store.js';
@@ -12,9 +13,19 @@ import { editProject } from './projects.js';
 
 const DAY = 864e5;
 
+// byPinThenRecent is the one client order for threads: pinned first, then
+// newest updatedAt. Used when a project merges its pages and when the loose
+// list is handed to groups() — groups itself only buckets, it does not sort.
+export function byPinThenRecent(a, b) {
+  const ap = a?.pinned ? 1 : 0;
+  const bp = b?.pinned ? 1 : 0;
+  if (ap !== bp) return bp - ap;
+  return new Date(b?.updatedAt || 0) - new Date(a?.updatedAt || 0);
+}
+
 // groups splits threads outside any project into Pinned / Today /
 // Yesterday / Earlier, keeping the list's own order inside each group.
-function groups(threads, now = Date.now()) {
+export function groups(threads, now = Date.now()) {
   const today = new Date(now); today.setHours(0, 0, 0, 0);
   const t0 = today.getTime();
   const out = [['Pinned', []], ['Today', []], ['Yesterday', []], ['Earlier', []]];
@@ -24,6 +35,16 @@ function groups(threads, now = Date.now()) {
     out[g][1].push(c);
   }
   return out.filter(([, list]) => list.length);
+}
+
+// mergeProjectThreads is the project's thread list after pages are combined:
+// pinned first, then newest. Dedupes by id (later sources win).
+export function mergeProjectThreads(lists) {
+  const byId = new Map();
+  for (const list of lists || []) {
+    for (const x of list || []) if (x?.id) byId.set(x.id, x);
+  }
+  return [...byId.values()].sort(byPinThenRecent);
 }
 
 export function Sidebar() {
@@ -47,12 +68,11 @@ export function Sidebar() {
     setPref('collapsedProjects', [...next]);
   };
   // A project's threads: the ones the main list paged in, plus its own
-  // fetched list when it has more, newest first.
-  const projectThreads = (p) => {
-    const byId = new Map();
-    for (const x of [...(s.projectThreads[p.id] || []), ...c.items]) if (x.projectId === p.id) byId.set(x.id, x);
-    return [...byId.values()].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
-  };
+  // fetched list when it has more — pinned first, then newest.
+  const projectThreads = (p) => mergeProjectThreads([
+    (s.projectThreads[p.id] || []).filter((x) => x.projectId === p.id),
+    c.items.filter((x) => x.projectId === p.id),
+  ]);
   const shownProjects = projects
     .map((p) => {
       const threads = projectThreads(p);
@@ -135,7 +155,7 @@ export function Sidebar() {
       ${c.status === 'error' && html`<${ErrorBlock} class="mx-1" title="Threads unavailable" message=${c.error} onRetry=${() => loadConversations()} />`}
       ${c.status === 'ready' && !c.items.length && html`<p class="px-2.5 py-2 text-[13px] text-faint">No threads yet. Start one from New thread.</p>`}
       ${c.status === 'ready' && needle && !loose.length && !shownProjects.length && html`<p class="px-2.5 py-2 text-[13px] text-faint">Nothing loaded matches “${q}”.</p>`}
-      ${groups(loose).map(([label, list]) => html`<div key=${label}>
+      ${groups([...loose].sort(byPinThenRecent)).map(([label, list]) => html`<div key=${label}>
         <div class="px-2.5 pt-2 pb-0.5 text-[11px] text-faint">${label}</div>
         <ul class="flex flex-col gap-px">${list.map((x) => html`<li key=${x.id}>${thread(x, false)}</li>`)}</ul>
       </div>`)}

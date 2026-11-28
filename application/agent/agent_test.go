@@ -24,6 +24,7 @@ type stubRuntime struct {
 	dservice.AgentRuntime
 	options []dservice.AgentOption
 	probe   error
+	status  dservice.AgentStatus
 
 	mu     sync.Mutex
 	warmed []string
@@ -32,7 +33,8 @@ type stubRuntime struct {
 func (s *stubRuntime) Options(context.Context, *aggregate.Agent, string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
 	return s.options, dservice.OptionsReady, dservice.OptionsSourceAgentDefault, s.probe
 }
-func (s *stubRuntime) Reload(string) {}
+func (s *stubRuntime) Reload(string)                      {}
+func (s *stubRuntime) Status(string) dservice.AgentStatus { return s.status }
 func (s *stubRuntime) Warm(_ context.Context, a *aggregate.Agent) error {
 	s.mu.Lock()
 	s.warmed = append(s.warmed, a.ID())
@@ -157,4 +159,36 @@ type failingAgentRepo struct {
 
 func (r failingAgentRepo) List(context.Context) ([]aggregate.Agent, error) {
 	return nil, r.err
+}
+
+// Status keeps env as a terminal-only object: present even when empty, absent
+// on every other sign-in method.
+func TestStatusProjectsTerminalEnvOnly(t *testing.T) {
+	app, rt := fixture(t)
+	if err := save(t, app, Input{}); err != nil {
+		t.Fatal(err)
+	}
+	empty := map[string]string{}
+	filled := map[string]string{"API_TOKEN": "***", "PATH": "/auth/bin:/usr/bin"}
+	rt.status = dservice.AgentStatus{State: dservice.AgentRunning, AuthMethods: []dservice.AgentAuthMethod{
+		{ID: "oauth", Name: "OAuth"},
+		{ID: "terminal-empty", Name: "Terminal empty", Type: "terminal", Env: empty},
+		{ID: "terminal-env", Name: "Terminal env", Type: "terminal", Env: filled},
+	}}
+	st, err := app.Status(context.Background(), "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.AuthMethods) != 3 {
+		t.Fatalf("methods = %+v", st.AuthMethods)
+	}
+	if st.AuthMethods[0].Env != nil {
+		t.Fatalf("non-terminal env = %v, want absent", *st.AuthMethods[0].Env)
+	}
+	if st.AuthMethods[1].Env == nil || len(*st.AuthMethods[1].Env) != 0 {
+		t.Fatalf("empty terminal env = %+v, want a present empty object", st.AuthMethods[1].Env)
+	}
+	if st.AuthMethods[2].Env == nil || (*st.AuthMethods[2].Env)["API_TOKEN"] != "***" || (*st.AuthMethods[2].Env)["PATH"] != "/auth/bin:/usr/bin" {
+		t.Fatalf("terminal env = %+v", st.AuthMethods[2].Env)
+	}
 }

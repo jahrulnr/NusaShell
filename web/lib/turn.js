@@ -177,8 +177,26 @@ export function applyFrame(t, f) {
     }
     case 'turn.steer': {
       const s = last(t);
-      if (s?.kind === 'steer' && !s.final && s.inputId === p.inputId) s.text += p.text || '';
-      else { settleTools(t, 'Model activity resumed'); t.segments.push({ id: `${t.turnId}:${++t.n}`, kind: 'steer', inputId: p.inputId, text: p.text || '', attachments: p.attachments || [] }); }
+      if (s?.kind === 'steer' && !s.final && s.inputId === p.inputId) {
+        s.text += p.text || '';
+        // Provenance rides the first chunk; later chunks must not invent a
+        // head from text. Keep what the first frame carried.
+        if (!s.relay && p.userType === 'relay' && p.relay) {
+          s.userType = 'relay';
+          s.relay = p.relay;
+        }
+      } else {
+        settleTools(t, 'Model activity resumed');
+        const seg = { id: `${t.turnId}:${++t.n}`, kind: 'steer', inputId: p.inputId, text: p.text || '', attachments: p.attachments || [] };
+        // Same provenance the history row carries (userType + relay). Never
+        // parse "[From thread …]" out of the text — if the frame omits it,
+        // the live bubble has no head.
+        if (p.userType === 'relay' && p.relay) {
+          seg.userType = 'relay';
+          seg.relay = p.relay;
+        }
+        t.segments.push(seg);
+      }
       if (p.final) last(t).final = true;
       break;
     }
@@ -271,9 +289,15 @@ export function snapshotSegments(t, parts) {
           title: typeof p.title === 'string' ? p.title : '', toolKind: typeof p.kind === 'string' ? p.kind : '',
         });
         break;
-      case 'steer':
-        t.segments.push({ id, kind: 'steer', inputId: p.inputId, text: p.text || '', final: !!p.final, attachments: p.attachments || [] });
+      case 'steer': {
+        const seg = { id, kind: 'steer', inputId: p.inputId, text: p.text || '', final: !!p.final, attachments: p.attachments || [] };
+        if (p.userType === 'relay' && p.relay) {
+          seg.userType = 'relay';
+          seg.relay = p.relay;
+        }
+        t.segments.push(seg);
         break;
+      }
       case 'plan':
         t.segments.push({ id: `${t.turnId}:plan`, kind: 'plan', entries: p.entries || [] });
         break;

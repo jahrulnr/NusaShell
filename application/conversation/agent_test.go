@@ -247,7 +247,7 @@ func (a *scriptedAgent) SetOption(_ context.Context, _, _, value string) error {
 func (a *scriptedAgent) Commands(context.Context, string, string) []dservice.AgentCommand { return nil }
 func (a *scriptedAgent) DeleteCommands(context.Context, string)                           {}
 func (a *scriptedAgent) Status(string) dservice.AgentStatus                               { return dservice.AgentStatus{} }
-func (a *scriptedAgent) Steer(_ context.Context, _ string, input valueobject.UserInput, _ string, delivered func()) bool {
+func (a *scriptedAgent) Steer(_ context.Context, _ string, input valueobject.UserInput, _ *entity.Message, delivered func()) bool {
 	if !a.steerable {
 		return false
 	}

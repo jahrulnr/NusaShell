@@ -11,6 +11,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // onEvent projects one application turn event onto the turn's
@@ -162,7 +163,12 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 				MediaType: a.MediaType(), Modality: a.Modality().String(), URI: a.URI(), Name: a.Name(),
 			})
 		}
-		t.live.steer(inputID, ev.Delta(), atts)
+		userType := ev.SteerUserType().String()
+		var relay *valueobject.Relay
+		if r := ev.SteerRelay(); r.ID != "" {
+			relay = &r
+		}
+		t.live.steer(inputID, ev.Delta(), atts, userType, relay)
 		// The job persisted this line before announcing it: a retry later in
 		// the turn must keep it in the live document.
 		t.live.markCommitted()
@@ -175,6 +181,8 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 			}
 			if i == 0 {
 				p.Attachments = atts
+				p.UserType = userType
+				p.Relay = relay
 			}
 			if !h.emitLocked(t, "turn.steer", p, false) {
 				h.markOverflowedLocked(t)

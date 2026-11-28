@@ -1,0 +1,219 @@
+// B-138: Clip folds long output by lines OR characters; subagent reports
+// render through the chat Markdown sanitizer (heading, table, code).
+import { sleep } from './env.mjs';
+import { installDOM, doc, Element } from './dom.mjs';
+installDOM();
+globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+
+// renderInto → DOMPurify needs innerHTML + a few Element APIs the stub DOM
+// did not ship. Enough structure for heading / table / codeblock asserts.
+function patchDomForMarkdown() {
+  if (Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML')) return;
+  Object.defineProperty(Element.prototype, 'children', {
+    get() { return this.childNodes.filter((n) => n.nodeType === 1); },
+  });
+  Object.defineProperty(Element.prototype, 'firstElementChild', {
+    get() { return this.children[0] || null; },
+  });
+  Object.defineProperty(Element.prototype, 'dataset', {
+    get() {
+      const self = this;
+      return new Proxy({}, {
+        get(_, key) {
+          const attr = 'data-' + String(key).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+          return self.getAttribute(attr);
+        },
+        set(_, key, value) {
+          const attr = 'data-' + String(key).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+          self.setAttribute(attr, value);
+          return true;
+        },
+      });
+    },
+  });
+  Element.prototype.append = function (...nodes) {
+    for (const n of nodes) this.appendChild(typeof n === 'string' ? doc.createTextNode(n) : n);
+  };
+  Element.prototype.replaceWith = function (...nodes) {
+    const parent = this.parentNode;
+    if (!parent) return;
+    for (const n of nodes) {
+      const node = typeof n === 'string' ? doc.createTextNode(n) : n;
+      parent.insertBefore(node, this);
+    }
+    parent.removeChild(this);
+  };
+  Object.defineProperty(Element.prototype, 'innerHTML', {
+    get() { return this._innerHTML || ''; },
+    set(html) {
+      this._innerHTML = String(html ?? '');
+      while (this.childNodes.length) this.removeChild(this.childNodes[0]);
+      const stack = [this];
+      const re = /<!--[\s\S]*?-->|<\/?([a-zA-Z][\w:-]*)((?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'`=<>]+))?)*)\s*\/?>|([^<]+)/g;
+      let m;
+      while ((m = re.exec(this._innerHTML))) {
+        if (m[0].startsWith('<!--')) continue;
+        if (m[3] != null) {
+          const t = m[3];
+          if (t) stack[stack.length - 1].appendChild(doc.createTextNode(decodeEntities(t)));
+          continue;
+        }
+        const tag = m[1].toLowerCase();
+        const voidish = /^(br|hr|img|input|meta|link)$/.test(tag);
+        if (m[0].startsWith('</')) {
+          if (stack.length > 1) stack.pop();
+          continue;
+        }
+        const el = doc.createElement(tag);
+        const attrs = m[2] || '';
+        const ar = /([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'`=<>]+)))?/g;
+        let a;
+        while ((a = ar.exec(attrs))) {
+          el.setAttribute(a[1], a[2] ?? a[3] ?? a[4] ?? '');
+        }
+        stack[stack.length - 1].appendChild(el);
+        if (!voidish && !m[0].endsWith('/>')) stack.push(el);
+      }
+    },
+  });
+}
+const decodeEntities = (s) => s
+  .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  .replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+
+patchDomForMarkdown();
+
+const purify = (await import('/vendor/dompurify/purify.es.mjs')).default;
+if (!purify.addHook) purify.addHook = () => {};
+// Node has no browser root, so the vendored factory ships without sanitize.
+// Patch the shared module instance markdown.js already imported.
+if (typeof purify.sanitize !== 'function') {
+  purify.sanitize = (html) => String(html ?? '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+}
+
+const { beforeEach, test } = await import('node:test');
+const assert = (await import('node:assert/strict')).default;
+const { html, render } = await import('/vendor/preact/htm-preact.mjs');
+const { Clip, SubagentCard, clipLong, CLIP_LINES, CLIP_CHARS } = await import('../components/toolcard.js');
+
+beforeEach(() => {
+  while (doc.body.childNodes.length) doc.body.removeChild(doc.body.childNodes[0]);
+});
+
+const mount = (node) => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(node, host);
+  return host;
+};
+
+const expandBtn = (root) => [...root.querySelectorAll('button')].find((b) => {
+  const label = b.getAttribute('aria-label') || '';
+  return label.startsWith('Show all') || label === 'Collapse';
+});
+
+test('clipLong is true for many lines or many characters, false for short text', () => {
+  assert.equal(clipLong('short'), false);
+  assert.equal(clipLong(Array.from({ length: CLIP_LINES }, (_, i) => `l${i}`).join('\n')), false);
+  assert.equal(clipLong(Array.from({ length: CLIP_LINES + 1 }, (_, i) => `l${i}`).join('\n')), true);
+  assert.equal(clipLong('x'.repeat(CLIP_CHARS)), false);
+  assert.equal(clipLong('x'.repeat(CLIP_CHARS + 1)), true);
+  assert.equal(clipLong('{' + 'a'.repeat(CLIP_CHARS) + '}'), true); // one JSON line
+});
+
+test('a multi-line Clip starts folded, expands, then collapses', async () => {
+  const text = Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n');
+  const host = mount(html`<${Clip} id="clip-ml" text=${text} mode="head" />`);
+  try {
+    const btn = expandBtn(host);
+    assert.ok(btn, 'expand control present');
+    assert.equal(btn.getAttribute('aria-expanded'), 'false');
+    assert.match(btn.getAttribute('aria-label'), /Show all 20 lines/);
+    assert.ok(host.querySelector('pre').textContent.split('\n').length <= CLIP_LINES);
+    btn.click();
+    await sleep(20);
+    assert.equal(expandBtn(host).getAttribute('aria-expanded'), 'true');
+    assert.ok(host.querySelector('pre').textContent.includes('line 19'));
+    expandBtn(host).click();
+    await sleep(20);
+    assert.equal(expandBtn(host).getAttribute('aria-expanded'), 'false');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('a single long JSON line still gets a clip control (character rule)', async () => {
+  const text = '{"memories":[' + '"x",'.repeat(500) + '"y"]}';
+  assert.equal(text.includes('\n'), false);
+  assert.ok(text.length > CLIP_CHARS);
+  const host = mount(html`<${Clip} id="clip-json" text=${text} mode="tail" />`);
+  try {
+    const btn = expandBtn(host);
+    assert.ok(btn, 'MCP/JSON one-liner must clip');
+    assert.match(btn.getAttribute('aria-label'), /Show all \d+ characters/);
+    assert.equal(btn.getAttribute('aria-expanded'), 'false');
+    const pre = host.querySelector('pre');
+    assert.ok(pre.className.includes('max-h-[15rem]'));
+    assert.ok(pre.className.includes('overflow-hidden'));
+    btn.click();
+    await sleep(20);
+    assert.equal(expandBtn(host).getAttribute('aria-expanded'), 'true');
+    assert.ok(host.querySelector('pre').className.includes('max-h-[60vh]'));
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('subagent report renders markdown: heading, table, code; scripts do not survive', async () => {
+  const report = [
+    '## Code Review — pin-first ordering',
+    '',
+    '**Scope:** list.go and project.go',
+    '',
+    '| Category | Score |',
+    '|---|---:|',
+    '| Readability | 8/10 |',
+    '',
+    '```js',
+    'const pin = true;',
+    '```',
+    '',
+    '<script>window.__pwned=1</script>',
+  ].join('\n');
+  const item = {
+    id: 'clip-sub',
+    callId: 'sub',
+    kind: 'subagent',
+    input: JSON.stringify({ title: 'Review pinned-first ordering fix', task: 'review' }),
+    output: report,
+    keys: { 'acp.subagent.id': 'run-1' },
+    members: [],
+    subagentEnd: { ended: 'finished' },
+    status: 'completed',
+  };
+  // Mount with the card forced open via the module open-map key (item.id).
+  const host = mount(html`<${SubagentCard} item=${item} />`);
+  try {
+    // details content is always in the DOM; open the card for realism.
+    const details = host.querySelector('details.subagent-card');
+    assert.ok(details);
+    details.setAttribute('open', '');
+    details.open = true;
+    await sleep(20);
+    const md = host.querySelector('.md');
+    assert.ok(md, 'markdown host present');
+    assert.ok(md.querySelector('h2'), 'heading rendered');
+    assert.ok(md.querySelector('table'), 'GFM table rendered');
+    assert.ok(md.querySelector('.codeblock') || md.querySelector('code'), 'code fence rendered');
+    assert.equal(md.querySelector('script'), null);
+    assert.ok(!String(md.innerHTML || md.textContent).includes('__pwned'));
+    assert.ok(expandBtn(host), 'long report still has clip control');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});

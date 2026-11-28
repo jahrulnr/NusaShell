@@ -367,6 +367,12 @@ func (s *server) handle(msg message) {
 		}
 		_ = json.Unmarshal(msg.Params, &req)
 		trace(fmt.Sprintf("config %s %v", req.ConfigID, req.Value))
+		if req.ConfigID == "model" && os.Getenv("FAKE_ACP_REJECT_COMPOSITE_MODEL") == "1" {
+			if v, _ := req.Value.(string); strings.Contains(v, "[") {
+				s.write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "invalid composite model id"}})
+				return
+			}
+		}
 		if os.Getenv("FAKE_ACP_REFUSE_CONFIG") == req.ConfigID {
 			s.write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "config value rejected"}})
 			return
@@ -466,6 +472,20 @@ func (s *server) configOptions() []any {
 				map[string]any{"value": "fake-smart", "name": "Fake Smart"},
 			},
 		},
+	}
+	if os.Getenv("FAKE_ACP_COMPOSITE_MODELS") == "1" {
+		options = []any{
+			map[string]any{
+				"id": "model", "name": "Model", "category": "model", "type": "select",
+				"currentValue": s.values["model"], "options": []any{
+					map[string]any{"value": "fake-smart", "name": "Fake Smart"},
+					map[string]any{"value": "fake-smart[max]", "name": "Fake Smart Max"},
+				},
+			},
+			map[string]any{"id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level", "type": "select", "currentValue": s.values["reasoning_effort"], "options": []any{
+				map[string]any{"value": "low", "name": "Low"}, map[string]any{"value": "max", "name": "Max"},
+			}},
+		}
 	}
 	if os.Getenv("FAKE_ACP_DYNAMIC_CONFIG") == "1" || os.Getenv("FAKE_ACP_MODEL_RESETS_EFFORT") == "1" || os.Getenv("FAKE_ACP_EFFORT_AFTER_MODEL") == "1" {
 		effort := []any{

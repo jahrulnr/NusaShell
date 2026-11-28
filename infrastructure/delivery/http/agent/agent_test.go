@@ -97,3 +97,53 @@ func TestAgentDefaultsObjectIsRejectedWithTheAcceptedShape(t *testing.T) {
 		})
 	}
 }
+
+type statusOnlyService struct {
+	Service
+	status appagent.Status
+}
+
+func (s statusOnlyService) Status(context.Context, string) (appagent.Status, error) {
+	return s.status, nil
+}
+
+// The status wire shape carries env only for terminal methods: an object even
+// when empty, with readable key names and redacted values.
+func TestAgentStatusTerminalEnvWireShape(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	empty := map[string]string{}
+	filled := map[string]string{"API_TOKEN": "***", "PATH": "/auth/bin:/usr/bin"}
+	svc := statusOnlyService{status: appagent.Status{State: "running", AuthMethods: []appagent.AuthMethod{
+		{ID: "oauth", Name: "OAuth"},
+		{ID: "terminal-empty", Name: "Terminal empty", Type: "terminal", Env: &empty},
+		{ID: "terminal-env", Name: "Terminal env", Type: "terminal", Env: &filled},
+	}}}
+	r := gin.New()
+	Register(r.Group("/api"), svc)
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/agents/fake/status", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET = %d %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		AuthMethods []map[string]any `json:"authMethods"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.AuthMethods) != 3 {
+		t.Fatalf("methods = %s", rec.Body.String())
+	}
+	if _, present := body.AuthMethods[0]["env"]; present {
+		t.Fatalf("non-terminal carries env: %s", rec.Body.String())
+	}
+	env, ok := body.AuthMethods[1]["env"].(map[string]any)
+	if !ok || len(env) != 0 {
+		t.Fatalf("empty terminal env = %#v, want an object", body.AuthMethods[1]["env"])
+	}
+	env, ok = body.AuthMethods[2]["env"].(map[string]any)
+	if !ok || env["API_TOKEN"] != "***" || env["PATH"] != "/auth/bin:/usr/bin" {
+		t.Fatalf("terminal env = %#v", body.AuthMethods[2]["env"])
+	}
+}

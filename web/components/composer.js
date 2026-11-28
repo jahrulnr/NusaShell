@@ -2,10 +2,11 @@
 // steerable, Enter steers that exact turn and Ctrl/⌘+Enter queues for after
 // it; all three carry the same draft — text, selections, and attachments.
 // A turn that does not declare it, and anything else that keeps the room
-// busy, queues. Stop is always its own control.
+// busy, queues — except an agent Yield path, whose words wait for tools
+// then the next prompt, not the ordinary queue. Stop is always its own control.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, emit, toast } from '../lib/store.js';
-import { submit, cancel, isBusy, roomBusy, canSteer, retryCommand, dismissCommand, recallSteer, removeQueued, restoreQueued, resumeQueue, attachFiles, removeFile, navigate, quotedDraft, removeQuote } from '../lib/chat.js';
+import { submit, cancel, isBusy, roomBusy, canSteer, selection, retryCommand, dismissCommand, recallSteer, removeQueued, restoreQueued, resumeQueue, attachFiles, removeFile, navigate, quotedDraft, removeQuote } from '../lib/chat.js';
 import { api, errorText } from '../lib/api.js';
 import { ownNote } from '../lib/queued.js';
 import { Icon } from './icons.js';
@@ -94,12 +95,21 @@ function Tray({ room }) {
   if (!r.steers.length && !r.queue.length) return null;
   // A file-only input still reads as something: the names it carried.
   const inputLabel = (input) => input.text || (input.files || []).map((f) => f.name).join(', ');
-  const stateLabel = { sending: 'Sending', pending: 'Waiting for next step', unknown: 'Delivery unknown — check the thread' };
+  // Status names the path — steered / queued / next turn — and never claims
+  // "sent" before the turn folds or yields the input.
+  const agentRoom = selection(r).runtime === 'agent';
+  const stateLabel = {
+    sending: 'Steering…',
+    // Agent Yield path: not folded mid-turn — waits for tools, then the
+    // next prompt. Harness fold: already steered into the turn.
+    pending: agentRoom ? 'Waits for tools — then the next turn' : 'Steered',
+    unknown: 'Delivery unknown — check the thread',
+  };
   return html`<div class="mx-3 mb-0 rounded-t-xl border border-b-0 border-line bg-panel/80 px-3 py-2 flex flex-col gap-1.5 max-h-48 overflow-y-auto text-[13px]">
     ${r.steers.map((s) => html`<div key=${s.inputId} class="flex items-center gap-2 min-w-0">
       <${Icon} name="steer" size=${14} class="text-accent" />
       <span class="flex-1 truncate">${inputLabel(s)}</span>
-      <span class=${cx('text-xs shrink-0', s.state === 'unknown' ? 'text-warn' : 'text-faint')}>${stateLabel[s.state]}</span>
+      <span class=${cx('text-xs shrink-0', s.state === 'unknown' ? 'text-warn' : 'text-faint')}>${stateLabel[s.state] || s.state}</span>
       ${s.state === 'pending' && html`<button type="button" onClick=${() => recallSteer(r, s.inputId)} class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover">Recall</button>`}
       ${s.state === 'unknown' && html`<button type="button" onClick=${() => { r.steers = r.steers.filter((x) => x !== s); emit(); }} class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover">Dismiss</button>`}
     </div>`)}
@@ -110,6 +120,7 @@ function Tray({ room }) {
     ${r.queue.map((q) => html`<div key=${q.id} class="flex items-center gap-2 min-w-0">
       <${Icon} name="queue" size=${14} class="text-faint" />
       <span class="flex-1 truncate text-muted">${inputLabel(q)}</span>
+      <span class="text-xs text-faint shrink-0">Queued</span>
       <button type="button" title="Move back to the draft" onClick=${() => restoreQueued(r, q.id)} class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover">Edit</button>
       <button type="button" aria-label="Remove from queue" onClick=${() => removeQueued(r, q.id)} class="text-faint hover:text-fg size-6 inline-flex items-center justify-center rounded hover:bg-hover"><${Icon} name="x" size=${13} /></button>
     </div>`)}
@@ -371,8 +382,11 @@ export function Composer({ room, hero = false }) {
     else primary();
   };
 
-  const placeholder = steering ? 'Steer the running turn…' : busy ? 'Queue a follow-up…' : hero ? 'What should we work on?' : 'Reply…';
-  const primaryLabel = native ? `Run /${native}` : steering ? 'Steer now' : busy ? 'Add to queue' : 'Send';
+  // Words follow the path Enter takes: steer when declared, ordinary queue
+  // when the turn is busy and not steerable. Queue copy never covers a
+  // steerable turn — that path is Cmd/Ctrl+Enter only (menu below).
+  const placeholder = steering ? 'Steer this turn…' : busy ? 'Queue a follow-up…' : hero ? 'What should we work on?' : 'Reply…';
+  const primaryLabel = native ? `Run /${native}` : steering ? 'Steer' : busy ? 'Add to queue' : 'Send';
   const primaryTitle = primaryLabel + ' (Enter)';
 
   return html`<div class=${cx('w-full', hero ? '' : 'pb-[max(12px,env(safe-area-inset-bottom))]')}>
@@ -487,7 +501,7 @@ export function Composer({ room, hero = false }) {
           <${Popover} open=${menu} onClose=${() => setMenu(false)} placement="top-end" label="Send options" class="sm:w-60 py-1">
             <button type="button" onClick=${() => { setMenu(false); deliver(steerTurnId); }} disabled=${!canSend}
               class="w-full flex items-center justify-between gap-3 px-3 h-9 hover:bg-hover disabled:opacity-50">
-              <span>Steer now</span><${Kbd}>↵</${Kbd}>
+              <span>Steer this turn</span><${Kbd}>↵</${Kbd}>
             </button>
             <button type="button" onClick=${() => { setMenu(false); deliver(); }} disabled=${!canSend}
               class="w-full flex items-center justify-between gap-3 px-3 h-9 hover:bg-hover disabled:opacity-50">

@@ -839,13 +839,30 @@ that submitted it — absent for receipt-free input (the CLI's
 `/steer`). `final` marks the last chunk of one input, so identical
 consecutive inputs render as separate segments, never concatenated.
 
+**Provenance on the fold frame.** When the folded input came from another
+thread, the **first chunk** of that input also carries `userType: "relay"`
+and `relay: { id, label, title }` — the same record the persisted user
+message keeps and history already renders from. Owner steers of this room
+omit both fields. The client draws the live bubble's head from those frame
+fields alone, never from the text body, and the live head must match the
+reloaded history line exactly — no flash of a bare id that later becomes a
+name. Parsing a `[From thread …]` (or any other) prefix out of `text` is
+not a provenance path: that is what made live and history disagree, and it
+is forbidden.
+
 ```json
 {
   "type": "turn.steer",
   "conversationId": "c_k4j9xm2p8q1vz7w0t6nb5r3yhd",
   "turnId": "t_3kd9xm2p8q1vz7w0t6nb5r4yhf",
   "seq": 5,
-  "payload": { "text": "also check the migration path", "inputId": "req-06", "final": true }
+  "payload": {
+    "text": "also check the migration path",
+    "inputId": "req-06",
+    "final": true,
+    "userType": "relay",
+    "relay": { "id": "c_otherthread0000000000000001", "label": "hawk", "title": "Lead" }
+  }
 }
 ```
 

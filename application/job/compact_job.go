@@ -136,7 +136,13 @@ func BindRuntime(ctx context.Context, d Deps, conv *aggregate.Conversation, b Ru
 			return apperror.New(400, "invalid agent", err)
 		}
 		if b.AgentModel() != "" {
-			conv.SetModelID(b.AgentModel())
+			base, picks := valueobject.ParseAgentModelID(b.AgentModel())
+			for _, pick := range picks {
+				if err := conv.SetAgentOption(pick.ID, pick.Value); err != nil {
+					return apperror.New(400, err.Error(), err)
+				}
+			}
+			conv.SetModelID(base)
 		}
 		return nil
 	}

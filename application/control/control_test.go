@@ -331,6 +331,28 @@ func (f *fakeChats) Send(_ context.Context, chat valueobject.ChatRef, text strin
 	return nil
 }
 
+func TestSearchScansMostRecentlyActiveThreadsEvenWhenPinnedLeadsTheList(t *testing.T) {
+	app, rooms, _ := setup(t)
+	base := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	rooms.mu.Lock()
+	rooms.infos = []drepo.ConversationInfo{
+		{ID: "c_pinned_old", Label: "pin", Title: "Pinned old", Pinned: true, UpdatedAt: base},
+		{ID: "c_recent", Label: "new", Title: "Recent", UpdatedAt: base.Add(time.Hour)},
+	}
+	rooms.mu.Unlock()
+	rooms.add("c_pinned_old", enum.RoleAssistant, "needle in the old pin")
+	rooms.add("c_recent", enum.RoleAssistant, "needle in the recent room")
+
+	out, err := app.Search(context.Background(), "c_self", SearchInput{Query: "needle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits := out["hits"].([]Hit)
+	if len(hits) != 2 || hits[0].ThreadID != "c_recent" || hits[1].ThreadID != "c_pinned_old" {
+		t.Fatalf("hits = %+v, want the recent room before the older pinned room", hits)
+	}
+}
+
 func TestSearchExportReport(t *testing.T) {
 	_, rooms, turns := setup(t)
 	root := t.TempDir()
@@ -804,9 +826,9 @@ func TestSpawnRejectsAModelOutsideTheNegotiatedCatalog(t *testing.T) {
 	if apperror.As(err).StatusCode() != 400 || !strings.Contains(err.Error(), "grok-4.7") || !strings.Contains(err.Error(), "grok-4.6") {
 		t.Fatalf("refusal = %v, want 400 naming the offered ids", err)
 	}
-	_, err = app.Spawn(ctx, "c_self", SpawnInput{Prompt: "go", Agent: "cursor", Model: "grok-4.7[context=256k,reasoning_effort=high,fast=true]"})
+	_, err = app.Spawn(ctx, "c_self", SpawnInput{Prompt: "go", Agent: "cursor", Model: "unknown-4.7[context=256k,reasoning_effort=high,fast=true]"})
 	if err == nil || apperror.As(err).StatusCode() != 400 {
-		t.Fatalf("composite id accepted: %v", err)
+		t.Fatalf("composite id with an unknown base accepted: %v", err)
 	}
 	select {
 	case r := <-turns.runs:
@@ -847,7 +869,7 @@ func TestSpawnRejectsAModelOutsideTheNegotiatedCatalog(t *testing.T) {
 
 	// A catalog that was never wired refuses a named model instead of storing it.
 	app.models = nil
-	if _, err := app.Spawn(ctx, "c_self", SpawnInput{Prompt: "go", Agent: "cursor", Model: "grok-4.7"}); apperror.As(err).StatusCode() != 503 {
+	if _, err := app.Spawn(ctx, "c_self", SpawnInput{Prompt: "go", Agent: "cursor", Model: "grok-4.7[max]"}); apperror.As(err).StatusCode() != 503 {
 		t.Fatalf("unwired catalog = %v, want 503", err)
 	}
 }

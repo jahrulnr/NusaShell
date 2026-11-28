@@ -9,6 +9,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // modelOption reads the session config option in the "model" category: its
@@ -43,15 +44,23 @@ func modelOption(raw json.RawMessage) (id, current string, models []dservice.Age
 				flat = append(flat, g.Options...)
 			}
 		}
+		baseCurrent, _ := valueobject.ParseAgentModelID(current)
+		current = baseCurrent
+		seen := map[string]bool{}
 		for _, c := range flat {
 			if c.Value == "" {
 				continue
 			}
-			name := c.Name
-			if name == "" {
-				name = c.Value
+			base, _ := valueobject.ParseAgentModelID(c.Value)
+			if base == "" || seen[base] {
+				continue
 			}
-			models = append(models, dservice.AgentModel{ID: c.Value, Name: name, Current: c.Value == current})
+			seen[base] = true
+			name := c.Name
+			if name == "" || strings.Contains(c.Value, "[") {
+				name = base
+			}
+			models = append(models, dservice.AgentModel{ID: base, Name: name, Current: base == current})
 		}
 		return o.ID, current, models
 	}

@@ -8,6 +8,7 @@ import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-p
 import { state, useStore } from '../lib/store.js';
 import { api } from '../lib/api.js';
 import { selection, setSelection, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap } from '../lib/chat.js';
+import { groupCatalogModels, modelRowId, shortModelName } from '../lib/models.js';
 import { Icon } from './icons.js';
 import { AgentOptionsNotice } from './agentbar.js';
 import { FolderBrowser } from './folders.js';
@@ -52,12 +53,16 @@ export function agentModelLabel(s, agentId, modelId) {
   const name = s.agents.items.find((x) => x.id === agentId)?.name || agentId;
   const st = s.agentModels[agentId];
   if (modelId) {
-    const m = st?.list.find((x) => x.id === modelId);
-    return m?.name || modelId;
+    const short = modelRowId(modelId);
+    const m = (st?.list || []).find((x) => x.id === modelId || modelRowId(x.id) === short);
+    if (m) return shortModelName(m.name, short);
+    return short || modelId;
   }
   const cur = st?.list.find((x) => x.current);
-  if (cur) return cur.name || cur.id;
-  if (st?.report === 'unknown' && (st.default?.name || st.default?.id)) return st.default.name || st.default.id;
+  if (cur) return shortModelName(cur.name, modelRowId(cur.id));
+  if (st?.report === 'unknown' && (st.default?.name || st.default?.id)) {
+    return shortModelName(st.default.name, modelRowId(st.default.id || ''));
+  }
   return `${name} · default`;
 }
 
@@ -87,8 +92,15 @@ export function ModelPicker({ room }) {
   }, [open, agents.items.length]);
   // An agent room names its model in the button; fetch the names for it.
   useEffect(() => { if (sel.runtime === 'agent' && sel.agentId) loadAgentModels(sel.agentId); }, [sel.runtime, sel.agentId]);
+  // Provider effort list: the model's declared set, else the shared scale.
+  // Agent effort from composite catalog rows lands in the session band below.
   const efforts = cur?.supportedEfforts?.length ? cur.supportedEfforts : ALL_EFFORTS;
   const upCtl = upstreamControl(upstreams, sel.providerId + '|' + sel.modelId);
+  const agentGrouped = sel.runtime === 'agent' && sel.agentId
+    ? groupCatalogModels(s.agentModels[sel.agentId]?.list || [], { source: 'agent' })
+    : [];
+  const agentPick = agentGrouped.find((m) => (sel.modelId ? m.id === modelRowId(sel.modelId) : m.current));
+  const catalogEfforts = agentPick?.efforts || [];
 
   // Agent session options: every agent defines its own set — Claude Code's
   // plan/accept-edits/bypass modes, Devin's, and whatever config each
@@ -130,16 +142,20 @@ export function ModelPicker({ room }) {
 
   const needle = q.trim().toLowerCase();
   const hit = (...xs) => !needle || xs.some((x) => String(x || '').toLowerCase().includes(needle));
-  const groups = provs.items.map((g) => ({
-    kind: 'provider', id: g.id, name: g.name || g.id, broken: g.broken,
-    models: g.models.filter((m) => m.listed !== false && hit(m.name, m.id, g.id, g.name)),
-  })).filter((x) => x.models.length);
+  // One row per short model id: composite catalog entries (effort in the
+  // id) collapse here so the session panel keeps effort, not five Luna rows.
+  const groups = provs.items.map((g) => {
+    const listed = g.models.filter((m) => m.listed !== false);
+    const models = groupCatalogModels(listed, { source: 'provider' }).filter((m) => hit(m.name, m.id, g.id, g.name));
+    return { kind: 'provider', id: g.id, name: g.name || g.id, broken: g.broken, models };
+  }).filter((x) => x.models.length);
   for (const a of agents.items) {
     const st = s.agentModels[a.id] || { status: 'idle', list: [] };
     // unknown is an answer with no rows. A data array on that body is not
     // the catalog, and it must not become the empty-list row.
     const unknown = st.report === 'unknown';
-    const models = (unknown ? [] : st.list || []).filter((m) => hit(m.name, m.id, a.id, a.name));
+    const grouped = unknown ? [] : groupCatalogModels(st.list || [], { source: 'agent' });
+    const models = grouped.filter((m) => hit(m.name, m.id, a.id, a.name));
     // An agent whose list came back empty still runs — on a model only it
     // can name. The row says so instead of offering a fake model. That is
     // a known empty catalog, not an unknown one.
@@ -177,10 +193,12 @@ export function ModelPicker({ room }) {
           ${grp.models.map((m) => {
             // An agent room without a stored model runs the one the agent
             // marks current: that row carries the check, so the pick the
-            // button names is the same one the list shows.
+            // button names is the same one the list shows. Composite catalog
+            // ids match by their short base — never as the stored modelId.
+            const selShort = modelRowId(sel.modelId || '');
             const active = grp.kind === 'agent'
-              ? sel.runtime === 'agent' && sel.agentId === grp.id && (sel.modelId ? sel.modelId === m.id : !!m.current)
-              : sel.runtime === 'harness' && grp.id === sel.providerId && m.id === sel.modelId;
+              ? sel.runtime === 'agent' && sel.agentId === grp.id && (sel.modelId ? selShort === m.id : !!m.current)
+              : sel.runtime === 'harness' && grp.id === sel.providerId && selShort === m.id;
             const pick = grp.kind === 'agent'
               ? () => setSelection(room, { runtime: 'agent', agentId: grp.id, providerId: '', modelId: m.id, effort: 'default', upstream: '' })
               : () => setSelection(room, { runtime: 'harness', agentId: '', providerId: grp.id, modelId: m.id, effort: 'default', upstream: '' });
@@ -260,12 +278,29 @@ export function ModelPicker({ room }) {
       ${sel.runtime === 'agent' && html`<div class="px-3 py-2.5 flex flex-col gap-2">
         ${agentOpts.status === 'loading' && html`<div class="flex items-center gap-2 text-faint text-xs"><${Spinner} size=${12} /> Asking the agent…</div>`}
         <${AgentOptionsNotice} room=${room} />
-        ${agentOpts.status === 'ready' && !agentOpts.list.length && (agentOpts.report === 'empty'
+        ${agentOpts.status === 'ready' && !agentOpts.list.length && !catalogEfforts.length && (agentOpts.report === 'empty'
           ? html`<div class="flex items-center gap-2 text-faint text-xs">
               <span class="flex-1">The agent reports no options right now.</span>
               <button type="button" class="text-accent shrink-0" onClick=${() => loadAgentOptions(room, { force: true })}>Refresh</button>
             </div>`
           : html`<p class="text-faint text-xs">This agent offers no session options.</p>`)}
+        ${catalogEfforts.length > 0 && !agentOpts.list.some((o) => o.id === 'reasoning_effort') && html`<label class="flex flex-col gap-1 min-w-0">
+          <span class="flex items-center gap-1.5 text-xs text-muted min-w-0">
+            <span class="truncate">Reasoning effort</span>
+            <span class="text-[11px] text-faint shrink-0">from agent catalog</span>
+          </span>
+          <${Select} dense label="Reasoning effort" class="w-full"
+            value=${agentOptionMap(room.sel.agentOptions).reasoning_effort || agentOptionMap(room.info?.pending?.options).reasoning_effort || 'default'}
+            options=${[{ value: 'default', text: 'Default' }, ...catalogEfforts.map((e) => ({ value: e, text: e[0].toUpperCase() + e.slice(1) }))]}
+            onChange=${(v) => {
+              const val = v === 'default' ? '' : v;
+              // Catalog-split effort is not yet an agent option: stage it on
+              // the selection (or park it when setSessionOption knows the key).
+              if (setSessionOption(room, 'reasoning_effort', val) === 'missing') {
+                setSelection(room, { agentOptions: { ...agentOptionMap(room.sel.agentOptions), reasoning_effort: val } });
+              }
+            }} />
+        </label>`}
         ${agentOpts.list.length > 0 && html`<div class="grid grid-cols-2 gap-x-3 gap-y-2">
           ${agentOpts.list.map((o) => html`<label class="flex flex-col gap-1 min-w-0 only-of-type:col-span-full" key=${o.id}>
             <span class="flex items-center gap-1.5 text-xs text-muted min-w-0" title=${o.description || o.name}>
@@ -287,7 +322,7 @@ export function ModelPicker({ room }) {
                     onChange=${(v) => setSessionOption(room, o.id, v)} />`}
           </label>`)}
         </div>`}
-        ${agentOpts.list.length > 0 && html`<p class="text-[11px] text-faint">${busy || Object.keys(pendOpts).length
+        ${(agentOpts.list.length > 0 || catalogEfforts.length > 0) && html`<p class="text-[11px] text-faint">${busy || Object.keys(pendOpts).length
           ? 'Applies to the next turn.'
           : !room.id ? 'Applies to the thread this message starts.' : ''}</p>`}
       </div>`}

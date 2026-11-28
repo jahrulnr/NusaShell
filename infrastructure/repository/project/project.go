@@ -69,7 +69,7 @@ func (r *Repository) Get(ctx context.Context, id string) (*aggregate.Project, er
 }
 
 func (r *Repository) List(ctx context.Context) ([]aggregate.Project, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, name, folders, pinned, created_at, updated_at FROM projects ORDER BY name COLLATE NOCASE, id`)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, name, folders, pinned, created_at, updated_at FROM projects ORDER BY pinned DESC, name COLLATE NOCASE, id`)
 	if err != nil {
 		return nil, err
 	}

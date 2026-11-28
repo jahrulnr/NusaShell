@@ -106,6 +106,21 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 		servers = d.MCPServers(convID)
 	}
 	// model is what this turn asks for. Empty keeps the room's stored id.
+	// Composite wire ids are normalized before either is used: the base id
+	// selects the model, and the bracket parameters become session-option picks.
+	// This also repairs a historical room whose stored binding is composite, so
+	// a resend that omits modelId still runs the room's accepted base model.
+	normalize := func(raw string) string {
+		base, picks := valueobject.ParseAgentModelID(raw)
+		for _, pick := range picks {
+			_ = conv.SetAgentOption(pick.ID, pick.Value)
+		}
+		return base
+	}
+	if stored := normalize(conv.ModelID()); stored != conv.ModelID() {
+		conv.SetModelID(stored)
+	}
+	model = normalize(model)
 	// A refusal must not leave the rejected id stored: the next send would
 	// die at the same gate and look like a healthy idle room.
 	priorModel := conv.ModelID()
@@ -161,17 +176,7 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 								in.receipt.markPersisted()
 							}
 						}
-						recordID := ""
-						if in.record != nil {
-							recordID = in.record.ID()
-						} else {
-							// The mailbox names the fold for an input with no line
-							// of its own: the id it was submitted under is what the
-							// wire's turn.steer frame carries, so the live bubble
-							// and the folded segment keep one id.
-							recordID = in.input.InputID
-						}
-						if !d.AgentRuntime.Steer(live, convID, in.input, recordID, settle) {
+						if !d.AgentRuntime.Steer(live, convID, in.input, in.record, settle) {
 							steers.requeue(entries[i:])
 							// Leave subsequent input pending behind the
 							// first missed steer — a later attempt must not
@@ -286,7 +291,7 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 		}
 		for _, in := range claimed {
 			if in.record != nil {
-				emit(event.NewRecordedSteerEvent(in.input.Text, in.record.ID(), in.input.Attachments...))
+				emit(event.NewSteerRecordEvent(*in.record))
 				continue
 			}
 			emit(steerEvent(in))

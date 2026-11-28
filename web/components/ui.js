@@ -96,6 +96,22 @@ function contentHeight(el) {
   return need;
 }
 
+const viewWidth = () => (typeof innerWidth === 'number' ? innerWidth : 0);
+
+// clampLeft keeps a panel of `width` inside the viewport with an 8px margin —
+// the same horizontal rule for top-layer coordinates and flow-mode offsets.
+export function clampLeft(preferred, width, viewW = viewWidth()) {
+  return Math.max(8, Math.min(preferred, viewW - 8 - width));
+}
+
+// flowPanelLeft is the panel's `left` relative to its absolute wrapper for
+// flow mode. Without the clamp, bottom-end on a narrow sidebar row yields a
+// negative offset and the menu crosses the window's left edge.
+export function flowPanelLeft(anchor, width, align, viewW = viewWidth()) {
+  const preferred = align === 'end' ? anchor.right - width : anchor.left;
+  return clampLeft(preferred, width, viewW) - anchor.left;
+}
+
 // A top-layer panel is positioned from the anchor with fixed coordinates.
 // The top side pins the bottom edge, so growing content stays against the
 // anchor instead of sliding away from it. Returns 'gone' when the anchor has
@@ -112,8 +128,7 @@ function placeTop(panel, placement) {
   const side = chooseSide(prefer, above, below, need);
   const room = Math.floor(Math.max(160, Math.min(side === 'top' ? above : below, innerHeight * 0.75)));
   const width = panel.offsetWidth;
-  let left = align === 'end' ? r.right - width : r.left;
-  left = Math.max(8, Math.min(left, innerWidth - 8 - width));
+  const left = clampLeft(align === 'end' ? r.right - width : r.left, width);
   // The UA [popover] rule sets inset, margin, padding, and canvas color.
   // The utilities name the same overrides; these assignments apply them even
   // when a utility has not been generated yet.
@@ -138,7 +153,7 @@ function placeTop(panel, placement) {
 export function Popover({ open, onClose, children, class: cls = '', placement = 'top-start', label, scroll = 'panel', layer = 'flow' }) {
   if (scroll !== 'panel' && scroll !== 'list') throw new Error(`scroll must be "panel" or "list", got ${JSON.stringify(scroll)}`);
   const ref = useRef();
-  const [fit, setFit] = useState(null); // { side, room } beside the wrapper, null on a bottom sheet
+  const [fit, setFit] = useState(null); // { side, room, left } beside the wrapper, null on a bottom sheet
   const [prefer, align] = placement.split('-');
   const measure = () => {
     const anchor = ref.current?.parentElement;
@@ -148,12 +163,22 @@ export function Popover({ open, onClose, children, class: cls = '', placement = 
     // The content's own height, read with the cap lifted for an instant (and
     // put back exactly, so the framework's idea of the style stays true).
     const el = ref.current;
+    // Read width before contentHeight lifts the cap — a 0-width first
+    // layout must not alternate with the real width and loop setFit.
+    const width = el.offsetWidth;
     const need = contentHeight(el);
     const side = chooseSide(prefer, above, below, need);
     const room = Math.floor(Math.max(160, Math.min(side === 'top' ? above : below, innerHeight * 0.75)));
-    // The same side and room hand back the previous value, so a render that
-    // changes nothing does not render again.
-    setFit((f) => (f && f.side === side && f.room === room ? f : { side, room }));
+    // Horizontal clamp matches placeTop: a bottom-end menu on a narrow
+    // sidebar row must not cross the window's left edge (B-139).
+    const left = width > 0 ? Math.round(flowPanelLeft(r, width, align)) : null;
+    // The same side, room, and left hand back the previous value, so a render
+    // that changes nothing does not render again.
+    setFit((f) => {
+      const nextLeft = left == null ? f?.left : left;
+      if (f && f.side === side && f.room === room && f.left === nextLeft) return f;
+      return { side, room, left: nextLeft };
+    });
   };
   // Divergence, not change, asks for the measure (the rule Select and
   // selectionbar follow): it runs after every render while open, and closing
@@ -244,15 +269,20 @@ export function Popover({ open, onClose, children, class: cls = '', placement = 
   }
   const pos = cx(
     (fit?.side || prefer) === 'top' ? 'sm:bottom-full sm:mb-2' : 'sm:top-full sm:mt-1',
-    align === 'end' ? 'sm:right-0' : 'sm:left-0',
+    // Until measure lands, fall back to the align utility; afterwards `left`
+    // is the clamped offset and the utility would fight it.
+    fit ? null : (align === 'end' ? 'sm:right-0' : 'sm:left-0'),
   );
   // --panel-room is the cap this panel was given, so a child can take a
   // fraction of it (the model picker's control band) without reading the
   // panel's own height, which stays auto until the cap binds.
   const room = fit ? fit.room + 'px' : '75dvh';
+  const flowStyle = fit
+    ? { maxHeight: room, ...(fit.left != null ? { left: fit.left + 'px', right: 'auto' } : {}) }
+    : {};
   return html`
     <div class="fixed inset-0 z-40 bg-black/40 sm:hidden" aria-hidden="true" onClick=${onClose}></div>
-    <div ref=${ref} role="dialog" aria-label=${label} style=${{ '--panel-room': room, ...(fit ? { maxHeight: room } : {}) }}
+    <div ref=${ref} role="dialog" aria-label=${label} style=${{ '--panel-room': room, ...flowStyle }}
       class=${cx('z-50 bg-raised border border-line rounded-xl shadow-pop text-[13px]',
         scroll === 'list' ? 'flex flex-col overflow-hidden' : 'overflow-auto',
         'fixed inset-x-2 bottom-2 max-h-[75dvh] sm:absolute sm:inset-x-auto sm:bottom-auto', pos, cls)}>

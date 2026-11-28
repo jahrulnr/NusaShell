@@ -277,7 +277,7 @@ func (s *SteeringInput) popLast() (string, bool) {
 // has to guess it back from the text.
 func steerEvent(e steeringEntry) event.TurnEvent {
 	if e.record != nil {
-		return event.NewRecordedSteerEvent(e.input.Text, e.record.ID(), e.input.Attachments...)
+		return event.NewSteerRecordEvent(*e.record)
 	}
 	if e.input.InputID != "" {
 		return event.NewRecordedSteerEvent(e.input.Text, e.input.InputID, e.input.Attachments...)

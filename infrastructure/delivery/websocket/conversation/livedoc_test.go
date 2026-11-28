@@ -46,7 +46,7 @@ func TestLiveDocTruncateTailKeepsPersistedSteer(t *testing.T) {
 	d := newLiveDoc()
 	d.text("text", "step one")
 	d.markCommitted()
-	d.steer("req-1", "steer me", nil)
+	d.steer("req-1", "steer me", nil, "", nil)
 	d.markCommitted()
 	d.text("text", "failed attempt")
 

@@ -288,16 +288,18 @@ paths:
       tags: [conversations]
       summary: List conversations
       description: |
-        Conversation projections ordered by `updatedAt` descending
-        (best-effort). Backed by a full repository `List` sliced after the
-        fact — the result is **not a snapshot**: writes between page
-        requests shift offsets, so a client paging a live list may see
-        duplicates or gaps. Each item carries `lifecycle`, the same
-        closed value as the detail and as `conversation_list`. Each item
-        also carries `runtime` (`harness` or `agent`); clients read it
-        and do not infer the kind from `agentId`. An agent hold also
-        carries `agentClass`, `retry`, `retryAt`, and `agentMessage` on
-        those same rows.
+        Conversation projections ordered **pinned first**, then newest
+        `updatedAt`, with a stable tiebreak. The same total order applies
+        to every page and when `projectId` narrows the list — a pinned
+        room cannot be pushed off an early page by unpinned ones. Backed
+        by a full repository `List` sliced after the fact — the result is
+        **not a snapshot**: writes between page requests shift offsets, so
+        a client paging a live list may see duplicates or gaps. Each item
+        carries `lifecycle`, the same closed value as the detail and as
+        `conversation_list`. Each item also carries `runtime` (`harness`
+        or `agent`); clients read it and do not infer the kind from
+        `agentId`. An agent hold also carries `agentClass`, `retry`,
+        `retryAt`, and `agentMessage` on those same rows.
       parameters:
         - name: offset
           in: query
@@ -306,6 +308,10 @@ paths:
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 100, default: 30 }
+        - name: projectId
+          in: query
+          schema: { type: string }
+          description: When set, only that project's threads, in the same pin/`updatedAt` order.
       responses:
         "200":
           description: One page of conversation projections.
@@ -2851,7 +2857,14 @@ paths:
       operationId: openAgentSignIn
       tags: [agents]
       summary: Run an agent's terminal sign-in (WebSocket)
-      description: Upgrades to a WebSocket terminal running the agent's command line with the `terminal` method's arguments and variables, in the owner's home folder. Same messages and origin rule as `/api/terminal`. When it exits the agent's process stops so its next start reads the new login. Needs a pseudo-terminal, which only Linux hosts have for now.
+      description: |
+        Upgrades to a WebSocket terminal running the `terminal` method's argv
+        and env (see Agents sign-in in contract.md), in the owner's home
+        folder. Same messages and origin rule as `/api/terminal`. When it
+        exits the agent's process stops so its next start reads the new
+        login. The client opens this socket only after the owner has seen
+        program, args, and env (and approved any sensitive keys). Needs a
+        pseudo-terminal, which only Linux hosts have for now.
       parameters:
         - { name: methodId, in: query, required: true, schema: { type: string } }
         - { name: cols, in: query, schema: { type: integer } }
@@ -4592,7 +4605,9 @@ components:
       properties:
         title: { type: string, description: "New display title; may be empty to clear." }
         projectId: { type: string, description: "Project to move the room into; `\"\"` takes it out of its project." }
-        pinned: { type: boolean }
+        pinned:
+          type: boolean
+          description: Pin or unpin the room. Pinned rooms sort first on `GET /api/conversations` (and `?projectId=`).
         label:
           type: string
           description: "The room's `@handle`; `\"\"` clears it. It must be free."
@@ -5203,6 +5218,36 @@ components:
           enum: [agent, settings, unset]
           description: "`agent` — the agent picks. `settings` — `models.threads` names this id. `unset` — no default is configured."
       additionalProperties: false
+    AgentAuthMethod:
+      type: object
+      required: [id, name]
+      description: |
+        One way to sign the agent in. A `terminal` method always carries
+        `command` and `env`. Other types omit both.
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        type:
+          type: string
+          description: "`terminal` runs through the sign-in WebSocket; other types use POST authenticate."
+        command:
+          type: array
+          items: { type: string }
+          description: |
+            Argv for a terminal method: program first, then launch args, then
+            the method's args. Omitted when type is not terminal.
+        env:
+          type: object
+          additionalProperties: { type: string }
+          description: |
+            Method env for a terminal method (empty object when none). Values
+            are redacted with infrastructure/redact when credential-shaped;
+            the launch still uses the originals. Omitted when type is not
+            terminal. Sensitive keys that need an explicit owner approval
+            before the sign-in socket opens: PATH, LD_PRELOAD,
+            LD_LIBRARY_PATH, NODE_OPTIONS, HTTP_PROXY, HTTPS_PROXY,
+            SSL_CERT_FILE, SSL_CERT_DIR.
     AgentStatus:
       type: object
       required: [state, logs, authMethods]
@@ -5214,15 +5259,7 @@ components:
         logs: { type: array, items: { type: string }, description: Recent stderr lines. }
         authMethods:
           type: array
-          items:
-            type: object
-            required: [id, name]
-            properties:
-              id: { type: string }
-              name: { type: string }
-              description: { type: string }
-              type: { type: string }
-              command: { type: array, items: { type: string } }
+          items: { $ref: "#/components/schemas/AgentAuthMethod" }
         authNeeded: { type: boolean }
         canLogout: { type: boolean }
 

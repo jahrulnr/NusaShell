@@ -4,6 +4,17 @@ on:
   push:
   pull_request:
 
+# Master runs are serialized end-to-end because a run can carry a release and
+# its Pages deployment. Other refs keep one concurrency group per workflow run,
+# so pull requests neither cancel nor queue behind one another. `queue: max`
+# keeps master runs waiting instead of letting a newer pending run replace an
+# older one; actionlint v1.7.12 does not know this documented key yet, so its
+# narrow false positive is ignored in .github/actionlint.yaml.
+concurrency:
+  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/master' && 'nusashell-master-release') || format('{0}-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: false
+  queue: max
+
 permissions:
   contents: read
 
@@ -11,35 +22,61 @@ permissions:
 # to release, and only once the checks pass. A release is cut when VERSION
 # names a tag that does not exist yet and CHANGELOG.md has a section with notes
 # for that version. The commit gets a tag named exactly as VERSION, whose
-# message is that CHANGELOG.md section. The binaries are built and the release
-# is published as "NusaShell v<VERSION>", with the same text minus its version
-# heading. Releases are serialized so two pushes never race to tag the same
-# version. To retry a build that failed after the tag was pushed, use "Re-run
-# failed jobs"; a full re-run finds the tag and skips.
-
+# message is that CHANGELOG.md section.
+#
+# Release publication and the guide are bound by a compensating transaction.
+# After every binary builds, `stage-release` creates or updates a private draft
+# release. When the guide inputs changed since the latest public release, the
+# wiki job builds the GitHub Pages artifact first, undrafts the release, deploys
+# Pages, and returns the release to draft when the publication/deployment part
+# of the job fails. When the inputs did not change, the wiki job is skipped and
+# the separate publish job undrafts the release. A staging failure therefore
+# happens before publication, though it can leave a private draft for retry;
+# a wiki failure cancels publication, and a publication failure keeps the guide
+# untouched. The GitHub Wiki feature is disabled for this repository; the
+# long-lived guide on GitHub Pages is the wiki this pipeline publishes.
+#
+# GitHub Releases and GitHub Pages do not provide a true cross-service atomic
+# commit. Pages deployment is asynchronous: deploy-pages can fail while polling
+# after creating a server-side deployment, so rollback can re-draft the release
+# but cannot prove Pages did not eventually change. A runner crash or forced
+# cancellation in the small window after publication can likewise require
+# operator recovery. In that case inspect the draft/public release and Pages
+# state, then either re-run the failed jobs or publish the draft manually with
+# `gh release edit <version> --draft=false` once the guide state is known.
+# Pages artifacts are named per workflow attempt so "Re-run failed jobs" does
+# not collide with the artifact uploaded by the earlier attempt. `queue: max`
+# accepts up to 100 pending runs and GitHub does not guarantee exact queue
+# ordering; freshness checks fail closed for stale release attempts.
+#
 # Jobs run on ubuntu-latest
 # (actions/runner-images#14748). Bump the label on purpose, not by surprise.
-# checkout stays on v5: from v6 on it keeps git credentials in a separate
-# file, and the tag push below is the step that depends on them.
+# Action versions are exact pins audited for Node.js 24; dependabot keeps them
+# moving. checkout v6+ stores credentials outside .git/config, but upstream
+# wires them through git config includes, so the tag push below still works.
 jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7.1.0
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v9.3.0
         with:
           version: v2.15.0
           # Install only; make lint-go runs the configured pass.
           install-only: true
+      - name: Install actionlint
+        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: Check workflows
+        run: actionlint .github/workflows/*.yml
       - run: make fmt-check
       - run: make lint-go
       - run: make test
@@ -49,28 +86,43 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
       - run: go test -race ./application/job ./application/conversation ./application/control ./infrastructure/worker ./infrastructure/repository/conversation ./infrastructure/service/tool/terminal
 
+  documentation:
+    name: Build documentation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install documentation toolchain
+        run: python -m pip install -r requirements-docs.txt
+      - name: Build and check links
+        run: zensical build --clean --strict
+
   tag:
     name: Tag VERSION
-    needs: [verify, race]
+    needs: [verify, race, documentation]
     # An explicit `if` replaces the implicit success() check, so keep it.
     if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
-    concurrency:
-      group: release
-      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     outputs:
       version: ${{ steps.version.outputs.version }}
+      wiki_changed: ${{ steps.version.outputs.wiki_changed }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -78,6 +130,7 @@ jobs:
         id: version
         run: |
           set -euo pipefail
+          wiki_changed=false
           if [ ! -f VERSION ]; then
             echo "VERSION is missing; commit it at the repository root." >&2
             exit 1
@@ -105,6 +158,26 @@ jobs:
               echo "CHANGELOG.md has no notes for $version yet; nothing to release."
               version=""
             else
+              # The comparison base is the latest public release, not merely the
+              # previous tag. If a wiki deploy failed and was never retried, the
+              # next release still sees those inputs as changed. This lookup and
+              # diff happen before the tag push: an API failure must not leave a
+              # pushed tag behind without release metadata.
+              base_version=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | sort -V | tail -n 1)
+              echo "Latest public release for wiki comparison: ${base_version:-none}"
+              if [ -z "$base_version" ]; then
+                wiki_changed=true
+              elif ! git rev-parse -q --verify "refs/tags/$base_version" >/dev/null; then
+                echo "Public release $base_version has no local tag; deploying the wiki rather than risking a stale skip."
+                wiki_changed=true
+              elif git diff --quiet "refs/tags/$base_version" HEAD -- docs zensical.toml requirements-docs.txt; then
+                echo "Wiki inputs are unchanged since $base_version."
+              else
+                echo "Wiki inputs changed since $base_version:"
+                git diff --stat "refs/tags/$base_version" HEAD -- docs zensical.toml requirements-docs.txt
+                wiki_changed=true
+              fi
+
               git config user.name "github-actions[bot]"
               git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
               printf '%s\n' "$notes" | git tag -a --cleanup=verbatim -F - "$version" HEAD
@@ -114,6 +187,7 @@ jobs:
           fi
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "wiki_changed=$wiki_changed" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.os }}/${{ matrix.arch }}
@@ -127,8 +201,8 @@ jobs:
         os: [linux, windows]
         arch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
       - name: Build ${{ matrix.os }}/${{ matrix.arch }}
@@ -145,51 +219,159 @@ jobs:
           # regex-only build (build-lean stays a local choice).
           tags="$(make -s tags)"
           CGO_ENABLED=0 go build -trimpath -tags "$tags" -ldflags "-X main.version=${VERSION}" -o "$out" ./cmd/nusashell
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: nusashell-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/nusashell-${{ matrix.os }}-${{ matrix.arch }}*
           if-no-files-found: error
 
-  release:
-    name: Publish release
+  stage-release:
+    name: Stage release draft
     needs: [tag, build]
-    # Publish only when every architecture built; a partial set is never released.
+    # An explicit `if` replaces the implicit success() check, so keep it.
     if: success() && needs.tag.outputs.version != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
-    concurrency:
-      group: release
-      cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.tag.outputs.version }}
     steps:
       # The checkout brings the annotated tag, whose message becomes the notes.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: nusashell-*
           path: dist
           merge-multiple: true
-      - name: Publish release
+      - name: Stage draft release
         working-directory: dist
         run: |
+          set -euo pipefail
           sha256sum nusashell-* > SHA256SUMS
           # Titled by product and version. The notes are the tag message minus its
           # "## [x.y.z] - date" heading, which the title already names.
           git tag -l --format='%(contents)' "$VERSION" | sed '1{/^## \[/d}' | sed '/./,$!d' > notes.md
           title="NusaShell v$VERSION"
-          if gh release view "$VERSION" >/dev/null 2>&1; then
-            # Re-runs and partial earlier runs converge on the same title and notes.
-            gh release edit "$VERSION" --title "$title" --notes-file notes.md
+          if is_draft=$(gh release view "$VERSION" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$is_draft" != "true" ]; then
+              echo "Release $VERSION already exists and is public; refusing to unpublish or rewrite it." >&2
+              exit 1
+            fi
+            gh release edit "$VERSION" --draft --title "$title" --notes-file notes.md
           else
-            gh release create "$VERSION" --verify-tag --title "$title" --notes-file notes.md
+            gh release create "$VERSION" --draft --verify-tag --title "$title" --notes-file notes.md
           fi
           gh release upload "$VERSION" nusashell-* SHA256SUMS --clobber
+
+  wiki:
+    name: Deploy wiki
+    needs: [tag, stage-release]
+    # No wiki-input change is a skipped deployment, not an error. The explicit
+    # success() keeps this job from deploying when release staging failed.
+    if: >-
+      success() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/master' &&
+      needs.tag.outputs.version != '' &&
+      needs.tag.outputs.wiki_changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Check release freshness
+        run: |
+          set -euo pipefail
+          latest=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | sort -V | tail -n 1)
+          if [ -n "$latest" ] && [ "$latest" != "$VERSION" ]; then
+            newest=$(printf '%s\n%s\n' "$VERSION" "$latest" | sort -V | tail -n 1)
+            if [ "$newest" != "$VERSION" ]; then
+              echo "Refusing to deploy wiki for stale release $VERSION; newer public release $latest exists." >&2
+              exit 1
+            fi
+          fi
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/configure-pages@v6.0.0
+      - name: Install documentation toolchain
+        run: python -m pip install -r requirements-docs.txt
+      - name: Build wiki
+        run: zensical build --clean --strict
+      - uses: actions/upload-pages-artifact@v5.0.0
+        with:
+          name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+          path: site
+      - name: Publish draft release
+        run: |
+          set -euo pipefail
+          # Mark before the API call: when the outcome is uncertain, the
+          # rollback step may re-draft a release that never became public.
+          touch "$RUNNER_TEMP/release-publication-attempted"
+          gh release edit "$VERSION" --draft=false
+      - name: Deploy wiki
+        id: deployment
+        uses: actions/deploy-pages@v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Cancel release publication after wiki failure
+        if: failure()
+        run: |
+          set -euo pipefail
+          if [ -f "$RUNNER_TEMP/release-publication-attempted" ]; then
+            is_draft=$(gh release view "$VERSION" --json isDraft --jq .isDraft)
+            if [ "$is_draft" = "false" ]; then
+              gh release edit "$VERSION" --draft
+              echo "Release $VERSION returned to draft because the wiki deployment failed."
+            fi
+          fi
+
+  publish:
+    name: Publish release
+    needs: [tag, stage-release]
+    # This is the no-wiki-update path. When the wiki job runs, publication is
+    # inside that job so a deployment failure can return the release to draft.
+    if: >-
+      success() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/master' &&
+      needs.tag.outputs.version != '' &&
+      needs.tag.outputs.wiki_changed == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.tag.outputs.version }}
+    steps:
+      - name: Check release freshness
+        run: |
+          set -euo pipefail
+          latest=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | sort -V | tail -n 1)
+          if [ -n "$latest" ] && [ "$latest" != "$VERSION" ]; then
+            newest=$(printf '%s\n%s\n' "$VERSION" "$latest" | sort -V | tail -n 1)
+            if [ "$newest" != "$VERSION" ]; then
+              echo "Refusing to publish stale release $VERSION; newer public release $latest exists." >&2
+              exit 1
+            fi
+          fi
+      - name: Publish draft release
+        run: gh release edit "$VERSION" --draft=false

@@ -1,16 +1,24 @@
 // Tool call row + terminal-style card. The row is a one-line summary
 // ("Ran <command>"); expanding it shows the input (head first) and the
 // output (tail first), each clipped with a fade and expandable in place.
-import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+// Long means many lines or many characters — a single 20 KB JSON line from
+// an MCP tool still gets a height cap and the same expand control.
+import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import hljs from '/vendor/highlight/highlight.min.mjs';
 import { toolSummary, toolRoom, closeStatus, toolEnding, formatDuration, toolClock, subagentView } from '../lib/turn.js';
 import { knownRoom } from '../lib/chat.js';
 import { useFollow } from '../lib/follow.js';
+import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { Icon } from './icons.js';
 import { cx, Spinner } from './ui.js';
 import { ToolMedia } from './media.js';
 
-const CLIP_LINES = 12;
+export const CLIP_LINES = 12;
+// ~12×80 columns: one wrapped MCP/JSON block without newlines still clips.
+export const CLIP_CHARS = 960;
+// Collapsed height matches ~CLIP_LINES of 12.5px / 1.6 leading.
+const CLIP_COLLAPSED = 'max-h-[15rem] overflow-hidden';
+const CLIP_EXPANDED = 'max-h-[60vh] overflow-y-auto';
 const SHELL_TOOLS = new Set(['exec', 'exec_session', 'shell', 'bash']);
 // A search can name many rooms; three keep the row one line at any width, and
 // the rest are counted rather than cut mid-name.
@@ -20,6 +28,32 @@ const opened = new Map();
 function useOpen(id) {
   const [open, set] = useState(opened.get(id) ?? false);
   return [open, (v) => { opened.set(id, v); set(v); }];
+}
+
+// clipLong is the one rule every surface uses: newlines or characters.
+export function clipLong(text) {
+  const s = String(text ?? '');
+  return s.split('\n').length > CLIP_LINES || s.length > CLIP_CHARS;
+}
+
+function clipLabel(text, full) {
+  if (full) return 'Collapse';
+  const s = String(text ?? '');
+  const lines = s.split('\n').length;
+  if (lines > CLIP_LINES) return `Show all ${lines} lines`;
+  return `Show all ${s.length} characters`;
+}
+
+// When many lines are long, keep the old head/tail slice so a huge dump
+// does not put every line in the DOM while folded. A few long lines (the
+// MCP/JSON case) keep their full source — CSS max-height does the fold.
+function clipShown(text, mode, full, long) {
+  if (!long || full) return text;
+  const lines = text.split('\n');
+  if (lines.length > CLIP_LINES) {
+    return mode === 'head' ? lines.slice(0, CLIP_LINES).join('\n') : lines.slice(-CLIP_LINES).join('\n');
+  }
+  return text;
 }
 
 // Elapsed is the only thing on a tool row that ticks. It owns the one-second
@@ -48,31 +82,50 @@ function CopyIcon({ text }) {
   </button>`;
 }
 
-// Clip shows the first (head) or last (tail) lines of long text with a fade
-// toward the hidden part; a chevron expands it. Tail mode follows appended
-// text while the reader stays at the bottom.
-function Clip({ id, text, mode, lang, live }) {
+// Same sanitized Markdown path the chat uses (lib/markdown.js) — no second parser.
+function MdBody({ text }) {
+  const ref = useRef();
+  useLayoutEffect(() => { renderInto(ref.current, text); }, [text]);
+  useEffect(() => () => { if (ref.current) disposeTree(ref.current); }, []);
+  return html`<div ref=${ref} class="md text-[13px]" onClick=${handleCopyClick}></div>`;
+}
+
+// Clip shows long text with a fade toward the hidden part; a chevron expands
+// it. Tail mode follows appended text while the reader stays at the bottom.
+// markdown renders via lib/markdown.js; prose is non-mono (member lines).
+export function Clip({ id, text, mode, lang, live, markdown, prose }) {
   const [full, setFull] = useOpen(id + ':full');
   const box = useRef();
-  const lines = text.split('\n');
-  const long = lines.length > CLIP_LINES;
-  const shown = !long || full ? text : mode === 'head' ? lines.slice(0, CLIP_LINES).join('\n') : lines.slice(-CLIP_LINES).join('\n');
+  const long = clipLong(text);
+  // Markdown keeps the full source (tables/fences must not be sliced mid-block).
+  const shown = markdown ? text : clipShown(text, mode, full, long);
+  const label = clipLabel(text, full);
 
   let content = shown;
-  if (lang && hljs.getLanguage(lang)) {
+  if (!markdown && !prose && lang && hljs.getLanguage(lang)) {
     try { content = html`<code dangerouslySetInnerHTML=${{ __html: hljs.highlight(shown, { language: lang, ignoreIllegals: true }).value }}></code>`; } catch { /* plain */ }
   }
   useFollow(box, { threshold: 24, enabled: mode === 'tail' });
 
+  const boxClass = cx(
+    markdown || prose
+      ? 'm-0 text-[13px] leading-[1.6] break-words'
+      : 'm-0 font-mono text-[12.5px] leading-[1.6] whitespace-pre-wrap break-words',
+    prose && 'text-muted whitespace-pre-wrap',
+    long && !full && CLIP_COLLAPSED,
+    long && full && CLIP_EXPANDED,
+  );
+
   return html`<div class="group/clip relative">
     <${CopyIcon} text=${text} />
-    <pre ref=${box}
-      class=${cx('m-0 font-mono text-[12.5px] leading-[1.6] whitespace-pre-wrap break-words', full && long && 'max-h-[60vh] overflow-y-auto')}>${content}</pre>
+    ${markdown
+      ? html`<div ref=${box} class=${boxClass}><${MdBody} text=${shown} /></div>`
+      : html`<pre ref=${box} class=${boxClass}>${content}</pre>`}
     ${long && !full && html`<div aria-hidden="true" class=${cx('pointer-events-none absolute inset-x-0 h-20 from-raised to-transparent',
       mode === 'head' ? 'bottom-0 bg-linear-to-t' : 'top-0 bg-linear-to-b')}></div>`}
     ${long && html`<div class=${cx('flex justify-center', full ? 'pt-2' : mode === 'head' ? 'absolute inset-x-0 -bottom-1' : 'absolute inset-x-0 -top-1')}>
       <button type="button" onClick=${() => setFull(!full)} aria-expanded=${full}
-        title=${full ? 'Collapse' : `Show all ${lines.length} lines`} aria-label=${full ? 'Collapse' : `Show all ${lines.length} lines`}
+        title=${label} aria-label=${label}
         class="size-7 inline-flex items-center justify-center rounded-full border border-line bg-hover text-fg hover:brightness-125 shadow-pop">
         <${Icon} name=${(mode === 'head') !== full ? 'chevronDown' : 'chevronUp'} size=${14} />
       </button>
@@ -185,7 +238,8 @@ export function ToolRow({ room, item, cwd }) {
 }
 
 // SubagentCard is the parent run_subagent call. Expand and collapse are its
-// only controls. The status is the keys, and the parent output stays output.
+// only card controls; the report body uses the same Clip rule as tool output,
+// rendered through the chat Markdown sanitizer.
 export function SubagentCard({ item }) {
   const view = subagentView(item);
   const [open, setOpen] = useOpen(item.id);
@@ -209,14 +263,16 @@ export function SubagentCard({ item }) {
     </summary>
     <div id=${panelId} class="border-t border-line px-3 py-2">
       ${view.members.length > 0 && html`<ul class="m-0 p-0 list-none flex flex-col gap-1">
-        ${view.members.map((parts, i) => html`<li key=${i} class="truncate text-[13px] text-muted">${parts.join(' · ')}</li>`)}
+        ${view.members.map((parts, i) => html`<li key=${i} class="min-w-0">
+          <${Clip} id=${`${item.id}:m${i}`} text=${parts.join(' · ')} mode="head" prose />
+        </li>`)}
       </ul>`}
       ${view.output && html`<section class=${view.members.length ? 'mt-2 pt-2 border-t border-line' : ''}>
         <div class="text-xs text-faint mb-1.5">Output</div>
-        <pre class="m-0 font-mono text-[12.5px] leading-[1.6] whitespace-pre-wrap break-words max-h-[40vh] overflow-y-auto">${view.output}</pre>
+        <${Clip} id=${item.id + ':out'} text=${view.output} mode="head" markdown />
       </section>`}
     </div>
-  </div>`;
+  </details>`;
 }
 
 // DelegatedRow is a member whose card never appeared. It stays one flat line.

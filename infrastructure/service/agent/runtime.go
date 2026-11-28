@@ -34,6 +34,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
+	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
@@ -755,11 +756,22 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 // the agent offers no models, which is not the same answer.
 func sessionCatalogModels(state *acp.SessionState) (models []dservice.AgentModel, current string, reported bool) {
 	if state.Models != nil {
+		current, _ := valueobject.ParseAgentModelID(state.Models.CurrentModelID)
 		models = make([]dservice.AgentModel, 0, len(state.Models.AvailableModels))
+		seen := map[string]bool{}
 		for _, m := range state.Models.AvailableModels {
-			models = append(models, dservice.AgentModel{ID: m.ModelID, Name: m.Name, Current: m.ModelID == state.Models.CurrentModelID})
+			base, _ := valueobject.ParseAgentModelID(m.ModelID)
+			if base == "" || seen[base] {
+				continue
+			}
+			seen[base] = true
+			name := m.Name
+			if name == "" || strings.Contains(m.ModelID, "[") {
+				name = base
+			}
+			models = append(models, dservice.AgentModel{ID: base, Name: name, Current: base == current})
 		}
-		return models, state.Models.CurrentModelID, true
+		return models, current, true
 	}
 	id, current, models := modelOption(state.ConfigOptions)
 	if id == "" {
@@ -936,14 +948,7 @@ func processError(p *proc, err error) error {
 // context. A slash command carries none of that, so the agent recognizes it
 // as a command; the preamble waits for the input after it.
 func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *session) (blocks []acp.ContentBlock, taken preamble) {
-	// A relayed prompt reaches the agent with its head, rendered here from the
-	// message'''s provenance record: the store keeps the sender'''s text alone.
-	user := r.userBlocks(ctx, valueobject.UserInput{
-		Text:        coretext.UserText(in.Input),
-		References:  in.Input.References(),
-		Attachments: in.Input.Attachments(),
-		Annotations: in.Input.Annotations(),
-	}, in.Workspace, s)
+	user := r.userBlocks(ctx, inputForAgent(in.Input), in.Workspace, s)
 	// A selected path at the very start ("/README.md …") would read as an
 	// agent command; userBlocks already prefixes it with "Reference:" —
 	// only a real command or a command selection suppresses the preamble.
@@ -996,6 +1001,20 @@ func (r *Runtime) userBlocks(ctx context.Context, input valueobject.UserInput, w
 		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: note})
 	}
 	return blocks
+}
+
+// inputForAgent is the one rendering of a committed user message as prompt
+// input. A relayed message reaches the agent with its head, rendered here
+// from the message's provenance record: the store keeps the sender's text
+// alone. Prompt and mid-turn steering share this conversion so timing cannot
+// give one message two texts.
+func inputForAgent(m entity.Message) valueobject.UserInput {
+	return valueobject.UserInput{
+		Text:        coretext.UserText(m),
+		References:  m.References(),
+		Attachments: m.Attachments(),
+		Annotations: m.Annotations(),
+	}
 }
 
 // maxEmbeddedText bounds a text file sent inside the prompt; a larger one
@@ -1135,6 +1154,7 @@ func (r *Runtime) Status(agentID string) dservice.AgentStatus {
 		am := dservice.AgentAuthMethod{ID: m.ID, Name: m.Name, Description: m.Description, Type: m.Type}
 		if m.Type == "terminal" {
 			am.Command = append(slices.Clone(st.launch), m.Args...)
+			am.Env = redactedAuthEnv(m.Env)
 		}
 		out.AuthMethods = append(out.AuthMethods, am)
 	}
@@ -1144,6 +1164,26 @@ func (r *Runtime) Status(agentID string) dservice.AgentStatus {
 		out.State, out.PID, out.Uptime = dservice.AgentRunning, p.client.PID(), p.client.Uptime()
 	case out.LastError != "":
 		out.State = dservice.AgentFailed
+	}
+	return out
+}
+
+// redactedAuthEnv is the display projection of a terminal method's
+// environment. redact.Value owns the credential decision: sensitive key names
+// and credential-shaped values mask to ***, while the key names themselves
+// stay readable so a client can match its explicit-approval list. The launch
+// path never reads this projection.
+func redactedAuthEnv(env map[string]string) map[string]string {
+	raw := make(map[string]any, len(env))
+	for k, v := range env {
+		raw[k] = v
+	}
+	scrubbed, _ := redact.Value(raw).(map[string]any)
+	out := make(map[string]string, len(scrubbed))
+	for k, v := range scrubbed {
+		if s, ok := v.(string); ok {
+			out[k] = s
+		}
 	}
 	return out
 }
@@ -1247,7 +1287,7 @@ func (r *Runtime) forgetProc(p *proc) {
 // _session/steering extension, or as a second prompt to an agent that
 // takes prompts mid-turn. The agent's updates wait while the steering
 // call is in flight, so the input is recorded before the answer to it.
-func (r *Runtime) Steer(ctx context.Context, conversationID string, input valueobject.UserInput, recordID string, delivered func()) bool {
+func (r *Runtime) Steer(ctx context.Context, conversationID string, input valueobject.UserInput, record *entity.Message, delivered func()) bool {
 	r.mu.Lock()
 	s := r.sessions[conversationID]
 	r.mu.Unlock()
@@ -1259,7 +1299,11 @@ func (r *Runtime) Steer(ctx context.Context, conversationID string, input valueo
 		return false
 	}
 	caps := s.proc.client.Capabilities()
-	blocks := r.userBlocks(ctx, input, t.workspace, s)
+	promptInput := input
+	if record != nil {
+		promptInput = inputForAgent(*record)
+	}
+	blocks := r.userBlocks(ctx, promptInput, t.workspace, s)
 	switch {
 	case caps.SupportsSteering():
 		if !t.gate() {
@@ -1271,11 +1315,11 @@ func (r *Runtime) Steer(ctx context.Context, conversationID string, input valueo
 		if err != nil || !res.Accepted() {
 			r.log.Info("agent did not take steering", "conversation", conversationID, "outcome", res.Outcome, "error", err)
 		}
-		return t.release(input, recordID, err == nil && res.Accepted(), delivered)
+		return t.release(input, record, err == nil && res.Accepted(), delivered)
 	case caps.SupportsMidTurn():
 		// The agent answers a mid-turn prompt only when the turn ends, with
 		// the turn's own stop reason: sending it is the delivery.
-		if !t.gate() || !t.release(input, recordID, true, delivered) {
+		if !t.gate() || !t.release(input, record, true, delivered) {
 			return false
 		}
 		go func() {

@@ -675,7 +675,7 @@ func unadmitted(t Thread) bool {
 // actually offers. Parameters (context, reasoning effort, fast) are not part
 // of the id; a composite string is just a string this catalog does not list.
 func (a *App) offeredModel(ctx context.Context, agent, model string) error {
-	model = strings.TrimSpace(model)
+	model, _ = valueobject.ParseAgentModelID(strings.TrimSpace(model))
 	if agent == "" || model == "" {
 		return nil
 	}
@@ -860,6 +860,11 @@ func (a *App) Search(ctx context.Context, self string, in SearchInput) (result m
 				infos = append(infos, i)
 			}
 		}
+		// The room list is a presentation projection (pinned first); search's
+		// contract is recency, so it orders its own scan window.
+		slices.SortStableFunc(infos, func(x, y drepo.ConversationInfo) int {
+			return y.UpdatedAt.Compare(x.UpdatedAt)
+		})
 		infos = infos[:min(len(infos), searchScan)]
 	}
 	limit := clamp(in.Limit, 20, maxSearch)

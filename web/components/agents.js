@@ -250,21 +250,178 @@ const fmtUptime = (ms) => {
 };
 const STATE = { running: ['bg-ok', 'Running'], stopped: ['bg-faint', 'Not running'], error: ['bg-bad', 'Failed'] };
 
-// SignInTerminal runs an agent's interactive sign-in in a terminal here.
-// The agent restarts when it ends, so its next turn uses the new login.
-function SignInTerminal({ id, method, onClose }) {
+// Sensitive keys need an explicit approval that names them before the
+// sign-in socket may open. The set is closed; the contract names it.
+export const SENSITIVE_ENV_KEYS = Object.freeze([
+  'PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'NODE_OPTIONS',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+]);
+
+const SENSITIVE_WHAT = {
+  PATH: 'which program is found',
+  LD_PRELOAD: 'how libraries load',
+  LD_LIBRARY_PATH: 'how libraries load',
+  NODE_OPTIONS: 'how Node starts',
+  HTTP_PROXY: 'where traffic is sent',
+  HTTPS_PROXY: 'where traffic is sent',
+  SSL_CERT_FILE: 'which certificates are trusted',
+  SSL_CERT_DIR: 'which certificates are trusted',
+};
+
+export const ENV_EMPTY = 'No extra environment. The terminal runs with the program and args above.';
+export const ENV_MASKED_NOTE = '(hidden here; the terminal receives the real value)';
+export const SENSITIVE_HEADING = 'This sign-in changes how the agent runs';
+export const SENSITIVE_ASK = 'Allow these keys for this sign-in?';
+export const SENSITIVE_EXACT = 'The terminal gets them exactly as stored.';
+export const REFUSED = 'No terminal was opened.';
+export const METHOD_GONE = 'The agent no longer offers this sign-in.';
+export const STATUS_READING = "Reading the agent's sign-in methods.";
+export const STATUS_FAILED = "Could not read the agent's sign-in methods.";
+export const TERMINAL_FAILED = 'The terminal did not start.';
+export const OPENED_HINT = 'Closing this ends the sign-in. When it ends the agent stops, and its next start reads the new login.';
+
+export function isMaskedEnvValue(value) {
+  return value === '***' || (typeof value === 'string' && /^\*+$/.test(value));
+}
+
+// Keys that need approval: the closed set by name, plus any name the client
+// could not read (masked key), because approval must not depend on a name
+// the owner never saw.
+export function sensitiveEnvKeys(env) {
+  const out = [];
+  for (const [key] of Object.entries(env || {})) {
+    if (SENSITIVE_ENV_KEYS.includes(key) || isMaskedEnvValue(key) || key === '') out.push(key);
+  }
+  return out;
+}
+
+export function formatEnvLine(key, value) {
+  if (isMaskedEnvValue(value)) return `${key}=*** ${ENV_MASKED_NOTE}`;
+  return `${key}=${value}`;
+}
+
+export function sensitiveLine(key) {
+  const what = SENSITIVE_WHAT[key] || 'how the agent runs';
+  return `${key} — ${what}`;
+}
+
+export function runningLine(command) {
+  const parts = Array.isArray(command) ? command.filter((p) => p != null && p !== '') : [];
+  return parts.length ? `Running: ${parts.join(' ')}` : 'Running:';
+}
+
+function envEntries(env) {
+  if (!env || typeof env !== 'object' || Array.isArray(env)) return [];
+  return Object.entries(env);
+}
+
+// SignInPanel shows program, args, and env before any socket exists. The
+// terminal opens only after that display (and any sensitive-key approval).
+function SignInPanel({ id, method, onClose, onRefresh }) {
+  const cmd = Array.isArray(method.command) ? method.command : [];
+  const program = cmd[0] || '';
+  const args = cmd.slice(1);
+  const entries = envEntries(method.env);
+  const sensitive = sensitiveEnvKeys(method.env);
+  const needsApproval = sensitive.length > 0;
+  const [opened, setOpened] = useState(false);
+  const [refused, setRefused] = useState(false);
+  const [gone, setGone] = useState(false);
+
+  const openTerminal = () => {
+    setRefused(false);
+    setOpened(true);
+  };
+  const refuse = () => {
+    setRefused(true);
+    setOpened(false);
+  };
+  const close = () => {
+    // Refusing never claims the sign-in succeeded; a finished run reloads.
+    if (opened) onRefresh?.();
+    onClose();
+  };
+
+  if (opened) {
+    return html`<${SignInTerminal} id=${id} method=${method} command=${cmd}
+      onClose=${close} onGone=${() => { setOpened(false); setGone(true); }} />`;
+  }
+
+  return html`<${Dialog} open title=${'Sign in — ' + method.name} onClose=${close}
+    class="w-[min(820px,calc(100vw-24px))]"
+    footer=${html`
+      ${needsApproval
+        ? html`<${Button} kind="ghost" class="w-full sm:w-auto" onClick=${refuse}>Cancel</${Button}>
+            <${Button} kind="primary" class="w-full sm:w-auto" onClick=${openTerminal}>Allow and open</${Button}>`
+        : html`<${Button} kind="ghost" class="w-full sm:w-auto" onClick=${close}>Close</${Button}>
+            <${Button} kind="primary" class="w-full sm:w-auto" onClick=${openTerminal}><${Icon} name="terminal" size=${13} /> Open terminal</${Button}>`}`}>
+    <div class="flex flex-col gap-4 lg:flex-row lg:items-start">
+      <div class="min-w-0 flex-1 flex flex-col gap-3">
+        <div>
+          <p class="text-xs text-muted mb-1">Program</p>
+          <code class="block rounded-lg bg-raised border border-line px-2.5 py-2 font-mono text-[13px] break-all">${program || '—'}</code>
+        </div>
+        <div>
+          <p class="text-xs text-muted mb-1">Args</p>
+          ${args.length === 0
+            ? html`<p class="text-[13px] text-faint">No args.</p>`
+            : html`<ul class="rounded-lg bg-raised border border-line divide-y divide-line font-mono text-[13px]">
+                ${args.map((a, i) => html`<li key=${i} class="px-2.5 py-1.5 break-all">${a}</li>`)}
+              </ul>`}
+        </div>
+      </div>
+      <div class="min-w-0 flex-1 flex flex-col gap-2">
+        <div class="flex items-baseline justify-between gap-2">
+          <p class="text-xs text-muted">Environment</p>
+          ${entries.length > 0 && html`<p class="text-xs text-faint">${entries.length} ${entries.length === 1 ? 'key' : 'keys'}</p>`}
+        </div>
+        ${entries.length === 0
+          ? html`<p class="text-[13px] text-muted">${ENV_EMPTY}</p>`
+          : html`<pre class="max-h-48 overflow-auto rounded-lg bg-raised border border-line px-2.5 py-2 font-mono text-[13px] whitespace-pre-wrap break-all">${entries.map(([k, v]) => formatEnvLine(k, v)).join('\n')}</pre>`}
+      </div>
+    </div>
+    ${needsApproval && html`<div class="mt-4 rounded-xl border border-warn/40 bg-warn/10 px-4 py-3">
+      <p class="text-[13px] font-medium">${SENSITIVE_HEADING}</p>
+      <ul class="mt-2 text-[13px] list-disc ps-4">${sensitive.map((key) => html`<li key=${key}>${sensitiveLine(key)}</li>`)}</ul>
+      <p class="mt-3 text-[13px]">${SENSITIVE_ASK}</p>
+      <p class="mt-1 text-[13px] text-muted">${sensitive.join(', ')}</p>
+      <p class="mt-1 text-[13px] text-muted">${SENSITIVE_EXACT}</p>
+    </div>`}
+    ${refused && html`<p role="status" class="mt-3 text-[13px]">${REFUSED}</p>`}
+    ${gone && html`<div class="mt-3">
+      <p role="alert" class="text-[13px]">${METHOD_GONE}</p>
+      <div class="mt-2"><${Button} kind="ghost" onClick=${() => { setGone(false); onRefresh?.(); }}>Read again</${Button}></div>
+    </div>`}
+  </${Dialog}>`;
+}
+
+// SignInTerminal is the socket session. It mounts only after the panel has
+// shown argv and env and any sensitive keys were approved.
+function SignInTerminal({ id, method, command, onClose, onGone }) {
   const box = useRef();
   const [gen, setGen] = useState(0);
-  const { st } = useXterm(box, `/api/agents/${encodeURIComponent(id)}/sign-in`, { methodId: method.id }, gen,
-    'Could not start the sign-in. The agent may have stopped offering it — check its logs.');
+  const { st } = useXterm(box, `/api/agents/${encodeURIComponent(id)}/sign-in`, { methodId: method.id }, gen, TERMINAL_FAILED);
   const done = st.status === 'exited';
+  const failed = st.status === 'error';
+  useEffect(() => {
+    // A 400 for an unknown/non-terminal method surfaces as a failed open
+    // before ready. Re-read so the panel can say the method is gone.
+    if (failed && /no longer|not offered|unknown|not a terminal|400/i.test(st.message || '')) onGone?.();
+  }, [failed, st.message]);
   return html`<${Dialog} open title=${'Sign in — ' + method.name} onClose=${onClose} class="w-[min(820px,calc(100vw-24px))]"
     footer=${html`
-      <span class="flex-1 text-xs text-faint">${done ? '' : 'Type into the terminal. Links open in a new tab.'}</span>
-      ${(done || st.status === 'error') && html`<${Button} kind="ghost" onClick=${() => setGen((n) => n + 1)}>Run again</${Button}>`}
+      <span class="flex-1 text-xs text-faint">${done || failed ? '' : 'Type into the terminal. Links open in a new tab.'}</span>
+      ${failed && html`<${Button} kind="ghost" onClick=${() => setGen((n) => n + 1)}>Try again</${Button}>`}
+      ${done && html`<${Button} kind="ghost" onClick=${() => setGen((n) => n + 1)}>Run again</${Button}>`}
       <${Button} kind=${done && st.ok ? 'primary' : 'ghost'} onClick=${onClose}>${done ? 'Done' : 'Close'}</${Button}>`}>
-    ${st.status !== 'open' && st.status !== 'connecting' && html`<div role="status" class=${'mb-3 rounded-lg border px-3 py-2 text-[13px] ' + (done && st.ok ? 'border-ok/40 bg-ok/10' : 'border-warn/40 bg-warn/10')}>
-      ${done && st.ok ? 'Sign-in finished. The agent restarts with the new login on its next turn.' : st.message}
+    <p class="mb-2 text-[13px] font-mono break-all">${runningLine(command)}</p>
+    <p class="mb-3 text-[13px] text-muted">${OPENED_HINT}</p>
+    ${failed && html`<div role="status" class="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[13px]">
+      <p>${TERMINAL_FAILED}</p>
+      ${st.message && st.message !== TERMINAL_FAILED && html`<p class="mt-1 text-muted break-words">${st.message}</p>`}
+    </div>`}
+    ${done && html`<div role="status" class=${'mb-3 rounded-lg border px-3 py-2 text-[13px] ' + (st.ok ? 'border-ok/40 bg-ok/10' : 'border-warn/40 bg-warn/10')}>
+      ${st.ok ? OPENED_HINT : (st.message || 'The sign-in ended.')}
     </div>`}
     <div class="relative h-[min(420px,55dvh)] rounded-lg border border-line bg-bg overflow-hidden">
       ${st.status === 'connecting' && html`<div class="absolute inset-0 grid place-items-center text-muted text-[13px] pointer-events-none"><span class="flex items-center gap-2"><${Spinner} size=${12} /> Starting the sign-in…</span></div>`}
@@ -274,23 +431,41 @@ function SignInTerminal({ id, method, onClose }) {
 }
 
 // AgentRuntime shows the agent's process: state, sign-in, and its recent
-// stderr. Reading it never starts the agent.
+// stderr. Reading it never starts the agent. A terminal method opens the
+// review panel first — never the socket.
 function AgentRuntime({ id }) {
   const [st, setSt] = useState({ status: 'loading', data: null, error: '' });
+  const [elapsed, setElapsed] = useState(0);
   const [busy, setBusy] = useState('');
   const [signIn, setSignIn] = useState(null);
   const [showCmd, setShowCmd] = useState('');
   const [logsOpen, setLogsOpen] = useState(false);
   const logRef = useRef();
+  const loadSeq = useRef(0);
   const load = async () => {
-    try { setSt({ status: 'ready', data: await api.agentStatus(id), error: '' }); }
-    catch (e) { setSt((x) => ({ ...x, status: x.data ? 'ready' : 'error', error: errorText(e) })); }
+    const mine = ++loadSeq.current;
+    try {
+      const data = await api.agentStatus(id);
+      if (mine !== loadSeq.current) return;
+      setSt({ status: 'ready', data, error: '' });
+    } catch (e) {
+      if (mine !== loadSeq.current) return;
+      setSt((x) => ({ ...x, status: x.data ? 'ready' : 'error', error: errorText(e) }));
+    }
   };
   useEffect(() => {
+    setSt({ status: 'loading', data: null, error: '' });
+    setElapsed(0);
     load();
     const t = setInterval(load, 3000);
     return () => clearInterval(t);
   }, [id]);
+  useEffect(() => {
+    if (st.status !== 'loading') return;
+    const start = Date.now();
+    const timer = setInterval(() => setElapsed(Date.now() - start), 200);
+    return () => clearInterval(timer);
+  }, [st.status, id]);
   useEffect(() => { if (logsOpen && logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight; }, [logsOpen, st.data?.logs?.length]);
 
   const run = async (key, fn, done) => {
@@ -301,9 +476,25 @@ function AgentRuntime({ id }) {
     load();
   };
   const copy = (text) => navigator.clipboard?.writeText(text).then(() => toast('Command copied.'), () => {});
+  const openTerminalMethod = (m) => {
+    // Re-check the method is still offered before opening the panel.
+    const live = st.data?.authMethods?.find((x) => x.id === m.id && x.type === 'terminal');
+    if (!live) {
+      toast(METHOD_GONE, 'error');
+      load();
+      return;
+    }
+    setSignIn(live);
+  };
 
-  if (st.status === 'loading') return html`<div class="mt-5 skeleton h-16 rounded-xl"></div>`;
-  if (st.status === 'error') return html`<${ErrorBlock} class="mt-5" title="Could not read the agent's status" message=${st.error} onRetry=${load} />`;
+  if (st.status === 'loading') {
+    return html`<div class="mt-5 flex flex-col gap-2" aria-busy="true">
+      <div class="skeleton h-16 rounded-xl"></div>
+      ${elapsed >= 4000 && html`<p class="text-[13px] text-muted">${STATUS_READING}</p>`}
+      ${elapsed >= 10000 && html`<div><${Button} onClick=${() => { loadSeq.current += 1; setSt({ status: 'loading', data: null, error: '' }); setElapsed(0); load(); }}>Retry</${Button}></div>`}
+    </div>`;
+  }
+  if (st.status === 'error') return html`<${ErrorBlock} class="mt-5" title=${STATUS_FAILED} message=${st.error} onRetry=${() => { setSt({ status: 'loading', data: null, error: '' }); setElapsed(0); load(); }} />`;
   const d = st.data;
   const [dot, label] = STATE[d.state] || STATE.stopped;
   const quote = (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`);
@@ -331,9 +522,9 @@ function AgentRuntime({ id }) {
                   ${' '}<button type="button" class="underline hover:text-fg" aria-expanded=${showCmd === m.id}
                     onClick=${() => setShowCmd(showCmd === m.id ? '' : m.id)}>${showCmd === m.id ? 'Hide the command' : 'Or run it yourself'}</button></div>
               </div>
-              <${Button} disabled=${!!busy} onClick=${() => setSignIn(m)}><${Icon} name="terminal" size=${13} /> Sign in</${Button}>
+              <${Button} disabled=${!!busy} onClick=${() => openTerminalMethod(m)}><${Icon} name="terminal" size=${13} /> Sign in</${Button}>
             </div>
-            ${showCmd === m.id && html`<div class="flex items-center gap-2">
+            ${showCmd === m.id && Array.isArray(m.command) && html`<div class="flex items-center gap-2">
               <code class="flex-1 min-w-0 truncate rounded bg-raised px-2 py-1 font-mono text-xs">${m.command.map(quote).join(' ')}</code>
               <${Button} kind="ghost" onClick=${() => copy(m.command.map(quote).join(' '))}><${Icon} name="copy" size=${13} /> Copy</${Button}>
             </div>`}
@@ -344,7 +535,9 @@ function AgentRuntime({ id }) {
               onClick=${() => run('auth:' + m.id, () => api.authenticateAgent(id, m.id), 'Signed in.')}>Sign in</${Button}>
           </div>`)}
     </div>`}
-    ${signIn && html`<${SignInTerminal} id=${id} method=${signIn} onClose=${() => { setSignIn(null); load(); }} />`}
+    ${signIn && html`<${SignInPanel} id=${id} method=${signIn}
+      onClose=${() => setSignIn(null)}
+      onRefresh=${load} />`}
     <div>
       <button type="button" class="inline-flex items-center gap-1 text-muted hover:text-fg" aria-expanded=${logsOpen} onClick=${() => setLogsOpen(!logsOpen)}>
         <${Icon} name=${logsOpen ? 'chevronDown' : 'chevronRight'} size=${13} /> Logs <span class="text-faint">(${d.logs.length})</span>

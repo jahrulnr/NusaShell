@@ -12,7 +12,7 @@ Start with the [NusaShell Guide](index.md) for installation and task-based tutor
 - [Extending NusaShell](extending.md) — adding a provider adapter or tool.
 - [WebSocket protocol](api/websocket.md) — frames and streaming conversation events.
 
-The guides are Markdown in this directory. Edit the relevant tutorial with product changes; the documentation workflow checks the site on pull requests and publishes it to [GitHub Pages](https://jahrulnr.github.io/NusaShell/) after updates reach `master`.
+The guides are Markdown in this directory. Edit the relevant tutorial with product changes; CI checks the site on pull requests and, when the guide inputs change, publishes it to [GitHub Pages](https://jahrulnr.github.io/NusaShell/) as part of release publication.
 
 ## Preview the guide locally
 

@@ -508,7 +508,10 @@ export function Transcript({ room, scroller }) {
       // A steered input is owner text sent mid-turn — what the composer
       // wrote, including the head a relay from another thread adds — so it
       // renders as the same bubble a sent message does, marked steered.
-      case 'steer': return html`<${UserMessage} key=${it.id} room=${r} text=${it.text} files=${it.attachments} annotations=${it.annotations} steer />`;
+      // Provenance comes only from the frame (userType/relay), never from
+      // parsing the body; without it the bubble has no head (owner steer).
+      case 'steer': return html`<${UserMessage} key=${it.id} room=${r} text=${it.text} files=${it.attachments} annotations=${it.annotations}
+        steer relayed=${it.userType === 'relay' && !!it.relay} msg=${it.userType === 'relay' && it.relay ? { userType: 'relay', relay: it.relay } : null} />`;
       case 'note': return html`<details key=${it.id} class="text-[13px] text-muted">
         <summary class="cursor-pointer py-1">Context note</summary>
         <pre class="rawtext mt-1">${it.msg.content}</pre>

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // liveDocMaxBytes bounds the text a turn's snapshot document holds. A
@@ -28,6 +29,8 @@ type livePart struct {
 	Status      string              `json:"status,omitempty"`
 	InputID     string              `json:"inputId,omitempty"`
 	Final       bool                `json:"final,omitempty"`
+	UserType    string              `json:"userType,omitempty"`
+	Relay       *valueobject.Relay  `json:"relay,omitempty"`
 	Entries     json.RawMessage     `json:"entries,omitempty"`
 	Request     any                 `json:"request,omitempty"`
 	OptionID    string              `json:"optionId,omitempty"`
@@ -145,17 +148,10 @@ func (d *liveDoc) clearPhase() {
 	}
 }
 
-// steer folds one user input into the tail steer part while chunks of
-// the same input are still landing — the same fold the client applies —
-// then seals it, since the event carries the whole text.
-func (d *liveDoc) steer(inputID, text string, atts []attachmentPayload) {
-	if p := d.last(); p != nil && p.Kind == "steer" && !p.Final && p.InputID == inputID {
-		p.Text += text
-		d.bytes += len(text)
-		p.Final = true
-	} else {
-		d.push(&livePart{Kind: "steer", InputID: inputID, Text: text, Attachments: atts, Final: true})
-	}
+// steer records one user input as a sealed part. The event carries the
+// whole text, so the document never merges pieces of one input itself.
+func (d *liveDoc) steer(inputID, text string, atts []attachmentPayload, userType string, relay *valueobject.Relay) {
+	d.push(&livePart{Kind: "steer", InputID: inputID, Text: text, Attachments: atts, Final: true, UserType: userType, Relay: relay})
 	d.trim()
 }
 
@@ -213,7 +209,10 @@ func (d *liveDoc) truncateTail() {
 // plan entries hold memory inside the same bound as text does.
 func partBytes(p *livePart) int {
 	n := len(p.Text) + len(p.Input) + len(p.Output) + len(p.Entries) +
-		len(p.CallID) + len(p.Name) + len(p.InputID) + len(p.OptionID) + len(p.Action)
+		len(p.CallID) + len(p.Name) + len(p.InputID) + len(p.OptionID) + len(p.Action) + len(p.UserType)
+	if p.Relay != nil {
+		n += len(p.Relay.ID) + len(p.Relay.Label) + len(p.Relay.Title)
+	}
 	switch r := p.Request.(type) {
 	case approvalPayload:
 		n += len(r.ID) + len(r.CallID) + len(r.Title) + len(r.Input) + len(r.Action)

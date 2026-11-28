@@ -458,6 +458,24 @@ picker keeps offering a ghost and the next pick on it fails. Anything that
 mirrors an agent catalog — a new ACP method, a second agent runtime — copies
 these two shapes rather than inventing its own.
 
+**Model selection uses the same short ids.** `selectModel` accepts only an id
+from the session's model config option; the stored catalog and the picker must
+offer those ids. Composite wire forms (`gpt-6-luna[max]`) split into base model
+plus session options before anything is listed or sent — see
+[Agent model ids](./api/contract.md#agent-model-ids).
+
+**One relay message, one agent-facing text.** A prompt that another thread
+relayed reaches the agent with the same text whether it is folded mid-turn
+(`Steer` / mid-turn prompt) or sent as a follow-up prompt after the turn
+yields. That text is `valueobject.Relay.Head` plus the stored body, assembled
+at request build from the committed provenance record
+(`coretext.UserText`) — never parsed out of the message body, and never a
+third path that omits the head on one timing and adds it on the other. The
+ACP content blocks can carry that full string on both paths; there is no
+protocol reason for mid-turn to strip the head. If a future transport truly
+could not send a head mid-turn, both timings would omit it — two shapes for
+the same record are wrong.
+
 ## `service/core` — capability map
 
 `core` is laid out by capability rather than by provider. Implemented today:

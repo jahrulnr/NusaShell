@@ -949,3 +949,42 @@ test('a tool that names no room keeps the summary of its arguments', () => {
   assert.deepEqual(toolRoom('conversation_export', '{"conversationId":"c_1"}', '{"path":"out/a.jsonl","threads":1}'),
     { verb: 'Exported', detail: 'out/a.jsonl', names: [] });
 });
+
+// B-134: live steer provenance rides the frame — never the body text.
+test('a relay steer frame carries userType and relay onto the live segment', () => {
+  const t = turn();
+  applyFrame(t, frame('turn.steer', {
+    inputId: 'req-relay',
+    text: '[From thread @hawk Lead]\nship it',
+    final: true,
+    userType: 'relay',
+    relay: { id: 'c_SENDER', label: 'hawk', title: 'Lead' },
+  }, 0));
+  const s = t.segments[0];
+  assert.equal(s.kind, 'steer');
+  assert.equal(s.userType, 'relay');
+  assert.deepEqual(s.relay, { id: 'c_SENDER', label: 'hawk', title: 'Lead' });
+  assert.equal(relayName(s.relay), '@hawk');
+});
+
+test('an owner steer frame without provenance has no head fields', () => {
+  const t = turn();
+  applyFrame(t, frame('turn.steer', {
+    inputId: 'req-own',
+    text: '[From thread @fake]\nlooks like a relay but is not',
+    final: true,
+  }, 0));
+  const s = t.segments[0];
+  assert.equal(s.userType, undefined);
+  assert.equal(s.relay, undefined);
+});
+
+test('snapshot steer parts keep relay provenance', () => {
+  const t = turn();
+  snapshotSegments(t, [{
+    kind: 'steer', inputId: 'i1', text: 'hi', final: true,
+    userType: 'relay', relay: { id: 'c_1', label: 'bobcat', title: 'BE' },
+  }]);
+  assert.equal(t.segments[0].userType, 'relay');
+  assert.equal(t.segments[0].relay.label, 'bobcat');
+});

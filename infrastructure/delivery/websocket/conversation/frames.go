@@ -348,11 +348,13 @@ type attachmentPayload struct {
 // marks the last chunk of one input so identical consecutive inputs
 // never concatenate into one render segment.
 type steerPayload struct {
-	Text    string `json:"text"`
-	InputID string `json:"inputId,omitempty"`
-	Final   bool   `json:"final"`
+	Text     string             `json:"text"`
+	InputID  string             `json:"inputId,omitempty"`
+	Final    bool               `json:"final"`
+	UserType string             `json:"userType,omitempty"`
+	Relay    *valueobject.Relay `json:"relay,omitempty"`
 	// Attachments are the uploads the steered input carried — sent on
-	// the first chunk only.
+	// the first chunk only, with the provenance.
 	Attachments []attachmentPayload `json:"attachments,omitempty"`
 }
 

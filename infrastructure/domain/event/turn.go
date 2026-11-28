@@ -27,6 +27,8 @@ type TurnEvent struct {
 	media            valueobject.Attachment
 	toolFailed       bool
 	steerAttachments []valueobject.Attachment
+	steerUserType    enum.LLMUserType
+	steerRelay       valueobject.Relay
 	// steerRecordID names the history line an accepted prompt already has, when
 	// one exists: the identity that lets a frontend draw the live steer and the
 	// row as one.
@@ -99,6 +101,17 @@ func NewSteerEvent(text string, attachments ...valueobject.Attachment) TurnEvent
 // (an owner's own steer) keeps NewSteerEvent and its empty id.
 func NewRecordedSteerEvent(text, recordID string, attachments ...valueobject.Attachment) TurnEvent {
 	return TurnEvent{kind: enum.TurnEventSteer, delta: text, steerAttachments: attachments, steerRecordID: recordID}
+}
+
+// NewSteerRecordEvent reports a steering prompt from the user line the room
+// already committed. The record is the source of the text, attachments, and
+// provenance — never a parse of the text — so the live frame is the same
+// shape history renders after a reload.
+func NewSteerRecordEvent(record entity.Message) TurnEvent {
+	ev := NewRecordedSteerEvent(record.Content(), record.ID(), record.Attachments()...)
+	ev.steerUserType = record.UserType()
+	ev.steerRelay = record.Relay()
+	return ev
 }
 
 func NewFinishedEvent(reason enum.FinishReason, usage valueobject.Usage) TurnEvent {
@@ -184,6 +197,8 @@ func (e TurnEvent) SteerAttachments() []valueobject.Attachment {
 // SteerRecordID names the line a folded prompt already had in history; empty for
 // a steer whose only trace is this event.
 func (e TurnEvent) SteerRecordID() string           { return e.steerRecordID }
+func (e TurnEvent) SteerUserType() enum.LLMUserType { return e.steerUserType }
+func (e TurnEvent) SteerRelay() valueobject.Relay   { return e.steerRelay }
 func (e TurnEvent) ToolCall() entity.ToolCall       { return e.toolCall }
 func (e TurnEvent) ToolFailed() bool                { return e.toolFailed }
 func (e TurnEvent) FinishReason() enum.FinishReason { return e.finishReason }

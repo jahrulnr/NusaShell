@@ -35,8 +35,9 @@ test('a running send with no declaration offers the queue, not a steer', async (
   try {
     const labels = label(host);
     assert.ok(labels.includes('Add to queue'), 'the primary action queues');
-    assert.equal(labels.includes('Steer now'), false, 'kind send does not offer a steer');
+    assert.equal(labels.includes('Steer'), false, 'kind send does not offer a steer');
     assert.equal(labels.includes('More send options'), false);
+    assert.ok((host.querySelector('textarea')?.getAttribute('placeholder') || '').includes('Queue'), 'queue words only on the non-steer path');
   } finally {
     render(null, host);
     host.remove();
@@ -49,7 +50,7 @@ test('false and an empty flag offer the queue as well', async () => {
     try {
       const labels = label(host);
       assert.ok(labels.includes('Add to queue'), String(steerable));
-      assert.equal(labels.includes('Steer now'), false);
+      assert.equal(labels.includes('Steer'), false);
     } finally {
       render(null, host);
       host.remove();
@@ -57,12 +58,14 @@ test('false and an empty flag offer the queue as well', async () => {
   }
 });
 
-test('only steerable true offers Steer now, whatever the kind', async () => {
+test('only steerable true offers Steer, with steer words — not queue — on the primary path', async () => {
   const host = await mount({ turnId: 't1', kind: 'edit', terminal: false, steerable: true });
   try {
     const labels = label(host);
-    assert.ok(labels.includes('Steer now'), 'the declaration is what offers the steer');
-    assert.equal(labels.includes('Add to queue'), false);
+    assert.ok(labels.includes('Steer'), 'the declaration is what offers the steer');
+    assert.equal(labels.includes('Add to queue'), false, 'queue is only Cmd/Ctrl+Enter, not the primary label');
+    assert.equal(host.querySelector('textarea')?.getAttribute('placeholder'), 'Steer this turn…');
+    assert.ok(labels.includes('More send options'), 'the menu keeps the queue path');
   } finally {
     render(null, host);
     host.remove();

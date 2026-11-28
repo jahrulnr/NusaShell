@@ -188,11 +188,13 @@ type AgentRuntime interface {
 	// agent never reported one here.
 	Commands(ctx context.Context, conversationID, agentID string) []AgentCommand
 	// Steer delivers input into the room's running turn when the agent
-	// takes input mid-turn, and reports whether it did. delivered runs
-	// just before the input is recorded in the turn and announced, so the
-	// caller can settle its receipt first. False leaves the input with the
-	// caller, which sends it after the turn.
-	Steer(ctx context.Context, conversationID string, input valueobject.UserInput, recordID string, delivered func()) bool
+	// takes input mid-turn, and reports whether it did. record is the user
+	// line acceptance already committed for this input, nil for the owner's
+	// own unrecorded steer; the runtime uses that line's provenance when it
+	// announces the fold. delivered runs just before the input is recorded
+	// in the turn and announced, so the caller can settle its receipt first.
+	// False leaves the input with the caller, which sends it after the turn.
+	Steer(ctx context.Context, conversationID string, input valueobject.UserInput, record *entity.Message, delivered func()) bool
 	// Status reports the agent's process: whether it runs, its recent
 	// stderr, and how it can be signed in to. It never starts the agent.
 	Status(agentID string) AgentStatus
@@ -253,6 +255,9 @@ type AgentAuthMethod struct {
 	Description string
 	Type        string
 	Command     []string
+	// Env is the terminal method's redacted environment projection. It is
+	// display data only; SignInCommand reads the agent's original values.
+	Env map[string]string
 }
 
 // AgentStatus is an agent process as the owner sees it. Logs are the

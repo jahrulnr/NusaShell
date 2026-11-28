@@ -147,7 +147,7 @@ func (t *turnSink) gate() bool {
 // sent and announced, after delivered settles the caller's receipt; then
 // the held updates apply. A turn that ended meanwhile records nothing, and
 // release reports the steer as not taken.
-func (t *turnSink) release(input valueobject.UserInput, recordID string, accepted bool, delivered func()) bool {
+func (t *turnSink) release(input valueobject.UserInput, record *entity.Message, accepted bool, delivered func()) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.gated = false
@@ -162,8 +162,10 @@ func (t *turnSink) release(input valueobject.UserInput, recordID string, accepte
 			SteerAttachments: input.Attachments,
 			SteerContext:     strings.TrimSpace(valueobject.ReferenceNote(input.References) + "\n\n" + valueobject.AnnotationNote(input.Annotations)),
 		})
-		if recordID != "" {
-			t.emit(event.NewRecordedSteerEvent(input.Text, recordID, input.Attachments...))
+		if record != nil {
+			t.emit(event.NewSteerRecordEvent(*record))
+		} else if input.InputID != "" {
+			t.emit(event.NewRecordedSteerEvent(input.Text, input.InputID, input.Attachments...))
 		} else {
 			t.emit(event.NewSteerEvent(input.Text, input.Attachments...))
 		}

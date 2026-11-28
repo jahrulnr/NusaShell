@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -55,7 +56,7 @@ func (a *honestAgent) Prompt(_ context.Context, p dservice.AgentPrompt, onEvent 
 	return a.fn(p.Conversation.ID(), n, onEvent)
 }
 
-func (a *honestAgent) Steer(context.Context, string, valueobject.UserInput, string, func()) bool {
+func (a *honestAgent) Steer(context.Context, string, valueobject.UserInput, *entity.Message, func()) bool {
 	return false
 }
 

@@ -177,7 +177,9 @@ following never leave the server on any endpoint or frame:
   steering bubble the turn journal replays, so one submission renders once;
   a message from `turn.send` or `turn.edit` carries none. The id is owner-side
   bookkeeping only: provider replay and agent prompts see the message content
-  alone.
+  alone. A relay steer also carries `userType`/`relay` on the journaled
+  `turn.steer` frame — same fields as the stored line; normative in
+  [`websocket.md`](./websocket.md) (`turn.steer` fold frame).
 - **Whether a live turn takes steering.** `turn.opened` and the active
   resync snapshot carry `steerable` as `true` or `false`, and `false` is
   written, never omitted. Absent means unknown: the client queues the
@@ -237,19 +239,19 @@ Full schemas, typed errors, and examples live in
 | `GET /api/agents` · `GET /api/agents/{id}` | Agent projections: `id`, `name`, `command`, `args`, `env` (`[{name, ref}]`, never values), `policy`. |
 | `PUT /api/agents/{id}` · `DELETE /api/agents/{id}` | Full-replace upsert (body `{name, command, args, env, policy}`; an env value that is a stored ref is kept, anything else is vaulted) and removal. |
 | `GET /api/agents/detect` · `POST /api/agents/import` | Known agent CLIs found on `PATH`, and registering the ones not configured yet. |
-| `GET /api/agents/{id}/models` | The agent's stored model catalog (`ModelCatalog`). The route reads that record and does not start the agent. `status` is `known` or `unknown` and is always written. `known` carries `data` (empty means the stored list is empty; `current` marks the one the agent is on). `unknown` omits `data` and carries `default` (`by: agent`, `id` the stored current id or `""` when none was stored) plus `reason`. A missing catalog, or one that never reported a model list, stays `unknown`. An unknown agent is `404`; the catalog store being unavailable is `503`. Neither is `200` with `data: []`. |
+| `GET /api/agents/{id}/models` | The agent's stored model catalog (`ModelCatalog`). The route reads that record and does not start the agent. `status` is `known` or `unknown` and is always written. `known` carries `data` (empty means the stored list is empty; `current` marks the one the agent is on). Every `data[].id` is an id the agent runtime accepts when selecting the model for a turn ([Agent model ids](#agent-model-ids)) — never a composite with `[`. `unknown` omits `data` and carries `default` (`by: agent`, `id` the stored current id or `""` when none was stored) plus `reason`. A missing catalog, or one that never reported a model list, stays `unknown`. An unknown agent is `404`; the catalog store being unavailable is `503`. Neither is `200` with `data: []`. |
 | `GET /api/agents/{id}/options` | The agent's own session options before any room exists — `{ "data": […], "status", "source" }` in the same shape and `status`/`source` contract as a room's agent-options. Because no room session is being read, `source` is `catalog` or `agent-default`, never `session`; the values are the agent's, and a thread's overrides are read from its own agent-options. Starts the agent on first use, which can take a while. |
-| `GET /api/agents/{id}/status` | The agent's process without starting it: `state` (`stopped`, `running`, `error`), `pid`, `uptimeMs`, `lastError`, `authNeeded`, `canLogout`, `logs` (its latest 400 stderr lines, kept across restarts), and `authMethods` (`[{id, name, description, type, command}]`; a `terminal` method carries its command line, for a terminal of the owner's own). |
+| `GET /api/agents/{id}/status` | The agent's process without starting it: `state` (`stopped`, `running`, `error`), `pid`, `uptimeMs`, `lastError`, `authNeeded`, `canLogout`, `logs` (its latest 400 stderr lines, kept across restarts), and `authMethods` (see Agents sign-in). |
 | `POST /api/agents/{id}/authenticate` · `POST /api/agents/{id}/logout` · `POST /api/agents/{id}/restart` | Sign the agent in with body `{methodId}` (starts it when needed; a `terminal` method is `400` — it runs through `sign-in`), sign it out and stop it (`400` when it does not support that), or stop its process so the next turn starts it again. Each answers `204`. A turn on an agent that needs a sign-in fails with `502 upstream_error`. |
 | `GET /api/conversations/{id}/approvals` · `POST /api/conversations/{id}/approvals/{requestId}` | Open permission requests of the room's agent, and answering one with body `{optionId}` (`204`; `404` when nothing waits under that id). Answering with an `allow_always` option stores an approval rule. |
 | `GET /api/conversations/{id}/approval-rules` · `DELETE /api/conversations/{id}/approval-rules/{ruleId}` | The room's "always allow" rules — `{ "data": [{ id, action, createdAt }] }`; the agent is not asked again for that kind of action — and forgetting one (`204`). |
 | `GET /api/conversations/{id}/elicitations` · `POST /api/conversations/{id}/elicitations/{elicitationId}` | Open requests for input from the room's agent (`[{id, mode, message, schema, url, expiresAt}]`, `mode` is `form` or `url`), and answering one with body `{action, content}`: `action` is `accept`, `decline`, or `cancel`; `content` (accept only) must match the form's schema — a missing required field, an unknown field, or a wrong type, length, range, pattern, or choice is `400` and the request stays open. `204`; `404` when nothing waits under that id. An open request carries a deadline — fifteen minutes — and one that runs out resolves itself as `cancel` marked `expired`, not as a refusal by the owner; `expiresAt` is absent when a request has no deadline. |
 | `GET /api/conversations/{id}/agent-options` · `PUT /api/conversations/{id}/agent-options` | The agent's session options for the room — `{ "data": [{ id, name, description, category, type, current, choices: [{value, name, description}] }], "status": "ready" | "empty", "source": "session" | "catalog" | "agent-default" }` — and setting one with body `{id, value}`: `200` when the pick applies now, `202` with the same list plus `pending` when a turn is running and the pick waits for the next one. `source` says where the list came from: only `session` is the room's live session and may be presented as the options in force now; `catalog` is the stored list a real session last reported, and `agent-default` is the agent's probe/default answer. The latter two are fallback evidence for an idle room and must be labelled as such, never as the live session's options. `status` says what the list means: `ready` is definitive (an empty list is the agent truly offering no session options) while `empty` is transient — the agent reports nothing right now and a later read may fill it, so a client offers a refresh and never writes the permanent "no options" line; a failure answers the HTTP error, never a `status` value. The room keeps its picks and applies them before each turn. |
 | `GET /api/commands?conversationId=` | The composer's slash-command catalog — `{ "data": [{ name, description, hint, source, enabled, reason }] }`. A harness room carries the native commands (`compact`, `clear`, `fork`). An agent room carries the thread commands NusaShell owns (`clear`, `fork`) plus exactly the commands its agent session reports; context operations are never invented for it, so `compact` exists there only as an agent-reported row, and an agent-reported name wins a collision with a native thread command. `enabled`/`reason` are the server's verdict for this room; a live turn turns rows off with `reason: "Wait for the turn to finish"`. Without `conversationId` it answers the native set with every row off and `reason: "Send a message first"`. |
-| `GET /api/conversations?offset&limit` | List projections, `updatedAt` desc (best-effort). Every item carries `lifecycle` (`ThreadLifecycle`, the same value `conversation_list` uses) and `runtime` (`harness` or `agent`; clients read `runtime`, never infer it from `agentId`). When an agent hold applies, the same item also carries `agentClass`, `retry`, `retryAt`, and `agentMessage` (Agent honesty). Items also include `activeTurnId` / `activeTurnKind` while a transport turn is in progress, `waiting` while jobs queue behind it, and `pending` while a pick waits for the next turn. `limit` default 30, max 100. |
+| `GET /api/conversations?offset&limit` · `?projectId=` | List projections: **pinned first**, then newest `updatedAt`, with a stable tiebreak. The same total order applies to every page (`offset`/`limit`) and when `projectId` narrows to one project's threads — a pinned room stays ahead of unpinned ones on later pages too, so paging cannot push it off the first page. Every item carries `lifecycle` (`ThreadLifecycle`, the same value `conversation_list` uses) and `runtime` (`harness` or `agent`; clients read `runtime`, never infer it from `agentId`). When an agent hold applies, the same item also carries `agentClass`, `retry`, `retryAt`, and `agentMessage` (Agent honesty). Items also include `activeTurnId` / `activeTurnKind` while a transport turn is in progress, `waiting` while jobs queue behind it, and `pending` while a pick waits for the next turn. `limit` default 30, max 100. |
 | `GET /api/conversations/{id}` | One projection, with the same `lifecycle`, the same `runtime`, and — when a hold applies — the same `agentClass`, `retry`, `retryAt`, and `agentMessage`. Detail adds `canCompact`, `activeTurnId` / `activeTurnKind` while a transport turn is in progress, `waiting` for the jobs queued behind it, and `pending` while a pick waits for the next turn. |
 | `GET /api/conversations/{id}/messages?start&limit` | Ranged history; `start >= 0` absolute, negative counts back from the end. `limit` max 100. |
-| `PATCH /api/conversations/{id}` | Any of `title`, `projectId` (`""` takes the room out of its project; an unknown id is `400`), `pinned`, `label` (the room's `@handle`: 1–24 of `a-z0-9` with inner hyphens, a leading `@` dropped; `""` clears; invalid `400`, taken by another room `409`), and `routing` (`{replyToOrigin, mirrorFinal, notifyApprovals}`; `null` returns to the defaults); absent fields keep their value. Queued on the room's worker, so it lands after a running turn. Answers the updated projection, which carries `label` and `routing` when set. |
+| `PATCH /api/conversations/{id}` | Any of `title`, `projectId` (`""` takes the room out of its project; an unknown id is `400`), `pinned` (moves the room in the list order above — pinned first), `label` (the room's `@handle`: 1–24 of `a-z0-9` with inner hyphens, a leading `@` dropped; `""` clears; invalid `400`, taken by another room `409`), and `routing` (`{replyToOrigin, mirrorFinal, notifyApprovals}`; `null` returns to the defaults); absent fields keep their value. Queued on the room's worker, so it lands after a running turn. Answers the updated projection, which carries `label` and `routing` when set. |
 | `GET /api/conversations/{id}/export` | The whole thread as one JSON download (`Content-Disposition: attachment; filename=nusashell-<id>.json`): `{ exportedAt, conversation, messages }`, in the shapes the projection and messages routes serve. |
 | `POST /api/uploads` | Multipart `file`: keeps one file for the next message — `201 { "upload": { id, name, mediaType, size } }`. At most 25 MB (`413`); empty `400`. A missing or generic media type is sniffed from the name, then the bytes. `turn.send` names it in `payload.uploads`. |
 | `POST /api/transcriptions` | Speech to text for the composer's voice input, on the model Settings assigns to transcription. Multipart `audio` (an audio type, or `video/webm`) and optional `language` (ISO-639-1). `200 { "text" }`. Missing or unreadable `400`; not audio `415`; over 25 MB `413`. |
@@ -257,7 +259,7 @@ Full schemas, typed errors, and examples live in
 | `GET /api/roots?conversationId=&projectId=&workspace=` | The place's folders, primary first — `{ "data": ["/abs/dir", …] }`. |
 | `GET /api/files?path=&conversationId=&projectId=&download=` · `GET /api/conversations/{id}/files?path=` | Serves one file for preview: an absolute path, `~/…`, a `file:` URL, or a path relative to the place's primary folder (a trailing `:line` is tried off when the file is missing). Media and PDF open inline unless `download=1`; everything else downloads. `nosniff` and a sandboxing CSP (not on PDF); range requests work. Missing `404`. |
 | `GET /api/conversations/{id}/terminal` · `GET /api/terminal?workspace=` | The owner's terminal: a WebSocket running a login shell in a pty (local environment only; `cwd` must be inside one of the place's folders, empty is the primary one). Query `cwd`, `cols`, `rows`, plus `projectId`/`workspace` on `/api/terminal`. The client sends JSON `{type:"input", data}` and `{type:"resize", cols, rows}`; the server sends binary output, `{type:"ready", cwd}` once, and `{type:"exit", ok, message}` when the shell ends. Same Origin rule as `/api/ws`. |
-| `GET /api/agents/{id}/sign-in?methodId=&cols=&rows=` | An agent's `terminal` sign-in method as a WebSocket terminal: the agent's own command line with the method's arguments and variables, in a pty in the owner's home folder. Same messages as the owner's terminal (`ready` has no `cwd`). When it exits the agent's process stops, so its next start reads the new login. An unknown or non-terminal method is `400`. Same Origin rule as `/api/ws`. |
+| `GET /api/agents/{id}/sign-in?methodId=&cols=&rows=` | An agent's `terminal` sign-in method as a WebSocket terminal: the argv and env from that method (see Agents sign-in), in a pty in the owner's home folder. Same messages as the owner's terminal (`ready` has no `cwd`). When it exits the agent's process stops, so its next start reads the new login. An unknown or non-terminal method is `400`. Same Origin rule as `/api/ws`. The client opens this socket only after the owner has seen the method's program, args, and env (and approved any sensitive keys). |
 | `GET /api/conversations/{id}/view` · `PUT /api/conversations/{id}/view` · `GET /api/view` · `PUT /api/view` | What the owner left in a thread's view — the WebUI's own JSON object (the unsent draft, its references, quotes and ready attachments, the side pane, the browser's last page) — kept so a reload or another device opens the thread as it was; `/api/view` is the composer of a thread not started yet. `GET` answers `{ "view": { document, updatedAt } }` (`{}` and `0` when nothing is kept); `PUT` takes `{document}`, replaces it (`{}` forgets it), and answers the same. Not an object `400`; over 256 KB `413`; a thread that does not exist `404`. Deleting the thread deletes its view. |
 | `GET /api/conversations/{id}/links` · `DELETE /api/conversations/{id}/links?chat={key}` | Chats linked to the room — `{ "data": [{ "key", "channel", "chatId", "thread", "display", "group", "since" }] }` — and unlinking one by its `key` (`204`). |
 | `GET /api/channels` | Channel statuses — `{ "data": [{ name, label, enabled, connected, state, detail, account, hasQr, blocked: [{senderId, chatId, name, group, at}], updatedAt }] }`. |
@@ -633,8 +635,9 @@ Non-zero for a usage error or an HTTP error, printing the problem
 **Agent.** `GET /api/agents/{id}/models`, and print that body. The
 route reads the stored catalog and does not start the agent. A
 missing catalog, or one that never reported a model list, stays
-`unknown`; the server must not turn that into `data: []`. Human
-lines are `<id>  <name>`, with `current` on the current row. A known
+`unknown`; the server must not turn that into `data: []`. Printed
+ids obey [Agent model ids](#agent-model-ids) — no `[` composites.
+Human lines are `<id>  <name>`, with `current` on the current row. A known
 empty catalog prints `no models`. Unknown prints `unknown`, the
 default, and the reason, and prints no rows.
 
@@ -683,6 +686,70 @@ First match:
 A restart that leaves `finishReason: interrupted` shows `interrupted` on the list call. The caller does not open the room to learn that. Mapping `interrupted` to `idle`, or an unreadable terminal to `idle`, is wrong.
 
 `conversation_spawn` answers only after the first turn is admitted or the start has failed. Success carries `started: true` next to `threadId`, `afterSeq`, and `thread`. `thread.lifecycle` is the thread at that moment: `running` or `approval` while the turn is live, `failed` or `interrupted` when it has already ended that way, or `idle` when it has already completed. It is never `unknown` on that success, and the success is never the unadmitted row (`runtime: "none"`, `busy: false`, `messages: 0`). A start that does not admit is an error whose detail names the cause. There is no successful row with `started: false`.
+
+## Agent model ids
+
+The model id a client picks — from `GET /api/agents/{id}/models`, from a room
+binding (`PATCH` annotate / pending pick), or from `payload.modelId` on
+`turn.send` — is the same id the agent runtime accepts when it selects the
+model for a turn. The catalog the picker shows and the set that selection
+checks are one list. Offering an id the turn then refuses is wrong.
+
+When an agent advertises a composite wire form such as `gpt-6-luna[max]` or
+`gpt-6-luna[context=256k,reasoning_effort=high,fast=true]`, that form is not a
+model id on this API. It splits into the **base model** (`gpt-6-luna`) plus
+session options for the bracket parameters (`reasoning_effort`, context, fast,
+and any other knobs the agent lists under agent-options). The catalog lists
+only base models. The `modelId` on the conversation, on annotate, and on a
+turn payload never contains `[`. Effort and related knobs travel as
+agent-options (or wait in `pending.options`), never as a second copy of the
+same choice inside the model id. Listing five effort-labelled model rows next
+to a separate `reasoning_effort` option is the same mistake.
+
+A turn that omits `modelId` (edit, resume, or a resend that leaves the field
+off) runs on the **room's bound model** — or, when the room has none, on the
+agent's own current choice. Omitting the field is not a way to hide a refused
+pick: a composite or unknown id stays refused; a successful resend without
+`modelId` means the room already holds an accepted binding (or empty), not
+that the earlier refusal was ignored.
+
+## Agents sign-in
+
+`authMethods` on `GET /api/agents/{id}/status` is
+`[{id, name, description, type, command?, env?}]`. A non-`terminal` method
+omits `command` and `env`. A `terminal` method always carries both:
+
+- `command` — the argv the sign-in terminal will run: the agent's program
+  first, then its launch args, then the method's args. Index 0 is the
+  program; the rest are the args.
+- `env` — the method's environment variables as an object (empty when the
+  method sets none). Keys are the names that will be applied. **Values on
+  this projection are redacted** with `infrastructure/redact` whenever a
+  key or value is credential-shaped — the display may show `***`. Key
+  names stay readable (`PATH=***`); only values are masked, so the
+  sensitive-key list is always matched by name. The process that runs
+  after approval still receives the **original** values. A client must
+  not "fix" the panel by showing unredacted secrets, and must not send
+  edited env back to the server: the socket uses the method's env as
+  stored on the agent.
+
+The Agents page shows program, args, and env for a `terminal` method
+before it opens `GET /api/agents/{id}/sign-in`. The WebSocket opens only
+after that display. Opening it without the owner having seen those three
+is wrong.
+
+Sensitive keys need an **explicit** approval that names which of them are
+present. The closed set is: `PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`,
+`NODE_OPTIONS`, `HTTP_PROXY`, `HTTPS_PROXY`, `SSL_CERT_FILE`,
+`SSL_CERT_DIR`. If the method's env contains any of those keys, the page
+asks once, lists the matching keys, and only then may open the terminal.
+Refusing that approval opens no terminal. Other env keys are shown and
+need no second dialog.
+
+After approval, the terminal runs with the same argv and the same env
+keys the page showed; redacted display values are replaced by the real
+ones at launch. The run does not filter those keys out and does not ask
+the owner to re-type them.
 
 ## Agent honesty
 

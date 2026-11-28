@@ -37,7 +37,7 @@ func (r *refuseThenRun) Prompt(_ context.Context, p dservice.AgentPrompt, _ even
 	return nil
 }
 
-func (r *refuseThenRun) Steer(context.Context, string, valueobject.UserInput, string, func()) bool {
+func (r *refuseThenRun) Steer(context.Context, string, valueobject.UserInput, *entity.Message, func()) bool {
 	return false
 }
 
