@@ -575,7 +575,7 @@ func opaqueValueDigest(value any) any {
 func writePlanHeader(planHash hash.Hash, schemaVersion int, effective []domain.SurfaceID) {
 	writePlanBytes(planHash, []byte("nusashell/bl34/plan/v1"))
 	writePlanBytes(planHash, []byte(domain.SourceKind))
-	writePlanBytes(planHash, []byte(fmt.Sprintf("%d", schemaVersion)))
+	writePlanBytes(planHash, fmt.Appendf(nil, "%d", schemaVersion))
 	for _, surface := range effective {
 		writePlanBytes(planHash, []byte(surface))
 	}
@@ -655,7 +655,7 @@ func digestManifest(entries []fileEntry) string {
 	h := sha256.New()
 	for _, entry := range ordered {
 		writePlanBytes(h, []byte(filepath.ToSlash(entry.Relative)))
-		writePlanBytes(h, []byte(fmt.Sprintf("%d", entry.Size)))
+		writePlanBytes(h, fmt.Appendf(nil, "%d", entry.Size))
 		writePlanBytes(h, []byte(entry.SHA256))
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -663,13 +663,6 @@ func digestManifest(entries []fileEntry) string {
 
 func (s *snapshotState) addIssue(surface domain.SurfaceID, code, field, message string, source *domain.SourceRef) {
 	s.Issues[surface] = append(s.Issues[surface], domain.Issue{Code: code, Source: source, Field: field, Message: message, Retryable: false})
-}
-
-func sourceContextError(ctx context.Context, err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return fail("MIGRATION_INCOMPLETE", "source preflight was canceled before a stable snapshot was proven. No target data was changed.")
-	}
-	return err
 }
 
 func keyedSourceHMAC(key []byte) string {
