@@ -12,7 +12,8 @@ import { groupCatalogModels, modelRowId, shortModelName } from '../lib/models.js
 import { Icon } from './icons.js';
 import { AgentOptionsNotice } from './agentbar.js';
 import { FolderBrowser } from './folders.js';
-import { cx, Popover, Spinner, ErrorBlock, Select, fmtTokens, usePopoverOpen, usePopoverTrigger } from './ui.js';
+import { Button, cx, Popover, Spinner, ErrorBlock, Select, fmtTokens, usePopoverOpen, usePopoverTrigger } from './ui.js';
+import { COULD_NOT_CHECK, bindingName, bindingSentence, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
 import { editProject } from './projects.js';
 
 const ALL_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -71,6 +72,7 @@ export function ModelPicker({ room }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const bodyRef = useRef();
+  const searchRef = useRef();
   // A changed filter is a new target: the list starts at its top. Anything
   // else that re-renders the picker — a store tick, effort, upstream — leaves
   // the scroll where the owner put it. The rows follow the same rule.
@@ -223,29 +225,62 @@ export function ModelPicker({ room }) {
         </div>`), [listKey]);
 
   const press = usePopoverTrigger(open, setOpen);
-  const label = sel.runtime === 'agent' ? agentModelLabel(s, sel.agentId, sel.modelId) : cur ? (cur.name || cur.id) : sel.modelId || 'Choose model';
+  const info = room.info || {};
+  const healthRuntime = info.runtime || sel.runtime;
+  const broken = isBindingBroken(info);
+  const checked = catalogChecked(s, healthRuntime);
+  const failed = catalogFailed(s, healthRuntime);
+  const missing = bindingName(info, s);
+  const offer = fallbackOffer(info, s);
+  // S4/S5's sentence is the composer's line; the picker carries the action.
+  const sentence = bindingSentence({ info, catalogs: s, checked, links: 'unknown' });
+  const storedLabel = sel.runtime === 'agent' ? agentModelLabel(s, sel.agentId, sel.modelId) : cur ? (cur.name || cur.id) : sel.modelId || 'Choose model';
+  const label = chipName(storedLabel, info, checked);
+  const providerRow = (s.providers.items || []).find((x) => x.id === (info.providerId || sel.providerId));
+  // A fallback pick is a rebind: the room moves to the role's model.
+  const useFallback = () => {
+    const pv = info.bindingFallback;
+    if (!pv) return;
+    setSelection(room, pv.agentId
+      ? { runtime: 'agent', agentId: pv.agentId, providerId: '', modelId: '', effort: 'default', upstream: '' }
+      : { runtime: 'harness', agentId: '', providerId: pv.providerId, modelId: pv.modelId, effort: 'default', upstream: '' });
+    setOpen(false);
+  };
   const chosen = sel.runtime === 'agent' || !!(sel.runtime === 'harness' && sel.modelId);
   // The record's pending is the pick that applies to the next turn — the
   // chip names it already, and this small marker says it is not running yet.
   const pending = room.info?.pending;
   const pendOpts = agentOptionMap(pending?.options);
-  return html`<div class="relative min-w-0">
+  return html`<div class="relative min-w-0 flex items-center">
     <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-haspopup="dialog" aria-expanded=${open}
-      class=${cx('flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] hover:bg-hover max-w-[44vw] sm:max-w-64', chosen ? 'text-fg' : 'text-warn')}>
+      data-binding=${broken ? 'broken' : 'ok'}
+      title=${broken && failed ? COULD_NOT_CHECK : undefined}
+      class=${cx('flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] hover:bg-hover max-w-[44vw] sm:max-w-64', chosen ? 'text-fg' : 'text-warn', broken && checked && 'text-warn')}>
       ${sel.runtime === 'agent' && html`<${Icon} name="bot" size=${14} class="text-faint shrink-0" />`}
       <span class="truncate">${label}</span>
       ${sel.runtime === 'harness' && sel.effort && sel.effort !== 'default' && html`<span class="text-faint shrink-0">${sel.effort}</span>`}
       ${(pending?.runtime === 'agent' || pending?.runtime === 'harness') && html`<span class="text-faint shrink-0 text-[11px]">next turn</span>`}
       <${Icon} name="chevronDown" size=${14} class="text-faint" />
     </button>
+    ${broken && failed && html`<button type="button" onClick=${() => (healthRuntime === 'agent' ? loadAgents() : loadProviders())}
+      aria-label="Retry checking this model" title=${COULD_NOT_CHECK}
+      class="text-[12px] text-accent shrink-0 px-1">Retry</button>`}
     <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="top-end" label="Choose model" scroll="list" class="sm:w-[400px]">
       <div class="shrink-0 bg-raised flex items-center gap-2 px-3 h-11 border-b border-line">
         <${Icon} name="search" class="text-faint" />
-        <input autofocus value=${q} onInput=${(e) => setQ(e.target.value)} placeholder="Search models"
+        <input ref=${searchRef} autofocus value=${q} onInput=${(e) => setQ(e.target.value)} placeholder="Search models"
           class="flex-1 bg-transparent outline-none text-[13px]" />
       </div>
       <div ref=${bodyRef} data-scroll="list" class="flex-1 min-h-0 overflow-y-auto">
       <div class="py-1">
+        ${broken && checked && html`<div data-binding-missing class="px-3 py-2.5 border-b border-line">
+          <div class="text-[13px] font-medium break-words">${missingRowTitle(missing)}</div>
+          ${(providerRow?.name || info.providerId) && html`<div class="text-[12px] text-muted break-words mt-0.5">${providerRow?.name || info.providerId}</div>`}
+          <div class="mt-1.5 flex flex-wrap items-center gap-2">
+            ${offer && html`<${Button} onClick=${useFallback}>${offer}</${Button}>`}
+            <${Button} kind="ghost" onClick=${() => searchRef.current?.focus()}>Choose another model</${Button}>
+          </div>
+        </div>`}
         ${loading && !groups.length && html`<div class="flex items-center gap-2 px-3 py-3 text-muted"><${Spinner} /> Loading providers…</div>`}
         ${provs.status === 'error' && html`<div class="p-2"><${ErrorBlock} title="Providers unavailable" message=${provs.error} onRetry=${loadProviders} /></div>`}
         ${agents.status === 'error' && html`<div class="p-2"><${ErrorBlock} title="Agents unavailable" message=${agents.error} onRetry=${loadAgents} /></div>`}

@@ -12,8 +12,12 @@ import (
 type bossSender struct{ chats *appchannel.App }
 
 func (s bossSender) Available(channel string) bool {
-	_, ok := s.chats.Channel(channel)
-	return ok
+	ch, ok := s.chats.Channel(channel)
+	if !ok {
+		return false
+	}
+	st := ch.Status()
+	return st.Enabled && st.Connected
 }
 
 func (s bossSender) Send(ctx context.Context, chat valueobject.ChatRef, text string) error {

@@ -32,6 +32,7 @@ func main() {
 	// GOMAXPROCS=12: CPU quota undefined"), which is noise for a local
 	// harness; the adjustment still applies, the chatter does not.
 	_, _ = maxprocs.Set(maxprocs.Logger(func(string, ...any) {}))
+	admin.UseBuildVersion(version)
 	fileTree := repofiletree.NewLocal()
 	args := os.Args[1:]
 	// People repeat the invocation target via habit — the binary name, or

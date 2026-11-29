@@ -267,10 +267,12 @@ export function SubagentCard({ item }) {
           <${Clip} id=${`${item.id}:m${i}`} text=${parts.join(' · ')} mode="head" prose />
         </li>`)}
       </ul>`}
-      ${view.output && html`<section class=${view.members.length ? 'mt-2 pt-2 border-t border-line' : ''}>
-        <div class="text-xs text-faint mb-1.5">Output</div>
-        <${Clip} id=${item.id + ':out'} text=${view.output} mode="head" markdown />
-      </section>`}
+      ${view.output
+        ? html`<section class=${view.members.length ? 'mt-2 pt-2 border-t border-line' : ''}>
+            <div class="text-xs text-faint mb-1.5">Output</div>
+            <${Clip} id=${item.id + ':out'} text=${view.output} mode="head" markdown />
+          </section>`
+        : null}
     </div>
   </details>`;
 }

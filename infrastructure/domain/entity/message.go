@@ -18,18 +18,19 @@ import (
 // permanent — edit/regenerate features address messages by it, never by
 // position (compaction shifts indexes).
 type Message struct {
-	id           string
-	role         enum.Role
-	content      string
-	userType     enum.LLMUserType
-	relay        valueobject.Relay       // who relayed this prompt; empty id = not relayed
-	event        valueobject.SystemEvent // the system event this line delivers; unset = none
-	finishReason enum.FinishReason
-	parts        []MessagePart
-	toolCalls    []ToolCall
-	attachments  []valueobject.Attachment
-	references   []valueobject.Reference
-	annotations  []valueobject.Annotation
+	id              string
+	role            enum.Role
+	content         string
+	userType        enum.LLMUserType
+	relay           valueobject.Relay                  // who relayed this prompt; empty id = not relayed
+	event           valueobject.SystemEvent            // the system event this line delivers; unset = none
+	bindingFallback *valueobject.BindingFallbackNotice // fallback routing provenance; nil = none
+	finishReason    enum.FinishReason
+	parts           []MessagePart
+	toolCalls       []ToolCall
+	attachments     []valueobject.Attachment
+	references      []valueobject.Reference
+	annotations     []valueobject.Annotation
 	// recording is the browser recording the owner attached — the ref
 	// holds id/status/summary, replayed to a model as a context note.
 	recording       *valueobject.RecordingRef
@@ -223,10 +224,19 @@ func (m *Message) SetRecording(ref *valueobject.RecordingRef) { m.recording = re
 
 func (m Message) Recording() *valueobject.RecordingRef { return m.recording }
 
-func (m Message) UserType() enum.LLMUserType         { return m.userType }
-func (m Message) Relay() valueobject.Relay           { return m.relay }
-func (m Message) Event() valueobject.SystemEvent     { return m.event }
-func (m Message) FinishReason() enum.FinishReason    { return m.finishReason }
+func (m Message) UserType() enum.LLMUserType      { return m.userType }
+func (m Message) Relay() valueobject.Relay        { return m.relay }
+func (m Message) Event() valueobject.SystemEvent  { return m.event }
+func (m Message) FinishReason() enum.FinishReason { return m.finishReason }
+
+// BindingFallback is the durable routing provenance of a system notice, false
+// when the line is not one. The returned copy cannot mutate the message.
+func (m Message) BindingFallback() (valueobject.BindingFallbackNotice, bool) {
+	if m.bindingFallback == nil {
+		return valueobject.BindingFallbackNotice{}, false
+	}
+	return *m.bindingFallback, true
+}
 func (m Message) Parts() []MessagePart               { return m.parts }
 func (m Message) ToolCalls() []ToolCall              { return m.toolCalls }
 func (m Message) OptionalContent() map[string]string { return m.optionalContent }
@@ -307,6 +317,12 @@ func (m *Message) SetRelay(r valueobject.Relay) {
 // event's detail; the head a model reads is rendered from this record.
 func (m *Message) SetEvent(e valueobject.SystemEvent) {
 	m.event = e
+}
+
+// SetBindingFallback records why this system line exists: the configured role
+// one turn used while the room's stored binding stayed untouched.
+func (m *Message) SetBindingFallback(f valueobject.BindingFallbackNotice) {
+	m.bindingFallback = &f
 }
 
 // SetFinishReason records the normalized reason the model ended this turn.

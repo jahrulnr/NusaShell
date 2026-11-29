@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	repo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -236,4 +237,33 @@ func eventOf(e valueobject.SystemEvent) *eventRecord {
 		return nil
 	}
 	return &eventRecord{Key: e.Key, Source: e.Source, Severity: e.Severity.String(), Title: e.Title}
+}
+
+// bindingEndpointRecord is one endpoint inside the fallback notice record.
+type bindingEndpointRecord struct {
+	AgentID    string `json:"agentId,omitempty"`
+	ProviderID string `json:"providerId,omitempty"`
+	ModelID    string `json:"modelId,omitempty"`
+}
+
+// bindingFallbackRecord is the stored routing provenance of one fallback turn.
+type bindingFallbackRecord struct {
+	Reason string                `json:"reason"`
+	Role   string                `json:"role"`
+	From   bindingEndpointRecord `json:"from"`
+	To     bindingEndpointRecord `json:"to"`
+}
+
+func endpointRecord(e valueobject.BindingEndpoint) bindingEndpointRecord {
+	return bindingEndpointRecord{AgentID: e.AgentID, ProviderID: e.ProviderID, ModelID: e.ModelID}
+}
+
+// bindingFallbackOf answers the record for a message's fallback provenance,
+// nil when it carries none.
+func bindingFallbackOf(m entity.Message) *bindingFallbackRecord {
+	f, ok := m.BindingFallback()
+	if !ok {
+		return nil
+	}
+	return &bindingFallbackRecord{Reason: f.Reason.String(), Role: f.Role, From: endpointRecord(f.From), To: endpointRecord(f.To)}
 }

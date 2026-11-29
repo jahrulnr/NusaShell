@@ -46,6 +46,7 @@ func candidateDeps(w *decideWorld, g *candidateGen) CandidateDeps {
 		Ownership: decideOwnership{w},
 		Decisions: decideDecisions{w},
 		Generate:  g.generate,
+		Writer:    decideWriter{w},
 		Budget:    1 << 20,
 	}
 }
@@ -93,6 +94,9 @@ func TestCandidateStoresAnAdmittedProposal(t *testing.T) {
 		}
 		if p.Reason() == "" {
 			t.Error("the reason did not ride into the row")
+		}
+		if p.OriginalDigest() == "" || p.CurrentDigest() != p.OriginalDigest() || p.CurrentFile() != "" {
+			t.Errorf("admitted exact-file state = original %q current %q file %q", p.OriginalDigest(), p.CurrentDigest(), p.CurrentFile())
 		}
 	}
 }

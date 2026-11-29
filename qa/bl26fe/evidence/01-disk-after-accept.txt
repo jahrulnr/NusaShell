@@ -1,0 +1,8 @@
+---
+name: fe-patch-proof
+description: Use when browser patch proof is complete
+---
+
+## Steps
+1. save exact bytes
+2. accept with new digest

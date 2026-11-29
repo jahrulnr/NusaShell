@@ -59,8 +59,8 @@ func (r *Decisions) Commit(ctx context.Context, p *aggregate.SkillProposal, row 
 
 	// A missing proposal and a decided one both write nothing, but they are
 	// not the same answer; the transaction reads the status first.
-	var status string
-	err = tx.QueryRowContext(ctx, `SELECT status FROM skill_proposals WHERE id = ?`, p.ID()).Scan(&status)
+	var status, currentDigest string
+	err = tx.QueryRowContext(ctx, `SELECT status, current_digest FROM skill_proposals WHERE id = ?`, p.ID()).Scan(&status, &currentDigest)
 	if err == sql.ErrNoRows {
 		return apperror.New(404, "no such skill proposal", err)
 	}
@@ -70,11 +70,20 @@ func (r *Decisions) Commit(ctx context.Context, p *aggregate.SkillProposal, row 
 	if status != string(enum.SkillProposalPending) {
 		return apperror.New(409, "this skill proposal was already decided", nil)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE skill_proposals
-		SET status = ?, accepted_path = ?, accepted_level = ?, dismiss_reason = ?, decided_at = ?, decided_open = ?
-		WHERE id = ?`,
-		string(p.Status()), p.AcceptedPath(), string(p.AcceptedLevel()), p.DismissReason(), ms(p.DecidedAt()), boolInt(p.DecidedOpen()), p.ID()); err != nil {
+	if currentDigest != p.CurrentDigest() {
+		return apperror.New(409, "the proposal changed since it was read", nil)
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE skill_proposals
+		SET status = ?, accepted_path = ?, accepted_level = ?, dismiss_reason = ?, accepted_digest = ?, decided_at = ?, decided_open = ?
+		WHERE id = ? AND status = 'pending' AND current_digest = ?`,
+		string(p.Status()), p.AcceptedPath(), string(p.AcceptedLevel()), p.DismissReason(), p.AcceptedDigest(), ms(p.DecidedAt()), boolInt(p.DecidedOpen()), p.ID(), p.CurrentDigest())
+	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return apperror.New(409, "the proposal changed since it was read", nil)
 	}
 
 	if row != nil {

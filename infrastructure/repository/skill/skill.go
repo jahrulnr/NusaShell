@@ -224,9 +224,18 @@ func scanSkillRoot(ctx context.Context, path, source string) ([]drepo.Skill, []s
 // frontmatter parses YAML rather than guessing at colon-separated lines, so
 // folded descriptions, quoted names and optional nested metadata work.
 func frontmatter(raw []byte) (string, string, error) {
-	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	name, description, _, err := frontmatterFile(raw)
+	return name, description, err
+}
+
+// frontmatterFile parses the frontmatter and returns the body byte-for-byte as
+// the file carries it. One blank line after the closing delimiter is layout,
+// not body — it is the blank line renderSkill always writes.
+func frontmatterFile(raw []byte) (string, string, string, error) {
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	lines := strings.Split(text, "\n")
 	if len(lines) == 0 || lines[0] != "---" {
-		return "", "", fmt.Errorf("missing YAML frontmatter")
+		return "", "", "", fmt.Errorf("missing YAML frontmatter")
 	}
 	for i := 1; i < len(lines); i++ {
 		if lines[i] != "---" {
@@ -237,15 +246,17 @@ func frontmatter(raw []byte) (string, string, error) {
 			Description string `yaml:"description"`
 		}
 		if err := yaml.Unmarshal([]byte(strings.Join(lines[1:i], "\n")), &meta); err != nil {
-			return "", "", fmt.Errorf("invalid frontmatter: %w", err)
+			return "", "", "", fmt.Errorf("invalid frontmatter: %w", err)
 		}
 		name, description := strings.TrimSpace(meta.Name), strings.TrimSpace(meta.Description)
 		if name == "" || description == "" {
-			return "", "", fmt.Errorf("frontmatter requires name and description")
+			return "", "", "", fmt.Errorf("frontmatter requires name and description")
 		}
-		return name, description, nil
+		body := strings.Join(lines[i+1:], "\n")
+		body = strings.TrimPrefix(body, "\n")
+		return name, description, body, nil
 	}
-	return "", "", fmt.Errorf("unclosed YAML frontmatter")
+	return "", "", "", fmt.Errorf("unclosed YAML frontmatter")
 }
 
 func (s *Local) Read(ctx context.Context, workspace, name string) (drepo.Skill, string, error) {

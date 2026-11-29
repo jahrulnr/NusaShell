@@ -84,6 +84,9 @@ type Deps struct {
 	Providers    drepo.Provider
 	Environments map[enum.Environment]EnvironmentDriver
 	Config       config.ConversationConfig
+	// Models carries the configured role assignments fallback resolution reads.
+	// It is refreshed with the rest of the live config on each use.
+	Models config.ModelsConfig
 	// ThreadsEffort is Settings → Models → "New threads" reasoning effort:
 	// what a room's first provider turn starts on when the caller names none
 	// and the room stores none — a cross-thread spawn, an automation run, a

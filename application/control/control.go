@@ -129,16 +129,20 @@ func New(ctx context.Context, rooms Rooms, turns Turns, queue Queue, steers Stee
 
 // Thread is one thread in a listing.
 type Thread struct {
-	ID        string    `json:"id"`
-	Label     string    `json:"label,omitempty"`
-	Title     string    `json:"title"`
-	Runtime   string    `json:"runtime"`
-	ProjectID string    `json:"projectId,omitempty"`
-	Busy      bool      `json:"busy"`
-	Approvals int       `json:"pendingApprovals,omitempty"`
-	Messages  int       `json:"messages"`
-	UpdatedAt time.Time `json:"updatedAt"`
-	IsSelf    bool      `json:"isSelf,omitempty"`
+	ID        string `json:"id"`
+	Label     string `json:"label,omitempty"`
+	Title     string `json:"title"`
+	Runtime   string `json:"runtime"`
+	ProjectID string `json:"projectId,omitempty"`
+	// BindingStatus is the room's stored-binding health. BindingFallback is
+	// the optional same-kind role preview; neither rebinds the room.
+	BindingStatus   string                              `json:"bindingStatus"`
+	BindingFallback *valueobject.BindingFallbackPreview `json:"bindingFallback,omitempty"`
+	Busy            bool                                `json:"busy"`
+	Approvals       int                                 `json:"pendingApprovals,omitempty"`
+	Messages        int                                 `json:"messages"`
+	UpdatedAt       time.Time                           `json:"updatedAt"`
+	IsSelf          bool                                `json:"isSelf,omitempty"`
 	// Lifecycle is the thread's state in the closed vocabulary. It is always
 	// written. busy only echoes running or approval.
 	Lifecycle string `json:"lifecycle"`
@@ -170,6 +174,7 @@ func (a *App) thread(ctx context.Context, self string, i drepo.ConversationInfo)
 		ID: i.ID, Label: i.Label, Title: i.Title, Runtime: runtimeName(i), ProjectID: i.ProjectID,
 		Busy: live, Approvals: len(approvals),
 		Messages: i.MessageCount, UpdatedAt: i.UpdatedAt, IsSelf: i.ID == self,
+		BindingStatus: i.BindingStatus.String(), BindingFallback: i.BindingFallback,
 		Lifecycle: appconversation.Lifecycle(live, waitingOnOwner, readable, terminal),
 	}
 	if a.queue != nil {

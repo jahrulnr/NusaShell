@@ -112,6 +112,59 @@ func (r *fakeRunner) Busy(string) bool {
 	return r.busy
 }
 
+// contendedSender makes the first gated availability check wait, so a second
+// retry loop has a real chance to scan the same due delivery. Its state is
+// mutex-protected because the regression exercises concurrent retries.
+type contendedSender struct {
+	mu           sync.Mutex
+	up           bool
+	sent         []string
+	gate         bool
+	enteredFirst bool
+	available    int
+	firstEntered chan struct{}
+	releaseFirst chan struct{}
+}
+
+func newContendedSender() *contendedSender {
+	return &contendedSender{firstEntered: make(chan struct{}), releaseFirst: make(chan struct{})}
+}
+
+func (s *contendedSender) Available(string) bool {
+	s.mu.Lock()
+	s.available++
+	if s.gate && !s.enteredFirst {
+		s.enteredFirst = true
+		close(s.firstEntered)
+		s.mu.Unlock()
+		<-s.releaseFirst
+		s.mu.Lock()
+	}
+	up := s.up
+	s.mu.Unlock()
+	return up
+}
+
+func (s *contendedSender) Send(_ context.Context, _ valueobject.ChatRef, text string) error {
+	s.mu.Lock()
+	s.sent = append(s.sent, text)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *contendedSender) openGateConnected() {
+	s.mu.Lock()
+	s.up = true
+	s.gate = true
+	s.mu.Unlock()
+}
+
+func (s *contendedSender) counts() (sent, available int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sent), s.available
+}
+
 type fakeLinks struct{ links []aggregate.ChannelLink }
 
 func (l fakeLinks) ListByConversation(context.Context, string) ([]aggregate.ChannelLink, error) {
@@ -119,13 +172,17 @@ func (l fakeLinks) ListByConversation(context.Context, string) ([]aggregate.Chan
 }
 
 type fakeSender struct {
-	up   bool
-	err  error
-	sent []string
+	up     bool
+	err    error
+	sent   []string
+	onSend func()
 }
 
 func (s *fakeSender) Available(string) bool { return s.up }
 func (s *fakeSender) Send(_ context.Context, _ valueobject.ChatRef, text string) error {
+	if s.onSend != nil {
+		s.onSend()
+	}
 	if s.err != nil {
 		return s.err
 	}
@@ -324,6 +381,74 @@ func TestNoLinkedChatMakesNoDelivery(t *testing.T) {
 	finishWith(t, r, enum.EventRoutine, "report")
 	if len(r.app.Status().Deliveries) != 0 {
 		t.Fatal("a room with no chat got a delivery record")
+	}
+}
+
+func TestTransientlyUnavailableChannelRetriesThenSends(t *testing.T) {
+	r := newRig(t, link(t))
+	r.sender.up = false
+	ctx := context.Background()
+	finishWith(t, r, enum.EventUrgent, "report")
+	d := r.app.Status().Deliveries[0]
+	if d.State != DeliveryPending || d.Attempts != 1 || !d.NextAt.Equal(r.now.Add(30*time.Second)) || d.Reason == "" {
+		t.Fatalf("first transient attempt = %+v; want pending with a retry in 30s", d)
+	}
+	if len(r.sender.sent) != 0 {
+		t.Fatalf("an unavailable channel was sent to: %v", r.sender.sent)
+	}
+	r.sender.up = true
+	*r.now = d.NextAt
+	r.app.retryDeliveries(ctx)
+	d = r.app.Status().Deliveries[0]
+	if d.State != DeliverySent || d.Attempts != 2 || len(r.sender.sent) != 1 {
+		t.Fatalf("after reconnect = %+v sent %v; want one retry then sent", d, r.sender.sent)
+	}
+}
+
+func TestConcurrentDeliveryRetriesSendOnce(t *testing.T) {
+	r := newRig(t, link(t))
+	sender := newContendedSender()
+	r.app.sender = sender
+	ctx := context.Background()
+	finishWith(t, r, enum.EventUrgent, "report")
+	d := r.app.Status().Deliveries[0]
+	if d.State != DeliveryPending || d.Attempts != 1 {
+		t.Fatalf("initial unavailable attempt = %+v; want one pending retry", d)
+	}
+	sender.openGateConnected()
+	*r.now = d.NextAt
+
+	firstDone := make(chan struct{})
+	go func() {
+		r.app.retryDeliveries(ctx)
+		close(firstDone)
+	}()
+	select {
+	case <-sender.firstEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first retry never reached availability")
+	}
+	secondDone := make(chan struct{})
+	go func() {
+		r.app.retryDeliveries(ctx)
+		close(secondDone)
+	}()
+	// Give the second loop a bounded chance to race the first. With proper
+	// serialization it waits outside the retry scan; without it, this pause is
+	// what lets it reserve the same still-pending record.
+	time.Sleep(150 * time.Millisecond)
+	close(sender.releaseFirst)
+	for name, done := range map[string]chan struct{}{"first": firstDone, "second": secondDone} {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s retry did not finish", name)
+		}
+	}
+	sent, _ := sender.counts()
+	d = r.app.Status().Deliveries[0]
+	if sent != 1 || d.State != DeliverySent || d.Attempts != 2 {
+		t.Fatalf("sent %d delivery %+v; want exactly one send, state sent, attempts 2", sent, d)
 	}
 }
 

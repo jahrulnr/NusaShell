@@ -1,0 +1,6 @@
+{
+  "type": "res",
+  "status": 200,
+  "url": "http://127.0.0.1:43994/api/skill-proposals/sprop_fe_patch",
+  "body": "{\"id\":\"sprop_fe_patch\",\"op\":\"create\",\"kind\":\"method\",\"name\":\"fe-patch-proof\",\"target\":\"\",\"root\":\"nusashell\",\"level\":\"agent\",\"description\":\"Use when browser patch proof is complete\",\"file\":\"---\\nname: fe-patch-proof\\ndescription: Use when browser patch proof is complete\\n---\\n\\n## Steps\\n1. save exact bytes\\n2. accept with new digest\\n\",\"digest\":\"aa4f81882c9de07ef4a4e4b6eb7898e7fc01a2567fadd169c8234158a517267a\",\"evidence\":{\"kind\":\"quote\",\"quote\":\"owner asked twice\",\"date\":null},\"reason\":\"r\",\"open\":true,\"staleCause\":\"\",\"unreadable\":false}"
+}

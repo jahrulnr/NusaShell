@@ -57,6 +57,11 @@ type ConversationInfo struct {
 	MessageCount   int
 	ActiveCount    int
 	SealedSegments int
+	// BindingStatus is the server's health verdict for the stored binding.
+	// BindingFallback is the optional projection preview of the configured
+	// same-kind role that would cover an interactive send; nil means none.
+	BindingStatus   enum.BindingStatus
+	BindingFallback *valueobject.BindingFallbackPreview
 	// Terminal is the last turn's stored outcome: "completed", "failed",
 	// "interrupted", or empty when none was stored. A word outside those
 	// three cannot be read. It is room state, not a list lifecycle.

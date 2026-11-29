@@ -10,6 +10,7 @@ import (
 	appauth "github.com/jahrulnr/nusashell/application/auth"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	repoauth "github.com/jahrulnr/nusashell/infrastructure/repository/auth"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/infrastructure/service/password"
 	"github.com/jahrulnr/nusashell/migration"
@@ -55,6 +56,12 @@ func Password(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		printErr(stderr, err)
 		return 1
 	}
+	lease, err := AcquireStorageLease(&cfg, storagelease.RoleStorageCLI)
+	if err != nil {
+		printErr(stderr, err)
+		return 1
+	}
+	defer func() { _ = lease.Close() }()
 	ctx := context.Background()
 	db, err := store.Open(ctx, filepath.Join(cfg.Storage.Dir, "nusashell.db"), migration.Files)
 	if err != nil {

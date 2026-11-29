@@ -3597,12 +3597,14 @@ paths:
       description: |
         The whole `SKILL.md` accept would write, not a patch against the live
         file. `file` is those exact bytes and `digest` is their digest; accept
-        sends that digest back. `root` is `nusashell`. `level` is `agent` (a
-        create may still choose `user` on accept; a patch stays `agent`).
-        `target` is the skill a patch changes, and empty for a create.
-        When the renderer cannot produce the file, `unreadable` is true,
-        `file` and `digest` are omitted, and `unreadableCause` says why.
-        The answer never carries an empty `file`. Reading writes nothing.
+        (or a later edit's CAS) sends that digest back. After a successful
+        `PATCH`, this read shows the edited body. `root` is `nusashell`.
+        `level` is `agent` (a create may still choose `user` on accept; a
+        patch stays `agent`). `target` is the skill a patch changes, and
+        empty for a create. When the renderer cannot produce the file,
+        `unreadable` is true, `file` and `digest` are omitted, and
+        `unreadableCause` says why. The answer never carries an empty
+        `file`. Reading writes nothing.
       parameters:
         - name: id
           in: path
@@ -3629,18 +3631,86 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "500": { $ref: "#/components/responses/Internal" }
+    patch:
+      operationId: editSkillProposal
+      tags: [skills]
+      summary: Edit a pending proposal's SKILL.md before accepting
+      description: |
+        Replaces the pending proposal's whole `SKILL.md` with the owner's
+        exact bytes (exact-file lane). Body `{digest, file}`: `digest` is the
+        CAS token (`current_digest`); `file` is the full file bytes, not a
+        unified diff. The `SkillWriter` validates and digests those exact
+        bytes (`ValidateFile` / `DigestFile`) — no silent re-render;
+        frontmatter rules stay in the writer. Invalid input is `400` with
+        `detail` naming the field or line; the proposal is unchanged.
+
+        The store update is one CAS statement:
+        `WHERE id AND status='pending' AND current_digest=?`. Zero rows →
+        `409`, body unchanged. A successful edit stores `current_file` as
+        those exact bytes, updates `current_digest`, and refreshes the
+        structured `description` (and `body`) from the writer's parse so
+        list/read/budget stay honest. `skills.catalog_max_bytes` is
+        name+description catalog accounting (re-checked here); it is not a
+        whole-file cap. Body size stays the domain body rule.
+
+        A successful edit answers `200` with the GET read shape and the new
+        `digest`. Accept must send that digest. Edit does not change `op`,
+        `root`, `level`, `target`, or skill `name`; a disagreeing frontmatter
+        `name` is `400`. Description in frontmatter may change.
+
+        Unreadable proposals cannot be edited (`400`). A proposal that is not
+        pending answers `409` when the id was decided or retired, and `404`
+        when the id never existed. Routes stay mounted in every
+        `skills.improvement` mode (D-37).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: The proposal's id.
+        - name: workspace
+          in: query
+          schema: { type: string }
+          description: The workspace folder whose catalog the edit is judged against. Empty means no workspace root.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SkillEditBody" }
+      responses:
+        "200":
+          description: The proposal with the new file and digest.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SkillProposalRead" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: |
+            The body's `digest` no longer matches the pending body, or the
+            proposal is no longer pending (already decided or retired).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "500": { $ref: "#/components/responses/Internal" }
   /api/skill-proposals/{id}/decide:
     post:
       operationId: decideSkillProposal
       tags: [skills]
       summary: Accept or dismiss a proposal
       description: |
-        `accept` requires `digest` from the read, writes the skill file, then
-        records the decision and the ownership row in one transaction. A digest
-        that no longer matches the file that would be written answers `409`,
-        and the proposal stays pending. A create writes the file under the
-        nusashell root. A patch rewrites its target and keeps the agent level,
-        so `level` must be empty or `agent`.
+        `accept` requires `digest` matching the proposal's `current_digest`
+        under a pending precondition, writes those exact bytes
+        (`WriteFile` when edited, else `Write`/`Render`), then records the
+        decision and the ownership row in one transaction, storing immutable
+        `accepted_digest` on the proposal (beside `accepted_path` /
+        `accepted_level`). A CAS mismatch answers `409` and leaves the
+        proposal pending. When `accepted_digest ≠ original_digest`, history
+        marks the accept edited (see SkillDecision); those digests are never
+        joined from the ownership row. A create writes under the nusashell
+        root. A patch rewrites its target and keeps the agent level, so
+        `level` must be empty or `agent`.
 
         `dismiss` records the decision with the owner's `reason`, which is required
         and may not open with `superseded:`. A dismissal that closes a create whose
@@ -3706,9 +3776,11 @@ paths:
       description: |
         Decided proposals only, newest `decidedAt` first. Each row carries the
         decision (`accepted` or `dismissed`), when it closed, the dismiss
-        reason when one applies, the skill name and patch target, and the
-        accepted level. Reading writes nothing. Pending proposals stay on
-        `GET /api/skill-proposals`.
+        reason when one applies, the skill name and patch target, the
+        accepted level, and `edited` — true when accept wrote bytes that
+        differ from the proposal's original stored body, with
+        `originalDigest` and `acceptedDigest` then present. Reading writes
+        nothing. Pending proposals stay on `GET /api/skill-proposals`.
       parameters:
         - name: limit
           in: query
@@ -4086,7 +4158,7 @@ components:
             any write. An ownership-row move does not produce 409.
     SkillDecision:
       type: object
-      required: [id, decision, op, name, target, level, reason, decidedAt, createdAt]
+      required: [id, decision, op, name, target, level, reason, decidedAt, createdAt, edited]
       properties:
         id: { type: string }
         decision:
@@ -4105,6 +4177,22 @@ components:
         reason:
           type: string
           description: Dismiss reason, including a `superseded:` retirement. Empty on an accept.
+        edited:
+          type: boolean
+          description: |
+            True when `decision` is `accepted` and `accepted_digest` differs
+            from `original_digest` (an owner edit before accept). False on a
+            dismiss and on an accept of the original body.
+        originalDigest:
+          type: string
+          description: |
+            Proposal's immutable `original_digest` from admit. Present when
+            `edited` is true. Never read from the ownership row.
+        acceptedDigest:
+          type: string
+          description: |
+            Proposal's `accepted_digest` recorded at accept. Present when
+            `edited` is true. Never joined from `skill_ownership.digest`.
         decidedAt:
           type: string
           format: date-time
@@ -4205,6 +4293,26 @@ components:
         data:
           type: array
           items: { $ref: "#/components/schemas/SkillProposal" }
+    SkillEditBody:
+      type: object
+      required: [digest, file]
+      additionalProperties: false
+      properties:
+        digest:
+          type: string
+          description: |
+            CAS token: the proposal's `current_digest`. A mismatch is 409;
+            the stored body is unchanged (single-statement CAS).
+        file:
+          type: string
+          description: |
+            Full `SKILL.md` bytes after the owner's edit. Not a unified diff.
+            Empty is 400. Writer validates exact bytes (frontmatter, body
+            size via the domain body rule). `skills.catalog_max_bytes` is
+            name+description catalog accounting on the parsed description,
+            not a whole-file cap. Frontmatter must keep the proposal's
+            skill name; description may change; level/root/path are not
+            editable here.
     SkillDecideBody:
       type: object
       required: [action]
@@ -4214,7 +4322,9 @@ components:
           enum: [accept, dismiss]
         digest:
           type: string
-          description: Accept only. The digest from the proposal read. A mismatch is 409.
+          description: |
+            Accept only. The digest from the proposal read or from a successful
+            edit. A mismatch is 409.
         level:
           type: string
           enum: [user, agent]
@@ -4314,6 +4424,59 @@ components:
           description: Derived convenience — totalInputTokens + outputTokens.
       additionalProperties: false
 
+    BindingFallbackPreview:
+      type: object
+      description: |
+        Present on a conversation projection only when `bindingStatus` is
+        `missing_provider` or `missing_model`, a same-kind configured role is
+        Assigned and resolves, and the next interactive origin is unambiguous.
+        Rooms do not store birth origin: a room with any channel link omits
+        this preview (WebUI vs chat would otherwise guess wrong); a room with
+        no links may preview `models.threads`. Also omitted when fallback
+        would not run (wrong kind, role empty/missing, or `missing_agent`).
+        Not a promise automation or NusaBoss will fall back — those hard-fail.
+        Send-time origin still chooses the role; the transcript notice names it.
+      required: [role]
+      properties:
+        role:
+          type: string
+          enum: [threads, chat]
+          description: Which models.* leaf the preview names when origin is unambiguous (today only `threads` for link-free rooms).
+        agentId: { type: string, description: Present when the role names an agent. }
+        providerId: { type: string, description: Present when the role names a provider model. }
+        modelId: { type: string, description: Present with providerId. }
+    BindingFallbackNotice:
+      type: object
+      description: |
+        Present beside `userType: "system"` on a persisted user-role line that
+        records one turn which used binding fallback. Clients render from this
+        record, not by parsing `content`. Distinct from a failed turn — the
+        turn completed on the replacement binding.
+      required: [reason, role, from, to]
+      properties:
+        reason:
+          type: string
+          enum: [missing_provider, missing_model]
+          description: Why the stored binding was not used. Never `missing_agent` (no agent→provider fallback).
+        role:
+          type: string
+          enum: [threads, chat]
+          description: The models.* leaf that supplied the replacement.
+        from:
+          type: object
+          description: The dangling stored ids (owner intent). Empty fields omitted.
+          properties:
+            agentId: { type: string }
+            providerId: { type: string }
+            modelId: { type: string }
+        to:
+          type: object
+          description: What this turn actually ran.
+          required: []
+          properties:
+            agentId: { type: string }
+            providerId: { type: string }
+            modelId: { type: string }
     SystemEvent:
       type: object
       description: 'Present beside `userType: "event"` (and on a `turn.steer` frame that delivers one): the typed provenance of a system event. The body is the event detail; a client draws the event card from these fields, never from the text.'
@@ -4325,7 +4488,7 @@ components:
         title: { type: string, description: The event in one line. }
     BossStatus:
       type: object
-      required: [conversationId, workspace, heartbeat, incidents, deliveries]
+      required: [conversationId, workspace, heartbeat, incidents, deliveries, sources]
       properties:
         conversationId: { type: string, description: The NusaBoss room. }
         workspace: { type: string, description: The resolved folder NusaBoss works in (`boss.workspace`). }
@@ -4342,10 +4505,10 @@ components:
             nextAt: { type: string, format: date-time }
         incidents:
           type: array
-          description: Open incidents; one silent for an hour closes.
+          description: 'Open incidents, kept across restarts. One no sample refreshed for an hour (or two heartbeat intervals, if longer) closes. Sources include `disk`, `crash` (the host crash log) and `nusashell` (the previous process exited without shutting down).'
           items:
             type: object
-            required: [key, source, severity, title, since, lastSeen]
+            required: [key, source, severity, title, since, lastSeen, count]
             properties:
               key: { type: string }
               source: { type: string }
@@ -4353,9 +4516,10 @@ components:
               title: { type: string }
               since: { type: string, format: date-time }
               lastSeen: { type: string, format: date-time }
+              count: { type: integer, minimum: 1, description: Samples the incident absorbed. }
         deliveries:
           type: array
-          description: 'Recent report trips to linked chats, newest first. Held in memory: a restart forgets them. `pending` retries after 30s, 60s, 5m while the channel is not running, within 10 minutes; `unknown` is a send that errored and may have arrived, never replayed.'
+          description: 'Recent report trips to linked chats, newest first, kept across restarts. `pending` retries after 30s, 60s, 5m while the channel is not running, within 10 minutes of the report, and resumes after a restart inside that window; `sending` is an attempt in flight; `unknown` is a send that errored, or one the process died during, and may have arrived — never replayed.'
           items:
             type: object
             required: [messageId, chat, channel, state, attempts, createdAt]
@@ -4363,14 +4527,25 @@ components:
               messageId: { type: string }
               chat: { type: string }
               channel: { type: string }
-              state: { type: string, enum: [pending, sent, failed, unknown] }
+              state: { type: string, enum: [pending, sending, sent, failed, unknown] }
               attempts: { type: integer, minimum: 0 }
               reason: { type: string }
               createdAt: { type: string, format: date-time }
               nextAt: { type: string, format: date-time }
+        sources:
+          type: array
+          description: What NusaBoss watches without being asked, and whether it can. `limited` reads part of the source (for example, only the user's part of the systemd journal); `unavailable` cannot read it (no journal, or NusaShell runs in a container).
+          items:
+            type: object
+            required: [name, kind, state]
+            properties:
+              name: { type: string, example: systemd journal }
+              kind: { type: string, enum: [disk, crash] }
+              state: { type: string, enum: [watching, limited, unavailable] }
+              detail: { type: string }
     Conversation:
       type: object
-      required: [id, providerId, modelId, runtime, environment, usage, createdAt, updatedAt, messageCount, activeCount, sealedSegments, lifecycle]
+      required: [id, providerId, modelId, runtime, bindingStatus, environment, usage, createdAt, updatedAt, messageCount, activeCount, sealedSegments, lifecycle]
       properties:
         id: { type: string, example: "c_k4j9xm2p8q1vz7w0t6nb5r3yhd" }
         title:
@@ -4378,10 +4553,10 @@ components:
           description: Display title; derived from the first user line on a fresh room, settable via PATCH. May be empty.
         providerId:
           type: string
-          description: Bound provider id; empty when the conversation has never successfully bound.
+          description: Bound provider id; empty when the conversation has never successfully bound. Still written when `bindingStatus` is missing_*; the id is the owner's last intent.
         modelId:
           type: string
-          description: Model id within the provider's catalog (or the agent's model in an agent room); empty when unbound.
+          description: Model id within the provider's catalog (or the agent's model in an agent room); empty when unbound. Still written when missing.
         runtime:
           type: string
           enum: [harness, agent]
@@ -4390,9 +4565,22 @@ components:
             `runtime` and never infer the kind from `agentId` (B-107,
             D-17). Spawn's unadmitted row may show `none`; list and
             detail projections of a real room do not.
+        bindingStatus:
+          type: string
+          enum: [ok, missing_provider, missing_model, missing_agent]
+          description: |
+            Whether the stored binding still resolves. Always written on list
+            and detail (and on `conversation_list`). `ok` when unbound or when
+            the stored agent/provider+model is live. `missing_provider` /
+            `missing_model` for a harness room whose stored ids no longer
+            resolve; `missing_agent` when the agent is gone. Never invents a
+            kind switch: agent rooms do not become harness here. See
+            contract.md § Binding health (BL-35).
+        bindingFallback:
+          $ref: "#/components/schemas/BindingFallbackPreview"
         agentId:
           type: string
-          description: Bound agent id when `runtime` is `agent`. Omitted on a harness room. Not a substitute for `runtime`.
+          description: Bound agent id when `runtime` is `agent`. Omitted on a harness room. Not a substitute for `runtime`. Still written when `bindingStatus` is `missing_agent`.
         effort:
           type: string
           description: The reasoning effort the owner picked for the room; absent means the model's configured effort.
@@ -4536,7 +4724,9 @@ components:
         userType:
           type: string
           enum: [origin, system, compaction, relay, event]
-          description: 'Present on `role: "user"` messages only — `origin` is real user input, `system` is a synthetic user-role artifact (e.g. a compaction instruction), `compaction` is the checkpoint a fold writes, `relay` is a prompt another thread sent, `event` is a system event the harness delivered to NusaBoss.'
+          description: 'Present on `role: "user"` messages only — `origin` is real user input, `system` is a synthetic user-role artifact (compaction instruction, or a binding-fallback notice), `compaction` is the checkpoint a fold writes, `relay` is a prompt another thread sent, `event` is a system event the harness delivered to NusaBoss.'
+        bindingFallback:
+          $ref: "#/components/schemas/BindingFallbackNotice"
         relay:
           type: object
           description: 'Present beside `userType: "relay"` and nowhere else: who sent this prompt. The stored body is the sender''s text alone — a client renders the header from this record, never by parsing the message; the head is assembled at request time only.'

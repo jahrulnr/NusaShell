@@ -878,3 +878,52 @@ func TestSQLDeleteLearnedWritePhaseSurvivesCallerCancellation(t *testing.T) {
 		t.Fatalf("ownership after canceled caller = %v, want 404", err)
 	}
 }
+
+func TestProposalUpdateEditComparesTheDigestInOneStatement(t *testing.T) {
+	ctx := context.Background()
+	db := openSQL(t)
+	props := NewProposals(db)
+	p := sqlProposal(t, "sprop_sql_edit", "sql-edit")
+	if err := p.SetFileState("digest-original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := props.Add(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+
+	stored, err := props.Get(ctx, p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stored.EditFile("Use when writing sql-edit carefully", "## Steps\n1. read carefully\n2. write carefully", "edited exact file", "digest-edited"); err != nil {
+		t.Fatal(err)
+	}
+	if err := props.UpdateEdit(ctx, stored, "digest-original"); err != nil {
+		t.Fatalf("the current-digest edit: %v", err)
+	}
+	after, err := props.Get(ctx, p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.CurrentDigest() != "digest-edited" || after.CurrentFile() != "edited exact file" || after.Description() != "Use when writing sql-edit carefully" {
+		t.Fatalf("the edit did not round trip: digest %q file %q description %q", after.CurrentDigest(), after.CurrentFile(), after.Description())
+	}
+
+	stale, err := props.Get(ctx, p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.EditFile("Use when writing sql-edit again", "## Steps\n1. read again\n2. write again", "stale exact file", "digest-stale"); err != nil {
+		t.Fatal(err)
+	}
+	if err := props.UpdateEdit(ctx, stale, "digest-original"); apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("a stale digest answered %v, want 409", err)
+	}
+	unchanged, err := props.Get(ctx, p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.CurrentDigest() != "digest-edited" || unchanged.CurrentFile() != "edited exact file" {
+		t.Fatalf("the stale edit overwrote the row: digest %q file %q", unchanged.CurrentDigest(), unchanged.CurrentFile())
+	}
+}

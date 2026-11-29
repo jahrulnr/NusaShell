@@ -27,6 +27,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -86,7 +87,22 @@ const deliveryMaxAge = 10 * time.Minute
 
 // incidentStale closes an incident no sample has refreshed for this long: a
 // producer that stopped reporting a condition is taken to have seen it clear.
+// It is never shorter than two heartbeat intervals, so a routine incident
+// that waits for the next heartbeat is still open when it comes.
 const incidentStale = time.Hour
+
+// Crash policy: a process that crashes this often inside the window is in a
+// crash loop — urgent. The first read after a long downtime looks back at
+// most crashLookback.
+const (
+	crashLoopCount  = 3
+	crashLoopWindow = 10 * time.Minute
+	crashLookback   = 24 * time.Hour
+)
+
+// sameBoot is the tolerance for comparing two readings of the host's boot
+// time (Windows derives it from uptime, which drifts by milliseconds).
+const sameBoot = 2 * time.Minute
 
 // Disk thresholds: below either one, the data directory is about to stop
 // accepting writes — an urgent event. It resolves once free space is back
@@ -97,12 +113,22 @@ const (
 	diskUrgentPercent = 2.0
 )
 
-// Delivery states.
+// Delivery states. Sending is written before the send is made, so a process
+// that dies mid-send leaves a record that reads as unknown, never as one to
+// retry.
 const (
 	DeliveryPending = "pending"
+	DeliverySending = "sending"
 	DeliverySent    = "sent"
 	DeliveryFailed  = "failed"
 	DeliveryUnknown = "unknown"
+)
+
+// Watch states of a source.
+const (
+	SourceWatching    = "watching"
+	SourceLimited     = "limited"
+	SourceUnavailable = "unavailable"
 )
 
 // Heartbeat outcomes.
@@ -112,7 +138,8 @@ const (
 	HeartbeatFailed  = "failed"
 )
 
-// Delivery is one report's trip to one chat.
+// Delivery is what the web shows of one report's trip to one chat; the
+// stored record also holds the chat and the text.
 type Delivery struct {
 	MessageID string    `json:"messageId"`
 	Chat      string    `json:"chat"`
@@ -122,20 +149,18 @@ type Delivery struct {
 	Reason    string    `json:"reason,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	NextAt    time.Time `json:"nextAt,omitzero"`
-
-	chat valueobject.ChatRef
-	text string
 }
 
-// Incident is an open condition a source reported, keyed so repeated samples
-// update it instead of alerting again.
-type Incident struct {
-	Key      string             `json:"key"`
-	Source   string             `json:"source"`
-	Severity enum.EventSeverity `json:"severity"`
-	Title    string             `json:"title"`
-	Since    time.Time          `json:"since"`
-	LastSeen time.Time          `json:"lastSeen"`
+// Incident is an open condition a source reported.
+type Incident = drepo.BossIncident
+
+// Source is one thing NusaBoss watches without being asked, and whether it
+// can.
+type Source struct {
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	State  string `json:"state"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // Status is what the web shows about NusaBoss.
@@ -147,6 +172,7 @@ type Status struct {
 	Heartbeat      Heartbeat  `json:"heartbeat"`
 	Incidents      []Incident `json:"incidents"`
 	Deliveries     []Delivery `json:"deliveries"`
+	Sources        []Source   `json:"sources"`
 }
 
 // Heartbeat is the schedule's state.
@@ -169,18 +195,40 @@ type App struct {
 	alerts   Alerts
 	settings func() (config.BossConfig, error)
 	route    func() Route
+	state    drepo.BossStateRepository
+	crashes  dservice.HostCrashLog
+	bootTime func() (time.Time, error)
 	dataDir  string
 	log      *slog.Logger
 	now      func() time.Time
 	tick     time.Duration
 
+	// saveMu orders saves, so an older snapshot never lands after a newer.
+	saveMu sync.Mutex
+	// retryMu serializes delivery attempts: a due record must not be scanned
+	// by a second caller while the first availability check runs outside mu.
+	retryMu    sync.Mutex
 	mu         sync.Mutex
 	convID     string
 	wsError    string
 	beat       Heartbeat
 	interval   time.Duration
 	incidents  map[string]*Incident
-	deliveries []*Delivery
+	deliveries []*drepo.BossDelivery
+	run        drepo.BossRun
+	// restored is set once the saved state is loaded: nothing is saved
+	// before, so a start that never got that far cannot erase it.
+	restored bool
+	closed   bool
+	// unclean is the previous run's marker when that run did not shut down.
+	unclean *drepo.BossRun
+	// crashCursor is how far the host crash log was read; crashSeen holds
+	// the records at the cursor's edge, which a reread returns again.
+	crashCursor time.Time
+	crashSeen   map[string]time.Time
+	crashTimes  map[string][]time.Time
+	crashSource Source
+	diskSource  Source
 }
 
 // Route is a runtime binding: an agent, or a provider and model.
@@ -200,6 +248,14 @@ type Deps struct {
 	// Route is the owner's default for new threads (models.threads). An
 	// event turn on a room nobody bound yet runs on it, and binds it.
 	Route func() Route
+	// State keeps what must outlive the process: deliveries in flight,
+	// incidents, the heartbeat's last run, and the run marker.
+	State drepo.BossStateRepository
+	// Crashes reads the host's crash log; nil watches none.
+	Crashes dservice.HostCrashLog
+	// BootTime is when the host booted, to tell a host crash from a
+	// NusaShell crash; nil leaves them unsplit.
+	BootTime func() (time.Time, error)
 	// DataDir is the storage directory the disk probe watches.
 	DataDir string
 	Log     *slog.Logger
@@ -212,8 +268,9 @@ func New(d Deps) *App {
 		log = slog.Default()
 	}
 	return &App{rooms: d.Rooms, inbox: d.Inbox, runner: d.Runner, chats: d.Chats, sender: d.Sender, alerts: d.Alerts,
-		settings: d.Settings, route: d.Route, dataDir: d.DataDir, log: log.With("component", "boss"), now: time.Now, tick: time.Minute,
-		incidents: map[string]*Incident{}}
+		settings: d.Settings, route: d.Route, state: d.State, crashes: d.Crashes, bootTime: d.BootTime,
+		dataDir: d.DataDir, log: log.With("component", "boss"), now: time.Now, tick: time.Minute,
+		incidents: map[string]*Incident{}, crashSeen: map[string]time.Time{}, crashTimes: map[string][]time.Time{}}
 }
 
 // ConversationID is the resident room's id, "" before Ensure ran.
@@ -338,9 +395,11 @@ func (a *App) busy(id string) bool {
 	return a.runner.Busy(id) || a.inbox.TurnActive(id) || a.inbox.QueueDepth(id) > 0
 }
 
-// Start runs the loop until ctx ends: every tick it rebinds the workspace,
-// samples the disk, and fires the heartbeat when it is due.
+// Start restores the saved state and runs the loop until ctx ends: every
+// tick it rebinds the workspace, samples the disk, reads the host crash log,
+// retries deliveries, and fires the heartbeat when it is due.
 func (a *App) Start(ctx context.Context) {
+	a.restore(ctx)
 	go func() {
 		t := time.NewTicker(a.tick)
 		defer t.Stop()
@@ -355,10 +414,119 @@ func (a *App) Start(ctx context.Context) {
 	}()
 }
 
+// restore loads what the previous process left. A delivery it was sending
+// when it died may have arrived, so it is unknown; one that waited past its
+// maximum age failed. A run marker still set means that process never shut
+// down — the first tick reports it.
+func (a *App) restore(ctx context.Context) {
+	var st drepo.BossState
+	if a.state != nil {
+		loaded, err := a.state.Load(ctx)
+		if err != nil {
+			a.log.Warn("NusaBoss state could not be read; starting fresh", "error", err)
+		} else {
+			st = loaded
+		}
+	}
+	now := a.now()
+	boot := time.Time{}
+	if a.bootTime != nil {
+		boot, _ = a.bootTime()
+	}
+	a.mu.Lock()
+	a.beat.LastAt, a.beat.LastOutcome, a.beat.LastError = st.Heartbeat.LastAt, st.Heartbeat.LastOutcome, st.Heartbeat.LastError
+	for i := range st.Incidents {
+		in := st.Incidents[i]
+		a.incidents[in.Key] = &in
+	}
+	for _, d := range st.Deliveries {
+		switch {
+		case d.State == DeliverySending:
+			d.State, d.NextAt, d.Reason = DeliveryUnknown, time.Time{}, "NusaShell stopped while this report was being sent; it may or may not have arrived"
+		case d.State == DeliveryPending && now.Sub(d.CreatedAt) > deliveryMaxAge:
+			d.State, d.NextAt, d.Reason = DeliveryFailed, time.Time{}, "NusaShell was not running while the report could still be delivered"
+		}
+	}
+	a.deliveries = st.Deliveries
+	a.crashCursor = st.CrashCursor
+	if a.crashCursor.IsZero() {
+		// The first run ever reads nothing from before it.
+		a.crashCursor = now
+	} else if now.Sub(a.crashCursor) > crashLookback {
+		a.crashCursor = now.Add(-crashLookback)
+	}
+	if st.Run.Running {
+		prev := st.Run
+		a.unclean = &prev
+	}
+	a.run = drepo.BossRun{Running: true, PID: os.Getpid(), StartedAt: now, AliveAt: now, BootAt: boot}
+	a.restored = true
+	a.mu.Unlock()
+	a.save(ctx)
+}
+
+// Close marks a clean shutdown: the run marker is cleared, so the next start
+// does not read this exit as a crash. The loop stops changing state.
+func (a *App) Close(ctx context.Context) {
+	a.mu.Lock()
+	if a.closed || !a.restored {
+		a.mu.Unlock()
+		return
+	}
+	a.closed = true
+	a.run.Running = false
+	a.run.AliveAt = a.now()
+	a.mu.Unlock()
+	a.save(ctx)
+}
+
+// save writes the state as it is now. A failed save is logged: the state in
+// memory stays authoritative and the next save tries again.
+func (a *App) save(ctx context.Context) {
+	if a.state == nil {
+		return
+	}
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
+	a.mu.Lock()
+	if !a.restored {
+		a.mu.Unlock()
+		return
+	}
+	st := drepo.BossState{
+		Heartbeat:   drepo.BossHeartbeat{LastAt: a.beat.LastAt, LastOutcome: a.beat.LastOutcome, LastError: a.beat.LastError},
+		Incidents:   a.openIncidentsLocked(),
+		Run:         a.run,
+		CrashCursor: a.crashCursor,
+	}
+	for _, d := range a.deliveries {
+		c := *d
+		st.Deliveries = append(st.Deliveries, &c)
+	}
+	a.mu.Unlock()
+	if err := a.state.Save(ctx, st); err != nil {
+		a.log.Warn("NusaBoss state was not saved", "error", err)
+	}
+}
+
 func (a *App) step(ctx context.Context) {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	a.run.AliveAt = a.now()
+	unclean := a.unclean
+	a.unclean = nil
+	a.mu.Unlock()
+	if unclean != nil {
+		a.reportUnclean(ctx, *unclean)
+	}
 	a.syncWorkspace(ctx)
 	a.probeDisk(ctx)
+	a.readCrashes(ctx)
 	a.retryDeliveries(ctx)
+	defer a.save(ctx)
 	cfg, err := a.settings()
 	if err != nil {
 		return
@@ -374,13 +542,18 @@ func (a *App) step(ctx context.Context) {
 		return
 	}
 	if a.beat.NextAt.IsZero() || interval != a.interval {
-		// The first tick after start (or after a new interval) is one full
-		// interval away — a restart is not a reason to wake the assistant.
+		// The schedule runs from the last heartbeat, which survives a
+		// restart; none yet is one full interval away. A check missed while
+		// NusaShell was down runs a few ticks after start, once the rest of
+		// the server is up — a restart alone is not a reason to wake it.
 		from := a.beat.LastAt
 		if from.IsZero() {
 			from = now
 		}
 		a.beat.NextAt = from.Add(interval)
+		if grace := now.Add(3 * a.tick); a.beat.NextAt.Before(grace) {
+			a.beat.NextAt = grace
+		}
 		a.interval = interval
 	}
 	due := !now.Before(a.beat.NextAt)
@@ -416,6 +589,7 @@ func (a *App) Heartbeat(ctx context.Context) (string, error) {
 	if err != nil {
 		a.log.Warn("heartbeat failed", "error", err)
 	}
+	a.save(ctx)
 	return delivery, err
 }
 
@@ -428,6 +602,7 @@ func (a *App) heartbeatBody() string {
 	a.mu.Lock()
 	last := a.beat.LastAt
 	incidents := a.openIncidentsLocked()
+	sources := []Source{a.diskSource, a.crashSource}
 	a.mu.Unlock()
 	if !last.IsZero() {
 		b.WriteString("\nPrevious heartbeat: " + last.Format(time.RFC3339) + "\n")
@@ -438,7 +613,20 @@ func (a *App) heartbeatBody() string {
 	if len(incidents) > 0 {
 		b.WriteString("\nOpen incidents:\n")
 		for _, in := range incidents {
-			fmt.Fprintf(&b, "- [%s] %s (%s) since %s\n", in.Severity, in.Title, in.Key, in.Since.Format(time.RFC3339))
+			line := fmt.Sprintf("- [%s] %s (%s) since %s", in.Severity, in.Title, in.Key, in.Since.Format(time.RFC3339))
+			if in.Count > 1 {
+				line += fmt.Sprintf(", %d samples, last %s", in.Count, in.LastSeen.Format(time.RFC3339))
+			}
+			if !last.IsZero() && in.LastSeen.After(last) {
+				// A routine incident reaches NusaBoss here first.
+				line += " — new since the previous heartbeat"
+			}
+			b.WriteString(line + "\n")
+		}
+	}
+	for _, src := range sources {
+		if src.Kind != "" && src.State != SourceWatching {
+			fmt.Fprintf(&b, "\n%s is %s: %s\n", src.Name, src.State, src.Detail)
 		}
 	}
 	if infos, err := a.rooms.List(context.Background()); err == nil {
@@ -543,11 +731,23 @@ func (a *App) boundOrDefault(ctx context.Context, id string) bool {
 // delivers only the first sample of an incident or an escalation to urgent.
 // A repeated sample at the same severity updates the incident silently.
 func (a *App) Emit(ctx context.Context, ev valueobject.SystemEvent, body string) (string, error) {
+	fresh := a.note(ev)
+	a.save(ctx)
+	if !fresh {
+		return "coalesced", nil
+	}
+	return a.Deliver(ctx, ev, body)
+}
+
+// note records one sample of an incident and reports whether it is news: the
+// first sample, or an escalation to urgent. A sample after the incident went
+// stale opens it again.
+func (a *App) note(ev valueobject.SystemEvent) bool {
 	now := a.now()
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	in := a.incidents[ev.Key]
-	if in != nil && now.Sub(in.LastSeen) > incidentStale {
-		// Silent for so long that this sample is a new occurrence.
+	if in != nil && now.Sub(in.LastSeen) > a.staleAfterLocked() {
 		delete(a.incidents, ev.Key)
 		in = nil
 	}
@@ -557,25 +757,34 @@ func (a *App) Emit(ctx context.Context, ev valueobject.SystemEvent, body string)
 		a.incidents[ev.Key] = in
 	}
 	in.Severity, in.Title, in.LastSeen = ev.Severity, ev.Title, now
-	a.mu.Unlock()
-	if !fresh {
-		return "coalesced", nil
-	}
-	return a.Deliver(ctx, ev, body)
+	in.Count++
+	return fresh
 }
 
 // Resolve closes an incident; a later sample opens a new one.
 func (a *App) Resolve(key string) {
 	a.mu.Lock()
+	_, open := a.incidents[key]
 	delete(a.incidents, key)
 	a.mu.Unlock()
+	if open {
+		a.save(context.Background())
+	}
+}
+
+func (a *App) staleAfterLocked() time.Duration {
+	if twice := 2 * a.interval; twice > incidentStale {
+		return twice
+	}
+	return incidentStale
 }
 
 func (a *App) openIncidentsLocked() []Incident {
 	out := make([]Incident, 0, len(a.incidents))
 	now := a.now()
+	stale := a.staleAfterLocked()
 	for key, in := range a.incidents {
-		if now.Sub(in.LastSeen) > incidentStale {
+		if now.Sub(in.LastSeen) > stale {
 			delete(a.incidents, key)
 			continue
 		}
@@ -599,9 +808,16 @@ func (a *App) probeDisk(ctx context.Context) {
 	}
 	free, total, err := diskSpace(a.dataDir)
 	if err != nil || total == 0 {
+		a.mu.Lock()
+		a.diskSource = Source{Name: "Data disk", Kind: "disk", State: SourceUnavailable, Detail: "free space of " + a.dataDir + " cannot be read"}
+		a.mu.Unlock()
 		return
 	}
 	pct := 100 * float64(free) / float64(total)
+	a.mu.Lock()
+	a.diskSource = Source{Name: "Data disk", Kind: "disk", State: SourceWatching,
+		Detail: fmt.Sprintf("%s free of %s (%.0f%%) · %s", humanBytes(free), humanBytes(total), pct, a.dataDir)}
+	a.mu.Unlock()
 	const key = "disk.data"
 	low := free < diskUrgentBytes || pct < diskUrgentPercent
 	recovered := free >= 2*diskUrgentBytes && pct >= 2*diskUrgentPercent
@@ -678,10 +894,10 @@ func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, _
 		return
 	}
 	now := a.now()
-	var fresh []*Delivery
+	var fresh []*drepo.BossDelivery
 	for _, l := range links {
-		fresh = append(fresh, &Delivery{MessageID: reply.ID(), Chat: l.Display(), Channel: l.Chat().Channel(),
-			State: DeliveryPending, CreatedAt: now, NextAt: now, chat: l.Chat(), text: text})
+		fresh = append(fresh, &drepo.BossDelivery{MessageID: reply.ID(), Chat: l.Chat(), Display: l.Display(),
+			State: DeliveryPending, CreatedAt: now, NextAt: now, Text: text})
 	}
 	a.mu.Lock()
 	a.deliveries = append(a.deliveries, fresh...)
@@ -703,15 +919,20 @@ func firstLine(s string) string {
 // retryDeliveries makes every attempt that is due. A channel that is not
 // running sent nothing, so that attempt may retry on the ladder; a send that
 // errored may have reached the chat, so it is marked unknown and never
-// replayed. A record past its maximum age fails.
+// replayed. A record past its maximum age fails. The record reads "sending"
+// on disk before the send is made, so a crash mid-send is never retried.
 func (a *App) retryDeliveries(ctx context.Context) {
+	a.retryMu.Lock()
+	defer a.retryMu.Unlock()
 	now := a.now()
 	a.mu.Lock()
-	var due []*Delivery
+	var due []*drepo.BossDelivery
+	changed := false
 	for _, d := range a.deliveries {
 		if d.State != DeliveryPending || now.Before(d.NextAt) {
 			continue
 		}
+		changed = true
 		if now.Sub(d.CreatedAt) > deliveryMaxAge {
 			d.State, d.Reason, d.NextAt = DeliveryFailed, "the chat stayed unreachable for "+deliveryMaxAge.String(), time.Time{}
 			continue
@@ -721,34 +942,39 @@ func (a *App) retryDeliveries(ctx context.Context) {
 	}
 	a.mu.Unlock()
 	for _, d := range due {
-		if !a.sender.Available(d.channel()) {
+		channel := d.Chat.Channel()
+		if !a.sender.Available(channel) {
 			a.mu.Lock()
 			retry := d.Attempts - 1
 			if retry < len(retryDelays) && now.Add(retryDelays[retry]).Sub(d.CreatedAt) <= deliveryMaxAge {
 				d.NextAt = now.Add(retryDelays[retry])
-				d.Reason = d.Channel + " is not connected; retrying"
+				d.Reason = channel + " is not connected; retrying"
 			} else {
-				d.State, d.NextAt, d.Reason = DeliveryFailed, time.Time{}, d.Channel+" stayed unavailable"
+				d.State, d.NextAt, d.Reason = DeliveryFailed, time.Time{}, channel+" stayed unavailable"
 			}
 			a.mu.Unlock()
 			continue
 		}
+		a.mu.Lock()
+		d.State, d.NextAt, d.Reason = DeliverySending, time.Time{}, ""
+		a.mu.Unlock()
+		a.save(ctx)
 		sctx, cancel := context.WithTimeout(ctx, time.Minute)
-		err := a.sender.Send(sctx, d.chat, d.text)
+		err := a.sender.Send(sctx, d.Chat, d.Text)
 		cancel()
 		a.mu.Lock()
-		d.NextAt = time.Time{}
 		if err != nil {
 			d.State, d.Reason = DeliveryUnknown, "the send failed and may or may not have arrived: "+err.Error()
-			a.log.Warn("NusaBoss report delivery outcome unknown", "channel", d.Channel, "error", err)
+			a.log.Warn("NusaBoss report delivery outcome unknown", "channel", channel, "error", err)
 		} else {
 			d.State, d.Reason = DeliverySent, ""
 		}
 		a.mu.Unlock()
 	}
+	if changed {
+		a.save(ctx)
+	}
 }
-
-func (d *Delivery) channel() string { return d.chat.Channel() }
 
 // Status answers the state the web shows.
 func (a *App) Status() Status {
@@ -766,9 +992,16 @@ func (a *App) Status() Status {
 		}
 	}
 	out := Status{ConversationID: a.convID, Workspace: ws, WorkspaceError: a.wsError, Heartbeat: beat,
-		Incidents: a.openIncidentsLocked(), Deliveries: []Delivery{}}
+		Incidents: a.openIncidentsLocked(), Deliveries: []Delivery{}, Sources: []Source{}}
 	for i := len(a.deliveries) - 1; i >= 0; i-- {
-		out.Deliveries = append(out.Deliveries, *a.deliveries[i])
+		d := a.deliveries[i]
+		out.Deliveries = append(out.Deliveries, Delivery{MessageID: d.MessageID, Chat: d.Display, Channel: d.Chat.Channel(),
+			State: d.State, Attempts: d.Attempts, Reason: d.Reason, CreatedAt: d.CreatedAt, NextAt: d.NextAt})
+	}
+	for _, src := range []Source{a.diskSource, a.crashSource} {
+		if src.Kind != "" {
+			out.Sources = append(out.Sources, src)
+		}
 	}
 	return out
 }

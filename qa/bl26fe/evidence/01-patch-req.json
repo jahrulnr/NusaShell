@@ -1,0 +1,8 @@
+{
+  "sent": {
+    "digest": "b29b51f75e7ea198d3caf57195d3e9d8b370db6653428f1e5f096c9a0c592e6c",
+    "file": "---\nname: fe-patch-proof\ndescription: Use when browser patch proof is complete\n---\n\n## Steps\n1. save exact bytes\n2. accept with new digest\n"
+  },
+  "fileMatchesEditor": true,
+  "sha": "aa4f81882c9de07ef4a4e4b6eb7898e7fc01a2567fadd169c8234158a517267a"
+}

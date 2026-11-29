@@ -1,0 +1,31 @@
+fe-stale-demo
+
+New skill
+
+root nusashell · level agent · method
+
+What accepting writes
+
+119 bytes
+Save
+
+Unsaved changes.
+
+This proposal changed since you opened it. What you see is no longer what accepting would write.
+
+Read it again
+Keep my text
+
+Accepting writes this file and records the decision.
+
+Who may change it afterwards
+The loop (agent)
+You (user)
+
+owner asked twice
+
+The loop reads this before it proposes again.
+
+Reason
+Dismiss
+Close

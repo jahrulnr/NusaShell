@@ -1,14 +1,36 @@
 // NusaBoss: system events are drawn from their typed record, the quiet
-// all-clear is never a message, and the sidebar line leads with what needs
-// the owner.
-import './env.mjs';
-import { test } from 'node:test';
+// all-clear is never a message, the sidebar line leads with what needs
+// the owner, and a failed /api/boss read is an ErrorBlock — not a skeleton
+// forever.
+import { mockApi, sleep } from './env.mjs';
+import { installDOM, doc } from './dom.mjs';
+
+installDOM();
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { historyItems, isPrompt, isQuietReply, newTurn, applyFrame, turnEnds } from '../lib/turn.js';
+import { state } from '../lib/store.js';
+import { loadBoss } from '../lib/chat.js';
 import { bossLine } from '../components/sidebar.js';
-import { intervalLabel } from '../components/boss.js';
+import { BossStrip, intervalLabel } from '../components/boss.js';
 
 const event = { key: 'disk.data', source: 'disk', severity: 'urgent', title: 'Disk full' };
+
+const sampleBoss = {
+  conversationId: 'c_boss',
+  workspace: '/tmp/ws',
+  heartbeat: { on: true, interval: '30m0s' },
+  incidents: [],
+  deliveries: [],
+  sources: [],
+};
+
+beforeEach(() => {
+  state.boss = null;
+  state.bossLoad = { status: 'loading', error: null };
+  state.toasts = [];
+});
 
 test('an event line becomes an event item carrying its record, not a prompt', () => {
   const m = { id: 'm1', role: 'user', userType: 'event', event, content: 'detail', inputId: 'm1' };
@@ -50,4 +72,103 @@ test('the interval label reads like a person wrote it', () => {
   assert.equal(intervalLabel('30m0s'), '30m');
   assert.equal(intervalLabel('1h0m0s'), '1h');
   assert.equal(intervalLabel('1h30m0s'), '1h 30m');
+});
+
+test('a failed first /api/boss read is an error with a message, not a kept-null silence', async () => {
+  mockApi({ 'GET /api/boss': [500, { code: 'internal', detail: 'boss status unavailable' }] });
+  await loadBoss();
+  assert.equal(state.boss, null);
+  assert.equal(state.bossLoad.status, 'error');
+  assert.match(state.bossLoad.error, /boss status unavailable/);
+});
+
+test('Retry after a failed /api/boss read recovers when the next answer succeeds', async () => {
+  mockApi({ 'GET /api/boss': [500, { code: 'internal', detail: 'boss status unavailable' }] });
+  await loadBoss();
+  assert.equal(state.bossLoad.status, 'error');
+
+  mockApi({ 'GET /api/boss': sampleBoss });
+  await loadBoss();
+  assert.equal(state.bossLoad.status, 'ready');
+  assert.equal(state.bossLoad.error, null);
+  assert.equal(state.boss.conversationId, 'c_boss');
+});
+
+test('a failed refresh keeps the last good status (no error wipe)', async () => {
+  state.boss = sampleBoss;
+  state.bossLoad = { status: 'ready', error: null };
+  mockApi({ 'GET /api/boss': [500, { code: 'internal', detail: 'temporary' }] });
+  await loadBoss();
+  assert.equal(state.boss.conversationId, 'c_boss');
+  assert.equal(state.bossLoad.status, 'ready');
+  assert.equal(state.bossLoad.error, null);
+});
+
+test('loading is its own state before /api/boss answers', async () => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  mockApi({
+    'GET /api/boss': async () => {
+      await held;
+      return sampleBoss;
+    },
+  });
+  const pending = loadBoss();
+  await sleep(10);
+  assert.equal(state.boss, null);
+  assert.equal(state.bossLoad.status, 'loading');
+  assert.equal(state.bossLoad.error, null);
+  release();
+  await pending;
+  assert.equal(state.bossLoad.status, 'ready');
+  assert.equal(state.boss.conversationId, 'c_boss');
+});
+
+test('BossStrip shows ErrorBlock with Retry on a failed load, not a skeleton', async () => {
+  state.boss = null;
+  state.bossLoad = { status: 'error', error: 'boss status unavailable' };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BossStrip} room=${{ id: 'c_boss' }} />`, host);
+  await sleep(0);
+  assert.ok(host.querySelector('[role="alert"]'), 'ErrorBlock is role=alert');
+  assert.match(host.textContent, /Could not load NusaBoss/);
+  assert.match(host.textContent, /boss status unavailable/);
+  assert.ok([...host.querySelectorAll('button')].some((b) => /Retry/i.test(b.textContent)), 'Retry button');
+  assert.equal(host.querySelector('.skeleton'), null, 'no skeleton while errored');
+  render(null, host);
+  host.remove();
+});
+
+test('BossStrip shows a loading skeleton while the first read is in flight', async () => {
+  state.boss = null;
+  state.bossLoad = { status: 'loading', error: null };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BossStrip} room=${{ id: 'c_boss' }} />`, host);
+  await sleep(0);
+  assert.ok(host.querySelector('.skeleton'), 'skeleton while loading');
+  assert.equal(host.querySelector('[role="alert"]'), null, 'no ErrorBlock while loading');
+  render(null, host);
+  host.remove();
+});
+
+test('BossStrip Retry calls loadBoss and paints the strip when it succeeds', async () => {
+  state.boss = null;
+  state.bossLoad = { status: 'error', error: 'boss status unavailable' };
+  mockApi({ 'GET /api/boss': sampleBoss });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BossStrip} room=${{ id: 'c_boss', info: {} }} />`, host);
+  await sleep(0);
+  const retry = [...host.querySelectorAll('button')].find((b) => /Retry/i.test(b.textContent));
+  assert.ok(retry);
+  retry.click();
+  await sleep(40);
+  assert.equal(state.bossLoad.status, 'ready');
+  assert.equal(state.boss?.conversationId, 'c_boss');
+  assert.match(host.textContent, /Heartbeat/);
+  assert.equal(host.querySelector('[role="alert"]'), null);
+  render(null, host);
+  host.remove();
 });

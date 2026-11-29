@@ -72,6 +72,9 @@ type countedProposals struct {
 func (c *countedProposals) Add(ctx context.Context, p *aggregate.SkillProposal) error {
 	return decideProposals{c.w}.Add(ctx, p)
 }
+func (c *countedProposals) UpdateEdit(ctx context.Context, p *aggregate.SkillProposal, expectDigest string) error {
+	return decideProposals{c.w}.UpdateEdit(ctx, p, expectDigest)
+}
 func (c *countedProposals) Get(ctx context.Context, id string) (*aggregate.SkillProposal, error) {
 	return decideProposals{c.w}.Get(ctx, id)
 }

@@ -151,6 +151,9 @@ type messageRecord struct {
 	// Event is a system event's provenance on a line the harness delivered to
 	// the resident assistant. Its own record, never text inside Content.
 	Event *eventRecord `json:"event,omitempty"`
+	// BindingFallback is the routing provenance of one fallback notice. Its
+	// own record, never text inside Content.
+	BindingFallback *bindingFallbackRecord `json:"bindingFallback,omitempty"`
 	// InputID names the client request that submitted the message — a steer's
 	// requestId. Absent on every other message, and on records written before
 	// the field existed.
@@ -236,6 +239,7 @@ func encodeMessage(m entity.Message) messageRecord {
 		UserType:        m.UserType().String(),
 		Relay:           relayOf(m.Relay()),
 		Event:           eventOf(m.Event()),
+		BindingFallback: bindingFallbackOf(m),
 		InputID:         m.InputID(),
 		FinishReason:    m.FinishReason().String(),
 		CreatedAt:       m.CreatedAt(),
@@ -349,6 +353,21 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 	}
 	if r.Event != nil {
 		m.SetEvent(valueobject.NewSystemEvent(r.Event.Key, r.Event.Source, enum.EventSeverity(r.Event.Severity), r.Event.Title))
+	}
+	if r.BindingFallback != nil {
+		reason, ok := enum.ParseBindingStatus(r.BindingFallback.Reason)
+		if !ok || (reason != enum.BindingMissingProvider && reason != enum.BindingMissingModel) {
+			return entity.Message{}, fmt.Errorf("unknown bindingFallback reason %q", r.BindingFallback.Reason)
+		}
+		if r.BindingFallback.Role != "threads" && r.BindingFallback.Role != "chat" {
+			return entity.Message{}, fmt.Errorf("unknown bindingFallback role %q", r.BindingFallback.Role)
+		}
+		m.SetBindingFallback(valueobject.BindingFallbackNotice{
+			Reason: reason,
+			Role:   r.BindingFallback.Role,
+			From:   valueobject.BindingEndpoint{AgentID: r.BindingFallback.From.AgentID, ProviderID: r.BindingFallback.From.ProviderID, ModelID: r.BindingFallback.From.ModelID},
+			To:     valueobject.BindingEndpoint{AgentID: r.BindingFallback.To.AgentID, ProviderID: r.BindingFallback.To.ProviderID, ModelID: r.BindingFallback.To.ModelID},
+		})
 	}
 	if r.FinishReason != "" {
 		fr, ok := enum.ParseFinishReason(r.FinishReason)

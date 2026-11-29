@@ -158,6 +158,11 @@ export const api = {
   // level only when a create offers the choice.
   skillProposals: (workspace = '') => request('GET', '/api/skill-proposals' + q({ workspace })),
   skillProposal: (pid, workspace = '') => request('GET', `/api/skill-proposals/${id(pid)}` + q({ workspace })),
+  // editSkillProposal replaces the pending proposal's whole SKILL.md before
+  // accept. Body {digest, file}: digest is the CAS token; file is the exact
+  // bytes. A 200 answers with the read shape and the new digest accept must send.
+  editSkillProposal: (pid, { workspace = '', digest, file }) =>
+    request('PATCH', `/api/skill-proposals/${id(pid)}` + q({ workspace }), { body: { digest, file } }),
   decideSkillProposal: (pid, { workspace = '', action, reason, digest, level }) => {
     const body = { action };
     if (action === 'dismiss') body.reason = reason;

@@ -58,6 +58,7 @@ func copySkillProposal(p *aggregate.SkillProposal) (*aggregate.SkillProposal, er
 	if err := q.SetStored(p.Status(), p.AcceptedPath(), p.AcceptedLevel(), p.DismissReason(), p.CreatedAt(), p.DecidedAt(), p.DecidedOpen()); err != nil {
 		return nil, err
 	}
+	q.SetStoredFileState(p.OriginalDigest(), p.CurrentFile(), p.CurrentDigest(), p.AcceptedDigest())
 	return q, nil
 }
 
@@ -80,6 +81,19 @@ func (f *skillProposalStore) Add(_ context.Context, p *aggregate.SkillProposal) 
 		if q.Name() == p.Name() && q.Status() == enum.SkillProposalPending {
 			return apperror.New(apperror.StatusConflict, "a pending proposal for this skill already exists", nil)
 		}
+	}
+	c, err := copySkillProposal(p)
+	if err != nil {
+		return err
+	}
+	f.db.proposals[p.ID()] = c
+	return nil
+}
+
+func (f *skillProposalStore) UpdateEdit(_ context.Context, p *aggregate.SkillProposal, expectDigest string) error {
+	cur, ok := f.db.proposals[p.ID()]
+	if !ok || cur.Status() != enum.SkillProposalPending || cur.CurrentDigest() != expectDigest {
+		return apperror.New(apperror.StatusConflict, "the proposal changed since it was read", nil)
 	}
 	c, err := copySkillProposal(p)
 	if err != nil {
@@ -225,6 +239,9 @@ func (f *skillDecisionStore) Commit(_ context.Context, p *aggregate.SkillProposa
 	if stored.Status() != enum.SkillProposalPending {
 		return apperror.New(apperror.StatusConflict, "skill proposal "+p.ID()+" was already decided", nil)
 	}
+	if stored.CurrentDigest() != "" && stored.CurrentDigest() != p.CurrentDigest() {
+		return apperror.New(apperror.StatusConflict, "the proposal changed since it was read", nil)
+	}
 	switch p.Status() {
 	case enum.SkillProposalAccepted:
 		if row == nil {
@@ -320,6 +337,39 @@ func (f *skillWriter) Render(doc SkillDocument) (string, string, error) {
 func (f *skillWriter) Digest(doc SkillDocument) (string, error) {
 	_, digest, err := f.Render(doc)
 	return digest, err
+}
+
+func (f *skillWriter) ValidateFile(file string) (SkillDocument, string, error) {
+	parts := strings.SplitN(file, "\n", 3)
+	if len(parts) < 3 || parts[0] == "" || parts[1] == "" {
+		return SkillDocument{}, "", apperror.New(apperror.StatusBadRequest, "the skill file cannot be parsed", nil)
+	}
+	return SkillDocument{Name: parts[0], Description: parts[1], Body: parts[2]}, valueobject.SkillDigest(file), nil
+}
+
+func (f *skillWriter) DigestFile(file string) string { return valueobject.SkillDigest(file) }
+
+func (f *skillWriter) WriteFile(_ context.Context, root enum.SkillRoot, file string, expectDigest string) (SkillWritten, error) {
+	doc, digest, err := f.ValidateFile(file)
+	written := SkillWritten{}
+	if err != nil {
+		return written, err
+	}
+	written = SkillWritten{Path: string(root) + "/" + doc.Name + "/SKILL.md", Digest: digest}
+	key := skillKey(root, doc.Name)
+	cur, exists := f.db.files[key]
+	if exists && valueobject.SkillDigest(cur) == digest {
+		return written, nil
+	}
+	if expectDigest == "" {
+		if exists {
+			return written, apperror.New(apperror.StatusConflict, "the skill "+key+" already exists", nil)
+		}
+	} else if !exists || valueobject.SkillDigest(cur) != expectDigest {
+		return written, apperror.New(apperror.StatusConflict, "the skill "+key+" changed since it was read", nil)
+	}
+	f.db.files[key] = file
+	return written, nil
 }
 
 func (f *skillWriter) Archive(_ context.Context, root enum.SkillRoot, name, expectDigest string) error {

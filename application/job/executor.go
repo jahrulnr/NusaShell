@@ -29,6 +29,9 @@ type resolvedRoute struct {
 	model               entity.Model
 	svc                 dservice.TextModelService
 	providerID, modelID string
+	// fallback is set when this turn runs on a configured role while the
+	// room's stored binding stays untouched.
+	fallback *valueobject.BindingFallbackNotice
 }
 
 // turnExecutor is one runtime's resolution, execution, and session rescue.
@@ -68,7 +71,7 @@ func (harnessExec) refuse(effort *enum.Effort, upstream *string) error {
 func (harnessExec) rejectEnvironment(*aggregate.Conversation) error { return nil }
 
 func (harnessExec) resolve(ctx context.Context, d Deps, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, providerID, modelID string, opts *SendOptions) (resolvedRoute, error) {
-	prov, model, svc, err := d.resolveProvider(ctx, convID, conv, driver, providerID, modelID)
+	prov, model, svc, fallback, err := d.resolveHarnessWithFallback(ctx, convID, conv, driver, providerID, modelID, opts)
 	if err != nil {
 		return resolvedRoute{}, err
 	}
@@ -79,7 +82,7 @@ func (harnessExec) resolve(ctx context.Context, d Deps, convID string, conv *agg
 		opts.Effort = d.ThreadsEffort
 	}
 	useSelection(&model, conv, *opts, d.Config.PromptCacheTTL)
-	return resolvedRoute{prov: prov, model: model, svc: svc, providerID: prov.ID(), modelID: model.ID()}, nil
+	return resolvedRoute{prov: prov, model: model, svc: svc, providerID: prov.ID(), modelID: model.ID(), fallback: fallback}, nil
 }
 
 func (harnessExec) run(ctx context.Context, d Deps, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, user entity.Message, rt resolvedRoute, onEvent event.TurnEventHandler, box *SteeringInput, origin valueobject.TurnOrigin, _ string) error {
@@ -87,8 +90,10 @@ func (harnessExec) run(ctx context.Context, d Deps, convID string, conv *aggrega
 }
 
 func (harnessExec) commit(conv *aggregate.Conversation, rt resolvedRoute, opts SendOptions) {
-	conv.SetProviderID(rt.providerID)
-	conv.SetModelID(rt.modelID)
+	if rt.fallback == nil {
+		conv.SetProviderID(rt.providerID)
+		conv.SetModelID(rt.modelID)
+	}
 	rememberSelection(conv, opts)
 }
 
@@ -116,7 +121,7 @@ func (harnessExec) snapshot(conv *aggregate.Conversation, askedProvider, askedMo
 
 func (harnessExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conversation, driver EnvironmentDriver, sealed bool, _, _ string, onEvent event.TurnEventHandler) error {
 	convID := j.ConvID()
-	prov, model, svc, err := d.resolveProvider(ctx, convID, conv, driver, j.ProviderID, j.ModelID)
+	prov, model, svc, fallback, err := d.resolveHarnessWithFallback(ctx, convID, conv, driver, j.ProviderID, j.ModelID, &j.Opts)
 	if err != nil {
 		return err
 	}
@@ -153,18 +158,25 @@ func (harnessExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Co
 		return err
 	}
 	ctx = dservice.WithExtraFolders(ctx, extra)
+	if fallback != nil {
+		if err := d.appendBindingFallbackNotice(ctx, convID, conv, *fallback); err != nil {
+			return err
+		}
+	}
 	if err := d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, &j.steers, j.Opts.Origin); err != nil {
 		return err
 	}
-	conv.SetProviderID(providerID)
-	conv.SetModelID(modelID)
+	if fallback == nil {
+		conv.SetProviderID(providerID)
+		conv.SetModelID(modelID)
+	}
 	rememberSelection(conv, j.Opts)
 	return d.Convs.Save(ctx, conv)
 }
 
 func (harnessExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.Conversation, driver EnvironmentDriver, onEvent event.TurnEventHandler) error {
 	convID := j.ConvID()
-	prov, model, svc, err := d.resolveProvider(ctx, convID, conv, driver, j.ProviderID, j.ModelID)
+	prov, model, svc, fallback, err := d.resolveHarnessWithFallback(ctx, convID, conv, driver, j.ProviderID, j.ModelID, &j.Opts)
 	if err != nil {
 		return err
 	}
@@ -185,11 +197,18 @@ func (harnessExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregat
 		return err
 	}
 	ctx = dservice.WithExtraFolders(ctx, extra)
+	if fallback != nil {
+		if err := d.appendBindingFallbackNotice(ctx, convID, conv, *fallback); err != nil {
+			return err
+		}
+	}
 	if err := d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, &j.steers, j.Opts.Origin); err != nil {
 		return err
 	}
-	conv.SetProviderID(providerID)
-	conv.SetModelID(modelID)
+	if fallback == nil {
+		conv.SetProviderID(providerID)
+		conv.SetModelID(modelID)
+	}
 	rememberSelection(conv, j.Opts)
 	return d.Convs.Save(ctx, conv)
 }

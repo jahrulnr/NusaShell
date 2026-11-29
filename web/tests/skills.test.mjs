@@ -6,19 +6,21 @@ import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { ApiError } from '../lib/api.js';
-import { dismissToast, state } from '../lib/store.js';
+import { dismissToast, emit, state } from '../lib/store.js';
+import { ConfirmHost } from '../components/ui.js';
 import { Skills } from '../components/skills.js';
 import {
   ACCEPT_BODY, ACCEPT_BUDGET, ACCEPT_UNRECORDED, ACCEPT_WHO, ACCEPT_WRITES, ALREADY_DECIDED,
   DECIDED_EMPTY, DECIDED_FAILED, DECIDED_HEADING, DELETE_GONE, DELETE_UNKNOWN, DISMISS_CONFIRM_UNKNOWN,
   DISMISS_GONE, DISMISS_NOT_RECORDED, DISMISS_NOT_YET, DISMISS_READS, DISMISS_SUPERSEDED,
+  EDIT_DISCARD, EDIT_INVALID_TAIL, EDIT_KEEP, EDIT_NOT_PENDING, EDIT_SAVED, EDIT_STALE, EDIT_UNSAVED,
   LEFTOVER_ROW, MODE_NO_MODEL, MODE_READ_FAILED, MODE_SAVED, MODE_SENTENCE, MOVE_UNKNOWN,
   QUEUE_EMPTY, QUEUE_LOAD_FAILED, QUEUE_PAUSED, QUEUE_STILL_READING,
-  READ_AGAIN, READ_FAILED, READ_GONE, READ_UNREADABLE, SKILL_GONE, UNTRACKED_REASON,
+  READ_FAILED, READ_GONE, READ_UNREADABLE, SKILL_GONE, UNTRACKED_REASON,
   acceptWaitNote, acceptedNotice, decisionTitle, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deletedNotice,
   dismissClosedHelper, dismissDraft, dismissFailure, dismissSheetCopy, dismissedNotice, modeSentence, proposalCount,
   proposalNoLongerApplies, proposalReadLine, queueReadPhase, resetDismissDrafts, resetSkillsRoute, savedImprovement,
-  skillDeletable, skillLabel, skillMovable, skillMoveFailure, skillsRouteState, utilityAssigned, workspaceChoices,
+  skillDeletable, skillFileByteLabel, skillLabel, skillMovable, skillMoveFailure, skillsRouteState, utilityAssigned, workspaceChoices,
 } from '../lib/skills.js';
 
 installDOM();
@@ -54,6 +56,12 @@ const until = async (ok, message, ms = 1000) => {
 };
 
 const button = (root, text) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
+// rowControl is a collapsed proposal row's one control: the row button whose
+// accessible name is "Review <name>". A row never nests another control.
+const rowControl = (name) => {
+  const row = rowOf(name);
+  return row ? [...row.querySelectorAll('button')].find((el) => el.getAttribute('aria-label') === `Review ${name}`) : undefined;
+};
 const dialogButton = (text) => [...doc.querySelectorAll('dialog')].filter((d) => d.open)
   .flatMap((d) => [...d.querySelectorAll('button')]).find((el) => el.textContent.trim() === text);
 const submitMove = () => doc.querySelector('form').dispatchEvent(new Ev('submit', { bubbles: true }));
@@ -95,6 +103,7 @@ afterEach(() => {
   host = null;
   state.sidebarOpen = false;
   while (state.toasts[0]) dismissToast(state.toasts[0].id);
+  if (state.confirm) { state.confirm.resolve(false); state.confirm = null; }
   resetSkillsRoute();
   resetDismissDrafts();
   state.route = { view: 'home' };
@@ -103,7 +112,7 @@ afterEach(() => {
 function mount() {
   host = doc.createElement('div');
   doc.body.appendChild(host);
-  render(html`<${Skills} />`, host);
+  render(html`<${Skills} /><${ConfirmHost} />`, host);
   return host;
 }
 
@@ -135,6 +144,8 @@ test('the four labels, and a locked source stays locked', () => {
   assert.equal(utilityAssigned({ models: { utility: { model: 'm' } } }), true);
   assert.equal(utilityAssigned({ models: { utility: { model: '' } } }), false);
   assert.equal(decisionTitle({ decision: 'accepted', name: 'a' }), 'Accepted a');
+  assert.equal(decisionTitle({ decision: 'accepted', name: 'a', edited: true }), 'Accepted a · edited');
+  assert.equal(decisionTitle({ decision: 'accepted', name: 'a', edited: false }), 'Accepted a');
   assert.equal(decisionTitle({ decision: 'dismissed', name: 'b' }), 'Dismissed b');
   assert.equal(deleteConfirmTitle('x'), 'Delete x?');
   assert.match(deleteConfirmBody('x'), /file and the record of who may change it/);
@@ -563,10 +574,16 @@ const proposal = (over = {}) => ({
 
 const queueOf = () => doc.querySelector('[aria-label="Proposals"]');
 const typeReason = (text) => {
-  const field = doc.querySelector('textarea');
+  const field = doc.querySelector('textarea[id="dismiss-reason"]') || doc.querySelector('textarea');
   field.value = text;
   field.dispatchEvent(new Ev('input', { bubbles: true }));
 };
+const typeFile = (text) => {
+  const field = fileField();
+  field.value = text;
+  field.dispatchEvent(new Ev('input', { bubbles: true }));
+};
+const saveButton = () => button(panel(), 'Save');
 const submitDismiss = () => doc.querySelector('[id="skill-dismiss"]').dispatchEvent(new Ev('submit', { bubbles: true }));
 
 test('a queue read is quiet, then a skeleton, then a note, then Retry, then it gives up', () => {
@@ -607,6 +624,7 @@ test('an empty queue says nothing is waiting, and it has no dismiss and no accep
   mount();
   await until(() => queueOf()?.textContent.includes(QUEUE_EMPTY), 'the empty queue did not say so');
   assert.equal(queueOf().textContent.includes(DISMISS_READS), false, 'the open helper showed before a sheet, on an empty queue');
+  assert.equal(button(doc.body, 'Review'), undefined);
   assert.equal(button(doc.body, 'Dismiss'), undefined);
   assert.equal(button(doc.body, 'Accept'), undefined);
 });
@@ -659,10 +677,12 @@ test('a proposal that is not open shows its cause and can only be dismissed', as
   mount();
   await until(() => queueOf()?.textContent.includes('No longer applies: the owner moved it to Only you since it was proposed.'), 'the closed proposal did not give its cause');
   assert.equal(button(doc.body, 'Accept'), undefined, 'accept was offered');
-  assert.ok(button(rowOf('release-notes'), 'Dismiss'));
+  assert.ok(rowControl('release-notes'));
+  assert.equal(button(rowOf('release-notes'), 'Dismiss'), undefined, 'Dismiss was on the row instead of inside the panel');
   assert.equal(rowOf('fresh-idea').textContent.includes(DISMISS_READS), false, 'the open helper was on the row');
-  button(rowOf('release-notes'), 'Dismiss').click();
+  rowControl('release-notes').click();
   await until(() => doc.querySelector('textarea'), 'the dismiss sheet did not open');
+  assert.ok(button(panel() || doc.body, 'Dismiss'), 'Dismiss was missing inside the panel');
   const help = doc.querySelector('[id="dismiss-help"]').textContent;
   assert.equal(help, dismissClosedHelper('release-notes'));
   assert.equal(help.includes(DISMISS_READS), false);
@@ -679,7 +699,7 @@ test('an open proposal needs a reason, and a reason the loop reserves is reworde
   mount();
   await until(() => doc.body.textContent.includes(QUEUE_PAUSED), 'three open proposals did not pause the queue');
   await until(() => rowOf('fresh-idea')?.textContent.includes(LEFTOVER_ROW), 'a create whose file is already on disk did not say so');
-  button(rowOf('fresh-idea'), 'Dismiss').click();
+  rowControl('fresh-idea').click();
   await until(() => doc.querySelector('[id="dismiss-help"]')?.textContent === DISMISS_READS, 'the open sheet did not say the loop reads the reason');
   assert.match(doc.body.textContent, /Dismissing moves fresh-idea's file to the archive only if it is still exactly what the loop wrote/);
   const submit = doc.querySelector('button[type="submit"]');
@@ -706,8 +726,8 @@ test('a dismiss the server already recorded is finished, without an error', asyn
     },
   });
   mount();
-  await until(() => rowOf('fresh-idea') && button(rowOf('fresh-idea'), 'Dismiss'), 'the proposal was not listed');
-  button(rowOf('fresh-idea'), 'Dismiss').click();
+  await until(() => rowOf('fresh-idea') && rowControl('fresh-idea'), 'the proposal was not listed');
+  rowControl('fresh-idea').click();
   await until(() => doc.querySelector('textarea'), 'the sheet did not open');
   typeReason('already handled');
   await until(() => !doc.querySelector('button[type="submit"]').hasAttribute('disabled'), 'Dismiss stayed disabled');
@@ -733,8 +753,8 @@ test('a dismiss that gets no answer reloads, and a row that remains was not dism
     'POST /api/skill-proposals/': () => { throw new TypeError('Failed to fetch'); },
   });
   mount();
-  await until(() => rowOf('fresh-idea') && button(rowOf('fresh-idea'), 'Dismiss'), 'the proposal was not listed');
-  button(rowOf('fresh-idea'), 'Dismiss').click();
+  await until(() => rowOf('fresh-idea') && rowControl('fresh-idea'), 'the proposal was not listed');
+  rowControl('fresh-idea').click();
   await until(() => doc.querySelector('textarea'), 'the sheet did not open');
   typeReason('try this');
   await until(() => !doc.querySelector('button[type="submit"]').hasAttribute('disabled'), 'Dismiss stayed disabled');
@@ -747,7 +767,6 @@ test('a dismiss that gets no answer reloads, and a row that remains was not dism
   assert.equal(doc.querySelector('textarea').value, 'try this', 'the reason was cleared');
   assert.equal(state.toasts.some((t) => t.message?.startsWith('Dismissed')), false, 'a dismiss that did not land was confirmed');
 });
-
 test('a dismiss that gets no answer, and whose row is gone, was recorded', async () => {
   let reads = 0;
   let release;
@@ -762,8 +781,8 @@ test('a dismiss that gets no answer, and whose row is gone, was recorded', async
     'POST /api/skill-proposals/': () => { throw new TypeError('Failed to fetch'); },
   });
   mount();
-  await until(() => rowOf('fresh-idea') && button(rowOf('fresh-idea'), 'Dismiss'), 'the proposal was not listed');
-  button(rowOf('fresh-idea'), 'Dismiss').click();
+  await until(() => rowOf('fresh-idea') && rowControl('fresh-idea'), 'the proposal was not listed');
+  rowControl('fresh-idea').click();
   await until(() => doc.querySelector('textarea'), 'the sheet did not open');
   typeReason('try this');
   await until(() => !doc.querySelector('button[type="submit"]').hasAttribute('disabled'), 'Dismiss stayed disabled');
@@ -782,8 +801,8 @@ test('a lapsed session keeps the dismiss reason and opens the sheet again, witho
     'POST /api/skill-proposals/': [401, { code: 'unauthenticated', detail: 'sign in' }],
   });
   mount();
-  await until(() => rowOf('fresh-idea') && button(rowOf('fresh-idea'), 'Dismiss'), 'the proposal was not listed');
-  button(rowOf('fresh-idea'), 'Dismiss').click();
+  await until(() => rowOf('fresh-idea') && rowControl('fresh-idea'), 'the proposal was not listed');
+  rowControl('fresh-idea').click();
   await until(() => doc.querySelector('textarea'), 'the sheet did not open');
   typeReason('keep this');
   await until(() => !doc.querySelector('button[type="submit"]').hasAttribute('disabled'), 'Dismiss stayed disabled');
@@ -815,9 +834,17 @@ const routeProposals = (list, read) => (call) => (
 );
 const panel = () => doc.querySelector('[id="proposal-panel"]');
 const acceptButton = () => button(doc.body, 'Accept') || button(doc.body, 'Accepting…');
+const fileField = () => panel()?.querySelector('textarea[id="proposal-file"]');
+const fileHolds = (text) => {
+  const field = fileField();
+  if (!field) return false;
+  // Stub DOM: Preact keeps the controlled value on the attribute; a browser
+  // keeps it on the property. Either one is the bytes on screen.
+  return field.value === text || field.getAttribute('value') === text;
+};
 const openRow = async (name = 'fresh-idea') => {
-  await until(() => rowOf(name) && button(rowOf(name), 'Dismiss'), 'the proposal was not listed');
-  button(rowOf(name), 'Dismiss').click();
+  await until(() => rowOf(name) && rowControl(name), 'the proposal was not listed');
+  rowControl(name).click();
 };
 
 test('the proposal read uses the queue clock and names the accept outcome', () => {
@@ -845,25 +872,28 @@ test('Accept is absent until the whole file is on screen, then a create can choo
     'POST /api/skill-proposals/': () => { rows = []; decided = true; return [204, null]; },
   });
   mount();
-  await until(() => rowOf('fresh-idea') && button(rowOf('fresh-idea'), 'Dismiss'), 'the proposal was not listed');
+  await until(() => rowOf('fresh-idea') && rowControl('fresh-idea'), 'the proposal was not listed');
   assert.equal(acceptButton(), undefined, 'Accept was on the row');
-  button(rowOf('fresh-idea'), 'Dismiss').click();
+  assert.equal(button(rowOf('fresh-idea'), 'Dismiss'), undefined, 'Dismiss opened the panel from the row');
+  rowControl('fresh-idea').click();
   await until(() => doc.querySelector('textarea'), 'the panel did not open');
   assert.equal(acceptButton(), undefined, 'Accept was offered before the file');
   assert.equal(doc.body.textContent.includes(FILE), false);
   release();
-  await until(() => acceptButton(), 'Accept did not appear with the file');
-  assert.equal(doc.body.textContent.includes(FILE), true, 'the file was not on screen with Accept');
+  await until(() => acceptButton() && fileHolds(FILE), 'Accept did not appear with the file');
   assert.equal(doc.body.textContent.includes(ACCEPT_BODY), true);
   assert.equal(doc.body.textContent.includes(ACCEPT_WRITES), true);
   assert.equal(doc.body.textContent.includes('New skill'), true);
+  // Header level is fixed from the proposal; the accept radio chooses who
+  // may change it afterwards and does not rewrite the header.
   assert.equal(doc.body.textContent.includes('root nusashell · level agent · method'), true);
   assert.equal(doc.body.textContent.includes(ACCEPT_WHO), true);
   assert.equal(doc.body.textContent.includes('The loop (agent)'), true);
   assert.equal(doc.querySelector('input[value="agent"]').hasAttribute('checked'), true, 'the loop was not the preselected choice');
-  assert.equal(doc.querySelector('pre')?.getAttribute('tabindex'), '0', 'the file block cannot be scrolled from the keyboard');
+  assert.ok(fileField(), 'the editable file was missing');
   doc.querySelector('input[value="user"]').dispatchEvent(new Ev('change', { bubbles: true }));
-  await until(() => doc.body.textContent.includes('root nusashell · level user · method'), 'the header did not follow the choice');
+  await until(() => doc.querySelector('input[value="user"]').hasAttribute('checked'), 'the level choice did not stick');
+  assert.equal(doc.body.textContent.includes('root nusashell · level agent · method'), true, 'the header must stay the proposal level');
   acceptButton().click();
   await until(() => calls.some((call) => call.method === 'POST'), 'accept was not sent');
   assert.deepEqual(calls.find((call) => call.method === 'POST').body, { action: 'accept', digest: 'dig-1', level: 'user' });
@@ -892,9 +922,8 @@ test('a patch accept sends the digest and no level choice', async () => {
   await until(() => state.toasts[0]?.message === acceptedNotice('fresh-idea', 'agent'), 'the toast did not keep the loop as the one who may change it');
 });
 
-test('a rejected accept keeps the row, says why, and will not send the digest again until the file is back', async () => {
+test('a rejected accept keeps the text, blocks Accept, and Read it again restores a fresh digest', async () => {
   let reads = 0;
-  let release;
   let posts = 0;
   const rows = [proposal()];
   skillsApi({
@@ -904,7 +933,7 @@ test('a rejected accept keeps the row, says why, and will not send the digest ag
       () => {
         reads += 1;
         if (reads === 1) return readDoc({ file: 'ONE\n', digest: 'dig-1' });
-        return new Promise((resolve) => { release = () => resolve(readDoc({ file: 'TWO\n', digest: 'dig-2' })); });
+        return readDoc({ file: 'TWO\n', digest: 'dig-2' });
       },
     ),
     'POST /api/skill-proposals/': (call) => {
@@ -917,15 +946,15 @@ test('a rejected accept keeps the row, says why, and will not send the digest ag
   });
   mount();
   await openRow();
-  await until(() => doc.body.textContent.includes('ONE\n') && acceptButton(), 'the first file was not shown');
+  await until(() => fileHolds('ONE\n') && acceptButton(), 'the first file was not shown');
   acceptButton().click();
-  await until(() => doc.body.textContent.includes('the digest no longer matches'), 'the server sentence was dropped');
-  await until(() => doc.body.textContent.includes(READ_AGAIN), 'the panel did not say to read it again');
+  await until(() => doc.body.textContent.includes(EDIT_STALE), 'the stale sentence was missing');
   assert.equal(acceptButton(), undefined, 'Accept stayed up on a digest the owner has not seen');
-  assert.equal(doc.body.textContent.includes('ONE\n'), true, 'the file the owner already read was taken away');
+  assert.equal(fileHolds('ONE\n'), true, 'the file the owner already read was taken away');
+  assert.ok(button(panel(), 'Read it again'), 'Read it again was missing');
   assert.ok(rowOf('fresh-idea'), 'the row left on a 409');
-  release();
-  await until(() => doc.body.textContent.includes('TWO\n') && acceptButton(), 'Accept did not return with the new file');
+  button(panel(), 'Read it again').click();
+  await until(() => fileHolds('TWO\n') && acceptButton(), 'Accept did not return with the new file');
   acceptButton().click();
   await until(() => state.toasts[0]?.message === acceptedNotice('fresh-idea', 'agent'), 'the second accept was not recorded');
 });
@@ -942,7 +971,7 @@ test('a budget conflict shows the overage number and leaves the proposal', async
   acceptButton().click();
   await until(() => doc.body.textContent.includes('1234'), 'the overage number was not shown');
   assert.equal(doc.body.textContent.includes(ACCEPT_BUDGET), true);
-  assert.equal(doc.body.textContent.includes(FILE), true, 'the file left the screen');
+  assert.equal(fileHolds(FILE), true, 'the file left the screen');
   assert.ok(acceptButton(), 'Accept was removed after nothing was written');
   assert.ok(rowOf('fresh-idea'), 'the row left');
 });
@@ -958,7 +987,7 @@ test('a written file whose decision was not recorded stays open so Accept can fi
   await until(() => acceptButton(), 'Accept did not appear');
   acceptButton().click();
   await until(() => doc.body.textContent.includes(ACCEPT_UNRECORDED), 'the panel did not say the file was written');
-  assert.equal(doc.body.textContent.includes(FILE), true, 'the body the owner read was taken away');
+  assert.equal(fileHolds(FILE), true, 'the body the owner read was taken away');
   assert.ok(acceptButton(), 'Accept was gone, so the decision cannot be finished');
   assert.ok(rowOf('fresh-idea'));
   assert.equal(state.toasts.some((t) => t.message?.startsWith('Accepted')), false);
@@ -1024,14 +1053,14 @@ test('Escape closes the panel and returns focus to the row', async () => {
     'GET /api/skill-proposals': routeProposals({ data: [proposal()] }, readDoc()),
   });
   mount();
-  await openRow();
-  const opener = button(rowOf('fresh-idea'), 'Dismiss');
+  await until(() => rowOf('fresh-idea') && rowControl('fresh-idea'), 'the proposal was not listed');
+  rowControl('fresh-idea').click();
   await until(() => panel() && doc.activeElement === panel(), 'focus did not move into the panel');
   const ev = new Ev('keydown');
   ev.key = 'Escape';
   doc.dispatchEvent(ev);
   await until(() => !panel(), 'Escape left the panel open');
-  assert.equal(doc.activeElement, opener, 'focus did not return to the row');
+  await until(() => doc.activeElement === rowControl('fresh-idea'), 'focus did not return to the row');
 });
 
 test('a failed read says why and Retry reads it again', async () => {
@@ -1053,7 +1082,7 @@ test('a failed read says why and Retry reads it again', async () => {
   assert.equal(doc.body.textContent.includes('the renderer did not answer'), true);
   assert.equal(acceptButton(), undefined);
   button(panel(), 'Retry').click();
-  await until(() => acceptButton() && doc.body.textContent.includes(FILE), 'Retry did not show the file');
+  await until(() => acceptButton() && fileHolds(FILE), 'Retry did not show the file');
 });
 
 test('a slow read shows the skeleton and no Accept', async () => {
@@ -1068,21 +1097,20 @@ test('a slow read shows the skeleton and no Accept', async () => {
   assert.equal(doc.body.textContent.includes(FILE), false);
 });
 
-test('a proposal that is no longer open says so and offers Dismiss only', async () => {
+test('a proposal that is no longer open closes the editor and names that it is not waiting', async () => {
   skillsApi({
     'GET /api/skills': page([]),
     'GET /api/skill-proposals': routeProposals(
       { data: [proposal()] },
       [409, { code: 'conflict', detail: 'the target moved' }],
     ),
+    'GET /api/skill-decisions': { data: [] },
   });
   mount();
   await openRow();
-  await until(() => doc.body.textContent.includes('No longer applies: the target moved'), 'the stale read was not shown');
+  await until(() => !panel(), 'the editor stayed open for a proposal that is no longer waiting');
+  await until(() => state.toasts.some((t) => t.message === EDIT_NOT_PENDING), 'the not-pending sentence was missing');
   assert.equal(acceptButton(), undefined, 'Accept was offered for a proposal that is no longer open');
-  assert.equal(doc.body.textContent.includes(FILE), false);
-  assert.ok(doc.querySelector('textarea'), 'Dismiss was removed');
-  assert.ok(rowOf('fresh-idea'), 'the row left the queue');
 });
 
 test('the mode strip shows the saved value, its sentence, and the restart line', async () => {
@@ -1260,8 +1288,9 @@ test('Decided shows newest-first rows, empty, and never the empty sentence on er
     'GET /api/skills': page([]),
     'GET /api/skill-decisions': {
       data: [
-        { id: '1', decision: 'accepted', op: 'create', name: 'new-one', target: '', level: 'agent', reason: '', decidedAt: '2026-11-28T12:00:00Z', createdAt: '2026-11-28T11:00:00Z' },
-        { id: '2', decision: 'dismissed', op: 'patch', name: 'old-one', target: 'old-one', level: '', reason: 'not useful', decidedAt: '2026-11-27T12:00:00Z', createdAt: '2026-11-27T11:00:00Z' },
+        { id: '1', decision: 'accepted', op: 'create', name: 'new-one', target: '', level: 'agent', reason: '', edited: false, decidedAt: '2026-11-28T12:00:00Z', createdAt: '2026-11-28T11:00:00Z' },
+        { id: '2', decision: 'dismissed', op: 'patch', name: 'old-one', target: 'old-one', level: '', reason: 'not useful', edited: false, decidedAt: '2026-11-27T12:00:00Z', createdAt: '2026-11-27T11:00:00Z' },
+        { id: '3', decision: 'accepted', op: 'create', name: 'tweaked', target: '', level: 'user', reason: '', edited: true, decidedAt: '2026-11-26T12:00:00Z', createdAt: '2026-11-26T11:00:00Z' },
       ],
     },
   });
@@ -1269,9 +1298,10 @@ test('Decided shows newest-first rows, empty, and never the empty sentence on er
   await until(() => doc.body.textContent.includes('Accepted new-one'), 'decided rows missing');
   assert.match(doc.body.textContent, /Dismissed old-one/);
   assert.match(doc.body.textContent, /not useful/);
+  assert.match(doc.body.textContent, /Accepted tweaked · edited/);
   assert.match(doc.body.textContent, /The most recent decisions/);
   const titles = [...doc.querySelectorAll('section[aria-label="Decided"] li .font-medium')].map((el) => el.textContent);
-  assert.deepEqual(titles, ['Accepted new-one', 'Dismissed old-one']);
+  assert.deepEqual(titles, ['Accepted new-one', 'Dismissed old-one', 'Accepted tweaked · edited']);
 
   render(null, host);
   skillsApi({
@@ -1290,4 +1320,260 @@ test('Decided shows newest-first rows, empty, and never the empty sentence on er
   await until(() => doc.body.textContent.includes(DECIDED_FAILED), 'error missing');
   assert.equal(doc.body.textContent.includes(DECIDED_EMPTY), false, 'empty sentence appeared on a failed read');
   assert.match(doc.body.textContent, /store down/);
+});
+
+test('editing a proposal saves the exact bytes and Accept sends the new digest', async () => {
+  const edited = '---\nname: fresh-idea\ndescription: tweaked\n---\nbody\n';
+  let current = readDoc();
+  const rows = [proposal()];
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals(
+      () => ({ data: rows }),
+      () => current,
+    ),
+    'PATCH /api/skill-proposals/': (call) => {
+      assert.deepEqual(call.body, { digest: 'dig-1', file: edited });
+      current = readDoc({ file: edited, digest: 'dig-edit' });
+      return current;
+    },
+    'POST /api/skill-proposals/': (call) => {
+      assert.deepEqual(call.body, { action: 'accept', digest: 'dig-edit', level: 'agent' });
+      rows.length = 0;
+      return [204, null];
+    },
+  });
+  mount();
+  await openRow();
+  await until(() => fileHolds(FILE) && acceptButton(), 'the file was not shown');
+  assert.equal(doc.body.textContent.includes(skillFileByteLabel(FILE)), true, 'the byte count was missing');
+  assert.ok(saveButton()?.hasAttribute('disabled'), 'Save was offered for unchanged bytes');
+  typeFile(edited);
+  await until(() => doc.body.textContent.includes(EDIT_UNSAVED), 'the unsaved sentence was missing');
+  assert.equal(acceptButton(), undefined, 'Accept stayed up with unsaved changes');
+  assert.equal(saveButton()?.hasAttribute('disabled'), false, 'Save stayed disabled while dirty');
+  saveButton().click();
+  await until(() => doc.body.textContent.includes(EDIT_SAVED), 'the saved sentence was missing');
+  await until(() => acceptButton(), 'Accept did not return after save');
+  assert.equal(fileHolds(edited), true);
+  acceptButton().click();
+  await until(() => state.toasts[0]?.message === acceptedNotice('fresh-idea', 'agent'), 'accept did not use the edited digest');
+});
+
+test('an invalid save keeps the edited text and leaves the proposal unchanged', async () => {
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals({ data: [proposal()] }, readDoc()),
+    'PATCH /api/skill-proposals/': [400, { code: 'invalid_argument', detail: 'frontmatter name must match the skill' }],
+  });
+  mount();
+  await openRow();
+  await until(() => fileHolds(FILE), 'the file was not shown');
+  const broken = '---\nname: other\n---\n';
+  typeFile(broken);
+  await until(() => doc.body.textContent.includes(EDIT_UNSAVED) && !saveButton()?.hasAttribute('disabled'), 'Save stayed disabled');
+  saveButton().click();
+  await until(() => doc.body.textContent.includes('frontmatter name must match the skill'), 'the server sentence was missing');
+  assert.equal(doc.body.textContent.includes(EDIT_INVALID_TAIL), true);
+  assert.equal(fileHolds(broken), true, 'the edited text was cleared');
+  assert.equal(doc.body.textContent.includes(EDIT_SAVED), false);
+  assert.equal(acceptButton(), undefined, 'Accept was offered after a failed save');
+});
+
+test('a stale save offers Read it again and Keep my text without overwriting the draft', async () => {
+  let reads = 0;
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals(
+      { data: [proposal()] },
+      () => {
+        reads += 1;
+        if (reads === 1) return readDoc({ file: 'ONE\n', digest: 'dig-1' });
+        return readDoc({ file: 'SERVER\n', digest: 'dig-2' });
+      },
+    ),
+    'PATCH /api/skill-proposals/': [409, { code: 'conflict', detail: 'the digest no longer matches' }],
+  });
+  mount();
+  await openRow();
+  await until(() => fileHolds('ONE\n'), 'the file was not shown');
+  typeFile('MINE\n');
+  await until(() => doc.body.textContent.includes(EDIT_UNSAVED) && !saveButton()?.hasAttribute('disabled'), 'Save stayed disabled');
+  saveButton().click();
+  await until(() => doc.body.textContent.includes(EDIT_STALE), 'the stale sentence was missing');
+  assert.equal(fileHolds('MINE\n'), true, 'a stale save overwrote the owner text');
+  assert.ok(button(panel(), 'Read it again'));
+  assert.ok(button(panel(), 'Keep my text'));
+  assert.equal(acceptButton(), undefined);
+  button(panel(), 'Keep my text').click();
+  assert.equal(fileHolds('MINE\n'), true);
+  assert.equal(acceptButton(), undefined, 'Keep my text unblocked Accept');
+  button(panel(), 'Read it again').click();
+  // Dirty Read it again asks once before replacing.
+  await until(() => state.confirm?.confirm === 'Read it again' || dialogButton('Read it again'), 'the reread confirm did not open');
+  if (state.confirm) { state.confirm.resolve(true); state.confirm = null; emit(); }
+  else dialogButton('Read it again').click();
+  await until(() => fileHolds('SERVER\n') && acceptButton(), 'Read it again did not restore the server bytes');
+});
+
+test('closing with unsaved changes asks once, and Discard restores the last saved bytes', async () => {
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals({ data: [proposal()] }, readDoc()),
+  });
+  mount();
+  await openRow();
+  await until(() => fileHolds(FILE), 'the file was not shown');
+  typeFile('draft-only\n');
+  await until(() => doc.body.textContent.includes(EDIT_UNSAVED), 'dirty state missing');
+  button(panel(), 'Close').click();
+  await until(() => dialogButton(EDIT_KEEP), 'the discard dialog did not open');
+  dialogButton(EDIT_KEEP).click();
+  await until(() => !dialogButton(EDIT_KEEP) && panel() && fileHolds('draft-only\n'), 'Keep editing closed the panel');
+  button(panel(), 'Close').click();
+  await until(() => dialogButton(EDIT_DISCARD), 'Discard was missing');
+  dialogButton(EDIT_DISCARD).click();
+  await until(() => fileHolds(FILE) && !doc.body.textContent.includes(EDIT_UNSAVED), 'Discard did not restore the baseline');
+  assert.ok(panel(), 'Discard closed the panel');
+});
+
+test('a proposal decided elsewhere names the outcome when history has it', async () => {
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals(
+      { data: [proposal()] },
+      [409, { code: 'conflict', detail: 'already decided' }],
+    ),
+    'GET /api/skill-decisions': {
+      data: [{ id: 'sprop_open', decision: 'accepted', op: 'create', name: 'fresh-idea', target: '', level: 'agent', reason: '', edited: false, decidedAt: '2026-11-28T12:00:00Z', createdAt: '2026-11-28T11:00:00Z' }],
+    },
+  });
+  mount();
+  await openRow();
+  await until(() => !panel(), 'the editor stayed open');
+  await until(() => state.toasts.some((t) => t.message === 'It was accepted'), 'the accepted outcome was not named');
+});
+
+test('Dismiss refreshes the Decided list without a remount', async () => {
+  let rows = [proposal()];
+  let decisions = [];
+  let decisionReads = 0;
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals(() => ({ data: rows }), readDoc()),
+    'GET /api/skill-decisions': () => {
+      decisionReads += 1;
+      return { data: decisions };
+    },
+    'POST /api/skill-proposals/': () => {
+      rows = [];
+      decisions = [{
+        id: 'sprop_open', decision: 'dismissed', op: 'create', name: 'fresh-idea',
+        target: '', level: 'agent', reason: 'not useful', edited: false,
+        decidedAt: '2026-11-29T12:00:00Z', createdAt: '2026-11-28T11:00:00Z',
+      }];
+      return [204, null];
+    },
+  });
+  mount();
+  await until(() => decisionReads >= 1 && doc.body.textContent.includes(DECIDED_EMPTY), 'Decided did not start empty');
+  const readsBefore = decisionReads;
+  await openRow();
+  await until(() => doc.querySelector('textarea[id="dismiss-reason"]'), 'the dismiss field did not appear');
+  typeReason('not useful');
+  await until(() => !doc.querySelector('button[type="submit"]').hasAttribute('disabled'), 'Dismiss stayed disabled');
+  submitDismiss();
+  await until(() => doc.body.textContent.includes('Dismissed fresh-idea'), 'Decided did not show the dismissal without a reload');
+  assert.ok(decisionReads > readsBefore, 'skillDecisions was not read again after Dismiss');
+});
+
+test('a proposal row is one control, named for the action it performs', async () => {
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals(
+      { data: [proposal(), proposal({ id: 'sprop_two', name: 'second-idea', description: 'Use when starting a second idea' })] },
+      readDoc(),
+    ),
+  });
+  mount();
+  await until(() => rowControl('fresh-idea') && rowControl('second-idea'), 'the proposals were not listed');
+
+  // One tab stop per row: a single button, with no control inside it, and no
+  // stray role=button surface standing beside it.
+  const controlsIn = (root) => ['button', '[tabindex="0"]', 'a', 'input', 'textarea', 'select']
+    .flatMap((sel) => [...root.querySelectorAll(sel)])
+    .filter((el, i, all) => all.indexOf(el) === i);
+  for (const name of ['fresh-idea', 'second-idea']) {
+    const row = rowOf(name);
+    assert.equal(row.querySelectorAll('[role="button"]').length, 0, `${name} kept a second button role`);
+    const controls = controlsIn(row);
+    assert.equal(controls.length, 1, `${name} spent ${controls.length} tab stops`);
+    assert.equal(controls[0], rowControl(name), `${name}'s control is not the row`);
+    assert.equal(controls[0].querySelectorAll('button').length + controls[0].querySelectorAll('input').length + controls[0].querySelectorAll('textarea').length + controls[0].querySelectorAll('select').length + controls[0].querySelectorAll('[tabindex="0"]').length, 0, `${name} nests a control inside its control`);
+    assert.equal(controls[0].getAttribute('aria-label'), `Review ${name}`, `${name} does not name the action`);
+  }
+  assert.equal(button(rowOf('fresh-idea'), 'Dismiss'), undefined, 'Dismiss was the opener again');
+
+  rowControl('fresh-idea').click();
+  await until(() => panel(), 'the row control did not open the panel');
+  assert.ok(button(panel(), 'Dismiss'), 'Dismiss was missing inside the panel');
+  assert.equal(rowControl('fresh-idea'), undefined, 'the row stayed a control while its panel was open');
+});
+
+test('Escape and Close both return focus to the row that opened the panel', async () => {
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals({ data: [proposal()] }, readDoc()),
+  });
+  mount();
+  await until(() => rowControl('fresh-idea'), 'the proposal was not listed');
+
+  // Escape.
+  rowControl('fresh-idea').click();
+  await until(() => panel() && doc.activeElement === panel(), 'focus did not move into the panel');
+  const esc = new Ev('keydown');
+  esc.key = 'Escape';
+  doc.dispatchEvent(esc);
+  await until(() => !panel(), 'Escape left the panel open');
+  await until(() => doc.activeElement === rowControl('fresh-idea'), 'Escape did not return focus to the row');
+
+  // Close.
+  rowControl('fresh-idea').click();
+  await until(() => panel() && doc.activeElement === panel(), 'focus did not move into the panel again');
+  button(panel(), 'Close').click();
+  await until(() => !panel(), 'Close left the panel open');
+  await until(() => doc.activeElement === rowControl('fresh-idea'), 'Close did not return focus to the row');
+});
+
+test('Accept refreshes the Decided list without a remount', async () => {
+  let rows = [proposal()];
+  let decisions = [];
+  let decisionReads = 0;
+  skillsApi({
+    'GET /api/skills': page([]),
+    'GET /api/skill-proposals': routeProposals(() => ({ data: rows }), readDoc()),
+    'GET /api/skill-decisions': () => {
+      decisionReads += 1;
+      return { data: decisions };
+    },
+    'POST /api/skill-proposals/': () => {
+      rows = [];
+      decisions = [{
+        id: 'sprop_open', decision: 'accepted', op: 'create', name: 'fresh-idea',
+        target: '', level: 'agent', reason: '', edited: false,
+        decidedAt: '2026-11-29T12:00:00Z', createdAt: '2026-11-28T11:00:00Z',
+      }];
+      return [204, null];
+    },
+  });
+  mount();
+  await until(() => decisionReads >= 1 && doc.body.textContent.includes(DECIDED_EMPTY), 'Decided did not start empty');
+  assert.equal(doc.body.textContent.includes('Accepted fresh-idea'), false);
+  const readsBefore = decisionReads;
+  await openRow();
+  await until(() => acceptButton(), 'Accept did not appear');
+  acceptButton().click();
+  await until(() => doc.body.textContent.includes('Accepted fresh-idea'), 'Decided did not show the accept without a reload');
+  assert.ok(decisionReads > readsBefore, 'skillDecisions was not read again after Accept');
+  assert.ok(!panel(), 'the panel stayed open after Accept');
 });

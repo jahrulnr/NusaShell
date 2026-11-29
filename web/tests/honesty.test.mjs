@@ -119,6 +119,77 @@ test('cards use the class sentences, and quota and credential have no Retry', ()
   assert.equal(honestyCard(room({ agentClass: 'quota_exhausted', userMessagePersisted: false })), null);
 });
 
+test('interrupted lifecycle with agentClass shows the honesty card (B-140)', () => {
+  const msg = 'Internal error: You\'ve hit your 5-hour limit · resets 6:10am (Asia/Jakarta)';
+  // Partial assistant text makes waitingPrompt null — the hold still belongs in the room.
+  const interrupted = {
+    id: 'c_fox',
+    messages: [prompt, { id: 'm2', role: 'assistant', content: 'partial', finishReason: 'interrupted' }],
+    info: {
+      runtime: 'agent',
+      lifecycle: 'interrupted',
+      agentClass: 'unknown',
+      retry: 'none',
+      agentMessage: msg,
+    },
+    failed: null,
+  };
+  const card = honestyCard(interrupted);
+  assert.equal(card.title, 'The agent reported an error');
+  assert.equal(card.message, msg);
+  assert.equal(card.retry, true);
+
+  // A 408 terminal that kept the quartet also feeds the card when history already answered.
+  const from408 = {
+    id: 'c_fox',
+    messages: [prompt, { id: 'm2', role: 'assistant', content: 'partial', finishReason: 'interrupted' }],
+    info: { runtime: 'agent', lifecycle: 'interrupted' },
+    failed: {
+      status: 408,
+      agentClass: 'unknown',
+      retry: 'none',
+      agentMessage: msg,
+    },
+  };
+  assert.equal(honestyCard(from408).message, msg);
+
+  // Bare interrupted without a class stays card-less (divider only).
+  assert.equal(honestyCard({
+    id: 'c1',
+    messages: [prompt],
+    info: { runtime: 'agent', lifecycle: 'interrupted' },
+    failed: null,
+  }), null);
+
+  // Failed lifecycle still needs waitingPrompt — answered rooms stay quiet.
+  assert.equal(honestyCard({
+    id: 'c1',
+    messages: [prompt, answer],
+    info: { runtime: 'agent', lifecycle: 'failed', agentClass: 'unknown', retry: 'none', agentMessage: 'x' },
+    failed: null,
+  }), null);
+});
+
+test('honesty card clears when the agent hold is gone (B-140)', () => {
+  const msg = 'Internal error: You\'ve hit your 5-hour limit · resets 6:10am (Asia/Jakarta)';
+  const held = {
+    id: 'c_fox',
+    messages: [prompt, { id: 'm2', role: 'assistant', content: 'partial', finishReason: 'interrupted' }],
+    info: {
+      runtime: 'agent',
+      lifecycle: 'interrupted',
+      agentClass: 'unknown',
+      retry: 'none',
+      agentMessage: msg,
+    },
+    failed: null,
+  };
+  assert.ok(honestyCard(held));
+  // ClearAgentHold: next successful turn drops the class from room.info.
+  held.info = { runtime: 'agent', lifecycle: 'idle' };
+  assert.equal(honestyCard(held), null);
+});
+
 test('the list row uses the lifecycle and the short class, and a blind agent room says Running', () => {
   assert.equal(rowStatus({ turnActive: true, runtime: 'agent' }), 'Running — no live view');
   assert.equal(rowStatus({ turnActive: true, runtime: 'harness' }), 'Working — no live view');

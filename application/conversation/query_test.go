@@ -20,7 +20,7 @@ func TestConversationQueries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.ID != "query-room" || info.MessageCount != 3 {
+	if info.ID != "query-room" || info.MessageCount != 3 || info.BindingStatus != enum.BindingOK {
 		t.Fatalf("Info = %+v", info)
 	}
 
@@ -28,7 +28,7 @@ func TestConversationQueries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 1 || list[0].ID != "query-room" {
+	if len(list) != 1 || list[0].ID != "query-room" || list[0].BindingStatus != enum.BindingOK {
 		t.Fatalf("List = %+v", list)
 	}
 

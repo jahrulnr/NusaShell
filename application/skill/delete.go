@@ -104,15 +104,18 @@ func DeleteLearned(ctx context.Context, deps DeleteDeps, in DeleteInput) error {
 // dismissal text (including a superseded retirement) and is empty for an
 // accept; Target and Level are empty when the row does not carry them.
 type SkillDecision struct {
-	ID        string
-	Decision  string
-	Op        string
-	Name      string
-	Target    string
-	Level     string
-	Reason    string
-	DecidedAt time.Time
-	CreatedAt time.Time
+	ID             string
+	Decision       string
+	Op             string
+	Name           string
+	Target         string
+	Level          string
+	Reason         string
+	Edited         bool
+	OriginalDigest string
+	AcceptedDigest string
+	DecidedAt      time.Time
+	CreatedAt      time.Time
 }
 
 // ListDecisions reads the newest decided proposals. The limit is part of the
@@ -141,6 +144,11 @@ func ListDecisions(ctx context.Context, proposals repository.SkillProposals, lim
 		if p.Status() == enum.SkillProposalAccepted {
 			row.Level = string(p.AcceptedLevel())
 			row.Reason = ""
+			if p.AcceptedDigest() != "" && p.OriginalDigest() != "" && p.AcceptedDigest() != p.OriginalDigest() {
+				row.Edited = true
+				row.OriginalDigest = p.OriginalDigest()
+				row.AcceptedDigest = p.AcceptedDigest()
+			}
 		}
 		out = append(out, row)
 	}

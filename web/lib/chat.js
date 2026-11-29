@@ -295,14 +295,19 @@ export function liveStatus(room, now = Date.now()) {
 // or when the server is still retrying (that is a countdown, not a card).
 // A named wait is a future retryAt. It is a sentence on the card. It does not
 // hide Retry, and it does not make the room busy.
+// Interrupted holds (lifecycle interrupted, or a 408 terminal that kept the
+// agentClass quartet) still show the card when the assistant left partial
+// text — waitingPrompt is then null, but the hold's words belong in the room.
 export function honestyCard(room, now = Date.now()) {
   if (!room || room.hideHonesty) return null;
   const frame = room.failed?.agentClass ? room.failed : null;
-  const info = room.info?.lifecycle === 'failed' && room.info.agentClass ? room.info : null;
+  const life = room.info?.lifecycle;
+  const info = room.info?.agentClass && (life === 'failed' || life === 'interrupted') ? room.info : null;
   const src = frame || info;
   if (!src || src.retry === 'auto') return null;
   if (src.userMessagePersisted === false) return null;
-  if (!waitingPrompt(room)) return null;
+  const interruptedHold = life === 'interrupted' || Number(frame?.status) === 408;
+  if (!waitingPrompt(room) && !interruptedHold) return null;
   const kind = src.agentClass;
   const message = typeof src.agentMessage === 'string' ? src.agentMessage : '';
   const seen = typeof src.lastUpdateAt === 'number';
@@ -467,13 +472,22 @@ export function start() {
   applyRoute();
 }
 
-// loadBoss reads NusaBoss's status. A failed read keeps the last one: the
-// sidebar entry still opens the room, and the next read corrects it.
+// loadBoss reads NusaBoss's status. A failed read keeps the last good one
+// when we already have it (sidebar and strip stay useful); a first failure
+// is an honest error so Settings / the strip can offer Retry instead of a
+// permanent skeleton.
 export async function loadBoss() {
+  if (!state.boss) {
+    state.bossLoad = { status: 'loading', error: null };
+    emit();
+  }
   try {
     state.boss = await api.boss();
-    emit();
-  } catch { /* the next read retries */ }
+    state.bossLoad = { status: 'ready', error: null };
+  } catch (err) {
+    if (!state.boss) state.bossLoad = { status: 'error', error: errorText(err) };
+  }
+  emit();
 }
 
 // bossHeartbeat runs one heartbeat now and answers how it went: "turn" when
@@ -1150,7 +1164,12 @@ let writes = 0;
 // the record is applied.
 const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'label', 'runtime', 'providerId', 'modelId',
   'agentId', 'effort', 'upstream', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive',
-  'lifecycle', 'agentClass', 'retry', 'retryAt', 'agentMessage'];
+  'lifecycle', 'agentClass', 'retry', 'retryAt', 'agentMessage',
+  // Binding health is a fact about the room a pull can change (a provider or
+  // agent deleted elsewhere): without these two, sameRecords() would call the
+  // answer unchanged and the page would keep claiming binding=ok until a
+  // full reload (B-143).
+  'bindingStatus', 'bindingFallback'];
 const recordKey = (x) => (x ? RECORD_FIELDS.map((k) => (typeof x[k] === 'object' && x[k] !== null ? JSON.stringify(x[k]) : x[k]) ?? '').join('\u0000') : '');
 const sameRecords = (a, b) => !!a && !!b && recordKey(a) === recordKey(b);
 
@@ -2055,9 +2074,18 @@ async function onTerminal(r, f) {
       restoreDraft(r, live.userText, live.userRefs, live.userFiles, live.userRecording);
     }
     if (p.status === 408) {
-      // A user stop is not a failure.
-      r.failed = null;
-      if (!live?.canceling) toast('Turn was interrupted.', 'info');
+      // A bare user stop is not a failure. An agent hold on the same
+      // terminal keeps the class quartet so honestyCard can name the cause
+      // beside the transcript's "— interrupted" divider.
+      if (p.agentClass) {
+        r.hideHonesty = false;
+        r.failed = { status: p.status, code: p.code, message: p.message || '' };
+        takeHonesty(r.failed, p);
+        if (p.userMessagePersisted === true) r.failed.userMessagePersisted = true;
+      } else {
+        r.failed = null;
+      }
+      if (!live?.canceling) toast((p.agentClass && p.agentMessage) || 'Turn was interrupted.', 'info');
     } else if (unstarted || leaving) {
       // Say it once, keep the draft, and leave no failure card (and no Retry)
       // for a turn the server never ran to completion.

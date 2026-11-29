@@ -1,0 +1,33 @@
+[score] shot 05-decided-edited-1280.png 154325
+[score] shot 05-decided-edited-390.png 73496
+[score] shot 02-invalid-clean-1280.png 94695
+[score] shot 02-invalid-dirty-1280.png 92534
+[score] shot 02-invalid-400-1280.png 95452
+[score] shot 02-invalid-400-390.png 43438
+[score] invalid {
+  editorKept: true,
+  digestUnchanged: true,
+  panelHasServerSentence: true
+}
+[score] shot 03-stale-409-1280.png 94229
+[score] shot 03-stale-409-390.png 41494
+[score] shot 03-stale-keep-1280.png 94229
+[score] stale {
+  ownerTextPreserved: true,
+  acceptState: { present: false, disabled: true }
+}
+[score] shot 06-discard-confirm-1280.png 90159
+[score] shot 06-discard-confirm-390.png 44939
+[score] shot 06-discard-restored-1280.png 90011
+[score] discard { restoredEqualsLastSaved: true, confirmCount: 1 }
+[score] shot 07-budget-dirty-1280.png 95224
+[score] shot 07-budget-reject-1280.png 105103
+[score] shot 07-budget-reject-390.png 50456
+[score] budget { saveEnabled: true, editorKept: true, digestUnchanged: true }
+TimeoutError: Waiting failed: 15000ms exceeded
+    at new WaitTask (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/common/WaitTask.js:45:34)
+    at IsolatedWorld.waitForFunction (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/api/Realm.js:22:26)
+    at CdpFrame.waitForFunction (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/api/Frame.js:568:43)
+    at CdpFrame.<anonymous> (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/util/decorators.js:101:27)
+    at CdpPage.waitForFunction (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/api/Page.js:1430:37)
+    at file:///tmp/qa-bl26fe/tools/score-fe.mjs:326:14

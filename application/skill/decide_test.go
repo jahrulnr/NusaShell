@@ -61,6 +61,14 @@ func (d decideProposals) Add(ctx context.Context, p *aggregate.SkillProposal) er
 	d.w.proposals[p.ID()] = p
 	return nil
 }
+func (d decideProposals) UpdateEdit(ctx context.Context, p *aggregate.SkillProposal, expectDigest string) error {
+	cur := d.w.proposals[p.ID()]
+	if cur == nil || cur.Status() != enum.SkillProposalPending || cur.CurrentDigest() != expectDigest {
+		return apperror.New(409, "the proposal changed since it was read", nil)
+	}
+	d.w.proposals[p.ID()] = p
+	return nil
+}
 func (d decideProposals) Get(ctx context.Context, id string) (*aggregate.SkillProposal, error) {
 	p, err := d.w.Get(ctx, id)
 	if err != nil {
@@ -82,6 +90,7 @@ func (d decideProposals) Get(ctx context.Context, id string) (*aggregate.SkillPr
 	if err := q.SetStored(p.Status(), p.AcceptedPath(), p.AcceptedLevel(), p.DismissReason(), p.CreatedAt(), p.DecidedAt(), p.DecidedOpen()); err != nil {
 		return nil, err
 	}
+	q.SetStoredFileState(p.OriginalDigest(), p.CurrentFile(), p.CurrentDigest(), p.AcceptedDigest())
 	return q, nil
 }
 
@@ -302,6 +311,40 @@ func (d decideWriter) Render(doc repository.SkillDocument) (string, string, erro
 func (d decideWriter) Digest(doc repository.SkillDocument) (string, error) {
 	_, digest, err := d.Render(doc)
 	return digest, err
+}
+
+func (d decideWriter) ValidateFile(file string) (repository.SkillDocument, string, error) {
+	parts := strings.SplitN(file, "\n", 3)
+	if len(parts) < 3 || parts[0] == "" || parts[1] == "" {
+		return repository.SkillDocument{}, "", apperror.New(400, "the skill file cannot be parsed", nil)
+	}
+	return repository.SkillDocument{Name: parts[0], Description: parts[1], Body: parts[2]}, skillDigestString(file), nil
+}
+func (d decideWriter) DigestFile(file string) string { return skillDigestString(file) }
+func (d decideWriter) WriteFile(ctx context.Context, root enum.SkillRoot, file string, expectDigest string) (repository.SkillWritten, error) {
+	doc, _, err := d.ValidateFile(file)
+	if err != nil {
+		return repository.SkillWritten{}, err
+	}
+	key := string(root) + "/" + doc.Name
+	written := repository.SkillWritten{Path: key + "/SKILL.md", Digest: skillDigestString(file)}
+	cur, exists := d.w.files[key]
+	if exists && skillDigestString(cur) == written.Digest {
+		return written, nil
+	}
+	if expectDigest == "" {
+		if exists {
+			return written, apperror.New(409, "the skill "+key+" already exists", nil)
+		}
+	} else if !exists || skillDigestString(cur) != expectDigest {
+		return written, apperror.New(409, "the skill "+key+" changed since it was read", nil)
+	}
+	d.w.writeOrder("write")
+	d.w.files[key] = file
+	if d.w.afterWrite != nil {
+		d.w.afterWrite()
+	}
+	return written, nil
 }
 
 // Archive moves the file out only while it still holds the digest the caller

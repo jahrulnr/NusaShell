@@ -53,6 +53,11 @@ type SkillProposals interface {
 	// one class would decide against each other in the owner's queue, so the
 	// store, not the caller's discipline, enforces it.
 	Add(ctx context.Context, p *aggregate.SkillProposal) error
+	// UpdateEdit stores the owner's edited exact file in one compare-and-swap:
+	// the row must still be pending and still carry expectDigest. No matching row
+	// is a conflict; whether it moved by an edit or by a decision is the caller's
+	// wording, not another write path.
+	UpdateEdit(ctx context.Context, p *aggregate.SkillProposal, expectDigest string) error
 	Get(ctx context.Context, id string) (*aggregate.SkillProposal, error)
 	Pending(ctx context.Context) ([]*aggregate.SkillProposal, error)
 	// Seen answers the candidate's cooldown: a pending proposal of this name holds
@@ -155,6 +160,16 @@ type SkillWriter interface {
 	// it, and the one a catalog read of the same file reports. It writes nothing,
 	// so the application can tell whether a file on disk is this document.
 	Digest(doc SkillDocument) (string, error)
+	// ValidateFile parses one exact SKILL.md and applies the domain's skill-file
+	// rules. It returns the document the file carries and the digest of those
+	// exact bytes; it writes nothing.
+	ValidateFile(file string) (SkillDocument, string, error)
+	// DigestFile is the digest of exact file bytes. It writes nothing.
+	DigestFile(file string) string
+	// WriteFile publishes exact validated bytes under the parsed skill's name with
+	// the same compare-and-swap contract as Write. The application never re-renders
+	// owner-edited bytes.
+	WriteFile(ctx context.Context, root enum.SkillRoot, file string, expectDigest string) (SkillWritten, error)
 	// Archive moves the skill out of the root only while its file still holds
 	// expectDigest.
 	Archive(ctx context.Context, root enum.SkillRoot, name, expectDigest string) error

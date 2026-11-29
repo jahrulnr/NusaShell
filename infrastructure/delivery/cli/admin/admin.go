@@ -25,6 +25,7 @@ import (
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 	"github.com/jahrulnr/nusashell/infrastructure/service/core/text/catalog"
 	"golang.org/x/term"
 )
@@ -34,11 +35,12 @@ import (
 // the server share. The conversation stack (tools, model services,
 // workers) is composed by the server.
 type Boot struct {
-	cfg        config.Config
-	configPath string
-	secrets    *reposecret.Store
-	providers  *appprovider.ProviderApp
-	settings   *setting.SettingApp
+	cfg          config.Config
+	configPath   string
+	secrets      *reposecret.Store
+	providers    *appprovider.ProviderApp
+	settings     *setting.SettingApp
+	storageLease *storagelease.Lease
 }
 
 func (b *Boot) Config() config.Config               { return b.cfg }
@@ -46,9 +48,16 @@ func (b *Boot) ConfigPath() string                  { return b.configPath }
 func (b *Boot) Secrets() *reposecret.Store          { return b.secrets }
 func (b *Boot) Providers() *appprovider.ProviderApp { return b.providers }
 
-// Close releases the secret store held by the boot wiring.
+// Close releases the secret store before the storage lease, so the lease
+// remains held through the last storage close it guards.
 func (b *Boot) Close() error {
-	return b.secrets.Close()
+	err := b.secrets.Close()
+	if b.storageLease != nil {
+		if leaseErr := b.storageLease.Close(); err == nil {
+			err = leaseErr
+		}
+	}
+	return err
 }
 
 // LoadConfig resolves the config path and loads the file. A missing file
@@ -170,14 +179,32 @@ func EnsureConfig(path string, stderr io.Writer) error {
 	return nil
 }
 
-// LoadBoot wires the admin-command slice. It must not create the config
-// file — `provider list` or `config validate` on a fresh box is a read,
-// not a provisioning step; the server creates it via EnsureConfig.
+// LoadBoot wires the admin-command slice behind the shared storage lease.
+// It must not create the config file — `provider list` or `config validate`
+// on a fresh box is a read, not a provisioning step; the server creates it
+// via EnsureConfig.
 func LoadBoot(strict bool) (*Boot, error) {
 	cfg, configPath, err := LoadConfig(strict)
 	if err != nil {
 		return nil, err
 	}
+	lease, err := AcquireStorageLease(&cfg, storagelease.RoleStorageCLI)
+	if err != nil {
+		return nil, err
+	}
+	b, err := OpenBootAfterLease(cfg, configPath)
+	if err != nil {
+		_ = lease.Close()
+		return nil, err
+	}
+	b.storageLease = lease
+	return b, nil
+}
+
+// OpenBootAfterLease opens the boot stores for a caller that already holds
+// the storage lease. serve uses it so the lease acquisition and marker check
+// are visibly ordered before the first secret-store open.
+func OpenBootAfterLease(cfg config.Config, configPath string) (*Boot, error) {
 	secrets, err := reposecret.New(filepath.Join(cfg.Storage.Dir, "secrets.db"))
 	if err != nil {
 		return nil, err

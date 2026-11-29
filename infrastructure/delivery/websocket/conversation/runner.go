@@ -59,7 +59,7 @@ func (h *Hub) Run(ctx context.Context, convID, providerID, modelID, content stri
 		return "", appconversation.SendResult{}, err
 	}
 	t := &turn{
-		id: tid.String(), kind: turnSend, conversationID: convID,
+		id: tid.String(), kind: turnSend, origin: opts.Origin, conversationID: convID,
 		requestID:  "ext-" + strconv.FormatInt(externalSeq.Add(1), 10),
 		providerID: providerID, modelID: modelID, content: content, attachments: attachments, opts: opts,
 		subscribed: map[*conn]struct{}{}, observe: observe, done: make(chan runResult, 1),

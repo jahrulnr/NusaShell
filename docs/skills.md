@@ -34,14 +34,15 @@ Routes take an optional `workspace` query (except decision history). It selects 
 
 - `GET /api/skill-proposals` lists the proposals waiting on the owner, oldest first, as `{"data": [...]}`. Each row has `id`, `op` (`create` or `patch`), `kind` (`tool` or `method`), `name`, `description` (the description the loop proposed), `target` (a patch's target skill; empty for a create), `tool` (the tool a `tool` skill is about), `reason` (why the loop proposed it), `evidence` (`kind` is `quote`, `rewrite`, `repeat`, or `call`; `quote` holds what the proposal rests on; `date` is when that happened, or null when the turn carried no time), `createdAt`, `open`, and `staleCause` (one sentence on why the proposal is no longer open; empty while it is open). The list does not carry the file body. Decided proposals are not listed here.
 - `GET /api/skill-proposals/:id` returns one pending proposal the owner must read before accepting: the whole `SKILL.md` accept would write (`file`), its `digest`, plus `root`, `level`, `unreadable`, and `unreadableCause` when the renderer cannot produce the file (`file` is then omitted — never an empty string). `404` when the id is not pending; `409` when it is pending but no longer open (`detail` is `staleCause`, proposal stays pending).
+- `PATCH /api/skill-proposals/:id` edits that pending body before accept (**exact-file lane**): body `{digest, file}` replaces the whole `SKILL.md` (not a unified diff). The writer validates and digests the exact bytes (no re-render); a successful edit stores those bytes and may refresh `description` from the parsed frontmatter. Catalog budget (`skills.catalog_max_bytes`) stays name+description accounting and is re-checked on edit; it is not a whole-file cap. CAS is `current_digest` in one statement. Does not change level, root, path, or skill name. Stale digest or no longer pending → `409`; unknown id → `404`. Works in every mode (D-37). Details: `docs/api/contract.md` § Edit before accept.
 - `POST /api/skill-proposals/:id/decide` records one decision, described below. Pending proposals can be decided in any mode.
-- `GET /api/skill-decisions?limit=` returns decided proposals (`accepted` or `dismissed`), newest `decidedAt` first. Each row is `{ id, decision, op, name, target, level, reason, decidedAt, createdAt }`: `target` is empty for a create; `level` is the accepted level and empty on a dismiss; `reason` is the dismiss reason (including a `superseded:` retirement) and empty on an accept. `limit` defaults to 50, at most 200. Reading writes nothing.
+- `GET /api/skill-decisions?limit=` returns decided proposals (`accepted` or `dismissed`), newest `decidedAt` first. Each row is `{ id, decision, op, name, target, level, reason, edited, decidedAt, createdAt }` and, when `edited` is true, `originalDigest` / `acceptedDigest` from the proposal row at accept (never from the ownership row): `target` is empty for a create; `level` is the accepted level and empty on a dismiss; `reason` is the dismiss reason (including a `superseded:` retirement) and empty on an accept; `edited` is `accepted_digest ≠ original_digest`. `limit` defaults to 50, at most 200. Reading writes nothing.
 
 ## Deciding a proposal
 
 The decision body is JSON with an `action`:
 
-- `{"action":"accept","digest":"…"}` writes `<storage.dir>/skills/<name>/SKILL.md`, then records the decision and the skill's ownership row in one transaction; the file write is not part of that transaction. `digest` is required and must match the read: a mismatch is `409` and the proposal stays pending. The optional `level` is `agent` (the default), which lets the loop change the skill later, or `user`, which keeps it with the owner. A create may choose either; a patch is accepted only at `agent` and omits `level`.
+- `{"action":"accept","digest":"…"}` writes `<storage.dir>/skills/<name>/SKILL.md` as the proposal's current exact bytes (edited file, or a fresh Render when never edited), then records the decision and the skill's ownership row in one transaction; the file write is not part of that transaction. `digest` must match `current_digest` under a pending precondition: a mismatch is `409` and the proposal stays pending. The proposal stores immutable `accepted_digest` (and keeps `original_digest` from admit); when they differ, history sets `edited: true` with those digests — never joined from ownership. The optional `level` is `agent` (the default), which lets the loop change the skill later, or `user`, which keeps it with the owner. A create may choose either; a patch is accepted only at `agent` and omits `level`.
 - `{"action":"dismiss","reason":"..."}` records the decision. The reason is required: a blank reason is refused with 400, because the reason is how the owner teaches the loop. A reason may not begin with `superseded: `, the prefix the pass writes for the proposals it retires. A create whose file holds the proposal's own bytes, which only an accept whose commit failed leaves behind, has that file moved to `<storage.dir>/skills/.archive/` first, so the name is free again; if the move fails, the proposal stays pending.
 
 A successful decision answers 204. Any action other than `accept` or `dismiss` answers 400. A proposal that is already decided answers 409.
@@ -81,7 +82,7 @@ Or patch the same leaf through Settings (`skills.improvement`), then restart. Th
 nusashell config set skills.improvement suggest
 ```
 
-`suggest` also reads `skills.catalog_max_bytes` (default `32768`, must be positive), the catalog's byte budget. A draft that would take the catalog over it is not stored, and an accept that would is refused. That leaf is not projected to the settings document.
+`suggest` also reads `skills.catalog_max_bytes` (default `32768`, must be positive), the catalog's byte budget: the sum of each counted skill's `len(name)+len(description)`. It is not a whole-`SKILL.md` size cap (body size stays the domain body rule). A draft, an edit, or an accept that would take the catalog over it is refused. That leaf is not projected to the settings document.
 
 To stop new proposals and observe lines, run `nusashell config set skills.improvement off` and restart. The page remains.
 
@@ -96,6 +97,7 @@ nusashell skill level <name> <user|agent> --digest DIGEST [--workspace PATH]
 nusashell skill delete <name> --digest DIGEST [--workspace PATH]
 nusashell skill proposal list [--workspace PATH]
 nusashell skill proposal show <id> [--workspace PATH]
+nusashell skill proposal edit <id> --digest DIGEST --file PATH [--workspace PATH]
 nusashell skill proposal accept <id> --digest DIGEST [--level agent|user] [--workspace PATH]
 nusashell skill proposal dismiss <id> --reason TEXT [--workspace PATH]
 ```

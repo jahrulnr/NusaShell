@@ -67,6 +67,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	api.GET("/skill-decisions", s.decisions)
 	api.GET("/skill-proposals", s.proposals)
 	api.GET("/skill-proposals/:id", s.read)
+	api.PATCH("/skill-proposals/:id", s.edit)
 	api.POST("/skill-proposals/:id/decide", s.decide)
 }
 
@@ -190,15 +191,18 @@ func (s *server) delete(c *gin.Context) {
 // empty for a create, level only for an accept, and reason only for a
 // dismissal — including a superseded retirement.
 type decisionRow struct {
-	ID        string    `json:"id"`
-	Decision  string    `json:"decision"`
-	Op        string    `json:"op"`
-	Name      string    `json:"name"`
-	Target    string    `json:"target"`
-	Level     string    `json:"level"`
-	Reason    string    `json:"reason"`
-	DecidedAt time.Time `json:"decidedAt"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID             string    `json:"id"`
+	Decision       string    `json:"decision"`
+	Op             string    `json:"op"`
+	Name           string    `json:"name"`
+	Target         string    `json:"target"`
+	Level          string    `json:"level"`
+	Reason         string    `json:"reason"`
+	Edited         bool      `json:"edited,omitempty"`
+	OriginalDigest string    `json:"originalDigest,omitempty"`
+	AcceptedDigest string    `json:"acceptedDigest,omitempty"`
+	DecidedAt      time.Time `json:"decidedAt"`
+	CreatedAt      time.Time `json:"createdAt"`
 }
 
 // decisions answers the decision audit, newest decidedAt first. Limit is 50
@@ -222,7 +226,9 @@ func (s *server) decisions(c *gin.Context) {
 	for i, d := range decided {
 		rows[i] = decisionRow{
 			ID: d.ID, Decision: d.Decision, Op: d.Op, Name: d.Name, Target: d.Target,
-			Level: d.Level, Reason: d.Reason, DecidedAt: d.DecidedAt, CreatedAt: d.CreatedAt,
+			Level: d.Level, Reason: d.Reason, Edited: d.Edited,
+			OriginalDigest: d.OriginalDigest, AcceptedDigest: d.AcceptedDigest,
+			DecidedAt: d.DecidedAt, CreatedAt: d.CreatedAt,
 		}
 	}
 	c.JSON(200, gin.H{"data": rows})
@@ -336,6 +342,48 @@ func (s *server) read(c *gin.Context) {
 		body.Digest = got.Digest
 	}
 	c.JSON(200, body)
+}
+
+// edit replaces the exact file of one pending proposal. The body carries the
+// whole file and the digest the owner read; the response is the same read shape
+// as GET, with the new digest the next edit or accept must echo.
+func (s *server) edit(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	var body struct {
+		Digest string `json:"digest"`
+		File   string `json:"file"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	got, err := appskill.Edit(c.Request.Context(), appskill.EditDeps{ListDeps: s.listDeps, Budget: s.decideDeps.Budget}, appskill.EditInput{
+		ID: id, Digest: body.Digest, File: body.File, Workspace: c.Query("workspace"),
+	})
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	out := proposalRead{
+		ID: got.ID, Op: got.Op, Kind: got.Kind, Name: got.Name, Target: got.Target,
+		Root: got.Root, Level: got.Level, Description: got.Description, Reason: got.Reason,
+		Evidence:        proposalEvidence{Kind: got.EvidenceKind, Quote: got.Evidence},
+		Open:            got.Open,
+		StaleCause:      got.StaleCause,
+		Unreadable:      got.Unreadable,
+		UnreadableCause: got.UnreadableCause,
+	}
+	if !got.EvidenceAt.IsZero() {
+		at := got.EvidenceAt
+		out.Evidence.Date = &at
+	}
+	if !got.Unreadable {
+		out.File = got.File
+		out.Digest = got.Digest
+	}
+	c.JSON(200, out)
 }
 
 // decide carries out one owner decision. Accept writes the skill and requires

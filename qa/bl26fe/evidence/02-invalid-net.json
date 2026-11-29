@@ -1,0 +1,30 @@
+[
+  {
+    "t": 1795902503106,
+    "type": "req",
+    "method": "GET",
+    "url": "http://127.0.0.1:43994/api/skill-proposals/sprop_fe_invalid",
+    "postData": null
+  },
+  {
+    "t": 1795902503110,
+    "type": "res",
+    "status": 200,
+    "url": "http://127.0.0.1:43994/api/skill-proposals/sprop_fe_invalid",
+    "body": "{\"id\":\"sprop_fe_invalid\",\"op\":\"create\",\"kind\":\"method\",\"name\":\"fe-invalid-demo\",\"target\":\"\",\"root\":\"nusashell\",\"level\":\"agent\",\"description\":\"Use when proving invalid save keeps text\",\"file\":\"---\\nname: fe-invalid-demo\\ndescription: Use when proving invalid save keeps text\\n---\\n\\n## Steps\\n1. a\\n2. b\\n\",\"digest\":\"3c42a55d9db1052adc95204a39e3c4e8395e9a117dc6e81b7c4966970f06ebaf\",\"evidence\":{\"kind\":\"quote\",\"quote\":\"owner asked twice\",\"date\":null},\"reason\":\"r\",\"open\":true,\"staleCause\":\"\",\"unreadable\":false}"
+  },
+  {
+    "t": 1795902503281,
+    "type": "req",
+    "method": "PATCH",
+    "url": "http://127.0.0.1:43994/api/skill-proposals/sprop_fe_invalid",
+    "postData": "{\"digest\":\"3c42a55d9db1052adc95204a39e3c4e8395e9a117dc6e81b7c4966970f06ebaf\",\"file\":\"not a skill file at all\\njust garbage\"}"
+  },
+  {
+    "t": 1795902503282,
+    "type": "res",
+    "status": 400,
+    "url": "http://127.0.0.1:43994/api/skill-proposals/sprop_fe_invalid",
+    "body": "{\"type\":\"urn:nusashell:problem:invalid_argument\",\"title\":\"Bad Request\",\"status\":400,\"code\":\"invalid_argument\",\"detail\":\"the skill file cannot be parsed: missing YAML frontmatter\"}"
+  }
+]

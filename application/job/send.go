@@ -533,6 +533,11 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			return appendErr
 		}
 
+		if rt.fallback != nil {
+			if err := d.appendBindingFallbackNotice(ctx, convID, conv, *rt.fallback); err != nil {
+				return err
+			}
+		}
 		err = ex.run(ctx, d, convID, conv, driver, user, rt, onEvent, j.mailbox(), j.Opts.Origin, j.ModelID)
 		if ex.retireUnconditionally() {
 			ex.retire(d, convID, prevAgent, prevSession, conv)

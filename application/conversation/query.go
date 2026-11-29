@@ -24,18 +24,28 @@ import (
 // question. Once the turn ends the active binding is empty and the stored one
 // answers again — a failed turn never rebinds, so it reads as the old model.
 func (app *ConversationApp) Info(ctx context.Context, id string) (drepo.ConversationInfo, error) {
+	app.refreshConfig()
 	deps := app.depsSnapshot()
 	info, err := deps.Convs.Info(ctx, id)
 	if err != nil {
 		return info, err
 	}
 	info.Runtime = aggregate.RuntimeOfBinding(info.AgentID)
+	// Binding health is a fact about the stored owner intent. A running
+	// fallback turn may answer with another model, but it never makes that
+	// model the room's binding.
+	stored := []drepo.ConversationInfo{info}
+	if err := app.decorateBindingHealth(ctx, deps, stored); err != nil {
+		return info, err
+	}
+	status, fallback := stored[0].BindingStatus, stored[0].BindingFallback
 	if active, ok := app.activeBinding(id); ok {
 		info.Runtime = active.Kind
 		info.AgentID = active.AgentID
 		info.ProviderID = active.ProviderID
 		info.ModelID = active.ModelID
 	}
+	info.BindingStatus, info.BindingFallback = status, fallback
 	return info, nil
 }
 
@@ -91,8 +101,40 @@ func (app *ConversationApp) CanCompact(ctx context.Context, id string) (bool, er
 
 // List returns conversation projections ordered by recent activity.
 func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo, error) {
+	app.refreshConfig()
 	deps := app.depsSnapshot()
-	return deps.Convs.List(ctx)
+	rows, err := deps.Convs.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := app.decorateBindingHealth(ctx, deps, rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// decorateBindingHealth computes every row from one provider/agent catalog
+// read and one channel-link read — never one catalog query per room.
+func (app *ConversationApp) decorateBindingHealth(ctx context.Context, deps appjob.Deps, rows []drepo.ConversationInfo) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	snap, err := appjob.LoadBindingSnapshot(ctx, deps.Providers, deps.Agents)
+	if err != nil {
+		return err
+	}
+	channelRooms := map[string]bool{}
+	if app.channelLinks != nil {
+		links, err := app.channelLinks.List(ctx)
+		if err != nil {
+			return err
+		}
+		for _, link := range links {
+			channelRooms[link.ConversationID()] = true
+		}
+	}
+	appjob.DecorateBindingHealth(rows, snap, deps.Models, channelRooms)
+	return nil
 }
 
 // History returns a ranged slice of the conversation's global message history.

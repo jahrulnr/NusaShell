@@ -11,6 +11,6 @@ func DiskSpace(path string) (free, total uint64, err error) {
 	if err := unix.Statfs(path, &st); err != nil {
 		return 0, 0, err
 	}
-	bsize := uint64(st.Bsize) //nolint:gosec // block size is positive
-	return st.Bavail * bsize, st.Blocks * bsize, nil
+	bsize := uint64(st.Bsize)                                        //nolint:gosec // block size is positive
+	return uint64(st.Bavail) * bsize, uint64(st.Blocks) * bsize, nil //nolint:gosec,unconvert // int64 on some BSDs
 }

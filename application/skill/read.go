@@ -58,7 +58,7 @@ func Read(ctx context.Context, deps ListDeps, id, workspace string) (ProposalRea
 		return ProposalRead{}, apperror.New(409, st.supersedeCause(p), nil)
 	}
 	out.Open = true
-	file, digest, cause, unreadable := skillFile(deps.Writer, proposalDocument(p))
+	file, digest, cause, unreadable := proposalExactFile(deps.Writer, p)
 	if unreadable {
 		out.Unreadable = true
 		out.UnreadableCause = cause
@@ -88,6 +88,19 @@ func proposalReadOf(p *aggregate.SkillProposal) ProposalRead {
 
 func proposalDocument(p *aggregate.SkillProposal) repository.SkillDocument {
 	return repository.SkillDocument{Name: p.Name(), Description: p.Description(), Body: p.Body()}
+}
+
+// proposalExactFile is the whole file accept would write now: the owner's exact
+// edit when one exists, otherwise the writer's rendering of the admitted
+// document. A stored exact file is never re-rendered.
+func proposalExactFile(writer repository.SkillWriter, p *aggregate.SkillProposal) (file, digest, cause string, unreadable bool) {
+	if writer == nil {
+		return "", "", "the skill file cannot be rendered", true
+	}
+	if p.CurrentFile() != "" {
+		return p.CurrentFile(), writer.DigestFile(p.CurrentFile()), "", false
+	}
+	return skillFile(writer, proposalDocument(p))
 }
 
 // skillFile is the whole file accept would write. A renderer that fails, or

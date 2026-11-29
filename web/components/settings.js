@@ -621,8 +621,20 @@ function DeleteAllData() {
 const BOSS_DELIVERY = {
   sent: ['Sent', 'text-ok'],
   pending: ['Retrying', 'text-muted'],
+  sending: ['Sending', 'text-muted'],
   failed: ['Not delivered', 'text-bad'],
   unknown: ['Unconfirmed', 'text-warn'],
+};
+
+const BOSS_SOURCE = {
+  watching: ['Watching', 'text-ok'],
+  limited: ['Partly', 'text-warn'],
+  unavailable: ['Not available', 'text-faint'],
+};
+
+const SOURCE_DESC = {
+  disk: 'Urgent below 1 GiB or 2% free — NusaBoss is told at once.',
+  crash: 'A process killed for memory, or one crashing 3 times in 10 minutes, is urgent; other crashes wait for the next heartbeat.',
 };
 
 // BossSettings is NusaBoss's page: where it works, how often it checks in,
@@ -651,7 +663,7 @@ function BossSettings() {
   };
   const last = hb.lastAt
     ? `${new Date(hb.lastAt).toLocaleString()} — ${({ ran: 'checked', skipped_busy: 'skipped, it was busy', failed: 'failed' })[hb.lastOutcome] || hb.lastOutcome}${hb.lastError ? ': ' + hb.lastError : ''}`
-    : 'No check since the server started.';
+    : 'No check yet.';
   return html`<div class="flex flex-col gap-8">
     <section>
       <${SectionTitle} title="NusaBoss" desc="Your resident assistant: one permanent thread that watches over this NusaShell and reports what needs you. It can be cleared or compacted, never deleted."
@@ -684,10 +696,28 @@ function BossSettings() {
       </${Card}>
     </section>`}
     <section>
+      <${SectionTitle} title="Watching" desc="What reaches NusaBoss without waiting for a heartbeat." />
+      <${Card}>
+        ${!b && s.bossLoad?.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load NusaBoss" message=${s.bossLoad.error} onRetry=${loadBoss} /></div>`}
+        ${!b && s.bossLoad?.status !== 'error' && html`<div class="px-4 py-3.5"><div class="skeleton h-4 w-1/2" data-boss-loading></div></div>`}
+        ${b && html`<${Row} title="NusaShell itself" desc="An exit without a clean shutdown — a crash, an out-of-memory kill, a power loss — is reported when it starts again.">
+          <span class="text-[12px] font-medium text-ok">Watching</span>
+        </${Row}>`}
+        ${(b?.sources || []).map((src) => {
+          const [label, tone] = BOSS_SOURCE[src.state] || BOSS_SOURCE.unavailable;
+          return html`<${Row} key=${src.kind} title=${src.name}
+            desc=${html`${src.detail && html`<span class=${cx('block', src.state !== 'watching' && 'text-warn')}>${src.detail}</span>`}<span class="block">${SOURCE_DESC[src.kind] || ''}</span>`}>
+            <span class=${cx('text-[12px] font-medium', tone)}>${label}</span>
+          </${Row}>`;
+        })}
+      </${Card}>
+    </section>
+    <section>
       <${SectionTitle} title="Reports" desc="A report — anything but a quiet all-clear — shows on this machine's desktop and goes to every chat linked to the NusaBoss thread. Link a chat by sending /room @nusaboss from it." />
       <${Card}>
-        ${!b && html`<div class="px-4 py-3.5"><div class="skeleton h-4 w-1/2"></div></div>`}
-        ${b && !b.deliveries?.length && html`<p class="px-4 py-3.5 text-[13px] text-faint">No report has gone to a chat since the server started.</p>`}
+        ${!b && s.bossLoad?.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load NusaBoss" message=${s.bossLoad.error} onRetry=${loadBoss} /></div>`}
+        ${!b && s.bossLoad?.status !== 'error' && html`<div class="px-4 py-3.5"><div class="skeleton h-4 w-1/2" data-boss-loading></div></div>`}
+        ${b && !b.deliveries?.length && html`<p class="px-4 py-3.5 text-[13px] text-faint">No report has gone to a chat yet.</p>`}
         ${b?.deliveries?.slice(0, 8).map((d) => {
           const [label, tone] = BOSS_DELIVERY[d.state] || BOSS_DELIVERY.unknown;
           return html`<${Row} key=${d.messageId + d.chat} title=${(d.chat || d.channel) + ' · ' + d.channel}
@@ -699,7 +729,7 @@ function BossSettings() {
     </section>
     ${(b?.incidents || []).length > 0 && html`<section>
       <${SectionTitle} title="Open incidents" desc="Conditions a monitor reported that have not cleared. A repeat of the same incident updates it instead of alerting again." />
-      <${Card}>${b.incidents.map((i) => html`<${Row} key=${i.key} title=${i.title} desc=${i.key + ' · since ' + new Date(i.since).toLocaleString()}>
+      <${Card}>${b.incidents.map((i) => html`<${Row} key=${i.key} title=${i.title} desc=${i.key + ' · since ' + new Date(i.since).toLocaleString() + (i.count > 1 ? ` · ${i.count} times` : '')}>
         <span class=${cx('text-[12px] font-medium', i.severity === 'urgent' ? 'text-bad' : 'text-muted')}>${i.severity === 'urgent' ? 'Urgent' : 'Routine'}</span>
       </${Row}>`)}</${Card}>
     </section>`}

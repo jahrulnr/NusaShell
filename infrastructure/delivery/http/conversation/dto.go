@@ -32,10 +32,14 @@ type conversationDTO struct {
 	Upstream string `json:"upstream,omitempty"`
 	// Runtime is the kind the server decided. Clients read it. They do
 	// not infer a kind from agentId. AgentID is that kind's identifier.
-	Runtime   enum.Runtime `json:"runtime"`
-	AgentID   string       `json:"agentId,omitempty"`
-	ProjectID string       `json:"projectId,omitempty"`
-	Pinned    bool         `json:"pinned,omitempty"`
+	Runtime enum.Runtime `json:"runtime"`
+	AgentID string       `json:"agentId,omitempty"`
+	// BindingStatus is always the server's verdict on the stored binding.
+	// BindingFallback is the optional same-kind role preview, never a rebinding.
+	BindingStatus   enum.BindingStatus                  `json:"bindingStatus"`
+	BindingFallback *valueobject.BindingFallbackPreview `json:"bindingFallback,omitempty"`
+	ProjectID       string                              `json:"projectId,omitempty"`
+	Pinned          bool                                `json:"pinned,omitempty"`
 	// Resident marks the permanent resident assistant: no delete, no project.
 	Resident  bool   `json:"resident,omitempty"`
 	MemoryOff bool   `json:"memoryOff,omitempty"`
@@ -197,28 +201,30 @@ func deref(s *string) string {
 
 func toConversation(i drepo.ConversationInfo) conversationDTO {
 	return conversationDTO{
-		ID:             i.ID,
-		Title:          i.Title,
-		ProviderID:     i.ProviderID,
-		ModelID:        i.ModelID,
-		Effort:         i.Effort,
-		Upstream:       i.Upstream,
-		Runtime:        i.Kind(),
-		AgentID:        i.AgentID,
-		ProjectID:      i.ProjectID,
-		Pinned:         i.Pinned,
-		Resident:       i.Resident,
-		MemoryOff:      i.MemoryOff,
-		Label:          i.Label,
-		Routing:        i.Routing,
-		Workspace:      i.Workspace,
-		Environment:    i.Environment,
-		Usage:          transport.MarshalUsage(i.Usage),
-		CreatedAt:      i.CreatedAt,
-		UpdatedAt:      i.UpdatedAt,
-		MessageCount:   i.MessageCount,
-		ActiveCount:    i.ActiveCount,
-		SealedSegments: i.SealedSegments,
+		ID:              i.ID,
+		Title:           i.Title,
+		ProviderID:      i.ProviderID,
+		ModelID:         i.ModelID,
+		Effort:          i.Effort,
+		Upstream:        i.Upstream,
+		Runtime:         i.Kind(),
+		AgentID:         i.AgentID,
+		BindingStatus:   i.BindingStatus,
+		BindingFallback: i.BindingFallback,
+		ProjectID:       i.ProjectID,
+		Pinned:          i.Pinned,
+		Resident:        i.Resident,
+		MemoryOff:       i.MemoryOff,
+		Label:           i.Label,
+		Routing:         i.Routing,
+		Workspace:       i.Workspace,
+		Environment:     i.Environment,
+		Usage:           transport.MarshalUsage(i.Usage),
+		CreatedAt:       i.CreatedAt,
+		UpdatedAt:       i.UpdatedAt,
+		MessageCount:    i.MessageCount,
+		ActiveCount:     i.ActiveCount,
+		SealedSegments:  i.SealedSegments,
 		// Unknown until applyLifecycle reads the live turn and the terminal.
 		// A forgotten call stays unknown, which is never a claim of idle.
 		Lifecycle: appconversation.LifecycleUnknown,
@@ -308,6 +314,9 @@ type messageDTO struct {
 	// source, severity, incident key and title. A client draws the event card
 	// from these fields, never from the body text.
 	Event *eventDTO `json:"event,omitempty"`
+	// BindingFallback is the durable routing record of a system notice.
+	// Clients render the notice from this record, not by parsing content.
+	BindingFallback *valueobject.BindingFallbackNotice `json:"bindingFallback,omitempty"`
 	// InputID is the client request that submitted the message — a steer's
 	// requestId — so a reloaded history line can be matched against the live
 	// steering bubble the turn journal replays. Present on steer-written user
@@ -365,6 +374,9 @@ func toMessage(m entity.Message) messageDTO {
 		}
 		if e := m.Event(); e.Set() {
 			out.Event = &eventDTO{Key: e.Key, Source: e.Source, Severity: e.Severity.String(), Title: e.Title}
+		}
+		if f, ok := m.BindingFallback(); ok {
+			out.BindingFallback = &f
 		}
 	}
 	for _, t := range m.ToolCalls() {

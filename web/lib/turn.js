@@ -616,7 +616,10 @@ export function historyItems(messages, cwd = '') {
       out.push({
         // A compaction checkpoint is a boundary in the history, not the
         // owner's word — its own row, so it never renders as a message.
-        id: m.id, kind: isPrompt(m) ? 'user' : m.userType === 'compaction' ? 'compaction' : m.userType === 'event' && m.event ? 'event' : 'note', msg: m,
+        // A fallback notice is a typed record, not a note: it gets its own
+        // calm row and is never read from the message text.
+        id: m.id, kind: m.bindingFallback ? 'fallback' : isPrompt(m) ? 'user' : m.userType === 'compaction' ? 'compaction' : m.userType === 'event' && m.event ? 'event' : 'note', msg: m,
+        fallback: m.bindingFallback,
         steerInput: m[STEER_INPUT] || '',
         // A prompt another thread sent is the server's to say (userType), never
         // something the transcript guesses from the text. Its provenance rides
@@ -791,6 +794,36 @@ function shownText(v) {
   return typeof v === 'string' && v.trim() ? v : '';
 }
 
+// shortSummary is the one-line Done caption. A multi-line blob (Devin often
+// parks the whole report in acp.subagent.summary) is not a caption — the
+// report belongs in the output Clip, not as raw markdown in the header.
+function shortSummary(v) {
+  const s = shownText(v);
+  if (!s || s.includes('\n')) return '';
+  return s;
+}
+
+// agentSubagentShape is a run_subagent-style call that never got acp.subagent.*
+// keys (adapter correlation missed). Title + task plus a profile or model is
+// the shape Devin stores; "Checked on subagent" with only agent_id is not.
+export function agentSubagentShape(it) {
+  if (!it || it.kind !== 'tool') return false;
+  const input = inputObject(it.input);
+  if (!input) return false;
+  if (!shownText(input.title) || !shownText(input.task)) return false;
+  const profile = shownText(input.profile) || shownText(it.keys?.[SUB_PROFILE]);
+  const model = shownText(input.model) || shownText(it.keys?.[SUB_MODEL]);
+  return !!(profile || model);
+}
+
+// subagentCardId groups a card: ACP keys win; otherwise the tool callId.
+export function subagentCardId(it) {
+  const keyed = subagentId(it);
+  if (keyed) return keyed;
+  if (agentSubagentShape(it) && it.callId) return 'agent:' + it.callId;
+  return '';
+}
+
 function flagTrue(v) {
   return v === true || v === 'true';
 }
@@ -800,11 +833,16 @@ function flagFalse(v) {
 }
 
 // subagentStatus is the card word. It reads the success key and how the turn
-// ended. It never reads the tool row, the output, or a clock.
-export function subagentStatus(keys, end = {}) {
+// ended. hasOutput is only whether the parent call stored report text — used
+// so "No report was recorded" is never said when output is present.
+export function subagentStatus(keys, end = {}, { hasOutput = false } = {}) {
   const success = keys?.[SUB_SUCCESS];
   if (flagTrue(success)) return { status: 'Done', note: '' };
-  if (flagFalse(success) || end.ended === 'finished') {
+  if (flagFalse(success)) {
+    return { status: 'Incomplete', note: hasOutput ? '' : 'No report was recorded for this subagent.' };
+  }
+  if (end.ended === 'finished') {
+    if (hasOutput) return { status: 'Done', note: '' };
     return { status: 'Incomplete', note: 'No report was recorded for this subagent.' };
   }
   if (end.ended === 'stopped') {
@@ -835,21 +873,30 @@ export function subagentView(item) {
   const keys = item?.keys || {};
   const input = inputObject(item?.input);
   const profile = shownText(input?.profile) || shownText(keys[SUB_PROFILE]);
-  const model = shownText(keys[SUB_MODEL]);
+  const model = shownText(input?.model) || shownText(keys[SUB_MODEL]);
   const badges = [];
   if (profile) badges.push(profile);
   if (model) badges.push(model);
-  if (flagTrue(keys[SUB_BACKGROUND])) badges.push('Background');
-  const state = subagentStatus(keys, item?.subagentEnd || {});
+  if (flagTrue(keys[SUB_BACKGROUND]) || flagTrue(input?.is_background)) badges.push('Background');
+  const output = typeof item?.output === 'string' ? item.output : '';
+  const hasOutput = !!output.trim();
+  const state = subagentStatus(keys, item?.subagentEnd || {}, { hasOutput });
+  const members = (item?.members || []).map(memberLine);
+  let note = state.note;
+  // Running with nothing inside: say so once — do not invent a report body.
+  if (!note && !hasOutput && !members.length
+    && (state.status === 'Running' || state.status === 'Running — no live view')) {
+    note = 'The subagent has not reported yet.';
+  }
   return {
     title: shownText(input?.title),
     task: shownText(input?.task),
     badges,
     status: state.status,
-    note: state.note,
-    summary: state.status === 'Done' ? shownText(keys[SUB_SUMMARY]) : '',
-    members: (item?.members || []).map(memberLine),
-    output: typeof item?.output === 'string' ? item.output : '',
+    note,
+    summary: state.status === 'Done' ? shortSummary(keys[SUB_SUMMARY]) : '',
+    members,
+    output,
   };
 }
 
@@ -872,12 +919,12 @@ export function applyLiveEnd(items, live) {
   return items;
 }
 
-// placeSubagents lifts each run that carries acp.subagent.id into its own
-// card, inline where that call sits. Members join by parent id. A member
-// whose card is absent stays an ordinary row until the turn ends, and then
-// a flat delegated row. A call with no keys is left untouched.
+// placeSubagents lifts each subagent run into its own card, inline where that
+// call sits. ACP keys or the agent input shape (title+task+profile/model) both
+// qualify. Members join by parent id. A member whose card is absent stays an
+// ordinary row until the turn ends, and then a flat delegated row.
 export function placeSubagents(items, end = {}) {
-  if (!items?.some((it) => it.kind === 'tool' && (subagentId(it) || it.parent))) return items || [];
+  if (!items?.some((it) => it.kind === 'tool' && (subagentCardId(it) || it.parent))) return items || [];
   const out = [];
   let turn = [];
   const flush = () => {
@@ -902,13 +949,13 @@ function endOfTurn(turn, fallback) {
 function placeTurn(turn, end) {
   const cards = new Map();
   for (const it of turn) {
-    const id = it.kind === 'tool' ? subagentId(it) : '';
+    const id = it.kind === 'tool' ? subagentCardId(it) : '';
     if (id && !cards.has(id)) cards.set(id, { ...it, kind: 'subagent', members: [], subagentEnd: end });
   }
   const out = [];
   const seen = new Set();
   for (const it of turn) {
-    const id = it.kind === 'tool' ? subagentId(it) : '';
+    const id = it.kind === 'tool' ? subagentCardId(it) : '';
     if (id) {
       if (seen.has(id)) continue;
       seen.add(id);

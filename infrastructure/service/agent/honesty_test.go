@@ -15,15 +15,61 @@ import (
 
 func TestClassifyPromptErrorKeepsTheAgentsWords(t *testing.T) {
 	cases := []struct {
-		name   string
-		err    error
-		class  string
-		status int
-		code   string
-		words  string
-		delay  time.Duration
-		none   bool
+		name          string
+		err           error
+		class         string
+		status        int
+		code          string
+		words         string
+		delay         time.Duration
+		delayPositive bool
+		exactWords    bool
+		none          bool
 	}{
+		{
+			name:          "fox five-hour limit",
+			err:           apperror.New(502, "agent turn failed", &acp.RPCError{Code: acp.CodeInternalError, Message: "Internal error: You've hit your 5-hour limit · resets 6:10am (Asia/Jakarta)"}),
+			class:         apperror.AgentClassQuotaExhausted,
+			status:        402,
+			code:          "quota_exhausted",
+			words:         "Internal error: You've hit your 5-hour limit · resets 6:10am (Asia/Jakarta)",
+			delayPositive: true,
+			exactWords:    true,
+		},
+		{
+			name:          "rate words with reset clock",
+			err:           apperror.New(502, "agent turn failed", &acp.RPCError{Code: acp.CodeInternalError, Message: "You've hit your rate limit · resets 6:10am (Asia/Jakarta)"}),
+			class:         apperror.AgentClassQuotaExhausted,
+			status:        402,
+			code:          "quota_exhausted",
+			words:         "You've hit your rate limit · resets 6:10am (Asia/Jakarta)",
+			delayPositive: true,
+		},
+		{
+			name:   "usage limit",
+			err:    apperror.New(502, "agent turn failed", &acp.RPCError{Code: acp.CodeInternalError, Message: "usage limit reached"}),
+			class:  apperror.AgentClassQuotaExhausted,
+			status: 402,
+			code:   "quota_exhausted",
+			words:  "usage limit reached",
+		},
+		{
+			name:   "hit your limit",
+			err:    apperror.New(502, "agent turn failed", &acp.RPCError{Code: acp.CodeInternalError, Message: "You've hit your weekly limit"}),
+			class:  apperror.AgentClassQuotaExhausted,
+			status: 402,
+			code:   "quota_exhausted",
+			words:  "You've hit your weekly limit",
+		},
+		{
+			name:          "reset clock",
+			err:           apperror.New(502, "agent turn failed", &acp.RPCError{Code: acp.CodeInternalError, Message: "capacity resets 6:10am (Asia/Jakarta)"}),
+			class:         apperror.AgentClassQuotaExhausted,
+			status:        402,
+			code:          "quota_exhausted",
+			words:         "capacity resets 6:10am (Asia/Jakarta)",
+			delayPositive: true,
+		},
 		{
 			name:   "rate limit",
 			err:    apperror.New(502, "agent turn failed", &acp.RPCError{Code: acp.CodeInternalError, Message: "rate limit exceeded", Data: []byte(`{"retryAfterMs":1500}`)}),
@@ -66,6 +112,22 @@ func TestClassifyPromptErrorKeepsTheAgentsWords(t *testing.T) {
 			words:  "process exited",
 		},
 		{
+			name:   "context limit",
+			err:    apperror.New(502, "agent turn failed", &acp.RPCError{Code: acp.CodeInternalError, Message: "context limit reached"}),
+			class:  apperror.AgentClassUnknown,
+			status: 502,
+			code:   "upstream_error",
+			words:  "context limit reached",
+		},
+		{
+			name:   "context window",
+			err:    apperror.New(502, "agent turn failed", &acp.RPCError{Code: acp.CodeInternalError, Message: "context window exceeded"}),
+			class:  apperror.AgentClassUnknown,
+			status: 502,
+			code:   "upstream_error",
+			words:  "context window exceeded",
+		},
+		{
 			name:   "unknown",
 			err:    apperror.New(502, "agent turn failed", &acp.RPCError{Code: acp.CodeInternalError, Message: "the compiler exploded"}),
 			class:  apperror.AgentClassUnknown,
@@ -104,7 +166,11 @@ func TestClassifyPromptErrorKeepsTheAgentsWords(t *testing.T) {
 			if ae.StatusCode() != tc.status || ae.Code() != tc.code {
 				t.Fatalf("status/code = %d %q, want %d %q", ae.StatusCode(), ae.Code(), tc.status, tc.code)
 			}
-			if !strings.Contains(ae.Error(), tc.words) {
+			if tc.exactWords {
+				if ae.Error() != tc.words {
+					t.Fatalf("message = %q, want exactly %q", ae.Error(), tc.words)
+				}
+			} else if !strings.Contains(ae.Error(), tc.words) {
 				t.Fatalf("message = %q, want it to contain %q", ae.Error(), tc.words)
 			}
 			if strings.Contains(ae.Error(), "agent turn failed") || ae.Error() == "unknown error" {
@@ -116,10 +182,45 @@ func TestClassifyPromptErrorKeepsTheAgentsWords(t *testing.T) {
 			if delayed != nil {
 				gotDelay = delayed.RetryAfter()
 			}
-			if gotDelay != tc.delay {
+			if tc.delayPositive {
+				if gotDelay <= 0 {
+					t.Fatalf("delay = %s, want a positive reset delay", gotDelay)
+				}
+			} else if gotDelay != tc.delay {
 				t.Fatalf("delay = %s, want %s", gotDelay, tc.delay)
 			}
 		})
+	}
+}
+
+func TestResetDelayOfUsesTheNamedZoneAndRollsToTheNextReset(t *testing.T) {
+	loc, err := time.LoadLocation("Asia/Jakarta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 29, 2, 8, 0, 0, loc)
+	if got, want := resetDelayOf("You've hit your 5-hour limit · resets 6:10am (Asia/Jakarta)", now), 4*time.Hour+2*time.Minute; got != want {
+		t.Fatalf("zoned delay = %s, want %s", got, want)
+	}
+	if got, want := resetDelayOf("resets 6:10am", time.Date(2026, 11, 29, 2, 8, 0, 0, time.Local)), 4*time.Hour+2*time.Minute; got != want {
+		t.Fatalf("local delay = %s, want %s", got, want)
+	}
+	if got, want := resetDelayOf("resets 6:10am (Asia/Jakarta)", time.Date(2026, 11, 29, 7, 0, 0, 0, loc)), 23*time.Hour+10*time.Minute; got != want {
+		t.Fatalf("rolled delay = %s, want %s", got, want)
+	}
+	if got, want := resetDelayOf("resets 18:10 (Asia/Jakarta)", now), 16*time.Hour+2*time.Minute; got != want {
+		t.Fatalf("24-hour delay = %s, want %s", got, want)
+	}
+	if got, want := resetDelayOf("resets 12:00pm (Asia/Jakarta)", now), 9*time.Hour+52*time.Minute; got != want {
+		t.Fatalf("noon delay = %s, want %s", got, want)
+	}
+	if got, want := resetDelayOf("resets 12:00am (Asia/Jakarta)", time.Date(2026, 11, 29, 22, 0, 0, 0, loc)), 2*time.Hour; got != want {
+		t.Fatalf("midnight delay = %s, want %s", got, want)
+	}
+	for _, words := range []string{"resets soon", "resets 25:00 (Asia/Jakarta)", "resets 6:99am (Asia/Jakarta)", "resets 13:30pm (Asia/Jakarta)", "resets 6:10am (Not/AZone)"} {
+		if got := resetDelayOf(words, now); got != 0 {
+			t.Fatalf("invalid reset %q delay = %s, want 0", words, got)
+		}
 	}
 }
 
@@ -141,6 +242,30 @@ func TestPromptFailureCarriesAClass(t *testing.T) {
 	}
 	if !strings.Contains(ae.Error(), "quota exhausted") || strings.Contains(ae.Error(), "agent turn failed") {
 		t.Fatalf("message = %q", ae.Error())
+	}
+}
+
+func TestPromptFailureClassifiesTheFoxFiveHourLimit(t *testing.T) {
+	words := "Internal error: You've hit your 5-hour limit · resets 6:10am (Asia/Jakarta)"
+	t.Setenv("FAKE_ACP_PROMPT_ERROR", words)
+	rt, in := setup(t, "hello")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := rt.Prompt(ctx, in, nil, nil)
+	class, ok := apperror.AgentClass(err)
+	if !ok || class != apperror.AgentClassQuotaExhausted {
+		t.Fatalf("class = %q ok=%v, err = %v", class, ok, err)
+	}
+	ae := apperror.As(err)
+	if ae.StatusCode() != 402 || ae.Code() != "quota_exhausted" {
+		t.Fatalf("status/code = %d %q", ae.StatusCode(), ae.Code())
+	}
+	if ae.Error() != words {
+		t.Fatalf("message = %q, want exactly %q", ae.Error(), words)
+	}
+	var delayed interface{ RetryAfter() time.Duration }
+	if !errors.As(err, &delayed) || delayed.RetryAfter() <= 0 {
+		t.Fatalf("retry delay missing or non-positive: %v", err)
 	}
 }
 

@@ -1,0 +1,18 @@
+{
+  "data": [
+    {
+      "id": "sprop_fe_accept",
+      "decision": "accepted",
+      "op": "create",
+      "name": "fe-accept-demo",
+      "target": "",
+      "level": "agent",
+      "reason": "",
+      "edited": true,
+      "originalDigest": "0735f6e624b71066b4b1de18016c1f34cdc64d4a40e7cbfffbe86badc3e724f4",
+      "acceptedDigest": "535e9eca761b13efa03292d7951cd16381430721200e22cd0336a9e8feff274a",
+      "decidedAt": "2026-11-29T04:43:23.032+07:00",
+      "createdAt": "2026-11-29T04:41:41.782+07:00"
+    }
+  ]
+}

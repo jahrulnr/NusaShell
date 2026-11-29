@@ -1,8 +1,8 @@
-// The ACP subagent card is the parent run, grouped by keys. A call with no
-// keys stays an ordinary tool row.
+// The ACP subagent card is the parent run, grouped by keys. An agent-shaped
+// call (title+task+profile/model) without keys is the same card (BL-21 P1).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newTurn, applyFrame, historyItems, liveSegments, applyLiveEnd, placeSubagents, subagentView, memberLine } from '../lib/turn.js';
+import { newTurn, applyFrame, historyItems, liveSegments, applyLiveEnd, placeSubagents, subagentView, memberLine, agentSubagentShape } from '../lib/turn.js';
 
 const frame = (type, payload, seq) => ({ type, payload, seq });
 const turn = () => newTurn({ turnId: 't', conversationId: 'c', kind: 'send' });
@@ -22,10 +22,47 @@ test('a later tool_call replaces keys and does not add a row', () => {
   assert.equal(t.segments[0].keys['acp.subagent.summary'], 'short');
 });
 
-test('a call with no keys stays an ordinary tool row', () => {
-  const rows = [call('p', { input: runInput })];
+test('a call with neither keys nor agent shape stays an ordinary tool row', () => {
+  const rows = [call('p', { name: 'read_file', input: '{"path":"a.go"}' })];
   assert.equal(placeSubagents(rows), rows);
   assert.equal(rows[0].kind, 'tool');
+  assert.equal(agentSubagentShape(rows[0]), false);
+});
+
+test('an agent-shaped call without acp.subagent.id becomes a card (BL-21)', () => {
+  const report = '# Code Review\n\n| Category | Score |\n|----------|------:|\n| Logic | 8/10 |\n';
+  const rows = [call('p', {
+    name: 'Ran agent-code-review subagent Review slice',
+    input: JSON.stringify({ title: 'Review slice', task: 'Read honesty.go', profile: 'agent-code-review', model: 'SWE-2.1 Medium' }),
+    output: report,
+    status: 'completed',
+    turnEnd: 'finished',
+  })];
+  assert.equal(agentSubagentShape(rows[0]), true);
+  const placed = placeSubagents(rows);
+  assert.equal(placed[0].kind, 'subagent');
+  assert.equal(placed[0].keys, null);
+  const view = subagentView(placed[0]);
+  assert.equal(view.status, 'Done');
+  assert.equal(view.title, 'Review slice');
+  assert.equal(view.badges.includes('agent-code-review'), true);
+  assert.equal(view.badges.includes('SWE-2.1 Medium'), true);
+  assert.equal(view.output, report);
+  assert.equal(view.note, '');
+});
+
+test('an empty agent-shaped report says no report was recorded (BL-21)', () => {
+  const rows = [call('p', {
+    name: 'Ran agent-code-review subagent Empty',
+    input: runInput,
+    output: '',
+    status: 'completed',
+    turnEnd: 'finished',
+  })];
+  const view = subagentView(placeSubagents(rows)[0]);
+  assert.equal(view.status, 'Incomplete');
+  assert.equal(view.note, 'No report was recorded for this subagent.');
+  assert.equal(view.output, '');
 });
 
 test('members join their card in arrival order, and a nested run stays its own card', () => {

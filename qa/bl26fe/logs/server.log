@@ -1,0 +1,9 @@
+nusashell: listening on 127.0.0.1:43994 (no login)
+nusashell: WebUI available at http://127.0.0.1:43994
+nusashell: WebUI available at http://localhost:43994
+2026/11/29 04:56:04 INFO shutdown phase phase=admission elapsed=0s budget=500ms cut=false err=<nil>
+2026/11/29 04:56:04 INFO shutdown phase phase=turns elapsed=0s budget=12s cut=false err=<nil>
+2026/11/29 04:56:04 INFO shutdown phase phase=writers elapsed=0s budget=5s cut=false err=<nil>
+2026/11/29 04:56:04 INFO shutdown phase phase=sockets elapsed=0s budget=3s cut=false err=<nil>
+2026/11/29 04:56:04 INFO shutdown phase phase=storage elapsed=0s budget=1s cut=false err=<nil>
+2026/11/29 04:56:04 INFO shutdown complete elapsed=1ms

@@ -16,6 +16,7 @@ import { AgentOptions } from './agentbar.js';
 import { useReferenceChoices, ReferenceMenu } from './references.js';
 import { referenceTrigger, reconcileReferences, liveReferences, referenceLabel } from '../lib/references.js';
 import { useCommands, parseCommand, isNativeCommand, commandBusyLabel, firstEnabled, stepRow } from '../lib/commands.js';
+import { bindingSentence, catalogChecked, isAgentGone, isBindingBroken } from '../lib/binding.js';
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -208,7 +209,7 @@ export function useDictation(onText, key) {
 }
 
 export function Composer({ room, hero = false }) {
-  useStore();
+  const s = useStore();
   const r = room;
   const ta = useRef();
   const [, bump] = useState(0);
@@ -216,6 +217,31 @@ export function Composer({ room, hero = false }) {
   const steering = canSteer(r.live);
   const steerTurnId = steering ? r.live.turnId : '';
   const [menu, setMenu] = usePopoverOpen(steering);
+  // Binding health (BL-35): the chip carries the marker, and this line says
+  // what the next message will do. Nothing is claimed before the catalog
+  // answers; a failed read is silence, not "the model is gone".
+  const info = r.info || {};
+  const bindingBroken = isBindingBroken(info);
+  const bindingChecked = catalogChecked(s, info.runtime || selection(r).runtime);
+  const needsLinks = bindingBroken && bindingChecked && !info.bindingFallback && !isAgentGone(info) && !!r.id;
+  useEffect(() => {
+    if (!needsLinks || r.links) return;
+    const mine = { status: 'loading' };
+    r.links = mine;
+    api.links(r.id).then((d) => {
+      const rows = Array.isArray(d?.data) ? d.data : [];
+      mine.status = rows.length ? 'some' : 'none';
+      bump((n) => n + 1);
+    }).catch(() => {
+      // An unanswered link read is not "no link": the sentence stays unsaid.
+      mine.status = 'unknown';
+      bump((n) => n + 1);
+    });
+  }, [needsLinks, r.id]);
+  const bindingLine = bindingSentence({
+    info, catalogs: s, checked: bindingChecked,
+    links: r.links?.status === 'some' ? 'some' : r.links?.status === 'none' ? 'none' : 'unknown',
+  });
   // What the composer answers to: a turn, or a command it started.
   const busy = roomBusy(r);
   const hasText = !!r.draft.trim();
@@ -391,6 +417,7 @@ export function Composer({ room, hero = false }) {
 
   return html`<div class=${cx('w-full', hero ? '' : 'pb-[max(12px,env(safe-area-inset-bottom))]')}>
     <${Tray} room=${r} />
+    ${bindingLine && html`<p data-binding-line class="mb-1.5 px-1 text-[13px] text-muted break-words">${bindingLine}</p>`}
     ${open && html`<${ReferenceMenu} prefix=${open.prefix} items=${matches} message=${choices.message} loading=${choices.loading} active=${active} onPick=${pick} />`}
     <div onDragOver=${(e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); setDragging(true); } }}
       onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false); }}

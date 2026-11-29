@@ -1,0 +1,14 @@
+[rest] shot 07-budget-dirty-1280.png
+[rest] shot 07-budget-reject-1280.png
+[rest] shot 07-budget-reject-390.png
+[rest] budget { saveEnabled: true, editorKept: true }
+[rest] shot 04-gone-stale-or-close-1280.png
+[rest] shot 04-gone-closed-1280.png
+[rest] gone { panelGone: false, queueHasGone: true, named: false }
+TimeoutError: Waiting failed: 10000ms exceeded
+    at new WaitTask (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/common/WaitTask.js:45:34)
+    at IsolatedWorld.waitForFunction (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/api/Realm.js:22:26)
+    at CdpFrame.waitForFunction (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/api/Frame.js:568:43)
+    at CdpFrame.<anonymous> (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/util/decorators.js:101:27)
+    at CdpPage.waitForFunction (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/api/Page.js:1430:37)
+    at file:///tmp/qa-bl26fe/tools/score-fe-rest.mjs:151:14

@@ -26,8 +26,11 @@ export const state = {
   rooms: {},                   // conversationId (or fresh key) -> Room
   update: null,
   // boss: NusaBoss's status from /api/boss — its room id, heartbeat, open
-  // incidents and report deliveries. null until the first read.
+  // incidents and report deliveries. null until the first successful read.
+  // bossLoad tracks the read itself so a failed first fetch is not mistaken
+  // for "still loading" (skeleton forever with no Retry).
   boss: null,
+  bossLoad: { status: 'loading', error: null }, // loading | ready | error
   auth: { phase: 'checking', required: false, hasPassword: false, error: null }, // checking | login | ready
   toasts: [],
   preview: null,               // { url, name, line, key } — the file preview dialog

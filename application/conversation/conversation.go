@@ -85,6 +85,7 @@ type ConversationApp struct {
 	mediaDescriptions dservice.MediaDescriptions
 	shells            dservice.Shells
 	views             drepo.ThreadViews
+	channelLinks      drepo.ChannelLink
 	// skills and mcpNames feed reference search.
 	skills   drepo.Skills
 	mcpNames func(context.Context) []string
@@ -136,6 +137,7 @@ func New(
 			Providers:    providers,
 			Environments: environments,
 			Config:       ccfg,
+			Models:       cfg.Models,
 			// A new thread starts on this effort: spawns and automations have
 			// no picker to send one, so the setting is their only source.
 			ThreadsEffort: cfg.Models.Threads.Effort,
@@ -181,6 +183,12 @@ func New(
 // folders, and rooms can move between projects.
 func WithProjects(projects drepo.Project) Option {
 	return func(app *ConversationApp) { app.deps.Projects = projects }
+}
+
+// WithChannelLinks lets binding-health previews choose the same role a
+// channel-born room's interactive send would use.
+func WithChannelLinks(links drepo.ChannelLink) Option {
+	return func(app *ConversationApp) { app.channelLinks = links }
 }
 
 // OnDeleted adds fn to run after a room is deleted. Use cases built
@@ -287,6 +295,26 @@ func WithAgents(agents drepo.Agent, catalog drepo.AgentCatalogStore, runtime dse
 	}
 }
 
+// refreshConfig reloads live settings once for the use about to run. A
+// failed reload keeps the last good values, matching post's existing rule.
+func (app *ConversationApp) refreshConfig() {
+	if app.configPath == "" {
+		return
+	}
+	var fresh config.Config
+	if err := fresh.Load(app.configStore, app.configPath); err != nil {
+		return
+	}
+	ccfg := fresh.Conversation
+	ccfg.Normalize()
+	app.mu.Lock()
+	app.cfg = ccfg
+	app.deps.Config = ccfg
+	app.deps.Models = fresh.Models
+	app.deps.ThreadsEffort = fresh.Models.Threads.Effort
+	app.mu.Unlock()
+}
+
 // depsSnapshot returns a shallow copy of deps under app.mu so entry points
 // do not read app.deps concurrently with the reload inside post.
 func (app *ConversationApp) depsSnapshot() appjob.Deps {
@@ -304,21 +332,9 @@ func (app *ConversationApp) depsSnapshot() appjob.Deps {
 // nil means the worker accepted it. A job accepted here may still fail later —
 // post only reports admission, never the turn's outcome.
 func (app *ConversationApp) post(convID string, j queuedJob) (int, error) {
+	app.refreshConfig()
 	for {
 		app.mu.Lock()
-		// Live config rides each post — a settings change reaches the
-		// next submitted job without restarting the broker; a failed
-		// reload keeps the last good values.
-		if app.configPath != "" {
-			var fresh config.Config
-			if err := fresh.Load(app.configStore, app.configPath); err == nil {
-				ccfg := fresh.Conversation
-				ccfg.Normalize()
-				app.cfg = ccfg
-				app.deps.Config = ccfg
-				app.deps.ThreadsEffort = fresh.Models.Threads.Effort
-			}
-		}
 		deps := app.deps
 		cfg := app.cfg
 		switch x := j.(type) {

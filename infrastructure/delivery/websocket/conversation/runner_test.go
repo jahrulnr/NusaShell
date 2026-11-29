@@ -87,6 +87,34 @@ func TestRunIsAWebVisibleTurn(t *testing.T) {
 	}
 }
 
+// The origin carried in SendOptions reaches the finished hook unchanged.
+// NusaBoss depends on this to recognize its event turns; losing it at the
+// Hub.Run admission boundary makes delivery look like an anonymous send.
+func TestRunFinishedCarriesSendOptionsOrigin(t *testing.T) {
+	h := newHub(t, stubSender{
+		fn: func(_ context.Context, id, _, _, _ string, _ event.TurnEventHandler) (appconversation.SendResult, error) {
+			return appconversation.SendResult{ConversationID: id, UserMessagePersisted: true}, nil
+		},
+	})
+	calls := finishRecorder(h)
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := h.Run(context.Background(), "c_event", "", "", "report", nil,
+			appjob.SendOptions{Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "disk"}}, nil)
+		done <- err
+	}()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	c := oneCall(t, calls)
+	if c.origin.Kind != enum.TurnOriginEvent || c.origin.Name != "disk" {
+		t.Fatalf("origin = %+v, want event/disk from the Hub.Run send options", c.origin)
+	}
+	if !c.external {
+		t.Fatal("Hub.Run turns are external to the web")
+	}
+}
+
 func waitUntil(t *testing.T, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

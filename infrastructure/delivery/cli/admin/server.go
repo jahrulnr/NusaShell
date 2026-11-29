@@ -18,6 +18,7 @@ import (
 	httpauth "github.com/jahrulnr/nusashell/infrastructure/delivery/http/auth"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	repoauth "github.com/jahrulnr/nusashell/infrastructure/repository/auth"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/infrastructure/service/password"
 	"github.com/jahrulnr/nusashell/migration"
@@ -79,8 +80,13 @@ func dialServer(ctx context.Context, addr string) (*serverClient, error) {
 	if !status.Required {
 		return s, nil
 	}
+	lease, err := AcquireStorageLease(&cfg, storagelease.RoleStorageCLI)
+	if err != nil {
+		return nil, err
+	}
 	db, err := store.Open(ctx, filepath.Join(cfg.Storage.Dir, "nusashell.db"), migration.Files)
 	if err != nil {
+		_ = lease.Close()
 		return nil, err
 	}
 	auth, err := appauth.New(repoauth.New(db), password.Bcrypt{}, enum.AuthModeOn, false)
@@ -89,11 +95,13 @@ func dialServer(ctx context.Context, addr string) (*serverClient, error) {
 	}
 	if err != nil {
 		db.Close()
+		_ = lease.Close()
 		return nil, err
 	}
 	s.end = func() {
 		_ = auth.Logout(context.Background(), s.token)
 		db.Close()
+		_ = lease.Close()
 	}
 	return s, nil
 }

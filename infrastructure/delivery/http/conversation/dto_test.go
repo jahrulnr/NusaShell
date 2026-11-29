@@ -7,6 +7,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -135,4 +136,41 @@ func TestHistoryToolCallsCarryOnlyTheSubagentFamily(t *testing.T) {
 	if _, ok := byID["ordinary"]["keys"]; ok {
 		t.Fatalf("ordinary call wrote keys: %s", byID["ordinary"]["keys"])
 	}
+}
+
+// Binding health and fallback provenance cross as typed wire fields, not as
+// text a client has to parse.
+func TestBindingHealthAndFallbackWireShape(t *testing.T) {
+	preview := &valueobject.BindingFallbackPreview{Role: "threads", ProviderID: "gw-fallback", ModelID: "m-fallback"}
+	conv := toConversation(drepoConversationInfoForBindingTest(preview))
+	if conv.BindingStatus != enum.BindingMissingProvider || conv.BindingFallback != preview {
+		t.Fatalf("conversation binding fields = %s %+v", conv.BindingStatus, conv.BindingFallback)
+	}
+
+	notice, _ := entity.NewMessage(enum.RoleUser, "fallback notice")
+	notice.SetUserType(enum.LLMUserTypeSystem)
+	record := valueobject.BindingFallbackNotice{
+		Reason: enum.BindingMissingProvider,
+		Role:   "threads",
+		From:   valueobject.BindingEndpoint{ProviderID: "gw-old", ModelID: "m-old"},
+		To:     valueobject.BindingEndpoint{ProviderID: "gw-fallback", ModelID: "m-fallback"},
+	}
+	notice.SetBindingFallback(record)
+	dto := toMessage(notice)
+	if dto.BindingFallback == nil || *dto.BindingFallback != record {
+		t.Fatalf("message fallback record = %+v", dto.BindingFallback)
+	}
+	raw, err := json.Marshal(dto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"bindingFallback"`, `"reason":"missing_provider"`, `"role":"threads"`, `"from":{"providerId":"gw-old","modelId":"m-old"}`, `"to":{"providerId":"gw-fallback","modelId":"m-fallback"}`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("wire %s missing %s", raw, want)
+		}
+	}
+}
+
+func drepoConversationInfoForBindingTest(preview *valueobject.BindingFallbackPreview) drepo.ConversationInfo {
+	return drepo.ConversationInfo{ID: "c_room", ProviderID: "gw-old", ModelID: "m-old", BindingStatus: enum.BindingMissingProvider, BindingFallback: preview}
 }

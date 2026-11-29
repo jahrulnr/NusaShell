@@ -49,6 +49,7 @@ import (
 	repoappicon "github.com/jahrulnr/nusashell/infrastructure/repository/appicon"
 	repoapprovalrule "github.com/jahrulnr/nusashell/infrastructure/repository/approvalrule"
 	repoautomation "github.com/jahrulnr/nusashell/infrastructure/repository/automation"
+	repoboss "github.com/jahrulnr/nusashell/infrastructure/repository/boss"
 	repobrowserhistory "github.com/jahrulnr/nusashell/infrastructure/repository/browserhistory"
 	repobrowserlogin "github.com/jahrulnr/nusashell/infrastructure/repository/browserlogin"
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
@@ -57,6 +58,7 @@ import (
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 	repomcpserver "github.com/jahrulnr/nusashell/infrastructure/repository/mcpserver"
 	reporecording "github.com/jahrulnr/nusashell/infrastructure/repository/recording"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 	repothreadview "github.com/jahrulnr/nusashell/infrastructure/repository/threadview"
 	servicebrowser "github.com/jahrulnr/nusashell/infrastructure/service/browser"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/telegram"
@@ -91,7 +93,22 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		fmt.Print(serveUsage)
 		return nil
 	}
-	b, err := admin.LoadBoot(true)
+	cfg, configPath, err := admin.LoadConfig(true)
+	if err != nil {
+		return err
+	}
+	lease, err := admin.AcquireStorageLease(&cfg, storagelease.RoleServer)
+	if err != nil {
+		return err
+	}
+	// Deferred before OpenBootAfterLease so the secret store and every later
+	// storage handle close before the lease is released.
+	defer func() {
+		if closeErr := lease.Close(); serveErr == nil {
+			serveErr = closeErr
+		}
+	}()
+	b, err := admin.OpenBootAfterLease(cfg, configPath)
 	if err != nil {
 		return err
 	}
@@ -474,6 +491,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	boss := appboss.New(appboss.Deps{
 		Rooms: eng.convs, Inbox: eng.conversations, Runner: hub, Chats: channelRepo,
 		Sender: bossSender{chats: chats}, Alerts: alerts, DataDir: eng.storageDir,
+		State:   repoboss.New(filepath.Join(eng.storageDir, "boss", "state.json")),
+		Crashes: system.NewHostCrashLog(), BootTime: system.BootTime,
 		Settings: func() (config.BossConfig, error) {
 			c, err := liveConfig()
 			return c.Boss, err
@@ -494,6 +513,10 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		hub.OnFinished(boss.TurnFinished)
 		boss.Start(ctx)
 	}
+	// A clean shutdown clears NusaBoss's run marker; a process that dies
+	// before it leaves the marker, which the next start reports.
+	stopBoss := sync.OnceFunc(func() { boss.Close(context.Background()) })
+	defer stopBoss()
 	chats.Start(context.WithoutCancel(ctx))
 	stopChats := sync.OnceFunc(func() { chats.Stop() })
 	defer stopChats()
@@ -555,6 +578,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		// leaves it.
 		FlushWriters: func(phaseCtx context.Context) error {
 			stopChats()
+			stopBoss()
 			stopRecordings()
 			stopBrowser()
 			closeMCPPool()

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-yaml"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -70,11 +71,20 @@ func (s *Local) Write(ctx context.Context, root enum.SkillRoot, doc drepo.SkillD
 	if err != nil {
 		return written, err
 	}
-	dir := filepath.Join(s.nusashell, doc.Name)
+	return s.writeExact(ctx, doc.Name, rendered, digest, expectDigest)
+}
+
+// writeExact is the filesystem compare-and-swap shared by Write and WriteFile.
+func (s *Local) writeExact(ctx context.Context, name, rendered, digest, expectDigest string) (drepo.SkillWritten, error) {
+	written := drepo.SkillWritten{}
+	if err := ctx.Err(); err != nil {
+		return written, err
+	}
+	dir := filepath.Join(s.nusashell, name)
 	path := filepath.Join(dir, "SKILL.md")
 	written = drepo.SkillWritten{Path: path, Digest: digest}
 	if _, err := os.Lstat(filepath.Join(dir, deleteMark)); err == nil {
-		return written, apperror.New(409, "an interrupted delete of "+doc.Name+" needs recovery before the skill can be written again", nil)
+		return written, apperror.New(409, "an interrupted delete of "+name+" needs recovery before the skill can be written again", nil)
 	} else if !os.IsNotExist(err) {
 		return written, err
 	}
@@ -94,12 +104,12 @@ func (s *Local) Write(ctx context.Context, root enum.SkillRoot, doc drepo.SkillD
 	}
 	if expectDigest == "" {
 		if exists {
-			return written, apperror.New(409, "the skill "+doc.Name+" already exists on disk", nil)
+			return written, apperror.New(409, "the skill "+name+" already exists on disk", nil)
 		}
 	} else if !exists {
-		return written, apperror.New(409, "the skill "+doc.Name+" is no longer on disk", nil)
+		return written, apperror.New(409, "the skill "+name+" is no longer on disk", nil)
 	} else if valueobject.SkillDigest(string(current)) != expectDigest {
-		return written, apperror.New(409, "the skill "+doc.Name+" changed since it was read", nil)
+		return written, apperror.New(409, "the skill "+name+" changed since it was read", nil)
 	}
 
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -141,6 +151,56 @@ func (s *Local) Render(doc drepo.SkillDocument) (string, string, error) {
 func (s *Local) Digest(doc drepo.SkillDocument) (string, error) {
 	_, digest, err := s.Render(doc)
 	return digest, err
+}
+
+// ValidateFile parses exact SKILL.md bytes and applies the domain's skill-file
+// rules. Op, kind, and evidence are proposal metadata, not file contents; the
+// check supplies valid fixed values for them so only the file's own name,
+// description, and body rules answer here.
+func (s *Local) ValidateFile(file string) (drepo.SkillDocument, string, error) {
+	if len(file) > aggregate.SkillBodyMax {
+		return drepo.SkillDocument{}, "", apperror.New(400, fmt.Sprintf("the skill file is %d bytes; at most %d", len(file), aggregate.SkillBodyMax), nil)
+	}
+	name, description, body, err := frontmatterFile([]byte(file))
+	if err != nil {
+		return drepo.SkillDocument{}, "", apperror.New(400, "the skill file cannot be parsed: "+err.Error(), nil)
+	}
+	doc := drepo.SkillDocument{Name: name, Description: description, Body: body}
+	vs := aggregate.CheckSkillDraft(aggregate.SkillProposalInput{
+		Op: enum.SkillProposalCreate, Kind: enum.SkillKindMethod,
+		Name: name, Description: description, Body: body,
+		Evidence: "owner evidence", EvidenceKind: enum.SkillEvidenceRewrite,
+	})
+	if len(vs) > 0 {
+		msgs := make([]string, len(vs))
+		for i, v := range vs {
+			msgs[i] = v.Message
+		}
+		return drepo.SkillDocument{}, "", apperror.New(400, "the skill file is invalid: "+strings.Join(msgs, "; "), nil)
+	}
+	return doc, valueobject.SkillDigest(file), nil
+}
+
+// DigestFile is the digest of exact file bytes.
+func (s *Local) DigestFile(file string) string { return valueobject.SkillDigest(file) }
+
+// WriteFile validates exact owner-edited bytes and publishes exactly those bytes.
+func (s *Local) WriteFile(ctx context.Context, root enum.SkillRoot, file string, expectDigest string) (drepo.SkillWritten, error) {
+	written := drepo.SkillWritten{}
+	if root != enum.SkillRootNusashell {
+		return written, apperror.New(400, "learned skills live in the nusashell root, not "+string(root), nil)
+	}
+	if s.nusashell == "" {
+		return written, apperror.New(400, "no nusashell root is configured", nil)
+	}
+	doc, digest, err := s.ValidateFile(file)
+	if err != nil {
+		return written, err
+	}
+	if !writeNameClass.MatchString(doc.Name) {
+		return written, apperror.New(400, "the skill's name is not a class-level filesystem name", nil)
+	}
+	return s.writeExact(ctx, doc.Name, file, digest, expectDigest)
 }
 
 // Archive moves a skill's directory under .archive/ inside the same root,

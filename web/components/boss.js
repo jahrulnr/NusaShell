@@ -3,10 +3,10 @@
 // room's first-visit introduction. The sidebar entry lives in sidebar.js.
 import { html, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast } from '../lib/store.js';
-import { bossHeartbeat, isBusy } from '../lib/chat.js';
+import { bossHeartbeat, isBusy, loadBoss } from '../lib/chat.js';
 import { errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
-import { cx, Spinner, relTime } from './ui.js';
+import { cx, Spinner, ErrorBlock, relTime } from './ui.js';
 
 const clock = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
 
@@ -29,6 +29,7 @@ const OUTCOME = {
 
 const DELIVERY = {
   pending: { tone: 'muted', text: 'retrying' },
+  sending: { tone: 'muted', text: 'sending' },
   failed: { tone: 'bad', text: 'not delivered' },
   unknown: { tone: 'warn', text: 'delivery unconfirmed' },
 };
@@ -40,8 +41,13 @@ export function BossStrip({ room: r }) {
   const s = useStore();
   const [checking, setChecking] = useState(false);
   const b = s.boss;
+  if (!b && s.bossLoad?.status === 'error') {
+    return html`<div class="border-b border-line px-4 py-2">
+      <${ErrorBlock} title="Could not load NusaBoss" message=${s.bossLoad.error} onRetry=${loadBoss} />
+    </div>`;
+  }
   if (!b) {
-    return html`<div class="border-b border-line px-4 py-2"><div class="skeleton h-4 w-2/5"></div></div>`;
+    return html`<div class="border-b border-line px-4 py-2"><div class="skeleton h-4 w-2/5" data-boss-loading></div></div>`;
   }
   const hb = b.heartbeat || {};
   const urgent = (b.incidents || []).filter((i) => i.severity === 'urgent');
@@ -90,7 +96,7 @@ export function BossStrip({ room: r }) {
         class=${cx('inline-flex items-center gap-1.5 h-6 max-w-full px-2 rounded-md text-[11.5px]', i.severity === 'urgent' ? 'bg-bad/10 text-bad' : 'bg-hover text-muted')}>
         <${Icon} name=${i.severity === 'urgent' ? 'alert' : 'bell'} size=${12} />
         <span class="truncate">${i.title}</span>
-        <span class="opacity-70 shrink-0">· ${relTime(i.since)}</span>
+        <span class="opacity-70 shrink-0">· ${i.count > 1 ? `${i.count}× · ` : ''}${relTime(i.since)}</span>
       </span>`)}
       ${troubled.map((d) => {
         const how = DELIVERY[d.state] || DELIVERY.unknown;
@@ -122,7 +128,7 @@ export function BossIntro() {
       ${row('pulse', 'It checks in on its own', hb?.on
         ? `Every ${intervalLabel(hb.interval)} it looks for stuck threads, failing automations and tight resources. A quiet check shows as one line.`
         : 'The heartbeat is off. Turn it on in Settings to have it check in on its own.')}
-      ${row('alert', 'Urgent events reach it at once', 'A condition that cannot wait — the data disk filling up, for one — interrupts its current step instead of waiting for the next check.')}
+      ${row('alert', 'Urgent events reach it at once', 'A condition that cannot wait — the data disk filling up, a process killed for memory, NusaShell itself crashing — interrupts its current step instead of waiting for the next check.')}
       ${row('link', 'Reports can follow you', 'Send /room @nusaboss from a linked WhatsApp or Telegram chat, and its reports are sent there too.')}
     </ul>
   </div>`;

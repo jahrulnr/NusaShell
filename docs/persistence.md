@@ -56,6 +56,48 @@ conventions:
 └── secrets.key                 the AES-256 key that seals secrets.db — file 0600
 ```
 
+### Cross-process storage lease
+
+Storage-wide coordination uses sibling files **outside** the root, derived
+from the canonical `<parent>/<leaf>` of `storage.dir`:
+
+```text
+<parent>/.<leaf>.nusashell.lock
+<parent>/.<leaf>.nusashell.lock.holders/<holder-id>.json
+```
+
+The main sidecar is permanent: server, CLI, migration lifecycle, and
+shutdown never unlink or rename it. Its kernel lock — not the file's
+existence or contents — is authoritative. Each participating process also
+creates and locks one holder record for diagnostics; that record is removed
+on orderly release while the main lease is still held.
+
+`serve` and every CLI path that opens storage take a nonblocking shared
+lease before opening secrets, SQLite, or any repository, then check the
+generic migration marker before storage access. The migration API also
+exposes a nonblocking exclusive lease; shared holders make that acquisition
+fail promptly and the error names live holders verified through the lock on
+their holder records, never through a PID or a port probe. On shutdown the
+storage handles close first and the lease is released last.
+
+A valid `<storage.dir>/migrations/in-progress.json` blocks normal reads and
+writes even after every process holding the migration lease has crashed.
+Only the originating validated migration lifecycle may complete or recover
+that target; there is no force-clear path in ordinary server or CLI startup.
+A malformed marker fails closed as corrupt.
+
+The lease is certified only for local NTFS on Windows, ext4/xfs/btrfs on
+Linux, and APFS/HFS+ on macOS. NFS/SMB network shares, FAT/exFAT, tmpfs,
+FUSE, ReFS unless separately verified, unknown filesystems, and platforms
+whose lock adapter is a no-op are rejected before storage opens. tmpfs is
+rejected even when its locks work because RAM-backed storage and migration
+markers disappear at reboot, so it cannot satisfy the durable-storage and
+interrupted-migration recovery contract. The protocol
+cannot detect an older lock-unaware NusaShell binary, a direct SQLite
+client, a backup/restore tool, or another external writer that ignores the
+sidecar; those are outside its guarantee and are never inferred by probing
+`:10994` or any other port.
+
 Transcripts stay in per-conversation files: they are append-heavy, read
 by range, and easy to inspect or back up one room at a time. Relational
 state — accounts and sessions today; channels, projects, and automations

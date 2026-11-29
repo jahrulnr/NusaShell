@@ -142,8 +142,7 @@ func Decide(ctx context.Context, deps DecideDeps, in DecideInput) error {
 	if !st.open(p) {
 		return apperror.New(409, st.supersedeCause(p), nil)
 	}
-	doc := proposalDocument(p)
-	_, digest, cause, unreadable := skillFile(deps.Writer, doc)
+	file, digest, cause, unreadable := proposalExactFile(deps.Writer, p)
 	if unreadable {
 		return apperror.New(409, cause, nil)
 	}
@@ -177,7 +176,7 @@ func Decide(ctx context.Context, deps DecideDeps, in DecideInput) error {
 	if p.Op() == enum.SkillProposalPatch {
 		expectDigest = p.TargetDigest()
 	}
-	written, err := deps.Writer.Write(ctx, enum.SkillRootNusashell, doc, expectDigest)
+	written, err := deps.Writer.WriteFile(ctx, enum.SkillRootNusashell, file, expectDigest)
 	if err != nil {
 		// The writer's own refusal is the owner's answer: it names what moved
 		// — the name taken on disk for a create, the file changed or gone
@@ -186,7 +185,7 @@ func Decide(ctx context.Context, deps DecideDeps, in DecideInput) error {
 		return err
 	}
 
-	if err := p.Accept(written.Path, level, in.Now); err != nil {
+	if err := p.AcceptWithDigest(written.Path, level, in.Now, written.Digest); err != nil {
 		return apperror.New(409, err.Error(), nil)
 	}
 	newRow, err := aggregate.ApplySkillOwnership(row, p, written.Digest)

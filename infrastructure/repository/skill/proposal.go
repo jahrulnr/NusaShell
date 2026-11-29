@@ -23,17 +23,18 @@ var _ drepo.SkillProposals = (*Proposals)(nil)
 
 const proposalCols = `id, op, kind, name, description, body, reason, evidence, evidence_kind, tool,
 	target_name, target_digest, target_level, status, accepted_path, accepted_level, dismiss_reason,
-	created_at, decided_at, decided_open, evidence_at`
+	original_digest, current_file, current_digest, accepted_digest, created_at, decided_at, decided_open, evidence_at`
 
 func (r *Proposals) Add(ctx context.Context, p *aggregate.SkillProposal) error {
 	if p.Status() != enum.SkillProposalPending {
 		return apperror.New(400, "only a pending proposal is added; a decided one is a commit", nil)
 	}
 	_, err := r.db.ExecContext(ctx, `INSERT INTO skill_proposals (`+proposalCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.ID(), string(p.Op()), string(p.Kind()), p.Name(), p.Description(), p.Body(), p.Reason(), p.Evidence(),
 		string(p.EvidenceKind()), p.Tool(), p.TargetName(), p.TargetDigest(), string(p.TargetLevel()),
-		string(p.Status()), p.AcceptedPath(), string(p.AcceptedLevel()), p.DismissReason(), ms(p.CreatedAt()), ms(p.DecidedAt()),
+		string(p.Status()), p.AcceptedPath(), string(p.AcceptedLevel()), p.DismissReason(),
+		p.OriginalDigest(), p.CurrentFile(), p.CurrentDigest(), p.AcceptedDigest(), ms(p.CreatedAt()), ms(p.DecidedAt()),
 		boolInt(p.DecidedOpen()), ms(p.EvidenceAt()))
 	if err != nil && isUniqueViolation(err) {
 		// The one-pending index and the primary key both surface as unique
@@ -44,6 +45,26 @@ func (r *Proposals) Add(ctx context.Context, p *aggregate.SkillProposal) error {
 		return apperror.New(409, "a proposal with this id already exists", err)
 	}
 	return err
+}
+
+// UpdateEdit is one SQL compare-and-swap. No read-modify-write: the row's id,
+// pending status, and current digest are the update's predicates.
+func (r *Proposals) UpdateEdit(ctx context.Context, p *aggregate.SkillProposal, expectDigest string) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE skill_proposals
+		SET description = ?, body = ?, original_digest = ?, current_file = ?, current_digest = ?
+		WHERE id = ? AND status = 'pending' AND current_digest = ?`,
+		p.Description(), p.Body(), p.OriginalDigest(), p.CurrentFile(), p.CurrentDigest(), p.ID(), expectDigest)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return apperror.New(409, "the proposal changed since it was read", nil)
+	}
+	return nil
 }
 
 func (r *Proposals) Get(ctx context.Context, id string) (*aggregate.SkillProposal, error) {
@@ -143,11 +164,12 @@ func boolInt(b bool) int {
 func scanProposal(s interface{ Scan(...any) error }) (*aggregate.SkillProposal, error) {
 	var id, op, kind, name, desc, body, reason, evidence, evidenceKind, tool string
 	var targetName, targetDigest, targetLevel, status, acceptedPath, acceptedLevel, dismissReason string
+	var originalDigest, currentFile, currentDigest, acceptedDigest string
 	var created, decided, evidenceAt int64
 	var decidedOpen int
 	if err := s.Scan(&id, &op, &kind, &name, &desc, &body, &reason, &evidence, &evidenceKind, &tool,
 		&targetName, &targetDigest, &targetLevel, &status, &acceptedPath, &acceptedLevel, &dismissReason,
-		&created, &decided, &decidedOpen, &evidenceAt); err != nil {
+		&originalDigest, &currentFile, &currentDigest, &acceptedDigest, &created, &decided, &decidedOpen, &evidenceAt); err != nil {
 		return nil, err
 	}
 	p, err := aggregate.NewSkillProposal(id, aggregate.SkillProposalInput{
@@ -162,5 +184,6 @@ func scanProposal(s interface{ Scan(...any) error }) (*aggregate.SkillProposal, 
 	if err := p.SetStored(enum.SkillProposalStatus(status), acceptedPath, enum.SkillLevel(acceptedLevel), dismissReason, at(created), at(decided), decidedOpen != 0); err != nil {
 		return nil, err
 	}
+	p.SetStoredFileState(originalDigest, currentFile, currentDigest, acceptedDigest)
 	return p, nil
 }

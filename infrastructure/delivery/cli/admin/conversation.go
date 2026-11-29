@@ -6,6 +6,7 @@ import (
 	"io"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 )
 
 // ConversationRepair is an offline operator command for the crash windows
@@ -34,6 +35,12 @@ func ConversationRepair(args []string, stdout, stderr io.Writer) int {
 		printErr(stderr, err)
 		return 1
 	}
+	lease, err := AcquireStorageLease(&cfg, storagelease.RoleStorageCLI)
+	if err != nil {
+		printErr(stderr, err)
+		return 1
+	}
+	defer func() { _ = lease.Close() }()
 	store := conversationStore(cfg)
 	verb := action.String()
 	if finishRewrite {

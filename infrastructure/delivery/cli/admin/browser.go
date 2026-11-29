@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 	servicebrowser "github.com/jahrulnr/nusashell/infrastructure/service/browser"
 )
 
@@ -37,6 +38,12 @@ func Browser(args []string, stdout, stderr io.Writer) int {
 		printErr(stderr, err)
 		return 1
 	}
+	lease, err := AcquireStorageLease(&cfg, storagelease.RoleStorageCLI)
+	if err != nil {
+		printErr(stderr, err)
+		return 1
+	}
+	defer func() { _ = lease.Close() }()
 	m := servicebrowser.New(servicebrowser.Options{ExecPath: cfg.Browser.Exec, InstallDir: filepath.Join(cfg.Storage.Dir, "chrome")})
 	defer m.Shutdown()
 	offer := m.InstallOffer()

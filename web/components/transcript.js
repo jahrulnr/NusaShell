@@ -16,6 +16,7 @@ import { openPreview } from './preview.js';
 import { fileURL } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Button, ErrorBlock, Marker } from './ui.js';
+import { fallbackNoticeText } from '../lib/binding.js';
 
 // Expansion state survives re-renders and remounts, keyed by item id.
 const opened = new Map();
@@ -602,6 +603,10 @@ export function Transcript({ room, scroller }) {
       case 'activity': return html`<${Activity} key=${it.id} room=${r} item=${it} live=${live} cwd=${cwd} />`;
       case 'subagent': return html`<${SubagentCard} key=${it.id} item=${it} />`;
       case 'delegated': return html`<${DelegatedRow} key=${it.id} item=${it} />`;
+      // A turn that ran on a fallback says so once, in its own row above the
+      // answer. It is a record, not a message: no avatar, no bubble, no Retry,
+      // no timestamp, no danger colour.
+      case 'fallback': return html`<p key=${it.id} data-fallback-line class="py-1 text-[13px] text-muted">${fallbackNoticeText(it.fallback, state)}</p>`;
       case 'interrupted': return html`<div key=${it.id} class="text-xs text-faint">— interrupted</div>`;
       case 'ghosts': return html`<p key=${it.id} class="text-xs text-faint">${it.text}</p>`;
       case 'resync': return html`<div key=${it.id} class="text-xs text-faint">${it.text}</div>`;

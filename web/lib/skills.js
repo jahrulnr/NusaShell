@@ -176,7 +176,11 @@ export const DECIDED_FAILED = 'Could not read decisions.';
 
 export function decisionTitle(row) {
   const name = row?.name || '';
-  if (row?.decision === 'accepted') return `Accepted ${name}`;
+  if (row?.decision === 'accepted') {
+    // edited is the API's bit — true only when accept wrote bytes that
+    // differ from the original. The page never invents it.
+    return row.edited === true ? `Accepted ${name} · edited` : `Accepted ${name}`;
+  }
   if (row?.decision === 'dismissed') return `Dismissed ${name}`;
   return name;
 }
@@ -254,11 +258,42 @@ export const READ_UNREADABLE = 'This proposal could not be rendered.';
 export const READ_GONE = 'This proposal no longer exists.';
 export const READ_AGAIN = 'Read it again before accepting.';
 export const ACCEPT_WRITES = 'Accepting writes this file and records the decision.';
-export const ACCEPT_BODY = 'Exactly what accepting writes';
+export const ACCEPT_BODY = 'What accepting writes';
 export const ACCEPT_STILL = 'Still writing. The file may already be on disk.';
 export const ACCEPT_UNRECORDED = 'The file was written, but the decision was not recorded. Accept again to finish it.';
 export const ACCEPT_BUDGET = 'The catalog is over its byte budget; nothing was written.';
 export const ACCEPT_WHO = 'Who may change it afterwards';
+
+// Edit-before-accept (design/skills-admin/edit.md). Words are fixed; the
+// panel does not invent a second version of any of them.
+export const EDIT_UNSAVED = 'Unsaved changes.';
+export const EDIT_SAVING = 'Saving…';
+export const EDIT_STILL_SAVING = 'Still saving. The proposal may already hold the new text.';
+export const EDIT_SAVED = 'Saved. Accept writes this version.';
+export const EDIT_INVALID_TAIL = 'Not saved. The proposal is unchanged.';
+export const EDIT_BUDGET_TAIL = 'Nothing was written. Shorten the skill and save again.';
+export const EDIT_STALE = 'This proposal changed since you opened it. What you see is no longer what accepting would write.';
+export const EDIT_REREAD_WARN = 'Reading again replaces your text with the current proposal.';
+export const EDIT_NOT_PENDING = 'This proposal is no longer waiting. It was decided or retired.';
+export const EDIT_WAS_ACCEPTED = 'It was accepted';
+export const EDIT_WAS_DISMISSED = 'It was dismissed';
+export const EDIT_DISCARD_TITLE = 'Discard your unsaved changes?';
+export const EDIT_KEEP = 'Keep editing';
+export const EDIT_DISCARD = 'Discard';
+
+export function editSaveNote(elapsedMs) {
+  if (elapsedMs < 10000) return EDIT_SAVING;
+  return EDIT_STILL_SAVING;
+}
+
+export function skillFileBytes(text) {
+  return new TextEncoder().encode(String(text ?? '')).length;
+}
+
+export function skillFileByteLabel(text) {
+  const n = skillFileBytes(text);
+  return n === 1 ? '1 byte' : `${n} bytes`;
+}
 
 export function proposalReadLine(phase) {
   if (phase === 'noted') return READ_PROPOSAL;

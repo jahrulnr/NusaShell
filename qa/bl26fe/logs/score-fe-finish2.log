@@ -1,0 +1,22 @@
+[fin2] shot 05-decided-mixed-1280.png
+[fin2] shot 05-decided-mixed-390.png
+[fin2] decided Decided The most recent decisions. Accepted fe-unedited-demo now Dismissed fe-gone2-demo 2m closed while editing Dismissed fe-gone-demo 5m qa closed while editing Accepted fe-accept-demo · edited 10m
+[fin2] shot 01-clean-1280.png
+[fin2] shot 01-dirty-1280.png
+[fin2] shot 01-saved-1280.png
+[fin2] shot 01-saved-390.png
+[fin2] shot 01-after-accept-1280.png
+[fin2] patch+accept {
+  fileMatchesEditor: true,
+  diskIdentical: true,
+  acceptDigest: 'aa4f81882c9de07ef4a4e4b6eb7898e7fc01a2567fadd169c8234158a517267a',
+  savedSha: 'aa4f81882c9de07ef4a4e4b6eb7898e7fc01a2567fadd169c8234158a517267a'
+}
+[fin2] shot 04-gone-stale-gate-1280.png
+TimeoutError: Waiting failed: 15000ms exceeded
+    at new WaitTask (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/common/WaitTask.js:45:34)
+    at IsolatedWorld.waitForFunction (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/api/Realm.js:22:26)
+    at CdpFrame.waitForFunction (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/api/Frame.js:568:43)
+    at CdpFrame.<anonymous> (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/util/decorators.js:101:27)
+    at CdpPage.waitForFunction (file:///tmp/qa-bl26fe/tools/node_modules/puppeteer-core/lib/esm/puppeteer/api/Page.js:1430:37)
+    at file:///tmp/qa-bl26fe/tools/score-fe-finish2.mjs:132:14

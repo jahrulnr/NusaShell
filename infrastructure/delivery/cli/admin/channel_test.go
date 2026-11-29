@@ -155,7 +155,7 @@ func must(b []byte, err error) []byte {
 // When the server asks for a login, the command opens a short session in
 // the application database, sends its cookie and CSRF token, and ends it.
 func TestChannelOpensAndEndsItsSession(t *testing.T) {
-	dir := t.TempDir()
+	dir := storageTempDir(t)
 	cfgPath := filepath.Join(dir, "config.json")
 	os.WriteFile(cfgPath, []byte(`{"storage":{"dir":"`+filepath.ToSlash(filepath.Join(dir, "data"))+`"}}`), 0o600)
 	t.Setenv("CONFIG_PATH", cfgPath)

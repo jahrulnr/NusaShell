@@ -248,8 +248,8 @@ Full schemas, typed errors, and examples live in
 | `GET /api/conversations/{id}/elicitations` · `POST /api/conversations/{id}/elicitations/{elicitationId}` | Open requests for input from the room's agent (`[{id, mode, message, schema, url, expiresAt}]`, `mode` is `form` or `url`), and answering one with body `{action, content}`: `action` is `accept`, `decline`, or `cancel`; `content` (accept only) must match the form's schema — a missing required field, an unknown field, or a wrong type, length, range, pattern, or choice is `400` and the request stays open. `204`; `404` when nothing waits under that id. An open request carries a deadline — fifteen minutes — and one that runs out resolves itself as `cancel` marked `expired`, not as a refusal by the owner; `expiresAt` is absent when a request has no deadline. |
 | `GET /api/conversations/{id}/agent-options` · `PUT /api/conversations/{id}/agent-options` | The agent's session options for the room — `{ "data": [{ id, name, description, category, type, current, choices: [{value, name, description}] }], "status": "ready" | "empty", "source": "session" | "catalog" | "agent-default" }` — and setting one with body `{id, value}`: `200` when the pick applies now, `202` with the same list plus `pending` when a turn is running and the pick waits for the next one. `source` says where the list came from: only `session` is the room's live session and may be presented as the options in force now; `catalog` is the stored list a real session last reported, and `agent-default` is the agent's probe/default answer. The latter two are fallback evidence for an idle room and must be labelled as such, never as the live session's options. `status` says what the list means: `ready` is definitive (an empty list is the agent truly offering no session options) while `empty` is transient — the agent reports nothing right now and a later read may fill it, so a client offers a refresh and never writes the permanent "no options" line; a failure answers the HTTP error, never a `status` value. The room keeps its picks and applies them before each turn. |
 | `GET /api/commands?conversationId=` | The composer's slash-command catalog — `{ "data": [{ name, description, hint, source, enabled, reason }] }`. A harness room carries the native commands (`compact`, `clear`, `fork`). An agent room carries the thread commands NusaShell owns (`clear`, `fork`) plus exactly the commands its agent session reports; context operations are never invented for it, so `compact` exists there only as an agent-reported row, and an agent-reported name wins a collision with a native thread command. `enabled`/`reason` are the server's verdict for this room; a live turn turns rows off with `reason: "Wait for the turn to finish"`. Without `conversationId` it answers the native set with every row off and `reason: "Send a message first"`. |
-| `GET /api/conversations?offset&limit` · `?projectId=` | List projections: **pinned first**, then newest `updatedAt`, with a stable tiebreak. The same total order applies to every page (`offset`/`limit`) and when `projectId` narrows to one project's threads — a pinned room stays ahead of unpinned ones on later pages too, so paging cannot push it off the first page. Every item carries `lifecycle` (`ThreadLifecycle`, the same value `conversation_list` uses) and `runtime` (`harness` or `agent`; clients read `runtime`, never infer it from `agentId`). When an agent hold applies, the same item also carries `agentClass`, `retry`, `retryAt`, and `agentMessage` (Agent honesty). Items also include `activeTurnId` / `activeTurnKind` while a transport turn is in progress, `waiting` while jobs queue behind it, and `pending` while a pick waits for the next turn. `limit` default 30, max 100. |
-| `GET /api/conversations/{id}` | One projection, with the same `lifecycle`, the same `runtime`, and — when a hold applies — the same `agentClass`, `retry`, `retryAt`, and `agentMessage`. Detail adds `canCompact`, `activeTurnId` / `activeTurnKind` while a transport turn is in progress, `waiting` for the jobs queued behind it, and `pending` while a pick waits for the next turn. |
+| `GET /api/conversations?offset&limit` · `?projectId=` | List projections: **pinned first**, then newest `updatedAt`, with a stable tiebreak. The same total order applies to every page (`offset`/`limit`) and when `projectId` narrows to one project's threads — a pinned room stays ahead of unpinned ones on later pages too, so paging cannot push it off the first page. Every item carries `lifecycle` (`ThreadLifecycle`, the same value `conversation_list` uses), `runtime` (`harness` or `agent`; clients read `runtime`, never infer it from `agentId`), and `bindingStatus` ([Binding health](#binding-health-bl-35)). When an agent hold applies, the same item also carries `agentClass`, `retry`, `retryAt`, and `agentMessage` (Agent honesty). Items also include `activeTurnId` / `activeTurnKind` while a transport turn is in progress, `waiting` while jobs queue behind it, and `pending` while a pick waits for the next turn. Optional `bindingFallback` when a same-kind role would cover an interactive send and origin is unambiguous (no channel links). `limit` default 30, max 100. |
+| `GET /api/conversations/{id}` | One projection, with the same `lifecycle`, `runtime`, `bindingStatus`, and — when a hold applies — the same `agentClass`, `retry`, `retryAt`, and `agentMessage`. Detail adds `canCompact`, `activeTurnId` / `activeTurnKind` while a transport turn is in progress, `waiting` for the jobs queued behind it, and `pending` while a pick waits for the next turn. |
 | `GET /api/conversations/{id}/messages?start&limit` | Ranged history; `start >= 0` absolute, negative counts back from the end. `limit` max 100. |
 | `PATCH /api/conversations/{id}` | Any of `title`, `projectId` (`""` takes the room out of its project; an unknown id is `400`), `pinned` (moves the room in the list order above — pinned first), `label` (the room's `@handle`: 1–24 of `a-z0-9` with inner hyphens, a leading `@` dropped; `""` clears; invalid `400`, taken by another room `409`), and `routing` (`{replyToOrigin, mirrorFinal, notifyApprovals}`; `null` returns to the defaults); absent fields keep their value. Queued on the room's worker, so it lands after a running turn. Answers the updated projection, which carries `label` and `routing` when set. |
 | `GET /api/conversations/{id}/export` | The whole thread as one JSON download (`Content-Disposition: attachment; filename=nusashell-<id>.json`): `{ exportedAt, conversation, messages }`, in the shapes the projection and messages routes serve. |
@@ -283,6 +283,9 @@ Full schemas, typed errors, and examples live in
 | `POST /api/automations/{id}/test` | Sends a test message to the automation's result chat. `204`; `400` when it has none, `503` when channels are unavailable. |
 | `GET /api/notifications` | Desktop notifications on the server's machine — `{ enabled, available, backend, reason? }`; `reason` says why they cannot show (for example a headless host). |
 | `POST /api/notifications/test` | Shows a test notification whatever `notifications.desktop` says. `204`; `409` when unavailable, `502` when the backend failed. |
+| `GET /api/boss` | NusaBoss status — `BossStatus`: `conversationId`, `workspace`, optional `workspaceError`, `heartbeat{on,interval,lastAt?,lastOutcome?,lastError?,nextAt?}`, `incidents[]`, `deliveries[]`, `sources[]`. See [NusaBoss](#nusaboss). |
+| `POST /api/boss/heartbeat` | Run one heartbeat now ("Check now"). Answers `{delivery, status}` with `delivery` `turn` or `dropped` (busy — never queued) and the status after the tick. |
+| `POST /api/boss/events` | Report a system event (or close one with `resolved: true`). Body `{key?, source?, severity?, title?, body?, resolved?}`. `200 {delivery:"resolved"}` when closed; `202 {delivery}` with `turn`, `steer`, `after_prompt`, `queued`, or `coalesced` when accepted. |
 | `GET /api/conversations/{id}/browser` | The thread's browser — `{ open: false }`, or `{ open: true, page: { url, title, width, height }, device: { preset, width, height, dpr, mobile, touch, userAgent? }, lease: { controller?, agentLock }, profile }`. |
 | `POST /api/conversations/{id}/browser` | Opens the thread's browser for its owner, body `{url}` — on that address when one is given, a blank tab otherwise — and answers as the status read does. A bare host gets `https://`; only `http` and `https` are accepted, anything else is `400` before a browser starts. The agent's browser tools open the same session. When no Chrome or Chromium can be found the call fails; `GET /api/browser/install` says how to get one. |
 | `GET /api/conversations/{id}/browser/ws` | Live view WebSocket (same Origin rule as `/api/ws`; `404` before the upgrade when no session runs — watching never starts one). The server sends `{type:"hello", viewer}`, `{type:"state", page, device, lease, profile, agentPointer?}` when the state changes (`agentPointer {x, y, action, seq}` is where the agent last acted — `click`, `hover`, or `scroll` — sent just before it acts; `seq` grows with each action) (slow viewers may skip intermediate snapshots; `device.preset` is `responsive`, `desktop`, `mobile`, `tablet`, or `custom`), binary JPEG frames (a screenshot first), `{type:"refused", message}`, `{type:"keyboard", editable}` after a touch, and `{type:"closed"}`. The viewer sends `takeover` / `release`, then while it holds the lease (and the agent has not locked input): `move {x,y,buttons}`, `down`/`up`/`click {x,y,button,clickCount}`, `wheel {x,y,deltaX,deltaY}`, `touch {phase,x,y}`, `key {key,modifiers}`, `text {text}`, `navigate {url}`, `back`, `forward`, `emulate {preset}` (`responsive`, `desktop`, `mobile`, or `tablet`). Separately, `fit {width,height}` sizes a responsive tab to the sender's pane: it needs no lease — a watching pane reports while no other viewer drives, and the driver, if any, owns the size. Coordinates are CSS pixels of the emulated viewport. A viewer that disconnects releases the lease. |
@@ -310,8 +313,8 @@ Full schemas, typed errors, and examples live in
 | `PATCH /api/projects/{id}` | Pin or unpin — body `{pinned}`. |
 | `DELETE /api/projects/{id}` | Removes the project and takes its rooms out of it; the rooms and their history stay. Answers `{released: [conversationId…]}`. |
 | `POST /api/projects/{id}/restore` | Undoes a delete: body `{name, folders, pinned, released}`. Recreates the project under its id; each released room rejoins while it is still outside any project. `201` with `{project, rejoined: [conversationId…]}`; `409` when the project exists. |
-| `DELETE /api/conversations/{id}` | Delete the room and its storage; queued jobs on it die `410`. |
-| `DELETE /api/conversations` | Delete **every** room, then purge the artifacts only rooms own — uploads, page-mark picks, browser recordings, and saved views (the fresh-room view included). Body must be `{"confirm":"DELETE"}` — anything else is `400 confirm_required`. Each room's delete preempts a running turn rather than skipping it; a room that refuses to delete aborts the artifact purge so the survivors' files stay, and the error names the failed ids. Answers `{"deleted": N}` and clears the activity log below. |
+| `DELETE /api/conversations/{id}` | Delete the room and its storage; queued jobs on it die `410`. The NusaBoss resident room answers `409` `resident_permanent` — clear or compact it instead. |
+| `DELETE /api/conversations` | Delete **every** ordinary room, then purge the artifacts only rooms own — uploads, page-mark picks, browser recordings, and saved views (the fresh-room view included). The resident NusaBoss room is **not** deleted. Body must be `{"confirm":"DELETE"}` — anything else is `400 confirm_required`. Each room's delete preempts a running turn rather than skipping it; a room that refuses to delete aborts the artifact purge so the survivors' files stay, and the error names the failed ids. Answers `{"deleted": N}` and clears the activity log below. |
 | `GET /api/conversation-control/activity?caller=&target=&limit=` | The cross-thread activity log — which thread called which `conversation` tool, newest first: `{ "entries": [{ at, caller, tool, target, outcome, durationMs }] }`. Metadata only — no message text or tool arguments. `caller`/`target` filter on thread ids (a target that never resolved to a thread is empty); `limit` default 50, max 500. |
 | `POST /api/conversations/{id}/commands` | Run one native command — an action, not a turn: body `{name, args, confirm}`, `200 {command, conversation}` with the room detail projection (the new room for `fork`). `compact` folds the live tail like the old compactions route, in harness/provider rooms that can (never as a native action in an agent room); `clear` empties history, folds, and tool output while keeping the room's identity and drops its agent session (`409 confirmation_required` without `confirm: true`, or the word `confirm` as the only argument); `fork` copies the whole logical history and its tool-output files into a new room titled `<source> (fork)` (a still-default title stays default) and answers that room. Refusals: `400 invalid_argument` for an unknown name or stray arguments, `400 nothing_to_compact` / `nothing_to_clear` / `nothing_to_fork`, `409 busy` while a transport turn runs, `409 unavailable` for a command that does not apply to the room kind (compaction in an agent room). |
 | `GET /api/providers?offset&limit` · `GET /api/providers/{id}` | Sanitized provider projections (paged list, sorted by id), including broken records. Each model includes `promptCacheTtl`: `""` (not declared), `5m`, or `1h`. |
@@ -340,9 +343,10 @@ Full schemas, typed errors, and examples live in
 | `POST /api/skills/{name}/level?workspace=` | Body `{level, digest}`: the owner hands a learned skill to the loop (`agent`) or takes it back (`user`); `digest` is the file the page showed. `204`; `400` for a builtin or an owner file; `404` when the skill is no longer live or has no ownership row; `409` when the file or the row moved since. The skill file is never written. |
 | `DELETE /api/skills/{name}?workspace=` | Body `{digest}`: removes one **learned** skill. Deletes `<storage.dir>/skills/<name>/SKILL.md` (and its empty parent dir), removes the ownership row, and retires every still-pending proposal for that name with a `superseded:` cause so they leave the waiting queue. Decided history rows stay. `digest` is the live file bytes the page showed — it must match the file on disk now. An ownership row that moved (for example a level change) does **not** block delete; that row's digest is only the CAS token for level moves. `204`; `400` when the name is a builtin or an owner-authored file (detail names which); `404` when the name is unknown or has no ownership row; `409` only when the file bytes changed since the page read them (before any write). A hand-edited learned skill stays deletable after the page re-reads (new digest). |
 | `GET /api/skill-proposals?workspace=` | Pending proposals — `{ data: [proposal…] }`, each with `open` and `staleCause` (empty while open). The list does not carry the file body. Reading writes nothing. |
-| `GET /api/skill-proposals/{id}?workspace=` | One pending proposal the owner must read before accepting — the whole `SKILL.md` accept would write, not a patch against the live file. `{ id, op, kind, name, target, root, level, description, file, digest, evidence, reason, open, staleCause, unreadable, unreadableCause? }`. `op` is `create` or `patch`. `root` is `nusashell`. `level` is `agent` (a create may still choose `user` on accept; a patch stays `agent`). `target` is the skill a patch changes, empty for a create. `file` is the exact bytes; `digest` is their digest and rides the accept. When the renderer cannot produce the file, `unreadable` is true, `file` is omitted, and `unreadableCause` says why — never an empty `file`. `404` when the id is not a pending proposal. `409` when it is pending but no longer open; `detail` is `staleCause` and the proposal stays pending. Reading writes nothing. |
-| `POST /api/skill-proposals/{id}/decide?workspace=` | Body `{action, digest?, level?, reason?}`: `accept` requires `digest` from the read, writes the skill file, and records the decision; `dismiss` records it with the owner's `reason` and omits `digest`. `204`; `409` when the proposal was already decided, no longer applies, the digest no longer matches what would be written, or the catalog would be over its byte budget (`overage` carries that number); `500` when the file was written but the decision was not recorded. |
-| `GET /api/skill-decisions?limit=` | Decided proposals — `{ data: [decision…] }`, newest `decidedAt` first. Each row is `{ id, decision, op, name, target, level, reason, decidedAt, createdAt }`: `decision` is `accepted` or `dismissed`; `target` is empty for a create; `level` is the accepted level (`agent` or `user`) and empty on a dismiss; `reason` is the dismiss reason (including a `superseded:` retirement) and empty on an accept. `limit` defaults to 50, at most 200 (`400` when outside that). Reading writes nothing. |
+| `GET /api/skill-proposals/{id}?workspace=` | One pending proposal the owner must read before accepting — the whole `SKILL.md` accept would write, not a patch against the live file. `{ id, op, kind, name, target, root, level, description, file, digest, evidence, reason, open, staleCause, unreadable, unreadableCause? }`. `op` is `create` or `patch`. `root` is `nusashell`. `level` is `agent` (a create may still choose `user` on accept; a patch stays `agent`). `target` is the skill a patch changes, empty for a create. `file` is the exact bytes; `digest` is their digest and rides the accept (or a successful edit). When the renderer cannot produce the file, `unreadable` is true, `file` is omitted, and `unreadableCause` says why — never an empty `file`. `404` when the id is not a pending proposal. `409` when it is pending but no longer open; `detail` is `staleCause` and the proposal stays pending. Reading writes nothing. |
+| `PATCH /api/skill-proposals/{id}?workspace=` | Edit the pending proposal's whole `SKILL.md` before accept — body `{digest, file}`. `digest` is the CAS token (`current_digest`); `file` is the full file bytes (not a unified diff). The writer validates exact bytes (frontmatter, name lock, body rules); stores those **exact** bytes — no silent re-render. A successful edit may refresh `description` from the parsed frontmatter. Catalog budget (`skills.catalog_max_bytes`) is name+description accounting and is re-checked here. `200` with the read shape and a new `digest`. Does not change `op`, `root`, `level`, `target`, or skill `name`. Unreadable → `400`. Stale CAS or no longer pending → `409`; unknown id → `404`. Always mounted (D-37). See [Edit before accept](#edit-before-accept-exact-file). |
+| `POST /api/skill-proposals/{id}/decide?workspace=` | Body `{action, digest?, level?, reason?}`: `accept` requires `digest` matching the proposal's `current_digest`, writes those exact bytes (edited file, or a fresh Render when never edited), and records the decision with an immutable `accepted_digest`; `dismiss` records it with the owner's `reason` and omits `digest`. `204`; `409` when already decided, no longer applies, CAS mismatch, or catalog overage (`overage`); `500` when the file was written but the decision was not recorded. |
+| `GET /api/skill-decisions?limit=` | Decided proposals — `{ data: [decision…] }`, newest `decidedAt` first. Each row is `{ id, decision, op, name, target, level, reason, edited, decidedAt, createdAt }` plus `originalDigest`/`acceptedDigest` when `edited` is true: `decision` is `accepted` or `dismissed`; `edited` is true when `accepted_digest ≠ original_digest`; both digests are stored on the proposal at accept time and are **never** joined from the ownership row; `target` is empty for a create; `level` is the accepted level (`agent` or `user`) and empty on a dismiss; `reason` is the dismiss reason (including a `superseded:` retirement) and empty on an accept. `limit` defaults to 50, at most 200 (`400` when outside that). Reading writes nothing. |
 | `GET /api/ws` | WebSocket upgrade — `101`; frames defined in [`websocket.md`](./websocket.md). |
 
 There is intentionally **no `POST /api/conversations`** and **no
@@ -433,7 +437,8 @@ projected to leaves that are safe to show a browser: `server.*`
 (`server.{port,bind,hosts,public_url}` — listen port, listen address, accepted host
 aliases, and the public URL a reverse proxy answers at; the URL opens no
 listener, and its host is folded into the accepted aliases), `conversation.*`, `service.*`, `log.*`, `notifications.desktop`,
-`skills.improvement`, and
+`skills.improvement`, `boss.workspace`, `boss.heartbeat`,
+`boss.heartbeat_interval`, and
 `models.*` (`models.{threads,chat}.{agent,provider,model}` — `threads` is what a new WebUI thread starts on;
 `models.{utility,embedding,transcription,image,video,speech}.{provider,model}`). `server.hosts` is a JSON
 array of host aliases without ports. It excludes server internals (`App`
@@ -460,12 +465,14 @@ sections, but `application/conversation` re-reads the conversation
 section on every job post (`reloadConfig`), so `conversation.*` changes
 apply to the *next submitted job*, `notifications.desktop` applies to
 the next notification, `models.*` to the next chat thread or title it
-picks a model for, while `server.*`, `service.*`,
-`log.*`, `storage.dir`, and `skills.improvement` wait for restart — the
-skill mode is wired when the process starts, so a PATCH stores the value
-and the running hooks keep the previous mode until restart. The response
-to `PATCH` does not imply the running process has already applied the
-value.
+picks a model for, `boss.workspace`, `boss.heartbeat`, and
+`boss.heartbeat_interval` on the next NusaBoss tick (not only the status
+display; a new interval recalculates `nextAt` from "now" on that step),
+while `server.*`, `service.*`, `log.*`, `storage.dir`, and
+`skills.improvement` wait for restart — the skill mode is wired when the
+process starts, so a PATCH stores the value and the running hooks keep
+the previous mode until restart. The response to `PATCH` does not imply
+the running process has already applied the value.
 
 ### Prompt cache
 
@@ -526,6 +533,7 @@ successful non-2xx and has no body.)
 | 409 | `conflict` | The action conflicts with the current state. On `POST /api/skill-proposals/{id}/decide`, the catalog-budget case also carries `overage` (Skills wire). Every other `409` omits it. |
 | 409 | `busy` | A transport turn is live in the room; a native command waits for it to finish. |
 | 409 | `confirmation_required` | A destructive command (`clear`) was called without `confirm`. |
+| 409 | `resident_permanent` | `DELETE` of the NusaBoss resident room. Clear or compact it instead. |
 | 409 | `unavailable` | The command does not apply to this room kind (compaction in an agent room). |
 | 409 | `update_busy` | An update install is already running. |
 | 409 | `update_disabled` | This build cannot install a release: a dev build, or a platform without a release binary. |
@@ -687,6 +695,61 @@ A restart that leaves `finishReason: interrupted` shows `interrupted` on the lis
 
 `conversation_spawn` answers only after the first turn is admitted or the start has failed. Success carries `started: true` next to `threadId`, `afterSeq`, and `thread`. `thread.lifecycle` is the thread at that moment: `running` or `approval` while the turn is live, `failed` or `interrupted` when it has already ended that way, or `idle` when it has already completed. It is never `unknown` on that success, and the success is never the unadmitted row (`runtime: "none"`, `busy: false`, `messages: 0`). A start that does not admit is an error whose detail names the cause. There is no successful row with `started: false`.
 
+## Binding health (BL-35)
+
+When a room's stored binding no longer resolves (provider deleted, model
+dropped from the catalog, or agent deleted), the projection must say so
+**before** the owner sends — the picker must not look healthy.
+
+**`bindingStatus`** is always written on list and detail projections (and on
+`conversation_list`):
+
+| Value | Meaning |
+|-------|---------|
+| `ok` | Unbound, or the stored agent / provider+model still resolves. |
+| `missing_provider` | Harness room; stored `providerId` is gone. |
+| `missing_model` | Harness room; provider is live but `modelId` is not in its catalog. |
+| `missing_agent` | Agent room; stored `agentId` is gone. |
+
+Stored ids stay on the projection (owner intent). `runtime` does not change
+when something is missing — an agent room stays `runtime: agent` even when
+`missing_agent`. There is **no** automatic agent↔provider swap in status or
+in fallback (different tools, permissions, workspace).
+
+**`bindingFallback`** (optional preview) is present only when status is
+`missing_provider` or `missing_model`, a same-kind configured role is
+`Assigned` and resolves, **and** the room's next interactive origin is
+unambiguous. Rooms do not store birth origin. Inferring `chat` from "has a
+channel link" and `threads` otherwise **guesses** for a linked room that the
+owner also opens in the WebUI — a wrong preview is worse than none. Rule:
+
+- **No channel links** → preview may name `models.threads` (WebUI is the only interactive path).
+- **Any channel link** → omit `bindingFallback` (`bindingStatus` still `missing_*`). Send-time origin picks the role; the fallback notice records the truth.
+
+Shape when present: `{ role: "threads"|"chat", agentId?|providerId+modelId }`.
+Omitted also when fallback would not run (including every `missing_agent`).
+Automation and NusaBoss system turns **hard-fail** even when this preview is
+present — the preview is for interactive sends only.
+
+**Fallback notice** (transcript). When an interactive turn actually runs on
+the role, the harness persists one user-role line with `userType: "system"`
+and a `bindingFallback` record `{ reason, role, from, to }` before the
+assistant reply. `content` is a short sentence; clients render from the
+record, not by parsing text. `reason` is `missing_provider` or
+`missing_model` only. The turn still completes — this is not a
+`turn.failed`. No new WebSocket frame: the line rides ordinary history /
+live message delivery. Reload keeps it.
+
+**Picker (client rules; words are UI/UX).** When `bindingStatus ≠ ok`, the
+chip must not look like a live catalog entry: show the stored ids as
+unavailable. When `bindingFallback` is present, the chip may say that send
+will use that role's binding. Recovery is the ordinary pick path (select a
+live agent or provider+model → pending / PATCH) — one selection rebinds;
+there is no separate "restore" route. When status is `missing_agent` or
+preview is absent, send fails with today's error until the owner rebinds.
+
+Per-turn fallback does not rewrite the room row; only an owner pick does.
+
 ## Agent model ids
 
 The model id a client picks — from `GET /api/agents/{id}/models`, from a room
@@ -797,6 +860,73 @@ The parent call's `output` is the final report. The card does not replace it. A 
 
 The success path is `acp.subagent.success` `true` once the turn has finished. The incomplete path is a finished turn whose run has no success `true`: not failed, and not still running. A completion with `success` false has not been captured, so it is not a specified state — the client uses the incomplete path and does not draw a failed card. Depth of 2 or more renders flat, one card per `parentAgentId`, not a tree.
 
+## NusaBoss
+
+NusaBoss is the one permanent resident assistant. Boot ensures exactly one
+room with `resident: true` (title `NusaBoss`, label `nusaboss`, pinned).
+`DELETE /api/conversations/{id}` on that room answers `409`
+`resident_permanent`. Clear and compact remain. `DELETE /api/conversations`
+(delete-all) leaves the resident room in place. A client cannot mint a
+second resident; `Ensure` demotes duplicates.
+
+**Status.** `GET /api/boss` answers `BossStatus`:
+
+- `conversationId` — the resident room.
+- `workspace` — resolved folder from `boss.workspace` (Linux default
+  `~/nusashell/workspace`, created when missing). `workspaceError` when
+  the folder could not be bound.
+- `heartbeat` — `on`, `interval` (Go duration, default `30m0s`), optional
+  `lastAt` / `lastOutcome` (`ran` | `skipped_busy` | `failed`) /
+  `lastError` / `nextAt`.
+- `incidents[]` — open incidents (`key`, `source`, `severity`, `title`,
+  `since`, `lastSeen`, `count`), kept across restarts. Sources include
+  `disk`, `crash` (host crash log), and `nusashell` (previous process
+  exited without shutting down). A silent hour (or two heartbeat
+  intervals, if longer) without a refreshed sample closes an incident.
+- `deliveries[]` — recent report trips to linked chats, newest first,
+  kept across restarts (see Delivery below).
+- `sources[]` — what NusaBoss watches unprompted: `name`, `kind`
+  (`disk` | `crash`), `state` (`watching` | `limited` | `unavailable`),
+  optional `detail`.
+
+**Heartbeat.** The first tick after start (or after a new interval) is
+one full interval from now — a restart does **not** advance the schedule;
+`lastAt` / `nextAt` persist. A tick that falls while the resident room is
+busy is dropped: `lastOutcome` is `skipped_busy` and `nextAt` moves **one
+full interval forward** (it does not pile up one-minute retries).
+`POST /api/boss/heartbeat` runs one tick now (`delivery: "turn"`) or
+answers `delivery: "dropped"` when busy — never queued. `boss.heartbeat`
+`off` clears `nextAt` and skips due ticks.
+
+**Events.** `POST /api/boss/events` accepts a typed operational event
+(`source` may not be `heartbeat`). The first sample of an incident, or an
+escalation to `urgent`, is delivered; a repeat updates the incident
+silently (`coalesced`). Idle → `delivery: "turn"`. Busy + urgent on a
+harness turn → `steer`; on an agent turn → `after_prompt` (the next
+prompt after the one in flight, not a mid-turn steer). Routine while busy
+waits as the next turn (`queued`). Closing uses `resolved: true` →
+`200 {delivery:"resolved"}`. Event messages use `userType: "event"` with
+an `event{key,source,severity,title}` record; clients render from those
+fields, not from the body text.
+
+**Sources.** `watching` means the probe can read what it needs.
+`limited` means a partial read (Linux journald example: only the user's
+journal is readable when the process user is not in `systemd-journal` /
+`adm` — kernel OOM and system services stay invisible). `unavailable`
+means the source cannot be read (no journal, container without access).
+**macOS DiagnosticReports and Windows Event Log were not exercised in
+QA on the Linux host; do not treat them as verified.**
+
+**Delivery.** States: `pending`, `sending`, `sent`, `failed`, `unknown`.
+A channel is available only when it can accept a send — registered but
+disconnected is **not** available. While unavailable, `pending` retries
+after **30 s**, then **60 s**, then **5 m**, at most **three** retries,
+within **10 minutes** of the report; a restart resumes pending work still
+inside that window. Exhausting the ladder yields `failed`. `sending` is
+an in-flight attempt; a process death mid-send restores as `unknown`.
+`unknown` means the send errored or may have arrived — **never replayed**.
+No linked chat means no delivery job; the report stays in the room.
+
 ## Skills wire
 
 ### Skills admin
@@ -813,13 +943,13 @@ answers `unavailable` and spends nothing.
 **Routes are always mounted** (D-37). `GET /api/skills`,
 `POST /api/skills/{name}/level`, `DELETE /api/skills/{name}`,
 `GET /api/skill-proposals`, `GET /api/skill-proposals/{id}`,
-`POST /api/skill-proposals/{id}/decide`, and `GET /api/skill-decisions`
-do not depend on the mode. Mode gates only the finished-turn loop:
-`observe` logs, `suggest` may propose, `off` does neither. Pending
-proposals stay readable and decidable in every mode. `off` and `observe`
-create no new proposals — an empty waiting queue then is expected, not a
-fault. A fresh install with the default `suggest` has the page at once;
-choosing `off` does **not** remove it.
+`PATCH /api/skill-proposals/{id}`, `POST /api/skill-proposals/{id}/decide`,
+and `GET /api/skill-decisions` do not depend on the mode. Mode gates only
+the finished-turn loop: `observe` logs, `suggest` may propose, `off` does
+neither. Pending proposals stay readable, editable, and decidable in every
+mode. `off` and `observe` create no new proposals — an empty waiting queue
+then is expected, not a fault. A fresh install with the default `suggest`
+has the page at once; choosing `off` does **not** remove it.
 
 The learned root `<storage.dir>/skills` is **not** always present. Boot
 creates it only in `suggest`. An accept that writes a skill creates it
@@ -837,17 +967,83 @@ page re-reads and sends the new digest.
 
 Decision history is `GET /api/skill-decisions`: accepted and dismissed rows
 only, newest first, bounded by `limit`. Reading it writes nothing. The
-pending queue (`GET /api/skill-proposals`) stays pending-only.
+pending queue (`GET /api/skill-proposals`) stays pending-only. An accept
+with `accepted_digest ≠ original_digest` sets `edited: true` and carries
+`originalDigest` / `acceptedDigest` from the **proposal row** (immutable
+at accept). An accept of the untouched original, and every dismiss, set
+`edited: false` and omit those digests. Those digests are never read from
+the ownership row (D-38: that row can move after accept).
 
 The CLI mirrors the same routes: `nusashell skill list|show|level|delete`
-and `nusashell skill proposal list|show|accept|dismiss`. Exit codes match
+and `nusashell skill proposal list|show|edit|accept|dismiss`. Exit codes match
 the other admin commands (`0` clean, `1` operation failed, `2` usage).
 Each successful write prints one line; a failure prints the public
 message on stderr.
 
 ### Proposal body and page fields
 
-The proposal body the owner accepts is a **whole file**, not a patch: `GET /api/skill-proposals/{id}` returns the exact `SKILL.md` bytes accept would write (`file`) and their `digest`. The list route does not carry `file`. An unreadable proposal answers `200` with `unreadable: true` and omits `file` — never an empty string. Accept echoes that `digest`; a mismatch is `409` and the proposal stays pending.
+The proposal body the owner accepts is a **whole file**, not a unified-diff
+patch: `GET /api/skill-proposals/{id}` returns the exact `SKILL.md` bytes
+accept would write (`file`) and their `digest` (`current_digest`). The list
+route does not carry `file`. An unreadable proposal answers `200` with
+`unreadable: true` and omits `file` — never an empty string. Accept echoes
+the current `digest`; a mismatch is `409` and the proposal stays pending.
+`description` on the read and on the list is the structured description
+column — refreshed from the writer's parse after a successful edit.
+
+### Edit before accept (exact-file)
+
+**Decision: lane A — exact file bytes.** The owner edits a full `SKILL.md`
+in the panel (`design/skills-admin/edit.md`); accept must write those
+bytes, not a re-render of structured fields. Narrowing the wire to
+name/description/body (lane B) is rejected: it would break that editor
+and disagree with GET's already-shipped `file` field.
+
+`PATCH /api/skill-proposals/{id}` body `{digest, file}`:
+
+1. **Writer owns format.** Application must not invent YAML. The
+   `SkillWriter` port gains exact-byte operations beside `Render` /
+   `Digest(doc)` / `Write(doc)`: `ValidateFile(file)` (parse + draft
+   rules → structured doc + digest of the **exact** bytes, no
+   re-render), `DigestFile(file)`, and `WriteFile(…, file,
+   expectDigest)` (publish those exact bytes). Frontmatter rules stay
+   in the writer.
+2. **CAS is one statement.** PATCH updates only when
+   `id AND status='pending' AND current_digest=?` match the body's
+   `digest`. Zero rows → `409`, proposal unchanged. Accept's decide
+   path likewise preconditions on `current_digest = in.Digest` (and
+   pending) before / as it records the decision — a concurrent edit
+   must not let accept write old bytes while claiming a new digest.
+3. **Description may change.** Edit may change frontmatter
+   `description`; it may not change skill `name`, `op`, `root`,
+   `level`, or `target`. On a successful store, the proposal's
+   `description` (and `body`) columns are refreshed from
+   `ValidateFile`'s parse so list/read/budget stay honest. A disagreeing
+   frontmatter `name` is `400`.
+4. **`skills.catalog_max_bytes` stays catalog accounting** — the sum of
+   every counted live skill's `len(name)+len(description)`, plus this
+   proposal's current name+description after parse. It is **not** a
+   whole-file byte cap. Single-file / body size stays the domain body
+   rule (100 KiB body) enforced through `ValidateFile`. PATCH re-checks
+   the catalog budget with the parsed description (`409` + `overage`
+   when over, same shape as accept); accept re-checks it again.
+5. **Decision digests are immutable on the proposal.** At admit,
+   `original_digest` is set once to the Render digest of the first
+   stored body and never changes. At accept, `accepted_digest` is
+   written to the proposal (beside `accepted_path` / `accepted_level`)
+   as the digest of the bytes actually written. History projects those
+   two columns; it does not join `skill_ownership.digest`.
+
+**Storage (migration on `skill_proposals`):**
+
+| Column | Meaning |
+|--------|---------|
+| `original_digest` | TEXT, set once at admit; immutable. |
+| `current_file` | TEXT, empty until first successful edit; then the exact `SKILL.md` bytes accept will write. Empty means "still Render(`name`,`description`,`body`)". |
+| `current_digest` | TEXT, CAS token; equals `original_digest` until an edit; then `DigestFile(current_file)`. |
+| `accepted_digest` | TEXT, empty until accept; then the digest of the bytes written. |
+
+Existing `name` / `description` / `body` / `accepted_path` / `accepted_level` stay. `description`/`body` are updated on edit from the parse; they are not the accept payload once `current_file` is set.
 
 Three fields the Skills page reads. Each is written by the server. A client does not invent the label, the route check, or the byte count from prose.
 

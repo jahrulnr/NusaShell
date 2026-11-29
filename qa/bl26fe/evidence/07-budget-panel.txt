@@ -1,0 +1,32 @@
+fe-budget-demo
+
+New skill
+
+root nusashell · level agent · method
+
+What accepting writes
+
+96 bytes
+Save
+
+Unsaved changes.
+
+the catalog would be over its byte budget by 1,487 bytes; make room before editing
+
+1487
+
+Nothing was written. Shorten the skill and save again.
+
+Accepting writes this file and records the decision.
+
+Who may change it afterwards
+The loop (agent)
+You (user)
+
+owner asked twice
+
+The loop reads this before it proposes again.
+
+Reason
+Dismiss
+Close

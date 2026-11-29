@@ -35,8 +35,16 @@ type SkillProposal struct {
 	acceptedPath  string
 	acceptedLevel enum.SkillLevel
 	dismissReason string
-	createdAt     time.Time
-	decidedAt     time.Time
+	// originalDigest is the digest of the file as admitted. currentFile is empty
+	// until the owner edits; currentDigest is the digest of the file an accept
+	// would write now and the compare-and-swap token for edits and accepts.
+	// acceptedDigest is the digest the accept recorded.
+	originalDigest string
+	currentFile    string
+	currentDigest  string
+	acceptedDigest string
+	createdAt      time.Time
+	decidedAt      time.Time
 	// evidenceAt is when the cited evidence happened, for the owner to read beside
 	// it; zero when the turn carried no time.
 	evidenceAt time.Time
@@ -133,6 +141,58 @@ func (p *SkillProposal) SetStored(status enum.SkillProposalStatus, acceptedPath 
 	p.status, p.acceptedPath, p.acceptedLevel, p.dismissReason = status, acceptedPath, acceptedLevel, dismissReason
 	p.createdAt, p.decidedAt, p.decidedOpen = createdAt, decidedAt, decidedOpen
 	return nil
+}
+
+// SetFileState stamps the digest of the file as admitted. The original digest
+// never moves; currentFile stays empty until the owner's first edit, and the
+// current digest starts as the original one.
+func (p *SkillProposal) SetFileState(originalDigest string) error {
+	if p.status != enum.SkillProposalPending {
+		return ErrSkillProposalDecided
+	}
+	if strings.TrimSpace(originalDigest) == "" {
+		return errors.New("a proposal carries the digest of the file it was admitted with")
+	}
+	if p.originalDigest != "" {
+		return errors.New("the admitted digest of a proposal is immutable")
+	}
+	p.originalDigest, p.currentDigest = originalDigest, originalDigest
+	return nil
+}
+
+// EditFile records the owner's exact replacement file and the description and
+// body the writer parsed from it. Name, target, root, and path are not part of
+// an edit. The store's compare-and-swap, not this method, proves the edit was
+// written against the digest the owner read.
+func (p *SkillProposal) EditFile(description, body, file, digest string) error {
+	if p.status != enum.SkillProposalPending {
+		return ErrSkillProposalDecided
+	}
+	if strings.TrimSpace(file) == "" || strings.TrimSpace(digest) == "" {
+		return errors.New("an edited skill carries its exact file and digest")
+	}
+	p.description, p.body, p.currentFile, p.currentDigest = description, body, file, digest
+	return nil
+}
+
+// AcceptWithDigest is Accept plus the digest of the exact bytes the write
+// published. The decision row stores it so history never has to trust the
+// mutable ownership row for what was accepted.
+func (p *SkillProposal) AcceptWithDigest(path string, level enum.SkillLevel, now time.Time, digest string) error {
+	if strings.TrimSpace(digest) == "" {
+		return errors.New("an accepted skill records the digest it wrote")
+	}
+	if err := p.Accept(path, level, now); err != nil {
+		return err
+	}
+	p.acceptedDigest = digest
+	return nil
+}
+
+// SetStoredFileState restores the exact-file digests. Empty values hydrate rows
+// written before exact-file editing existed; new rows stamp them before Add.
+func (p *SkillProposal) SetStoredFileState(originalDigest, currentFile, currentDigest, acceptedDigest string) {
+	p.originalDigest, p.currentFile, p.currentDigest, p.acceptedDigest = originalDigest, currentFile, currentDigest, acceptedDigest
 }
 
 // Accept records that the owner took the proposal, at the path it was written
@@ -269,3 +329,8 @@ func (p *SkillProposal) CreatedAt() time.Time                 { return p.created
 func (p *SkillProposal) DecidedAt() time.Time                 { return p.decidedAt }
 func (p *SkillProposal) DecidedOpen() bool                    { return p.decidedOpen }
 func (p *SkillProposal) EvidenceAt() time.Time                { return p.evidenceAt }
+
+func (p *SkillProposal) OriginalDigest() string { return p.originalDigest }
+func (p *SkillProposal) CurrentFile() string    { return p.currentFile }
+func (p *SkillProposal) CurrentDigest() string  { return p.currentDigest }
+func (p *SkillProposal) AcceptedDigest() string { return p.acceptedDigest }

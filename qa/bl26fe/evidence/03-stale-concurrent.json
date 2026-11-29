@@ -1,0 +1,24 @@
+{
+  "status": 200,
+  "data": {
+    "id": "sprop_fe_stale",
+    "op": "create",
+    "kind": "method",
+    "name": "fe-stale-demo",
+    "target": "",
+    "root": "nusashell",
+    "level": "agent",
+    "description": "Use when proving stale CONCURRENT save gate",
+    "file": "---\nname: fe-stale-demo\ndescription: Use when proving stale CONCURRENT save gate\n---\n\n## Steps\n1. a\n2. b\n",
+    "digest": "0c6977647b9c65fd2271c728607aa568b381af9d3f2ebfb3b11257f1b49c2fff",
+    "evidence": {
+      "kind": "quote",
+      "quote": "owner asked twice",
+      "date": null
+    },
+    "reason": "r",
+    "open": true,
+    "staleCause": "",
+    "unreadable": false
+  }
+}

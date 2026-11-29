@@ -2071,3 +2071,16 @@ test('an agent failure keeps the class, and a stop is not a card', async () => {
   assert.equal(JSON.stringify(card).includes('unknown error'), false);
   assert.equal(JSON.stringify(card).includes('agent turn failed'), false);
 });
+
+test('a bare 408 stop keeps no honesty card (B-140)', async () => {
+  const { r, cmd } = await openBusyThread();
+  r.info = { ...(r.info || {}), runtime: 'agent' };
+  state.toasts = [];
+  terminal(cmd, 'turn.failed', 'c_1', {
+    status: 408, code: 'canceled', message: 'canceled', userMessagePersisted: true,
+  }, 't2');
+  await sleep(80);
+  assert.equal(r.failed, null);
+  assert.equal(chat.honestyCard(r), null);
+  assert.deepEqual([state.toasts.at(-1)?.kind, state.toasts.at(-1)?.message], ['info', 'Turn was interrupted.']);
+});

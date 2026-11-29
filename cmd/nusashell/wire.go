@@ -27,6 +27,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	repoagent "github.com/jahrulnr/nusashell/infrastructure/repository/agent"
 	repoauth "github.com/jahrulnr/nusashell/infrastructure/repository/auth"
+	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
@@ -504,6 +505,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	conversations := appconversation.New(convs, providers, environments, cfg, repoconfig.NewLocal(), configPath, terminals, summaryTool,
 		appconversation.WithAgents(agentRepo, agentRepo, agentRuntime),
 		appconversation.WithProjects(projectRepo),
+		appconversation.WithChannelLinks(repochannel.New(db)),
 		appconversation.WithUploads(uploads, picks))
 	conversations.UseMediaDescriptions(descriptions)
 	// Accepts re-check the catalog budget in every mode: pending proposals

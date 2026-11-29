@@ -10,6 +10,7 @@ import { toast } from '../lib/store.js';
 import { Icon, Logo } from './icons.js';
 import { cx, Spinner, ErrorBlock, IconButton, Popover, Dialog, Button, relTime } from './ui.js';
 import { editProject } from './projects.js';
+import { bindingFact } from '../lib/binding.js';
 
 const DAY = 864e5;
 
@@ -105,14 +106,11 @@ export function Sidebar() {
     </div>
 
     <div class="px-2 flex flex-col gap-0.5">
+      <${BossEntry} row=${c.items.find(isBossRoom)} boss=${s.boss} active=${!!activeId && (activeId === s.boss?.conversationId || isBossRoom(c.items.find((x) => x.id === activeId)))} />
       <button type="button" onClick=${() => newThreadIn('')}
         class=${cx('flex items-center gap-2.5 h-8 px-2.5 rounded-lg hover:bg-hover text-left', s.route.view === 'home' && !s.newProjectId && 'bg-hover')}>
         <${Icon} name="plus" /> New thread
       </button>
-      <${BossEntry} row=${c.items.find(isBossRoom)} boss=${s.boss} active=${!!activeId && (activeId === s.boss?.conversationId || isBossRoom(c.items.find((x) => x.id === activeId)))} />
-      <a href="#/settings" class=${cx('flex items-center gap-2.5 h-8 px-2.5 rounded-lg hover:bg-hover text-muted hover:text-fg', s.route.view === 'settings' && 'bg-hover text-fg')}>
-        <${Icon} name="settings" /> Settings
-      </a>
     </div>
 
     ${searching && html`<div class="px-3 pt-3">
@@ -167,9 +165,15 @@ export function Sidebar() {
       </button>`}
     </div>
 
-    ${s.update?.available && html`<a href="#/settings/about" class="flex items-center gap-2 mx-2 mb-2 px-3 h-9 rounded-lg text-[13px] text-accent hover:bg-hover">
+    ${s.update?.available && html`<a href="#/settings/about" class="flex items-center gap-2 mx-2 mt-1 px-3 h-9 rounded-lg text-[13px] text-accent hover:bg-hover shrink-0">
       <${Icon} name="download" /> Update available · ${s.update.latest}
     </a>`}
+
+    <div class="shrink-0 border-t border-line px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+      <a href="#/settings" class=${cx('flex items-center gap-2.5 h-8 px-2.5 rounded-lg hover:bg-hover text-muted hover:text-fg', s.route.view === 'settings' && 'bg-hover text-fg')}>
+        <${Icon} name="settings" /> Settings
+      </a>
+    </div>
 
     <${Dialog} open=${!!confirm} onClose=${() => setConfirm(null)} title="Delete this thread?"
       footer=${html`<${Button} kind="ghost" autofocus onClick=${() => setConfirm(null)}>Keep</${Button}>
@@ -226,10 +230,12 @@ function BossEntry({ row, boss, active }) {
   if (!id) return null;
   const line = bossLine(boss, row);
   const live = row && watching(row);
+  // Padding and icon slot match New thread / Settings (10 + 16 + 10 → text at 36px).
+  // A 16px relative wrap anchors the incident dot without a tinted 24px badge.
   return html`<a href=${'#/c/' + encodeURIComponent(id)} data-boss-entry aria-current=${active ? 'page' : undefined}
-    class=${cx('flex items-center gap-2.5 min-h-10 py-1 px-2 rounded-lg hover:bg-hover', active ? 'bg-hover text-fg' : 'text-muted hover:text-fg')}>
-    <span class="relative flex items-center justify-center size-6 shrink-0 rounded-md bg-accent/15 text-accent">
-      <${Icon} name="shield" size=${14} />
+    class=${cx('flex items-center gap-2.5 min-h-10 py-1 px-2.5 rounded-lg hover:bg-hover', active ? 'bg-hover text-fg' : 'text-muted hover:text-fg')}>
+    <span class="relative size-4 shrink-0">
+      <${Icon} name="shield" />
       ${line.tone === 'bad' && html`<span class="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-bad ring-2 ring-panel" aria-hidden="true"></span>`}
     </span>
     <span class="min-w-0 flex-1 leading-tight">
@@ -248,6 +254,10 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
   const deleting = s.deleting.includes(x.id);
   const work = rowWorkTitle(x);
   const status = rowStatus(x);
+  // A row carries the server's binding fact; the badge says it, and the
+  // sentence is the same words the room uses. No extra read: the list
+  // projection already carries bindingStatus.
+  const bindFact = bindingFact(x);
   return html`<div class=${cx('group relative flex items-center rounded-lg', active ? 'bg-hover' : 'hover:bg-hover', deleting && 'opacity-50 pointer-events-none')}
     aria-busy=${deleting || undefined}>
     <a href=${'#/c/' + encodeURIComponent(x.id)} aria-current=${active ? 'page' : undefined}
@@ -258,6 +268,8 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
         <span class="truncate">${x.title || 'Untitled thread'}</span>
         ${status && html`<span class="truncate text-[11px] text-faint">${status}</span>`}
       </span>
+      ${bindFact && html`<span data-binding-badge role="img" aria-label=${bindFact} title=${bindFact}
+        class="size-1.5 shrink-0 rounded-full bg-warn"></span>`}
       ${x.pinned && compact && html`<${Icon} name="pin" size=${12} class="text-faint" />`}
       ${deleting
         ? html`<span class="flex items-center gap-1 text-[11px] text-faint shrink-0"><${Spinner} size=${11} /> Deleting</span>`

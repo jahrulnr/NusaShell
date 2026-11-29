@@ -235,6 +235,13 @@ func Candidate(ctx context.Context, deps CandidateDeps, in CandidateInput) Candi
 	if why != "" {
 		return outcome(CandidateTargetChanged, "why", why, "retired", retired)
 	}
+	if deps.Writer != nil {
+		if _, digest, err := deps.Writer.Render(proposalDocument(p)); err == nil {
+			if err := p.SetFileState(digest); err != nil {
+				return outcome(CandidateUnavailable, "err", err.Error(), "retired", retired)
+			}
+		}
+	}
 	if err := deps.Proposals.Add(ctx, p); err != nil {
 		// Another pass storing the same name first is the only refusal left —
 		// validation already answered everything else.
