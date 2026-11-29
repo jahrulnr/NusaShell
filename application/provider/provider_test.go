@@ -2,6 +2,7 @@ package appprovider
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -29,6 +30,10 @@ func TestUpsertGetRoundtrip(t *testing.T) {
 	app, secrets, dir := newApp(t)
 	off := false
 	maxOut := 4096
+	media, err := valueobject.NewMediaOptions("openai", nil, map[string]map[string]any{"openai": {"moderation": "low"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	in := ProviderInput{
 		ID:       "openrouter",
 		Name:     "OpenRouter",
@@ -45,6 +50,7 @@ func TestUpsertGetRoundtrip(t *testing.T) {
 			ContextWindow:   200_000,
 			InputModalities: []enum.Modality{enum.ModalityText, enum.ModalityImage},
 			Pricing:         &valueobject.Pricing{},
+			MediaOptions:    media,
 		}},
 	}
 	if _, err := app.Upsert(t.Context(), in); err != nil {
@@ -85,6 +91,9 @@ func TestUpsertGetRoundtrip(t *testing.T) {
 	// rewrite (rename, key rotate) must never silently drop it.
 	if got := InputFromInfo(info).Models[0].Style; got != enum.StyleMessages {
 		t.Fatalf("InputFromInfo dropped the style pin: %q", got)
+	}
+	if got := InputFromInfo(info).Models[0].MediaOptions; !reflect.DeepEqual(got, media) {
+		t.Fatalf("InputFromInfo dropped the media options: %#v", got)
 	}
 }
 

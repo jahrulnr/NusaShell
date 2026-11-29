@@ -1,0 +1,144 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+)
+
+// A PUT's mediaOptions reach the use case typed; the read projects them
+// back, and a model without options carries no field at all.
+func TestMediaOptionsRoundTrip(t *testing.T) {
+	saved, _ := valueobject.NewMediaOptions("openai", map[string]any{"quality": "high"},
+		map[string]map[string]any{"openai": {"moderation": "low"}})
+	img, _ := entity.NewModel("openai/gpt-image-2")
+	img.SetMediaOptions(saved)
+	plain, _ := entity.NewModel("plain")
+	w := &fakeWriter{}
+	r := router(Deps{Reads: &fakeReader{infos: []appprovider.ProviderInfo{
+		{ID: "or", Endpoint: "https://openrouter.ai/api/v1", Models: []entity.Model{img, plain}},
+	}}, Writes: w})
+
+	rec := doJSON(r, "PUT", "/api/providers/or", `{"style":"completion","endpoint":"https://openrouter.ai/api/v1","models":[
+		{"id":"openai/gpt-image-2","mediaOptions":{"endpoint":"openai","options":{"quality":"high","seed":7},"providerOptions":{"openai":{"moderation":"low"}}}},
+		{"id":"plain"}]}`)
+	if rec.Code != 200 {
+		t.Fatalf("PUT %d: %s", rec.Code, rec.Body)
+	}
+	in := w.lastInput.Models[0].MediaOptions
+	if in.Endpoint() != "openai" || in.Values()["seed"] != 7.0 || in.ProviderOptions()["openai"]["moderation"] != "low" {
+		t.Errorf("input %#v", in)
+	}
+	if !w.lastInput.Models[1].MediaOptions.IsZero() {
+		t.Error("an absent mediaOptions did not clear")
+	}
+	var doc struct {
+		Models []map[string]any `json:"models"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &doc)
+	want := map[string]any{"endpoint": "openai", "options": map[string]any{"quality": "high"},
+		"providerOptions": map[string]any{"openai": map[string]any{"moderation": "low"}}}
+	if !reflect.DeepEqual(doc.Models[0]["mediaOptions"], want) {
+		t.Errorf("read %v", doc.Models[0]["mediaOptions"])
+	}
+	if _, ok := doc.Models[1]["mediaOptions"]; ok {
+		t.Error("a model without options projected the field")
+	}
+
+	for name, body := range map[string]string{
+		"null value":   `{"options":{"quality":null}}`,
+		"object value": `{"providerOptions":{"recraft":{"controls":{"colors":[]}}}}`,
+		"unknown key":  `{"options":{},"extra":1}`,
+		"dot slug":     `{"endpoint":"../x"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := doJSON(r, "PUT", "/api/providers/or", `{"style":"completion","endpoint":"https://x","models":[{"id":"m","mediaOptions":`+body+`}]}`)
+			if rec.Code != 400 {
+				t.Errorf("want 400, got %d: %s", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+type fakeMedia struct {
+	caps    valueobject.MediaCapabilities
+	err     error
+	refresh bool
+}
+
+func (f *fakeMedia) Capabilities(_ context.Context, _, _ string, refresh bool) (enum.ModelType, valueobject.MediaCapabilities, error) {
+	f.refresh = refresh
+	return enum.ModelTypeImage, f.caps, f.err
+}
+
+func TestMediaCapabilitiesRoute(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	media := &fakeMedia{caps: valueobject.MediaCapabilities{Aggregated: true, FetchedAt: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC),
+		Endpoints: []valueobject.MediaEndpoint{
+			{Slug: "openai", Tag: "openai", Name: "OpenAI",
+				Options:         []valueobject.MediaOptionDescriptor{{Key: "quality", Label: "Quality", Kind: valueobject.MediaOptionEnum, Values: []string{"auto", "high"}}, {Key: "output_compression", Kind: valueobject.MediaOptionInteger, Min: f(0), Max: f(100)}},
+				ProviderOptions: []valueobject.MediaOptionDescriptor{{Key: "moderation", Label: "Moderation", Kind: valueobject.MediaOptionEnum, Values: []string{"auto", "low"}}},
+				Unavailable:     []valueobject.UnavailableMediaOption{{Key: "complexity", Reason: "untyped"}}},
+			{Slug: "google-ai-studio", Name: "AI Studio", Options: []valueobject.MediaOptionDescriptor{{Key: "quality", Kind: valueobject.MediaOptionEnum, Values: []string{"high"}}}},
+		}}}
+	r := router(Deps{Reads: &fakeReader{}, Media: media})
+	read := func(path string) (int, map[string]any) {
+		rec := do(r, "GET", path)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+
+	code, out := read("/api/providers/or/media-capabilities?model=openai%2Fgpt-image-2")
+	if code != 200 || out["status"] != "ready" || out["fetchedAt"] != "2026-11-30T00:00:00Z" {
+		t.Fatalf("%d %v", code, out)
+	}
+	opts := out["options"].([]any)
+	if len(opts) != 1 || !reflect.DeepEqual(opts[0].(map[string]any)["values"], []any{"high"}) {
+		t.Errorf("automatic options %v — only what every upstream takes", opts)
+	}
+	if len(out["providerOptions"].([]any)) != 0 {
+		t.Error("automatic answered provider options")
+	}
+	eps := out["endpoints"].([]any)
+	if eps[1].(map[string]any)["pinnable"] != false {
+		t.Errorf("endpoints %v", eps)
+	}
+
+	code, out = read("/api/providers/or/media-capabilities?model=openai%2Fgpt-image-2&endpoint=openai&refresh=true")
+	if code != 200 || !media.refresh || len(out["options"].([]any)) != 2 ||
+		out["providerOptions"].([]any)[0].(map[string]any)["key"] != "moderation" ||
+		out["unavailable"].([]any)[0].(map[string]any)["key"] != "complexity" {
+		t.Errorf("pinned %d %v", code, out)
+	}
+	if c := out["options"].([]any)[1].(map[string]any); c["type"] != "integer" || c["max"] != 100.0 {
+		t.Errorf("range descriptor %v", c)
+	}
+
+	if _, out = read("/api/providers/or/media-capabilities?model=m&endpoint=bedrock"); out["status"] != "endpoint_unavailable" {
+		t.Errorf("gone endpoint %v", out)
+	}
+	media.caps = valueobject.MediaCapabilities{Reason: "direct provider"}
+	if _, out = read("/api/providers/or/media-capabilities?model=m"); out["status"] != "unsupported" || out["reason"] != "direct provider" {
+		t.Errorf("unsupported %v", out)
+	}
+	media.err = apperror.New(502, "could not read the model's generation options", nil)
+	if code, _ = read("/api/providers/or/media-capabilities?model=m"); code != 502 {
+		t.Errorf("read failure answered %d", code)
+	}
+	if code, out = read("/api/providers/or/media-capabilities"); code != 400 || !strings.Contains(out["detail"].(string)+out["title"].(string), "model") {
+		t.Errorf("missing model %d %v", code, out)
+	}
+	if rec := do(router(Deps{Reads: &fakeReader{}}), "GET", "/api/providers/or/media-capabilities?model=m"); rec.Code != 404 {
+		t.Errorf("route mounted without a media service: %d", rec.Code)
+	}
+}

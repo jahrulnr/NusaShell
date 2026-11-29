@@ -20,6 +20,7 @@ type Service interface {
 	Heartbeat(ctx context.Context) (string, error)
 	Emit(ctx context.Context, ev valueobject.SystemEvent, body string) (string, error)
 	Resolve(key string)
+	WatcherCatalog() []appboss.WatcherCheck
 	Watchers() []appboss.WatcherView
 	Watcher(ref string) (appboss.WatcherView, error)
 	AddWatcher(ctx context.Context, in appboss.WatcherInput) (appboss.WatcherView, error)
@@ -52,7 +53,8 @@ func Register(api *gin.RouterGroup, svc Service) {
 		}
 		c.JSON(200, gin.H{"delivery": delivery, "status": svc.Status()})
 	})
-	// Watchers: the owner's checks, addressed by id or name.
+	// Watchers: the code-declared catalog must precede the :ref route.
+	api.GET("/boss/watchers/catalog", func(c *gin.Context) { c.JSON(200, gin.H{"data": svc.WatcherCatalog()}) })
 	api.GET("/boss/watchers", func(c *gin.Context) { c.JSON(200, gin.H{"data": svc.Watchers()}) })
 	api.GET("/boss/watchers/:ref", func(c *gin.Context) {
 		v, err := svc.Watcher(c.Param("ref"))
@@ -64,8 +66,7 @@ func Register(api *gin.RouterGroup, svc Service) {
 	})
 	api.POST("/boss/watchers", func(c *gin.Context) {
 		var in appboss.WatcherInput
-		if err := c.ShouldBindJSON(&in); err != nil {
-			transport.RespondError(c, apperror.New(400, "invalid watcher", err))
+		if !transport.DecodeJSON(c, &in) {
 			return
 		}
 		v, err := svc.AddWatcher(c.Request.Context(), in)
@@ -77,8 +78,7 @@ func Register(api *gin.RouterGroup, svc Service) {
 	})
 	api.PATCH("/boss/watchers/:ref", func(c *gin.Context) {
 		var in appboss.WatcherInput
-		if err := c.ShouldBindJSON(&in); err != nil {
-			transport.RespondError(c, apperror.New(400, "invalid watcher", err))
+		if !transport.DecodeJSON(c, &in) {
 			return
 		}
 		v, err := svc.UpdateWatcher(c.Request.Context(), c.Param("ref"), in)

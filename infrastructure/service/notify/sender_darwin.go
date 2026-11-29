@@ -11,31 +11,52 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
-type darwinSender struct{ bin, app string }
+type darwinSender struct {
+	bin, app string
+	run      commandRunner
+}
+
+func newDarwinSender(bin, app string, runner ...commandRunner) darwinSender {
+	s := darwinSender{bin: bin, app: app, run: runDarwinCommand}
+	if len(runner) > 0 {
+		s.run = runner[0]
+	}
+	return s
+}
 
 func platformSender(app, _ string) dservice.Notifier {
 	bin, err := exec.LookPath("osascript")
 	if err != nil {
 		return none{reason: "osascript is not installed"}
 	}
-	return darwinSender{bin: bin, app: app}
+	return newDarwinSender(bin, app)
 }
 
 func (s darwinSender) Name() string    { return "osascript" }
 func (s darwinSender) Available() bool { return true }
 func (s darwinSender) Reason() string  { return "" }
 
-func (s darwinSender) Notify(ctx context.Context, n dservice.Notification) error {
+func (s darwinSender) Notify(ctx context.Context, n dservice.Notification) (dservice.NotificationReceipt, error) {
+	if err := n.Validate(); err != nil {
+		return dservice.NotificationReceipt{}, err
+	}
 	title := n.Title
 	if strings.TrimSpace(title) == "" {
 		title = s.app
 	}
 	script := fmt.Sprintf(`display notification %s with title %s`, appleQuote(n.Body), appleQuote(title))
-	out, err := exec.CommandContext(ctx, s.bin, "-e", script).CombinedOutput()
+	out, err := s.run(ctx, s.bin, "-e", script)
 	if err != nil {
-		return fmt.Errorf("osascript: %w (%s)", err, strings.TrimSpace(string(out)))
+		return dservice.NotificationReceipt{Replacement: dservice.ReplacementUnknown},
+			fmt.Errorf("osascript: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
-	return nil
+	// AppleScript has no replacement identity. A successful send remains a
+	// successful standalone delivery, not an error.
+	return dservice.NotificationReceipt{Replacement: dservice.ReplacementUnsupported}, nil
+}
+
+func runDarwinCommand(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, bin, args...).CombinedOutput()
 }
 
 func appleQuote(s string) string {

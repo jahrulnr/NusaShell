@@ -77,6 +77,14 @@ func (b *upsertBody) toInput(id string) (appprovider.ProviderInput, error) {
 		for _, mod := range mb.OutputModalities {
 			mi.OutputModalities = append(mi.OutputModalities, enum.Modality(mod))
 		}
+		if mb.MediaOptions != nil {
+			mo, err := valueobject.NewMediaOptions(mb.MediaOptions.Endpoint, mb.MediaOptions.Options, mb.MediaOptions.ProviderOptions)
+			if err != nil {
+				return in, apperror.New(400, "invalid model",
+					errors.New("model "+mb.ID+": mediaOptions: "+err.Error()))
+			}
+			mi.MediaOptions = mo
+		}
 		if mb.Pricing != nil {
 			p, err := valueobject.NewPricing(
 				mb.Pricing.InputPerMillionUsd, mb.Pricing.OutputPerMillionUsd,
@@ -119,6 +127,9 @@ type modelInputBody struct {
 	// "" or absent to clear. A pointer tells "absent" from "clear" the way apiKey
 	// does, though both end in the same place — a PUT replaces the document.
 	PromptCacheTtl *string `json:"promptCacheTtl"`
+	// MediaOptions are the media model's generation defaults; absent
+	// clears them, as the document replaces the stored one.
+	MediaOptions *mediaOptionsDTO `json:"mediaOptions"`
 }
 
 // put replaces the whole readable document at :id — Upsert owns apiKey

@@ -57,6 +57,9 @@ type ModelInput struct {
 	InputModalities  []enum.Modality
 	OutputModalities []enum.Modality
 	OptionalContent  map[string]string
+	// MediaOptions are the media model's generation defaults; zero clears
+	// them, like every other readable field of the full-replace document.
+	MediaOptions valueobject.MediaOptions
 
 	// Catalog-declared metadata — same fields an import backfills. Set
 	// them only for providers whose catalog stays silent; a provider
@@ -139,6 +142,7 @@ func InputFromInfo(info ProviderInfo) ProviderInput {
 			InputModalities:  m.InputModalities(),
 			OutputModalities: m.OutputModalities(),
 			OptionalContent:  m.OptionalContent(),
+			MediaOptions:     m.MediaOptions(),
 			Name:             m.Name(),
 			Canonical:        m.Canonical(),
 			AliasOf:          m.AliasOf(),
@@ -283,6 +287,7 @@ func (app *ProviderApp) buildModel(in ModelInput) (entity.Model, error) {
 	for k, v := range in.OptionalContent {
 		m.SetOptionalContent(k, v)
 	}
+	m.SetMediaOptions(in.MediaOptions)
 	return m, nil
 }
 

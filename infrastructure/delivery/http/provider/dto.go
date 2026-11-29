@@ -50,6 +50,33 @@ type modelDTO struct {
 	// declared), 5m, or 1h. It is always written — a client must be able to see
 	// "not declared" without guessing from an absent field.
 	PromptCacheTtl string `json:"promptCacheTtl"`
+	// MediaOptions are an image or video model's generation defaults;
+	// absent means none — most catalog entries carry none, so the field is
+	// not written for them.
+	MediaOptions *mediaOptionsDTO `json:"mediaOptions,omitempty"`
+}
+
+// mediaOptionsDTO is a media model's generation defaults on the wire:
+// the upstream pin, top-level values, and provider options per exact
+// upstream slug. Every value is a string, number, or boolean.
+type mediaOptionsDTO struct {
+	Endpoint        string                    `json:"endpoint"`
+	Options         map[string]any            `json:"options"`
+	ProviderOptions map[string]map[string]any `json:"providerOptions"`
+}
+
+func toMediaOptions(o valueobject.MediaOptions) *mediaOptionsDTO {
+	if o.IsZero() {
+		return nil
+	}
+	d := &mediaOptionsDTO{Endpoint: o.Endpoint(), Options: o.Values(), ProviderOptions: o.ProviderOptions()}
+	if d.Options == nil {
+		d.Options = map[string]any{}
+	}
+	if d.ProviderOptions == nil {
+		d.ProviderOptions = map[string]map[string]any{}
+	}
+	return d
 }
 
 func toModel(m entity.Model) modelDTO {
@@ -71,6 +98,7 @@ func toModel(m entity.Model) modelDTO {
 		AliasOf:          m.AliasOf(),
 		OutputLimit:      m.OutputLimit(),
 		MaxImages:        m.MaxImages(),
+		MediaOptions:     toMediaOptions(m.MediaOptions()),
 		Pricing: pricingDTO{
 			InputPerMillionUsd:      p.InputPerM(),
 			OutputPerMillionUsd:     p.OutputPerM(),

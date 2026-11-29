@@ -25,6 +25,7 @@ nav = [
   ] },
   { "Reference" = [
     { "CLI guide" = "cli-guide.md" },
+    { "NusaBoss watchers" = "watchers.md" },
     { "Provider adapters" = "adapters.md" },
     { "Architecture" = "architecture.md" },
     { "Domain model" = "domain-model.md" },

@@ -286,9 +286,10 @@ Full schemas, typed errors, and examples live in
 | `GET /api/profile` · `PUT /api/profile` | The owner's profile — `{user, soul, dir, clipped[], maxBytes}`: `user.md` (who the owner is) and `soul.md` (the assistant they want), kept beside the config file. `PUT` changes the fields given (absent keeps, `""` empties and removes the file); text is trimmed, and one over `maxBytes` (8 KiB) is `400`. See [Owner profile](#owner-profile). |
 | `GET /api/boss` | NusaBoss status — `BossStatus`: `conversationId`, `workspace`, optional `workspaceError`, `heartbeat{on,interval,lastAt?,lastOutcome?,lastError?,nextAt?}`, `incidents[]`, `deliveries[]`, `sources[]`. See [NusaBoss](#nusaboss). |
 | `POST /api/boss/heartbeat` | Run one heartbeat now ("Check now"). Answers `{delivery, status}` with `delivery` `turn` or `dropped` (busy — never queued) and the status after the tick. |
-| `GET /api/boss/watchers` · `POST /api/boss/watchers` | List the owner's watchers (`{data: BossWatcher[]}`) · add one (`BossWatcherInput`; `name`, `check`, `target` required) → `201 BossWatcher`. See [Watchers](#nusaboss). |
-| `GET` · `PATCH` · `DELETE /api/boss/watchers/{ref}` | One watcher by id or name · edit (only the fields given) · delete (`204`, closes its incidents). |
-| `POST /api/boss/watchers/{ref}/run` | Run its check now and answer the watcher after the run; `409` while it already runs. |
+| `GET /api/boss/watchers/catalog` | The code-declared safe check catalog (`{data: BossWatcherCheck[]}`); V1 returns only `tcp` and `url`. |
+| `GET /api/boss/watchers` · `POST /api/boss/watchers` | List the owner's watchers (`{data: BossWatcher[]}`) · add one (`BossWatcherCreate`; `name`, `check`, `target` required; `check` is `tcp` or `url`) → `201 BossWatcher`. See [Watchers](#nusaboss). |
+| `GET` · `PATCH` · `DELETE /api/boss/watchers/{ref}` | One watcher by id or name · edit (`BossWatcherInput`, only the fields given) · delete (`204`, closes its incidents). Legacy `command` records are read/delete only. |
+| `POST /api/boss/watchers/{ref}/run` | Run its check now and answer the watcher after the run; `409` while it already runs or the record is unsupported. |
 | `POST /api/boss/events` | Report a system event (or close one with `resolved: true`). Body `{key?, source?, severity?, title?, body?, resolved?}`. `200 {delivery:"resolved"}` when closed; `202 {delivery}` with `turn`, `steer`, `after_prompt`, `queued`, or `coalesced` when accepted. |
 | `GET /api/conversations/{id}/browser` | The thread's browser — `{ open: false }`, or `{ open: true, page: { url, title, width, height }, device: { preset, width, height, dpr, mobile, touch, userAgent? }, lease: { controller?, agentLock }, profile }`. |
 | `POST /api/conversations/{id}/browser` | Opens the thread's browser for its owner, body `{url}` — on that address when one is given, a blank tab otherwise — and answers as the status read does. A bare host gets `https://`; only `http` and `https` are accepted, anything else is `400` before a browser starts. The agent's browser tools open the same session. When no Chrome or Chromium can be found the call fails; `GET /api/browser/install` says how to get one. |
@@ -323,18 +324,19 @@ Full schemas, typed errors, and examples live in
 | `POST /api/conversations/{id}/commands` | Run one native command — an action, not a turn: body `{name, args, confirm}`, `200 {command, conversation}` with the room detail projection (the new room for `fork`). `compact` folds the live tail like the old compactions route, in harness/provider rooms that can (never as a native action in an agent room); `clear` empties history, folds, and tool output while keeping the room's identity and drops its agent session (`409 confirmation_required` without `confirm: true`, or the word `confirm` as the only argument); `fork` copies the whole logical history and its tool-output files into a new room titled `<source> (fork)` (a still-default title stays default) and answers that room. Refusals: `400 invalid_argument` for an unknown name or stray arguments, `400 nothing_to_compact` / `nothing_to_clear` / `nothing_to_fork`, `409 busy` while a transport turn runs, `409 unavailable` for a command that does not apply to the room kind (compaction in an agent room). |
 | `GET /api/providers?offset&limit` · `GET /api/providers/{id}` | Sanitized provider projections (paged list, sorted by id), including broken records. Each model includes `promptCacheTtl`: `""` (not declared), `5m`, or `1h`. |
 | `GET /api/providers/{id}/upstreams?model={modelId}` | Upstream backends an aggregator provider can serve the model through — `{ "data": [{ "name", "slug" }] }`, empty for direct providers. `model` is required (`400` without it). The picker echoes `slug` back as `payload.upstream` on `turn.send`/`turn.edit`/`turn.resume`. |
-| `PUT /api/providers/{id}` | Full-replace upsert — the path id is authoritative (a body `id` is `400`); `apiKey` is tri-state write-only. After the replace, the provider catalog merges into the record: advertised ids the document lacked are appended, and entries already present backfill catalog-declared metadata (`contextWindow`, `outputLimit`, `modelType`, modalities, `supportedEfforts`, `name`, `canonical`, `aliasOf`, `pricing`) only on fields still unknown — an explicit value wins over the provider's declaration; clearing a field to zero re-derives it at the next import. A model's `style` pin fills the same way from the catalog's per-model API recommendation (models.dev `recommended_api`: chat-completions, responses, messages), and only when it differs from the provider's style; an explicit pin always wins, and clearing it re-derives at the next import. The response carries `added` (always present) plus `catalogError` when the merge failed — a catalog failure never fails the write. Each model carries `promptCacheTtl`: `""` (not declared), `5m`, or `1h`. On write, `""` or an absent field clears the declaration, and `5m` or `1h` declares that one token. Any other value is `400` `invalid_argument` and `detail` names `promptCacheTtl` and the model id. No catalog importer fills the field yet — a declaration is manual until one does. |
+| `GET /api/providers/{id}/media-capabilities?model=&endpoint=&refresh=true` | Generation options an image or video model takes, for the Settings editor of a model's `mediaOptions`: `{media, status: ready\|unsupported\|endpoint_unavailable, reason, aggregated, endpoint, endpoints:[{slug,name,pinnable}], options, providerOptions, unavailable:[{key,reason}], fetchedAt}`. Each option is `{key, label, description, warning, type: enum\|integer\|number\|boolean\|string, values, min, max, maxLength}`. Read live from OpenRouter and cached 15 minutes (`refresh=true` rereads); a direct provider or an id the provider does not publish is `unsupported`. Without `endpoint` (Automatic) `options` holds only what every upstream takes and `providerOptions` is empty. Listed options without a verified value type are in `unavailable` and are never sent. `400` without `model` or for a model that is neither image nor video; `502` when the provider cannot be read. |
+| `PUT /api/providers/{id}` | Full-replace upsert — the path id is authoritative (a body `id` is `400`); `apiKey` is tri-state write-only. After the replace, the provider catalog merges into the record: advertised ids the document lacked are appended, and entries already present backfill catalog-declared metadata (`contextWindow`, `outputLimit`, `modelType`, modalities, `supportedEfforts`, `name`, `canonical`, `aliasOf`, `pricing`) only on fields still unknown — an explicit value wins over the provider's declaration; clearing a field to zero re-derives it at the next import. A model's `style` pin fills the same way from the catalog's per-model API recommendation (models.dev `recommended_api`: chat-completions, responses, messages), and only when it differs from the provider's style; an explicit pin always wins, and clearing it re-derives at the next import. The response carries `added` (always present) plus `catalogError` when the merge failed — a catalog failure never fails the write. Each model carries `promptCacheTtl`: `""` (not declared), `5m`, or `1h`. On write, `""` or an absent field clears the declaration, and `5m` or `1h` declares that one token. Any other value is `400` `invalid_argument` and `detail` names `promptCacheTtl` and the model id. No catalog importer fills the field yet — a declaration is manual until one does. An image or video model may carry `mediaOptions` `{endpoint, options, providerOptions}` — generation defaults sent with every request the model serves; absent on read means none, absent on write clears them. The write checks shape only (option keys, opaque slugs up to 128 chars, scalar string/number/boolean values, at most 32 values and 8 slugs); a violation is `400` naming the model. Whether the provider takes them is checked before each generation: an option that cannot be checked or is not taken by the selected upstream stops the request (`409`, or the read's status) before any paid call. Only the pinned `endpoint`'s `providerOptions` are sent; the other slugs stay saved. |
 | `POST /api/providers/{id}/import-models` | Re-runs that same merge against the stored record — endpoint, style, and credential come from the record, not the request — and answers the same `added`/`catalogError` shape. `404` when the provider is absent. |
 | `DELETE /api/providers/{id}` | Remove provider + vaulted key; `404` when absent. |
 | `GET /api/settings` | Effective settings document (projected — see below). |
 | `PATCH /api/settings` | One write of one or more leaves — body `{values: {key: value}}`. |
 | `GET /api/memories?scope=&type=&status=&q=&offset=&limit=` | One page of memories, newest first, or most relevant first with `q`. `scope` is `global`, `project:<id>`, or `room:<id>` (empty is every scope). `type` is `user`, `feedback`, `project`, or `reference`. `status` is `active`, `stale`, or `archived`; empty is the live ones (`active` and `stale`). `offset` ≥ 0, `limit` 1–200 (50). `{ data: [memory…], page: { offset, limit, total, hasMore } }`. A memory is `id`, `scope`, `type`, `name`, `description`, `body`, `source` (`owner`, `agent`, or `consolidation`), `origin`, `status`, `reason`, `freshness` (`fresh`, `aging`, or `stale`), `createdAt`, `updatedAt`, `verifiedAt`, `recalledAt`, `recalls`, `archivedAt`. An unknown scope, type, or status is `400`. |
 | `PUT /api/memories/{id}` | Rewrites `type`, `description`, and `body`. Name and scope stay; a body `name` or `scope` is not applied. `200` with the memory. An unknown type, or text that looks like a credential, is `400`; a missing id is `404`. |
-| `GET /api/websearch` | Web search settings, effective values included. Key values never leave. `{ enabled, backend, provider, model, providerProblem?, limit, timeout, maxResponseBytes, maxRawBytes, userAgent, searchIssues, sources, defaults, providers }`. A keyed source (`brave`, `serper`, `tavily`, `github`) reports `keyState` (`unset`, `env`, `vaulted`, or `missing`); `startpage` and `wikipedia` are always on. |
-| `PATCH /api/websearch` | One change of behavior keys relative to `websearch.` — `enabled`, `backend`, `provider`, `model`, `limit`, `timeout`, `max_response_bytes`, `max_raw_bytes`, `user_agent`, `brave.enabled`, `serper.enabled`, `tavily.enabled`, `github.enabled`, `github.search_issues` — values as JSON. All land or none do. Answers the same status. An empty body, or a key that cannot be set here, is `400`. |
+| `GET /api/websearch` | Web search settings, effective values included. Key values never leave. `{ enabled, backend, provider, model, providerProblem?, agent, agentModel, agentProblem?, agentProbe, limit, timeout, maxResponseBytes, maxRawBytes, userAgent, searchIssues, sources, defaults, providers, agents }`. A keyed source (`brave`, `serper`, `tavily`, `github`) reports `keyState` (`unset`, `env`, `vaulted`, or `missing`); `startpage` and `wikipedia` are always on. Reading starts no agent and no paid probe. |
+| `PATCH /api/websearch` | One change of behavior keys relative to `websearch.` — `enabled`, `backend`, `provider`, `model`, `agent`, `agent_model`, `limit`, `timeout`, `max_response_bytes`, `max_raw_bytes`, `user_agent`, `brave.enabled`, `serper.enabled`, `tavily.enabled`, `github.enabled`, `github.search_issues` — values as JSON. All land or none do. Answers the same status. An empty body, or a key that cannot be set here, is `400`. Changing `agent` or `agent_model` invalidates the probe gate for the new worker selection. |
 | `PUT /api/websearch/keys/{source}` | Stores a keyed source's key: body `{value}`. An `env:NAME` reference is kept as given; any other value goes in the vault and the config points at it. A source that does nothing without a key is turned on. Answers the status. An unknown source is `404`; an empty value, or a `secret:` reference, is `400`; no vault and a raw key is `409`. |
 | `DELETE /api/websearch/keys/{source}` | Forgets a keyed source's key: the reference leaves the config and a vaulted value leaves the vault. Answers the status. An unknown source is `404`. |
-| `POST /api/websearch/test` | Runs one real search or fetch: body `{tool, query, limit, url, maxBytes}` — `tool` is `search` or `fetch`. `200 { output?, text?, error?, durationMs }`; a failed call is an answer, not an error. An empty query or URL, or an unknown tool, is `400`; a tool that is not available is `409`. |
+| `POST /api/websearch/test` | Runs one real search or fetch: body `{tool, query, limit, url, maxBytes}` — `tool` is `search` or `fetch`. `200 { output?, text?, error?, durationMs, probe? }`; a failed call is an answer, not an error. When `backend=acp` and `tool=search`, this is the only probe trigger and may start one paid agent turn; `probe` reports the resulting gate. An empty query or URL, or an unknown tool, is `400`; a tool that is not available, a hard-ineligible ACP worker, or an already-running probe is `409`. |
 | `GET /api/tools?conversationId=<id>` | Registered tool catalog for that room: `name`, `description`, `parameters`, `enabled`, `permission`. Without `conversationId`, uses the local starting catalog. Returns `404` when no tool catalog is wired. |
 | `GET /api/fs/browse?path=` | Directory-only listing for the workspace picker — `{ "path", "parent", "roots": [{"name","path"}], "entries": [{"name","path","hidden"}], "truncated"?: true }`. Empty `path` defaults to the owner's home; `parent` ascends toward the filesystem root and `roots` jumps to `/` (or present drive letters on Windows). `path` must be absolute (`400`); missing directories are `404`, unreadable `403`. Listings cap at 1000 directories (`truncated: true` when more remain). |
 | `GET /api/fs/list?path=` | One directory's folders and files for the Files pane — `{ path, parent, dirs: [{name, path}], files: [{name, path, size}], truncated? }`, sorted by name without case. Same path rules as `/api/fs/browse`. |
@@ -477,6 +479,141 @@ while `server.*`, `service.*`, `log.*`, `storage.dir`, and
 process starts, so a PATCH stores the value and the running hooks keep
 the previous mode until restart. The response to `PATCH` does not imply
 the running process has already applied the value.
+
+### Web search ACP probe backend
+
+`websearch.backend` admits `auto`, `searchwire`, `provider`, and `acp`.
+`acp` is explicit only: `auto` never resolves to it, and no model, agent,
+slash command, or tool name can select it implicitly.
+
+| Backend | `web_search` | `web_fetch` |
+|---|---|---|
+| `auto` | Existing provider-native resolution, otherwise Searchwire. Never ACP. | Existing provider-native resolution, otherwise Searchwire. Never ACP. |
+| `searchwire` | Searchwire. | Searchwire. |
+| `provider` | The configured provider when native search is available; otherwise Searchwire fallback with `backendFallback`. | The configured provider only when it has a native fetch surface; otherwise Searchwire. |
+| `acp` | The probe-gated dedicated ACP worker; failure or an unpassed gate uses Searchwire with `backendFallback`. | Always Searchwire. This is the designed split, not a fallback, so no `backendFallback` is added merely because `backend` is `acp`. |
+
+#### Worker selection and probe gate
+
+`websearch.agent` names the dedicated configured agent that may act as the
+search worker. `websearch.agent_model` is an optional agent model id; empty
+uses the agent's current/default model. Both keys are dormant unless
+`backend` is `acp`. `backend=acp` requires a non-empty `agent` after the
+same all-or-none config validation as the other keys. `agent` may be empty
+only while the backend is not `acp`; setting it to an unknown configured id
+is `400`.
+
+`GET /api/websearch` adds:
+
+- `agent` and `agentModel` — the stored worker selection;
+- `agentProblem` — a bounded display-safe reason the selected worker cannot
+  currently serve, omitted when there is none;
+- `agentProbe` — `{ state, agent, agentModel, checkedAt?, reason?,
+  durationMs?, cleanup? }`;
+- `agents` — configured agents projected as `{ id, name, eligibility,
+  reason? }`.
+
+`agentProbe.state` is `unknown`, `running`, `passed`, or `failed`. Probe
+state is process-local evidence, not persisted configuration: restart,
+a changed worker selection, a changed agent launch definition, or a worker
+process restart makes the current selection `unknown` again. `checkedAt` and
+`durationMs` describe the latest completed probe. `reason` is bounded and
+display-safe. `cleanup` is `verified` or `failed` on a completed probe;
+a normal search whose cleanup fails also moves the gate to `failed` until
+the owner probes again.
+
+`agents[].eligibility` is a read-only preflight hint, not a capability
+claim: `eligible` means current catalog evidence shows either a session
+close or delete capability and a harness-recognized read-only-like mode;
+`unknown` means the evidence is absent; `ineligible` means current evidence
+positively misses one of those gates. In this slice a recognized mode is a
+session option with id `mode` whose offered values include one of
+`read-only`, `readonly`, `ask`, or `plan` (case-insensitive). When several
+are offered, the worker prefers them in that order. The probe remains the
+deciding check. The status read never initializes an agent to compute this
+projection.
+
+#### Probe trigger and pass criteria
+
+`POST /api/websearch/test` with `tool=search` while `backend=acp` is the
+only probe trigger. It is owner-triggered, synchronous, and may incur one
+real agent turn. Every such test is a fresh probe, including after an earlier
+pass. The probe tests the worker directly and never substitutes the Searchwire
+fallback: a worker failure is the probe result. A hard misconfiguration
+(no/unknown agent, a worker already running, or evidence that the worker
+cannot close or delete sessions) is `409` and starts no model. Once the
+worker starts, probe failure is the existing `200` test answer with `error`,
+because the tool ran and failed; the response
+also carries the updated `probe` object.
+
+A probe passes only when all of these hold:
+
+1. the worker opens a fresh ACP session in an empty scratch working directory
+   with zero MCP servers and no extra folders;
+2. the dedicated ACP client offers no filesystem or terminal capability to
+   the agent;
+3. a harness-recognized read-only-like session mode is applied;
+4. every permission and elicitation request is declined;
+5. every reported tool call has ACP kind `search`, `fetch`, or `think`;
+   a missing kind, `other`, `read`, `edit`, `delete`, `move`, `execute`, or
+   `switch_mode` fails the probe because tool names are opaque metadata;
+6. the final answer is exactly one JSON object shaped as
+   `{ "answer": string, "results": [{ "title": string, "url": string,
+   "snippet": string, "score"?: number }] }` — no Markdown fence or prose —
+   with 1..requested-limit results; unknown JSON keys are ignored and never
+   reach the normalized document;
+7. the session is cancelled when needed and then discarded through
+   `session/delete` when available, otherwise `session/close`.
+
+There is no automatic paid retry. One probe or production search runs at a
+time for the configured worker. A concurrent production call does not queue
+hidden paid work; it uses Searchwire with a worker-busy fallback note. A
+concurrent probe request is `409`.
+
+#### Grounded output and fallback
+
+An ACP success is explicitly not raw metasearch output. The search document
+is:
+
+```json
+{
+  "query": "owner query",
+  "resultType": "grounded_answer",
+  "answer": "synthesized answer from the agent",
+  "results": [
+    {
+      "title": "result title",
+      "url": "https://example.test/",
+      "snippet": "evidence excerpt",
+      "sources": ["acp:<agent-id>"]
+    }
+  ],
+  "backend": "acp",
+  "backendAgent": { "id": "<agent-id>", "model": "<resolved model when known>" }
+}
+```
+
+`resultType` is required and must be `grounded_answer`. `backend` is `acp`;
+`backendAgent.id` names the actual worker; `backendAgent.model` is omitted
+when the resolved model is unknown. `results` contains only absolute
+`http`/`https` citations that survived validation. `score` is omitted unless
+the worker supplies a numeric ordering score — the harness does not invent
+one. Optional `agentUsage` may carry only usage fields the agent reported
+(`used`, `size`, `cost`); absent usage is unknown, never zero.
+
+Invalid JSON, zero usable citations, a non-HTTP(S) citation, missing session
+cleanup, timeout/cancellation, an approval request, or tool activity outside
+the allowed `search`/`fetch`/`think` kinds fails the ACP attempt. Production
+`web_search` then returns the
+Searchwire document with `backend: "searchwire"` and a bounded
+`backendFallback` string that distinguishes `acp skipped` (gate unavailable)
+from `acp failed` (the worker was attempted). Normal Searchwire output,
+budgeting, middle truncation, and conversation-owned spill behavior are
+unchanged.
+
+`web_fetch` has no ACP contract in this slice. It keeps the Searchwire page
+fields (`statusCode`, headers, extracted text, links, `llmsTxt`, truncation,
+and spill metadata) and never reports `backend: "acp"`.
 
 ### Prompt cache
 
@@ -934,12 +1071,15 @@ hand. Only the owner changes them; no assistant turn does.
 Every thread reads them. A harness turn carries them as the system-only
 `owner` hydration record — the machine's time zone, then `soul.md` and
 `user.md` — written before a provider call and again only when the text
-changes or a fold sealed the previous one. An agent session gets the same
-text as a block ahead of its first prompt and again only after a change;
-the session counts it read only once the agent answers that prompt, so a
-prompt that fails or is refused as busy leaves it owed. A slash command
-carries none of it. A file over 8 KiB edited by hand is cut there for every
-thread, and the record says so.
+changes or a fold sealed the previous one. An agent session receives the
+profile before its first prompt. Within that session it receives it again
+only after the text changes. Replacing the session — including a
+workspace/folder rebind — starts a new cadence, so the replacement session's
+first prompt receives the profile even when the text is unchanged. The
+session counts it read only once the agent answers that prompt, so a prompt
+that fails or is refused as busy leaves it owed. A slash command carries none
+of it. A file over 8 KiB edited by hand is cut there for every thread, and the
+record says so.
 
 `PUT /api/profile` writes only the files it names: an absent field leaves its
 file untouched — even one past 8 KiB — and a file whose text already matches
@@ -1002,23 +1142,46 @@ fields, not from the body text.
 
 **Watchers.** The owner's own sources, kept in
 `<storage>/boss/watchers.json`: a check the server runs every `every`
-(≥ `1m`, default `5m`) without a model. `check: command` runs `target`
-with `/bin/sh -c` (`cmd /C` on Windows) in the NusaBoss workspace — exit 0
-passes, 60 s timeout, exit 127 (not found) is a broken check.
-`check: url` GETs `target` without following redirects — 2xx/3xx passes,
-20 s timeout, no answer is a broken check. Output is kept to 16 KiB per
-run and 2000 bytes in `detail`. `fireOn`: `fail` holds while the check
-fails; `match` while the output matches `pattern`; `change` once when the
-output differs from the previous run (the first run is the baseline, the
-next unchanged run clears it). While it holds, every run refreshes the
-incident `watch.<name>` (source `watcher`): `wake: heartbeat` records it
-for the next heartbeat (routine, no turn); `wake: now` delivers it as an
-urgent event — body with the check, the output, and the owner's `note`.
-When it stops holding the incident closes. A check that cannot run opens
-`watch.<name>.broken` (routine) and never fires. Editing `check`,
-`target`, `fireOn` or `pattern`, renaming, or disabling starts it over
-and closes its incidents. Every heartbeat lists the watchers, with the
+(≥ `1m`, default `5m`) without a model. The safe check catalog is
+code-declared and read from `GET /api/boss/watchers/catalog`; V1 returns
+only `tcp` and `url`. Adding a kind is a code and contract change, never
+stored configuration or model output.
+
+| `check` | Validated `target` | Pass | Firing failure | Broken |
+|---|---|---|---|---|
+| `tcp` | `host:port`; numeric port `1..65535`; bracketed IPv6 allowed | Direct connection opens (5 s timeout) | Connection refused | Timeout, DNS, network unreachable, or another indeterminate dial failure |
+| `url` | Absolute `http`/`https` URL | GET answers 2xx/3xx (20 s timeout, redirects not followed) | HTTP 4xx/5xx | DNS, TLS, transport, or timeout failure |
+
+A TCP probe closes a successful connection immediately and reports
+`connected`; a refused connection reports `connection refused`. A URL probe
+keeps the `HTTP <code>` line and capped body. Output is kept to 16 KiB per run
+and 2000 bytes in `detail`. There is no supported command check, shell, fixed
+executable wrapper, or model-generated probe.
+
+`POST` and `PATCH` accept only `check:"tcp"` or `"url"`; `command` or an
+unknown check is `400` `invalid_argument` and changes nothing. `fireOn`:
+`fail` holds while the typed check fails; `match` while the output matches
+`pattern`; `change` once when the output differs from the previous run (the
+first run is the baseline, the next unchanged run clears it). While it holds,
+every run refreshes the incident `watch.<name>` (source `watcher`):
+`wake: heartbeat` records it for the next heartbeat (routine, no turn);
+`wake: now` delivers it as an urgent event — body with the check, the output,
+and the owner's `note`. When it stops holding the incident closes. A check
+that cannot run opens `watch.<name>.broken` (routine) and never fires.
+Editing `check`, `target`, `fireOn` or `pattern`, renaming, or disabling starts
+it over and closes its incidents. Every heartbeat lists the watchers, with the
 output and note of each one firing or broken.
+
+A stored legacy `check:"command"` record is migrated on load to
+`enabled:false`, `status:"unsupported"`, and a readable `detail`; its original
+target and metadata are preserved, runtime state is cleared, and old incidents
+are resolved without a new event. It never enters the scheduler or probe and
+opens no incident. List/get return it; delete removes it. Patch, enable, and
+run return `409` `conflict`. A failed migration write leaves it disabled in
+memory and retries on the next start. The owner recreates the intent from the
+catalog and deletes the old record. The UI and CLI migration are specified in
+[`docs/watchers.md`](../watchers.md) and
+[ADR-0011](../adr/0011-watcher-check-catalog.md).
 
 **Sources.** `watching` means the probe can read what it needs.
 `limited` means a partial read (Linux journald example: only the user's

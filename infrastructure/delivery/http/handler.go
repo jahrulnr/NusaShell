@@ -55,9 +55,12 @@ type Deps struct {
 	ConversationWrites conversation.Writer
 	Providers          provider.Reader
 	ProviderWrites     provider.Writer
-	Settings           setting.Reader
-	SettingsWriter     setting.Writer
-	Tools              tool.Catalog
+	// MediaOptions reports media models' generation options for the
+	// provider editor; nil leaves the route unregistered.
+	MediaOptions   provider.MediaOptions
+	Settings       setting.Reader
+	SettingsWriter setting.Writer
+	Tools          tool.Catalog
 	// Agents manages external agents; Approvals answers their permission
 	// requests. Nil leaves the routes unregistered.
 	Agents agent.Service
@@ -197,7 +200,7 @@ func NewHandler(d Deps) *gin.Engine {
 	if d.Profile != nil {
 		httpprofile.Register(api, d.Profile)
 	}
-	provider.Register(api, provider.Deps{Reads: d.Providers, Writes: d.ProviderWrites, Jobs: d.Jobs})
+	provider.Register(api, provider.Deps{Reads: d.Providers, Writes: d.ProviderWrites, Media: d.MediaOptions, Jobs: d.Jobs})
 	setting.Register(api, setting.Deps{Reads: d.Settings, Writes: d.SettingsWriter})
 	tool.Register(api, tool.Deps{Tools: d.Tools})
 	update.Register(api, update.Deps{Checks: d.Updates})

@@ -5,10 +5,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -20,7 +23,7 @@ import (
 const (
 	// MinWatchEvery bounds how often a check runs.
 	MinWatchEvery = time.Minute
-	// MaxWatchTarget bounds a command line or URL.
+	// MaxWatchTarget bounds a host:port, URL, or retained legacy target.
 	MaxWatchTarget = 2000
 	// MaxWatchNote bounds the note the assistant reads when it fires.
 	MaxWatchNote = 2000
@@ -29,6 +32,9 @@ const (
 )
 
 var watchName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+
+// UnsupportedWatchDetail explains why a retained command record cannot run.
+const UnsupportedWatchDetail = "Command watchers are disabled. Recreate this check from the TCP or URL catalog."
 
 // Watcher is one standing check: what it runs, how often, and what makes
 // it fire — plus where it stood after its last run.
@@ -66,7 +72,9 @@ type WatchChange struct {
 	Mended bool
 }
 
-// NewWatcher builds an enabled watcher. An empty id mints one.
+// NewWatcher builds a watcher. An empty id mints one. A command kind is only
+// a hydration path for a stored legacy record: it starts disabled and
+// unsupported. Registrable callers use ParseWatchCheck before this constructor.
 func NewWatcher(id, name string, check enum.WatchCheck, target string, now time.Time) (*Watcher, error) {
 	vo, err := valueobject.NewID("wa", id)
 	if err != nil {
@@ -76,6 +84,17 @@ func NewWatcher(id, name string, check enum.WatchCheck, target string, now time.
 		enabled: true, createdAt: now, updatedAt: now}
 	if err := w.Rename(name); err != nil {
 		return nil, err
+	}
+	if check == enum.WatchCommand {
+		if strings.TrimSpace(target) == "" {
+			return nil, errors.New("a watcher needs a target")
+		}
+		if len(target) > MaxWatchTarget {
+			return nil, errors.New("the target is too long")
+		}
+		w.check, w.target = check, target
+		w.enabled, w.status, w.detail = false, enum.WatchUnsupported, UnsupportedWatchDetail
+		return w, nil
 	}
 	if err := w.SetCheck(check, target); err != nil {
 		return nil, err
@@ -95,30 +114,55 @@ func (w *Watcher) Rename(name string) error {
 }
 
 // SetCheck sets what runs. A changed check starts over: its past output says
-// nothing about the new one.
+// nothing about the new one. Legacy command records cannot be edited into a
+// registrable check; the owner deletes and recreates them.
 func (w *Watcher) SetCheck(check enum.WatchCheck, target string) error {
+	if w.Unsupported() {
+		return errors.New("this watcher is unsupported")
+	}
 	target = strings.TrimSpace(target)
 	switch {
 	case target == "":
-		return errors.New("a watcher needs a command or a URL")
+		return errors.New("a watcher needs a target")
 	case len(target) > MaxWatchTarget:
-		return errors.New("the command or URL is too long")
+		return errors.New("the target is too long")
 	}
 	switch check {
-	case enum.WatchCommand:
+	case enum.WatchTCP:
+		if !validWatchTCPTarget(target) {
+			return errors.New("a TCP check needs host:port with a numeric port from 1 to 65535")
+		}
 	case enum.WatchURL:
 		u, err := url.Parse(target)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return errors.New("a URL check needs an http or https URL")
 		}
 	default:
-		return errors.New("a watcher checks a command or a URL")
+		return errors.New("check is tcp or url")
 	}
 	if check != w.check || target != w.target {
 		w.reset()
 	}
 	w.check, w.target = check, target
 	return nil
+}
+
+func validWatchTCPTarget(target string) bool {
+	host, port, err := net.SplitHostPort(target)
+	if err != nil || host == "" || port == "" {
+		return false
+	}
+	if strings.IndexFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 ||
+		strings.ContainsAny(host, `/\\?#@`) {
+		return false
+	}
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
 }
 
 // SetEvery sets how often the check runs.
@@ -178,6 +222,10 @@ func (w *Watcher) SetNote(note string) error {
 // SetEnabled switches it on or off. Off forgets where it stood, so turning it
 // back on starts from a fresh run rather than a stale verdict.
 func (w *Watcher) SetEnabled(on bool) {
+	if w.Unsupported() {
+		w.enabled = false
+		return
+	}
 	if !on {
 		w.reset()
 	}
@@ -190,17 +238,26 @@ func (w *Watcher) Touch(now time.Time) { w.updatedAt = now }
 func (w *Watcher) reset() {
 	w.status, w.detail, w.digest = enum.WatchNew, "", ""
 	w.lastRunAt, w.firingSince = time.Time{}, time.Time{}
+	if w.check == enum.WatchCommand {
+		w.enabled, w.status, w.detail = false, enum.WatchUnsupported, UnsupportedWatchDetail
+	}
 }
 
-// Due reports whether the check should run now: enabled, and never run or
-// one interval past its last run.
+// Unsupported reports whether this is a retained record with no executable
+// check. Unsupported state wins over every stored runtime field.
+func (w Watcher) Unsupported() bool {
+	return w.check == enum.WatchCommand || w.status == enum.WatchUnsupported
+}
+
+// Due reports whether the check should run now: enabled, supported, and never
+// run or one interval past its last run.
 func (w Watcher) Due(now time.Time) bool {
-	return w.enabled && (w.lastRunAt.IsZero() || !now.Before(w.lastRunAt.Add(w.every)))
+	return !w.Unsupported() && w.enabled && (w.lastRunAt.IsZero() || !now.Before(w.lastRunAt.Add(w.every)))
 }
 
-// NextRunAt is when it runs next; zero when it is off.
+// NextRunAt is when it runs next; zero when it is off or unsupported.
 func (w Watcher) NextRunAt() time.Time {
-	if !w.enabled {
+	if !w.enabled || w.Unsupported() {
 		return time.Time{}
 	}
 	if w.lastRunAt.IsZero() {
@@ -216,6 +273,9 @@ func (w Watcher) NextRunAt() time.Time {
 // the first run is the baseline, and the next unchanged run clears it.
 func (w *Watcher) Observe(r valueobject.WatchResult, now time.Time) WatchChange {
 	var c WatchChange
+	if w.Unsupported() {
+		return c
+	}
 	prev := w.status
 	w.lastRunAt = now
 	if r.Err != "" {
@@ -287,9 +347,15 @@ func (w Watcher) CreatedAt() time.Time     { return w.createdAt }
 func (w Watcher) UpdatedAt() time.Time     { return w.updatedAt }
 
 // RestoreWatcherState puts back what the store kept of its last run and its
-// enabled flag, after the definition was rebuilt through the setters.
+// enabled flag, after the definition was rebuilt through the setters. A
+// legacy command record always hydrates as disabled and unsupported, with no
+// runtime state, regardless of what its old file says.
 func (w *Watcher) RestoreWatcherState(enabled bool, status enum.WatchStatus, detail, digest string,
 	lastRunAt, firingSince, createdAt, updatedAt time.Time) {
 	w.enabled, w.status, w.detail, w.digest = enabled, status, detail, digest
 	w.lastRunAt, w.firingSince, w.createdAt, w.updatedAt = lastRunAt, firingSince, createdAt, updatedAt
+	if w.Unsupported() {
+		w.enabled, w.status, w.detail, w.digest = false, enum.WatchUnsupported, UnsupportedWatchDetail, ""
+		w.lastRunAt, w.firingSince = time.Time{}, time.Time{}
+	}
 }

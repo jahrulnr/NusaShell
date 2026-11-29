@@ -4,16 +4,20 @@ package enum
 type WatchCheck string
 
 const (
-	// WatchCommand runs a shell command; exit 0 is a passing check.
+	// WatchCommand is retained only to read a stored pre-catalog record.
+	// It is never accepted as input and never reaches a probe.
 	WatchCommand WatchCheck = "command"
+	// WatchTCP connects directly to a host and port.
+	WatchTCP WatchCheck = "tcp"
 	// WatchURL fetches a URL; a 2xx or 3xx answer is a passing check.
 	WatchURL WatchCheck = "url"
 )
 
-// ParseWatchCheck reads a check kind; false for anything else.
+// ParseWatchCheck reads a registrable check kind; legacy command records are
+// deliberately not accepted.
 func ParseWatchCheck(v string) (WatchCheck, bool) {
 	switch c := WatchCheck(v); c {
-	case WatchCommand, WatchURL:
+	case WatchTCP, WatchURL:
 		return c, true
 	}
 	return "", false
@@ -71,6 +75,8 @@ const (
 	WatchOK WatchStatus = "ok"
 	// WatchFiring ran and its condition holds (or, on change, just changed).
 	WatchFiring WatchStatus = "firing"
-	// WatchBroken could not run its check at all: it watches nothing.
+	// WatchBroken could not determine its check's result: it watches nothing.
 	WatchBroken WatchStatus = "broken"
+	// WatchUnsupported is a retained legacy record that cannot run.
+	WatchUnsupported WatchStatus = "unsupported"
 )

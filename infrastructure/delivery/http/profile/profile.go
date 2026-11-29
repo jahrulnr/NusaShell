@@ -9,7 +9,6 @@ import (
 
 	appprofile "github.com/jahrulnr/nusashell/application/profile"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
-	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // Service is the profile use case. *appprofile.App satisfies it.
@@ -33,8 +32,7 @@ func Register(api *gin.RouterGroup, svc Service) {
 	})
 	api.PUT("/profile", func(c *gin.Context) {
 		var e appprofile.Edit
-		if err := c.ShouldBindJSON(&e); err != nil {
-			transport.RespondError(c, apperror.New(400, "invalid profile", err))
+		if !transport.DecodeJSON(c, &e) {
 			return
 		}
 		v, err := svc.Update(c.Request.Context(), e)

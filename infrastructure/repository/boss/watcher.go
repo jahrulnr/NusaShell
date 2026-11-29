@@ -49,7 +49,10 @@ type watcherRecord struct {
 }
 
 // List reads every watcher; a missing file is none. A record that no longer
-// builds a valid watcher fails the read rather than vanishing.
+// builds a valid watcher fails the read rather than vanishing. Legacy command
+// records are migrated in memory and the migrated collection is persisted on
+// every load, so a failed write is retried on the next start. If that write
+// fails, the safe in-memory records are still returned with the error.
 func (s *Watchers) List(context.Context) ([]*aggregate.Watcher, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -65,6 +68,7 @@ func (s *Watchers) List(context.Context) ([]*aggregate.Watcher, error) {
 		return nil, fmt.Errorf("read %s: %w", s.path, err)
 	}
 	out := make([]*aggregate.Watcher, 0, len(recs))
+	migrate := false
 	for _, r := range recs {
 		w, err := aggregate.NewWatcher(r.ID, r.Name, enum.WatchCheck(r.Check), r.Target, r.CreatedAt)
 		if err == nil {
@@ -84,12 +88,24 @@ func (s *Watchers) List(context.Context) ([]*aggregate.Watcher, error) {
 		}
 		w.RestoreWatcherState(r.Enabled, enum.WatchStatus(r.Status), r.Detail, r.Digest, r.LastRunAt, r.FiringSince, r.CreatedAt, r.UpdatedAt)
 		out = append(out, w)
+		migrate = migrate || r.Check == string(enum.WatchCommand)
+	}
+	if migrate {
+		if err := s.saveLocked(out); err != nil {
+			return out, fmt.Errorf("migrate %s: %w", s.path, err)
+		}
 	}
 	return out, nil
 }
 
 // Save replaces the collection.
 func (s *Watchers) Save(_ context.Context, all []*aggregate.Watcher) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveLocked(all)
+}
+
+func (s *Watchers) saveLocked(all []*aggregate.Watcher) error {
 	recs := make([]watcherRecord, 0, len(all))
 	for _, w := range all {
 		recs = append(recs, watcherRecord{ID: w.ID(), Name: w.Name(), Check: string(w.Check()), Target: w.Target(),
@@ -101,7 +117,5 @@ func (s *Watchers) Save(_ context.Context, all []*aggregate.Watcher) error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	return writeAtomic(s.path, raw)
 }

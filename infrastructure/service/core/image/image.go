@@ -1,9 +1,9 @@
 // Package coreimage is the image-generation family. One service speaks
 // every surface a provider may expose for it: OpenRouter's /images, the
 // OpenAI-shaped /images/generations and /images/edits the compatible
-// long tail serves, and Gemini's generateContent with image output. The
-// surface follows the model's wire style; OpenRouter's own endpoint is
-// keyed off its host.
+// long tail serves, xAI's JSON-only variant of them, and Gemini's
+// generateContent with image output. The surface follows the model's wire
+// style; OpenRouter's and xAI's own endpoints are keyed off their hosts.
 package coreimage
 
 import (
@@ -11,7 +11,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -27,6 +29,9 @@ import (
 // maxCount bounds images per call — every surface caps n near here.
 const maxCount = 4
 
+// xaiMaxReferences is the most images one xAI edit takes.
+const xaiMaxReferences = 5
+
 // bodyLimit holds maxCount images at the image attachment cap, base64'd.
 var bodyLimit = int64(maxCount) * wire.MaxAttachmentBytes(enum.ModalityImage) * 4 / 3
 
@@ -38,8 +43,17 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 	if strings.TrimSpace(req.Prompt) == "" {
 		return nil, apperror.New(400, "an image needs a prompt", nil)
 	}
-	count := min(max(req.Count, 1), maxCount)
+	if req.Count > maxCount {
+		return nil, apperror.New(400, fmt.Sprintf("count must be at most %d", maxCount), nil)
+	}
+	count := max(req.Count, 1)
 	style := model.WireStyle(prov.Style())
+	openRouter := enum.OpenRouter.MatchesEndpoint(prov.Endpoint())
+	if !req.Options.IsZero() && style == enum.StyleGenerateContent {
+		// generateContent has no place for them, and dropping them would
+		// hide it.
+		return nil, apperror.New(400, "this provider's image surface takes no generation options", nil)
+	}
 	switch {
 	case style == enum.StyleGenerateContent:
 		return s.generateContent(ctx, prov, model, req, count)
@@ -51,7 +65,7 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 	var contentType, path string
 	var err error
 	switch {
-	case enum.OpenRouter.MatchesEndpoint(prov.Endpoint()):
+	case openRouter:
 		// One endpoint does both: references turn it into an edit.
 		type imageURL struct {
 			URL string `json:"url"`
@@ -64,16 +78,50 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 		for _, r := range req.References {
 			refs = append(refs, ref{Type: "image_url", ImageURL: imageURL{URL: wire.DataURI(r.MediaType, r.Data)}})
 		}
-		body, err = coremedia.JSON(struct {
-			Model          string `json:"model"`
-			Prompt         string `json:"prompt"`
-			N              int    `json:"n,omitempty"`
-			AspectRatio    string `json:"aspect_ratio,omitempty"`
-			Size           string `json:"size,omitempty"`
-			References     []ref  `json:"input_references,omitempty"`
-			ResponseFormat string `json:"response_format"`
-		}{model.ID(), req.Prompt, count, req.AspectRatio, req.Size, refs, "b64_json"})
+		fields := map[string]any{"model": model.ID(), "prompt": req.Prompt, "n": count, "response_format": "b64_json"}
+		if req.AspectRatio != "" {
+			fields["aspect_ratio"] = req.AspectRatio
+		}
+		if req.Size != "" {
+			fields["size"] = req.Size
+		}
+		if len(refs) > 0 {
+			fields["input_references"] = refs
+		}
+		body, err = coremedia.JSON(coremedia.WithOptions(fields, req.Options, true))
 		contentType, path = "application/json", "images"
+	case enum.XAI.MatchesEndpoint(prov.Endpoint()):
+		// xAI takes JSON on both routes — never multipart — and a
+		// resolution tier where OpenAI takes a pixel size.
+		fields := map[string]any{"model": model.ID(), "prompt": req.Prompt, "n": count, "response_format": "b64_json"}
+		if req.AspectRatio != "" {
+			fields["aspect_ratio"] = req.AspectRatio
+		}
+		if req.Size != "" {
+			tier := strings.ToLower(req.Size)
+			if !strings.HasSuffix(tier, "k") {
+				return nil, apperror.New(400, "xAI takes a resolution tier such as 1k or 2k, not a pixel size", nil)
+			}
+			fields["resolution"] = tier
+		}
+		path = "images/generations"
+		if len(req.References) > xaiMaxReferences {
+			return nil, apperror.New(400, fmt.Sprintf("xAI edits take at most %d reference images", xaiMaxReferences), nil)
+		}
+		if len(req.References) > 0 {
+			refs := make([]map[string]string, 0, len(req.References))
+			for _, r := range req.References {
+				refs = append(refs, map[string]string{"type": "image_url", "url": wire.DataURI(r.MediaType, r.Data)})
+			}
+			if len(refs) == 1 {
+				fields["image"] = refs[0]
+			} else {
+				fields["images"] = refs
+			}
+			path = "images/edits"
+		}
+		body, err = coremedia.JSON(coremedia.WithOptions(fields, req.Options, false))
+		contentType = "application/json"
 	case len(req.References) > 0:
 		// The OpenAI-shaped edit surface takes its sources as files.
 		form := coremedia.NewForm()
@@ -88,16 +136,20 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 		for i, r := range req.References {
 			form.File(field, fmt.Sprintf("reference-%d%s", i+1, ext(r.MediaType)), r.MediaType, r.Data)
 		}
+		for _, k := range slices.Sorted(maps.Keys(req.Options.Values)) {
+			form.Field(k, formValue(req.Options.Values[k]))
+		}
 		body, contentType, err = form.Close()
 		path = "images/edits"
 	default:
-		body, err = coremedia.JSON(struct {
-			Model       string `json:"model"`
-			Prompt      string `json:"prompt"`
-			N           int    `json:"n,omitempty"`
-			Size        string `json:"size,omitempty"`
-			AspectRatio string `json:"aspect_ratio,omitempty"`
-		}{model.ID(), req.Prompt, count, openAISize(prov, model, req), openAIAspect(prov, req)})
+		fields := map[string]any{"model": model.ID(), "prompt": req.Prompt, "n": count}
+		if size := openAISize(prov, model, req); size != "" {
+			fields["size"] = size
+		}
+		if aspect := openAIAspect(prov, req); aspect != "" {
+			fields["aspect_ratio"] = aspect
+		}
+		body, err = coremedia.JSON(coremedia.WithOptions(fields, req.Options, false))
 		contentType, path = "application/json", "images/generations"
 	}
 	if err != nil {
@@ -118,6 +170,7 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 			B64JSON   string `json:"b64_json"`
 			URL       string `json:"url"`
 			MediaType string `json:"media_type"`
+			MIMEType  string `json:"mime_type"` // xAI's name for it
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(resp.Body, &out); err != nil {
@@ -125,6 +178,9 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 	}
 	media := make([]dservice.Media, 0, len(out.Data))
 	for _, d := range out.Data {
+		if d.MediaType == "" {
+			d.MediaType = d.MIMEType
+		}
 		var raw []byte
 		switch {
 		case d.B64JSON != "":
@@ -153,6 +209,9 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 	}
 	if len(media) == 0 {
 		return nil, apperror.New(502, "the provider answered no image", nil)
+	}
+	if len(media) > maxCount {
+		return nil, apperror.New(502, fmt.Sprintf("the provider answered %d images, above the %d-image ceiling", len(media), maxCount), nil)
 	}
 	return media, nil
 }
@@ -215,6 +274,9 @@ func (s *Service) generateContent(ctx context.Context, prov *aggregate.Provider,
 		}
 		return nil, apperror.New(502, "the provider answered no image", nil)
 	}
+	if len(media) > maxCount {
+		return nil, apperror.New(502, fmt.Sprintf("the provider answered %d images, above the %d-image ceiling", len(media), maxCount), nil)
+	}
 	return media, nil
 }
 
@@ -258,6 +320,17 @@ func ratio(s string) (w, h float64, ok bool) {
 	w, errW := strconv.ParseFloat(strings.TrimSpace(a), 64)
 	h, errH := strconv.ParseFloat(strings.TrimSpace(b), 64)
 	return w, h, errW == nil && errH == nil && w > 0 && h > 0
+}
+
+// formValue writes a checked option value as a form field.
+func formValue(v any) string {
+	switch v := v.(type) {
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case bool:
+		return strconv.FormatBool(v)
+	}
+	return fmt.Sprint(v)
 }
 
 func ext(mediaType string) string {

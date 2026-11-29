@@ -25,7 +25,7 @@ holds. A watcher is addressed by its id or its name. Every command takes
 
   list                  every watcher: name, check, schedule, status
   get <name>            one watcher (JSON)
-  add [flags]           create one — needs --name and --command or --url
+  add [flags]           create one — needs --name and exactly one of --tcp or --url
   set <name> [flags]    edit one; only the given flags change
   enable <name>         turn it on
   disable <name>        turn it off (it starts over when turned back on)
@@ -34,8 +34,8 @@ holds. A watcher is addressed by its id or its name. Every command takes
 
 add/set flags:
   --name N        lowercase letters, digits and dashes
-  --command C     run C with /bin/sh in the NusaBoss workspace; exit 0 passes — or:
-  --url U         GET U; a 2xx or 3xx answer passes
+  --tcp H:P       connect directly to a host and port; connection refused fails
+  --url U         GET an HTTP(S) URL without redirects; a 2xx or 3xx answer passes
   --every D       how often, e.g. 5m, 1h (at least 1m; default 5m)
   --fire-on F     fail (default) | match | change
   --pattern RE    the regular expression a match watcher looks for
@@ -76,12 +76,12 @@ func Watcher(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() { fmt.Fprint(stderr, watcherUsage) }
 	addr := fs.String("addr", "", "the server's HOST:PORT")
 	rawOut := fs.Bool("json", false, "print the raw response")
-	var name, command, target, every, fireOn, pattern, wake, note string
+	var name, tcpTarget, urlTarget, every, fireOn, pattern, wake, note string
 	var enabled bool
 	if op == "add" || op == "set" {
 		fs.StringVar(&name, "name", "", "")
-		fs.StringVar(&command, "command", "", "")
-		fs.StringVar(&target, "url", "", "")
+		fs.StringVar(&tcpTarget, "tcp", "", "")
+		fs.StringVar(&urlTarget, "url", "", "")
 		fs.StringVar(&every, "every", "", "")
 		fs.StringVar(&fireOn, "fire-on", "", "")
 		fs.StringVar(&pattern, "pattern", "", "")
@@ -108,10 +108,14 @@ func Watcher(args []string, stdout, stderr io.Writer) int {
 	doc := map[string]any{}
 	if op == "add" || op == "set" {
 		switch {
-		case given["command"] && given["url"]:
-			return fail("a watcher checks --command or --url, not both")
-		case op == "add" && (name == "" || (command == "" && target == "")):
-			return fail("add needs --name and --command or --url")
+		case given["tcp"] && given["url"]:
+			return fail("a watcher checks --tcp or --url, not both")
+		case op == "add" && (name == "" || given["tcp"] == given["url"]):
+			return fail("add needs --name and exactly one of --tcp or --url")
+		case given["tcp"] && tcpTarget == "":
+			return fail("--tcp needs a host:port")
+		case given["url"] && urlTarget == "":
+			return fail("--url needs an HTTP(S) URL")
 		}
 		if given["every"] {
 			if _, err := time.ParseDuration(every); err != nil {
@@ -129,11 +133,11 @@ func Watcher(args []string, stdout, stderr io.Writer) int {
 		set("pattern", "pattern", pattern)
 		set("wake", "wake", wake)
 		set("note", "note", note)
-		if given["command"] {
-			doc["check"], doc["target"] = "command", command
+		if given["tcp"] {
+			doc["check"], doc["target"] = "tcp", tcpTarget
 		}
 		if given["url"] {
-			doc["check"], doc["target"] = "url", target
+			doc["check"], doc["target"] = "url", urlTarget
 		}
 		if given["enabled"] {
 			doc["enabled"] = enabled

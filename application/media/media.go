@@ -6,6 +6,7 @@ package appmedia
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -39,6 +40,9 @@ type Adapters struct {
 	Speech        dservice.SpeechModelService
 	Transcription dservice.TranscriptionModelService
 	Video         dservice.VideoModelService
+	// Options reports what generation options an image or video model
+	// takes; nil means none can be checked, so none are ever sent.
+	Options dservice.MediaCapabilityService
 }
 
 type App struct {
@@ -80,6 +84,14 @@ func (a *App) GenerateImage(ctx context.Context, req dservice.ImageRequest) ([]d
 	}
 	if len(req.References) > 0 && !model.AcceptsInput(enum.ModalityImage) {
 		return nil, apperror.New(400, fmt.Sprintf("the image model %s makes images from text only; it takes no reference images", model.ID()), nil)
+	}
+	if req.Options, err = a.options(ctx, prov, model, enum.ModelTypeImage); err != nil {
+		return nil, err
+	}
+	if req.Size != "" {
+		// A size the call asks for is authoritative; OpenRouter rejects
+		// some size and resolution pairs.
+		delete(req.Options.Values, "resolution")
 	}
 	return a.adapters.Image.GenerateImage(ctx, prov, model, req)
 }
@@ -126,7 +138,69 @@ func (a *App) GenerateVideo(ctx context.Context, req dservice.VideoRequest, prog
 			return dservice.Media{}, apperror.New(400, fmt.Sprintf("the video model %s takes no %s input", model.ID(), mod), nil)
 		}
 	}
+	if req.Options, err = a.options(ctx, prov, model, enum.ModelTypeVideo); err != nil {
+		return dservice.Media{}, err
+	}
 	return a.adapters.Video.GenerateVideo(ctx, prov, model, req, progress)
+}
+
+// options checks the model's saved generation options against what its
+// provider reports now and answers what this request sends. It runs
+// before any paid call and fails closed: an option that cannot be
+// checked, or that the endpoint no longer takes, stops the request
+// rather than being dropped. A model with no options reads nothing.
+func (a *App) options(ctx context.Context, prov *aggregate.Provider, model entity.Model, media enum.ModelType) (valueobject.MediaRequestOptions, error) {
+	saved := model.MediaOptions()
+	if saved.IsZero() {
+		return valueobject.MediaRequestOptions{}, nil
+	}
+	if a.adapters.Options == nil {
+		return valueobject.MediaRequestOptions{}, apperror.New(501, "generation options cannot be checked in this build, so the request was not sent", nil)
+	}
+	caps, err := a.adapters.Options.MediaCapabilities(ctx, prov, model, media, false)
+	if err != nil {
+		return valueobject.MediaRequestOptions{}, apperror.New(apperror.As(err).StatusCode(),
+			fmt.Sprintf("the %s model %s has generation options set, and they could not be checked, so nothing was sent: %s", media, model.ID(), apperror.As(err).Error()), err)
+	}
+	out, err := caps.Apply(saved)
+	if err != nil {
+		return valueobject.MediaRequestOptions{}, apperror.New(409,
+			fmt.Sprintf("the %s model %s has generation options that cannot be sent — fix them in Settings → Providers → %s: %v", media, model.ID(), prov.ID(), err), nil)
+	}
+	return out, nil
+}
+
+// Capabilities reports the generation options a provider's image or
+// video model takes, for the Settings editor. refresh skips the cached
+// read. It answers which media the model makes alongside.
+func (a *App) Capabilities(ctx context.Context, providerID, modelID string, refresh bool) (enum.ModelType, valueobject.MediaCapabilities, error) {
+	if a.adapters.Options == nil {
+		return "", valueobject.MediaCapabilities{}, apperror.New(501, "generation options are not available in this build", nil)
+	}
+	prov, err := a.providers.Load(ctx, providerID)
+	if err != nil {
+		return "", valueobject.MediaCapabilities{}, err
+	}
+	model, ok := prov.Model(modelID)
+	if !ok {
+		return "", valueobject.MediaCapabilities{}, apperror.New(404, fmt.Sprintf("provider %s has no model %s", providerID, modelID), nil)
+	}
+	// The declared type decides; an undeclared one falls back to the
+	// declared output — never to "anything", which ServesType answers
+	// for a model that declares nothing.
+	var media enum.ModelType
+	switch t := model.ModelType(); {
+	case t == enum.ModelTypeImage, t == enum.ModelTypeVideo:
+		media = t
+	case t == "" && slices.Contains(model.OutputModalities(), enum.ModalityImage):
+		media = enum.ModelTypeImage
+	case t == "" && slices.Contains(model.OutputModalities(), enum.ModalityVideo):
+		media = enum.ModelTypeVideo
+	default:
+		return "", valueobject.MediaCapabilities{}, apperror.New(400, fmt.Sprintf("%s is not an image or video model; only those take generation options", modelID), nil)
+	}
+	caps, err := a.adapters.Options.MediaCapabilities(ctx, prov, model, media, refresh)
+	return media, caps, err
 }
 
 // Embed turns texts into vectors on the embedding role's model. model

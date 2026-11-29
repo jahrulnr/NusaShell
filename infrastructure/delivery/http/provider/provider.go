@@ -33,6 +33,9 @@ type Writer interface {
 type Deps struct {
 	Reads  Reader
 	Writes Writer
+	// Media reports media models' generation options; nil leaves the
+	// route unregistered.
+	Media MediaOptions
 	// Jobs is the server-lifecycle context for an accepted delete.
 	// A dropped connection must not cancel a removal halfway; server
 	// shutdown still cancels it. Nil means Background.
@@ -45,11 +48,14 @@ func Register(api *gin.RouterGroup, d Deps) {
 	if jobs == nil {
 		jobs = context.Background()
 	}
-	s := &server{reads: d.Reads, writes: d.Writes, jobs: jobs}
+	s := &server{reads: d.Reads, writes: d.Writes, media: d.Media, jobs: jobs}
 	if d.Reads != nil {
 		api.GET("/providers", s.list)
 		api.GET("/providers/:id", s.get)
 		api.GET("/providers/:id/upstreams", s.upstreams)
+	}
+	if d.Media != nil {
+		api.GET("/providers/:id/media-capabilities", s.mediaCapabilities)
 	}
 	if d.Writes != nil {
 		api.DELETE("/providers/:id", s.delete)
@@ -67,5 +73,6 @@ func Register(api *gin.RouterGroup, d Deps) {
 type server struct {
 	reads  Reader
 	writes Writer
+	media  MediaOptions
 	jobs   context.Context
 }

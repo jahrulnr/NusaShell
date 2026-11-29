@@ -49,6 +49,7 @@ import (
 	coreembedding "github.com/jahrulnr/nusashell/infrastructure/service/core/embedding"
 	coreimage "github.com/jahrulnr/nusashell/infrastructure/service/core/image"
 	coremedia "github.com/jahrulnr/nusashell/infrastructure/service/core/media"
+	coremediaoption "github.com/jahrulnr/nusashell/infrastructure/service/core/mediaoption"
 	corespeech "github.com/jahrulnr/nusashell/infrastructure/service/core/speech"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	textcompletion "github.com/jahrulnr/nusashell/infrastructure/service/core/text/completion"
@@ -384,6 +385,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		Speech:        corespeech.New(mediaClient),
 		Transcription: coretranscription.New(mediaClient),
 		Video:         corevideo.New(mediaClient, 0),
+		Options:       coremediaoption.New(mediaClient),
 	})
 	mediaTools, err := toolmedia.Tools(toolmedia.Deps{
 		Models: mediaModels, Outputs: toolOutputs, Workspace: workspaceStore, Root: workspaceRoot,

@@ -1,6 +1,6 @@
-// Package watch runs NusaBoss's watcher checks: a shell command, or a GET of
-// a URL. A check is cheap and bounded — a timeout, and a cap on what it may
-// print — because it runs every few minutes without anyone watching it.
+// Package watch runs NusaBoss's code-declared watcher checks: a direct TCP
+// dial or an HTTP GET. A check is bounded by a hard timeout and a cap on what
+// it may return because it runs without anyone watching.
 package watch
 
 import (
@@ -9,10 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
-	"os/exec"
-	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -22,9 +22,9 @@ import (
 
 // Limits of one check.
 const (
-	CommandTimeout = 60 * time.Second
-	URLTimeout     = 20 * time.Second
-	maxOutput      = 16 << 10
+	TCPTimeout = 5 * time.Second
+	URLTimeout = 20 * time.Second
+	maxOutput  = 16 << 10
 )
 
 // Probe is the host's WatchProbe.
@@ -41,50 +41,37 @@ func New() *Probe {
 
 var _ dservice.WatchProbe = (*Probe)(nil)
 
-// Probe runs one check.
-func (p *Probe) Probe(ctx context.Context, check enum.WatchCheck, target, dir string) valueobject.WatchResult {
+// Probe runs one check. Legacy command records are rejected defensively; this
+// adapter has no process-execution path.
+func (p *Probe) Probe(ctx context.Context, check enum.WatchCheck, target string) valueobject.WatchResult {
 	switch check {
-	case enum.WatchCommand:
-		return runCommand(ctx, target, dir)
+	case enum.WatchTCP:
+		return p.dial(ctx, target)
 	case enum.WatchURL:
 		return p.fetch(ctx, target)
+	case enum.WatchCommand:
+		return valueobject.WatchResult{Err: "command watchers are unsupported"}
+	default:
+		return valueobject.WatchResult{Err: fmt.Sprintf("unknown check %q", check)}
 	}
-	return valueobject.WatchResult{Err: fmt.Sprintf("unknown check %q", check)}
 }
 
-func runCommand(ctx context.Context, line, dir string) valueobject.WatchResult {
-	ctx, cancel := context.WithTimeout(ctx, CommandTimeout)
+func (p *Probe) dial(ctx context.Context, target string) valueobject.WatchResult {
+	ctx, cancel := context.WithTimeout(ctx, TCPTimeout)
 	defer cancel()
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "cmd", "/C", line)
-	} else {
-		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", line)
-	}
-	cmd.Dir = dir
-	group(cmd)
-	// A child that keeps the pipes open after the shell is killed must not
-	// hold the run past the timeout.
-	cmd.WaitDelay = 2 * time.Second
-	out := &capped{}
-	cmd.Stdout, cmd.Stderr = out, out
-	err := cmd.Run()
-	if ctx.Err() == context.DeadlineExceeded {
-		return valueobject.WatchResult{Err: fmt.Sprintf("the command did not finish within %s", CommandTimeout)}
-	}
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return valueobject.WatchResult{Passed: true, Output: out.String()}
-	case errors.As(err, &exit) && exit.ExitCode() > 0:
-		// The shell's own "not found" is a broken check, not a failing one.
-		if exit.ExitCode() == 127 {
-			return valueobject.WatchResult{Err: "command not found: " + strings.TrimSpace(out.String())}
+	dialer := net.Dialer{Timeout: TCPTimeout}
+	conn, err := dialer.DialContext(ctx, "tcp", target)
+	if err != nil {
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return valueobject.WatchResult{Output: "connection refused"}
 		}
-		return valueobject.WatchResult{Output: strings.TrimSpace(out.String() + fmt.Sprintf("\n(exit %d)", exit.ExitCode()))}
-	default:
-		return valueobject.WatchResult{Err: "the command could not run: " + err.Error()}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return valueobject.WatchResult{Err: fmt.Sprintf("TCP probe did not finish within %s", TCPTimeout)}
+		}
+		return valueobject.WatchResult{Err: "TCP probe could not connect: " + err.Error()}
 	}
+	_ = conn.Close()
+	return valueobject.WatchResult{Passed: true, Output: "connected"}
 }
 
 func (p *Probe) fetch(ctx context.Context, target string) valueobject.WatchResult {
@@ -95,17 +82,22 @@ func (p *Probe) fetch(ctx context.Context, target string) valueobject.WatchResul
 	req.Header.Set("User-Agent", "NusaShell-watcher")
 	res, err := p.client.Do(req)
 	if err != nil {
-		return valueobject.WatchResult{Err: "no answer: " + err.Error()}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(req.Context().Err(), context.DeadlineExceeded) {
+			return valueobject.WatchResult{Err: fmt.Sprintf("URL probe did not finish within %s", URLTimeout)}
+		}
+		return valueobject.WatchResult{Err: "URL probe could not complete: " + err.Error()}
 	}
 	defer res.Body.Close()
 	out := &capped{}
 	fmt.Fprintf(out, "HTTP %d\n", res.StatusCode)
-	_, _ = io.Copy(out, res.Body)
-	return valueobject.WatchResult{Passed: res.StatusCode < 400, Output: out.String()}
+	if _, err := io.Copy(out, res.Body); err != nil {
+		return valueobject.WatchResult{Err: "URL response could not be read: " + err.Error()}
+	}
+	return valueobject.WatchResult{Passed: res.StatusCode >= 200 && res.StatusCode < 400, Output: out.String()}
 }
 
-// capped keeps the first maxOutput bytes and drops the rest, so a check that
-// prints without end cannot fill memory.
+// capped keeps at most maxOutput bytes, including the cut marker, so a check
+// that returns without end cannot fill memory or violate the output contract.
 type capped struct {
 	buf  bytes.Buffer
 	over bool
@@ -124,8 +116,12 @@ func (c *capped) Write(p []byte) (int, error) {
 func (c *capped) String() string {
 	// The cut may split a character; drop the broken tail, not the text.
 	s := strings.ToValidUTF8(c.buf.String(), "")
-	if c.over {
-		s += "\n…(output cut)"
+	if !c.over {
+		return s
 	}
-	return s
+	const marker = "\n…(output cut)"
+	if limit := maxOutput - len(marker); len(s) > limit {
+		s = strings.ToValidUTF8(s[:limit], "")
+	}
+	return s + marker
 }

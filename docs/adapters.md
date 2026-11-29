@@ -771,6 +771,23 @@ video frame) or copy it into the workspace with `exec`. A payload past the
 send-time cap is kept but not attached. `generate_video` streams job status
 through `emit` and stops waiting after 30 minutes, reporting the job id.
 
+A model's saved `mediaOptions` (Settings → Providers) ride every image and
+video request it serves, and the tool schemas stay unchanged — the model
+cannot override them. `application/media` checks them against
+`dservice.MediaCapabilityService` (`core/mediaoption`) before the paid call:
+the service reads OpenRouter's image endpoints route, or for video the
+model-level `/videos/models` passthrough list plus the text
+`/models/{id}/endpoints` tags, and caches the answer 15 minutes. An option is
+sendable only with a value type — typed by the metadata (enum, range) or by
+the small registry of verified provider options (`moderation` on OpenAI
+image, `watermark` on Seedance, `negativePrompt` nested under `parameters` on
+Veo). Anything else, an unreadable capability, or a pinned upstream that is
+gone fails the call (409, or the read's status) without spending; direct
+providers take no options. `core/media.WithOptions` lays the checked set
+onto the body: values beside — never over — the call's own fields, and when
+pinned, `provider.only` (plus `allow_fallbacks: false` on images) with
+`provider.options[slug]`.
+
 ### `exec` — terminal execution
 
 `tool/terminal` receives a `Runner` port and conversation-owned output

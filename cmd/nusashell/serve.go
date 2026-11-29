@@ -621,6 +621,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		ConversationWrites: eng.conversations,
 		Providers:          b.Providers(),
 		ProviderWrites:     b.Providers(),
+		MediaOptions:       eng.media,
 		Settings:           settings,
 		SettingsWriter:     settings,
 		Tools:              eng.conversations,

@@ -1,9 +1,0 @@
----
-name: fe-accept-demo
-description: Use when browser accept after save is proven
----
-
-## Steps
-1. edit in the panel
-2. save exact bytes
-3. accept with the new digest

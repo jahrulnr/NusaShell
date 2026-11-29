@@ -1,4 +1,0 @@
-HOME=/var/tmp/qa-b142/A/home
-CONFIG_PATH=/var/tmp/qa-b142/A/config.json
-storage.dir=/var/tmp/qa-b142/A/storage
-port=43995

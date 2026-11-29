@@ -116,6 +116,7 @@ export const api = {
   importModels: (pid) => request('POST', `/api/providers/${id(pid)}/import-models`, { timeout: LONG_TIMEOUT_MS }),
   deleteProvider: (pid) => request('DELETE', `/api/providers/${id(pid)}`),
   upstreams: (pid, model) => request('GET', `/api/providers/${id(pid)}/upstreams` + q({ model })),
+  mediaCapabilities: (pid, model, endpoint, refresh) => request('GET', `/api/providers/${id(pid)}/media-capabilities` + q({ model, endpoint, refresh: refresh ? 'true' : '' })),
 
   projects: () => request('GET', '/api/projects'),
   createProject: (doc) => request('POST', '/api/projects', { body: doc }),
@@ -266,6 +267,7 @@ export const api = {
   saveProfile: (body) => request('PUT', '/api/profile', { body }),
   bossHeartbeat: () => request('POST', '/api/boss/heartbeat'),
   watchers: () => request('GET', '/api/boss/watchers'),
+  watcherCatalog: () => request('GET', '/api/boss/watchers/catalog'),
   createWatcher: (body) => request('POST', '/api/boss/watchers', { body }),
   updateWatcher: (wid, body) => request('PATCH', `/api/boss/watchers/${id(wid)}`, { body }),
   deleteWatcher: (wid) => request('DELETE', `/api/boss/watchers/${id(wid)}`),

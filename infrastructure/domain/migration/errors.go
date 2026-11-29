@@ -1,0 +1,33 @@
+package migration
+
+import "errors"
+
+var (
+	ErrSourcePathInvalid         = errors.New("source path invalid")
+	ErrSourceTargetOverlap       = errors.New("source and target overlap")
+	ErrSourceSchemaUnsupported   = errors.New("source schema unsupported")
+	ErrSourceSnapshotNotClean    = errors.New("source snapshot not clean")
+	ErrSourceFingerprintMismatch = errors.New("source fingerprint mismatch")
+	ErrSourceSecretUnreadable    = errors.New("source secret unreadable")
+	ErrSourcePathEscape          = errors.New("source path escape")
+	ErrLeaseBusy                 = errors.New("storage lease busy")
+	ErrLeaseUnsupported          = errors.New("storage lease unsupported")
+	ErrLeasePath                 = errors.New("storage lease path")
+	ErrTargetNotEmpty            = errors.New("target not empty")
+	ErrTargetConfigInvalid       = errors.New("target config invalid")
+	ErrWorkspaceNameInvalid      = errors.New("workspace name invalid")
+	ErrTargetObjectConflict      = errors.New("target object conflict")
+	ErrPathCaseCollision         = errors.New("path case collision")
+	ErrDependencyMissing         = errors.New("dependency missing")
+	ErrMigrationIncomplete       = errors.New("migration incomplete")
+	ErrMarkerCorrupt             = errors.New("migration marker corrupt")
+	ErrReceiptMissing            = errors.New("migration receipt missing")
+	ErrReceiptCorrupt            = errors.New("migration receipt corrupt")
+	ErrStateConflict             = errors.New("migration state conflict")
+	ErrSelectionConflict         = errors.New("migration selection conflict")
+	ErrWhatsAppTransferUnproven  = errors.New("whatsapp transfer unproven")
+	ErrWhatsAppSnapshotRequired  = errors.New("whatsapp snapshot required")
+	ErrSecretVerifyFailed        = errors.New("secret verification failed")
+	ErrVerifyFailed              = errors.New("verification failed")
+	ErrMigrationWriteFailed      = errors.New("migration write failed")
+)

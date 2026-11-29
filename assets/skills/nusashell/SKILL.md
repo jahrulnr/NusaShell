@@ -93,19 +93,22 @@ Exactly one of `--cron` (five-field) or `--at` (RFC 3339 or `YYYY-MM-DDTHH:MM` i
 
 ## NusaBoss watchers
 
-A watcher is a check NusaShell runs on a schedule without a model — a shell command in the NusaBoss workspace (exit 0 passes) or a GET of a URL (2xx/3xx passes) — that tells NusaBoss only when its condition holds. Use one instead of re-checking the same thing every heartbeat.
+A watcher is a check NusaShell runs on a schedule without a model. V1 accepts only direct TCP and URL probes: `--tcp HOST:PORT` connects to the port (5 s timeout), and `--url URL` GETs an HTTP(S) URL without following redirects (20 s timeout; 2xx/3xx passes). There is no command check and no shell fallback.
 
 ```sh
 nusashell watcher list
+nusashell watcher add --name database --tcp 127.0.0.1:5432 --every 1m --wake now \
+  --note "If the database port is closed, report before retrying imports."
 nusashell watcher add --name site-up --url https://example.com/health --every 5m --wake now \
   --note "If it is down, check the nginx container; restart it once, then report."
-nusashell watcher add --name disk-root --command "df --output=pcent / | tail -1 | tr -dc 0-9 | awk '\$1<90'" --every 15m
 nusashell watcher add --name release --url https://api.github.com/repos/o/r/releases/latest --fire-on change --every 1h
 nusashell watcher set site-up --every 10m
 nusashell watcher disable site-up      # enable / remove / run / get the same way
 ```
 
-`--fire-on fail` (default) fires while the check fails and clears when it passes; `match --pattern RE` while the output matches; `change` once whenever the output differs from the previous run (keep the output free of timestamps, or every run is a change). `--wake heartbeat` (default) waits for the next heartbeat; `--wake now` delivers an urgent event at once. A check that cannot run (missing command, no answer, timeout) is reported as broken, never as firing. Every heartbeat lists the watchers with the output and `--note` of each one firing or broken. Ask the owner before adding, changing, or removing a watcher they did not ask for.
+`add` needs `--name` and exactly one of `--tcp` or `--url`; `--command` is refused. `--fire-on fail` (default) fires while the typed check fails and clears when it passes; `match --pattern RE` while the output matches; `change` once whenever the output differs from the previous run (keep the output free of timestamps, or every run is a change). `--wake heartbeat` (default) waits for the next heartbeat; `--wake now` delivers an urgent event at once. A check that cannot determine its result is broken, never firing. Every heartbeat lists the watchers with the output and `--note` of each one firing or broken.
+
+A pre-correction command watcher is retained as `unsupported` and disabled. Never try to run, enable, or edit it; its target is readable only so the owner can delete it and recreate the intent with `--tcp` or `--url`. Ask the owner before adding, changing, or removing a watcher they did not ask for.
 
 ## Config, data, and secrets
 

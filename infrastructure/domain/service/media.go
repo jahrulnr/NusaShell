@@ -5,6 +5,8 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // Media is one payload crossing a media-model port: the bytes and their
@@ -23,6 +25,9 @@ type ImageRequest struct {
 	AspectRatio string // "16:9", "1:1", …; "" = the provider's default
 	Size        string // "1024x1024" or a provider tier such as "2K"; "" = default
 	Count       int    // images wanted; 0 means one
+	// Options are the model's checked generation defaults, set by the
+	// application — never by the caller asking for the image.
+	Options valueobject.MediaRequestOptions
 }
 
 // SpeechRequest asks for Text read aloud.
@@ -52,6 +57,9 @@ type VideoRequest struct {
 	AspectRatio   string // "16:9", "9:16", …; "" = default
 	Resolution    string // "720p", "1080p", …; "" = default
 	GenerateAudio *bool  // nil = the model's default
+	// Options are the model's checked generation defaults, set by the
+	// application — never by the caller asking for the video.
+	Options valueobject.MediaRequestOptions
 }
 
 // VideoProgress reports a long generation's state while it runs — a
@@ -81,6 +89,15 @@ type TranscriptionModelService interface {
 // a failure, or ctx. progress may be nil.
 type VideoModelService interface {
 	GenerateVideo(ctx context.Context, prov *aggregate.Provider, model entity.Model, req VideoRequest, progress VideoProgress) (Media, error)
+}
+
+// MediaCapabilityService reports which generation options a provider's
+// image or video model takes, per upstream endpoint. media is
+// ModelTypeImage or ModelTypeVideo. A provider that publishes none answers
+// capabilities with no endpoint and a reason, not an error; an error is a
+// failed read. refresh skips any cached answer.
+type MediaCapabilityService interface {
+	MediaCapabilities(ctx context.Context, prov *aggregate.Provider, model entity.Model, media enum.ModelType, refresh bool) (valueobject.MediaCapabilities, error)
 }
 
 // MediaModels runs media requests on the models the owner assigned to

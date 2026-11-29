@@ -4,7 +4,10 @@ package notify
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,20 +19,46 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
+var windowsProcessNonce = func() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("notification process nonce: " + err.Error())
+	}
+	return hex.EncodeToString(b[:])
+}()
+
+func processWindowsGroup() string { return "nusashell-" + windowsProcessNonce }
+
+func replacementTag(key string) string {
+	digest := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(digest[:])
+}
+
 // windowsSender shows a toast through PowerShell. Unpackaged apps identify
 // themselves with a per-user AppUserModelId, which also carries the icon the
 // toast header shows; the toast's own logo is the same image.
-type windowsSender struct{ bin, app, icon string }
+type windowsSender struct {
+	bin, app, icon, group string
+	run                   commandRunner
+}
+
+func newWindowsSender(bin, app, icon string, runner ...commandRunner) windowsSender {
+	s := windowsSender{bin: bin, app: app, icon: icon, group: processWindowsGroup(), run: runWindowsCommand}
+	if len(runner) > 0 {
+		s.run = runner[0]
+	}
+	return s
+}
 
 func platformSender(app, icon string) dservice.Notifier {
 	if bin, err := exec.LookPath("powershell.exe"); err == nil {
-		return windowsSender{bin: bin, app: app, icon: icon}
+		return newWindowsSender(bin, app, icon)
 	}
 	// Service environments can carry a thin PATH; try the standard location.
 	if root := os.Getenv("SystemRoot"); root != "" {
 		bin := filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 		if _, err := os.Stat(bin); err == nil {
-			return windowsSender{bin: bin, app: app, icon: icon}
+			return newWindowsSender(bin, app, icon)
 		}
 	}
 	return none{reason: "powershell.exe not found"}
@@ -39,7 +68,10 @@ func (s windowsSender) Name() string    { return "powershell" }
 func (s windowsSender) Available() bool { return true }
 func (s windowsSender) Reason() string  { return "" }
 
-func (s windowsSender) Notify(ctx context.Context, n dservice.Notification) error {
+func (s windowsSender) Notify(ctx context.Context, n dservice.Notification) (dservice.NotificationReceipt, error) {
+	if err := n.Validate(); err != nil {
+		return dservice.NotificationReceipt{}, err
+	}
 	title := n.Title
 	if strings.TrimSpace(title) == "" {
 		title = s.app
@@ -62,17 +94,25 @@ $nodes = $xml.GetElementsByTagName('text')
 $nodes.Item(0).InnerText = %s
 $nodes.Item(1).InnerText = %s
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+$toast.Tag = %s
+$toast.Group = %s
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)`,
-		psQuote(s.app+".Desktop"), psQuote(s.app), psQuote(s.icon), psQuote(title), psQuote(n.Body))
-	cmd := exec.CommandContext(ctx, s.bin, "-NoProfile", "-NonInteractive", "-EncodedCommand", encodeUTF16(script))
-	// The server often runs without a console: keep a window from
-	// flashing for each notification.
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
-	out, err := cmd.CombinedOutput()
+		psQuote(s.app+".Desktop"), psQuote(s.app), psQuote(s.icon), psQuote(title), psQuote(n.Body),
+		psQuote(replacementTag(n.Key)), psQuote(s.group))
+	out, err := s.run(ctx, s.bin, "-NoProfile", "-NonInteractive", "-EncodedCommand", encodeUTF16(script))
 	if err != nil {
-		return fmt.Errorf("powershell notify: %w (%s)", err, strings.TrimSpace(string(out)))
+		return dservice.NotificationReceipt{Replacement: dservice.ReplacementUnknown},
+			fmt.Errorf("powershell notify: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
-	return nil
+	return dservice.NotificationReceipt{Replacement: dservice.ReplacementUnknown}, nil
+}
+
+func runWindowsCommand(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	// The server often runs without a console: keep a window from flashing
+	// for each notification.
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
+	return cmd.CombinedOutput()
 }
 
 func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }

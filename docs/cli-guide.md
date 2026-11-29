@@ -612,6 +612,36 @@ runtime (`--agent A`, or `--provider P --model M`). Optional flags:
 back with its `updatedAt`; it never clears an unmentioned field. `pause` and
 `resume` change only `enabled`; `run` fires immediately and prints the run id.
 
+### `nusashell watcher`
+
+NusaBoss watchers are server-run checks that never call a model. V1 has two
+code-declared types: `--tcp HOST:PORT` dials the port directly (5 s timeout),
+and `--url URL` GETs an HTTP(S) URL without following redirects (20 s timeout;
+2xx/3xx passes). There is no `--command` and no shell fallback.
+
+```sh
+nusashell watcher list
+nusashell watcher add --name database --tcp 127.0.0.1:5432 --every 1m --wake now
+nusashell watcher add --name site-up --url https://example.com/health --every 5m
+nusashell watcher set site-up --every 10m
+nusashell watcher disable site-up      # enable / remove / run / get the same way
+```
+
+`add` requires `--name` and exactly one of `--tcp` or `--url`; `set` accepts
+the same mutually exclusive flags. `--command` is refused. The existing
+`--every`, `--fire-on`, `--pattern`, `--wake`, `--note`, and `--enabled=false`
+flags remain. `fail` fires while the typed check fails; `match --pattern RE`
+while its output matches; `change` when the output changes (first run is the
+baseline). `wake:"heartbeat"` waits for the next heartbeat; `wake:"now"`
+delivers an urgent event immediately. A check that cannot determine its result
+is broken, not firing.
+
+A command watcher stored before the no-free-shell correction is listed as
+`unsupported` and disabled. Its original target stays readable, but it never
+runs. `set`, `enable`, and `run` report a conflict; `remove` deletes it.
+Recreate the intent with `--tcp` or `--url`. See
+[Watchers](watchers.md) for the API catalog, migration, and UI behavior.
+
 ### `nusashell model`
 
 `nusashell model <thread>` prints the thread's runtime binding.

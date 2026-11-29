@@ -5,10 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	coremedia "github.com/jahrulnr/nusashell/infrastructure/service/core/media"
 )
@@ -185,5 +188,169 @@ func TestImageRejectionKeepsProviderMessage(t *testing.T) {
 	if _, err := service(srv).GenerateImage(context.Background(), provider(t, "https://api.anthropic.com/v1", enum.StyleMessages), model("m"),
 		dservice.ImageRequest{Prompt: "p"}); err == nil {
 		t.Fatal("messages surface accepted an image request")
+	}
+}
+
+// The model's checked options ride the OpenRouter body: values at the top
+// level beside the call's own fields, the pin strict, provider options
+// under the exact slug. With none, the body carries no provider object.
+func TestOpenRouterImageOptions(t *testing.T) {
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		bodies = append(bodies, body)
+		_, _ = w.Write([]byte(`{"data":[{"b64_json":"` + base64.StdEncoding.EncodeToString(png) + `"}]}`))
+	}))
+	defer srv.Close()
+	s := service(srv)
+	or := provider(t, "https://openrouter.ai/api/v1", enum.StyleCompletion)
+	if _, err := s.GenerateImage(context.Background(), or, model("openai/gpt-image-2"), dservice.ImageRequest{Prompt: "cat"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := bodies[0]["provider"]; ok {
+		t.Errorf("no options sent a provider object: %v", bodies[0])
+	}
+	_, err := s.GenerateImage(context.Background(), or, model("openai/gpt-image-2"), dservice.ImageRequest{Prompt: "cat", Size: "1024x1024",
+		Options: valueobject.MediaRequestOptions{Pin: "openai", Slug: "openai",
+			Values: map[string]any{"quality": "high", "size": "9x9"}, ProviderOptions: map[string]any{"moderation": "low"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := json.Marshal(bodies[1])
+	want := `{"model":"openai/gpt-image-2","n":1,"prompt":"cat","provider":{"allow_fallbacks":false,"only":["openai"],"options":{"openai":{"moderation":"low"}}},"quality":"high","response_format":"b64_json","size":"1024x1024"}`
+	if string(got) != want {
+		t.Errorf("body\n got %s\nwant %s", got, want)
+	}
+
+	direct := provider(t, "https://api.openai.com/v1", enum.StyleCompletion)
+	_, err = s.GenerateImage(context.Background(), direct, model("gpt-image-2"), dservice.ImageRequest{Prompt: "cat", AspectRatio: "16:9",
+		Options: valueobject.MediaRequestOptions{Values: map[string]any{"moderation": "low", "output_compression": 80.0, "size": "9x9"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ = json.Marshal(bodies[2])
+	want = `{"model":"gpt-image-2","moderation":"low","n":1,"output_compression":80,"prompt":"cat","size":"1536x1024"}`
+	if string(got) != want {
+		t.Errorf("direct body\n got %s\nwant %s — values beside the call's own fields, no provider object", got, want)
+	}
+
+	gemini := provider(t, "https://generativelanguage.googleapis.com/v1beta", enum.StyleGenerateContent)
+	_, err = s.GenerateImage(context.Background(), gemini, model("gemini-3.1-flash-image"), dservice.ImageRequest{Prompt: "cat",
+		Options: valueobject.MediaRequestOptions{Values: map[string]any{"quality": "high"}}})
+	if err == nil || len(bodies) != 3 {
+		t.Errorf("a surface without options took them: err %v, requests %d", err, len(bodies))
+	}
+}
+
+func TestOpenAIEditsCarryOptions(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Fatal(err)
+		}
+		if r.FormValue("quality") != "high" || r.FormValue("output_compression") != "80" {
+			t.Errorf("form = %v", r.MultipartForm.Value)
+		}
+		_, _ = io.WriteString(w, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString(png)+`"}]}`)
+	}))
+	defer srv.Close()
+	_, err := service(srv).GenerateImage(context.Background(), provider(t, "https://api.openai.com/v1", enum.StyleResponses), model("gpt-image-2"),
+		dservice.ImageRequest{Prompt: "p", References: []dservice.Media{{MediaType: "image/png", Data: png}},
+			Options: valueobject.MediaRequestOptions{Values: map[string]any{"quality": "high", "output_compression": 80.0}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestXAIImagesAreJSON(t *testing.T) {
+	var paths []string
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("content type %q: xAI refuses multipart", r.Header.Get("Content-Type"))
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		bodies = append(bodies, body)
+		_, _ = io.WriteString(w, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString(png)+`","mime_type":"image/png"}]}`)
+	}))
+	defer srv.Close()
+	s := service(srv)
+	xai := provider(t, "https://api.x.ai/v1", enum.StyleCompletion)
+	ref := dservice.Media{MediaType: "image/png", Data: png}
+
+	got, err := s.GenerateImage(context.Background(), xai, model("grok-imagine-image-2.0"), dservice.ImageRequest{Prompt: "cat", AspectRatio: "16:9", Size: "2K",
+		Options: valueobject.MediaRequestOptions{Values: map[string]any{"quality": "medium"}}})
+	if err != nil || len(got) != 1 || got[0].MediaType != "image/png" {
+		t.Fatalf("got %+v %v", got, err)
+	}
+	b, _ := json.Marshal(bodies[0])
+	if want := `{"aspect_ratio":"16:9","model":"grok-imagine-image-2.0","n":1,"prompt":"cat","quality":"medium","resolution":"2k","response_format":"b64_json"}`; string(b) != want {
+		t.Errorf("body\n got %s\nwant %s — a size tier becomes xAI's resolution, no size field", b, want)
+	}
+
+	if _, err := s.GenerateImage(context.Background(), xai, model("grok-imagine-image"), dservice.ImageRequest{Prompt: "p", References: []dservice.Media{ref}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GenerateImage(context.Background(), xai, model("grok-imagine-image"), dservice.ImageRequest{Prompt: "p", References: []dservice.Media{ref, ref}}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(paths, []string{"/v1/images/generations", "/v1/images/edits", "/v1/images/edits"}) {
+		t.Errorf("paths %v", paths)
+	}
+	one, _ := bodies[1]["image"].(map[string]any)
+	many, _ := bodies[2]["images"].([]any)
+	if !strings.HasPrefix(fmt.Sprint(one["url"]), "data:image/png;base64,") || len(many) != 2 || bodies[2]["image"] != nil {
+		t.Errorf("edit references: one %v, many %v", bodies[1], bodies[2])
+	}
+
+	n := len(paths)
+	if _, err := s.GenerateImage(context.Background(), xai, model("grok-imagine-image"), dservice.ImageRequest{Prompt: "p", Size: "1024x1024"}); err == nil {
+		t.Error("a pixel size reached xAI, which takes a tier")
+	}
+	if _, err := s.GenerateImage(context.Background(), xai, model("grok-imagine-image"), dservice.ImageRequest{Prompt: "p", References: make([]dservice.Media, 6)}); err == nil {
+		t.Error("more references than xAI takes were sent")
+	}
+	if len(paths) != n {
+		t.Error("a refused call reached the provider")
+	}
+}
+
+func TestImageCountCeiling(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+	_, err := service(srv).GenerateImage(context.Background(), provider(t, "https://api.openai.com/v1", enum.StyleResponses), model("gpt-image-2"),
+		dservice.ImageRequest{Prompt: "p", Count: maxCount + 1})
+	if err == nil || !strings.Contains(err.Error(), "count must be at most") {
+		t.Fatalf("err %v: an over-ceiling count must stop before the wire", err)
+	}
+	if hits != 0 {
+		t.Fatalf("provider was called %d times", hits)
+	}
+}
+
+func TestImageAnswerAboveCeilingFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b64 := base64.StdEncoding.EncodeToString(png)
+		var rows []string
+		for range maxCount + 1 {
+			rows = append(rows, `{"b64_json":"`+b64+`","media_type":"image/png"}`)
+		}
+		_, _ = io.WriteString(w, `{"created":1,"data":[`+strings.Join(rows, ",")+`]}`)
+	}))
+	defer srv.Close()
+	_, err := service(srv).GenerateImage(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), model("recraft/x"),
+		dservice.ImageRequest{Prompt: "p"})
+	if err == nil || !strings.Contains(err.Error(), "above the") {
+		t.Fatalf("err %v: excess upstream images must fail, not silently pass through", err)
 	}
 }

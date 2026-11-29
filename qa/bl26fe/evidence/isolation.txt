@@ -1,2 +1,0 @@
-HOME=/tmp/qa-bl26fe/A/home
-CONFIG_PATH=/tmp/qa-bl26fe/A/config.json

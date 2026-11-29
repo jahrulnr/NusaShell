@@ -47,6 +47,25 @@ type WatcherView struct {
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
+// WatcherCheck is one row of the server-declared registration catalog.
+type WatcherCheck struct {
+	ID                string `json:"id"`
+	Label             string `json:"label"`
+	Description       string `json:"description"`
+	TargetLabel       string `json:"targetLabel"`
+	TargetPlaceholder string `json:"targetPlaceholder"`
+}
+
+// WatcherCatalog is code, not stored configuration or model output.
+func (*App) WatcherCatalog() []WatcherCheck {
+	return []WatcherCheck{
+		{ID: "tcp", Label: "TCP port", Description: "Connect directly to a host and port. No command is run.",
+			TargetLabel: "Host and port", TargetPlaceholder: "127.0.0.1:5432"},
+		{ID: "url", Label: "URL health", Description: "GET a URL without following redirects; 2xx and 3xx pass.",
+			TargetLabel: "URL", TargetPlaceholder: "https://example.com/health"},
+	}
+}
+
 // WatcherInput is an add or an edit: on an edit, a nil field keeps its value.
 type WatcherInput struct {
 	Name    *string `json:"name"`
@@ -68,9 +87,12 @@ func (a *App) watcherView(w *aggregate.Watcher) WatcherView {
 	if !w.Enabled() {
 		status = "off"
 	}
+	if w.Unsupported() {
+		status = string(enum.WatchUnsupported)
+	}
 	return WatcherView{ID: w.ID(), Name: w.Name(), Check: string(w.Check()), Target: w.Target(), Every: w.Every().String(),
 		FireOn: string(w.FireOn()), Pattern: w.Pattern(), Wake: string(w.Wake()), Note: w.Note(), Enabled: w.Enabled(),
-		Status: status, Detail: w.Detail(), Running: a.watchRunning[w.ID()], LastRunAt: w.LastRunAt(), NextRunAt: w.NextRunAt(),
+		Status: status, Detail: w.Detail(), Running: !w.Unsupported() && a.watchRunning[w.ID()], LastRunAt: w.LastRunAt(), NextRunAt: w.NextRunAt(),
 		FiringSince: w.FiringSince(), CreatedAt: w.CreatedAt(), UpdatedAt: w.UpdatedAt()}
 }
 
@@ -117,7 +139,7 @@ func (a *App) AddWatcher(ctx context.Context, in WatcherInput) (WatcherView, err
 	}
 	check, ok := enum.ParseWatchCheck(*in.Check)
 	if !ok {
-		return WatcherView{}, apperror.New(400, "check is command or url", nil)
+		return WatcherView{}, apperror.New(400, "check is tcp or url", nil)
 	}
 	w, err := aggregate.NewWatcher("", *in.Name, check, *in.Target, a.now())
 	if err != nil {
@@ -130,7 +152,7 @@ func (a *App) AddWatcher(ctx context.Context, in WatcherInput) (WatcherView, err
 	a.watchMu.Lock()
 	defer a.watchMu.Unlock()
 	if a.findWatcherLocked(w.Name()) != nil {
-		return WatcherView{}, apperror.New(409, fmt.Sprintf("a watcher is already named %q", w.Name()), nil)
+		return WatcherView{}, apperror.NewCoded(409, "conflict", fmt.Sprintf("a watcher is already named %q", w.Name()), nil)
 	}
 	next := append(slices.Clone(a.watchers), w)
 	if err := a.storeWatchersLocked(ctx, next); err != nil {
@@ -148,6 +170,9 @@ func (a *App) UpdateWatcher(ctx context.Context, ref string, in WatcherInput) (W
 	if cur == nil {
 		return WatcherView{}, apperror.NewNotFoundError("watcher", nil)
 	}
+	if cur.Unsupported() {
+		return WatcherView{}, apperror.NewCoded(409, "conflict", "this watcher is unsupported; delete it and recreate it from the catalog", nil)
+	}
 	// Edit a copy, so a refused edit leaves the watcher as it was.
 	w := new(aggregate.Watcher)
 	*w = *cur
@@ -156,7 +181,7 @@ func (a *App) UpdateWatcher(ctx context.Context, ref string, in WatcherInput) (W
 			return WatcherView{}, apperror.New(400, err.Error(), nil)
 		}
 		if other := a.findWatcherLocked(w.Name()); other != nil && other.ID() != w.ID() {
-			return WatcherView{}, apperror.New(409, fmt.Sprintf("a watcher is already named %q", w.Name()), nil)
+			return WatcherView{}, apperror.NewCoded(409, "conflict", fmt.Sprintf("a watcher is already named %q", w.Name()), nil)
 		}
 	}
 	if in.Check != nil || in.Target != nil {
@@ -169,7 +194,7 @@ func (a *App) UpdateWatcher(ctx context.Context, ref string, in WatcherInput) (W
 		}
 		c, ok := enum.ParseWatchCheck(check)
 		if !ok {
-			return WatcherView{}, apperror.New(400, "check is command or url", nil)
+			return WatcherView{}, apperror.New(400, "check is tcp or url", nil)
 		}
 		if err := w.SetCheck(c, target); err != nil {
 			return WatcherView{}, apperror.New(400, err.Error(), nil)
@@ -277,8 +302,11 @@ func (a *App) RunWatcher(ctx context.Context, ref string) (WatcherView, error) {
 	if w == nil {
 		return WatcherView{}, apperror.NewNotFoundError("watcher", nil)
 	}
+	if w.Unsupported() {
+		return WatcherView{}, apperror.NewCoded(409, "conflict", "this watcher is unsupported; delete it and recreate it from the catalog", nil)
+	}
 	if !a.runWatcher(ctx, w.ID()) {
-		return WatcherView{}, apperror.New(409, "this watcher is already running", nil)
+		return WatcherView{}, apperror.NewCoded(409, "conflict", "this watcher is already running", nil)
 	}
 	return a.Watcher(w.ID())
 }
@@ -294,19 +322,30 @@ func (a *App) storeWatchersLocked(ctx context.Context, next []*aggregate.Watcher
 	return nil
 }
 
-// loadWatchers reads the stored watchers at start.
+// loadWatchers reads the stored watchers at start. A repository may return
+// safe migrated records together with a persistence error; those records stay
+// authoritative in memory and the next start retries the write. Legacy
+// records close their old incidents without emitting a new event.
 func (a *App) loadWatchers(ctx context.Context) {
 	if a.watchStore == nil {
 		return
 	}
 	list, err := a.watchStore.List(ctx)
 	if err != nil {
-		a.log.Warn("could not read the watchers", "error", err)
+		a.log.Warn("could not load the watchers", "error", err)
+	}
+	if list == nil {
 		return
 	}
 	a.watchMu.Lock()
 	a.watchers = list
 	a.watchMu.Unlock()
+	for _, w := range list {
+		if w.Unsupported() {
+			a.Resolve(w.IncidentKey())
+			a.Resolve(w.BrokenKey())
+		}
+	}
 }
 
 // runDueWatchers starts every due watcher that is not already running; each
@@ -336,12 +375,12 @@ func (a *App) runWatcher(ctx context.Context, id string) bool {
 			w = x
 		}
 	}
-	if w == nil || a.watchRunning[id] || a.probe == nil {
+	if w == nil || w.Unsupported() || a.watchRunning[id] || a.probe == nil {
 		a.watchMu.Unlock()
 		return false
 	}
 	a.watchRunning[id] = true
-	check, target := w.Check(), w.Target()
+	check, target, definition := w.Check(), w.Target(), w
 	a.watchMu.Unlock()
 	defer func() {
 		a.watchMu.Lock()
@@ -349,14 +388,13 @@ func (a *App) runWatcher(ctx context.Context, id string) bool {
 		a.watchMu.Unlock()
 	}()
 
-	dir, _ := a.workspace()
-	res := a.probe.Probe(ctx, check, target, dir)
+	res := a.probe.Probe(ctx, check, target)
 
 	a.watchMu.Lock()
 	cur := a.findWatcherLocked(id)
-	// Deleted, or edited to check something else while it ran: this result
-	// belongs to nothing that exists now.
-	if cur == nil || cur.Check() != check || cur.Target() != target {
+	// An edit replaces the aggregate copy. A late result belongs only to the
+	// exact definition that started it, including its fire condition and name.
+	if cur == nil || cur != definition || cur.Check() != check || cur.Target() != target {
 		a.watchMu.Unlock()
 		return true
 	}
@@ -415,7 +453,7 @@ func (a *App) watchersSnapshot() string {
 		return ""
 	}
 	if len(a.watchers) == 0 {
-		return "\nWatchers: none. A check a command or a URL can answer belongs in one (`nusashell watcher add`), not in your reading every heartbeat.\n"
+		return "\nWatchers: none. A TCP or URL check belongs in one (`nusashell watcher add`), not in your reading every heartbeat.\n"
 	}
 	var b strings.Builder
 	b.WriteString("\nWatchers:\n")

@@ -3,6 +3,7 @@ package admin
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -54,11 +55,35 @@ func TestWatcherCommands(t *testing.T) {
 	}
 }
 
+func TestWatcherTCPFlag(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &fakeServer{reply: `{"name":"database","check":"tcp","target":"127.0.0.1:5432","every":"5m0s","fireOn":"fail","wake":"heartbeat","status":"new"}`}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	code, _, errOut := runWatcher(t, srv, "add", "--name", "database", "--tcp", "127.0.0.1:5432")
+	if code != 0 || f.method != http.MethodPost {
+		t.Fatalf("add TCP: %d %q %s %s", code, errOut, f.method, f.path)
+	}
+	if got, _ := json.Marshal(f.body); string(got) != `{"check":"tcp","name":"database","target":"127.0.0.1:5432"}` {
+		t.Fatalf("add TCP body = %s", got)
+	}
+	if code, _, errOut := runWatcher(t, srv, "set", "database", "--tcp", "[::1]:5432"); code != 0 || f.method != http.MethodPatch {
+		t.Fatalf("set TCP: %d %q %s %s", code, errOut, f.method, f.path)
+	}
+	if got, _ := json.Marshal(f.body); string(got) != `{"check":"tcp","target":"[::1]:5432"}` {
+		t.Fatalf("set TCP body = %s", got)
+	}
+}
+
 func TestWatcherUsageMistakesFailBeforeDialing(t *testing.T) {
 	for _, args := range [][]string{
 		{"add", "--name", "x"},
+		{"add", "--name", "x", "--command", "true"},
 		{"add", "--name", "x", "--command", "true", "--url", "https://x"},
-		{"add", "--name", "x", "--command", "true", "--every", "soon"},
+		{"add", "--name", "x", "--tcp", "127.0.0.1:80", "--url", "https://x"},
+		{"add", "--name", "x", "--tcp", ""},
+		{"set", "x", "--tcp", "127.0.0.1:80", "--url", "https://x"},
 		{"set", "x"},
 		{"run"},
 		{"frobnicate"},

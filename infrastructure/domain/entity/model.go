@@ -43,6 +43,9 @@ type Model struct {
 	upstream        string     // upstream pin inside the provider (an aggregator's backend, e.g. DeepInfra behind OpenRouter); empty = the provider decides
 	style           enum.Style // wire-surface override — empty inherits the provider's style
 	optionalContent map[string]string
+	// mediaOptions are the owner's generation defaults for an image or
+	// video model — an upstream pin and typed values; zero sends none.
+	mediaOptions valueobject.MediaOptions
 
 	// Catalog metadata, hydrated from the provider's model list — descriptive,
 	// not request parameters. Empty means unknown.
@@ -148,6 +151,12 @@ func (m *Model) SetOptionalContent(key, value string) {
 	}
 	m.optionalContent[key] = value
 }
+
+// MediaOptions are the owner's generation defaults for this model when it
+// makes images or video. They are request policy the application checks
+// against the provider's reported capabilities before any paid call.
+func (m Model) MediaOptions() valueobject.MediaOptions      { return m.mediaOptions }
+func (m *Model) SetMediaOptions(v valueobject.MediaOptions) { m.mediaOptions = v }
 
 func (m Model) Name() string                         { return m.name }
 func (m *Model) SetName(v string)                    { m.name = v }

@@ -3,6 +3,7 @@ package appmedia
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -28,11 +30,12 @@ func (p providers) Load(_ context.Context, id string) (*aggregate.Provider, erro
 
 type images struct {
 	got   entity.Model
+	req   dservice.ImageRequest
 	calls int
 }
 
-func (i *images) GenerateImage(_ context.Context, _ *aggregate.Provider, m entity.Model, _ dservice.ImageRequest) ([]dservice.Media, error) {
-	i.got, i.calls = m, i.calls+1
+func (i *images) GenerateImage(_ context.Context, _ *aggregate.Provider, m entity.Model, req dservice.ImageRequest) ([]dservice.Media, error) {
+	i.got, i.req, i.calls = m, req, i.calls+1
 	return []dservice.Media{{MediaType: "image/png", Data: []byte("png")}}, nil
 }
 
@@ -119,5 +122,102 @@ func TestVideoChecksInputKinds(t *testing.T) {
 	_, err := app.GenerateVideo(context.Background(), dservice.VideoRequest{Prompt: "p", References: []dservice.Media{{MediaType: "audio/mpeg"}}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "audio") || vid.calls != 1 {
 		t.Fatalf("audio into an image-only model: %v (calls %d)", err, vid.calls)
+	}
+}
+
+type capabilities struct {
+	caps  valueobject.MediaCapabilities
+	err   error
+	reads int
+}
+
+func (c *capabilities) MediaCapabilities(_ context.Context, _ *aggregate.Provider, _ entity.Model, media enum.ModelType, _ bool) (valueobject.MediaCapabilities, error) {
+	c.reads++
+	return c.caps, c.err
+}
+
+// Saved options are checked against the provider's capabilities before the
+// paid call: what passes is sent, anything that cannot be sent stops the
+// request instead of being dropped, and a model with none reads nothing.
+func TestImageOptionsAreCheckedBeforeSpend(t *testing.T) {
+	prov := catalog(t)
+	gpt, _ := entity.NewModel("openai/gpt-image-2")
+	gpt.SetModelType(enum.ModelTypeImage)
+	plain, _ := entity.NewModel("plain")
+	plain.SetModelType(enum.ModelTypeImage)
+	prov.SetModels([]entity.Model{gpt, plain})
+	setOptions := func(endpoint string, values map[string]any, po map[string]map[string]any) {
+		t.Helper()
+		o, err := valueobject.NewMediaOptions(endpoint, values, po)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, _ := prov.Model("openai/gpt-image-2")
+		m.SetMediaOptions(o)
+		prov.SetModels([]entity.Model{m, plain})
+	}
+	img := &images{}
+	caps := &capabilities{caps: valueobject.MediaCapabilities{Aggregated: true, Endpoints: []valueobject.MediaEndpoint{{
+		Slug: "openai", Tag: "openai",
+		Options: []valueobject.MediaOptionDescriptor{
+			{Key: "quality", Kind: valueobject.MediaOptionEnum, Values: []string{"auto", "high"}},
+			{Key: "resolution", Kind: valueobject.MediaOptionEnum, Values: []string{"1K", "2K"}},
+		},
+		ProviderOptions: []valueobject.MediaOptionDescriptor{{Key: "moderation", Kind: valueobject.MediaOptionEnum, Values: []string{"auto", "low"}}},
+	}}}}
+	model := "plain"
+	app := New(providers{prov: prov}, func() (Roles, error) {
+		return Roles{Image: Assignment{ProviderID: "or", ModelID: model}}, nil
+	}, Adapters{Image: img, Options: caps})
+	ctx := context.Background()
+
+	if _, err := app.GenerateImage(ctx, dservice.ImageRequest{Prompt: "p"}); err != nil || caps.reads != 0 || !img.req.Options.IsZero() {
+		t.Fatalf("no options: err %v, reads %d, options %#v", err, caps.reads, img.req.Options)
+	}
+
+	model = "openai/gpt-image-2"
+	setOptions("openai", map[string]any{"quality": "high", "resolution": "2K"}, map[string]map[string]any{"openai": {"moderation": "low"}})
+	if _, err := app.GenerateImage(ctx, dservice.ImageRequest{Prompt: "p", Size: "1024x1024"}); err != nil {
+		t.Fatal(err)
+	}
+	want := valueobject.MediaRequestOptions{Pin: "openai", Slug: "openai", Values: map[string]any{"quality": "high"},
+		ProviderOptions: map[string]any{"moderation": "low"}}
+	if !reflect.DeepEqual(img.req.Options, want) {
+		t.Errorf("sent %#v, want %#v — a size the call asks for drops the resolution default", img.req.Options, want)
+	}
+
+	calls := img.calls
+	setOptions("openai", nil, map[string]map[string]any{"openai": {"moderation": "strict"}})
+	_, err := app.GenerateImage(ctx, dservice.ImageRequest{Prompt: "p"})
+	if apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "moderation") || img.calls != calls {
+		t.Errorf("unsendable option: %v, calls %d→%d", err, calls, img.calls)
+	}
+	caps.err = apperror.New(502, "could not read the model's generation options", nil)
+	setOptions("openai", nil, map[string]map[string]any{"openai": {"moderation": "low"}})
+	_, err = app.GenerateImage(ctx, dservice.ImageRequest{Prompt: "p"})
+	if apperror.As(err).StatusCode() != 502 || !strings.Contains(err.Error(), "nothing was sent") || img.calls != calls {
+		t.Errorf("unreadable capabilities: %v, calls %d→%d", err, calls, img.calls)
+	}
+
+	noCheck := New(providers{prov: prov}, func() (Roles, error) {
+		return Roles{Image: Assignment{ProviderID: "or", ModelID: model}}, nil
+	}, Adapters{Image: img})
+	if _, err := noCheck.GenerateImage(ctx, dservice.ImageRequest{Prompt: "p"}); err == nil || img.calls != calls {
+		t.Errorf("options sent with no way to check them: %v", err)
+	}
+}
+
+func TestCapabilitiesNamesTheMedia(t *testing.T) {
+	caps := &capabilities{}
+	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return Roles{}, nil }, Adapters{Options: caps})
+	ctx := context.Background()
+	if media, _, err := app.Capabilities(ctx, "or", "veo", false); err != nil || media != enum.ModelTypeVideo {
+		t.Errorf("veo: %q %v", media, err)
+	}
+	if _, _, err := app.Capabilities(ctx, "or", "chat", false); apperror.As(err).StatusCode() != 400 {
+		t.Errorf("chat model: %v", err)
+	}
+	if _, _, err := app.Capabilities(ctx, "or", "gone", false); apperror.As(err).StatusCode() != 404 {
+		t.Errorf("missing model: %v", err)
 	}
 }

@@ -1,2 +1,0 @@
-409
-{"type":"urn:nusashell:problem:invalid_argument","title":"Conflict","status":409,"code":"invalid_argument","detail":"the catalog would be over its byte budget by 1,487 bytes; make room before editing","overage":1487}

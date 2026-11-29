@@ -59,12 +59,20 @@ func (s *Service) GenerateVideo(ctx context.Context, prov *aggregate.Provider, m
 	if style == enum.StyleMessages {
 		return dservice.Media{}, apperror.New(400, "this provider's messages surface cannot make video", nil)
 	}
+	if !req.Options.IsZero() && (style == enum.StyleGenerateContent || !enum.OpenRouter.MatchesEndpoint(prov.Endpoint())) {
+		// Only OpenRouter describes video options; another surface has no
+		// checked place for them, and dropping them would hide it.
+		return dservice.Media{}, apperror.New(400, "this provider's video surface takes no generation options", nil)
+	}
 	var submit func(context.Context) (string, error)
 	var check func(context.Context, string) (job, error)
 	switch {
 	case style == enum.StyleGenerateContent:
 		submit = func(ctx context.Context) (string, error) { return s.submitGemini(ctx, prov, model, req) }
 		check = func(ctx context.Context, name string) (job, error) { return s.checkGemini(ctx, prov, name) }
+	case enum.XAI.MatchesEndpoint(prov.Endpoint()):
+		submit = func(ctx context.Context) (string, error) { return s.submitXAI(ctx, prov, model, req) }
+		check = func(ctx context.Context, id string) (job, error) { return s.checkXAI(ctx, prov, style, id) }
 	case enum.OpenAI.MatchesEndpoint(prov.Endpoint()):
 		submit = func(ctx context.Context) (string, error) { return s.submitOpenAI(ctx, prov, model, req) }
 		check = func(ctx context.Context, id string) (job, error) { return s.checkREST(ctx, prov, style, id) }
@@ -161,16 +169,25 @@ func (s *Service) submitREST(ctx context.Context, prov *aggregate.Provider, mode
 	for _, r := range req.References {
 		refs = append(refs, toPart(r))
 	}
-	body, err := coremedia.JSON(struct {
-		Model         string `json:"model"`
-		Prompt        string `json:"prompt,omitempty"`
-		Duration      int    `json:"duration,omitempty"`
-		Resolution    string `json:"resolution,omitempty"`
-		AspectRatio   string `json:"aspect_ratio,omitempty"`
-		FrameImages   []part `json:"frame_images,omitempty"`
-		References    []part `json:"input_references,omitempty"`
-		GenerateAudio *bool  `json:"generate_audio,omitempty"`
-	}{model.ID(), req.Prompt, req.Duration, req.Resolution, req.AspectRatio, frames, refs, req.GenerateAudio})
+	fields := map[string]any{"model": model.ID()}
+	for k, v := range map[string]string{"prompt": req.Prompt, "resolution": req.Resolution, "aspect_ratio": req.AspectRatio} {
+		if v != "" {
+			fields[k] = v
+		}
+	}
+	if req.Duration != 0 {
+		fields["duration"] = req.Duration
+	}
+	if len(frames) > 0 {
+		fields["frame_images"] = frames
+	}
+	if len(refs) > 0 {
+		fields["input_references"] = refs
+	}
+	if req.GenerateAudio != nil {
+		fields["generate_audio"] = *req.GenerateAudio
+	}
+	body, err := coremedia.JSON(coremedia.WithOptions(fields, req.Options, false))
 	if err != nil {
 		return "", err
 	}
@@ -273,6 +290,116 @@ func (s *Service) checkREST(ctx context.Context, prov *aggregate.Provider, style
 			j.download = "videos/" + url.PathEscape(id) + "/content"
 		}
 	case "failed", "cancelled", "canceled", "expired":
+		j.failure = errorText(out.Error)
+		if j.failure == "" {
+			j.failure = out.Status
+		}
+	}
+	return j, nil
+}
+
+// submitXAI posts xAI's job shape (docs.x.ai video generation, 30 Nov
+// 2026): a first frame as image, further images and sound as references,
+// and the id answered as request_id. The last-frame field is not in the
+// reference, so a last frame is refused rather than guessed.
+func (s *Service) submitXAI(ctx context.Context, prov *aggregate.Provider, model entity.Model, req dservice.VideoRequest) (string, error) {
+	if req.LastFrame != nil {
+		return "", apperror.New(400, "xAI video takes a first frame and references, not a last frame", nil)
+	}
+	fields := map[string]any{"model": model.ID()}
+	for k, v := range map[string]string{"prompt": req.Prompt, "resolution": req.Resolution, "aspect_ratio": req.AspectRatio} {
+		if v != "" {
+			fields[k] = v
+		}
+	}
+	if req.Duration != 0 {
+		fields["duration"] = req.Duration
+	}
+	if req.GenerateAudio != nil {
+		fields["generate_audio"] = *req.GenerateAudio
+	}
+	if req.FirstFrame != nil {
+		fields["image"] = map[string]string{"url": wire.DataURI(req.FirstFrame.MediaType, req.FirstFrame.Data)}
+	}
+	var images, audios []map[string]string
+	for _, r := range req.References {
+		ref := map[string]string{"url": wire.DataURI(r.MediaType, r.Data)}
+		switch {
+		case strings.HasPrefix(r.MediaType, "image/"):
+			images = append(images, ref)
+		case strings.HasPrefix(r.MediaType, "audio/"):
+			audios = append(audios, ref)
+		default:
+			return "", apperror.New(400, "xAI video takes image and audio references only", nil)
+		}
+	}
+	if len(audios) > xaiMaxAudio {
+		return "", apperror.New(400, fmt.Sprintf("xAI video takes at most %d audio references", xaiMaxAudio), nil)
+	}
+	if len(images) > 0 {
+		fields["reference_images"] = images
+	}
+	if len(audios) > 0 {
+		fields["reference_audios"] = audios
+	}
+	body, err := coremedia.JSON(fields)
+	if err != nil {
+		return "", err
+	}
+	resp, err := s.c.Do(ctx, prov, coremedia.Request{
+		Method: http.MethodPost, Path: "videos/generations", Body: body, ContentType: "application/json",
+		Style: model.WireStyle(prov.Style()), Log: "video.submit",
+	})
+	if err != nil {
+		return "", err
+	}
+	if err := coremedia.EnvelopeError(resp.Body); err != nil {
+		return "", err
+	}
+	var out struct {
+		RequestID string `json:"request_id"`
+	}
+	if json.Unmarshal(resp.Body, &out) != nil || out.RequestID == "" {
+		return "", apperror.New(502, "the provider accepted no video job", nil)
+	}
+	return out.RequestID, nil
+}
+
+// xaiMaxAudio is the most audio references one xAI video takes.
+const xaiMaxAudio = 3
+
+// checkXAI polls videos/{id}: pending until done, which carries the file's
+// temporary URL; an empty URL means moderation withheld the video.
+func (s *Service) checkXAI(ctx context.Context, prov *aggregate.Provider, style enum.Style, id string) (job, error) {
+	resp, err := s.c.Do(ctx, prov, coremedia.Request{
+		Method: http.MethodGet, Path: "videos/" + url.PathEscape(id), Style: style, Log: "video.poll",
+	})
+	if err != nil {
+		return job{}, err
+	}
+	var out struct {
+		Status   string          `json:"status"`
+		Progress *float64        `json:"progress"`
+		Error    json.RawMessage `json:"error"`
+		Video    struct {
+			URL string `json:"url"`
+		} `json:"video"`
+	}
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
+		return job{}, apperror.New(502, "malformed upstream body", err)
+	}
+	j := job{status: out.Status}
+	if out.Progress != nil {
+		j.status += fmt.Sprintf(" %.0f%%", *out.Progress)
+	}
+	switch out.Status {
+	case "done":
+		if out.Video.URL == "" {
+			j.failure = "the provider withheld the video for moderation"
+			break
+		}
+		j.done, j.download = true, out.Video.URL
+	case "failed", "expired":
 		j.failure = errorText(out.Error)
 		if j.failure == "" {
 			j.failure = out.Status

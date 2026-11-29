@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -89,6 +90,36 @@ func TestSaveLoadRoundtrip(t *testing.T) {
 	}
 	if gm.OptionalContent()["openrouter.provider_order"] != "anthropic" {
 		t.Fatal("optionalContent lost")
+	}
+}
+
+// Media options round-trip with their types: a number stays a number,
+// false stays present, a slug holding "/" stays one key.
+func TestMediaOptionsRoundtrip(t *testing.T) {
+	repo := newRepo(t)
+	g, _ := aggregate.NewProvider("or", "", "https://openrouter.ai/api/v1", enum.StyleCompletion)
+	opts, err := valueobject.NewMediaOptions("google-vertex/us", map[string]any{"seed": 7, "quality": "auto"},
+		map[string]map[string]any{"google-vertex/us": {"grounding": false}, "openai": {"moderation": "low"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, _ := entity.NewModel("google/gemini-3.1-flash-image")
+	img.SetMediaOptions(opts)
+	plain, _ := entity.NewModel("plain")
+	g.SetModels([]entity.Model{img, plain})
+	if err := repo.Save(t.Context(), &g); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Load(t.Context(), "or")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gm, _ := got.Model("google/gemini-3.1-flash-image")
+	if !reflect.DeepEqual(gm.MediaOptions(), opts) {
+		t.Fatalf("media options %#v, want %#v", gm.MediaOptions(), opts)
+	}
+	if pm, _ := got.Model("plain"); !pm.MediaOptions().IsZero() {
+		t.Fatalf("a model without options hydrated some: %#v", pm.MediaOptions())
 	}
 }
 

@@ -705,6 +705,53 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "502": { $ref: "#/components/responses/UpstreamError" }
 
+  /api/providers/{providerId}/media-capabilities:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+    get:
+      operationId: getMediaCapabilities
+      tags: [providers]
+      summary: Generation options an image or video model takes
+      description: |
+        Reads which generation options the provider publishes for one
+        image or video model, for the Settings editor of `mediaOptions`.
+        OpenRouter is read live — `/images/models/{id}/endpoints` for
+        images; `/videos/models` with `/models/{id}/endpoints` for video —
+        and cached in memory for 15 minutes. An option is offered only
+        with a value type: enum and range options come typed from the
+        metadata; a provider-specific option needs a type NusaShell
+        verified for that model and upstream, and is otherwise listed in
+        `unavailable`. Without `endpoint` the answer is for Automatic
+        routing: `options` holds only what every upstream takes, and no
+        provider-specific option applies. A direct provider, or an id the
+        provider does not publish, answers `status: unsupported`.
+      parameters:
+        - name: model
+          in: query
+          required: true
+          schema: { type: string }
+          description: Model id in the provider's catalog; it must be an image or video model (else `400`).
+        - name: endpoint
+          in: query
+          required: false
+          schema: { type: string }
+          description: Exact upstream slug (may contain `/`); absent = Automatic.
+        - name: refresh
+          in: query
+          required: false
+          schema: { type: string, enum: ["true"] }
+          description: Skip the cached read.
+      responses:
+        "200":
+          description: The options this selection takes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MediaCapabilities" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
+
   /api/providers/{providerId}/import-models:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
@@ -2298,7 +2345,7 @@ paths:
       operationId: getProfile
       tags: [profile]
       summary: The owner's profile
-      description: 'user.md (who the owner is) and soul.md (the assistant they want), as the files beside the config hold them, with outer whitespace trimmed. Every thread reads both before its provider calls, and an agent session reads them ahead of its first prompt and again after a change. A file edited by hand past `maxBytes` is answered whole and named in `clipped`: threads read only its first `maxBytes`.'
+      description: 'user.md (who the owner is) and soul.md (the assistant they want), as the files beside the config hold them, with outer whitespace trimmed. Every thread reads both before its provider calls. An agent session receives them before its first prompt and, within that session, again only after the text changes. Replacing the session — including a workspace/folder rebind — starts a new cadence, so the replacement session''s first prompt receives them even when the text is unchanged. A file edited by hand past `maxBytes` is answered whole and named in `clipped`: threads read only its first `maxBytes`.'
       responses:
         "200":
           description: The profile.
@@ -2395,18 +2442,34 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /api/boss/watchers/catalog:
+    get:
+      operationId: listBossWatcherChecks
+      tags: [boss]
+      summary: Safe watcher check catalog
+      description: |
+        The code-declared check kinds the UI and CLI may register. V1 returns
+        only direct TCP and URL probes. The route reads no watcher store and
+        starts no model. Adding a kind is a code and contract change.
+      responses:
+        "200":
+          description: The safe check catalog.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BossWatcherCatalog" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
   /api/boss/watchers:
     get:
       operationId: listBossWatchers
       tags: [boss]
       summary: NusaBoss's watchers
       description: |
-        Every watcher, by name. A watcher is a check the server runs on a
-        schedule without a model — a shell command in the NusaBoss workspace
-        (exit 0 passes) or a GET of a URL (2xx/3xx passes, redirects are not
-        followed). When its condition holds it opens the NusaBoss incident
-        `watch.<name>`; one that cannot run its check opens
-        `watch.<name>.broken` instead.
+        Every watcher, by name. A supported watcher is a direct TCP or URL
+        check the server runs on a schedule without a model. When its
+        condition holds it opens `watch.<name>`; one that cannot run its
+        check opens `watch.<name>.broken`. A stored legacy command watcher
+        is returned as disabled and `unsupported`, and never runs.
       responses:
         "200":
           description: The watchers.
@@ -2422,12 +2485,16 @@ paths:
       operationId: addBossWatcher
       tags: [boss]
       summary: Add a watcher
-      description: '`name`, `check` and `target` are required; the rest default to every `5m`, `fireOn: fail`, `wake: heartbeat`, enabled. A new watcher runs within a few seconds.'
+      description: |
+        `name`, `check` and `target` are required. `check` is `tcp` or `url`;
+        `command` and unknown checks are `400` and write nothing. The rest
+        default to every `5m`, `fireOn: fail`, `wake: heartbeat`, enabled.
+        A new watcher runs within a few seconds.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/BossWatcherInput" }
+            schema: { $ref: "#/components/schemas/BossWatcherCreate" }
       responses:
         "201":
           description: The watcher.
@@ -2448,7 +2515,7 @@ paths:
       summary: One watcher
       responses:
         "200":
-          description: The watcher.
+          description: The watcher, including a readable legacy command record when present.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/BossWatcher" }
@@ -2460,6 +2527,8 @@ paths:
       summary: Edit a watcher
       description: |
         Only the fields given change; a refused edit changes nothing.
+        `check` accepts only `tcp` or `url`; `command` is `400`. A stored
+        legacy command watcher is read/delete only, so any patch is `409`.
         Changing what it checks (`check`, `target`) or when it fires
         (`fireOn`, `pattern`), or turning it off, starts it over: its last
         verdict is forgotten and the incidents it had open are closed.
@@ -2485,7 +2554,7 @@ paths:
       operationId: deleteBossWatcher
       tags: [boss]
       summary: Delete a watcher
-      description: Removes it and closes the incidents it had open.
+      description: Removes it and closes the incidents it had open. This is the only mutation allowed for a legacy command record.
       responses:
         "204": { description: Deleted. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
@@ -2499,7 +2568,11 @@ paths:
       operationId: runBossWatcher
       tags: [boss]
       summary: Run a watcher now
-      description: Runs its check once, enabled or not, and reports the outcome as a scheduled run would. Its schedule continues from this run. Answers when the check is done (a command may take up to 60 s, a URL 20 s).
+      description: |
+        Runs its check once, enabled or not, and reports the outcome as a
+        scheduled run would. Its schedule continues from this run. TCP is
+        bounded at 5 s and URL at 20 s. A legacy command record is
+        `unsupported` and answers `409`; it is never executed.
       responses:
         "200":
           description: The watcher after the run.
@@ -4022,7 +4095,7 @@ paths:
       operationId: getWebSearch
       tags: [websearch]
       summary: Web search settings
-      description: Effective settings. Key values never leave; a keyed source reports where its key lives.
+      description: Effective settings. Key values never leave; a keyed source reports where its key lives. Reading starts no agent and no paid probe.
       responses:
         "200":
           description: The settings.
@@ -4037,9 +4110,13 @@ paths:
       description: |
         One change of keys relative to `websearch.`. Values are JSON. All
         land or none do. A key is `enabled`, `backend`, `provider`,
-        `model`, `limit`, `timeout`, `max_response_bytes`, `max_raw_bytes`,
-        `user_agent`, `brave.enabled`, `serper.enabled`, `tavily.enabled`,
-        `github.enabled`, or `github.search_issues`.
+        `model`, `agent`, `agent_model`, `limit`, `timeout`,
+        `max_response_bytes`, `max_raw_bytes`, `user_agent`, `brave.enabled`,
+        `serper.enabled`, `tavily.enabled`, `github.enabled`, or
+        `github.search_issues`. `backend=acp` requires a non-empty `agent`
+        in the resulting configuration. Setting `agent` to an unknown
+        configured id is `400`; changing `agent` or `agent_model` invalidates
+        the probe gate for the new selection.
       requestBody:
         required: true
         content:
@@ -4109,8 +4186,13 @@ paths:
       summary: Run one search or fetch
       description: |
         Runs the real tool. A failed call is an answer (`error` in the
-        body), not an HTTP error. An empty query or URL, or an unknown
-        tool, is `400`. A tool that is not available is `409`.
+        body), not an HTTP error. When `backend=acp` and `tool=search`, this
+        is the only probe trigger: it is owner-triggered, synchronous, and may
+        incur one real agent turn. Every such test is a fresh probe, even after
+        an earlier pass, and tests the worker directly without substituting the
+        Searchwire fallback. An empty query or URL, or an unknown tool,
+        is `400`. A tool that is not available, a hard-ineligible ACP worker,
+        or an already-running probe is `409`.
       requestBody:
         required: true
         content:
@@ -4134,10 +4216,14 @@ paths:
                 type: object
                 required: [durationMs]
                 properties:
-                  output: { description: The tool document, as JSON. }
+                  output:
+                    description: The tool document, as JSON. An ACP search success conforms to `WebSearchACPGroundedOutput`.
                   text: { type: string }
                   error: { type: string }
                   durationMs: { type: integer, format: int64 }
+                  probe:
+                    $ref: "#/components/schemas/WebSearchAgentProbe"
+                    description: Present after an ACP search probe attempt.
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "409": { $ref: "#/components/responses/Conflict" }
@@ -4652,34 +4738,65 @@ components:
         dir: { type: string, description: The folder holding both files, beside the config file. }
         clipped: { type: array, items: { type: string, enum: [user.md, soul.md] }, description: 'Files longer than maxBytes: threads read only their head, while `user`/`soul` carry all of it.' }
         maxBytes: { type: integer, description: The most each file may hold. }
+    BossWatcherCatalog:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          description: The safe check kinds, in UI display order.
+          items: { $ref: "#/components/schemas/BossWatcherCheck" }
+    BossWatcherCheck:
+      type: object
+      required: [id, label, description, targetLabel, targetPlaceholder]
+      properties:
+        id: { type: string, enum: [tcp, url] }
+        label: { type: string, description: Short UI label. }
+        description: { type: string, description: What the typed probe does; never a shell instruction. }
+        targetLabel: { type: string, description: Label for the target field. }
+        targetPlaceholder: { type: string, description: Example target; not a default. }
     BossWatcher:
       type: object
       required: [id, name, check, target, every, fireOn, wake, enabled, status, running, createdAt, updatedAt]
       properties:
         id: { type: string }
         name: { type: string, description: 'Lowercase letters, digits and dashes; unique.' }
-        check: { type: string, enum: [command, url] }
-        target: { type: string, description: The command line or the URL. }
+        check: { type: string, enum: [command, tcp, url], description: '`command` appears only on a stored legacy record, which is always disabled and unsupported. New registrations accept only `tcp` or `url`.' }
+        target: { type: string, description: 'For `tcp`, a validated host:port. For `url`, an absolute HTTP(S) URL. For a legacy `command`, the preserved command text, shown read-only and never executed.' }
         every: { type: string, description: 'Go duration, at least 1m (e.g. `5m0s`).' }
         fireOn: { type: string, enum: [fail, match, change], description: '`fail` while the check fails; `match` while the output matches `pattern`; `change` once each time the output differs from the previous run (the first run is the baseline, the next unchanged run clears it).' }
         pattern: { type: string, description: The regular expression of a `match` watcher. }
         wake: { type: string, enum: [heartbeat, now], description: '`heartbeat` records the incident for the next heartbeat; `now` delivers it as an urgent event at once.' }
         note: { type: string, description: What NusaBoss reads when it fires — what the condition means and what it may do. }
         enabled: { type: boolean }
-        status: { type: string, enum: [new, ok, firing, broken, "off"] }
-        detail: { type: string, description: 'The last run''s output (a URL check: `HTTP <code>` then the body), or why the check could not run; clipped.' }
-        running: { type: boolean, description: A check is running now. }
+        status: { type: string, enum: [new, ok, firing, broken, "off", unsupported], description: '`unsupported` is a disabled legacy command record. It never runs and opens no incident.' }
+        detail: { type: string, description: 'The last run''s typed output (a URL check: `HTTP <code>` then the body), why the check could not run, or the legacy migration reason; clipped.' }
+        running: { type: boolean, description: A supported check is running now. Always false for an unsupported record. }
         lastRunAt: { type: string, format: date-time }
-        nextRunAt: { type: string, format: date-time, description: Absent when off. }
+        nextRunAt: { type: string, format: date-time, description: Absent when off or unsupported. }
         firingSince: { type: string, format: date-time }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
-    BossWatcherInput:
+    BossWatcherCreate:
       type: object
+      required: [name, check, target]
       properties:
         name: { type: string }
-        check: { type: string, enum: [command, url] }
-        target: { type: string }
+        check: { type: string, enum: [tcp, url] }
+        target: { type: string, description: 'A validated host:port for `tcp`, or an absolute HTTP(S) URL for `url`.' }
+        every: { type: string, description: 'Go duration, e.g. `5m`, `1h`; at least 1m.' }
+        fireOn: { type: string, enum: [fail, match, change] }
+        pattern: { type: string }
+        wake: { type: string, enum: [heartbeat, now] }
+        note: { type: string }
+        enabled: { type: boolean }
+    BossWatcherInput:
+      type: object
+      description: Partial edit. Omitted fields keep their value. `command` is never accepted.
+      properties:
+        name: { type: string }
+        check: { type: string, enum: [tcp, url] }
+        target: { type: string, description: 'A validated host:port for `tcp`, or an absolute HTTP(S) URL for `url`.' }
         every: { type: string, description: 'Go duration, e.g. `5m`, `1h`; at least 1m.' }
         fireOn: { type: string, enum: [fail, match, change] }
         pattern: { type: string }
@@ -5338,6 +5455,9 @@ components:
         outputModalities:
           type: array
           items: { $ref: "#/components/schemas/Modality" }
+        mediaOptions:
+          $ref: "#/components/schemas/MediaOptions"
+          description: Present only on a model with generation defaults set; absent = none.
       additionalProperties: false
 
     ModelInput:
@@ -5396,6 +5516,113 @@ components:
         outputModalities:
           type: array
           items: { $ref: "#/components/schemas/Modality" }
+        mediaOptions:
+          $ref: "#/components/schemas/MediaOptions"
+          description: |
+            Absent clears the model's generation defaults — the document
+            replaces the stored one. Validated for shape only (keys, slugs,
+            scalar values, bounds); whether the provider takes an option is
+            checked when a generation runs.
+      additionalProperties: false
+
+    MediaOptions:
+      type: object
+      description: |
+        Generation defaults for an image or video model. Every request the
+        model serves carries them after a check against the provider's
+        live capabilities; an option that cannot be checked, or that the
+        selected upstream does not take, stops the request before any
+        paid call rather than being dropped. An absent key is the provider
+        default; a present value — `false`, `0`, `"auto"` — is sent.
+        `generate_image` and `generate_video` cannot override them.
+      properties:
+        endpoint:
+          type: string
+          maxLength: 128
+          description: |
+            Exact upstream slug the model is pinned to (sent as
+            `provider.only`); `""` = Automatic. Opaque — may contain `/`.
+        options:
+          type: object
+          description: Top-level request fields, by option key.
+          additionalProperties: { $ref: "#/components/schemas/MediaOptionValue" }
+        providerOptions:
+          type: object
+          description: |
+            Provider-specific options per upstream slug. Only the pinned
+            slug's set is sent (as `provider.options[slug]`); the others stay
+            saved. At most 8 slugs and 32 values across both maps.
+          additionalProperties:
+            type: object
+            additionalProperties: { $ref: "#/components/schemas/MediaOptionValue" }
+      additionalProperties: false
+
+    MediaOptionValue:
+      description: A string (≤512 bytes, no control characters), a finite number, or a boolean. `null`, objects, and arrays are `400`.
+      oneOf:
+        - { type: string, maxLength: 512 }
+        - { type: number }
+        - { type: boolean }
+
+    MediaOptionDescriptor:
+      type: object
+      required: [key, label, type]
+      properties:
+        key: { type: string }
+        label: { type: string }
+        description: { type: string }
+        warning: { type: string }
+        type: { type: string, enum: [enum, integer, number, boolean, string] }
+        values: { type: array, items: { type: string }, description: enum members }
+        min: { type: number }
+        max: { type: number }
+        maxLength: { type: integer, description: string bytes }
+      additionalProperties: false
+
+    MediaCapabilities:
+      type: object
+      required: [media, status, aggregated, endpoint, endpoints, options, providerOptions, unavailable, fetchedAt]
+      properties:
+        media: { type: string, enum: [image, video] }
+        status:
+          type: string
+          enum: [ready, unsupported, endpoint_unavailable]
+          description: |
+            `unsupported` — the provider publishes no option for this model
+            (`reason` says why); `endpoint_unavailable` — the requested
+            upstream no longer serves it.
+        reason: { type: string }
+        aggregated: { type: boolean, description: "The provider routes the model across upstreams." }
+        endpoint: { type: string, description: "The selection answered; \"\" = Automatic." }
+        endpoints:
+          type: array
+          items:
+            type: object
+            required: [slug, name, pinnable]
+            properties:
+              slug: { type: string }
+              name: { type: string }
+              pinnable: { type: boolean, description: "false = the upstream publishes no routing tag, so it cannot be pinned." }
+            additionalProperties: false
+        options:
+          type: array
+          items: { $ref: "#/components/schemas/MediaOptionDescriptor" }
+          description: Top-level options; under Automatic, narrowed to what every upstream takes.
+        providerOptions:
+          type: array
+          items: { $ref: "#/components/schemas/MediaOptionDescriptor" }
+          description: The selected upstream's provider-specific options; empty under Automatic.
+        unavailable:
+          type: array
+          items:
+            type: object
+            required: [key, reason]
+            properties:
+              key: { type: string }
+              reason: { type: string }
+            additionalProperties: false
+          description: Options the selected upstream lists that NusaShell never sends, with the reason.
+        fetchedAt: { type: string, format: date-time }
       additionalProperties: false
 
     Modality:
@@ -6217,15 +6444,124 @@ components:
         recalledAt: { type: string, format: date-time }
         recalls: { type: integer }
         archivedAt: { type: string, format: date-time }
+    WebSearchAgentProbe:
+      type: object
+      required: [state, agent, agentModel]
+      properties:
+        state:
+          type: string
+          enum: [unknown, running, passed, failed]
+          description: Process-local gate state for the current worker selection. Restart, a changed selection or launch definition, or a worker process restart returns it to `unknown`.
+        agent:
+          type: string
+          description: Selected dedicated worker agent id; empty when unconfigured.
+        agentModel:
+          type: string
+          description: Selected agent model id; empty means the agent default.
+        checkedAt:
+          type: string
+          format: date-time
+          description: When the latest completed probe finished.
+        reason:
+          type: string
+          description: Bounded display-safe failure or unavailability reason.
+        durationMs:
+          type: integer
+          format: int64
+          minimum: 0
+        cleanup:
+          type: string
+          enum: [verified, failed]
+          description: Session cleanup result for the latest completed probe. A production-call cleanup failure also moves the gate to `failed`.
+    WebSearchAgentOption:
+      type: object
+      required: [id, name, eligibility]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        eligibility:
+          type: string
+          enum: [eligible, unknown, ineligible]
+          description: Catalog-evidence preflight only. `eligible` means session close or delete plus a `mode` option offering `read-only`, `readonly`, `ask`, or `plan` is visible; `unknown` means evidence is absent; `ineligible` means current evidence misses a hard gate. The probe remains the deciding check.
+        reason:
+          type: string
+          description: Bounded display-safe explanation when eligibility is not `eligible`.
+    WebSearchACPBackendAgent:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        model: { type: string }
+    WebSearchACPResult:
+      type: object
+      required: [title, url, snippet, sources]
+      properties:
+        title: { type: string }
+        url:
+          type: string
+          pattern: "^https?://"
+        snippet: { type: string }
+        sources:
+          type: array
+          minItems: 1
+          items: { type: string }
+          description: Includes `acp:<agent-id>` for the worker that produced the citation.
+        score:
+          type: number
+          description: Present only when the worker supplied a numeric ordering score; the harness does not invent one.
+    WebSearchACPUsage:
+      type: object
+      minProperties: 1
+      properties:
+        used: { type: integer, format: int64 }
+        size: { type: integer, format: int64 }
+        cost:
+          type: object
+          required: [amount, currency]
+          properties:
+            amount: { type: number }
+            currency: { type: string }
+      description: Usage fields copied only when reported by the agent; absent usage is unknown, never zero.
+    WebSearchACPGroundedOutput:
+      type: object
+      required: [query, resultType, answer, results, backend, backendAgent]
+      properties:
+        query: { type: string }
+        resultType:
+          type: string
+          enum: [grounded_answer]
+        answer:
+          type: string
+          description: Synthesized answer from the worker. It is provenance-marked model output, not raw metasearch evidence.
+        results:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/WebSearchACPResult" }
+        backend:
+          type: string
+          enum: [acp]
+        backendAgent: { $ref: "#/components/schemas/WebSearchACPBackendAgent" }
+        agentUsage: { $ref: "#/components/schemas/WebSearchACPUsage" }
     WebSearchStatus:
       type: object
-      required: [enabled, backend, provider, model, limit, timeout, maxResponseBytes, maxRawBytes, userAgent, searchIssues, sources, defaults, providers]
+      required: [enabled, backend, provider, model, agent, agentModel, agentProbe, limit, timeout, maxResponseBytes, maxRawBytes, userAgent, searchIssues, sources, defaults, providers, agents]
       properties:
         enabled: { type: boolean }
-        backend: { type: string }
+        backend: { type: string, enum: [auto, searchwire, provider, acp] }
         provider: { type: string }
         model: { type: string }
         providerProblem: { type: string }
+        agent:
+          type: string
+          description: Dedicated ACP search worker agent id; empty when unconfigured.
+        agentModel:
+          type: string
+          description: Optional agent model id; empty means the agent default.
+        agentProblem:
+          type: string
+          description: Bounded display-safe reason the selected ACP worker cannot currently serve.
+        agentProbe:
+          $ref: "#/components/schemas/WebSearchAgentProbe"
         limit: { type: integer }
         timeout: { type: string }
         maxResponseBytes: { type: integer, format: int64 }
@@ -6267,6 +6603,9 @@ components:
               id: { type: string }
               native: { type: boolean }
               needsModel: { type: boolean }
+        agents:
+          type: array
+          items: { $ref: "#/components/schemas/WebSearchAgentOption" }
 
   responses:
     BadRequest:

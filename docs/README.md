@@ -5,6 +5,7 @@ Start with the [NusaShell Guide](index.md) for installation and task-based tutor
 ## Developer reference
 
 - [CLI guide](cli-guide.md) — installation, setup, providers, agents, and service commands.
+- [NusaBoss watchers](watchers.md) — safe check catalog, legacy migration, and UI behavior.
 - [Architecture](architecture.md) — layers, ownership, and the path of a conversation turn.
 - [Domain model](domain-model.md) — conversations, providers, agents, tools, and invariants.
 - [Adapters](adapters.md) — provider protocols and available tools.

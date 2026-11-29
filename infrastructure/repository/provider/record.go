@@ -22,23 +22,24 @@ type providerRecord struct {
 // modelRecord mirrors every Model field — request params and catalog
 // metadata — so a catalog entry round-trips losslessly.
 type modelRecord struct {
-	ID               string            `json:"id"`
-	Temperature      *float64          `json:"temperature,omitempty"`
-	TopP             *float64          `json:"topP,omitempty"`
-	TopK             *int              `json:"topK,omitempty"`
-	MaxOutputTokens  *int              `json:"maxOutputTokens,omitempty"`
-	PresencePenalty  *float64          `json:"presencePenalty,omitempty"`
-	FrequencyPenalty *float64          `json:"frequencyPenalty,omitempty"`
-	Seed             *int64            `json:"seed,omitempty"`
-	StopSequences    []string          `json:"stopSequences,omitempty"`
-	Effort           string            `json:"effort,omitempty"`
-	ModelType        string            `json:"modelType,omitempty"`
-	Style            string            `json:"style,omitempty"`
-	ContextWindow    int               `json:"contextWindow,omitempty"`
-	Pricing          *pricingRecord    `json:"pricing,omitempty"`
-	InputModalities  []string          `json:"inputModalities,omitempty"`
-	OutputModalities []string          `json:"outputModalities,omitempty"`
-	OptionalContent  map[string]string `json:"optionalContent,omitempty"`
+	ID               string              `json:"id"`
+	Temperature      *float64            `json:"temperature,omitempty"`
+	TopP             *float64            `json:"topP,omitempty"`
+	TopK             *int                `json:"topK,omitempty"`
+	MaxOutputTokens  *int                `json:"maxOutputTokens,omitempty"`
+	PresencePenalty  *float64            `json:"presencePenalty,omitempty"`
+	FrequencyPenalty *float64            `json:"frequencyPenalty,omitempty"`
+	Seed             *int64              `json:"seed,omitempty"`
+	StopSequences    []string            `json:"stopSequences,omitempty"`
+	Effort           string              `json:"effort,omitempty"`
+	ModelType        string              `json:"modelType,omitempty"`
+	Style            string              `json:"style,omitempty"`
+	ContextWindow    int                 `json:"contextWindow,omitempty"`
+	Pricing          *pricingRecord      `json:"pricing,omitempty"`
+	InputModalities  []string            `json:"inputModalities,omitempty"`
+	OutputModalities []string            `json:"outputModalities,omitempty"`
+	OptionalContent  map[string]string   `json:"optionalContent,omitempty"`
+	MediaOptions     *mediaOptionsRecord `json:"mediaOptions,omitempty"`
 
 	// Catalog-declared metadata — what the provider's model list last
 	// advertised; zero values mean the provider stayed silent.
@@ -51,6 +52,15 @@ type modelRecord struct {
 	// PromptCacheTTL is the catalog's prompt-cache vocabulary for this model —
 	// capabilities.prompt_cache.ttl. Absent means the catalog declared nothing.
 	PromptCacheTTL []string `json:"promptCacheTtl,omitempty"`
+}
+
+// mediaOptionsRecord stores a media model's generation defaults: the
+// upstream pin, top-level values, and provider options per upstream slug.
+// Absent means none.
+type mediaOptionsRecord struct {
+	Endpoint        string                    `json:"endpoint,omitempty"`
+	Options         map[string]any            `json:"options,omitempty"`
+	ProviderOptions map[string]map[string]any `json:"providerOptions,omitempty"`
 }
 
 type pricingRecord struct {
@@ -96,6 +106,11 @@ func encodeProvider(g *aggregate.Provider) providerRecord {
 		}
 		if declared := m.PromptCacheDeclared(); len(declared) > 0 {
 			mr.PromptCacheTTL = append([]string(nil), declared...)
+		}
+		if mo := m.MediaOptions(); !mo.IsZero() {
+			mr.MediaOptions = &mediaOptionsRecord{
+				Endpoint: mo.Endpoint(), Options: mo.Values(), ProviderOptions: mo.ProviderOptions(),
+			}
 		}
 		if p := m.Pricing(); p != (valueobject.Pricing{}) {
 			mr.Pricing = &pricingRecord{
@@ -265,6 +280,13 @@ func decodeProvider(rec providerRecord, apiKey string) (*aggregate.Provider, err
 		m.SetOutputModalities(out)
 		for k, v := range mr.OptionalContent {
 			m.SetOptionalContent(k, v)
+		}
+		if mr.MediaOptions != nil {
+			mo, err := valueobject.NewMediaOptions(mr.MediaOptions.Endpoint, mr.MediaOptions.Options, mr.MediaOptions.ProviderOptions)
+			if err != nil {
+				return nil, fmt.Errorf("provider %q: model %q mediaOptions: %w", rec.ID, mr.ID, err)
+			}
+			m.SetMediaOptions(mo)
 		}
 		models = append(models, m)
 	}
