@@ -3,15 +3,14 @@
 // same UserMessage wiring the transcript uses for a steer segment.
 import { installDOM, doc } from './dom.mjs';
 installDOM();
-import { before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 const purify = (await import('/vendor/dompurify/purify.es.mjs')).default;
 if (!purify.addHook) purify.addHook = () => {};
 
-const { html, render, useEffect, useRef } = await import('/vendor/preact/htm-preact.mjs');
+const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { Icon } = await import('../components/icons.js');
-const { cx } = await import('../components/ui.js');
 const { relayName, userLayout, applyFrame, newTurn } = await import('../lib/turn.js');
 
 // Mirrors transcript.js RelayHead + the steer branch of renderItem — the

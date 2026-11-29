@@ -1,7 +1,7 @@
 // Sign-in panel: env shown before the socket, sensitive keys approved by
 // name, masked values stay masked. Stubbed against the contract projection.
 import { calls, mockApi, sleep } from './env.mjs';
-import { Ev, doc, installDOM } from './dom.mjs';
+import { doc, installDOM } from './dom.mjs';
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 

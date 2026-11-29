@@ -20,21 +20,6 @@ const { Composer } = await import('../components/composer.js');
 let ws;
 const sentTurns = () => ws.sent.filter((c) => c.type === 'turn.send');
 
-function serveThread(id, { info = {} } = {}) {
-  mockApi({
-    [`GET /api/conversations/${id}/messages`]: { messages: [], effectiveStart: 0, total: 0 },
-    [`GET /api/conversations/${id}`]: { id, title: 'Thread', workspace: '', ...info },
-  });
-}
-
-function firstSend(text, sel = { runtime: 'agent', agentId: 'gone', modelId: '' }) {
-  const home = chat.freshRoom();
-  home.draft = '';
-  home.sel = sel;
-  assert.equal(chat.submit(home, text), true);
-  return sentTurns().at(-1);
-}
-
 const opened = (cmd, conversationId, turnId = 't1') =>
   ws.serve({ type: 'turn.opened', requestId: cmd.requestId, conversationId, turnId, seq: 0, payload: { steerable: true } });
 const terminal = (cmd, type, conversationId, payload, turnId = 't1') =>

@@ -13,7 +13,7 @@ import { Icon } from './icons.js';
 import { AgentOptionsNotice } from './agentbar.js';
 import { FolderBrowser } from './folders.js';
 import { Button, cx, Popover, Spinner, ErrorBlock, Select, fmtTokens, usePopoverOpen, usePopoverTrigger } from './ui.js';
-import { COULD_NOT_CHECK, bindingName, bindingSentence, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
+import { COULD_NOT_CHECK, bindingName, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
 import { editProject } from './projects.js';
 
 const ALL_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -247,8 +247,6 @@ export function ModelPicker({ room }) {
   const failed = catalogFailed(s, healthRuntime);
   const missing = bindingName(info, s);
   const offer = fallbackOffer(info, s);
-  // S4/S5's sentence is the composer's line; the picker carries the action.
-  const sentence = bindingSentence({ info, catalogs: s, checked, links: 'unknown' });
   const storedLabel = sel.runtime === 'agent' ? agentModelLabel(s, sel.agentId, sel.modelId) : cur ? (cur.name || cur.id) : sel.modelId || 'Choose model';
   const label = chipName(storedLabel, info, checked);
   const providerRow = (s.providers.items || []).find((x) => x.id === (info.providerId || sel.providerId));

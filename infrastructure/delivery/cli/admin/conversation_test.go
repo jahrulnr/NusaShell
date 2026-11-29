@@ -18,7 +18,7 @@ import (
 func TestConversationRepairCommandUsesConfiguredStore(t *testing.T) {
 	storage := storageTempDir(t)
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(configPath, []byte(fmt.Sprintf(`{"storage":{"dir":%q}}`, storage)), 0o600); err != nil {
+	if err := os.WriteFile(configPath, fmt.Appendf(nil, `{"storage":{"dir":%q}}`, storage), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CONFIG_PATH", configPath)
@@ -58,7 +58,7 @@ func TestConversationRepairKeepsStorageDirWhenOtherConfigFieldIsInvalid(t *testi
 	t.Chdir(t.TempDir())
 	storage := storageTempDir(t)
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(configPath, []byte(fmt.Sprintf(`{"service":{"idle_timeout":"not-a-duration"},"storage":{"dir":%q}}`, storage)), 0o600); err != nil {
+	if err := os.WriteFile(configPath, fmt.Appendf(nil, `{"service":{"idle_timeout":"not-a-duration"},"storage":{"dir":%q}}`, storage), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CONFIG_PATH", configPath)
@@ -135,7 +135,7 @@ func TestLoadConfigLenientRejectsUnreliableStoragePath(t *testing.T) {
 func TestConversationRepairFinishRewriteRollsForwardInterruptedEdit(t *testing.T) {
 	storage := storageTempDir(t)
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(configPath, []byte(fmt.Sprintf(`{"storage":{"dir":%q}}`, storage)), 0o600); err != nil {
+	if err := os.WriteFile(configPath, fmt.Appendf(nil, `{"storage":{"dir":%q}}`, storage), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CONFIG_PATH", configPath)

@@ -19,12 +19,11 @@ func runSkill(t *testing.T, srv *httptest.Server, args ...string) (int, string, 
 }
 
 type skillFakeServer struct {
-	t       *testing.T
-	method  string
-	path    string
-	query   string
-	body    map[string]string
-	fail406 bool
+	t      *testing.T
+	method string
+	path   string
+	query  string
+	body   map[string]string
 }
 
 func (f *skillFakeServer) serve(w http.ResponseWriter, r *http.Request) {

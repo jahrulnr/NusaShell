@@ -265,22 +265,6 @@ func resolveNearestExisting(path string) (string, error) {
 	}
 }
 
-func nearestExisting(path string) (string, error) {
-	cur := filepath.Clean(path)
-	for {
-		if _, err := os.Lstat(cur); err == nil {
-			return cur, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return "", fmt.Errorf("no existing filesystem parent for %q", path)
-		}
-		cur = parent
-	}
-}
-
 func certifyLeaseFilesystem(path string) error {
 	fs, err := filesystemType(path)
 	if err != nil {

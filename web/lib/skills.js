@@ -256,7 +256,6 @@ export const READ_STILL = 'Still reading the proposal.';
 export const READ_FAILED = 'Could not read the proposal.';
 export const READ_UNREADABLE = 'This proposal could not be rendered.';
 export const READ_GONE = 'This proposal no longer exists.';
-export const READ_AGAIN = 'Read it again before accepting.';
 export const ACCEPT_WRITES = 'Accepting writes this file and records the decision.';
 export const ACCEPT_BODY = 'What accepting writes';
 export const ACCEPT_STILL = 'Still writing. The file may already be on disk.';

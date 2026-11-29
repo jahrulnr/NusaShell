@@ -99,7 +99,7 @@ func writeServeConfig(t *testing.T, home string, port int) {
 	if err := os.MkdirAll(filepath.Dir(cfg), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("{\"server\":{\"port\":%d}}\n", port)), 0o644); err != nil {
+	if err := os.WriteFile(cfg, fmt.Appendf(nil, "{\"server\":{\"port\":%d}}\n", port), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
