@@ -90,7 +90,7 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
-      - run: go test -race ./application/job ./application/conversation ./application/control ./infrastructure/worker ./infrastructure/repository/conversation ./infrastructure/service/tool/terminal
+      - run: go test -race -p=1 ./application/job ./application/conversation ./application/control ./infrastructure/worker ./infrastructure/repository/conversation ./infrastructure/service/tool/terminal
 
   documentation:
     name: Build documentation
