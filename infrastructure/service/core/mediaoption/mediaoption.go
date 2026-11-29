@@ -280,7 +280,7 @@ var imageToolOwned = map[string]bool{"aspect_ratio": true, "size": true, "n": tr
 // seed is typed here because OpenRouter reports it as a bare
 // {"type":"boolean"} support marker while the request takes an integer.
 var seed = valueobject.MediaOptionDescriptor{
-	Key: "seed", Label: "Seed", Kind: valueobject.MediaOptionInteger, Min: ptr(0), Max: ptr(4294967295),
+	Key: "seed", Label: "Seed", Kind: valueobject.MediaOptionInteger, Min: new(float64(0)), Max: new(float64(4294967295)),
 	Description: "Repeats a result for the same prompt where the provider supports it.",
 }
 
@@ -389,6 +389,3 @@ func passthrough(ep *valueobject.MediaEndpoint, media enum.ModelType, id string,
 		ep.Nest = registry[i].nest
 	}
 }
-
-//go:fix inline
-func ptr(v float64) *float64 { return new(v) }

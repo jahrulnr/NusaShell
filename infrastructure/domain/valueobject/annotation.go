@@ -136,7 +136,9 @@ func AnnotationNote(anns []Annotation) string {
 			marker = next
 		}
 		used[marker] = true
-		b.WriteString("\n[" + strconv.Itoa(marker) + "] ")
+		b.WriteString("\n[")
+		b.WriteString(strconv.Itoa(marker))
+		b.WriteString("] ")
 		comment := strings.TrimSpace(an.Comment)
 		noShot := ""
 		if !an.Screenshot {
@@ -155,36 +157,50 @@ func AnnotationNote(anns []Annotation) string {
 				fmt.Fprintf(&b, " %.0f×%.0f px at %.0f,%.0f", d.Rect.Width, d.Rect.Height, d.Rect.X, d.Rect.Y)
 			}
 			if title := trunc(d.Title, 80); title != "" {
-				b.WriteString(" \"" + title + "\"")
+				b.WriteString(" \"")
+				b.WriteString(title)
+				b.WriteString("\"")
 			}
 			if u := trunc(d.PageURL, 300); u != "" {
-				b.WriteString(" — " + u)
+				b.WriteString(" — ")
+				b.WriteString(u)
 			}
 			b.WriteString(noShot)
 			if comment != "" {
-				b.WriteString("\n    Comment: " + comment)
+				b.WriteString("\n    Comment: ")
+				b.WriteString(comment)
 			}
 			if viewport != "" {
-				b.WriteString("\n    Viewport: " + strings.TrimPrefix(viewport, "viewport "))
+				b.WriteString("\n    Viewport: ")
+				b.WriteString(strings.TrimPrefix(viewport, "viewport "))
 			}
 			continue
 		}
-		b.WriteString("<" + trunc(d.TagName, 40) + ">")
+		b.WriteString("<")
+		b.WriteString(trunc(d.TagName, 40))
+		b.WriteString(">")
 		if label := trunc(d.Label(), 80); label != "" {
-			b.WriteString(" \"" + label + "\"")
+			b.WriteString(" \"")
+			b.WriteString(label)
+			b.WriteString("\"")
 		}
 		if sel := trunc(codeSafe(d.Selector), 240); sel != "" {
-			b.WriteString(" — selector `" + sel + "`")
+			b.WriteString(" — selector `")
+			b.WriteString(sel)
+			b.WriteString("`")
 		}
 		if u := trunc(d.PageURL, 300); u != "" {
-			b.WriteString(" — " + u)
+			b.WriteString(" — ")
+			b.WriteString(u)
 		}
 		b.WriteString(noShot)
 		if comment != "" {
-			b.WriteString("\n    Comment: " + comment)
+			b.WriteString("\n    Comment: ")
+			b.WriteString(comment)
 		}
 		if nearby := trunc(d.NearbyText, 300); nearby != "" {
-			b.WriteString("\n    Nearby text: " + nearby)
+			b.WriteString("\n    Nearby text: ")
+			b.WriteString(nearby)
 		}
 		if viewport != "" {
 			fmt.Fprintf(&b, "\n    Layout: %.0f,%.0f %.0f×%.0f px · picked at %.0f,%.0f · %s",

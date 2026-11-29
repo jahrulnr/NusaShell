@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-//go:fix inline
-func f(v float64) *float64 { return new(v) }
-
 func TestNewMediaOptionsKeepsScalarsAndRefusesTheRest(t *testing.T) {
 	o, err := NewMediaOptions("google-vertex/us", map[string]any{"quality": "high", "seed": 7, "transparent": false},
 		map[string]map[string]any{"openai": {"moderation": "low"}, "seed": {}})
@@ -69,10 +66,10 @@ func TestDescriptorCheck(t *testing.T) {
 		"enum non-string":  {d: MediaOptionDescriptor{Kind: MediaOptionEnum, Values: []string{"1"}}, v: 1.0, bad: true},
 		"bool false":       {d: MediaOptionDescriptor{Kind: MediaOptionBoolean}, v: false},
 		"bool as string":   {d: MediaOptionDescriptor{Kind: MediaOptionBoolean}, v: "false", bad: true},
-		"integer in range": {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Min: f(0), Max: f(100)}, v: 0.0},
+		"integer in range": {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Min: new(float64(0)), Max: new(float64(100))}, v: 0.0},
 		"integer fraction": {d: MediaOptionDescriptor{Kind: MediaOptionInteger}, v: 1.5, bad: true},
-		"integer above":    {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Max: f(100)}, v: 101.0, bad: true},
-		"number fraction":  {d: MediaOptionDescriptor{Kind: MediaOptionNumber, Min: new(1.5), Max: f(3)}, v: 2.25},
+		"integer above":    {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Max: new(float64(100))}, v: 101.0, bad: true},
+		"number fraction":  {d: MediaOptionDescriptor{Kind: MediaOptionNumber, Min: new(1.5), Max: new(float64(3))}, v: 2.25},
 		"string limit":     {d: MediaOptionDescriptor{Kind: MediaOptionString, MaxLength: 3}, v: "abcd", bad: true},
 		"unknown kind":     {d: MediaOptionDescriptor{Kind: "object"}, v: "x", bad: true},
 	} {
@@ -87,7 +84,7 @@ func TestDescriptorCheck(t *testing.T) {
 var (
 	moderation = MediaOptionDescriptor{Key: "moderation", Kind: MediaOptionEnum, Values: []string{"auto", "low"}}
 	quality    = MediaOptionDescriptor{Key: "quality", Kind: MediaOptionEnum, Values: []string{"auto", "low", "high"}}
-	compress   = MediaOptionDescriptor{Key: "output_compression", Kind: MediaOptionInteger, Min: f(0), Max: f(100)}
+	compress   = MediaOptionDescriptor{Key: "output_compression", Kind: MediaOptionInteger, Min: new(float64(0)), Max: new(float64(100))}
 )
 
 func caps() MediaCapabilities {
@@ -97,7 +94,7 @@ func caps() MediaCapabilities {
 			Unavailable:     []UnavailableMediaOption{{Key: "complexity", Reason: "has no verified type"}}},
 		{Slug: "azure", Tag: "azure", Options: []MediaOptionDescriptor{
 			{Key: "quality", Kind: MediaOptionEnum, Values: []string{"high", "auto"}},
-			{Key: "output_compression", Kind: MediaOptionInteger, Min: f(10), Max: f(90)},
+			{Key: "output_compression", Kind: MediaOptionInteger, Min: new(float64(10)), Max: new(float64(90))},
 		}},
 		{Slug: "google-vertex/us", Tag: "", Name: "unpinnable"},
 	}}

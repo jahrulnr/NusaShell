@@ -49,7 +49,7 @@ var catalog = []directOption{
 		Key: "output_format", Label: "Output format", Kind: valueobject.MediaOptionEnum, Values: []string{"png", "jpeg", "webp"},
 	}},
 	{host: enum.OpenAI, media: enum.ModelTypeImage, models: gptImage, option: valueobject.MediaOptionDescriptor{
-		Key: "output_compression", Label: "Output compression", Kind: valueobject.MediaOptionInteger, Min: ptr(0), Max: ptr(100),
+		Key: "output_compression", Label: "Output compression", Kind: valueobject.MediaOptionInteger, Min: new(float64(0)), Max: new(float64(100)),
 		Description: "Applies to JPEG and WebP output.",
 	}},
 
