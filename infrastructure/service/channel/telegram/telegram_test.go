@@ -175,6 +175,81 @@ func tgUpd(id int64, chat tgChat, from int64, text string) tgUpdate {
 	return tgUpdate{UpdateID: id, Message: &tgMessage{MessageID: id, Chat: chat, From: &tgUser{ID: from, FirstName: "Ana"}, Date: time.Now().Unix(), Text: text}}
 }
 
+// overlappingSettings holds the first settings write until the concurrent
+// writer has had its chance to read the same old document.
+type overlappingSettings struct {
+	inner interface {
+		Get(context.Context, string) (json.RawMessage, error)
+		Put(context.Context, string, json.RawMessage) error
+	}
+	mu           sync.Mutex
+	puts         int
+	firstPut     chan struct{}
+	releaseFirst chan struct{}
+}
+
+func newOverlappingSettings(inner interface {
+	Get(context.Context, string) (json.RawMessage, error)
+	Put(context.Context, string, json.RawMessage) error
+}) *overlappingSettings {
+	return &overlappingSettings{inner: inner, firstPut: make(chan struct{}), releaseFirst: make(chan struct{})}
+}
+
+func (s *overlappingSettings) Get(ctx context.Context, channel string) (json.RawMessage, error) {
+	return s.inner.Get(ctx, channel)
+}
+
+func (s *overlappingSettings) Put(ctx context.Context, channel string, doc json.RawMessage) error {
+	s.mu.Lock()
+	s.puts++
+	first := s.puts == 1
+	if first {
+		close(s.firstPut)
+	}
+	s.mu.Unlock()
+	if first {
+		<-s.releaseFirst
+	}
+	return s.inner.Put(ctx, channel, doc)
+}
+
+func TestConcurrentSettingsUpdatesKeepBothFields(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, err := store.Open(ctx, filepath.Join(dir, "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	secrets, err := reposecret.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secrets.Close()
+	repo := repochannel.New(db)
+	gated := newOverlappingSettings(repo)
+	ch := New(gated, secrets, nil)
+	errs := make(chan error, 2)
+	go func() { errs <- ch.UpdateSettings(ctx, json.RawMessage(`{"ownerUserId":"99"}`)) }()
+	select {
+	case <-gated.firstPut:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first update never reached its write")
+	}
+	go func() { errs <- ch.UpdateSettings(ctx, json.RawMessage(`{"groupPolicy":"all"}`)) }()
+	time.Sleep(100 * time.Millisecond)
+	close(gated.releaseFirst)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, _ := ch.Settings(ctx)
+	if !strings.Contains(string(raw), `"ownerUserId":"99"`) || !strings.Contains(string(raw), `"groupPolicy":"all"`) {
+		t.Fatalf("settings after concurrent updates = %s; want ownerUserId 99 and groupPolicy all", raw)
+	}
+}
+
 func TestTelegramGatesAndReplies(t *testing.T) {
 	ctx := t.Context()
 	api := &botAPI{}
@@ -251,7 +326,29 @@ func TestTelegramGatesAndReplies(t *testing.T) {
 	if raw, _ = ch.Settings(ctx); !strings.Contains(string(raw), `"allowedUserIds":["43"]`) || !strings.Contains(string(raw), `"allowedGroupIds":[]`) {
 		t.Fatalf("after add/remove: %s", raw)
 	}
-	for _, bad := range []string{`{"addUserIds":["@someone"]}`, `{"addGroupIds":["100"]}`, `{"groupPolicy":"never"}`} {
+	// The owner is known by user id: always let in, and marked as the
+	// owner's; an allowlisted sender is let in unmarked.
+	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"ownerUserId":" 99 "}`)); err != nil {
+		t.Fatal(err)
+	}
+	api.mu.Lock()
+	api.queue = []tgUpdate{
+		tgUpd(5, tgChat{ID: 99, Type: "private"}, 99, "from the owner"),
+		tgUpd(6, tgChat{ID: 43, Type: "private"}, 43, "from a colleague"),
+	}
+	api.mu.Unlock()
+	waitFor(t, func() bool { return len(in.messages()) == 4 })
+	got = in.messages()
+	if got[0].FromOwner || got[1].FromOwner || !got[2].FromOwner || got[2].Text != "from the owner" || got[3].FromOwner {
+		t.Fatalf("owner marks = %v %v %v %v; want only the owner's message marked", got[0].FromOwner, got[1].FromOwner, got[2].FromOwner, got[3].FromOwner)
+	}
+	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"ownerUserId":""}`)); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ = ch.Settings(ctx); !strings.Contains(string(raw), `"ownerUserId":""`) {
+		t.Fatalf("owner after clear: %s", raw)
+	}
+	for _, bad := range []string{`{"addUserIds":["@someone"]}`, `{"addGroupIds":["100"]}`, `{"groupPolicy":"never"}`, `{"ownerUserId":"@me"}`, `{"ownerUserId":"*"}`} {
 		if err := ch.UpdateSettings(ctx, json.RawMessage(bad)); err == nil {
 			t.Fatalf("%s must be refused", bad)
 		}

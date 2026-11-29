@@ -49,6 +49,7 @@ type BossDelivery struct {
 	Chat      valueobject.ChatRef `json:"-"`
 	Display   string              `json:"display"`
 	State     string              `json:"state"`
+	Urgent    bool                `json:"urgent,omitempty"`
 	Attempts  int                 `json:"attempts"`
 	Reason    string              `json:"reason,omitempty"`
 	CreatedAt time.Time           `json:"createdAt"`

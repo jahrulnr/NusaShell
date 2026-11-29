@@ -434,8 +434,26 @@ function HonestyCard({ room }) {
   </div>`;
 }
 
-function FailedCard({ room }) {
+export function FailedCard({ room }) {
   const f = room.failed;
+  // The missing stored agent (B-144) is its own card, triggered by the code
+  // alone: the sentence is the design's, there is no Retry on the dead
+  // binding, and nothing falls back to a provider. "Choose an agent" opens the
+  // picker the composer already has.
+  if (f.code === 'agent_unavailable') {
+    return html`<div role="alert" data-agent-gone class="rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-[13px]">
+      <div class="flex items-start gap-2.5">
+        <${Icon} name="alert" class="text-bad mt-0.5" />
+        <div class="flex-1 min-w-0">
+          <div class="font-medium break-words">This room's agent is gone. Your message did not reach an agent, and no model stands in for it.</div>
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 mt-2">
+        <${Button} kind="ghost" onClick=${() => { room.failed = null; emit(); }}>Dismiss</${Button}>
+        <${Button} onClick=${() => { room.pickAgents = true; emit(); }}>Choose an agent</${Button}>
+      </div>
+    </div>`;
+  }
   // What a retry would send again: the prompt still waiting for an answer.
   const prompt = waitingPrompt(room);
   // What the provider said is the explanation; the status and machine code
@@ -619,6 +637,12 @@ export function Transcript({ room, scroller }) {
     }
   };
 
+  // waitingPrompt gates the ordinary failure card, because a Retry needs a
+  // prompt the room has not answered. The missing-agent card (B-144) is not a
+  // retry and has nothing to resend: the send was refused before a line was
+  // written, so a room with history and no waiting prompt is exactly the state
+  // it must explain. That code alone bypasses the gate; every other failure
+  // keeps it.
   const empty = !hist.length && !r.live && !r.pendingOpen;
   return html`<div class="flex flex-col gap-4 py-6">
     ${r.hist.more && html`<div ref=${sentinel} aria-busy=${r.hist.loadingEarlier ? 'true' : 'false'} aria-label="Earlier messages">
@@ -642,6 +666,6 @@ export function Transcript({ room, scroller }) {
     ${liveGroups.map((it, i) => withCopy(liveEnds)(it, i, !r.live.terminal && i === liveGroups.length - 1))}
     ${(r.live && !r.live.terminal) || r.pendingOpen || r.settling ? html`<${Status} room=${r} />` : null}
     ${typeof r.agentTime === 'number' && !r.live && r.info?.runtime === 'agent' && html`<p class="text-xs text-faint">Agent time ${r.agentTime}s</p>`}
-    ${honestyCard(r) ? html`<${HonestyCard} room=${r} />` : r.failed && !r.failed.agentClass && !isBusy(r) && (waitingPrompt(r) || !r.messages.length) && html`<${FailedCard} room=${r} />`}
+    ${honestyCard(r) ? html`<${HonestyCard} room=${r} />` : r.failed && !r.failed.agentClass && !isBusy(r) && (r.failed.code === 'agent_unavailable' || waitingPrompt(r) || !r.messages.length) && html`<${FailedCard} room=${r} />`}
   </div>`;
 }

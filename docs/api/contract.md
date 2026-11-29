@@ -263,7 +263,7 @@ Full schemas, typed errors, and examples live in
 | `GET /api/conversations/{id}/view` · `PUT /api/conversations/{id}/view` · `GET /api/view` · `PUT /api/view` | What the owner left in a thread's view — the WebUI's own JSON object (the unsent draft, its references, quotes and ready attachments, the side pane, the browser's last page) — kept so a reload or another device opens the thread as it was; `/api/view` is the composer of a thread not started yet. `GET` answers `{ "view": { document, updatedAt } }` (`{}` and `0` when nothing is kept); `PUT` takes `{document}`, replaces it (`{}` forgets it), and answers the same. Not an object `400`; over 256 KB `413`; a thread that does not exist `404`. Deleting the thread deletes its view. |
 | `GET /api/conversations/{id}/links` · `DELETE /api/conversations/{id}/links?chat={key}` | Chats linked to the room — `{ "data": [{ "key", "channel", "chatId", "thread", "display", "group", "since" }] }` — and unlinking one by its `key` (`204`). |
 | `GET /api/channels` | Channel statuses — `{ "data": [{ name, label, enabled, connected, state, detail, account, hasQr, blocked: [{senderId, chatId, name, group, at}], updatedAt }] }`. |
-| `GET /api/channels/{name}/settings` · `PUT /api/channels/{name}/settings` | The channel's settings document (allowlists, group policy; WhatsApp also `retentionDays`, `sendPacing`, `queueCap`; secrets show only as `tokenSet`). `PUT` changes the fields given and answers the stored document; `addNumbers`/`removeNumbers`/`addGroups`/`removeGroups` (WhatsApp) and `addUserIds`/`removeUserIds`/`addGroupIds`/`removeGroupIds` (Telegram) change a list in place, and an entry that is not a valid id is `400`; Telegram's `token` is tri-state write-only (absent keeps, `""` deletes, a value replaces). Unknown channel `404`. |
+| `GET /api/channels/{name}/settings` · `PUT /api/channels/{name}/settings` | The channel's settings document (allowlists, group policy; WhatsApp also `retentionDays`, `sendPacing`, `queueCap`, and `ownerNumber` — the sender number configured as the owner's, `""` for none; Telegram has the same as `ownerUserId`, a user id; owner identity, admission, and validation are under [Channel owner identity](#channel-owner-identity); secrets show only as `tokenSet`). `PUT` changes the fields given and answers the stored document; `addNumbers`/`removeNumbers`/`addGroups`/`removeGroups` (WhatsApp) and `addUserIds`/`removeUserIds`/`addGroupIds`/`removeGroupIds` (Telegram) change a list in place, and an entry that is not a valid id is `400`; Telegram's `token` is tri-state write-only (absent keeps, `""` deletes, a value replaces). Unknown channel `404`. |
 | `POST /api/channels/{name}/connect` · `…/disconnect` · `…/logout` | Start pairing or reconnect, drop the connection, or forget the account (WhatsApp unpairs the device; Telegram deletes the token). Answers the channel status; a refused action is `400`. |
 | `GET /api/channels/{name}/qr` | The current WhatsApp pairing QR as `image/png` (`Cache-Control: no-store`); `404` when none is pending. |
 | `GET /api/channels/{name}/groups` | Groups the WhatsApp account is in, for the allowlist picker; `404` for channels without groups. |
@@ -283,6 +283,7 @@ Full schemas, typed errors, and examples live in
 | `POST /api/automations/{id}/test` | Sends a test message to the automation's result chat. `204`; `400` when it has none, `503` when channels are unavailable. |
 | `GET /api/notifications` | Desktop notifications on the server's machine — `{ enabled, available, backend, reason? }`; `reason` says why they cannot show (for example a headless host). |
 | `POST /api/notifications/test` | Shows a test notification whatever `notifications.desktop` says. `204`; `409` when unavailable, `502` when the backend failed. |
+| `GET /api/profile` · `PUT /api/profile` | The owner's profile — `{user, soul, dir, clipped[], maxBytes}`: `user.md` (who the owner is) and `soul.md` (the assistant they want), kept beside the config file. `PUT` changes the fields given (absent keeps, `""` empties and removes the file); text is trimmed, and one over `maxBytes` (8 KiB) is `400`. See [Owner profile](#owner-profile). |
 | `GET /api/boss` | NusaBoss status — `BossStatus`: `conversationId`, `workspace`, optional `workspaceError`, `heartbeat{on,interval,lastAt?,lastOutcome?,lastError?,nextAt?}`, `incidents[]`, `deliveries[]`, `sources[]`. See [NusaBoss](#nusaboss). |
 | `POST /api/boss/heartbeat` | Run one heartbeat now ("Check now"). Answers `{delivery, status}` with `delivery` `turn` or `dropped` (busy — never queued) and the status after the tick. |
 | `POST /api/boss/events` | Report a system event (or close one with `resolved: true`). Body `{key?, source?, severity?, title?, body?, resolved?}`. `200 {delivery:"resolved"}` when closed; `202 {delivery}` with `turn`, `steer`, `after_prompt`, `queued`, or `coalesced` when accepted. |
@@ -521,6 +522,7 @@ successful non-2xx and has no body.)
 | `status` | `code` | Meaning |
 |---|---|---|
 | 400 | `invalid_argument` | Malformed id, unknown enum, negative token count, non-user edit target, unknown command name or stray command arguments, unknown setting key, `null` value, … |
+| 400 | `agent_unavailable` | A turn in an agent room cannot start because the room's agent binding does not resolve to a live agent — the agent may once have existed and been removed, or the id may never have named one. Not a credential, quota, process, or provider failure. |
 | 400 | `nothing_to_compact` | The room has no new foldable history (or none at all). |
 | 400 | `nothing_to_clear` | The room is already empty. |
 | 400 | `nothing_to_fork` | The room has nothing to copy. |
@@ -547,6 +549,19 @@ successful non-2xx and has no body.)
 | 502 | `upstream_error` | The provider call failed at the wire. |
 | 503 | `unavailable` | The application is shutting down. |
 | 504 | `upstream_timeout` | The provider did not answer inside its deadline. |
+
+`agent_unavailable` is only for an agent binding that cannot resolve to a
+live agent at turn execution: the stored agent may once have existed and been
+removed, or the id may never have named an agent. Clients do not need to
+distinguish those cases because the owner's action is the same — choose
+another agent. It must not be used when the agent process or provider call
+fails (`upstream_error` / `upstream_timeout`), when the agent's sign-in is
+refused (`agent_credential`), or when quota or billing is exhausted
+(`quota_exhausted`). A client that receives it in `turn.failed` renders the
+room's agent-unavailable recovery card — choose a live agent — from the code
+alone: it does not parse `message`, does not retry the same binding, and
+does not fall back to a provider. The room stays `runtime: "agent"` until
+the owner rebinds it.
 
 Upstream provider statuses pass through `apperror` and surface mapped to
 this table — a provider `413` stays `413`, a provider `429` keeps status
@@ -625,6 +640,51 @@ shape in brief:
 - Disconnecting the socket never aborts a turn — sends run under a
   server-scoped context, and `userMessagePersisted` tells the truth
   about whether the user line committed.
+
+## Channel owner identity
+
+WhatsApp `ownerNumber` and Telegram `ownerUserId` name the sender identity
+the owner writes from. They do not name the account or bot paired with
+NusaShell. In particular, WhatsApp `ownerNumber` is the sender phone number
+the owner messages from, not the phone number of the WhatsApp account paired
+with NusaShell; if that paired account is the owner's own account, the
+messages arrive as `IsFromMe` and are dropped before owner recognition, so
+self-chat is unsupported and there is no warning.
+
+**Owner marker boundary.** `[This message comes from the owner]` means the
+message arrived from the configured owner sender identity (`ownerNumber` or
+`ownerUserId`). The marker is text inside the message body, not
+authentication and not a security boundary: body text can be typed by another
+sender, so clients must use it as a label only, never as proof for a
+security-sensitive decision. Non-owner text that
+copies the marker is neutralized before the body is built; even so, that is
+resistance to the trivial byte-identical forgery, not authentication. A
+structured envelope that carries owner provenance outside the body is
+deliberately deferred; until then the marker is a convenience label only.
+
+**Admission matrix.** An owner message always passes the sender allowlist;
+in a group, when group policy passes it, it also passes the group allowlist.
+It does not bypass group policy itself or message age. The group policies are
+`disabled`, `mention`, and `all`; for ordinary messages under `mention`, an
+@mention, a reply to the bot/account, or a `/command` is the trigger.
+
+| Message from the configured owner | Outcome |
+|---|---|
+| Fresh direct/private message | Admitted even when the owner is not in the sender allowlist. |
+| Fresh group message, policy `all` | Admitted even when neither the owner nor the group is listed. |
+| Fresh group message, policy `mention`, with an @mention, reply, or `/command` trigger | Admitted even when neither the owner nor the group is listed. |
+| Group message, policy `mention`, without that trigger | Rejected before the allowlists. |
+| Group message, policy `disabled` | Rejected before the allowlists. |
+| Timestamped message older than two hours | Rejected regardless of owner identity. |
+
+**WhatsApp owner number form and matching.** `ownerNumber` is stored as
+digits with country code: **8–15 digits, no leading zero**. `+`, spaces, and
+hyphens are stripped when stored. Every other shape is rejected `400` with a
+message naming the expected form — `0812…` is rejected, not stored and then
+displayed as `+0812…` — and `""` clears the setting. The stored number is
+compared only with a phone-number sender identity (`@s.whatsapp.net`,
+including a LID resolved back to its phone number); raw LID digits never
+match it.
 
 ## Read-only model list
 
@@ -745,8 +805,10 @@ chip must not look like a live catalog entry: show the stored ids as
 unavailable. When `bindingFallback` is present, the chip may say that send
 will use that role's binding. Recovery is the ordinary pick path (select a
 live agent or provider+model → pending / PATCH) — one selection rebinds;
-there is no separate "restore" route. When status is `missing_agent` or
-preview is absent, send fails with today's error until the owner rebinds.
+there is no separate "restore" route. When status is `missing_agent`, send
+fails with `400` `agent_unavailable` until the owner rebinds. When
+`bindingFallback` is absent for a missing provider or model, send still
+hard-fails rather than inventing a runtime switch.
 
 Per-turn fallback does not rewrite the room row; only an owner pick does.
 
@@ -860,6 +922,29 @@ The parent call's `output` is the final report. The card does not replace it. A 
 
 The success path is `acp.subagent.success` `true` once the turn has finished. The incomplete path is a finished turn whose run has no success `true`: not failed, and not still running. A completion with `success` false has not been captured, so it is not a specified state — the client uses the incomplete path and does not draw a failed card. Depth of 2 or more renders flat, one card per `parentAgentId`, not a tree.
 
+## Owner profile
+
+`user.md` and `soul.md` live beside the config file (`nusashell config
+path`), edited in Settings → Profile, through `PUT /api/profile`, or by
+hand. Only the owner changes them; no assistant turn does.
+
+Every thread reads them. A harness turn carries them as the system-only
+`owner` hydration record — the machine's time zone, then `soul.md` and
+`user.md` — written before a provider call and again only when the text
+changes or a fold sealed the previous one. An agent session gets the same
+text as a block ahead of its first prompt and again only after a change;
+the session counts it read only once the agent answers that prompt, so a
+prompt that fails or is refused as busy leaves it owed. A slash command
+carries none of it. A file over 8 KiB edited by hand is cut there for every
+thread, and the record says so.
+
+`PUT /api/profile` writes only the files it names: an absent field leaves its
+file untouched — even one past 8 KiB — and a file whose text already matches
+is not rewritten. Each file is replaced on its own, so concurrent edits of
+different files both stand. `GET` answers each file whole, as the file holds
+it, with outer whitespace trimmed, and names the ones past the limit in
+`clipped`.
+
 ## NusaBoss
 
 NusaBoss is the one permanent resident assistant. Boot ensures exactly one
@@ -880,14 +965,17 @@ second resident; `Ensure` demotes duplicates.
   `lastError` / `nextAt`.
 - `incidents[]` — open incidents (`key`, `source`, `severity`, `title`,
   `since`, `lastSeen`, `count`), kept across restarts. Sources include
-  `disk`, `crash` (host crash log), and `nusashell` (previous process
-  exited without shutting down). A silent hour (or two heartbeat
-  intervals, if longer) without a refreshed sample closes an incident.
+  `disk`, `crash` (host crash log), `nusashell` (previous process
+  exited without shutting down), `threads` (`runtime.failing.provider.<id>`
+  / `runtime.failing.agent.<id>`), `automation`
+  (`automation.failing.<name>`), and `nusaboss` (`nusaboss.failing`: its
+  own event turns failed). A silent hour (or two heartbeat intervals, if
+  longer) without a refreshed sample closes an incident.
 - `deliveries[]` — recent report trips to linked chats, newest first,
   kept across restarts (see Delivery below).
 - `sources[]` — what NusaBoss watches unprompted: `name`, `kind`
-  (`disk` | `crash`), `state` (`watching` | `limited` | `unavailable`),
-  optional `detail`.
+  (`disk` | `crash` | `turns`), `state` (`watching` | `limited` |
+  `unavailable`), optional `detail`.
 
 **Heartbeat.** The first tick after start (or after a new interval) is
 one full interval from now — a restart does **not** advance the schedule;
@@ -921,11 +1009,50 @@ QA on the Linux host; do not treat them as verified.**
 A channel is available only when it can accept a send — registered but
 disconnected is **not** available. While unavailable, `pending` retries
 after **30 s**, then **60 s**, then **5 m**, at most **three** retries,
-within **10 minutes** of the report; a restart resumes pending work still
-inside that window. Exhausting the ladder yields `failed`. `sending` is
-an in-flight attempt; a process death mid-send restores as `unknown`.
+within **10 minutes** of the report. The waits are minima, not exact send
+times: due records are checked when the delivery worker wakes and on the
+one-minute loop tick. A restart resumes pending work still inside that
+window. Exhausting the ladder yields `failed`. `sending` is an in-flight
+attempt; a process death mid-send restores as `unknown`.
 `unknown` means the send errored or may have arrived — **never replayed**.
 No linked chat means no delivery job; the report stays in the room.
+
+**Shutdown and report durability.** Shutdown waits for transport turns to
+seal and then for ordered finished-turn listeners inside one 2-second turn
+budget. A listener call still queued when that budget ends is dropped. Once
+NusaBoss's finished-turn hook runs, it first writes each chat delivery as
+`pending` in `boss/state.json` and only then wakes the delivery worker; it
+never blocks the hook on a chat send. A send already in flight can be cut
+off and restores as `unknown`, so it is never replayed. Pending records are
+retried on the next start inside the same delivery window; one older than
+**10 minutes** restores as `failed`. At most **50** terminal
+(`sent`/`failed`/`unknown`) delivery records are kept; past that the
+oldest terminal records are dropped. `pending` and `sending` records are
+never evicted: they remain until the send resolves, the retry or age rules
+fail them, or newer reports supersede them. A pending record older than
+**10 minutes** becomes `failed` for age. When one chat has more than **10**
+routine reports still `pending`, the oldest excess records become `failed`
+with reason `"superseded by newer reports"`; urgent reports are exempt, so
+routine reports never supersede them. The superseded record stays visible in Status
+as `failed`; there is no separate superseded wire state, and the reason
+means the per-chat pending capacity went to newer reports, not that the
+report expired. Thus shutdown can lose a hook call that never ran, but it
+does not lose a delivery record that the hook had written.
+
+**When NusaBoss itself fails.** A failed event turn of the resident room
+— or an event that never became one (no model bound, a turn refused
+before it opened) — is reported by the harness, not a model: a fixed
+message through the same desktop alert and chat delivery, anchored on the
+event's line (`messageId`) when it has one. An urgent event is reported
+every time; routine ones once, at the third failure in a row. The owner's
+stop, a restart, and a caller going away are not failures. The count is
+the `nusaboss.failing` incident; the first event turn that succeeds closes
+it and, when a failure was reported, says NusaBoss works again.
+
+**Failing turns elsewhere.** A runtime (provider or agent) whose turns
+fail three times in a row in any other room, or an automation that fails
+three runs in a row, is a routine event for NusaBoss — coalesced into its
+incident, closed by the next success. Stops are not counted.
 
 ## Skills wire
 

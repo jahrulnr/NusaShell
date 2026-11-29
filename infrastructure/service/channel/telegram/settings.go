@@ -21,6 +21,10 @@ type Settings struct {
 	AllowedUserIDs []string `json:"allowedUserIds"`
 	// AllowedGroupIDs are group chat ids (negative numbers).
 	AllowedGroupIDs []string `json:"allowedGroupIds"`
+	// OwnerUserID is the owner's own Telegram user id; empty names no
+	// owner. A message from it is marked as the owner's, and it is always
+	// allowed.
+	OwnerUserID string `json:"ownerUserId"`
 	// GroupPolicy is when the bot answers in a group: disabled, mention
 	// (an @mention, a reply to the bot, or a /command), or all.
 	GroupPolicy string `json:"groupPolicy"`
@@ -40,6 +44,7 @@ type update struct {
 	Enabled         *bool     `json:"enabled"`
 	AllowedUserIDs  *[]string `json:"allowedUserIds"`
 	AllowedGroupIDs *[]string `json:"allowedGroupIds"`
+	OwnerUserID     *string   `json:"ownerUserId"`
 	AddUserIDs      []string  `json:"addUserIds"`
 	RemoveUserIDs   []string  `json:"removeUserIds"`
 	AddGroupIDs     []string  `json:"addGroupIds"`
@@ -72,8 +77,13 @@ func (s *Settings) normalize() error {
 	if s.AllowedUserIDs, err = normalizeIDs(s.AllowedUserIDs, userIDRe, true, "a Telegram user id (digits)"); err != nil {
 		return err
 	}
-	s.AllowedGroupIDs, err = normalizeIDs(s.AllowedGroupIDs, groupIDRe, false, "a Telegram group id (a negative number)")
-	return err
+	if s.AllowedGroupIDs, err = normalizeIDs(s.AllowedGroupIDs, groupIDRe, false, "a Telegram group id (a negative number)"); err != nil {
+		return err
+	}
+	if s.OwnerUserID = strings.TrimSpace(s.OwnerUserID); s.OwnerUserID != "" && !userIDRe.MatchString(s.OwnerUserID) {
+		return fmt.Errorf("owner %q is not a Telegram user id (digits)", s.OwnerUserID)
+	}
+	return nil
 }
 
 func normalizeIDs(in []string, re *regexp.Regexp, wildcard bool, what string) ([]string, error) {
@@ -100,10 +110,19 @@ func (s Settings) validate() error {
 	return nil
 }
 
+// owns reports whether the sender is the owner.
+func (s Settings) owns(senderID string) bool {
+	return s.OwnerUserID != "" && senderID == s.OwnerUserID
+}
+
 // allows reports whether a sender in a chat passes the allowlist. Empty
-// lists allow nobody: an unfinished setup stays silent instead of public.
-// A group entry matches only that group chat.
+// lists allow nobody — except the owner, who is always allowed: an
+// unfinished setup stays silent instead of public. A group entry matches
+// only that group chat.
 func (s Settings) allows(senderID, chatID string) bool {
+	if s.owns(senderID) {
+		return true
+	}
 	for _, id := range s.AllowedUserIDs {
 		if id == "*" || id == senderID {
 			return true
@@ -175,6 +194,8 @@ func (c *Channel) UpdateSettings(ctx context.Context, raw json.RawMessage) error
 	if err := dec.Decode(&u); err != nil {
 		return apperror.New(400, "invalid Telegram settings", err)
 	}
+	c.settingsMu.Lock()
+	defer c.settingsMu.Unlock()
 	c.mu.Lock()
 	next := c.cfg
 	c.mu.Unlock()
@@ -189,6 +210,9 @@ func (c *Channel) UpdateSettings(ctx context.Context, raw json.RawMessage) error
 	}
 	if u.GroupPolicy != nil {
 		next.GroupPolicy = *u.GroupPolicy
+	}
+	if u.OwnerUserID != nil {
+		next.OwnerUserID = *u.OwnerUserID
 	}
 	next.AllowedUserIDs = append(slices.Clone(next.AllowedUserIDs), u.AddUserIDs...)
 	next.AllowedGroupIDs = append(slices.Clone(next.AllowedGroupIDs), u.AddGroupIDs...)

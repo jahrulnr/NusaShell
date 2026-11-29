@@ -16,6 +16,7 @@ import (
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	appmedia "github.com/jahrulnr/nusashell/application/media"
 	appmemory "github.com/jahrulnr/nusashell/application/memory"
+	appprofile "github.com/jahrulnr/nusashell/application/profile"
 	appproject "github.com/jahrulnr/nusashell/application/project"
 	"github.com/jahrulnr/nusashell/application/setting"
 	appwebsearch "github.com/jahrulnr/nusashell/application/websearch"
@@ -35,6 +36,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/repository/mediadescription"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
 	repopick "github.com/jahrulnr/nusashell/infrastructure/repository/pick"
+	repoprofile "github.com/jahrulnr/nusashell/infrastructure/repository/profile"
 	repoproject "github.com/jahrulnr/nusashell/infrastructure/repository/project"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 	reporuntime "github.com/jahrulnr/nusashell/infrastructure/repository/runtime"
@@ -61,6 +63,7 @@ import (
 	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
 	toolmedia "github.com/jahrulnr/nusashell/infrastructure/service/tool/media"
 	toolmemory "github.com/jahrulnr/nusashell/infrastructure/service/tool/memory"
+	toolowner "github.com/jahrulnr/nusashell/infrastructure/service/tool/owner"
 	toolplan "github.com/jahrulnr/nusashell/infrastructure/service/tool/plan"
 	toolproject "github.com/jahrulnr/nusashell/infrastructure/service/tool/project"
 	toolskill "github.com/jahrulnr/nusashell/infrastructure/service/tool/skill"
@@ -69,6 +72,7 @@ import (
 	toolweb "github.com/jahrulnr/nusashell/infrastructure/service/tool/web"
 	toolworkspace "github.com/jahrulnr/nusashell/infrastructure/service/tool/workspace"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"github.com/jahrulnr/nusashell/migration"
 	"github.com/jahrulnr/searchwire"
 )
@@ -80,12 +84,14 @@ import (
 // come from admin.LoadBoot.
 type engine struct {
 	conversations *appconversation.ConversationApp
-	convs         drepo.Conversation
-	agents        *appagent.AgentApp
-	agentRuntime  dservice.AgentRuntime
-	projects      *appproject.ProjectApp
-	projectRepo   drepo.Project
-	auth          *appauth.AuthApp
+	// profile is the owner's user.md and soul.md.
+	profile      *appprofile.App
+	convs        drepo.Conversation
+	agents       *appagent.AgentApp
+	agentRuntime dservice.AgentRuntime
+	projects     *appproject.ProjectApp
+	projectRepo  drepo.Project
+	auth         *appauth.AuthApp
 	// db is the application database; the caller closes it after the
 	// conversation app has shut down.
 	db     *sql.DB
@@ -483,6 +489,16 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		return nil, err
 	}
 	tools[memoryIndex.Schema().Name()] = memoryIndex
+	// The owner's user.md and soul.md live beside the config file, where
+	// they can be edited by hand too; every thread reads them as context.
+	profiles := repoprofile.New(filepath.Dir(configPath))
+	ownerRecord, err := toolowner.NewTool(profiles, system.LocalTimezone)
+	if err != nil {
+		_ = logger.Close()
+		_ = db.Close()
+		return nil, err
+	}
+	tools[ownerRecord.Schema().Name()] = ownerRecord
 	mcpTools := toolmcp.NewRegistry(toolOutputs, admin.CLIName, version, nil)
 	environments := map[enum.Environment]appjob.EnvironmentDriver{
 		enum.EnvironmentLocal: localEnvironment(workspaceRoot, workspaceStore, services, tools, mcpTools),
@@ -499,6 +515,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		BuiltinSkillsDir: builtinDir,
 		Uploads:          uploads,
 		Catalog:          agentRepo,
+		Profile:          profiles,
+		Timezone:         system.LocalTimezone,
 	})
 
 	projectRepo := repoproject.New(db)
@@ -516,6 +534,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	terminals.OnExit(conversations.OnCompletion)
 	return &engine{
 		conversations: conversations,
+		profile:       appprofile.New(profiles, profiles.Dir()),
 		convs:         convs,
 		projects:      appproject.New(projectRepo, workspaceStore, conversations),
 		projectRepo:   projectRepo,

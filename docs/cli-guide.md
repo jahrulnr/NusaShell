@@ -219,6 +219,11 @@ The client locates one config file and one data directory.
   inject into tool subprocesses, redirect where the binary looks for
   config and data, or sit on the wire the provider keys travel. The shipped
   `.env.example` contains exactly one line: `CONFIG_PATH=./data/config.json`.
+- **Owner profile** — `soul.md` (the assistant's voice and character) and
+  `user.md` (who the owner is) sit in the config file's directory, up to
+  8 KiB each, mode `0600`. Settings → Profile edits them, as does
+  `PUT /api/profile` or any editor; every thread reads the change from its
+  next message. An empty file is removed.
 - **Data directory** — `storage.dir` in the config file. The tag default
   is `./data`, relative to the working directory, which is what a checkout
   uses when its `.env` points `CONFIG_PATH` at `./data/config.json`. The
@@ -558,7 +563,16 @@ entry that is not a number, `*`, or a group id is refused by name. WhatsApp
 also takes `--read-receipts`, `--send-typing`, `--send-pacing N` (least
 seconds between two sends to one chat, 0-60), `--queue-cap N` (most
 messages waiting for one chat, 1-200), and `--retention-days N` (how long
-kept messages stay searchable; 0 keeps them).
+kept messages stay searchable; 0 keeps them). Both channels take
+`--owner`: the WhatsApp number or Telegram user id the owner writes
+**from**, whose messages reach the thread headed
+`[This message comes from the owner]` (`""` clears it). They pass the sender
+allowlist; group policy and message age still apply — see
+[the admission matrix](./api/contract.md#channel-owner-identity). For WhatsApp
+this is the sender's phone number in international form — country code, 8-15
+digits, no leading zero; `+`, spaces, and dashes are ignored. It is not the
+number of the account paired into NusaShell when those differ; self-chat with
+the paired account is not owner recognition.
 
 `send` delivers one message apart from any room: `text`, `reply`, `edit`,
 `revoke`, `reaction`, `image`/`video`/`audio`/`document`, `sticker` (WebP),

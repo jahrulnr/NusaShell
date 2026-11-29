@@ -56,6 +56,8 @@ type Inbox interface {
 }
 
 // Runner opens a turn every web tab can watch, and says whether one runs.
+// Run answers the room id once the turn was admitted; an error with an empty
+// id means no turn opened, so no finished hook will report it.
 type Runner interface {
 	Run(ctx context.Context, convID, providerID, modelID, content string, attachments []valueobject.Attachment, opts appjob.SendOptions, observe event.TurnEventHandler) (string, appconversation.SendResult, error)
 	Busy(convID string) bool
@@ -84,6 +86,10 @@ type Alerts interface {
 var retryDelays = []time.Duration{30 * time.Second, 60 * time.Second, 5 * time.Minute}
 
 const deliveryMaxAge = 10 * time.Minute
+
+// deliveryPendingPerChat bounds routine backlog, not memory: older routine
+// records become failed instead of disappearing or flooding the chat later.
+const deliveryPendingPerChat = 10
 
 // incidentStale closes an incident no sample has refreshed for this long: a
 // producer that stopped reporting a condition is taken to have seen it clear.
@@ -207,7 +213,10 @@ type App struct {
 	saveMu sync.Mutex
 	// retryMu serializes delivery attempts: a due record must not be scanned
 	// by a second caller while the first availability check runs outside mu.
-	retryMu    sync.Mutex
+	retryMu sync.Mutex
+	// wake asks the delivery worker Start runs to attempt what is due now,
+	// rather than at the next tick. It holds one signal; more coalesce.
+	wake       chan struct{}
 	mu         sync.Mutex
 	convID     string
 	wsError    string
@@ -229,6 +238,8 @@ type App struct {
 	crashTimes  map[string][]time.Time
 	crashSource Source
 	diskSource  Source
+	// streaks count consecutive failures per runtime and per automation.
+	streaks map[string]*failureStreak
 }
 
 // Route is a runtime binding: an agent, or a provider and model.
@@ -270,7 +281,8 @@ func New(d Deps) *App {
 	return &App{rooms: d.Rooms, inbox: d.Inbox, runner: d.Runner, chats: d.Chats, sender: d.Sender, alerts: d.Alerts,
 		settings: d.Settings, route: d.Route, state: d.State, crashes: d.Crashes, bootTime: d.BootTime,
 		dataDir: d.DataDir, log: log.With("component", "boss"), now: time.Now, tick: time.Minute,
-		incidents: map[string]*Incident{}, crashSeen: map[string]time.Time{}, crashTimes: map[string][]time.Time{}}
+		incidents: map[string]*Incident{}, crashSeen: map[string]time.Time{}, crashTimes: map[string][]time.Time{},
+		streaks: map[string]*failureStreak{}, wake: make(chan struct{}, 1)}
 }
 
 // ConversationID is the resident room's id, "" before Ensure ran.
@@ -397,7 +409,9 @@ func (a *App) busy(id string) bool {
 
 // Start restores the saved state and runs the loop until ctx ends: every
 // tick it rebinds the workspace, samples the disk, reads the host crash log,
-// retries deliveries, and fires the heartbeat when it is due.
+// retries deliveries, and fires the heartbeat when it is due. Beside it runs
+// the delivery worker: a report only records its deliveries and wakes it, so
+// no caller — a finished-turn hook least of all — waits on a chat send.
 func (a *App) Start(ctx context.Context) {
 	a.restore(ctx)
 	go func() {
@@ -412,6 +426,24 @@ func (a *App) Start(ctx context.Context) {
 			}
 		}
 	}()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-a.wake:
+				a.retryDeliveries(ctx)
+			}
+		}
+	}()
+}
+
+// wakeDeliveries asks the delivery worker for an attempt now; it never waits.
+func (a *App) wakeDeliveries() {
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
 }
 
 // restore loads what the previous process left. A delivery it was sending
@@ -658,7 +690,10 @@ func (a *App) heartbeatBody() string {
 //     the same either way;
 //     when no live turn takes it, it waits as the next turn ("queued");
 //   - busy, routine: it waits as the next turn ("queued").
-func (a *App) Deliver(ctx context.Context, ev valueobject.SystemEvent, body string) (string, error) {
+//
+// An event that could not be handed over is a failure the harness reports
+// itself (eventFailed), as is a turn refused before it opened.
+func (a *App) Deliver(ctx context.Context, ev valueobject.SystemEvent, body string) (how string, err error) {
 	id := a.ConversationID()
 	if id == "" {
 		return "", apperror.New(503, "NusaBoss is not ready", nil)
@@ -666,6 +701,11 @@ func (a *App) Deliver(ctx context.Context, ev valueobject.SystemEvent, body stri
 	if !ev.Set() {
 		return "", apperror.New(400, "an event needs a source", nil)
 	}
+	defer func() {
+		if err != nil {
+			a.eventFailed(context.WithoutCancel(ctx), ev, "", err)
+		}
+	}()
 	body = strings.TrimSpace(body)
 	if body == "" {
 		body = ev.Title
@@ -688,9 +728,16 @@ func (a *App) Deliver(ctx context.Context, ev valueobject.SystemEvent, body stri
 			return "", err
 		}
 		go func() {
-			_, _, err := a.runner.Run(context.WithoutCancel(ctx), id, rt.Provider, rt.Model, body, nil,
+			ctx := context.WithoutCancel(ctx)
+			opened, _, err := a.runner.Run(ctx, id, rt.Provider, rt.Model, body, nil,
 				appjob.SendOptions{Origin: origin, AcceptedRecord: record, Agent: rt.Agent}, nil)
-			if err != nil {
+			switch {
+			case err == nil:
+			case opened == "" && apperror.As(err).StatusCode() != 503:
+				// Refused before it opened (too many turns): no finished hook
+				// sees it. A server shutting down is not a failure.
+				a.eventFailed(ctx, ev, record.ID(), err)
+			default:
 				a.log.Info("event turn ended with an error", "source", ev.Source, "error", err)
 			}
 		}()
@@ -846,19 +893,50 @@ func humanBytes(n uint64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
-// TurnFinished hears every finished turn. For an event turn of the resident
-// room it reports the result: nothing for the quiet acknowledgement, else a
-// desktop alert and a trip to each linked chat.
+// TurnFinished hears every finished turn. Another room's turn feeds the
+// failure streak of its runtime. For an event turn of the resident room it
+// reports the result: nothing for the quiet acknowledgement, else a desktop
+// alert and a trip to each linked chat; a failed one is reported by the
+// harness (eventFailed). Streaks count outcomes in a row, so calls must come
+// one at a time in the order turns ended — the hub's OnFinishedInOrder.
 func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, _ bool, err error) {
-	if convID != a.ConversationID() || kind != "send" || origin.Kind != enum.TurnOriginEvent || err != nil {
+	ctx := context.Background()
+	if convID != a.ConversationID() {
+		a.threadFinished(ctx, convID, origin, err)
 		return
 	}
-	ctx := context.Background()
+	if kind != "send" || origin.Kind != enum.TurnOriginEvent {
+		return
+	}
+	// The event a failed turn was about: its line, when the room shows it.
+	failed := valueobject.NewSystemEvent(origin.Name, origin.Name, enum.EventRoutine, origin.Name+" event")
 	conv, lerr := a.rooms.Load(ctx, convID)
 	if lerr != nil {
+		if err != nil {
+			a.eventFailed(ctx, failed, "", err)
+		}
 		return
 	}
 	msgs := conv.Messages()
+	if err != nil {
+		lineID := ""
+		for i := len(msgs) - 1; i >= 0; i-- {
+			m := msgs[i]
+			if m.Role() != enum.RoleUser {
+				continue
+			}
+			if e := m.Event(); e.Set() {
+				failed, lineID = e, m.ID()
+				break
+			}
+			if m.UserType() != enum.LLMUserTypeSystem {
+				break
+			}
+		}
+		a.eventFailed(ctx, failed, lineID, err)
+		return
+	}
+	a.eventSucceeded(ctx, convID)
 	var reply *entity.Message
 	urgent := false
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -880,32 +958,7 @@ func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, _
 	if reply == nil || valueobject.IsQuietReply(reply.Content()) {
 		return
 	}
-	text := strings.TrimSpace(reply.Content())
-	if a.alerts != nil {
-		a.alerts.Report(convID, firstLine(text), urgent)
-	}
-	if a.chats == nil || a.sender == nil {
-		return
-	}
-	links, lerr := a.chats.ListByConversation(ctx, convID)
-	if lerr != nil || len(links) == 0 {
-		// No chat registered: the report stays in the room, and no retry
-		// record is made.
-		return
-	}
-	now := a.now()
-	var fresh []*drepo.BossDelivery
-	for _, l := range links {
-		fresh = append(fresh, &drepo.BossDelivery{MessageID: reply.ID(), Chat: l.Chat(), Display: l.Display(),
-			State: DeliveryPending, CreatedAt: now, NextAt: now, Text: text})
-	}
-	a.mu.Lock()
-	a.deliveries = append(a.deliveries, fresh...)
-	if len(a.deliveries) > 50 {
-		a.deliveries = a.deliveries[len(a.deliveries)-50:]
-	}
-	a.mu.Unlock()
-	a.retryDeliveries(ctx)
+	a.report(ctx, convID, reply.ID(), strings.TrimSpace(reply.Content()), urgent)
 }
 
 func firstLine(s string) string {
@@ -926,54 +979,94 @@ func (a *App) retryDeliveries(ctx context.Context) {
 	defer a.retryMu.Unlock()
 	now := a.now()
 	a.mu.Lock()
-	var due []*drepo.BossDelivery
+	var due []deliveryKey
 	changed := false
 	for _, d := range a.deliveries {
-		if d.State != DeliveryPending || now.Before(d.NextAt) {
+		if d.State != DeliveryPending {
+			continue
+		}
+		if now.Sub(d.CreatedAt) > deliveryMaxAge {
+			d.State, d.Reason, d.NextAt = DeliveryFailed, "the report aged out after "+deliveryMaxAge.String(), time.Time{}
+			changed = true
+			continue
+		}
+		if now.Before(d.NextAt) {
 			continue
 		}
 		changed = true
-		if now.Sub(d.CreatedAt) > deliveryMaxAge {
-			d.State, d.Reason, d.NextAt = DeliveryFailed, "the chat stayed unreachable for "+deliveryMaxAge.String(), time.Time{}
-			continue
-		}
 		d.Attempts++
-		due = append(due, d)
+		due = append(due, keyOfDelivery(d))
 	}
 	a.mu.Unlock()
-	for _, d := range due {
-		channel := d.Chat.Channel()
-		if !a.sender.Available(channel) {
+	for _, key := range due {
+		if !a.sender.Available(key.channel) {
 			a.mu.Lock()
-			retry := d.Attempts - 1
-			if retry < len(retryDelays) && now.Add(retryDelays[retry]).Sub(d.CreatedAt) <= deliveryMaxAge {
-				d.NextAt = now.Add(retryDelays[retry])
-				d.Reason = channel + " is not connected; retrying"
-			} else {
-				d.State, d.NextAt, d.Reason = DeliveryFailed, time.Time{}, channel+" stayed unavailable"
+			if d := a.deliveryByKeyLocked(key); d != nil && d.State == DeliveryPending {
+				retry := d.Attempts - 1
+				if retry < len(retryDelays) && now.Add(retryDelays[retry]).Sub(d.CreatedAt) <= deliveryMaxAge {
+					d.NextAt = now.Add(retryDelays[retry])
+					d.Reason = key.channel + " is not connected; retrying"
+				} else {
+					d.State, d.NextAt, d.Reason = DeliveryFailed, time.Time{}, key.channel+" stayed unavailable"
+				}
 			}
 			a.mu.Unlock()
 			continue
 		}
 		a.mu.Lock()
+		d := a.deliveryByKeyLocked(key)
+		if d == nil || d.State != DeliveryPending {
+			a.mu.Unlock()
+			continue
+		}
 		d.State, d.NextAt, d.Reason = DeliverySending, time.Time{}, ""
 		a.mu.Unlock()
 		a.save(ctx)
 		sctx, cancel := context.WithTimeout(ctx, time.Minute)
-		err := a.sender.Send(sctx, d.Chat, d.Text)
+		err := a.sender.Send(sctx, key.chat, key.text)
 		cancel()
 		a.mu.Lock()
-		if err != nil {
-			d.State, d.Reason = DeliveryUnknown, "the send failed and may or may not have arrived: "+err.Error()
-			a.log.Warn("NusaBoss report delivery outcome unknown", "channel", channel, "error", err)
-		} else {
-			d.State, d.Reason = DeliverySent, ""
+		if d := a.deliveryByKeyLocked(key); d != nil && d.State == DeliverySending {
+			if err != nil {
+				d.State, d.Reason = DeliveryUnknown, "the send failed and may or may not have arrived: "+err.Error()
+				a.log.Warn("NusaBoss report delivery outcome unknown", "channel", key.channel, "error", err)
+			} else {
+				d.State, d.Reason = DeliverySent, ""
+			}
 		}
 		a.mu.Unlock()
 	}
 	if changed {
 		a.save(ctx)
 	}
+}
+
+// deliveryKey is the immutable identity of one delivery attempt. The worker
+// re-finds the record under this key after every unlocked section instead of
+// trusting a slice pointer that may no longer be anchored in state.
+type deliveryKey struct {
+	messageID string
+	channel   string
+	chatID    string
+	thread    string
+	text      string
+	createdAt time.Time
+	attempts  int
+	chat      valueobject.ChatRef
+}
+
+func keyOfDelivery(d *drepo.BossDelivery) deliveryKey {
+	return deliveryKey{messageID: d.MessageID, channel: d.Chat.Channel(), chatID: d.Chat.ChatID(), thread: d.Chat.Thread(),
+		text: d.Text, createdAt: d.CreatedAt, attempts: d.Attempts, chat: d.Chat}
+}
+
+func (a *App) deliveryByKeyLocked(key deliveryKey) *drepo.BossDelivery {
+	for _, d := range a.deliveries {
+		if keyOfDelivery(d) == key {
+			return d
+		}
+	}
+	return nil
 }
 
 // Status answers the state the web shows.
@@ -1003,5 +1096,9 @@ func (a *App) Status() Status {
 			out.Sources = append(out.Sources, src)
 		}
 	}
+	// Every finished turn and automation run reaches the app, so this one is
+	// always watching.
+	out.Sources = append(out.Sources, Source{Name: "Failing turns", Kind: "turns", State: SourceWatching,
+		Detail: fmt.Sprintf("A provider or agent failing %d turns in a row, or an automation failing %d runs", threadFailingAfter, threadFailingAfter)})
 	return out
 }

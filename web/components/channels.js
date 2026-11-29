@@ -108,11 +108,13 @@ function Blocked({ status, onAllow, label }) {
 function WhatsAppCard({ status, refresh }) {
   const s = useSettings('whatsapp', refresh);
   const [numbers, setNumbers] = useState(null);
+  const [owner, setOwner] = useState(null);
   const [groups, setGroups] = useState({ status: 'idle', list: [] });
   const [qrTick, setQrTick] = useState(0);
   const doc = s.doc;
   // A draft is null until edited, so the field shows what is stored.
   const numbersText = numbers ?? doc?.allowedNumbers.join('\n') ?? '';
+  const ownerText = owner ?? (doc?.ownerNumber ? '+' + doc.ownerNumber : '');
   useEffect(() => { if (!status?.hasQr) return; const t = setInterval(() => setQrTick((n) => n + 1), 3000); return () => clearInterval(t); }, [status?.hasQr]);
   const loadGroups = async () => {
     setGroups((g) => ({ ...g, status: 'loading' }));
@@ -146,6 +148,12 @@ function WhatsAppCard({ status, refresh }) {
         <div><div>Enabled</div><div class="text-xs text-muted">Turning this off disconnects the device.</div></div>
         <${Toggle} checked=${doc.enabled} label="Enable WhatsApp" onChange=${(v) => s.save({ enabled: v })} />
       </div>
+      <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Your number <span class="text-faint">· with country code; your messages reach the thread marked as the owner's and are always allowed</span></span>
+        <div class="flex items-center gap-2">
+          <input class=${areaCls + ' flex-1'} value=${ownerText} onInput=${(e) => setOwner(e.target.value)} placeholder="+62 812 3456 7890" />
+          <${Button} busy=${s.busy === 'save'} disabled=${owner === null} onClick=${() => s.save({ ownerNumber: ownerText.trim() }).then((ok) => ok && setOwner(null))}>Save</${Button}>
+        </div>
+      </label>
       <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Allowed numbers <span class="text-faint">· one per line, with country code; * allows everyone; empty allows nobody</span></span>
         <textarea class=${areaCls} rows="3" value=${numbersText} onInput=${(e) => setNumbers(e.target.value)} placeholder="+62 812 3456 7890"></textarea>
         <div><${Button} busy=${s.busy === 'save'} onClick=${() => s.save({ allowedNumbers: lines(numbersText) }).then((ok) => ok && setNumbers(null))}>Save numbers</${Button}></div>
@@ -216,10 +224,12 @@ function TelegramCard({ status, refresh }) {
   const [token, setToken] = useState('');
   const [users, setUsers] = useState(null);
   const [groupIDs, setGroupIDs] = useState(null);
+  const [owner, setOwner] = useState(null);
   const doc = s.doc;
   // A draft is null until edited, so the field shows what is stored.
   const usersText = users ?? doc?.allowedUserIds.join('\n') ?? '';
   const groupsText = groupIDs ?? doc?.allowedGroupIds.join('\n') ?? '';
+  const ownerText = owner ?? doc?.ownerUserId ?? '';
   const actions = html`
     ${doc?.tokenSet && doc?.enabled && !status?.connected && html`<${Button} kind="primary" busy=${s.busy === 'connect'} onClick=${() => s.act('connect')}>Connect</${Button}>`}
     ${status?.connected && html`<${Button} kind="ghost" busy=${s.busy === 'disconnect'} onClick=${() => s.act('disconnect')}>Disconnect</${Button}>`}`;
@@ -239,6 +249,12 @@ function TelegramCard({ status, refresh }) {
         <span>Enabled</span>
         <${Toggle} checked=${doc.enabled} label="Enable Telegram" onChange=${(v) => s.save({ enabled: v })} />
       </div>
+      <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Your user id <span class="text-faint">· your messages reach the thread marked as the owner's and are always allowed; message the bot once and your id shows under Recently turned away</span></span>
+        <div class="flex items-center gap-2">
+          <input class=${areaCls + ' flex-1'} value=${ownerText} onInput=${(e) => setOwner(e.target.value)} placeholder="123456789" />
+          <${Button} busy=${s.busy === 'save'} disabled=${owner === null} onClick=${() => s.save({ ownerUserId: ownerText.trim() }).then((ok) => ok && setOwner(null))}>Save</${Button}>
+        </div>
+      </label>
       <div class="grid sm:grid-cols-2 gap-3">
         <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Allowed user ids <span class="text-faint">· * allows everyone</span></span>
           <textarea class=${areaCls} rows="3" value=${usersText} onInput=${(e) => setUsers(e.target.value)} placeholder="123456789"></textarea>

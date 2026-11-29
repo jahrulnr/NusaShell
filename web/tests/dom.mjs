@@ -7,6 +7,17 @@ class ClassList {
   constructor(el) { this.el = el; }
   get _set() { return new Set((this.el.className || '').split(/\s+/).filter(Boolean)); }
   contains(c) { return this._set.has(c); }
+  // add/remove/toggle are here because the Markdown renderer marks a message
+  // that fell back to plain text with one — without them a transcript test
+  // cannot render a user bubble at all, which is how the B-144 gate went
+  // unexercised.
+  add(...cs) { const s = this._set; for (const c of cs) s.add(c); this.el.className = [...s].join(' '); }
+  remove(...cs) { const s = this._set; for (const c of cs) s.delete(c); this.el.className = [...s].join(' '); }
+  toggle(c, force) {
+    const want = force === undefined ? !this.contains(c) : !!force;
+    if (want) this.add(c); else this.remove(c);
+    return want;
+  }
 }
 let observerQueue = [];
 function flushObservers() {
@@ -129,6 +140,11 @@ export class Element extends Node {
   closest(sel) { let n = this; while (n && n.nodeType === 1) { if (n.matches(sel)) return n; n = n.parentNode; } return null; }
   get offsetHeight() { return 0; }
   get offsetWidth() { return 0; }
+  // The Markdown reconciler walks element children by index; the shim has
+  // childNodes but no filtered view, and without one no user bubble renders.
+  get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
+  get firstElementChild() { return this.children[0] || null; }
+  get childElementCount() { return this.children.length; }
   _walk(out) { out.push(this); for (const c of this.childNodes) if (c._walk) c._walk(out); return out; }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   querySelectorAll(sel) {

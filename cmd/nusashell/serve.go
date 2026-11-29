@@ -507,11 +507,11 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		},
 		Log: slog.Default(),
 	})
-	if _, err := boss.Ensure(ctx); err != nil {
-		slog.Error("NusaBoss is unavailable", "err", err)
-	} else {
-		hub.OnFinished(boss.TurnFinished)
-		boss.Start(ctx)
+	// How automation runs end reaches the desktop, and NusaBoss when it runs:
+	// one failing again and again is an incident for it to diagnose.
+	runWatchers := runAlerts{alerts}
+	if startBoss(ctx, hub, boss) {
+		runWatchers = append(runWatchers, boss)
 	}
 	// A clean shutdown clears NusaBoss's run marker; a process that dies
 	// before it leaves the marker, which the next start reports.
@@ -541,7 +541,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}()
 	// Automations run through the hub like chats do; on shutdown they stop
 	// before it (the explicit Stop below — this defer covers early exits).
-	automations := appautomation.New(repoautomation.New(eng.db), eng.projectRepo, hub, eng.conversations, chats, alerts,
+	automations := appautomation.New(repoautomation.New(eng.db), eng.projectRepo, hub, eng.conversations, chats, runWatchers,
 		system.LocalTimezone(), slog.Default())
 	automations.Start(context.WithoutCancel(ctx))
 	stopAutomations := sync.OnceFunc(func() { automations.Stop() })
@@ -628,6 +628,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Automations:        automations,
 		Notifications:      alerts,
 		Boss:               boss,
+		Profile:            eng.profile,
 		Browser:            browsers,
 		BrowserWS:          wsdelivery.NewBrowserHandler(browsers, authorities).Serve,
 		TerminalWS:         terminals.Serve,

@@ -16,6 +16,9 @@ type InboundMessage struct {
 	MessageID  string
 	SenderID   string
 	SenderName string
+	// FromOwner says the channel recognized the sender as the owner, by the
+	// owner's own number or id in its settings.
+	FromOwner bool
 	// ChatName is the group's name, or the sender's for a direct chat.
 	ChatName string
 	// Text carries a bracketed note for media that could not be fetched,

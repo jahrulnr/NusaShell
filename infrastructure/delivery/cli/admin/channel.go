@@ -45,6 +45,8 @@ WhatsApp set:
   --enabled=B  --group-policy disabled|mention|all
   --allow "n1,n2"  replace the number allowlist ("" allows no one, "*" everyone)
   --allow-add N  --allow-remove N            (repeatable)
+  --owner N  your own number: its messages are marked as the owner's and
+             always allowed ("" clears it)
   --groups "jid,jid"  replace the group allowlist (…@g.us; see groups)
   --group-add JID  --group-remove JID        (repeatable)
   --read-receipts=B  --send-typing=B
@@ -56,6 +58,8 @@ Telegram set:
   --enabled=B  --group-policy disabled|mention|all
   --allow "id,id"  --allow-add ID  --allow-remove ID   user ids ("*" everyone)
   --groups "-id,-id"  --group-add ID  --group-remove ID  group ids
+  --owner ID  your own user id: its messages are marked as the owner's and
+              always allowed ("" clears it)
   --token-stdin       read the bot token from standard input ("" removes it)
 
 WhatsApp send request (JSON on stdin): {"target": number or JID, "type": …}
@@ -72,9 +76,9 @@ A path is read here and sent as data. The answer is {"messageId": …}.
 // fields.
 var channelSetFields = map[string]map[string]string{
 	"whatsapp": {"allow": "allowedNumbers", "allow-add": "addNumbers", "allow-remove": "removeNumbers",
-		"groups": "allowedGroups", "group-add": "addGroups", "group-remove": "removeGroups"},
+		"groups": "allowedGroups", "group-add": "addGroups", "group-remove": "removeGroups", "owner": "ownerNumber"},
 	"telegram": {"allow": "allowedUserIds", "allow-add": "addUserIds", "allow-remove": "removeUserIds",
-		"groups": "allowedGroupIds", "group-add": "addGroupIds", "group-remove": "removeGroupIds"},
+		"groups": "allowedGroupIds", "group-add": "addGroupIds", "group-remove": "removeGroupIds", "owner": "ownerUserId"},
 }
 
 // Channel is the `nusashell channel` handler.
@@ -104,6 +108,7 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var (
 		enabled, readReceipts, sendTyping, raw, tokenStdin bool
 		policy, allow, groups, to, text, file, caption     string
+		owner                                              string
 		thread                                             string
 		cursor, chat, sender                               string
 		allowAdd, allowRemove, groupAdd, groupRemove       repeated
@@ -129,6 +134,7 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if name == "telegram" {
 			fs.BoolVar(&tokenStdin, "token-stdin", false, "")
 		}
+		fs.StringVar(&owner, "owner", "", "")
 	case "send":
 		fs.StringVar(&to, "to", "", "")
 		fs.StringVar(&text, "text", "", "")
@@ -187,7 +193,7 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			value       any
 		}{{"enabled", "enabled", enabled}, {"group-policy", "groupPolicy", policy}, {"read-receipts", "readReceipts", readReceipts},
 			{"send-typing", "sendTyping", sendTyping}, {"retention-days", "retentionDays", retention},
-			{"send-pacing", "sendPacing", pacing}, {"queue-cap", "queueCap", queueCap}} {
+			{"send-pacing", "sendPacing", pacing}, {"queue-cap", "queueCap", queueCap}, {"owner", fields["owner"], owner}} {
 			if given[sf.flag] {
 				doc[sf.field] = sf.value
 			}

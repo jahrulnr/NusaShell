@@ -115,6 +115,8 @@ tags:
     description: Desktop notifications on the machine the server runs on.
   - name: boss
     description: NusaBoss, the resident assistant — status, heartbeat, system events.
+  - name: profile
+    description: The owner's profile — user.md and soul.md, read by every thread.
   - name: browser
     description: A thread's browser - live view, annotations, saved logins, recordings, and installing one.
   - name: workspace
@@ -1799,7 +1801,7 @@ paths:
       operationId: getChannelSettings
       tags: [channels]
       summary: A channel's settings document
-      description: Allowlists, group policy, and for WhatsApp `retentionDays`, `sendPacing`, and `queueCap`. Secrets show only as `tokenSet`. The document differs per channel; see `contract.md`.
+      description: Allowlists, group policy, and for WhatsApp `retentionDays`, `sendPacing`, `queueCap`, and `ownerNumber` — on Telegram `ownerUserId`. WhatsApp `ownerNumber` is the sender phone number the owner writes from, not the number of the WhatsApp account paired with NusaShell; self-chat from that paired account is not owner recognition and carries no warning. The owner marker is a convenience label, not authentication. Secrets show only as `tokenSet`. The document differs per channel; see `contract.md`.
       responses:
         "200":
           description: The settings document.
@@ -1820,6 +1822,10 @@ paths:
         `addGroupIds`/`removeGroupIds` (Telegram) to change a list in place;
         an entry that is not a valid id is `400`. Telegram's `token` is
         write-only: absent keeps it, `""` deletes it, a value replaces it.
+        WhatsApp `ownerNumber` accepts digits with country code: 8–15
+        digits, no leading zero; `+`, spaces, and hyphens are stripped when
+        stored. Any other shape is `400` with the expected form in `detail`
+        (`0812…` is rejected); `""` clears it.
       requestBody:
         required: true
         content:
@@ -2285,6 +2291,42 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/BossStatus" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/profile:
+    get:
+      operationId: getProfile
+      tags: [profile]
+      summary: The owner's profile
+      description: 'user.md (who the owner is) and soul.md (the assistant they want), as the files beside the config hold them, with outer whitespace trimmed. Every thread reads both before its provider calls, and an agent session reads them ahead of its first prompt and again after a change. A file edited by hand past `maxBytes` is answered whole and named in `clipped`: threads read only its first `maxBytes`.'
+      responses:
+        "200":
+          description: The profile.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OwnerProfile" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    put:
+      operationId: updateProfile
+      tags: [profile]
+      summary: Edit the owner's profile
+      description: 'Writes only the files given: an absent field leaves its file untouched — byte for byte, even one past `maxBytes` — and `""` empties one (the file is removed). Text is trimmed; one longer than `maxBytes` is refused and nothing is written. A file whose text already matches is not rewritten. Each file is replaced on its own, so two edits of different files both stand.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                user: { type: string }
+                soul: { type: string }
+      responses:
+        "200":
+          description: The stored profile.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OwnerProfile" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
   /api/boss/heartbeat:
@@ -4386,7 +4428,7 @@ components:
         status: { type: integer, example: 404 }
         code:
           type: string
-          enum: [invalid_argument, nothing_to_compact, nothing_to_clear, nothing_to_fork, forbidden_origin, unauthenticated, csrf, too_many_attempts, not_found, route_not_mounted, interrupted, busy, confirmation_required, conflict, gone, input_too_large, queue_full, internal, upstream_error, quota_exhausted, agent_credential, unavailable, upstream_timeout]
+          enum: [invalid_argument, agent_unavailable, nothing_to_compact, nothing_to_clear, nothing_to_fork, forbidden_origin, unauthenticated, csrf, too_many_attempts, not_found, route_not_mounted, interrupted, busy, confirmation_required, conflict, gone, input_too_large, queue_full, internal, upstream_error, quota_exhausted, agent_credential, unavailable, upstream_timeout]
           description: Stable machine code for programmatic routing.
         detail:
           type: string
@@ -4486,6 +4528,15 @@ components:
         source: { type: string, description: 'Producer, e.g. `heartbeat` or `disk`.' }
         severity: { type: string, enum: [routine, urgent], description: Set by the producer from source facts; missing or unknown reads as routine. }
         title: { type: string, description: The event in one line. }
+    OwnerProfile:
+      type: object
+      required: [user, soul, dir, clipped, maxBytes]
+      properties:
+        user: { type: string, description: 'user.md — who the owner is — whole, as the file holds it, with outer whitespace trimmed.' }
+        soul: { type: string, description: 'soul.md — the assistant the owner wants — whole, as the file holds it, with outer whitespace trimmed.' }
+        dir: { type: string, description: The folder holding both files, beside the config file. }
+        clipped: { type: array, items: { type: string, enum: [user.md, soul.md] }, description: 'Files longer than maxBytes: threads read only their head, while `user`/`soul` carry all of it.' }
+        maxBytes: { type: integer, description: The most each file may hold. }
     BossStatus:
       type: object
       required: [conversationId, workspace, heartbeat, incidents, deliveries, sources]
@@ -4519,12 +4570,12 @@ components:
               count: { type: integer, minimum: 1, description: Samples the incident absorbed. }
         deliveries:
           type: array
-          description: 'Recent report trips to linked chats, newest first, kept across restarts. `pending` retries after 30s, 60s, 5m while the channel is not running, within 10 minutes of the report, and resumes after a restart inside that window; `sending` is an attempt in flight; `unknown` is a send that errored, or one the process died during, and may have arrived — never replayed.'
+          description: 'Recent report trips to linked chats, newest first, kept across restarts. `pending` retries after 30s, 60s, 5m while the channel is not running, within 10 minutes of the report, and resumes after a restart inside that window; `sending` is an attempt in flight; `unknown` is a send that errored, or one the process died during, and may have arrived — never replayed. On shutdown the turn phase uses one 2s budget for turn terminals and ordered finished-turn listeners; once the NusaBoss hook runs it saves `pending` records before waking the delivery worker, an in-flight send restores as `unknown`, and pending records resume on the next start only within 10 minutes of creation.'
           items:
             type: object
             required: [messageId, chat, channel, state, attempts, createdAt]
             properties:
-              messageId: { type: string }
+              messageId: { type: string, description: 'The reported message: NusaBoss''s reply, or — for a report the harness wrote because NusaBoss failed — the event''s line; empty when there is none (the recovery note).' }
               chat: { type: string }
               channel: { type: string }
               state: { type: string, enum: [pending, sending, sent, failed, unknown] }
@@ -4540,7 +4591,7 @@ components:
             required: [name, kind, state]
             properties:
               name: { type: string, example: systemd journal }
-              kind: { type: string, enum: [disk, crash] }
+              kind: { type: string, enum: [disk, crash, turns] }
               state: { type: string, enum: [watching, limited, unavailable] }
               detail: { type: string }
     Conversation:

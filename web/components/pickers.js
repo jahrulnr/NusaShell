@@ -70,6 +70,15 @@ export function agentModelLabel(s, agentId, modelId) {
 export function ModelPicker({ room }) {
   const s = useStore();
   const [open, setOpen] = useState(false);
+  // The agent-gone card asks for this picker by raising room.pickAgents: one
+  // panel, opened from a second place, never a second picker.
+  const [agentJump, setAgentJump] = useState(0);
+  useEffect(() => {
+    if (!room.pickAgents) return;
+    room.pickAgents = false;
+    setOpen(true);
+    setAgentJump((n) => n + 1);
+  }, [room.pickAgents]);
   const [q, setQ] = useState('');
   const bodyRef = useRef();
   const searchRef = useRef();
@@ -77,6 +86,12 @@ export function ModelPicker({ room }) {
   // else that re-renders the picker — a store tick, effort, upstream — leaves
   // the scroll where the owner put it. The rows follow the same rule.
   useEffect(() => { if (bodyRef.current) bodyRef.current.scrollTop = 0; }, [q]);
+  // Opened for an agent: the first agent group is what the owner came for.
+  useEffect(() => {
+    if (!open || !agentJump) return;
+    const el = bodyRef.current && bodyRef.current.querySelector('[data-picker-kind="agent"]');
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start' });
+  }, [open, agentJump]);
   const [upstreams, setUpstreams] = useState({ status: 'idle', list: [] });
   // A failed read is not cached, and the provider/model key does not change
   // when Retry is pressed, so the effect needs its own token to run again.
@@ -180,7 +195,7 @@ export function ModelPicker({ room }) {
     + (g.unknown ? '|unknown:' + (g.deflt?.by || '') + ':' + (g.deflt?.id || '') + ':' + (g.reason || '') : '')
     + (g.bare ? '|bare' : '')).join(';')
     + '>' + (sel.agentId || '') + '/' + (sel.providerId || '') + '/' + (sel.modelId || '');
-  const modelRows = useMemo(() => groups.map((grp) => html`<div key=${grp.kind + ':' + grp.id}>
+  const modelRows = useMemo(() => groups.map((grp) => html`<div key=${grp.kind + ':' + grp.id} data-picker-kind=${grp.kind}>
           <div class="px-3 pt-2 pb-1 text-[11px] text-faint flex items-center gap-1.5">
             <span class="truncate">${grp.name}</span>
             <span class="shrink-0 rounded px-1 border border-line text-[10px] leading-4">${grp.kind === 'agent' ? 'ACP' : 'API'}</span>

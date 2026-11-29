@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -232,7 +233,7 @@ type Hub struct {
 	jobControlRecall func(convID, turnID, inputID string) bool
 	// finished run after every turn ends (see OnFinished); events see
 	// every turn event (see OnEvent).
-	finished []func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error)
+	finished []*finishHook
 	events   []func(convID string, ev event.TurnEvent)
 	// agentRoom reports whether a stored room runs an agent. Nil leaves
 	// the clock off until a turn event says so. A named agent on the
@@ -851,8 +852,85 @@ func (h *Hub) sealTurn(t *turn, persisted bool, err error) {
 	// hub admitted and a turn a room job ran — seal through this one point,
 	// and the terminal guard above makes a duplicate seal a no-op, so every
 	// turn answers exactly one call with the error it actually ended with.
-	for _, fn := range h.finished {
-		go fn(t.conversationID, t.kind.String(), t.origin, t.done != nil, err)
+	// Seals happen under h.mu, so posting here is seal order, which an
+	// ordered hook hears unchanged.
+	for _, k := range h.finished {
+		k.post(finish{t.conversationID, t.kind.String(), t.origin, t.done != nil, err})
+	}
+}
+
+// finish is one sealed turn as the finished hooks hear it.
+type finish struct {
+	convID, kind string
+	origin       valueobject.TurnOrigin
+	external     bool
+	err          error
+}
+
+// finishHook runs one finished hook off the hub lock. An unordered hook
+// gets a goroutine per call. An ordered one hears its calls one at a time in
+// seal order — what a hook counting outcomes in a row needs: NusaBoss's
+// failure streaks must see a success after the failures sealed before it. A
+// slow ordered hook delays only its own later calls; its drain goroutine
+// exits when the queue is empty, so an idle hub holds none.
+type finishHook struct {
+	fn      func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error)
+	ordered bool
+	mu      sync.Mutex
+	queue   []finish
+	running bool
+	// idle closes when a drain empties the queue; StopTurns waits on it.
+	idle chan struct{}
+}
+
+func (k *finishHook) post(f finish) {
+	if !k.ordered {
+		go k.fn(f.convID, f.kind, f.origin, f.external, f.err)
+		return
+	}
+	k.mu.Lock()
+	k.queue = append(k.queue, f)
+	if k.running {
+		k.mu.Unlock()
+		return
+	}
+	k.running = true
+	k.idle = make(chan struct{})
+	k.mu.Unlock()
+	go k.drain()
+}
+
+func (k *finishHook) drain() {
+	for {
+		k.mu.Lock()
+		if len(k.queue) == 0 {
+			k.running = false
+			close(k.idle)
+			k.mu.Unlock()
+			return
+		}
+		f := k.queue[0]
+		k.queue = k.queue[1:]
+		k.mu.Unlock()
+		k.fn(f.convID, f.kind, f.origin, f.external, f.err)
+	}
+}
+
+// settle waits until the ordered hook has run every call posted so far, or
+// ctx ends; it says which. An unordered hook is never waited for.
+func (k *finishHook) settle(ctx context.Context) bool {
+	k.mu.Lock()
+	if !k.ordered || !k.running {
+		k.mu.Unlock()
+		return true
+	}
+	idle := k.idle
+	k.mu.Unlock()
+	select {
+	case <-idle:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -1200,13 +1278,25 @@ func (h *Hub) StopTurns() {
 		h.wg.Wait()
 		close(done)
 	}()
-	timer := time.NewTimer(h.turnGrace)
-	defer timer.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), h.turnGrace)
+	defer cancel()
 	select {
 	case <-done:
-	case <-timer.C:
+	case <-ctx.Done():
 		// Turns still running outlive the socket layer; the context
 		// cancellation in the drain unblocks them for process exit.
+	}
+	// Ordered listeners then hear the turns that ended, inside the same
+	// budget: a call still queued when it runs out is lost with the process.
+	// Unordered listeners are not waited for.
+	h.mu.Lock()
+	hooks := slices.Clone(h.finished)
+	h.mu.Unlock()
+	for _, k := range hooks {
+		if !k.settle(ctx) {
+			slog.Warn("shutdown left finished-turn calls unheard", "budget", h.turnGrace)
+			return
+		}
 	}
 }
 

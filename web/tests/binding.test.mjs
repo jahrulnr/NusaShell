@@ -71,7 +71,7 @@ test('the composer sentence names the fallback, or says there is none (S4/S5)', 
   // The cross-kind sentence, agent rooms only.
   assert.equal(
     bindingSentence({ info: missing({ runtime: 'agent', agentId: 'gone', bindingStatus: 'missing_agent' }), catalogs: c, checked: true }),
-    "This room's agent is gone. A provider model cannot stand in for an agent, so this room cannot send until you choose an agent.",
+    "This room's agent is gone. A provider model cannot stand in for an agent, and nothing will run until you choose one.",
   );
 });
 

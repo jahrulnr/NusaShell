@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
@@ -49,6 +53,142 @@ func TestAllowlist(t *testing.T) {
 	_ = bad.normalize()
 	if bad.validate() == nil {
 		t.Fatal("* combined with numbers must be refused")
+	}
+}
+
+func TestOwnerNumberIsRecognizedAndAllowed(t *testing.T) {
+	s := Settings{OwnerNumber: "+62 811-2222-333"}
+	if err := s.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	// The owner is known by any alias of the sender: a device JID, the
+	// plain JID, or the bare user part.
+	for _, alias := range []string{"628112222333:12@s.whatsapp.net", "628112222333@s.whatsapp.net", "628112222333"} {
+		if !s.owns([]string{"1234@lid", alias}) {
+			t.Fatalf("%q was not recognized as the owner", alias)
+		}
+	}
+	if s.owns([]string{"6281234567890@s.whatsapp.net"}) || (Settings{}).owns([]string{""}) {
+		t.Fatal("another sender, or no owner number, must not be the owner")
+	}
+	if s.owns([]string{"628112222333@lid"}) || s.owns([]string{"628112222333:4@lid"}) {
+		t.Fatal("raw LID digits are opaque identifiers, not the owner's phone number")
+	}
+	// The allowlist is empty, yet the owner gets through — nobody else does.
+	if !s.allows([]string{"628112222333@s.whatsapp.net"}, []string{"628112222333@s.whatsapp.net"}) {
+		t.Fatal("the owner must always be allowed")
+	}
+	if s.allows([]string{"6281234567890@s.whatsapp.net"}, []string{"6281234567890@s.whatsapp.net"}) {
+		t.Fatal("an owner number must not open the allowlist to others")
+	}
+}
+
+// overlappingSettings holds the first settings write until the concurrent
+// writer has had its chance to read the same old document. It is the
+// interleaving that used to drop one owner's field.
+type overlappingSettings struct {
+	inner interface {
+		Get(context.Context, string) (json.RawMessage, error)
+		Put(context.Context, string, json.RawMessage) error
+	}
+	mu           sync.Mutex
+	puts         int
+	firstPut     chan struct{}
+	releaseFirst chan struct{}
+}
+
+func newOverlappingSettings(inner interface {
+	Get(context.Context, string) (json.RawMessage, error)
+	Put(context.Context, string, json.RawMessage) error
+}) *overlappingSettings {
+	return &overlappingSettings{inner: inner, firstPut: make(chan struct{}), releaseFirst: make(chan struct{})}
+}
+
+func (s *overlappingSettings) Get(ctx context.Context, channel string) (json.RawMessage, error) {
+	return s.inner.Get(ctx, channel)
+}
+
+func (s *overlappingSettings) Put(ctx context.Context, channel string, doc json.RawMessage) error {
+	s.mu.Lock()
+	s.puts++
+	first := s.puts == 1
+	if first {
+		close(s.firstPut)
+	}
+	s.mu.Unlock()
+	if first {
+		<-s.releaseFirst
+	}
+	return s.inner.Put(ctx, channel, doc)
+}
+
+func TestConcurrentSettingsUpdatesKeepBothFields(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, err := store.Open(ctx, filepath.Join(dir, "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo := repochannel.New(db)
+	gated := newOverlappingSettings(repo)
+	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", gated, repochatindex.New(db), nil)
+	errs := make(chan error, 2)
+	go func() { errs <- ch.UpdateSettings(ctx, json.RawMessage(`{"ownerNumber":"+62 811-2222-333"}`)) }()
+	select {
+	case <-gated.firstPut:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first update never reached its write")
+	}
+	go func() { errs <- ch.UpdateSettings(ctx, json.RawMessage(`{"queueCap":4}`)) }()
+	// Give the second writer a bounded chance to reach the lost-update
+	// interleaving. Correct serialization makes it wait before reading instead.
+	time.Sleep(100 * time.Millisecond)
+	close(gated.releaseFirst)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := ch.current()
+	if got.OwnerNumber != "628112222333" || got.QueueCap != 4 {
+		t.Fatalf("settings after concurrent updates = %+v; want owner 628112222333 and queueCap 4", got)
+	}
+}
+
+func TestAliasesKeepLIDDigitsInTheirOwnNamespace(t *testing.T) {
+	ch := New("", "test", nil, nil, nil)
+	lid := types.NewJID("628112222333", types.HiddenUserServer)
+	got := ch.aliases(context.Background(), lid)
+	if !slices.Contains(got, lid.ToNonAD().String()) {
+		t.Fatalf("aliases = %q, want the full LID", got)
+	}
+	if slices.Contains(got, lid.User) {
+		t.Fatalf("aliases = %q emitted raw LID digits as a bare phone-number-shaped user", got)
+	}
+	pn := types.NewJID("628112222333", types.DefaultUserServer)
+	got = ch.aliases(context.Background(), pn)
+	if !slices.Contains(got, pn.User) {
+		t.Fatalf("PN aliases = %q, want the bare phone-number user", got)
+	}
+}
+
+func TestOwnerNumberValidationRequiresInternationalDigits(t *testing.T) {
+	for _, good := range []string{"628112222333", "+62 811-2222-333", "+1 555 0100"} {
+		s := Settings{OwnerNumber: good}
+		if err := s.normalize(); err != nil {
+			t.Fatalf("%q must be accepted: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"08112222333", "0628112222333", "1234567", "1234567890123456", "me", "*", "+62 abc"} {
+		s := Settings{OwnerNumber: bad}
+		err := s.normalize()
+		if err == nil {
+			t.Fatalf("%q must be refused", bad)
+		}
+		if !strings.Contains(err.Error(), "8-15 digits") || !strings.Contains(err.Error(), "country code") {
+			t.Fatalf("%q error must name the expected shape, got %v", bad, err)
+		}
 	}
 }
 
@@ -98,8 +238,25 @@ func TestUnpairedDeviceStartsAndRefusesToSend(t *testing.T) {
 		got.SendPacing != 0 || got.QueueCap != 3 || got.RetentionDays != 30 {
 		t.Fatalf("after add/remove = %+v", got)
 	}
+	// The owner's number is stored canonical, kept by an unrelated change,
+	// and cleared by "".
+	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"ownerNumber":"+62 811-2222-333"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"queueCap":4}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got = ch.current(); got.OwnerNumber != "628112222333" {
+		t.Fatalf("owner = %q, want 628112222333", got.OwnerNumber)
+	}
+	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"ownerNumber":""}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got = ch.current(); got.OwnerNumber != "" {
+		t.Fatalf("owner after clear = %q", got.OwnerNumber)
+	}
 	for _, bad := range []string{`{"addNumbers":["abc"]}`, `{"addGroups":["12345"]}`, `{"queueCap":0}`, `{"sendPacing":61}`,
-		`{"groupPolicy":"sometimes"}`, `{"addNumbers":["*"]}`} {
+		`{"groupPolicy":"sometimes"}`, `{"addNumbers":["*"]}`, `{"ownerNumber":"me"}`, `{"ownerNumber":"*"}`} {
 		if err := ch.UpdateSettings(ctx, json.RawMessage(bad)); err == nil {
 			t.Fatalf("%s must be refused", bad)
 		}

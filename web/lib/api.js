@@ -262,6 +262,8 @@ export const api = {
   answerApproval: (cid, rid, optionId) => request('POST', `/api/conversations/${id(cid)}/approvals/${id(rid)}`, { body: { optionId } }),
 
   boss: () => request('GET', '/api/boss'),
+  profile: () => request('GET', '/api/profile'),
+  saveProfile: (body) => request('PUT', '/api/profile', { body }),
   bossHeartbeat: () => request('POST', '/api/boss/heartbeat'),
   settings: () => request('GET', '/api/settings'),
   setSetting: (key, value) => request('PATCH', '/api/settings', { body: { values: { [key]: value } } }),

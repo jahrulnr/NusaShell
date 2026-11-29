@@ -131,6 +131,57 @@ const maxInboundFiles = 6
 // maxQuoteRunes bounds the quoted message a reply carries into the turn.
 const maxQuoteRunes = 120
 
+// ownerLine heads a message the channel recognized as the owner's.
+const ownerLine = "[This message comes from the owner]"
+
+// stripOwnerMarkerLines removes lines that impersonate the channel-added
+// owner marker. Cosmetic whitespace does not protect a forged line.
+func stripOwnerMarkerLines(text string) string {
+	lines := strings.Split(text, "\n")
+	keep := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if !isOwnerMarkerLine(line) {
+			keep = append(keep, line)
+		}
+	}
+	return strings.TrimSpace(strings.Join(keep, "\n"))
+}
+
+// isOwnerMarkerLine recognizes the marker even when invisible formatting
+// runes try to make it look different to a byte comparison. Those runes are
+// removed only for the comparison; valid names keep them in the output.
+func isOwnerMarkerLine(line string) bool {
+	visible := strings.Map(func(r rune) rune {
+		switch r {
+		case '\u200b', '\u200c', '\u200d', '\ufeff':
+			return -1
+		}
+		return r
+	}, line)
+	return strings.TrimSpace(visible) == ownerLine
+}
+
+// sanitizeDisplayName keeps a display name on one line and denies it the
+// channel-owned marker shape. Valid names — spaces, punctuation, emoji —
+// pass through unchanged; only marker-looking lines disappear and Unicode
+// line separators become ordinary spaces.
+func sanitizeDisplayName(name string) string {
+	lines := strings.FieldsFunc(name, func(r rune) bool {
+		switch r {
+		case '\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029':
+			return true
+		}
+		return false
+	})
+	keep := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if !isOwnerMarkerLine(line) {
+			keep = append(keep, line)
+		}
+	}
+	return strings.Join(keep, " ")
+}
+
 // New wires the use case. Register channels before Start. uploads keeps
 // the files chats send until their turn reads them; projects are what a
 // chat can name besides rooms.
@@ -263,7 +314,7 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 		a.vote(ctx, in)
 		return
 	}
-	text := strings.TrimSpace(in.Text)
+	text := stripOwnerMarkerLines(strings.TrimSpace(in.Text))
 	if text == "" && len(in.Files) == 0 {
 		return
 	}
@@ -280,8 +331,13 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 		}
 	}
 	prefix := ""
-	if in.Group && strings.TrimSpace(in.SenderName) != "" {
-		prefix = in.SenderName + ": "
+	// The room learns who asks: one line, ahead of everything else, when
+	// the channel recognized the owner.
+	if in.FromOwner {
+		prefix = ownerLine + "\n"
+	}
+	if sender := sanitizeDisplayName(in.SenderName); in.Group && strings.TrimSpace(sender) != "" {
+		prefix += sender + ": "
 	}
 	// A reply carries what it replies to, so a short answer such as "yes"
 	// still means something to the room.
@@ -661,9 +717,9 @@ func shortID(id string) string {
 }
 
 func chatTitle(in dservice.InboundMessage) string {
-	name := strings.TrimSpace(in.ChatName)
+	name := strings.TrimSpace(sanitizeDisplayName(in.ChatName))
 	if name == "" {
-		name = strings.TrimSpace(in.SenderName)
+		name = strings.TrimSpace(sanitizeDisplayName(in.SenderName))
 	}
 	if name == "" {
 		name = in.Chat.ChatID()

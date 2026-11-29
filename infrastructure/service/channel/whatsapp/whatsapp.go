@@ -49,6 +49,7 @@ type Channel struct {
 	pacer    *pacer
 
 	mu         sync.Mutex
+	settingsMu sync.Mutex
 	handler    dservice.InboundHandler
 	cfg        Settings
 	container  *sqlstore.Container
@@ -435,7 +436,8 @@ func (c *Channel) handleMessage(evt *events.Message) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if !cfg.allows(c.aliases(ctx, info.Sender, info.SenderAlt), c.aliases(ctx, info.Chat)) {
+	senders := c.aliases(ctx, info.Sender, info.SenderAlt)
+	if !cfg.allows(senders, c.aliases(ctx, info.Chat)) {
 		c.recordBlocked(info)
 		return
 	}
@@ -509,13 +511,15 @@ func (c *Channel) handleMessage(evt *events.Message) {
 	}
 	handler.HandleInbound(ctx, dservice.InboundMessage{
 		Chat: chat, MessageID: chatJID + ":" + info.ID,
-		SenderID: info.Sender.ToNonAD().String(), SenderName: sender, ChatName: chatName,
+		SenderID: info.Sender.ToNonAD().String(), SenderName: sender, ChatName: chatName, FromOwner: cfg.owns(senders),
 		Text: text, Quote: quoteOf(m), Group: info.IsGroup, Files: files, Vote: vote, At: info.Timestamp,
 	})
 }
 
 // aliases expands JIDs into every form the allowlist may hold: the JID,
-// its user part, and its phone-number/LID counterpart.
+// its phone-number user part when it has one, and its phone-number/LID
+// counterpart. A raw LID user part is not emitted as a bare number: those
+// digits are opaque, and owner recognition must never treat them as a PN.
 func (c *Channel) aliases(ctx context.Context, jids ...types.JID) []string {
 	client := c.clientCopy()
 	var out []string
@@ -523,10 +527,16 @@ func (c *Channel) aliases(ctx context.Context, jids ...types.JID) []string {
 		if j.IsEmpty() {
 			continue
 		}
-		out = append(out, j.ToNonAD().String(), j.User)
+		out = append(out, j.ToNonAD().String())
+		if j.Server != types.HiddenUserServer {
+			out = append(out, j.User)
+		}
 		if client != nil && client.Store != nil && client.Store.LIDs != nil {
 			if alt, err := client.Store.GetAltJID(ctx, j); err == nil && !alt.IsEmpty() {
-				out = append(out, alt.ToNonAD().String(), alt.User)
+				out = append(out, alt.ToNonAD().String())
+				if alt.Server != types.HiddenUserServer {
+					out = append(out, alt.User)
+				}
 			}
 		}
 	}

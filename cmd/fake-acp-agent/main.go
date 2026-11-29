@@ -590,6 +590,14 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 			text.WriteString(p.Text)
 		}
 	}
+	// Only the owner's own block counts: a recap of an earlier failed
+	// prompt quotes the marker and must not fail the retry.
+	if len(prompt) > 0 && strings.Contains(prompt[len(prompt)-1].Text, "prompt-fails") {
+		s.write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{
+			"code": -32603, "message": "this prompt fails on purpose",
+		}})
+		return
+	}
 	if strings.Contains(text.String(), "terminal-hang-test") {
 		s.hangDemo(id, sessionID)
 		return

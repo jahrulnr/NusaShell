@@ -514,6 +514,17 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if j.Receipt == nil {
 			return apperror.NewInternalError("send persistence receipt missing", nil)
 		}
+		// A room whose stored agent is gone cannot run this prompt. Refuse it
+		// before the user line commits; runAgentTurn checks again because the
+		// agent can disappear after this pre-flight.
+		if conv.Runtime() == enum.RuntimeAgent && d.Agents != nil {
+			if _, err := d.Agents.Load(ctx, conv.AgentID()); err != nil {
+				if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+					return apperror.NewCoded(400, "agent_unavailable", "conversation agent unavailable", err)
+				}
+				return err
+			}
+		}
 		appendErr := j.Receipt.appendUserMessage(func() (bool, error) {
 			if j.Opts.AcceptedRecord != nil {
 				return true, nil

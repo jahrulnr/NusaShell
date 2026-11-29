@@ -3,6 +3,8 @@ package appboss
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +24,8 @@ type fakeRooms struct {
 	mu    sync.Mutex
 	convs map[string]*aggregate.Conversation
 	saves int
+	// onInfo, when set, runs before every Info, off the lock.
+	onInfo func(id string)
 }
 
 func (r *fakeRooms) List(context.Context) ([]drepo.ConversationInfo, error) {
@@ -35,6 +39,9 @@ func (r *fakeRooms) List(context.Context) ([]drepo.ConversationInfo, error) {
 }
 
 func (r *fakeRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
+	if r.onInfo != nil {
+		r.onInfo(id)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c := r.convs[id]
@@ -99,11 +106,19 @@ type fakeRunner struct {
 	mu   sync.Mutex
 	busy bool
 	runs chan appjob.SendOptions
+	// refuse is an error Run answers before any turn opens.
+	refuse error
 }
 
-func (r *fakeRunner) Run(_ context.Context, _, _, _, _ string, _ []valueobject.Attachment, opts appjob.SendOptions, _ event.TurnEventHandler) (string, appconversation.SendResult, error) {
+func (r *fakeRunner) Run(_ context.Context, convID, _, _, _ string, _ []valueobject.Attachment, opts appjob.SendOptions, _ event.TurnEventHandler) (string, appconversation.SendResult, error) {
 	r.runs <- opts
-	return "", appconversation.SendResult{}, nil
+	r.mu.Lock()
+	refuse := r.refuse
+	r.mu.Unlock()
+	if refuse != nil {
+		return "", appconversation.SendResult{}, refuse
+	}
+	return convID, appconversation.SendResult{}, nil
 }
 
 func (r *fakeRunner) Busy(string) bool {
@@ -190,9 +205,17 @@ func (s *fakeSender) Send(_ context.Context, _ valueobject.ChatRef, text string)
 	return nil
 }
 
-type fakeAlerts struct{ reports []bool }
+// fakeAlerts is locked: a refused turn reports from its own goroutine.
+type fakeAlerts struct {
+	mu      sync.Mutex
+	reports []bool
+}
 
-func (a *fakeAlerts) Report(_, _ string, urgent bool) { a.reports = append(a.reports, urgent) }
+func (a *fakeAlerts) Report(_, _ string, urgent bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.reports = append(a.reports, urgent)
+}
 
 type rig struct {
 	app    *App
@@ -341,15 +364,29 @@ func finishWith(t *testing.T, r *rig, sev enum.EventSeverity, reply string) {
 	ans, _ := entity.NewMessage(enum.RoleAssistant, reply)
 	conv.Append(ans)
 	r.app.TurnFinished(conv.ID(), "send", valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "disk"}, true, nil)
+	r.worker()
 }
 
-func link(t *testing.T) aggregate.ChannelLink {
+// worker is one turn of the delivery worker Start runs: it attempts what is
+// due only when a report woke it, so a report that forgot to wake it sends
+// nothing here either.
+func (r *rig) worker() {
+	select {
+	case <-r.app.wake:
+		r.app.retryDeliveries(context.Background())
+	default:
+	}
+}
+
+func link(t *testing.T) aggregate.ChannelLink { return linkChat(t, "42") }
+
+func linkChat(t *testing.T, id string) aggregate.ChannelLink {
 	t.Helper()
-	chat, err := valueobject.NewChatRef("telegram", "42", "")
+	chat, err := valueobject.NewChatRef("telegram", id, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := aggregate.NewChannelLink(chat, "x", "Owner", false, time.Now())
+	l, err := aggregate.NewChannelLink(chat, "x", "Owner "+id, false, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,6 +486,237 @@ func TestConcurrentDeliveryRetriesSendOnce(t *testing.T) {
 	d = r.app.Status().Deliveries[0]
 	if sent != 1 || d.State != DeliverySent || d.Attempts != 2 {
 		t.Fatalf("sent %d delivery %+v; want exactly one send, state sent, attempts 2", sent, d)
+	}
+}
+
+func TestSendingDeliveryIsNotEvictedMidSendAndFinishesSent(t *testing.T) {
+	r := newRig(t, linkChat(t, "42"), linkChat(t, "43"), linkChat(t, "44"))
+	st := &memState{}
+	withState(t, r, st, nil, time.Time{})
+	ctx := context.Background()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	r.sender.onSend = func() {
+		once.Do(func() { close(entered) })
+		<-release
+	}
+	r.app.report(ctx, r.app.ConversationID(), "held", "held report", true)
+	done := make(chan struct{})
+	go func() {
+		r.app.retryDeliveries(ctx)
+		close(done)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the held report never entered its send")
+	}
+	for i := range 51 {
+		r.app.report(ctx, r.app.ConversationID(), fmt.Sprintf("flood-%02d", i), "flood", false)
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the held send never finished")
+	}
+	inMemory, persisted := 0, 0
+	for _, d := range r.app.Status().Deliveries {
+		if d.MessageID == "held" && d.State == DeliverySent {
+			inMemory++
+		}
+	}
+	for _, d := range st.st.Deliveries {
+		if d.MessageID == "held" && d.State == DeliverySent {
+			persisted++
+		}
+	}
+	if inMemory != 3 || persisted != 3 || len(r.sender.sent) != 3 {
+		t.Fatalf("held deliveries after a 51-report flood on 3 chats: in memory %d, persisted %d, sends %d; want all 3 sent", inMemory, persisted, len(r.sender.sent))
+	}
+}
+
+func TestSendingDeliverySurvivesCapAndRestartsUnknown(t *testing.T) {
+	r := newRig(t, link(t))
+	st := &memState{}
+	withState(t, r, st, nil, time.Time{})
+	ctx := context.Background()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	r.sender.onSend = func() {
+		once.Do(func() { close(entered) })
+		<-release
+	}
+	r.app.report(ctx, r.app.ConversationID(), "held", "held report", false)
+	done := make(chan struct{})
+	go func() {
+		r.app.retryDeliveries(ctx)
+		close(done)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the held report never entered its send")
+	}
+	for i := range 51 {
+		r.app.report(ctx, r.app.ConversationID(), fmt.Sprintf("flood-%02d", i), "flood", false)
+	}
+	persistedSending := false
+	for _, d := range st.st.Deliveries {
+		if d.MessageID == "held" && d.State == DeliverySending {
+			persistedSending = true
+		}
+	}
+	if !persistedSending {
+		close(release)
+		<-done
+		t.Fatal("the in-flight record was missing from the saved state before the restart")
+	}
+	left := &memState{st: st.st}
+	next := newRig(t, link(t))
+	withState(t, next, left, nil, time.Time{})
+	foundUnknown := false
+	for _, d := range next.app.Status().Deliveries {
+		if d.MessageID == "held" && d.State == DeliveryUnknown {
+			foundUnknown = true
+		}
+	}
+	close(release)
+	<-done
+	if !foundUnknown {
+		t.Fatalf("after restart deliveries = %+v; want the in-flight record as unknown, not missing", next.app.Status().Deliveries)
+	}
+}
+
+func TestSupersedeKeepsTenRoutinePendingPerChat(t *testing.T) {
+	r := newRig(t, linkChat(t, "42"), linkChat(t, "43"), linkChat(t, "44"))
+	ctx := context.Background()
+	for i := range 51 {
+		r.app.report(ctx, r.app.ConversationID(), fmt.Sprintf("routine-%02d", i), "routine", false)
+	}
+	pending := map[string]int{}
+	capacityFailures := 0
+	for _, d := range r.app.Status().Deliveries {
+		if d.State == DeliveryPending {
+			pending[d.Chat]++
+		}
+		if d.State == DeliveryFailed && strings.Contains(d.Reason, "superseded by newer reports") && strings.Contains(d.Reason, "backlog") {
+			capacityFailures++
+		}
+	}
+	if len(pending) != 3 {
+		t.Fatalf("pending chats = %v, want all three linked chats", pending)
+	}
+	for chat, count := range pending {
+		if count != deliveryPendingPerChat {
+			t.Fatalf("chat %s has %d pending, want exactly %d after 51 reports", chat, count, deliveryPendingPerChat)
+		}
+	}
+	if capacityFailures == 0 {
+		t.Fatalf("no superseded routine remained visible as failed with a capacity reason: %+v", r.app.Status().Deliveries)
+	}
+}
+
+func TestSupersedeAcrossDistinctIncidentsKeepsNewestStates(t *testing.T) {
+	r := newRig(t, link(t))
+	ctx := context.Background()
+	keys := []string{}
+	for _, prefix := range []string{"runtime-failing-provider-", "runtime-failing-agent-"} {
+		for _, id := range []string{"a", "b", "c", "d", "e"} {
+			keys = append(keys, prefix+id)
+		}
+	}
+	for _, key := range keys {
+		r.app.report(ctx, r.app.ConversationID(), key, "incident "+key, false)
+		*r.now = r.now.Add(time.Second)
+	}
+	r.app.report(ctx, r.app.ConversationID(), "runtime-failing-provider-f", "incident provider f", false)
+	states := map[string]string{}
+	reasons := map[string]string{}
+	for _, d := range r.app.Status().Deliveries {
+		states[d.MessageID] = d.State
+		reasons[d.MessageID] = d.Reason
+	}
+	if states[keys[0]] != DeliveryFailed || !strings.Contains(reasons[keys[0]], "superseded by newer reports") || !strings.Contains(reasons[keys[0]], "backlog") {
+		t.Fatalf("oldest distinct incident = state %q reason %q; want failed as a capacity supersede", states[keys[0]], reasons[keys[0]])
+	}
+	for _, key := range append(keys[1:], "runtime-failing-provider-f") {
+		if states[key] != DeliveryPending {
+			t.Fatalf("newest incident %s = %q; want pending", key, states[key])
+		}
+	}
+	pending, failed := 0, 0
+	for _, state := range states {
+		if state == DeliveryPending {
+			pending++
+		}
+		if state == DeliveryFailed {
+			failed++
+		}
+	}
+	if pending != deliveryPendingPerChat || failed != 1 {
+		t.Fatalf("distinct incidents pending=%d failed=%d; want %d pending plus the oldest retained as failed", pending, failed, deliveryPendingPerChat)
+	}
+}
+
+func TestUrgentPendingIsNeverSuperseded(t *testing.T) {
+	r := newRig(t, link(t))
+	ctx := context.Background()
+	for i := range deliveryPendingPerChat + 1 {
+		r.app.report(ctx, r.app.ConversationID(), fmt.Sprintf("urgent-%02d", i), "urgent", true)
+	}
+	pending, failed := 0, 0
+	for _, d := range r.app.Status().Deliveries {
+		if d.State == DeliveryPending {
+			pending++
+		}
+		if d.State == DeliveryFailed {
+			failed++
+		}
+	}
+	if pending != deliveryPendingPerChat+1 || failed != 0 {
+		t.Fatalf("urgent-only backlog pending=%d failed=%d; want %d pending and none superseded", pending, failed, deliveryPendingPerChat+1)
+	}
+}
+
+func TestRuntimePendingAgesOutEvenBeforeItsRetryTime(t *testing.T) {
+	r := newRig(t, link(t))
+	chat := link(t).Chat()
+	now := *r.now
+	st := &memState{st: drepo.BossState{Deliveries: []*drepo.BossDelivery{{MessageID: "old", Chat: chat,
+		State: DeliveryPending, Attempts: 1, CreatedAt: now.Add(-9 * time.Minute), NextAt: now.Add(2 * time.Hour), Text: "old"}}}}
+	withState(t, r, st, nil, time.Time{})
+	*r.now = now.Add(2*time.Minute + time.Second)
+	r.app.retryDeliveries(context.Background())
+	d := r.app.Status().Deliveries[0]
+	if d.State != DeliveryFailed || !strings.Contains(d.Reason, deliveryMaxAge.String()) {
+		t.Fatalf("aged pending = %+v; want failed with the maximum age named", d)
+	}
+}
+
+func TestDeliveryCapStillTrimsTerminalRecords(t *testing.T) {
+	r := newRig(t, link(t))
+	chat := link(t).Chat()
+	now := *r.now
+	st := &memState{st: drepo.BossState{}}
+	for i := range 55 {
+		st.st.Deliveries = append(st.st.Deliveries, &drepo.BossDelivery{MessageID: fmt.Sprintf("terminal-%02d", i), Chat: chat,
+			State: DeliverySent, Attempts: 1, CreatedAt: now.Add(time.Duration(i) * time.Second), Text: "old"})
+	}
+	withState(t, r, st, nil, time.Time{})
+	r.app.report(context.Background(), r.app.ConversationID(), "new", "new report", false)
+	d := r.app.Status().Deliveries
+	if len(d) != 50 {
+		t.Fatalf("deliveries after trimming terminal records = %d, want 50", len(d))
+	}
+	states := map[string]string{}
+	for _, one := range d {
+		states[one.MessageID] = one.State
+	}
+	if states["new"] != DeliveryPending || states["terminal-00"] != "" || states["terminal-06"] != DeliverySent {
+		t.Fatalf("trimmed states missing new pending or kept the wrong terminal edge: len %d new %q terminal-00 %q terminal-06 %q", len(d), states["new"], states["terminal-00"], states["terminal-06"])
 	}
 }
 

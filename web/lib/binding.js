@@ -85,7 +85,7 @@ export function bindingSentence({ info, catalogs, checked, links = 'unknown' } =
   if (!isBindingBroken(info)) return '';
   if (!checked) return '';
   if (isAgentGone(info)) {
-    return 'This room\'s agent is gone. A provider model cannot stand in for an agent, so this room cannot send until you choose an agent.';
+    return 'This room\'s agent is gone. A provider model cannot stand in for an agent, and nothing will run until you choose one.';
   }
   const preview = info.bindingFallback;
   if (preview && (preview.modelId || preview.agentId)) {

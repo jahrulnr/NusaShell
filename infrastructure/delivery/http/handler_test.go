@@ -832,6 +832,9 @@ func (noSkillOwnership) Save(context.Context, *aggregate.SkillOwnership, string)
 type noSkillProposals struct{}
 
 func (noSkillProposals) Add(context.Context, *aggregate.SkillProposal) error { return nil }
+func (noSkillProposals) UpdateEdit(context.Context, *aggregate.SkillProposal, string) error {
+	return nil
+}
 func (noSkillProposals) Get(context.Context, string) (*aggregate.SkillProposal, error) {
 	return nil, apperror.New(404, "no such skill proposal", nil)
 }
@@ -867,6 +870,13 @@ func (noSkillWriter) Write(context.Context, enum.SkillRoot, drepo.SkillDocument,
 }
 func (noSkillWriter) Render(drepo.SkillDocument) (string, string, error) { return "", "", nil }
 func (noSkillWriter) Digest(drepo.SkillDocument) (string, error)         { return "", nil }
+func (noSkillWriter) ValidateFile(string) (drepo.SkillDocument, string, error) {
+	return drepo.SkillDocument{}, "", nil
+}
+func (noSkillWriter) DigestFile(string) string { return "" }
+func (noSkillWriter) WriteFile(context.Context, enum.SkillRoot, string, string) (drepo.SkillWritten, error) {
+	return drepo.SkillWritten{}, nil
+}
 func (noSkillWriter) Archive(context.Context, enum.SkillRoot, string, string) error {
 	return nil
 }

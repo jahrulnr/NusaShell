@@ -41,6 +41,7 @@ export const SECTION_GROUPS = [
     { id: 'automations', label: 'Automations', icon: 'clock', desc: 'Scheduled prompts' },
   ] },
   { label: 'App', items: [
+    { id: 'profile', label: 'Profile', icon: 'user', desc: 'You, and the assistant you want' },
     { id: 'boss', label: 'NusaBoss', icon: 'shield', desc: 'Resident assistant, heartbeat' },
     { id: 'general', label: 'General', icon: 'sliders', desc: 'Appearance, limits, account' },
     { id: 'about', label: 'About', icon: 'info', desc: 'Version and updates' },
@@ -128,6 +129,7 @@ export function SettingsView() {
         ${section === 'web' && html`<${WebSearch} />`}
         ${section === 'general' && html`<${General} />`}
         ${section === 'boss' && html`<${BossSettings} />`}
+        ${section === 'profile' && html`<${Profile} />`}
         ${section === 'tools' && html`<${Tools} />`}
         ${section === 'about' && html`<${About} />`}
       </div>
@@ -635,7 +637,74 @@ const BOSS_SOURCE = {
 const SOURCE_DESC = {
   disk: 'Urgent below 1 GiB or 2% free — NusaBoss is told at once.',
   crash: 'A process killed for memory, or one crashing 3 times in 10 minutes, is urgent; other crashes wait for the next heartbeat.',
+  turns: 'NusaBoss is told once a runtime or an automation keeps failing; if NusaBoss itself fails, NusaShell messages you directly.',
 };
+
+// PROFILE_FILES are the two files the Profile page edits, soul first: who the
+// assistant is frames how it reads who the owner is.
+const PROFILE_FILES = [
+  { key: 'soul', file: 'soul.md', title: 'Your assistant', desc: 'Its voice, tone, manner, and character.',
+    placeholder: 'Tone: casual and warm, straight to the point\nLanguage: Indonesian in chat, English for code\nAvoid: emoji, long preambles, repeating my question back' },
+  { key: 'user', file: 'user.md', title: 'You', desc: 'Who you are, how you work, what you prefer.',
+    placeholder: 'Name: Sam — call me Sam\nWork: product designer at a small studio\nHours: 09:00–18:00; only urgent things at night\nPrefer: short answers; show a command before running it' },
+];
+
+const byteLength = (s) => new TextEncoder().encode(s.trim()).length;
+
+// Profile is the owner's user.md and soul.md: every thread reads them —
+// harness threads, agents, and NusaBoss — and only the owner changes them.
+function Profile() {
+  const [load, setLoad] = useState({ status: 'loading' });
+  const [drafts, setDrafts] = useState({});
+  const [busy, setBusy] = useState('');
+  const fetchProfile = async () => {
+    setLoad({ status: 'loading' });
+    try { setLoad({ status: 'ready', doc: await api.profile() }); } catch (e) { setLoad({ status: 'error', error: errorText(e) }); }
+  };
+  useEffect(() => { fetchProfile(); }, []);
+  const doc = load.doc;
+  const save = async (key) => {
+    setBusy(key);
+    try {
+      const next = await api.saveProfile({ [key]: drafts[key] });
+      setLoad({ status: 'ready', doc: next });
+      setDrafts((d) => ({ ...d, [key]: undefined }));
+      toast('Saved. Every thread reads it from the next message.');
+    } catch (e) { toast(errorText(e), 'error'); }
+    setBusy('');
+  };
+  return html`<div class="flex flex-col gap-8">
+    <${SectionTitle} title="Profile" desc="Who you are, and the assistant you want. Every thread reads both — threads on a provider, agents, and NusaBoss — from its next message. Only you change them; the assistant suggests, it never edits." />
+    ${load.status === 'loading' && html`<div class="flex flex-col gap-2"><div class="skeleton h-5 w-40"></div><div class="skeleton h-40 rounded-xl"></div></div>`}
+    ${load.status === 'error' && html`<${ErrorBlock} title="Could not load your profile" message=${load.error} onRetry=${fetchProfile} />`}
+    ${doc && PROFILE_FILES.map((f) => {
+      const value = drafts[f.key] ?? doc[f.key];
+      const size = byteLength(value);
+      const over = size > doc.maxBytes;
+      const dirty = drafts[f.key] !== undefined && drafts[f.key].trim() !== doc[f.key];
+      const clipped = doc.clipped.includes(f.file);
+      return html`<section key=${f.key}>
+        <${SectionTitle} title=${html`${f.title} <span class="font-mono text-[12px] font-normal text-faint">${f.file}</span>`} desc=${f.desc} />
+        <div class="flex flex-col gap-2">
+          ${clipped && html`<p class="text-[12px] text-warn">This file is longer than ${fmtKiB(doc.maxBytes)}: threads read only its beginning. Shorten it here to save the whole of it.</p>`}
+          <textarea class="rounded-xl bg-raised border border-line px-3 py-2.5 text-[13px] font-mono leading-relaxed outline-none focus:border-accent w-full min-h-40"
+            rows="8" value=${value} placeholder=${f.placeholder} aria-label=${f.file}
+            onInput=${(e) => { const v = e.target.value; setDrafts((d) => ({ ...d, [f.key]: v })); }}></textarea>
+          <div class="flex items-center justify-between gap-3">
+            <span class=${cx('text-[12px]', over ? 'text-bad' : 'text-faint')}>${over ? `Too long: ${fmtKiB(size)} of ${fmtKiB(doc.maxBytes)}` : `${fmtKiB(size)} of ${fmtKiB(doc.maxBytes)}`}${!value.trim() ? ' · not written yet' : ''}</span>
+            <div class="flex items-center gap-2">
+              ${dirty && html`<${Button} kind="ghost" disabled=${busy === f.key} onClick=${() => setDrafts((d) => ({ ...d, [f.key]: undefined }))}>Discard</${Button}>`}
+              <${Button} kind="primary" busy=${busy === f.key} disabled=${!dirty || over} onClick=${() => save(f.key)}>Save</${Button}>
+            </div>
+          </div>
+        </div>
+      </section>`;
+    })}
+    ${doc && html`<p class="text-[12px] text-faint">Both are plain Markdown files in <span class="font-mono break-all">${doc.dir}</span> — edit them by hand if you prefer; threads pick up the change from their next message. Your time zone is read from this machine.</p>`}
+  </div>`;
+}
+
+const fmtKiB = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KiB`);
 
 // BossSettings is NusaBoss's page: where it works, how often it checks in,
 // and where its reports went. The assistant itself is permanent, so there is

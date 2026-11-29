@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	appprofile "github.com/jahrulnr/nusashell/application/profile"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
@@ -109,6 +110,42 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cfg.Storage.Dir, "runtimes", "bin", launcher)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The owner profile lives beside the config file, and every harness thread
+// reads it through a system-only record.
+func TestComposeWiresTheOwnerProfileBesideTheConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := config.NewConfig()
+	cfg.Storage.Dir = t.TempDir()
+	cfg.Skills.Improvement = "off"
+	confDir := t.TempDir()
+	eng, err := compose(cfg, nil, filepath.Join(confDir, "config.json"), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { eng.conversations.Shutdown(t.Context()); eng.logger.Close() })
+	schemas, err := eng.conversations.ToolSchemas(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, schema := range schemas {
+		if schema.Name() == "owner" {
+			found = schema.Permission() == enum.ToolPermissionSystem
+		}
+	}
+	if !found {
+		t.Fatal("the owner record is not registered system-only")
+	}
+	soul := "Be brief."
+	v, err := eng.profile.Update(t.Context(), appprofile.Edit{Soul: &soul})
+	if err != nil || v.Dir != confDir {
+		t.Fatalf("update = %+v, %v; want the config folder", v, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(confDir, "soul.md")); err != nil || string(raw) != "Be brief.\n" {
+		t.Fatalf("soul.md = %q, %v", raw, err)
 	}
 }
 

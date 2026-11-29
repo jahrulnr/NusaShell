@@ -1,0 +1,92 @@
+// Package repoprofile keeps the owner's profile as two Markdown files —
+// user.md and soul.md — beside the config file, where the owner may also edit
+// them by hand. Each is replaced atomically; an empty one is removed.
+package repoprofile
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+)
+
+// Store keeps the files in one folder. Each write is a rename of a whole
+// file, so a reader sees one file's old text or its new one, and writes of
+// different files never meet.
+type Store struct {
+	dir string
+}
+
+// New keeps the files in dir; the folder is made on the first write.
+func New(dir string) *Store { return &Store{dir: dir} }
+
+var _ drepo.OwnerProfile = (*Store)(nil)
+
+// Dir is the folder the files live in.
+func (s *Store) Dir() string { return s.dir }
+
+// Read answers both files as they are; a missing one is empty.
+func (s *Store) Read(context.Context) (user, soul string, err error) {
+	if user, err = s.read(valueobject.OwnerUserFile); err != nil {
+		return "", "", err
+	}
+	if soul, err = s.read(valueobject.OwnerSoulFile); err != nil {
+		return "", "", err
+	}
+	return user, soul, nil
+}
+
+func (s *Store) read(name string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(s.dir, name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	return string(raw), err
+}
+
+// Write replaces one profile file.
+func (s *Store) Write(_ context.Context, name, text string) error {
+	if name != valueobject.OwnerUserFile && name != valueobject.OwnerSoulFile {
+		return fmt.Errorf("%q is not a profile file", name)
+	}
+	return s.write(name, text)
+}
+
+func (s *Store) write(name, text string) error {
+	path := filepath.Join(s.dir, name)
+	if text == "" {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(s.dir, name+".tmp-*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.WriteString(text + "\n")
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(tmp.Name(), 0o600)
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
+}

@@ -56,6 +56,7 @@ type Channel struct {
 	base     string
 
 	mu         sync.Mutex
+	settingsMu sync.Mutex
 	handler    dservice.InboundHandler
 	cfg        Settings
 	client     *apiClient
@@ -304,7 +305,7 @@ func (c *Channel) handle(ctx context.Context, m *tgMessage) {
 	}
 	in := dservice.InboundMessage{
 		Chat: chat, MessageID: chatID + ":" + strconv.FormatInt(m.MessageID, 10),
-		SenderID: senderID, SenderName: sender, ChatName: chatName,
+		SenderID: senderID, SenderName: sender, ChatName: chatName, FromOwner: cfg.owns(senderID),
 		Text: text, Quote: quoteOf(m.ReplyToMessage), Group: group, Files: files, At: time.Unix(m.Date, 0),
 		// A pick from this bot's inline mode: its @tokens name rooms and
 		// projects.

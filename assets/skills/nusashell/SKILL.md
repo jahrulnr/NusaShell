@@ -75,7 +75,7 @@ printf '%s' "$TOKEN" | nusashell channel telegram set --token-stdin
 nusashell channel whatsapp send --to 6281234567890 --text "Meeting at 9"
 ```
 
-WhatsApp connects by pairing a device from `Settings → Channels`; Telegram needs a BotFather token and an allowlist. The allowlist is part of the security boundary: do not widen it unless the owner asked. A chat message becomes a turn in the linked thread; the thread's final reply returns to the chat, while the web keeps the full stream. Keep replies to channels light: short paragraphs and simple bullets, not wide tables or deeply nested lists. `send` can deliver text, media, reactions, locations, contacts, events, and polls outside a turn.
+WhatsApp connects by pairing a device from `Settings → Channels`; Telegram needs a BotFather token and an allowlist. The allowlist is part of the security boundary: do not widen it unless the owner asked. A chat message becomes a turn in the linked thread; the thread's final reply returns to the chat, while the web keeps the full stream. Keep replies to channels light: short paragraphs and simple bullets, not wide tables or deeply nested lists. `send` can deliver text, media, reactions, locations, contacts, events, and polls outside a turn. WhatsApp `ownerNumber` is the phone number the owner sends from, in international digits with country code (8-15 digits, no leading zero); it is not the paired account's number when those differ, and self-chat is not owner recognition.
 
 ## Automations
 
@@ -94,6 +94,8 @@ Exactly one of `--cron` (five-field) or `--at` (RFC 3339 or `YYYY-MM-DDTHH:MM` i
 ## Config, data, and secrets
 
 `nusashell config path` prints the config file. An installed binary defaults to `~/.config/nusashell/config.json`; a source build uses `$CONFIG_PATH` or `./data/config.json`. `nusashell config show` prints effective values, `config set <dotted.key> <value>` patches one leaf, and `config validate` checks the file. Unknown keys are refused by the server rather than silently ignored.
+
+`soul.md` (the assistant's persona) and `user.md` (who the owner is) live beside the config file and are the owner's to write — Settings → Profile or `/api/profile`. Every thread reads them; the assistant suggests changes and never edits them.
 
 The data directory (`storage.dir`, default `./data`; installed default `~/.local/share/nusashell`) holds providers, agents, `conversations/`, logs, `secrets.db`, and `secrets.key`. `secrets.db` is useless without `secrets.key`; back them up together and never expose either. Do not edit the database or JSONL history directly when a CLI or web action exists.
 

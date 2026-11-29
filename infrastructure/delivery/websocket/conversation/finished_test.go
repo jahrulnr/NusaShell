@@ -3,6 +3,7 @@ package wsconversation
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -140,5 +141,95 @@ func TestFinishedCarriesTheTurnsOrigin(t *testing.T) {
 	c := oneCall(t, calls)
 	if c.origin.Kind != enum.TurnOriginCompletion {
 		t.Fatalf("origin = %q, want completion", c.origin.Kind)
+	}
+}
+
+// An ordered listener hears turns one at a time in the order they sealed,
+// even while an earlier call is still running; an unordered one does not
+// wait for it.
+func TestOrderedFinishedHookHearsSealOrder(t *testing.T) {
+	h := newHub(t, stubSender{})
+	release := make(chan struct{})
+	heard := make(chan string, 8)
+	h.OnFinishedInOrder(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error) {
+		if convID == "c_one" {
+			<-release
+		}
+		heard <- convID
+	})
+	unordered := make(chan string, 8)
+	h.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error) { unordered <- convID })
+	for _, id := range []string{"c_one", "c_two", "c_three"} {
+		_, seal := h.Open(id, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
+		seal(true, nil)
+	}
+	for range 3 {
+		select {
+		case <-unordered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("an unordered listener waited on the held ordered call")
+		}
+	}
+	select {
+	case id := <-heard:
+		t.Fatalf("the ordered listener heard %s while the first call was held", id)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	var got []string
+	for range 3 {
+		select {
+		case id := <-heard:
+			got = append(got, id)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("heard %v; want three calls", got)
+		}
+	}
+	if fmt.Sprint(got) != "[c_one c_two c_three]" {
+		t.Fatalf("heard %v; want seal order", got)
+	}
+}
+
+// StopTurns waits, inside its turn grace, until an ordered listener has heard
+// the turns already sealed; a listener still busy when the grace runs out is
+// left behind rather than waited for.
+func TestStopTurnsLetsOrderedListenersHearSealedTurns(t *testing.T) {
+	h := newHub(t, stubSender{})
+	h.turnGrace = 2 * time.Second
+	slow := make(chan struct{})
+	var heard []string
+	var mu sync.Mutex
+	h.OnFinishedInOrder(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error) {
+		if convID == "c_one" {
+			<-slow
+		}
+		mu.Lock()
+		heard = append(heard, convID)
+		mu.Unlock()
+	})
+	for _, id := range []string{"c_one", "c_two"} {
+		_, seal := h.Open(id, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
+		seal(true, nil)
+	}
+	time.AfterFunc(100*time.Millisecond, func() { close(slow) })
+	h.StopTurns()
+	mu.Lock()
+	got := fmt.Sprint(heard)
+	mu.Unlock()
+	if got != "[c_one c_two]" {
+		t.Fatalf("after StopTurns heard %s; want both sealed turns", got)
+	}
+
+	stuck := newHub(t, stubSender{})
+	stuck.turnGrace = 100 * time.Millisecond
+	never := make(chan struct{})
+	t.Cleanup(func() { close(never) })
+	stuck.OnFinishedInOrder(func(string, string, valueobject.TurnOrigin, bool, error) { <-never })
+	_, seal := stuck.Open("c_stuck", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
+	seal(true, nil)
+	start := time.Now()
+	stuck.StopTurns()
+	if waited := time.Since(start); waited > time.Second {
+		t.Fatalf("StopTurns waited %s on a stuck listener; want the 100ms grace", waited)
 	}
 }

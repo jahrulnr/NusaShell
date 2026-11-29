@@ -156,10 +156,20 @@ func (h *Hub) Busy(convID string) bool {
 // that opened it — "send", "edit", or "resume" — origin is where the turn
 // started (web, channel, automation, conversation, completion), and
 // external says the turn came through Run. Each call runs on its own
-// goroutine. Register listeners before turns start.
+// goroutine, so calls may run in any order. Register listeners before turns
+// start.
 func (h *Hub) OnFinished(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error)) {
 	h.mu.Lock()
-	h.finished = append(h.finished, fn)
+	h.finished = append(h.finished, &finishHook{fn: fn})
+	h.mu.Unlock()
+}
+
+// OnFinishedInOrder adds fn like OnFinished, for a listener that reads
+// outcomes in a row: its calls run one at a time, off the turn's goroutine,
+// in the order turns sealed. A slow fn holds back only its own later calls.
+func (h *Hub) OnFinishedInOrder(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error)) {
+	h.mu.Lock()
+	h.finished = append(h.finished, &finishHook{fn: fn, ordered: true})
 	h.mu.Unlock()
 }
 

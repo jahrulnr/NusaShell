@@ -29,7 +29,7 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	agent, err := d.Agents.Load(ctx, conv.AgentID())
 	if err != nil {
 		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
-			return apperror.New(400, "conversation agent unavailable", err)
+			return apperror.NewCoded(400, "agent_unavailable", "conversation agent unavailable", err)
 		}
 		return err
 	}

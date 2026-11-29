@@ -945,6 +945,12 @@ export function selection(r) {
 }
 
 export function setSelection(r, patch) {
+  // A pick that touches the binding supersedes a missing-agent card: the
+  // owner has just chosen the agent the room will run (B-144). Any other
+  // failure card stays until its own Retry or Dismiss.
+  if (patch.runtime !== undefined || patch.agentId !== undefined || patch.providerId !== undefined || patch.modelId !== undefined) {
+    if (r.failed?.code === 'agent_unavailable') r.failed = null;
+  }
   // The agent the room runs with now, through the whole fallback chain —
   // not r.sel.agentId: persistSelection clears r.sel once the server echoes
   // the pick back, so reading it here would reset the options on every
@@ -1080,7 +1086,10 @@ export async function loadAgentOptions(r, { force = false, silent = false } = {}
         Object.assign(o, { status: o.list.length ? 'ready' : 'error', error: errorText(e), at: Date.now(), key, failures: o.failures + 1 });
         // The outage is announced once, where the owner looks: a toast only when
         // no panel already shows it inline.
-        if (starts && o.list.length && !o.silent && !optionsShownInline(r)) o.toastId = toast('Could not refresh agent options: ' + errorText(e), 'error');
+        // A missing stored agent is the agent-gone card's to say: a second
+        // generic toast beside it would announce the same loss in other words.
+        const agentGone = r.failed?.code === 'agent_unavailable' || r.info?.bindingStatus === 'missing_agent';
+        if (starts && o.list.length && !o.silent && !optionsShownInline(r) && !agentGone) o.toastId = toast('Could not refresh agent options: ' + errorText(e), 'error');
       }
       emit();
     } while (o.again);
@@ -2086,6 +2095,13 @@ async function onTerminal(r, f) {
         r.failed = null;
       }
       if (!live?.canceling) toast((p.agentClass && p.agentMessage) || 'Turn was interrupted.', 'info');
+    } else if (p.code === 'agent_unavailable') {
+      // The room's stored agent is gone. The code is the whole rule: the card
+      // names it, nothing is retried on the same binding, and nothing falls
+      // back to a provider. The draft comes back because the server took no
+      // line for this turn (restoreDraft above), and no toast repeats a
+      // sentence the card already shows.
+      r.failed = { status: p.status, code: p.code, message: p.message || '' };
     } else if (unstarted || leaving) {
       // Say it once, keep the draft, and leave no failure card (and no Retry)
       // for a turn the server never ran to completion.

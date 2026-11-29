@@ -238,7 +238,11 @@ export function Composer({ room, hero = false }) {
       bump((n) => n + 1);
     });
   }, [needsLinks, r.id]);
-  const bindingLine = bindingSentence({
+  // The agent-gone card (B-144) already says the room's agent is gone, in the
+  // same words this line opens with; while it stands, the line would repeat it
+  // over the field. Dismissing the card brings the line back — the room still
+  // cannot send until an agent is chosen.
+  const bindingLine = r.failed?.code === 'agent_unavailable' ? '' : bindingSentence({
     info, catalogs: s, checked: bindingChecked,
     links: r.links?.status === 'some' ? 'some' : r.links?.status === 'none' ? 'none' : 'unknown',
   });

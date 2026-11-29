@@ -554,6 +554,7 @@ func TestTurnFailedClassification(t *testing.T) {
 		{"upstream 429", apperror.FromStatus(429, "rate limited", fmt.Errorf("HTTP 429 quota")), 429, "upstream_error", true, "quota"},
 		{"local queue 429", apperror.New(429, "conversation mailbox full", nil), 429, "queue_full", true, ""},
 		{"bad model", apperror.New(400, "model not in catalog", fmt.Errorf("internal detail")), 400, "invalid_argument", false, "internal detail"},
+		{"missing stored agent", apperror.NewCoded(400, "agent_unavailable", "conversation agent unavailable", nil), 400, "agent_unavailable", false, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

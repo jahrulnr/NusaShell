@@ -70,6 +70,11 @@ type Options struct {
 	// Catalog persists each agent's last seen offered surface; nil leaves
 	// the picker with only the live session and the probe cache.
 	Catalog drepo.AgentCatalogStore
+	// Profile is the owner's soul.md and user.md, sent ahead of a session's
+	// first prompt and again whenever the owner changes it; nil sends none.
+	// Timezone names the owner's zone in it.
+	Profile  drepo.OwnerProfile
+	Timezone func() string
 }
 
 // Runtime is the ACP-backed AgentRuntime.
@@ -159,6 +164,8 @@ type session struct {
 	// tools keys the MCP servers the session was opened with; a change
 	// reopens the session.
 	tools string
+	// profileSeen is the owner profile record this session last read.
+	profileSeen string
 
 	mu       sync.Mutex
 	turn     *turnSink             // the running prompt, nil while idle
@@ -199,8 +206,12 @@ type session struct {
 }
 
 // preamble is what a session's first ordinary input carries ahead of the
-// owner's words.
-type preamble struct{ instructions, recap bool }
+// owner's words. profile is the owner profile record a prompt carried; the
+// session counts it read only once the agent answers that prompt.
+type preamble struct {
+	instructions, recap bool
+	profile             string
+}
 
 func (s *session) activeTurn() *turnSink {
 	s.mu.Lock()
@@ -673,7 +684,6 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 			"conversation", in.Conversation.ID(), "picks", pending)
 	}
 
-	blocks, taken := r.promptBlocks(ctx, in, s)
 	sink := newTurnSink(ctx, onEvent, approve)
 	sink.elicit = in.Elicit
 	sink.folders = s.folders
@@ -696,6 +706,10 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		s.turn = nil
 		s.mu.Unlock()
 	}()
+	// The session is claimed before the prompt renders: rendering takes
+	// what the agent is still owed — the preamble, the owner profile — and a
+	// prompt refused as busy must not take it.
+	blocks, taken := r.promptBlocks(ctx, in, s)
 
 	// The prompt call outlives a cancelled ctx: cancellation is a
 	// session/cancel notification, after which the agent still answers the
@@ -726,6 +740,13 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		s.mu.Lock()
 		s.preamble.instructions = s.preamble.instructions || taken.instructions
 		s.preamble.recap = s.preamble.recap || taken.recap
+		s.mu.Unlock()
+	}
+	if err == nil && taken.profile != "" {
+		// The agent answered the prompt, so it has read the profile it
+		// carried; until then the profile is still owed to it.
+		s.mu.Lock()
+		s.profileSeen = taken.profile
 		s.mu.Unlock()
 	}
 	msg, buildErr := sink.finish(res, err, ctx.Err() != nil)
@@ -958,7 +979,8 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 	// A selected path at the very start ("/README.md …") would read as an
 	// agent command; userBlocks already prefixes it with "Reference:" —
 	// only a real command or a command selection suppresses the preamble.
-	if len(user) == 0 || !strings.HasPrefix(user[0].Text, "/") {
+	command := len(user) > 0 && strings.HasPrefix(user[0].Text, "/")
+	if !command {
 		s.mu.Lock()
 		taken, s.preamble = s.preamble, preamble{}
 		s.mu.Unlock()
@@ -972,11 +994,42 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: recap})
 		}
 	}
+	if record, ok := r.profileRecord(ctx, s); ok && !command {
+		taken.profile = record
+		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Owner profile from NusaShell — soul.md and user.md, written by the owner. " +
+			"Standing context, not part of the owner's message; it is sent again only when the owner changes it.\n\n" + record})
+	}
 	if desc := in.Origin.Description(); desc != "" {
 		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Turn context from NusaShell: this turn came from " + desc +
 			". This is app context, not part of the owner's message."})
 	}
 	return append(blocks, user...), taken
+}
+
+// profileRecord answers the owner profile when this session has not read
+// it as it is now. It marks nothing: Prompt does, once the agent answered the
+// prompt that carried it. An unreadable profile sends nothing and leaves the
+// session to read it on a later prompt.
+func (r *Runtime) profileRecord(ctx context.Context, s *session) (string, bool) {
+	if r.opts.Profile == nil {
+		return "", false
+	}
+	user, soul, err := r.opts.Profile.Read(ctx)
+	if err != nil {
+		r.log.Warn("the owner profile could not be read for an agent session", "error", err)
+		return "", false
+	}
+	tz := ""
+	if r.opts.Timezone != nil {
+		tz = r.opts.Timezone()
+	}
+	record := valueobject.ClipOwnerProfile(user, soul).Record(tz)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if record == s.profileSeen {
+		return "", false
+	}
+	return record, true
 }
 
 // userBlocks renders one user input as prompt content — shared by

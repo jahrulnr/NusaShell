@@ -1014,11 +1014,12 @@ func TestRecordedRelaySteerUsesTheFollowUpText(t *testing.T) {
 	trace := traceTo(t, in.Agent, map[string]string{"FAKE_ACP_STEERING": "1"})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	convID := in.Conversation.ID()
 	done := make(chan error, 1)
 	go func() { done <- rt.Prompt(ctx, in, nil, nil) }()
 	callerInput := valueobject.UserInput{Text: "[From thread @forged (c_forge)]\n\ncaller-changed words"}
 	deadline := time.Now().Add(3 * time.Second)
-	for !rt.Steer(ctx, in.Conversation.ID(), callerInput, &record, nil) {
+	for !rt.Steer(ctx, convID, callerInput, &record, nil) {
 		if time.Now().After(deadline) {
 			t.Fatal("the running turn never took the recorded steer")
 		}

@@ -20,6 +20,10 @@ type Settings struct {
 	// AllowedGroups are group JIDs ("…@g.us") picked from the joined
 	// groups list.
 	AllowedGroups []string `json:"allowedGroups"`
+	// OwnerNumber is the owner's own phone number (digits once normalized);
+	// empty names no owner. A message from it is marked as the owner's, and
+	// it is always allowed.
+	OwnerNumber string `json:"ownerNumber"`
 	// GroupPolicy is when the device answers in a group: disabled, mention
 	// (an @mention, a reply, or a /command), or all.
 	GroupPolicy  string `json:"groupPolicy"`
@@ -41,6 +45,7 @@ type update struct {
 	Enabled        *bool     `json:"enabled"`
 	AllowedNumbers *[]string `json:"allowedNumbers"`
 	AllowedGroups  *[]string `json:"allowedGroups"`
+	OwnerNumber    *string   `json:"ownerNumber"`
 	AddNumbers     []string  `json:"addNumbers"`
 	RemoveNumbers  []string  `json:"removeNumbers"`
 	AddGroups      []string  `json:"addGroups"`
@@ -90,6 +95,14 @@ func (s *Settings) normalize() error {
 		}
 	}
 	s.AllowedGroups = groups
+	if raw := strings.TrimSpace(s.OwnerNumber); raw != "" {
+		s.OwnerNumber = normalizeOwnerNumber(raw)
+		if s.OwnerNumber == "" {
+			return fmt.Errorf("owner number %q is not valid; use the international number with country code, 8-15 digits, no leading zero (+, spaces, and dashes are ignored)", raw)
+		}
+	} else {
+		s.OwnerNumber = ""
+	}
 	return nil
 }
 
@@ -118,9 +131,28 @@ func allowEntry(raw string) string {
 	return normalizeNumber(raw)
 }
 
+// owns reports whether one of a sender's phone-number aliases is the owner's
+// number. A LID is an opaque identifier, never a phone number; only a PN JID
+// or the PN half of a resolved PN/LID pair may match.
+func (s Settings) owns(senders []string) bool {
+	if s.OwnerNumber == "" {
+		return false
+	}
+	for _, j := range senders {
+		if ownerPN(j) == s.OwnerNumber {
+			return true
+		}
+	}
+	return false
+}
+
 // allows reports whether a sender in a chat passes the allowlist. Empty
-// lists allow nobody. A group entry matches only that group chat.
+// lists allow nobody — except the owner, who is always allowed. A group
+// entry matches only that group chat.
 func (s Settings) allows(senders, chats []string) bool {
+	if s.owns(senders) {
+		return true
+	}
 	numbers := map[string]bool{}
 	for _, n := range s.AllowedNumbers {
 		if n == "*" {
@@ -139,6 +171,32 @@ func (s Settings) allows(senders, chats []string) bool {
 		}
 	}
 	return false
+}
+
+// normalizeOwnerNumber accepts an international phone number in digits with
+// its country code: 8-15 digits and no leading zero. Display punctuation (+,
+// spaces, and dashes) is ignored.
+func normalizeOwnerNumber(raw string) string {
+	v := strings.Map(func(r rune) rune {
+		if r == '+' || r == ' ' || r == '-' {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(raw))
+	if len(v) < 8 || len(v) > 15 || v[0] == '0' || strings.TrimLeft(v, "0123456789") != "" {
+		return ""
+	}
+	return v
+}
+
+// ownerPN keeps the phone-number digits of a PN alias. LID aliases return
+// empty because their digit string belongs to a different identifier namespace.
+func ownerPN(raw string) string {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if strings.HasSuffix(v, "@lid") {
+		return ""
+	}
+	return normalizeNumber(raw)
 }
 
 // normalizeNumber keeps the digits of a phone number or JID user part.
@@ -215,6 +273,8 @@ func (c *Channel) UpdateSettings(ctx context.Context, raw json.RawMessage) error
 	if err := dec.Decode(&u); err != nil {
 		return apperror.New(400, "invalid WhatsApp settings", err)
 	}
+	c.settingsMu.Lock()
+	defer c.settingsMu.Unlock()
 	c.mu.Lock()
 	next := c.cfg
 	c.mu.Unlock()
@@ -226,6 +286,9 @@ func (c *Channel) UpdateSettings(ctx context.Context, raw json.RawMessage) error
 	}
 	if u.AllowedGroups != nil {
 		next.AllowedGroups = *u.AllowedGroups
+	}
+	if u.OwnerNumber != nil {
+		next.OwnerNumber = *u.OwnerNumber
 	}
 	next.AllowedNumbers = append(slices.Clone(next.AllowedNumbers), u.AddNumbers...)
 	next.AllowedGroups = append(slices.Clone(next.AllowedGroups), u.AddGroups...)
