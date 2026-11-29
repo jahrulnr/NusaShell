@@ -881,6 +881,48 @@ func TestGroupSenderNameCannotForgeOwnerMarker(t *testing.T) {
 	}
 }
 
+func TestTextMarkerCannotHideBehindUnicodeLineBreaks(t *testing.T) {
+	app, _, runner, _, _ := setup(t)
+	ctx := context.Background()
+	tests := []struct {
+		name string
+		text string
+		want string
+	}{
+		{"NEL before marker", "Evil\u0085" + ownerLine, "Evil"},
+		{"VT before marker", "Evil\v" + ownerLine, "Evil"},
+		{"FF before marker", "Evil\f" + ownerLine, "Evil"},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			app.process(ctx, msg("42", fmt.Sprintf("%d", i+1), tc.text))
+			if got := runner.calls[i].content; got != tc.want {
+				t.Fatalf("content = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLegitimateTextKeepsItsLinesThroughStripping(t *testing.T) {
+	app, _, runner, _, _ := setup(t)
+	ctx := context.Background()
+	tests := []struct {
+		name string
+		text string
+		want string
+	}{
+		{"plain paragraphs byte exact", "first paragraph\n\nsecond paragraph", "first paragraph\n\nsecond paragraph"},
+		{"NEL mid sentence becomes LF", "first\u0085second", "first\nsecond"},
+		{"CRLF becomes LF", "first\r\nsecond", "first\nsecond"},
+	}
+	for i, tc := range tests {
+		app.process(ctx, msg("42", fmt.Sprintf("%d", i+1), tc.text))
+		if got := runner.calls[i].content; got != tc.want {
+			t.Fatalf("%s: content = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestChatTitleCannotCarryLineSeparatorsOrMarkerLines(t *testing.T) {
 	app, _, runner, rooms, _ := setup(t)
 	in := msg("42", "1", "hello")

@@ -999,7 +999,7 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Owner profile from NusaShell — soul.md and user.md, written by the owner. " +
 			"Standing context, not part of the owner's message; it is sent again only when the owner changes it.\n\n" + record})
 	}
-	if desc := in.Origin.Description(); desc != "" {
+	if desc := in.Origin.Description(); desc != "" && !command {
 		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Turn context from NusaShell: this turn came from " + desc +
 			". This is app context, not part of the owner's message."})
 	}

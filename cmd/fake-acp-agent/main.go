@@ -568,6 +568,9 @@ func (s *server) startPrompt(msg message, cancel chan struct{}) {
 		types = append(types, block.Type)
 	}
 	trace("prompt_blocks " + strings.Join(types, ","))
+	if raw, err := json.Marshal(p.Prompt); err == nil {
+		trace("prompt_blocks_json " + string(raw))
+	}
 	go func() {
 		defer s.setBusy(false)
 		s.prompt(msg.ID, p.SessionID, p.Prompt, cancel)

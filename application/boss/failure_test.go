@@ -211,6 +211,37 @@ func TestRuntimeFailingInOtherThreadsReachesNusaBoss(t *testing.T) {
 	}
 }
 
+func TestRuntimeFailingKindSelectsAgentOrProviderIncident(t *testing.T) {
+	r := newRig(t)
+	providerRoom := otherRoom(t, r)
+	agentConv, err := aggregate.NewConversation("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agentConv.BindAgent("claude"); err != nil {
+		t.Fatal(err)
+	}
+	r.rooms.mu.Lock()
+	r.rooms.convs[agentConv.ID()] = agentConv
+	r.rooms.mu.Unlock()
+	for range threadFailingAfter {
+		r.app.TurnFinished(providerRoom, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, apperror.New(401, "invalid api key", nil))
+		r.app.TurnFinished(agentConv.ID(), "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, apperror.New(401, "invalid api key", nil))
+	}
+	seen := map[string]bool{}
+	for range 2 {
+		select {
+		case opts := <-r.runner.runs:
+			seen[opts.AcceptedRecord.Event().Key] = true
+		case <-time.After(time.Second):
+			t.Fatalf("missing runtime incident; saw %v", seen)
+		}
+	}
+	if !seen["runtime.failing.provider.p"] || !seen["runtime.failing.agent.claude"] {
+		t.Fatalf("incidents = %v; want both provider and agent keys", seen)
+	}
+}
+
 func TestAutomationFailingInARowReachesNusaBoss(t *testing.T) {
 	r := newRig(t)
 	for i := 0; i < threadFailingAfter; i++ {

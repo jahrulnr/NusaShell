@@ -209,7 +209,7 @@ func (a *App) threadFinished(ctx context.Context, convID string, origin valueobj
 	}
 	key, name := "", ""
 	switch {
-	case info.AgentID != "":
+	case info.Kind() == enum.RuntimeAgent:
 		key, name = "runtime.failing.agent."+slug(info.AgentID), "agent "+info.AgentID
 	case info.ProviderID != "":
 		key, name = "runtime.failing.provider."+slug(info.ProviderID), "provider "+info.ProviderID
@@ -229,7 +229,7 @@ func (a *App) threadFinished(ctx context.Context, convID string, origin valueobj
 		kind = "web"
 	}
 	sample := fmt.Sprintf("%s (%s, %s): %s", room, convID, kind, firstLine(apperror.As(err).Error()))
-	if info.ModelID != "" && info.AgentID == "" {
+	if info.ModelID != "" && info.Kind() != enum.RuntimeAgent {
 		sample = "model " + info.ModelID + " in " + sample
 	}
 	a.streakFailed(ctx, key, SourceThreads, sample, func(count int, samples []string) (string, string) {

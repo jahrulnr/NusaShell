@@ -115,6 +115,7 @@ func lineWith(trace, prefix string) string {
 // agent recognizes it, and the instructions wait for the input after it.
 func TestInstructionsWaitOutASlashCommand(t *testing.T) {
 	rt, in := setup(t, "/compact")
+	in.Origin = valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
 	trace := traceTo(t, in.Agent, map[string]string{})
 	ctx := timeout(t)
 	for _, text := range []string{"", "write a poem", "another poem"} {
@@ -125,21 +126,46 @@ func TestInstructionsWaitOutASlashCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var starts []string
+	var starts, blockLines []string
 	for l := range strings.SplitSeq(readTrace(t, trace), "\n") {
 		if strings.HasPrefix(l, "prompt_start") {
 			starts = append(starts, l)
 		}
+		if strings.HasPrefix(l, "prompt_blocks_json ") {
+			blockLines = append(blockLines, strings.TrimPrefix(l, "prompt_blocks_json "))
+		}
 	}
-	if len(starts) != 3 {
-		t.Fatalf("prompts = %v", starts)
+	if len(starts) != 3 || len(blockLines) != 3 {
+		t.Fatalf("prompts = %v block lines = %v", starts, blockLines)
+	}
+	type block struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	var first, second []block
+	if err := json.Unmarshal([]byte(blockLines[0]), &first); err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 1 || first[0].Type != "text" || first[0].Text != "/compact" {
+		t.Fatalf("a slash command carried more than itself: %+v", first)
+	}
+	for _, b := range first {
+		if strings.Contains(b.Text, "Turn context from NusaShell") {
+			t.Fatalf("a slash command carried turn context: %+v", first)
+		}
+	}
+	if err := json.Unmarshal([]byte(blockLines[1]), &second); err != nil {
+		t.Fatal(err)
 	}
 	const marker = "Standing instructions"
-	if strings.Contains(starts[0], marker) || !strings.HasSuffix(starts[0], "/compact") {
-		t.Fatalf("a slash command carried more than itself: %s", starts[0])
+	var hasInstructions, hasOrigin, hasInput bool
+	for _, b := range second {
+		hasInstructions = hasInstructions || strings.Contains(b.Text, marker)
+		hasOrigin = hasOrigin || strings.Contains(b.Text, "Turn context from NusaShell")
+		hasInput = hasInput || b.Text == "write a poem"
 	}
-	if !strings.Contains(starts[1], marker) || !strings.Contains(starts[1], "write a poem") {
-		t.Fatalf("the first ordinary input did not carry the instructions: %s", starts[1])
+	if !hasInstructions || !hasOrigin || !hasInput {
+		t.Fatalf("the first ordinary input did not carry instructions, origin, and text: %+v", second)
 	}
 	if strings.Contains(starts[2], marker) {
 		t.Fatalf("the instructions were sent twice: %s", starts[2])

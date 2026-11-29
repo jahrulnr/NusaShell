@@ -134,10 +134,43 @@ const maxQuoteRunes = 120
 // ownerLine heads a message the channel recognized as the owner's.
 const ownerLine = "[This message comes from the owner]"
 
+// isLineSeparator is the one set of runes that starts a new visual line:
+// names and message text must agree on it, or a marker hidden behind one
+// kind of break survives in the other. LF, CR, VT, FF, NEL, LS, PS.
+func isLineSeparator(r rune) bool {
+	switch r {
+	case '\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029':
+		return true
+	}
+	return false
+}
+
+// splitLinesAny breaks text on every line separator, treating CRLF as one
+// break and keeping empty lines: paragraph shape survives, while every
+// separator normalizes to "\n" when the lines join back.
+func splitLinesAny(text string) []string {
+	runes := []rune(text)
+	lines := []string{}
+	start := 0
+	for i := 0; i < len(runes); i++ {
+		if !isLineSeparator(runes[i]) {
+			continue
+		}
+		lines = append(lines, string(runes[start:i]))
+		if runes[i] == '\r' && i+1 < len(runes) && runes[i+1] == '\n' {
+			i++
+		}
+		start = i + 1
+	}
+	return append(lines, string(runes[start:]))
+}
+
 // stripOwnerMarkerLines removes lines that impersonate the channel-added
-// owner marker. Cosmetic whitespace does not protect a forged line.
+// owner marker. Cosmetic whitespace does not protect a forged line, and
+// neither does a Unicode line break: a marker at the head of a visual line
+// is a forged line however the bytes encode the break.
 func stripOwnerMarkerLines(text string) string {
-	lines := strings.Split(text, "\n")
+	lines := splitLinesAny(text)
 	keep := make([]string, 0, len(lines))
 	for _, line := range lines {
 		if !isOwnerMarkerLine(line) {
@@ -166,13 +199,7 @@ func isOwnerMarkerLine(line string) bool {
 // pass through unchanged; only marker-looking lines disappear and Unicode
 // line separators become ordinary spaces.
 func sanitizeDisplayName(name string) string {
-	lines := strings.FieldsFunc(name, func(r rune) bool {
-		switch r {
-		case '\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029':
-			return true
-		}
-		return false
-	})
+	lines := strings.FieldsFunc(name, isLineSeparator)
 	keep := make([]string, 0, len(lines))
 	for _, line := range lines {
 		if !isOwnerMarkerLine(line) {
