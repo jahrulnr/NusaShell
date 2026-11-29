@@ -67,18 +67,18 @@ export function agentModelLabel(s, agentId, modelId) {
   return `${name} · default`;
 }
 
-export function ModelPicker({ room }) {
+export function ModelPicker({ room, value, onPick, simple = false, placement = 'top-end' }) {
   const s = useStore();
   const [open, setOpen] = useState(false);
   // The agent-gone card asks for this picker by raising room.pickAgents: one
   // panel, opened from a second place, never a second picker.
   const [agentJump, setAgentJump] = useState(0);
   useEffect(() => {
-    if (!room.pickAgents) return;
+    if (!room?.pickAgents) return;
     room.pickAgents = false;
     setOpen(true);
     setAgentJump((n) => n + 1);
-  }, [room.pickAgents]);
+  }, [room?.pickAgents]);
   const [q, setQ] = useState('');
   const bodyRef = useRef();
   const searchRef = useRef();
@@ -96,7 +96,13 @@ export function ModelPicker({ room }) {
   // A failed read is not cached, and the provider/model key does not change
   // when Retry is pressed, so the effect needs its own token to run again.
   const [upToken, setUpToken] = useState(0);
-  const sel = selection(room);
+  const controlled = typeof onPick === 'function';
+  const sel = controlled
+    ? { runtime: '', agentId: '', providerId: '', modelId: '', effort: 'default', upstream: '', ...(value || {}) }
+    : selection(room);
+  // In controlled use the owner of the dialog stores the pick; in a room the
+  // room binding store owns it. The rows themselves are one implementation.
+  const choose = (patch) => (onPick ? onPick({ ...sel, ...patch }) : setSelection(room, patch));
   const provs = s.providers;
   const agents = s.agents;
   const cur = sel.runtime === 'agent' ? null : provs.items.find((g) => g.id === sel.providerId)?.models.find((m) => m.id === sel.modelId);
@@ -129,18 +135,18 @@ export function ModelPicker({ room }) {
   // The picker's agent section answers the same way as the options panel: a failed
   // read says Retry (AgentOptionsNotice), an empty answer says Refresh. The labels
   // stay apart on purpose; see the comment in agentbar.js.
-  const agentOpts = room.agentOptions;
+  const agentOpts = simple ? { status: 'ready', list: [], report: 'ready' } : room.agentOptions;
   // A pick while a turn runs is stored and applies to the next one — the
   // controls stay open and say so, instead of refusing a change the room
   // can already accept.
-  const busy = isBusy(room);
+  const busy = simple ? false : isBusy(room);
   useEffect(() => {
-    if (!open || sel.runtime !== 'agent') return;
+    if (simple || !open || sel.runtime !== 'agent') return;
     loadAgentOptions(room);
-  }, [open, sel.runtime, room.id]);
+  }, [open, sel.runtime, room?.id]);
 
   useEffect(() => {
-    if (!open || sel.runtime === 'agent' || !sel.providerId || !sel.modelId) return;
+    if (simple || !open || sel.runtime === 'agent' || !sel.providerId || !sel.modelId) return;
     const key = sel.providerId + '|' + sel.modelId;
     if (upstreamCache.has(key)) {
       const list = upstreamCache.get(key);
@@ -217,8 +223,8 @@ export function ModelPicker({ room }) {
               ? sel.runtime === 'agent' && sel.agentId === grp.id && (sel.modelId ? selShort === m.id : !!m.current)
               : sel.runtime === 'harness' && grp.id === sel.providerId && selShort === m.id;
             const pick = grp.kind === 'agent'
-              ? () => setSelection(room, { runtime: 'agent', agentId: grp.id, providerId: '', modelId: m.id, effort: 'default', upstream: '' })
-              : () => setSelection(room, { runtime: 'harness', agentId: '', providerId: grp.id, modelId: m.id, effort: 'default', upstream: '' });
+              ? () => choose({ runtime: 'agent', agentId: grp.id, providerId: '', modelId: m.id, effort: 'default', upstream: '' })
+              : () => choose({ runtime: 'harness', agentId: '', providerId: grp.id, modelId: m.id, effort: 'default', upstream: '' });
             return html`<button key=${m.id || 'default'} type="button" onClick=${pick}
               class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover', active && 'bg-hover')}>
               <span class="flex-1 truncate">${m.name || m.id}</span>
@@ -232,7 +238,7 @@ export function ModelPicker({ room }) {
             ${grp.reason ? html`<span class="break-words">${grp.reason}</span>` : null}
           </div>`}
           ${grp.bare && html`<button type="button"
-            onClick=${() => setSelection(room, { runtime: 'agent', agentId: grp.id, providerId: '', modelId: '', effort: 'default', upstream: '' })}
+            onClick=${() => choose({ runtime: 'agent', agentId: grp.id, providerId: '', modelId: '', effort: 'default', upstream: '' })}
             class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover', sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId && 'bg-hover')}>
             <span class="flex-1 truncate text-muted">This agent lists no models; it runs its own choice</span>
             ${sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId && html`<${Icon} name="check" size=${14} class="text-accent" />`}
@@ -240,7 +246,7 @@ export function ModelPicker({ room }) {
         </div>`), [listKey]);
 
   const press = usePopoverTrigger(open, setOpen);
-  const info = room.info || {};
+  const info = simple ? {} : room.info || {};
   const healthRuntime = info.runtime || sel.runtime;
   const broken = isBindingBroken(info);
   const checked = catalogChecked(s, healthRuntime);
@@ -254,7 +260,7 @@ export function ModelPicker({ room }) {
   const useFallback = () => {
     const pv = info.bindingFallback;
     if (!pv) return;
-    setSelection(room, pv.agentId
+    choose(pv.agentId
       ? { runtime: 'agent', agentId: pv.agentId, providerId: '', modelId: '', effort: 'default', upstream: '' }
       : { runtime: 'harness', agentId: '', providerId: pv.providerId, modelId: pv.modelId, effort: 'default', upstream: '' });
     setOpen(false);
@@ -262,7 +268,7 @@ export function ModelPicker({ room }) {
   const chosen = sel.runtime === 'agent' || !!(sel.runtime === 'harness' && sel.modelId);
   // The record's pending is the pick that applies to the next turn — the
   // chip names it already, and this small marker says it is not running yet.
-  const pending = room.info?.pending;
+  const pending = simple ? null : room.info?.pending;
   const pendOpts = agentOptionMap(pending?.options);
   return html`<div class="relative min-w-0 flex items-center">
     <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-haspopup="dialog" aria-expanded=${open}
@@ -278,7 +284,7 @@ export function ModelPicker({ room }) {
     ${broken && failed && html`<button type="button" onClick=${() => (healthRuntime === 'agent' ? loadAgents() : loadProviders())}
       aria-label="Retry checking this model" title=${COULD_NOT_CHECK}
       class="text-[12px] text-accent shrink-0 px-1">Retry</button>`}
-    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="top-end" label="Choose model" scroll="list" class="sm:w-[400px]">
+    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement=${placement} label="Choose model" scroll="list" class="sm:w-[400px]">
       <div class="shrink-0 bg-raised flex items-center gap-2 px-3 h-11 border-b border-line">
         <${Icon} name="search" class="text-faint" />
         <input ref=${searchRef} autofocus value=${q} onInput=${(e) => setQ(e.target.value)} placeholder="Search models"
@@ -304,7 +310,7 @@ export function ModelPicker({ room }) {
         ${modelRows}
       </div>
       </div>
-      ${(cur || sel.runtime === 'agent') && html`<div data-scroll="controls" class="shrink-0 min-h-0 overflow-y-auto border-t border-line bg-raised" style=${{ maxHeight: 'calc(var(--panel-room) * 0.4)' }}>
+      ${!simple && (cur || sel.runtime === 'agent') && html`<div data-scroll="controls" class="shrink-0 min-h-0 overflow-y-auto border-t border-line bg-raised" style=${{ maxHeight: 'calc(var(--panel-room) * 0.4)' }}>
       ${cur && html`<div class="px-3 py-2.5 grid grid-cols-2 gap-x-3 gap-y-2">
         <label class="flex flex-col gap-1 min-w-0 only-of-type:col-span-full">
           <span class="text-xs text-muted truncate">Reasoning effort</span>

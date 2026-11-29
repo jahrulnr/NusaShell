@@ -8,6 +8,7 @@ import { navigate } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { cx, Button, Dialog, ErrorBlock, Select, Spinner, Toggle, relTime } from './ui.js';
 import { DateTimeField, NumberField, TimeField } from './fields.js';
+import { ModelPicker } from './pickers.js';
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -95,17 +96,11 @@ function describe(a) {
 
 // ---- runtimes ----
 
-function runtimeOptions(s) {
-  const out = [];
-  for (const a of s.agents.items) out.push({ value: 'a:' + a.id, text: `${a.name || a.id} · ACP` });
-  for (const g of s.providers.items) {
-    if (g.broken) continue;
-    for (const m of g.models.filter((x) => x.listed !== false)) out.push({ value: `p:${g.id}\n${m.id}`, text: `${m.name || m.id} · ${g.name || g.id} (API)` });
-  }
-  return out;
-}
-
-const runtimeValue = (a) => (a.agentId ? 'a:' + a.agentId : a.providerId ? `p:${a.providerId}\n${a.modelId}` : '');
+const runtimeState = (a) => (a?.agentId
+  ? { runtime: 'agent', agentId: a.agentId, providerId: '', modelId: a.modelId || '', effort: 'default', upstream: '' }
+  : a?.providerId
+    ? { runtime: 'harness', agentId: '', providerId: a.providerId, modelId: a.modelId || '', effort: 'default', upstream: '' }
+    : null);
 
 function runtimeName(s, a) {
   if (a.agentId) {
@@ -232,7 +227,7 @@ function AutomationDialog({ auto: a, zone: serverZone, onClose, onSaved }) {
   const tz = a?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || serverZone || 'UTC';
   const parsed = a?.schedule === 'cron' ? parseCron(a.cron) : { preset: 'daily' };
   const [f, setF] = useState(() => ({
-    name: a?.name || '', prompt: a?.prompt || '', runtime: a ? runtimeValue(a) : '',
+    name: a?.name || '', prompt: a?.prompt || '', runtime: runtimeState(a),
     schedule: a?.schedule || 'cron', zone: tz,
     runAt: a?.runAt ? zoned(Date.parse(a.runAt), tz) : zoned(Date.now() + 3600_000, tz),
     preset: parsed.preset, every: parsed.every || 15, minute: parsed.minute ?? 0, time: parsed.time || '09:00',
@@ -250,11 +245,6 @@ function AutomationDialog({ auto: a, zone: serverZone, onClose, onSaved }) {
     setChats({ status: 'loading', items: [] });
     api.chats().then((r) => setChats({ status: 'ready', items: r.data }), () => setChats({ status: 'error', items: [] }));
   }, [open]);
-  const runtimes = runtimeOptions(s);
-  // An edit keeps the automation's runtime even when the mode, a broken
-  // provider, or a removed agent leaves it out of the list.
-  if (open && !isNew && f.runtime === runtimeValue(a) && !runtimes.some((o) => o.value === f.runtime)) runtimes.unshift({ value: f.runtime, text: runtimeName(s, a) });
-  useEffect(() => { if (open && !f.runtime && runtimes.length) set('runtime')(runtimes[0].value); }, [open, runtimes.length]);
   const cron = buildCron(f);
 
   const chatOptions = [{ value: '', text: 'Only the thread' }, ...chats.items.map((c) => ({
@@ -266,8 +256,9 @@ function AutomationDialog({ auto: a, zone: serverZone, onClose, onSaved }) {
     setErr('');
     let doc;
     try {
-      const [kind, rest] = [f.runtime.slice(0, 2), f.runtime.slice(2)];
-      const [providerId, modelId] = kind === 'p:' ? rest.split('\n') : ['', ''];
+      const agent = f.runtime?.runtime === 'agent';
+      const providerId = !agent ? f.runtime?.providerId || '' : '';
+      const modelId = f.runtime?.modelId || '';
       const notify = f.notify ? (() => {
         const c = chats.items.find((x) => x.key === f.notify);
         if (c) return { channel: c.channel, chatId: c.chatId, thread: c.thread || '' };
@@ -276,7 +267,7 @@ function AutomationDialog({ auto: a, zone: serverZone, onClose, onSaved }) {
       })() : null;
       doc = {
         name: f.name.trim(), prompt: f.prompt.trim(),
-        agentId: kind === 'a:' ? rest : '', providerId, modelId,
+        agentId: agent ? f.runtime.agentId : '', providerId, modelId,
         schedule: f.schedule, timezone: f.zone.trim(), thread: f.thread, projectId: f.projectId, notify,
         enabled: f.enabled, expiresAt: f.expires ? fromZoned(f.expires, f.zone.trim()) : null,
         runAt: f.schedule === 'once' ? fromZoned(f.runAt, f.zone.trim()) : null,
@@ -314,15 +305,16 @@ function AutomationDialog({ auto: a, zone: serverZone, onClose, onSaved }) {
             <${Button} kind="ghost" onClick=${() => setConfirmDelete(false)}>Keep</${Button}></span>`
         : html`<${Button} kind="danger" class="mr-auto" disabled=${!!busy} onClick=${() => setConfirmDelete(true)}>Delete</${Button}>`)}
       <${Button} kind="ghost" disabled=${!!busy} onClick=${onClose}>Cancel</${Button}>
-      <${Button} kind="primary" busy=${busy === 'save'} disabled=${!!busy || !f.runtime} onClick=${save}>${isNew ? 'Create' : 'Save'}</${Button}>`}>
+      <${Button} kind="primary" busy=${busy === 'save'} disabled=${!!busy || !(f.runtime?.runtime === 'agent' ? f.runtime.agentId : f.runtime?.providerId && f.runtime?.modelId)} onClick=${save}>${isNew ? 'Create' : 'Save'}</${Button}>`}>
     <form noValidate class="flex flex-col gap-4" onSubmit=${(e) => { e.preventDefault(); save(); }}>
       ${err && html`<${ErrorBlock} title="Could not save" message=${err} />`}
       ${field('Name', html`<input class=${inputCls} value=${f.name} onInput=${(e) => set('name')(e.target.value)} placeholder="Morning summary" />`)}
       ${field('Prompt', html`<textarea class=${cx(inputCls, 'h-28 py-2 resize-y')} value=${f.prompt} onInput=${(e) => set('prompt')(e.target.value)}
         placeholder="Summarize what changed in the repo since yesterday and list anything that needs me."></textarea>`)}
-      ${field('Runs on', runtimes.length
-        ? html`<${Select} label="Runs on" search=${runtimes.length > 8} value=${f.runtime} options=${runtimes} onChange=${set('runtime')} />`
-        : html`<p class="text-warn text-xs">Add a provider or an agent first.</p>`)}
+      ${field('Runs on', s.agents.items.length || s.providers.items.some((g) => g.models.length)
+        ? html`<${ModelPicker} simple placement="bottom-start" value=${f.runtime} onPick=${set('runtime')} />`
+        : html`<p class="text-warn text-xs">Add a provider or an agent first.</p>`,
+        'The same provider and ACP model list as the composer; nothing is picked for you.')}
 
       <div class="flex flex-col gap-2 text-[13px]">
         <span class="text-muted">When</span>

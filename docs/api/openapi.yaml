@@ -5520,9 +5520,9 @@ components:
         policy: { $ref: "#/components/schemas/ApprovalPolicy" }
         autoStart: { type: boolean, description: "The agent's process starts with the server and is never stopped for being idle. Otherwise it stops after a few minutes without a turn and the next message starts it again." }
         defaults:
-          type: object
-          additionalProperties: { type: string }
-          description: "Session options (by option id, as `GET /api/agents/{id}/options` lists them) that threads of this agent start with; a thread's own pick overrides them."
+          type: array
+          items: { $ref: "#/components/schemas/ConfigSelection" }
+          description: "Session options (by option id, as `GET /api/agents/{id}/options` lists them) that threads of this agent start with, in apply order; a thread's own pick overrides them. The reserved `model` id names the agent model."
     ApprovalPolicy:
       type: string
       enum: [ask, auto_safe, auto_all]
@@ -5538,9 +5538,9 @@ components:
         policy: { $ref: "#/components/schemas/ApprovalPolicy" }
         autoStart: { type: boolean, description: "Keep the agent's process running." }
         defaults:
-          type: object
-          additionalProperties: { type: string }
-          description: "Default session options by option id. When the agent is already stored, each is checked against the options the agent offers (which starts it): an unknown option or a value it does not offer is a 400. Replaces the stored defaults."
+          type: array
+          items: { $ref: "#/components/schemas/ConfigSelection" }
+          description: "Default session options by option id, in apply order. When the agent is already stored, each is checked against what the agent offers (which starts it): an unknown option or a value it does not offer is a 400. The reserved `model` id is checked against the agent's model catalog rather than its session-option list. Replaces the stored defaults."
       additionalProperties: false
     AgentCandidate:
       type: object
@@ -5845,6 +5845,13 @@ components:
         schema: { type: object, additionalProperties: true, description: "The form's JSON Schema; only for `form`." }
         url: { type: string, description: "The address to visit; only for `url`." }
         expiresAt: { type: string, format: date-time, description: "When the request resolves itself: past this moment the agent receives `cancel` and the transcript records the request as expired, never as the owner's refusal. Absent when the request has no deadline." }
+    ConfigSelection:
+      type: object
+      required: [id, value]
+      properties:
+        id: { type: string }
+        value: { type: string }
+      additionalProperties: false
     AgentOption:
       type: object
       required: [id, name, type, current]

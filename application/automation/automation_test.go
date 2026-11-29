@@ -142,7 +142,7 @@ func setup(t *testing.T) (*App, *fakeRunner, *fakeRooms, *fakeChats, *time.Time)
 func TestScheduledRunsKeepTheirThread(t *testing.T) {
 	app, runner, rooms, chats, now := setup(t)
 	ctx := context.Background()
-	v, err := app.Create(ctx, Input{Name: "Standup", Prompt: "What changed?", AgentID: "claude", Schedule: "cron", Cron: "0 9 * * *",
+	v, err := app.Create(ctx, Input{Name: "Standup", Prompt: "What changed?", AgentID: "claude", ModelID: "swe-2-1-medium", Schedule: "cron", Cron: "0 9 * * *",
 		Thread: "same", Notify: &Chat{Channel: "telegram", ChatID: "42"}, Enabled: new(true)})
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +160,7 @@ func TestScheduledRunsKeepTheirThread(t *testing.T) {
 	app.Tick(ctx) // a second tick must not run it twice
 	app.wg.Wait()
 	calls := runner.snapshot()
-	if len(calls) != 1 || calls[0].prompt != "What changed?" || calls[0].opts.Agent != "claude" {
+	if len(calls) != 1 || calls[0].prompt != "What changed?" || calls[0].opts.Agent != "claude" || calls[0].model != "swe-2-1-medium" {
 		t.Fatalf("calls = %+v", calls)
 	}
 	if got := calls[0].opts.Origin; got.Kind != enum.TurnOriginAutomation || got.Name != "Standup" {

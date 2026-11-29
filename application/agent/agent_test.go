@@ -23,6 +23,7 @@ import (
 type stubRuntime struct {
 	dservice.AgentRuntime
 	options []dservice.AgentOption
+	models  []dservice.AgentModel
 	probe   error
 	status  dservice.AgentStatus
 
@@ -32,6 +33,9 @@ type stubRuntime struct {
 
 func (s *stubRuntime) Options(context.Context, *aggregate.Agent, string) ([]dservice.AgentOption, dservice.OptionsState, dservice.OptionsSource, error) {
 	return s.options, dservice.OptionsReady, dservice.OptionsSourceAgentDefault, s.probe
+}
+func (s *stubRuntime) Models(context.Context, *aggregate.Agent) ([]dservice.AgentModel, error) {
+	return s.models, s.probe
 }
 func (s *stubRuntime) Reload(string)                      {}
 func (s *stubRuntime) Status(string) dservice.AgentStatus { return s.status }
@@ -49,10 +53,13 @@ func (s *stubRuntime) warmedIDs() []string {
 
 func fixture(t *testing.T) (*AgentApp, *stubRuntime) {
 	t.Helper()
-	rt := &stubRuntime{options: []dservice.AgentOption{
-		{ID: "mode", Name: "Mode", Type: "select", Choices: []dservice.OptionChoice{{Value: "plan"}, {Value: "build"}}},
-		{ID: "fast", Name: "Fast", Type: "boolean"},
-	}}
+	rt := &stubRuntime{
+		options: []dservice.AgentOption{
+			{ID: "mode", Name: "Mode", Type: "select", Choices: []dservice.OptionChoice{{Value: "plan"}, {Value: "build"}}},
+			{ID: "fast", Name: "Fast", Type: "boolean"},
+		},
+		models: []dservice.AgentModel{{ID: "cheap", Name: "Cheap"}, {ID: "smart", Name: "Smart"}},
+	}
 	return New(repoagent.New(t.TempDir(), nil), rt, nil, nil), rt
 }
 
@@ -90,6 +97,19 @@ func TestDefaultsAreCheckedAgainstWhatTheAgentOffers(t *testing.T) {
 	v, err := app.Get(context.Background(), "claude")
 	if err != nil || len(v.Defaults) != 2 || v.Defaults[0].ID != "mode" || v.Defaults[0].Value != "plan" || v.Defaults[1].ID != "fast" || v.Defaults[1].Value != "true" {
 		t.Fatalf("view = %+v, %v", v, err)
+	}
+}
+
+func TestModelDefaultIsCheckedAgainstTheAgentModels(t *testing.T) {
+	app, _ := fixture(t)
+	if err := save(t, app, Input{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(t, app, Input{Defaults: valueobject.ConfigSelections{{ID: "model", Value: "smart"}}}); err != nil {
+		t.Fatalf("a model the agent offers was refused: %v", err)
+	}
+	if err := save(t, app, Input{Defaults: valueobject.ConfigSelections{{ID: "model", Value: "missing"}}}); err == nil || apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("unknown model err = %v, want a 400", err)
 	}
 }
 

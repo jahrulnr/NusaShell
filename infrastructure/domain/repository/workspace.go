@@ -12,6 +12,13 @@ import (
 type Workspace interface {
 	CheckRoot(dir string) (string, error)
 	Open(ctx context.Context, dir string) (WorkspaceSession, error)
+	// OpenAnchor opens path's deepest existing parent directory and returns
+	// path relative to that anchor. File services use it when a request names
+	// a regular absolute path outside every session folder: confinement stays
+	// bounded to one existing directory instead of opening the filesystem
+	// root. Remote drivers reject it: an absolute host path is meaningless
+	// off-machine.
+	OpenAnchor(ctx context.Context, path string) (WorkspaceSession, string, error)
 	// OpenHost opens a regular file by absolute host path, bypassing the
 	// workspace confinement — read tools opt in when a call names an
 	// absolute path; writes never ride it. Remote drivers reject it: an

@@ -135,6 +135,14 @@ export class Element extends Node {
   focus() { doc.activeElement = this; }
   blur() { if (doc.activeElement === this) doc.activeElement = doc.body; }
   click() { this.dispatchEvent(new Ev('click', { bubbles: true })); }
+  // Modal dialogs are elements in the shim too: open is the only state the
+  // component layer reads, and close reports itself the way the browser does.
+  showModal() { this.open = true; this.setAttribute('open', ''); }
+  close() {
+    this.open = false;
+    this.removeAttribute('open');
+    this.dispatchEvent(new Ev('close'));
+  }
   getBoundingClientRect() { return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }; }
   matches(sel) { return matchChain(this, sel.trim().split(/\s+/).map(parseSimple)); }
   closest(sel) { let n = this; while (n && n.nodeType === 1) { if (n.matches(sel)) return n; n = n.parentNode; } return null; }

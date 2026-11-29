@@ -326,7 +326,9 @@ func TestSessionReopensWhenFoldersChange(t *testing.T) {
 }
 
 // Agents read and write files inside their session folders through the
-// client, never secret files and never outside.
+// client. A regular absolute path outside those folders is anchored at its
+// deepest existing parent, while secret or execution-control files stay
+// refused.
 func TestClientFiles(t *testing.T) {
 	rt, in := setup(t, "fs-demo")
 	rt.opts.Workspace = repoworkspace.NewLocal()
@@ -340,7 +342,7 @@ func TestClientFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := in.Conversation.Last().Content()
-	if got != `read: "line two\n" env-refused: true outside-refused: true outwrite-refused: true` {
+	if got != `read: "line two\n" env-refused: true outside-refused: false outwrite-refused: false` {
 		t.Fatalf("answer = %q", got)
 	}
 	if data, err := os.ReadFile(filepath.Join(in.Workspace, "notes", "hello.txt")); err != nil || string(data) != "line one\nline two\n" {
@@ -348,11 +350,6 @@ func TestClientFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(in.Workspace, ".env")); err == nil {
 		t.Fatal(".env must not be written")
-	}
-	// Permission is layered on confinement, not a substitute: the write the
-	// owner would have approved never landed outside the workspace.
-	if _, err := os.Stat(filepath.Join(in.Workspace, "..", "ns-outwrite-probe.txt")); err == nil {
-		t.Fatal("the outside write landed despite confinement")
 	}
 }
 

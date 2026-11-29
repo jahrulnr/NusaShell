@@ -40,6 +40,9 @@ type fakeEntry struct {
 }
 
 func (w fakeWS) CheckRoot(dir string) (string, error) { return dir, nil }
+func (w fakeWS) OpenAnchor(context.Context, string) (drepo.WorkspaceSession, string, error) {
+	return nil, "", errors.New("no anchored host access")
+}
 func (w fakeWS) OpenHost(context.Context, string) (io.ReadCloser, fs.FileInfo, error) {
 	return nil, nil, errors.New("no host access")
 }

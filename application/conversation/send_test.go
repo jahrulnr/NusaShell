@@ -1148,6 +1148,10 @@ func (virtualWorkspace) Open(context.Context, string) (drepo.WorkspaceSession, e
 	return nil, fmt.Errorf("unused by scripted service")
 }
 
+func (virtualWorkspace) OpenAnchor(context.Context, string) (drepo.WorkspaceSession, string, error) {
+	return nil, "", fmt.Errorf("anchored host paths unsupported on virtual workspace")
+}
+
 func (virtualWorkspace) OpenHost(context.Context, string) (io.ReadCloser, fs.FileInfo, error) {
 	return nil, nil, fmt.Errorf("host reads unsupported on virtual workspace")
 }

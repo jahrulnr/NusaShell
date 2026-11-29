@@ -185,6 +185,20 @@ func (app *AgentApp) checkDefaults(ctx context.Context, id string, defaults valu
 		return apperror.New(502, "could not check the defaults against the agent", err)
 	}
 	for _, pick := range defaults {
+		// The model selector is kept out of the session-option list — the
+		// picker renders it as a model, not as config — but it is still a
+		// valid default. Validate it against the model catalog instead of
+		// asking the option list for an entry it deliberately does not have.
+		if pick.ID == "model" {
+			models, err := app.runtime.Models(ctx, stored)
+			if err != nil {
+				return apperror.New(502, "could not check the defaults against the agent", err)
+			}
+			if !slices.ContainsFunc(models, func(m dservice.AgentModel) bool { return m.ID == pick.Value }) {
+				return apperror.New(400, "the agent does not offer "+pick.Value+" for "+pick.ID, nil)
+			}
+			continue
+		}
 		i := slices.IndexFunc(options, func(o dservice.AgentOption) bool { return o.ID == pick.ID })
 		switch {
 		case i < 0:

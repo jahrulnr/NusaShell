@@ -39,6 +39,43 @@ func (Local) Open(ctx context.Context, dir string) (drepo.WorkspaceSession, erro
 	return &session{root: root, dir: dir}, nil
 }
 
+// OpenAnchor anchors an absolute path at the deepest existing directory on
+// it — the path itself when it is an existing directory, else its deepest
+// existing parent — and returns the target's slash-separated path relative
+// to that root. The opened os.Root still confines every later operation,
+// but the root is the narrowest evidence-backed directory rather than the
+// filesystem root.
+func (l Local) OpenAnchor(ctx context.Context, path string) (drepo.WorkspaceSession, string, error) {
+	if !filepath.IsAbs(path) {
+		return nil, "", fmt.Errorf("path %q must be absolute", path)
+	}
+	clean := filepath.Clean(path)
+	root := clean
+	if st, err := os.Stat(root); err != nil || !st.IsDir() {
+		root = filepath.Dir(root)
+	}
+	for {
+		if st, err := os.Stat(root); err == nil && st.IsDir() {
+			break
+		}
+		parent := filepath.Dir(root)
+		if parent == root {
+			return nil, "", fmt.Errorf("no existing directory anchors %q", clean)
+		}
+		root = parent
+	}
+	sess, err := l.Open(ctx, root)
+	if err != nil {
+		return nil, "", err
+	}
+	rel, err := filepath.Rel(root, clean)
+	if err != nil {
+		_ = sess.Close()
+		return nil, "", err
+	}
+	return sess, rel, nil
+}
+
 // OpenHost reads a regular file by absolute host path — the workspace
 // os.Root never enters the picture, and the sha256 pin remains the only
 // guarantee the caller gets about what send-time serves.

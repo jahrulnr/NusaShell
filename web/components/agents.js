@@ -5,10 +5,11 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, state, emit } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { loadAgents, loadAgentModels, navigate, agentOptionMap, agentOptionList } from '../lib/chat.js';
+import { loadAgents, loadAgentModels, navigate, agentOptionMap, agentOptionList, agentCatalog } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { Button, Dialog, Select, ErrorBlock, Spinner, Toggle } from './ui.js';
 import { useXterm } from './terminal.js';
+import { groupCatalogModels } from '../lib/models.js';
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 const areaCls = 'rounded-lg bg-raised border border-line px-2.5 py-2 text-[13px] font-mono outline-none focus:border-accent w-full';
@@ -126,8 +127,10 @@ function DefaultOptions({ id, value, onChange }) {
   const load = async () => {
     setDoc({ status: 'loading' });
     try {
-      const res = await api.agentOptionsFor(id);
-      setDoc({ status: 'ready', options: res.data || [], report: res.status === 'empty' ? 'empty' : 'ready' });
+      const [res, catalog] = await Promise.all([api.agentOptionsFor(id), api.agentModels(id)]);
+      const cat = agentCatalog(catalog);
+      const models = cat.report === 'known' ? groupCatalogModels(cat.list || [], { source: 'agent' }) : [];
+      setDoc({ status: 'ready', options: res.data || [], models, report: res.status === 'empty' ? 'empty' : 'ready' });
     } catch (e) { setDoc({ status: 'error', error: errorText(e) }); }
   };
   if (doc.status === 'idle') {
@@ -142,14 +145,27 @@ function DefaultOptions({ id, value, onChange }) {
       <${Button} kind="ghost" onClick=${load}>Refresh</${Button}>
     </div>`;
   }
-  if (!doc.options?.length) return html`<p class="text-xs text-faint">This agent offers no session options.</p>`;
-  return html`<div class="flex flex-col gap-2">${doc.options.map((o) => {
+  if (!doc.options?.length && !doc.models?.length) return html`<p class="text-xs text-faint">This agent offers no session options.</p>`;
+  const order = ['model', ...(doc.options || []).map((x) => x.id)];
+  const change = (id, v) => {
+    const next = { ...picks };
+    if (v) next[id] = v; else delete next[id];
+    onChange(agentOptionList(next, order));
+  };
+  return html`<div class="flex flex-col gap-2">
+    ${doc.models?.length > 0 && html`<div class="flex items-center gap-3">
+      <span class="flex-1 min-w-0 truncate" title="Model">Model</span>
+      <${Select} dense label="Model" class="w-44" value=${picks.model || ''}
+        options=${[{ value: '', text: 'Agent’s default' }, ...doc.models.map((m) => ({ value: m.id, text: m.name || m.id }))]}
+        onChange=${(v) => change('model', v)} />
+    </div>`}
+    ${doc.options.map((o) => {
     const choices = o.type === 'boolean' ? [{ value: 'true', text: 'On' }, { value: 'false', text: 'Off' }] : (o.choices || []).map((c) => ({ value: c.value, text: c.name || c.value }));
     return html`<div key=${o.id} class="flex items-center gap-3">
       <span class="flex-1 min-w-0 truncate" title=${o.description || o.name}>${o.name || o.id}</span>
       <${Select} dense label=${o.name || o.id} class="w-44" value=${picks[o.id] || ''}
         options=${[{ value: '', text: 'Agent’s default' }, ...choices]}
-        onChange=${(v) => { const next = { ...picks }; if (v) next[o.id] = v; else delete next[o.id]; onChange(agentOptionList(next, doc.options.map((x) => x.id))); }} />
+        onChange=${(v) => change(o.id, v)} />
     </div>`;
   })}</div>`;
 }

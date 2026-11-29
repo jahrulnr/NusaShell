@@ -671,7 +671,7 @@ export async function loadAgents() {
 // array on that body is not the catalog. A body with no status is the
 // same non-answer, except a list that is already present, which is the
 // shape this picker showed before status was written.
-function agentCatalog(r) {
+export function agentCatalog(r) {
   const body = r && typeof r === 'object' ? r : {};
   const d = body.default && typeof body.default === 'object' ? body.default : {};
   const unknown = {

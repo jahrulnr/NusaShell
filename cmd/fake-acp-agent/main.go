@@ -1230,8 +1230,9 @@ type pipe struct {
 func (p pipe) Write(b []byte) (int, error) { return p.w.Write(b) }
 func (p pipe) Close() error                { return p.w.Close() }
 
-// fsDemo writes a file through the client, reads it back, and tries a
-// write the client must refuse.
+// fsDemo writes a file through the client, reads it back, checks a sensitive
+// write the client must refuse, and probes regular absolute paths outside
+// the session folders.
 // elicitDemo asks the client for a form (or a URL visit, or a schema the
 // card cannot render) and reports the answer it got.
 func (s *server) elicitDemo(id json.RawMessage, sessionID string, variant string) {

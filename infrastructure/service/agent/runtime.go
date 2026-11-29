@@ -1769,68 +1769,81 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 	if write && sensitivePath(clean) {
 		return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "writing secret or execution-control files is refused; do it outside the agent"}
 	}
+	// A path inside a session folder is opened from that folder itself, so
+	// symlinks cannot walk out of it. Outside the folders the same absolute
+	// path is still regular file evidence: the repository anchors the root at
+	// the deepest existing parent, which is the narrowest confinement the
+	// filesystem can prove rather than a blanket refusal or an opened /.
+	var ws drepo.WorkspaceSession
+	var rel string
 	for _, root := range s.folders {
-		rel, err := filepath.Rel(root, clean)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		r, err := filepath.Rel(root, clean)
+		if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) || filepath.IsAbs(r) {
 			continue
 		}
-		ws, err := h.runtime.opts.Workspace.Open(ctx, root)
+		ws, err = h.runtime.opts.Workspace.Open(ctx, root)
 		if err != nil {
 			return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: err.Error()}
 		}
-		defer ws.Close()
-		name := filepath.ToSlash(rel)
-		if write {
-			// Writes route through the owner, never straight to disk: the
-			// ask happens only after confinement already matched this
-			// folder, so permission is layered on top of confinement, never
-			// a substitute for it. A turn with no answer surface — automation,
-			// a clientless room, a finished turn — cancels the question, and
-			// the write is refused rather than left hanging.
-			t := s.activeTurn()
-			if t == nil {
-				return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "file writes need an answerable owner surface"}
-			}
-			ask := acp.PermissionRequest{
-				SessionID: req.SessionID,
-				ToolCall:  json.RawMessage(fmt.Sprintf(`{"title":%q,"kind":"edit","rawInput":%q}`, "Write "+name, string(req.Content[:min(len(req.Content), 200)]))),
-				Options: []acp.PermissionOption{
-					{OptionID: "allow-once", Name: "Allow once", Kind: "allow_once"},
-					{OptionID: "reject-once", Name: "Reject", Kind: "reject_once"},
-				},
-			}
-			res := t.permission(ctx, ask)
-			if res.Outcome.Outcome != "selected" || res.Outcome.OptionID != "allow-once" {
-				return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "file write was not allowed"}
-			}
-			if dir := filepath.ToSlash(filepath.Dir(rel)); dir != "." {
-				if err := ws.MkdirAll(dir, 0o755); err != nil {
-					return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: err.Error()}
-				}
-			}
-			if err := ws.WriteFile(name, []byte(req.Content), 0o644); err != nil {
+		rel = r
+		break
+	}
+	if ws == nil {
+		var err error
+		ws, rel, err = h.runtime.opts.Workspace.OpenAnchor(ctx, clean)
+		if err != nil {
+			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: err.Error()}
+		}
+	}
+	defer ws.Close()
+	name := filepath.ToSlash(rel)
+	if write {
+		// Writes route through the owner, never straight to disk: permission is
+		// layered on top of confinement, never a substitute for it. A turn with
+		// no answer surface — automation, a clientless room, a finished turn —
+		// cancels the question, and the write is refused rather than hanging.
+		t := s.activeTurn()
+		if t == nil {
+			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "file writes need an answerable owner surface"}
+		}
+		ask := acp.PermissionRequest{
+			SessionID: req.SessionID,
+			ToolCall:  json.RawMessage(fmt.Sprintf(`{"title":%q,"kind":"edit","rawInput":%q}`, "Write "+name, string(req.Content[:min(len(req.Content), 200)]))),
+			Options: []acp.PermissionOption{
+				{OptionID: "allow-once", Name: "Allow once", Kind: "allow_once"},
+				{OptionID: "reject-once", Name: "Reject", Kind: "reject_once"},
+			},
+		}
+		res := t.permission(ctx, ask)
+		if res.Outcome.Outcome != "selected" || res.Outcome.OptionID != "allow-once" {
+			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "file write was not allowed"}
+		}
+		if dir := filepath.ToSlash(filepath.Dir(rel)); dir != "." {
+			if err := ws.MkdirAll(dir, 0o755); err != nil {
 				return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: err.Error()}
 			}
-			return map[string]any{}, nil
 		}
-		if info, err := ws.Stat(name); err == nil && info.Size() > maxAgentRead {
-			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "file is too large to read"}
+		if err := ws.WriteFile(name, []byte(req.Content), 0o644); err != nil {
+			return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: err.Error()}
 		}
-		data, err := ws.ReadFile(name)
-		if err != nil {
-			return nil, &acp.RPCError{Code: acp.CodeResourceNotFound, Message: err.Error()}
-		}
-		lines := strings.SplitAfter(string(data), "\n")
-		start, end := 0, len(lines)
-		if req.Line != nil && *req.Line > 1 {
-			start = min(*req.Line-1, len(lines))
-		}
-		if req.Limit != nil && *req.Limit >= 0 && start+*req.Limit < end {
-			end = start + *req.Limit
-		}
-		return map[string]any{"content": strings.Join(lines[start:end], "")}, nil
+		return map[string]any{}, nil
 	}
-	return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "path " + req.Path + " is outside the session workspace"}
+	if info, err := ws.Stat(name); err == nil && info.Size() > maxAgentRead {
+		return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "file is too large to read"}
+	}
+	data, err := ws.ReadFile(name)
+	if err != nil {
+		return nil, &acp.RPCError{Code: acp.CodeResourceNotFound, Message: err.Error()}
+	}
+	lines := strings.SplitAfter(string(data), "\n")
+	start, end := 0, len(lines)
+	if req.Line != nil && *req.Line > 1 {
+		start = min(*req.Line-1, len(lines))
+	}
+	if req.Limit != nil && *req.Limit >= 0 && start+*req.Limit < end {
+		end = start + *req.Limit
+	}
+	return map[string]any{"content": strings.Join(lines[start:end], "")}, nil
 }
 
 // maxAgentRead caps one fs/read_text_file.
@@ -1951,7 +1964,7 @@ func (r *Runtime) applyOption(ctx context.Context, s *session, id, value string)
 		o = opts[i]
 	} else {
 		// The model option is kept out of the picker's list but a stored
-		// pick on its id still applies — ahead of the dependent options the
+		// model pick still applies — ahead of the dependent options the
 		// model pick materializes. Any other id is an option the session
 		// does not offer: deferred, to be retried after a SetConfig that may
 		// publish it or kept until it does.
@@ -1959,9 +1972,12 @@ func (r *Runtime) applyOption(ctx context.Context, s *session, id, value string)
 		configID, current, models := modelOption(s.configs)
 		modelSet := s.modelSet
 		s.mu.Unlock()
-		if id != configID {
+		if id != configID && id != "model" {
 			return optionDeferred, nil
 		}
+		// "model" is NusaShell's stable id for the model pick; the wire id is
+		// whichever config option category=model uses in this session.
+		id = configID
 		if current == value && modelSet {
 			return optionAlreadyCurrent, nil
 		}
