@@ -52,7 +52,7 @@ func newSnapshot() *snapshotState {
 		issues[surface] = []domain.Issue{}
 	}
 	return &snapshotState{
-		SourceSnapshot: domain.SourceSnapshot{Counts: counts, Issues: issues},
+		Counts: counts, Issues: issues,
 		missingUploads: map[string]bool{}, uploadSizeMismatch: map[string]bool{},
 		blockedItems: map[domain.SurfaceID]map[string]bool{},
 	}

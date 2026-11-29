@@ -139,6 +139,7 @@ func TestOneRecordIsClaimedByOneWake(t *testing.T) {
 	if n := recordsInHistory(t, app, "c_claim"); n != 1 {
 		t.Fatalf("the record was read in %d wake messages, want 1", n)
 	}
+	waitIdle(t, app, "c_claim")
 }
 
 // The wake budget is three consecutive machine turns: the fourth completion keeps
@@ -186,6 +187,7 @@ func TestCompletionStopsWakingAtTheCap(t *testing.T) {
 		return recordsInHistory(t, app, "c_cap") == maxMachineTurns+1 &&
 			len(app.PendingCompletions("c_cap")) == 0
 	})
+	waitIdle(t, app, "c_cap")
 }
 
 // A deleted room takes its records and dedup keys with it.
@@ -234,6 +236,7 @@ func TestCompletionReportedWhileBusyIsReadWhenIdle(t *testing.T) {
 	waitFor(t, "the record landing once the turn ended", func() bool {
 		return recordsInHistory(t, app, "c_later") == 1
 	})
+	waitIdle(t, app, "c_later")
 }
 
 // A finish reported while a turn runs rides that turn's next hydration step: no

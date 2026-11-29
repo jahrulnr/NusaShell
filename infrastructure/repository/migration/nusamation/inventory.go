@@ -260,7 +260,7 @@ func rejectSymlinkComponents(root, relative string) error {
 	if clean == "." || filepath.IsAbs(clean) || !pathutil.IsWithin(root, filepath.Join(root, clean)) {
 		return fail("SOURCE_PATH_ESCAPE", "selected source path escapes its declared root. No target data was changed.")
 	}
-	for _, part := range strings.Split(clean, string(filepath.Separator)) {
+	for part := range strings.SplitSeq(clean, string(filepath.Separator)) {
 		current = filepath.Join(current, part)
 		info, err := os.Lstat(current)
 		if errors.Is(err, os.ErrNotExist) {

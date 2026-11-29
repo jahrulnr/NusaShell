@@ -2,6 +2,8 @@
 // It performs no I/O and defines no JSON or filesystem format.
 package migration
 
+import "slices"
+
 import "strings"
 
 type SurfaceID string
@@ -62,24 +64,14 @@ func AllSurfaces() []SurfaceID {
 }
 
 func IsSelectable(surface SurfaceID) bool {
-	for _, candidate := range selectableSurfaces {
-		if candidate == surface {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(selectableSurfaces, surface)
 }
 
 func IsKnownSurface(surface SurfaceID) bool {
 	if IsSelectable(surface) {
 		return true
 	}
-	for _, candidate := range excludedSurfaces {
-		if candidate == surface {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(excludedSurfaces, surface)
 }
 
 func JoinSurfaces(surfaces []SurfaceID) string {

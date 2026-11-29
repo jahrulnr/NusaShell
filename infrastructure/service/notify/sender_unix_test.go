@@ -604,8 +604,8 @@ func TestNotifySendMalformedOrZeroIDIsAnError(t *testing.T) {
 
 func notifyReplacesID(args []string) uint32 {
 	for _, arg := range args {
-		if strings.HasPrefix(arg, "--replace-id=") {
-			id, _ := strconv.ParseUint(strings.TrimPrefix(arg, "--replace-id="), 10, 32)
+		if after, ok := strings.CutPrefix(arg, "--replace-id="); ok {
+			id, _ := strconv.ParseUint(after, 10, 32)
 			return uint32(id)
 		}
 	}

@@ -34,16 +34,14 @@ func NewError(code, message string, exitCode int, cause error) *Error {
 }
 
 func ErrorCode(err error) string {
-	var public *Error
-	if errors.As(err, &public) {
+	if public, ok := errors.AsType[*Error](err); ok {
 		return public.Code
 	}
 	return ""
 }
 
 func ExitCode(err error) int {
-	var public *Error
-	if errors.As(err, &public) {
+	if public, ok := errors.AsType[*Error](err); ok {
 		return public.ExitCode
 	}
 	return 1
@@ -53,8 +51,7 @@ func FromError(err error) *Error {
 	if err == nil {
 		return nil
 	}
-	var public *Error
-	if errors.As(err, &public) {
+	if public, ok := errors.AsType[*Error](err); ok {
 		return public
 	}
 	code, message, exit := publicErrorFor(err)

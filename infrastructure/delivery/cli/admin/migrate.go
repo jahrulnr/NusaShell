@@ -255,8 +255,7 @@ func (migratorLeaseAcquirer) Acquire(ctx context.Context, storageRoot string) (d
 }
 
 func mapLeaseError(err error) error {
-	var leaseErr *storagelease.Error
-	if errors.As(err, &leaseErr) {
+	if leaseErr, ok := errors.AsType[*storagelease.Error](err); ok {
 		switch leaseErr.Code {
 		case storagelease.CodeBusy:
 			return appmigration.NewError("STORAGE_LEASE_BUSY", leaseErr.Message, 1, err)

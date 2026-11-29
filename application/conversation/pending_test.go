@@ -63,6 +63,9 @@ func busyTurn(t *testing.T, app *ConversationApp, rt *scriptedAgent, convID stri
 	var once sync.Once
 	return func() {
 		once.Do(func() {
+			rt.mu.Lock()
+			rt.beforePrompt = nil
+			rt.mu.Unlock()
 			close(free)
 			// The turn must come back: waiting on it unbounded is how a test
 			// turns a red into a package timeout that names nothing.
@@ -73,9 +76,6 @@ func busyTurn(t *testing.T, app *ConversationApp, rt *scriptedAgent, convID stri
 				t.Fatal("the turn never came back after it was released")
 			}
 			cancel()
-			rt.mu.Lock()
-			rt.beforePrompt = nil
-			rt.mu.Unlock()
 		})
 	}
 }

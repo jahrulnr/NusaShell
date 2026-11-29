@@ -75,6 +75,7 @@ func (a *scriptedAgent) Prompt(ctx context.Context, p dservice.AgentPrompt, onEv
 	a.mu.Lock()
 	a.prompts = append(a.prompts, p)
 	a.sessions = append(a.sessions, p.Conversation.AgentSession())
+	beforePrompt := a.beforePrompt
 	a.mu.Unlock()
 	// A real agent opens a new session when the room has none; rotate makes
 	// the scripted one do the same, where the default reuses one id.
@@ -85,8 +86,8 @@ func (a *scriptedAgent) Prompt(ctx context.Context, p dservice.AgentPrompt, onEv
 		session = p.Conversation.AgentSession()
 	}
 	p.Conversation.SetAgentSession(session)
-	if a.beforePrompt != nil {
-		if err := a.beforePrompt(ctx); err != nil {
+	if beforePrompt != nil {
+		if err := beforePrompt(ctx); err != nil {
 			return err
 		}
 	}

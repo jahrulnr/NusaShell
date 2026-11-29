@@ -519,11 +519,9 @@ func TestConcurrentRoutineAdmissionKeepsOneInFlightAndOneSuccessor(t *testing.T)
 	}
 	var wg sync.WaitGroup
 	for i := range 100 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			app.TurnFinished("c_1", fmt.Sprintf("send-%d", i), valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
-		}()
+		})
 	}
 	wg.Wait()
 	if got := s.take(); len(got) != 1 {

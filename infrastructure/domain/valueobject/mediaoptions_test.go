@@ -6,7 +6,8 @@ import (
 	"testing"
 )
 
-func f(v float64) *float64 { return &v }
+//go:fix inline
+func f(v float64) *float64 { return new(v) }
 
 func TestNewMediaOptionsKeepsScalarsAndRefusesTheRest(t *testing.T) {
 	o, err := NewMediaOptions("google-vertex/us", map[string]any{"quality": "high", "seed": 7, "transparent": false},
@@ -71,7 +72,7 @@ func TestDescriptorCheck(t *testing.T) {
 		"integer in range": {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Min: f(0), Max: f(100)}, v: 0.0},
 		"integer fraction": {d: MediaOptionDescriptor{Kind: MediaOptionInteger}, v: 1.5, bad: true},
 		"integer above":    {d: MediaOptionDescriptor{Kind: MediaOptionInteger, Max: f(100)}, v: 101.0, bad: true},
-		"number fraction":  {d: MediaOptionDescriptor{Kind: MediaOptionNumber, Min: f(1.5), Max: f(3)}, v: 2.25},
+		"number fraction":  {d: MediaOptionDescriptor{Kind: MediaOptionNumber, Min: new(1.5), Max: f(3)}, v: 2.25},
 		"string limit":     {d: MediaOptionDescriptor{Kind: MediaOptionString, MaxLength: 3}, v: "abcd", bad: true},
 		"unknown kind":     {d: MediaOptionDescriptor{Kind: "object"}, v: "x", bad: true},
 	} {

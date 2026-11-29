@@ -1,5 +1,7 @@
 package control
 
+import "slices"
+
 import "strings"
 
 // SurfaceID includes selectable and policy-excluded receipt surfaces.
@@ -69,12 +71,7 @@ func AllSurfaces() []SurfaceID {
 }
 
 func IsSelectable(surface SurfaceID) bool {
-	for _, candidate := range selectableSurfaces {
-		if candidate == surface {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(selectableSurfaces, surface)
 }
 
 func IsKnownSurface(surface SurfaceID) bool {
@@ -82,12 +79,7 @@ func IsKnownSurface(surface SurfaceID) bool {
 }
 
 func isExcluded(surface SurfaceID) bool {
-	for _, candidate := range excludedSurfaces {
-		if candidate == surface {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(excludedSurfaces, surface)
 }
 
 func ParseSurfaceID(value string) (SurfaceID, bool) {

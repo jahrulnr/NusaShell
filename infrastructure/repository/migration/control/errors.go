@@ -68,8 +68,7 @@ func Operational(code, message string) *Error {
 
 // ErrorCode returns the stable identifier for an error chain.
 func ErrorCode(err error) string {
-	var migrationErr *Error
-	if errors.As(err, &migrationErr) {
+	if migrationErr, ok := errors.AsType[*Error](err); ok {
 		return migrationErr.Code
 	}
 	return ""
@@ -77,8 +76,7 @@ func ErrorCode(err error) string {
 
 // ExitCode returns the CLI exit code for an error chain.
 func ExitCode(err error) int {
-	var migrationErr *Error
-	if errors.As(err, &migrationErr) {
+	if migrationErr, ok := errors.AsType[*Error](err); ok {
 		return migrationErr.ExitCode
 	}
 	return 1

@@ -24,7 +24,7 @@ func checkJSONValue(target reflect.Value, value any, path string) error {
 	if value == nil {
 		return fmt.Errorf("%s must not be null", path)
 	}
-	if target.Type() == reflect.TypeOf(time.Time{}) {
+	if target.Type() == reflect.TypeFor[time.Time]() {
 		return nil
 	}
 	switch target.Kind() {

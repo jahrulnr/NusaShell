@@ -3,6 +3,9 @@ package toolexec
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -424,14 +427,59 @@ func TestPrunePrefersExited(t *testing.T) {
 	}
 }
 
+func writeFifoGate(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open gate: %v", err)
+	}
+	if _, err := f.WriteString("go\n"); err != nil {
+		_ = f.Close()
+		t.Fatalf("write gate: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close gate: %v", err)
+	}
+}
+
 // A flooding process must not grow one poll's assembled Output past the
 // retained head+tail window — the dropped middle counts into the marker
 // and TotalBytes keeps the honest pre-truncation scale.
 func TestCollectCapsFloodOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the flood gate uses POSIX shell FIFOs")
+	}
 	store := NewSessionStore(nil)
 	defer store.TerminateAll()
-	sess := open(t, store, dservice.TerminalOpenRequest{Command: "printf START; yes x | head -c 5000000; printf END"})
-	poll := sess.Collect(context.Background(), 10*time.Second, nil)
+	dir := t.TempDir()
+	startGate := filepath.Join(dir, "start")
+	floodGate := filepath.Join(dir, "flood")
+	for _, gate := range []string{startGate, floodGate} {
+		if err := exec.Command("mkfifo", gate).Run(); err != nil {
+			t.Fatalf("mkfifo: %v", err)
+		}
+	}
+	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'" }
+	command := "read start < " + quote(startGate) + "; printf START; read flood < " + quote(floodGate) + "; yes x | head -c 5000000; printf END"
+	sess := open(t, store, dservice.TerminalOpenRequest{Command: command})
+	writeFifoGate(t, startGate)
+	sawStart := make(chan struct{})
+	var sawOnce sync.Once
+	pollDone := make(chan dservice.TerminalPoll, 1)
+	go func() {
+		pollDone <- sess.Collect(context.Background(), 10*time.Second, func(chunk string) {
+			if strings.Contains(chunk, "START") {
+				sawOnce.Do(func() { close(sawStart) })
+			}
+		})
+	}()
+	select {
+	case <-sawStart:
+	case <-time.After(5 * time.Second):
+		t.Fatal("collector never read START")
+	}
+	writeFifoGate(t, floodGate)
+	poll := <-pollDone
 	if poll.Running {
 		t.Fatal("flood command still running")
 	}

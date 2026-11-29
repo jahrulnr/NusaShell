@@ -390,4 +390,5 @@ func passthrough(ep *valueobject.MediaEndpoint, media enum.ModelType, id string,
 	}
 }
 
-func ptr(v float64) *float64 { return &v }
+//go:fix inline
+func ptr(v float64) *float64 { return new(v) }
