@@ -20,7 +20,7 @@ func validateDraft() Draft {
 	return Draft{
 		Op: "create", Kind: "method", Name: "release-notes",
 		Description: "Use when writing release notes from merged changes",
-		Body:        "## Steps\n1. read the log\n2. group by area",
+		Body:        "## Steps\n1. Read the log with `journalctl -u app`.\n2. Group the lines by area.\n\n## Verify\n`sort | uniq -c` shows it worked.",
 		Cite:        Citation{Kind: "quote", Quote: validateQuote},
 	}
 }
@@ -29,8 +29,13 @@ func validateFacts(owner string) Facts {
 	return Facts{OwnerLines: []OwnerLine{{Turn: "t1", At: validateTurnAt, Text: owner}}}
 }
 
+// validateCheck reads d as a model that was shown every live skill's text.
 func validateCheck(d Draft, f Facts, live ...LiveSkill) Check {
-	return Check{Draft: d, Facts: f, Live: live, Budget: 1 << 20}
+	read := make([]string, len(live))
+	for i, l := range live {
+		read[i] = l.Name
+	}
+	return Check{Draft: d, Facts: f, Live: live, Read: read, Budget: 1 << 20}
 }
 
 func validateReported(r Result) map[Rule]bool {
@@ -362,6 +367,24 @@ func TestEvidenceQuoteMatchesAcrossPunctuationAndLineBreaks(t *testing.T) {
 	}
 }
 
+func TestEvidenceQuoteAllowsPeriodsInsideCommandsAndPaths(t *testing.T) {
+	owner := "always check pending migrations with `./scripts/check-pending-migrations.sh` before running `git tag`."
+	d := validateDraft()
+	d.Cite = Citation{Kind: "quote", Quote: "always check pending migrations with `./scripts/check-pending-migrations.sh`"}
+	if r := Validate(validateCheck(d, validateFacts(owner))); len(r.Violations) != 0 {
+		t.Errorf("a quote carrying a command with dots: %+v", r.Violations)
+	}
+}
+
+func TestEvidenceCallMayCarryTheDigestMarkup(t *testing.T) {
+	calls := []entity.ToolCall{validateCall(t, "c1", "ok", false)}
+	d := validateDraft()
+	d.Kind, d.Cite = "tool", Citation{Kind: "call", Call: "#c1", Tool: "fetch_page"}
+	if r := Validate(validateCheck(d, Facts{Calls: calls})); len(r.Violations) != 0 {
+		t.Errorf("a call id with the digest's # markup: %+v", r.Violations)
+	}
+}
+
 func TestEvidenceCallNeedsAWorkingModelCallWithItsResult(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -510,6 +533,8 @@ func TestValidateReportsEveryRuleADraftBreaks(t *testing.T) {
 		Rule(aggregate.SkillRuleDescriptionLength):  true,
 		Rule(aggregate.SkillRuleDescriptionTrigger): true,
 		Rule(aggregate.SkillRuleBodyShape):          true,
+		Rule(aggregate.SkillRuleProcedureSteps):     true,
+		Rule(aggregate.SkillRuleProcedureVerify):    true,
 	}
 	got := validateReported(Validate(validateCheck(d, validateFacts(validateQuote))))
 	for r := range want {
@@ -524,29 +549,36 @@ func TestValidateReportsEveryRuleADraftBreaks(t *testing.T) {
 	}
 }
 
-func TestAFifteenKBMethodDraftIsAdmitted(t *testing.T) {
+func TestASprawlingBodyIsRefused(t *testing.T) {
 	d := validateDraft()
-	d.Body = strings.Repeat("## Step\n1. read the log, then group it by area\n", 320)
-	if r := Validate(validateCheck(d, validateFacts(validateQuote))); len(r.Violations) != 0 {
-		t.Fatalf("a 15 KB method was refused: %+v", r.Violations)
+	d.Body += strings.Repeat("\nread the log, then group it by area", 320)
+	if r := Validate(validateCheck(d, validateFacts(validateQuote))); !validateReported(r)[Rule(aggregate.SkillRuleProcedureSprawl)] {
+		t.Fatalf("a 12 KB body passed as a procedure: %+v", r.Violations)
 	}
 }
 
-func TestABodyDateIsNotedNotRejected(t *testing.T) {
-	d := validateDraft()
-	d.Body = "## Steps\n1. read the log, shipped 2026-11-26\n2. group by area"
-	r := Validate(validateCheck(d, validateFacts(validateQuote)))
-	if len(r.Violations) != 0 || len(r.Notes) != 1 {
-		t.Errorf("violations %+v, notes %v; want no violation and one note", r.Violations, r.Notes)
+// A date or ticket in the body makes it read as one session's incident, so
+// the draft is refused and the repair folds it into the step it changes.
+func TestABodyDateOrTicketIsRefusedAsAnIncidentLog(t *testing.T) {
+	for _, extra := range []string{"\nShipped 2026-11-26.", "\nFixed in JIRA-12."} {
+		d := validateDraft()
+		d.Body += extra
+		r := Validate(validateCheck(d, validateFacts(validateQuote)))
+		if got := validateReported(r); len(got) != 1 || !got[Rule(aggregate.SkillRuleProcedureLog)] {
+			t.Errorf("%q: violations %+v; want only procedure-log", extra, r.Violations)
+		}
 	}
 }
 
-func TestABodyTicketIsNotedNotRejected(t *testing.T) {
+// A patch replaces the whole body, so a target whose text the model was
+// never shown cannot be patched: the draft would drop what it never read.
+func TestAPatchOfAnUnreadSkillIsRefused(t *testing.T) {
 	d := validateDraft()
-	d.Body = "## Steps\n1. read the log, fixed in JIRA-12\n2. group by area"
-	r := Validate(validateCheck(d, validateFacts(validateQuote)))
-	if len(r.Violations) != 0 || len(r.Notes) != 1 {
-		t.Errorf("violations %+v, notes %v; want no violation and one note", r.Violations, r.Notes)
+	d.Op, d.Target, d.Name = "patch", validateLearned.Name, validateLearned.Name
+	c := validateCheck(d, validateFacts(validateQuote), validateLearned)
+	c.Read = nil
+	if r := Validate(c); len(r.Violations) != 1 || !validateReported(r)[RulePatchUnread] {
+		t.Errorf("a patch of an unread target: %+v; want only patch-unread", r.Violations)
 	}
 }
 
@@ -627,6 +659,15 @@ func TestJaccardCountsSharedWords(t *testing.T) {
 	}
 	if got := jaccard(a, map[string]bool{}); got != 0 {
 		t.Errorf("jaccard with an empty set = %v, want 0", got)
+	}
+}
+
+func TestEvidenceQuoteScopedToThisRepositoryIsNotASkill(t *testing.T) {
+	owner := "In NusaShell, run `go test ./application/skill` before reporting. Keep that as the rule for this repo."
+	d := validateDraft()
+	d.Cite = Citation{Kind: "quote", Quote: "run `go test ./application/skill`"}
+	if r := Validate(validateCheck(d, validateFacts(owner))); !validateReported(r)[RuleEvidenceScope] {
+		t.Errorf("a repo-scoped rule admitted: %+v; want evidence-scope", r.Violations)
 	}
 }
 

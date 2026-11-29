@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
+	"github.com/jahrulnr/nusashell/infrastructure/redact"
 )
 
 const (
@@ -43,6 +45,22 @@ const (
 	// prompt. Loop-written skills validate to 160; skills of other roots
 	// never passed that gate, and the prompt's cost is the owner's.
 	catalogDescClip = 160
+	// callClip bounds one call's input and one call's output in the digest,
+	// and textClip one assistant message. The input is the method itself —
+	// the exact command, path, or arguments — so the model writes steps from
+	// what was run, not from what was said about it.
+	callClip = 1000
+	textClip = 1000
+	// priorTurns is how many turns before this one ride as context, and
+	// priorCapBytes bounds them: a procedure is often tried in one turn and
+	// corrected in the next. They are context only — never evidence.
+	priorTurns    = 2
+	priorCapBytes = 8_000
+	priorClip     = 300
+	// skillTextCapBytes bounds the current text of the patchable skills the
+	// prompt carries. A patch replaces the whole body, so a skill whose text
+	// does not fit is not shown and cannot be patched this pass.
+	skillTextCapBytes = 16_000
 )
 
 // Generator asks the utility model for one plain-text answer — the same seam
@@ -174,37 +192,70 @@ func Candidate(ctx context.Context, deps CandidateDeps, in CandidateInput) Candi
 	if err != nil {
 		return outcome(CandidateUnavailable, "err", err.Error())
 	}
-	user := candidatePrompt(turn, shown, pending, declined, catalog.Skills, deps.Budget)
-	raw, err := deps.Generate(ctx, in.ConvID, prompt.SystemPrompt("skill-candidate"), user)
-	if err != nil {
-		return outcome(CandidateUnavailable, "err", err.Error())
-	}
-	draft, found, malformed := parseCandidateReply(raw)
-	switch {
-	case malformed:
-		return outcome(CandidateUnavailable, "why", "the utility model answered no parseable document")
-	case !found:
-		return outcome(CandidateNone)
-	}
-
-	facts := candidateFacts(w, shown, calls, in.Rewrote)
 	liveRows, err := candidateLive(ctx, deps, catalog.Skills)
 	if err != nil {
 		return outcome(CandidateUnavailable, "err", err.Error())
 	}
-	res := Validate(Check{
-		Draft:  draft,
-		Facts:  facts,
-		Live:   liveRows,
-		Owned:  learnedNames(rows),
-		Budget: deps.Budget,
-	})
-	if len(res.Violations) > 0 {
+	texts, read, err := skillTexts(ctx, deps.Catalog, in.Workspace, liveRows, w)
+	if err != nil {
+		return outcome(CandidateUnavailable, "err", err.Error())
+	}
+	user := candidatePrompt(priorContext(in.Messages, w), turn, shown, texts, pending, declined, catalog.Skills, deps.Budget)
+	system := prompt.SystemPrompt("skill-candidate")
+	raw, err := deps.Generate(ctx, in.ConvID, system, user)
+	if err != nil {
+		return outcome(CandidateUnavailable, "err", err.Error())
+	}
+	facts := candidateFacts(w, shown, calls, in.Rewrote)
+	// A refused draft gets one repair: the model reads the rules it broke and
+	// answers again. The validator judges the second answer exactly as the
+	// first, so a repair can fix a draft, never talk its way past a rule.
+	var res Result
+	var draft Draft
+	repaired := false
+	for {
+		var found, malformed bool
+		draft, found, malformed = parseCandidateReply(raw)
+		switch {
+		case malformed:
+			return outcome(CandidateUnavailable, "why", "the utility model answered no parseable document", "repaired", repaired)
+		case !found:
+			return outcome(CandidateNone, "repaired", repaired)
+		}
+		res = Validate(Check{
+			Draft:  draft,
+			Facts:  facts,
+			Live:   liveRows,
+			Owned:  learnedNames(rows),
+			Read:   read,
+			Budget: deps.Budget,
+		})
+		if len(res.Violations) == 0 {
+			break
+		}
 		rules := make([]string, len(res.Violations))
 		for i, v := range res.Violations {
 			rules[i] = string(v.Rule)
 		}
-		return outcome(CandidateRejected, "rules", strings.Join(rules, ","))
+		if repaired {
+			return outcome(CandidateRejected, "rules", strings.Join(rules, ","), "repaired", true)
+		}
+		var fix strings.Builder
+		fix.WriteString("<refused>\n")
+		for _, v := range res.Violations {
+			fmt.Fprintf(&fix, "- %s: %s\n", v.Rule, v.Message)
+		}
+		fix.WriteString("</refused>\n\nYour answer was refused for the rules above. Answer again with the whole corrected JSON document, or with {\"ops\": []} when the turn cannot meet them. For a quote, choose the shortest contiguous owner words that state the method and copy exactly those words from one owner line.\n\n<your_answer>\n")
+		fix.WriteString(strings.TrimSpace(raw))
+		fix.WriteString("\n</your_answer>\n\n<original_input>\n")
+		fix.WriteString(user)
+		fix.WriteString("\n</original_input>\n")
+		raw, err = deps.Generate(ctx, in.ConvID, system, fix.String())
+		if err != nil {
+			return outcome(CandidateUnavailable, "err", err.Error(), "first", strings.Join(rules, ","))
+		}
+		log.Info("skill_candidate_repair", "conv", in.ConvID, "rules", strings.Join(rules, ","))
+		repaired = true
 	}
 	p, err := res.Proposal("", in.Now)
 	if err != nil {
@@ -247,7 +298,7 @@ func Candidate(ctx context.Context, deps CandidateDeps, in CandidateInput) Candi
 		// validation already answered everything else.
 		return outcome(CandidateRejected, "why", "the store refused it", "retired", retired)
 	}
-	return outcome(CandidateStored, "name", draft.Name, "op", draft.Op, "retired", retired)
+	return outcome(CandidateStored, "name", draft.Name, "op", draft.Op, "retired", retired, "repaired", repaired)
 }
 
 // retireSuperseded retires the pending proposal that holds name, when the owner
@@ -425,9 +476,9 @@ func turnItems(w Window) []digestItem {
 		}
 		var b strings.Builder
 		if m.Role() == enum.RoleAssistant {
-			fmt.Fprintf(&b, "assistant: %s\n", clip(m.Content(), digestClip))
+			fmt.Fprintf(&b, "assistant: %s\n", clip(m.Content(), textClip))
 		} else {
-			fmt.Fprintf(&b, "other: %s\n", clip(m.Content(), digestClip))
+			fmt.Fprintf(&b, "other: %s\n", clip(m.Content(), textClip))
 		}
 		var calls []entity.ToolCall
 		for _, tc := range m.ToolCalls() {
@@ -441,7 +492,7 @@ func turnItems(w Window) []digestItem {
 			case !tc.HasOutput():
 				state = "no-output"
 			}
-			fmt.Fprintf(&b, "tool %s #%s %s: %s\n", tc.Name(), tc.ID(), state, clip(tc.Output(), digestClip))
+			fmt.Fprintf(&b, "tool %s #%s %s\n  input: %s\n  output: %s\n", tc.Name(), tc.ID(), state, maskClip(tc.Input(), callClip), maskClip(tc.Output(), callClip))
 			calls = append(calls, tc)
 		}
 		items = append(items, digestItem{text: b.String(), calls: calls})
@@ -514,11 +565,15 @@ func candidateDigest(w Window, earlier []entity.Message, rewrote bool) (string, 
 	return turn.String(), shown, calls
 }
 
-// candidatePrompt renders the pass's input: the turn, the surviving earlier
-// owner lines, the clipped catalog with its byte accounting, the proposals
+// candidatePrompt renders the pass's input: the turns before this one as
+// context, the turn, the surviving earlier owner lines, the current text of
+// the skills a patch may rewrite, the clipped catalog with its byte accounting, the proposals
 // pending now, and the owner's recent refusals with their reasons.
-func candidatePrompt(turn string, shown []entity.Message, pending, declined []*aggregate.SkillProposal, catalog []drepo.Skill, budget int) string {
+func candidatePrompt(prior, turn string, shown []entity.Message, texts string, pending, declined []*aggregate.SkillProposal, catalog []drepo.Skill, budget int) string {
 	var b strings.Builder
+	if prior != "" {
+		b.WriteString("<earlier_turns>\n" + prior + "</earlier_turns>\n\n")
+	}
 	if len(shown) > 0 {
 		b.WriteString("<earlier_owner_lines>\n")
 		for _, m := range shown {
@@ -533,7 +588,11 @@ func candidatePrompt(turn string, shown []entity.Message, pending, declined []*a
 		fmt.Fprintf(&b, "%s (%s) — %s\n", s.Name, s.Source, clip(s.Description, catalogDescClip))
 	}
 	fmt.Fprintf(&b, "catalog bytes %d of budget %d\n", used, budget)
-	b.WriteString("</skill_index>\n\n<pending_proposals>\n")
+	b.WriteString("</skill_index>\n\n")
+	if texts != "" {
+		b.WriteString("<skill_texts>\n" + texts + "</skill_texts>\n\n")
+	}
+	b.WriteString("<pending_proposals>\n")
 	for _, p := range pending {
 		fmt.Fprintf(&b, "%s (%s) — %s\n", p.Name(), p.Op(), clip(p.Description(), catalogDescClip))
 	}
@@ -789,4 +848,134 @@ func ownershipRow(ctx context.Context, deps CandidateDeps, name string) (*aggreg
 	default:
 		return nil, err
 	}
+}
+
+// maskClip masks secrets in a call's input or output, then keeps its first
+// n runes. Redaction reads a wider slice first, so a key that straddles the
+// clip is masked whole rather than half shown.
+func maskClip(s string, n int) string {
+	return clip(redact.String(clip(s, 4*n)), n)
+}
+
+// priorContext renders up to priorTurns turns before the window's anchor as
+// context: the owner lines, the assistant's words clipped short, and each
+// call as its name, outcome, and clipped input — enough to see what was
+// tried before this turn corrected it. It is not evidence: nothing in it
+// enters the facts, so a citation of it fails validation. When it runs past
+// priorCapBytes the oldest lines go first.
+func priorContext(msgs []entity.Message, w Window) string {
+	anchor := -1
+	for i, m := range msgs {
+		if m.ID() == w.AnchorID {
+			anchor = i
+			break
+		}
+	}
+	if anchor <= 0 {
+		return ""
+	}
+	start, opened := anchor, 0
+	for i := anchor - 1; i >= 0 && opened < priorTurns; i-- {
+		if m := msgs[i]; m.Editable() && m.InputID() == "" {
+			start, opened = i, opened+1
+		}
+	}
+	var lines []string
+	for _, m := range msgs[start:anchor] {
+		switch {
+		case m.Role() == enum.RoleSystem:
+			continue
+		case m.Editable():
+			lines = append(lines, fmt.Sprintf("owner: %s", clip(m.Content(), textClip)))
+		case m.Role() == enum.RoleAssistant:
+			if text := strings.TrimSpace(m.Content()); text != "" {
+				lines = append(lines, fmt.Sprintf("assistant: %s", clip(text, priorClip)))
+			}
+		default:
+			lines = append(lines, fmt.Sprintf("other: %s", clip(m.Content(), priorClip)))
+		}
+		for _, tc := range m.ToolCalls() {
+			if !modelCall(tc) {
+				continue
+			}
+			state := "ok"
+			if tc.Failed() {
+				state = "failed"
+			}
+			lines = append(lines, fmt.Sprintf("tool %s %s: %s", tc.Name(), state, maskClip(tc.Input(), priorClip)))
+		}
+	}
+	size := 0
+	for _, l := range lines {
+		size += len(l) + 1
+	}
+	dropped := 0
+	for size > priorCapBytes && len(lines) > 0 {
+		size -= len(lines[0]) + 1
+		lines, dropped = lines[1:], dropped+1
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	out := strings.Join(lines, "\n") + "\n"
+	if dropped > 0 {
+		out = fmt.Sprintf("the oldest %d lines were dropped for size\n", dropped) + out
+	}
+	return out
+}
+
+// skillTexts reads the current file of each skill a patch may rewrite — a
+// learned skill at agent level — so a patch is written against the text it
+// replaces, not guessed from a one-line description. The skills this turn
+// used come first: one that misled the turn is the likeliest to need the
+// fix. A file that would run the section past skillTextCapBytes is left out,
+// and read names only the skills actually shown, because the validator
+// refuses a patch of a text the model never read.
+func skillTexts(ctx context.Context, catalog drepo.Skills, workspace string, live []LiveSkill, w Window) (string, []string, error) {
+	var inputs []string
+	for _, m := range w.Msgs {
+		for _, tc := range m.ToolCalls() {
+			if modelCall(tc) {
+				inputs = append(inputs, tc.Input())
+			}
+		}
+	}
+	used := func(name string) bool {
+		for _, in := range inputs {
+			if strings.Contains(in, `"`+name+`"`) || strings.Contains(in, "/"+name+"/SKILL.md") {
+				return true
+			}
+		}
+		return false
+	}
+	var first, rest []string
+	for _, l := range live {
+		if l.Root != enum.SkillRootNusashell || l.Level != enum.SkillLevelAgent {
+			continue
+		}
+		if used(l.Name) {
+			first = append(first, l.Name)
+		} else {
+			rest = append(rest, l.Name)
+		}
+	}
+	var b strings.Builder
+	var read []string
+	for _, name := range append(first, rest...) {
+		_, file, err := catalog.Read(ctx, workspace, name)
+		if err != nil {
+			return "", nil, err
+		}
+		tag := ""
+		if slices.Contains(first, name) {
+			tag = " used-this-turn"
+		}
+		block := fmt.Sprintf("<skill name=%q%s>\n%s\n</skill>\n", name, tag, strings.TrimSpace(file))
+		if b.Len()+len(block) > skillTextCapBytes {
+			continue
+		}
+		b.WriteString(block)
+		read = append(read, name)
+	}
+	return b.String(), read, nil
 }

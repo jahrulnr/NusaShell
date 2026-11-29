@@ -55,7 +55,7 @@ func TestRepairDryRunWritesNothingAndApplyIsIdempotent(t *testing.T) {
 
 	active := mustRead(t, filepath.Join(store, "conversations", "c_ROOM", "active.jsonl"))
 	saw := map[string]string{}
-	for _, row := range bytes.Split(bytes.TrimSuffix(active, []byte("\n")), []byte("\n")) {
+	for row := range bytes.SplitSeq(bytes.TrimSuffix(active, []byte("\n")), []byte("\n")) {
 		if len(row) == 0 || row[0] != '{' {
 			continue
 		}

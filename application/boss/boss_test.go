@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -748,5 +750,48 @@ func TestAmbiguousSendIsUnknownAndNeverReplayed(t *testing.T) {
 	d := r.app.Status().Deliveries[0]
 	if d.State != DeliveryUnknown || d.Attempts != 1 {
 		t.Fatalf("= %+v; want unknown after one attempt", d)
+	}
+}
+
+func TestHeartbeatCarriesWhereTheOwnerStandsAndTheChecklist(t *testing.T) {
+	r := newRig(t)
+	conv := r.rooms.convs[r.app.ConversationID()]
+	add := func(role enum.Role, text string, at time.Time, ev bool) {
+		m, _ := entity.NewMessage(role, text)
+		m.SetCreatedAt(at)
+		if ev {
+			m.SetUserType(enum.LLMUserTypeEvent)
+			m.SetEvent(valueobject.NewSystemEvent("disk.data", "disk", enum.EventRoutine, "Disk low"))
+		} else if role == enum.RoleUser {
+			m.SetUserType(enum.LLMUserTypeOrigin)
+		}
+		conv.Append(m)
+	}
+	base := *r.now
+	add(enum.RoleUser, "deploy the site tonight", base.Add(-5*time.Hour), false)
+	add(enum.RoleAssistant, "Will do.", base.Add(-5*time.Hour+time.Minute), false)
+	add(enum.RoleUser, "disk detail", base.Add(-3*time.Hour), true)
+	add(enum.RoleAssistant, "Disk /data is at 91%; cleaned the build cache.", base.Add(-3*time.Hour+2*time.Minute), false)
+	add(enum.RoleUser, "beat", base.Add(-time.Hour), true)
+	add(enum.RoleAssistant, valueobject.QuietReply, base.Add(-time.Hour+time.Minute), false)
+
+	body := r.app.heartbeatBody()
+	for _, want := range []string{
+		"Sunday 2026-11-29 10:00", // the local clock, with the day
+		"Owner last wrote to you: Sun 2026-11-29 05:00 (5h0m0s ago)",
+		"You last said anything to the owner: Sun 2026-11-29 07:02 (2h58m0s ago)", // the quiet reply does not count
+		"Disk /data is at 91%; cleaned the build cache.",
+		"Your checklist (" + filepath.Join(r.cfg.Workspace, ChecklistFile) + ") is empty.",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("heartbeat body lacks %q:\n%s", want, body)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(r.cfg.Workspace, ChecklistFile), []byte("- confirm tonight's deploy finished\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if body := r.app.heartbeatBody(); !strings.Contains(body, "- confirm tonight's deploy finished") {
+		t.Fatalf("heartbeat body lacks the checklist:\n%s", body)
 	}
 }

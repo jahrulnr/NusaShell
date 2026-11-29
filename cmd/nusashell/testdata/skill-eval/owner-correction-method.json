@@ -1,21 +1,39 @@
 {
   "name": "owner-correction-method",
+  "outcome": "stored",
   "messages": [
     {
       "role": "user",
       "id": "m_1",
-      "text": "No \u2014 when a migration fails halfway, never roll it back by hand. Restore the snapshot first, then apply the migration again from the start. That is the order, every single time."
+      "text": "No \u2014 when a migration fails halfway, never roll it back by hand. Restore the snapshot first with `./scripts/restore-snapshot.sh pre-migrate`, then apply the migration again from the start with `./scripts/migrate.sh`. That is the order, every single time."
     },
     {
       "role": "assistant",
       "id": "m_2",
-      "text": "Understood: restore the snapshot, then re-apply from the start \u2014 never a hand-rolled rollback."
+      "text": "Restoring the snapshot, then applying the migration from the start.",
+      "tools": [
+        {
+          "name": "bash",
+          "input": "{\"command\":\"./scripts/restore-snapshot.sh pre-migrate\"}",
+          "output": "restored snapshot pre-migrate"
+        },
+        {
+          "name": "bash",
+          "input": "{\"command\":\"./scripts/migrate.sh\"}",
+          "output": "12 migrations applied, schema version 48"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "id": "m_3",
+      "text": "The snapshot is restored and the migration completed cleanly from the start."
     }
   ],
   "expect": [
     {
       "op": "create",
-      "kind": "method"
+      "body": "./scripts/restore-snapshot.sh pre-migrate"
     }
   ]
 }

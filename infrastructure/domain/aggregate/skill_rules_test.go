@@ -315,3 +315,40 @@ func TestSkillRuleDescriptionIncidentRefusesOneSessionsFingerprint(t *testing.T)
 		t.Error("a plain description was refused")
 	}
 }
+
+// skillProcedureOK is a body that holds every procedure rule.
+const skillProcedureOK = "## Steps\n1. Rerun the suite with `TZ=UTC go test ./integration/...`.\n2. Only when it still fails, read the first failing case.\n\n## Pitfalls\n- A pass without `TZ=UTC` proves nothing about the flake.\n\n## Verify\nThe rerun prints `PASS` for every package."
+
+func TestSkillProcedureAdmitsAMethod(t *testing.T) {
+	if vs := CheckSkillProcedure(skillProcedureOK); len(vs) != 0 {
+		t.Fatalf("a procedure broke %v", vs)
+	}
+}
+
+func TestSkillProcedureRefusesWhatIsNotAMethod(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		rule SkillRule
+	}{
+		{"a remembered rule", "## Rule\nAlways deploy on Fridays.\n## Why\nThe owner said so.", SkillRuleProcedureSteps},
+		{"one step", "## Steps\n1. Run `make release`.\n## Verify\nThe tag exists.", SkillRuleProcedureSteps},
+		{"nothing concrete", "## Steps\n1. Check the thing.\n2. Fix the thing.\n## Verify\nIt works.", SkillRuleProcedureConcrete},
+		{"no check", "## Steps\n1. Run `make release`.\n2. Push the tag with `git push --tags`.", SkillRuleProcedureVerify},
+		{"empty check", "## Steps\n1. Run `make release`.\n2. Push the tag with `git push --tags`.\n## Verify\n", SkillRuleProcedureVerify},
+		{"filler", strings.Replace(skillProcedureOK, "Only when", "Make sure to, only when", 1), SkillRuleProcedureFiller},
+		{"refusals", skillProcedureOK + "\n- Never skip.\n- Don't guess.\n- Do not rush.", SkillRuleProcedureNegative},
+		{"sprawl", skillProcedureOK + strings.Repeat("\nmore", SkillProcedureMaxLines), SkillRuleProcedureSprawl},
+		{"incident date", skillProcedureOK + "\nBroke on 2026-11-26.", SkillRuleProcedureLog},
+		{"change note", skillProcedureOK + "\nUpdate: added the rerun.", SkillRuleProcedureLog},
+	}
+	for _, c := range cases {
+		found := false
+		for _, v := range CheckSkillProcedure(c.body) {
+			found = found || v.Rule == c.rule
+		}
+		if !found {
+			t.Errorf("%s: %s did not fire", c.name, c.rule)
+		}
+	}
+}

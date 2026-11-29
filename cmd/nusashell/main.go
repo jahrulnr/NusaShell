@@ -74,6 +74,8 @@ func main() {
 			os.Exit(admin.Skill(args[1:], os.Stdout, os.Stderr))
 		case "automation":
 			os.Exit(admin.Automation(args[1:], os.Stdout, os.Stderr))
+		case "watcher":
+			os.Exit(admin.Watcher(args[1:], os.Stdout, os.Stderr))
 		case "model":
 			os.Exit(admin.Model(args[1:], os.Stdout, os.Stderr))
 		case "conversations":
@@ -145,6 +147,7 @@ Usage:
   ` + admin.CLIName + ` browser <...>    find or install the Chrome the threads' browser runs — status/install
   ` + admin.CLIName + ` channel <...>    WhatsApp/Telegram through the running server — list/show/set/send/search/contacts/groups/user
   ` + admin.CLIName + ` automation <...> scheduled prompts through the running server — list/get/add/set/pause/resume/remove/history/run
+  ` + admin.CLIName + ` watcher <...>    NusaBoss's checks that run without a model — list/get/add/set/enable/disable/remove/run
   ` + admin.CLIName + ` skill <...>       skills through the running server — list/show/level/delete; proposal list/show/accept/dismiss
   ` + admin.CLIName + ` model <thread> [sel]  a thread's runtime binding — agent:<id>[/<model>] or <provider>/<model>
   ` + admin.CLIName + ` conversations <...>

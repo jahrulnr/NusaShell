@@ -3,7 +3,7 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, splitReplyQuote, turnEnds, turnSeconds, isQuietReply } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, splitReplyQuote, turnEnds, turnSeconds, isQuietReply, foldHeartbeats } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
@@ -118,10 +118,19 @@ function clockTime(iso) {
 // operational card, not a right-hand bubble.
 //
 // A heartbeat is routine and frequent: one quiet rule, its snapshot a click
-// away. Any other event is a card; an urgent one is marked in the alert
-// colour and opens its detail, because it is the reason the turn was steered.
-export function EventCard({ room, event, text, at, steer }) {
+// away — inside a heartbeat fold (compact) just its label, no rule. Any other
+// event is a card; an urgent one is marked in the alert colour and opens its
+// detail, because it is the reason the turn was steered.
+export function EventCard({ room, event, text, at, steer, compact }) {
   const time = clockTime(at);
+  if (event.source === 'heartbeat' && compact) {
+    return html`<details data-event-card="heartbeat" class="text-[12px] text-faint">
+      <summary class="list-none cursor-pointer py-0.5 inline-flex items-center gap-1.5 hover:text-muted" title="Scheduled heartbeat — read what the harness sent">
+        <${Icon} name="pulse" size=${12} /> Heartbeat${time && html` · ${time}`}
+      </summary>
+      <pre class="rawtext mt-1">${text}</pre>
+    </details>`;
+  }
   if (event.source === 'heartbeat') {
     return html`<details data-event-card="heartbeat" class="text-[12px] text-faint">
       <summary class="list-none cursor-pointer py-1" title="Scheduled heartbeat — read what the harness sent">
@@ -165,6 +174,36 @@ export function EventCard({ room, event, text, at, steer }) {
 function QuietLine() {
   return html`<div data-quiet-reply class="flex items-center gap-1.5 text-[12px] text-faint">
     <${Icon} name="check" size=${12} class="text-ok" /> All clear — nothing needs you
+  </div>`;
+}
+
+// HeartbeatFold is a stretch of all-clear heartbeats drawn as one row, the
+// way a tool group is: how many, that nothing needs the owner, and the span
+// of time they cover. Opened, each heartbeat keeps its snapshot, its tools
+// and its all-clear, drawn by the transcript's own renderer.
+function HeartbeatFold({ room, item, renderItem }) {
+  const [open, setOpen] = useOpen(item.id);
+  const n = item.runs.length;
+  const first = clockTime(item.runs[0].at);
+  const last = clockTime(item.runs[n - 1].at);
+  const span = n > 1 && first && last && first !== last ? `${first} – ${last}` : last;
+  return html`<div data-heartbeat-fold>
+    <button type="button" onClick=${() => setOpen(!open)} aria-expanded=${open}
+      title=${open ? 'Hide these heartbeats' : 'Show each heartbeat'}
+      class="flex w-full items-center gap-1.5 py-1 text-[13px] text-muted hover:text-fg">
+      <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${14} />
+      <${Icon} name="pulse" size=${13} class="text-faint" />
+      <span>${n === 1 ? 'Heartbeat' : `${n} heartbeats`}</span>
+      <span class="inline-flex items-center gap-1 text-[12px] text-faint">· <${Icon} name="check" size=${12} class="text-ok" /> all clear</span>
+      ${span && html`<span class="ml-auto shrink-0 text-[12px] text-faint tabular-nums">${span}</span>`}
+    </button>
+    ${open && html`<div class="ml-[7px] pl-4 border-l border-line flex flex-col gap-3 py-1">
+      ${item.runs.map((run) => html`<div key=${run.id} class="flex flex-col gap-0.5">
+        <${EventCard} room=${room} event=${run.event.event} text=${run.event.msg.content} at=${run.at} compact />
+        ${run.items.map((x) => renderItem(x, false))}
+        <${QuietLine} />
+      </div>`)}
+    </div>`}
   </div>`;
 }
 
@@ -526,7 +565,9 @@ export function Transcript({ room, scroller }) {
       ? { ended: 'finished' }
       : { ended: 'stopped', ownerStop: !!r.live.canceling };
   })();
-  const items = group(joinText(foldGhosts(placeSubagents(applyLiveEnd(hist, r.live), { blind: workingBlind(r) }))));
+  // A run of all-clear heartbeats in history is one row; the live turn is
+  // never folded, so a heartbeat in progress is seen as it works.
+  const items = foldHeartbeats(group(joinText(foldGhosts(placeSubagents(applyLiveEnd(hist, r.live), { blind: workingBlind(r) })))));
   const liveGroups = group(joinText(foldGhosts(placeSubagents(liveItems, liveEnd))));
   // A finished turn ends with a button that copies what it said, as the
   // Markdown it was written in; a running turn gets one once it ends.
@@ -619,6 +660,7 @@ export function Transcript({ room, scroller }) {
       </details>`;
       case 'text': return isQuietReply(it.text) ? html`<${QuietLine} key=${it.id} />` : html`<${Markdown} key=${it.id} text=${it.text} room=${r} quote />`;
       case 'activity': return html`<${Activity} key=${it.id} room=${r} item=${it} live=${live} cwd=${cwd} />`;
+      case 'heartbeats': return html`<${HeartbeatFold} key=${it.id} room=${r} item=${it} renderItem=${renderItem} />`;
       case 'subagent': return html`<${SubagentCard} key=${it.id} item=${it} />`;
       case 'delegated': return html`<${DelegatedRow} key=${it.id} item=${it} />`;
       // A turn that ran on a fallback says so once, in its own row above the

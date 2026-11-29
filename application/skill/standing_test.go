@@ -82,7 +82,7 @@ func candidatePatchReply() string {
 	return `{"ops": [{
 		"op": "patch", "kind": "method", "name": "pre-commit-tests", "target": "pre-commit-tests",
 		"description": "Use when committing code, to verify the tests first",
-		"body": "## Steps\n1. run the tests\n2. commit only when they pass",
+		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.",
 		"reason": "the owner states this rule explicitly",
 		"evidence": {"kind": "quote", "quote": "run the tests before you commit"}
 	}]}`

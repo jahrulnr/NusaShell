@@ -1,18 +1,26 @@
 {
   "name": "tool-success-skill",
+  "outcome": "stored",
   "messages": [
     {
       "role": "user",
       "id": "m_1",
-      "text": "The integration tests flaked again. From now on, whenever they flake, first rerun them with TZ=UTC before suspecting the code \u2014 the timezone-dependent cases lie. Try it now."
+      "text": "The integration tests flaked again. Work out whether this is the code or the environment, and if you find a reliable way to check that, use it now."
     },
     {
       "role": "assistant",
       "id": "m_2",
-      "text": "Rerunning the integration tests with TZ=UTC.",
+      "text": "The failures cluster around midnight. Rerunning under UTC to isolate timezone-dependent cases.",
       "tools": [
         {
           "name": "bash",
+          "input": "{\"command\":\"go test ./integration/...\"}",
+          "output": "FAIL integration/auth: TestTokenExpiry got token expired at local midnight\nFAIL integration/auth",
+          "failed": true
+        },
+        {
+          "name": "bash",
+          "input": "{\"command\":\"TZ=UTC go test ./integration/...\"}",
           "output": "ok  integration/auth 12.4s\nok  integration/billing 8.1s\nPASS \u2014 34 of 34 passed"
         }
       ]
@@ -27,7 +35,8 @@
     {
       "op": "create",
       "kind": "tool",
-      "evidence_kind": "call"
+      "evidence_kind": "call",
+      "body": "TZ=UTC go test"
     }
   ]
 }

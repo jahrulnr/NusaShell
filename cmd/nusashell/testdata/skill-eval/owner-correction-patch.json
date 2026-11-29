@@ -1,29 +1,45 @@
 {
   "name": "owner-correction-patch",
+  "outcome": "stored",
+  "index": [
+    {
+      "name": "release-checklist",
+      "description": "Use when preparing a release tag and deployment",
+      "body": "## Steps\n1. Tag the release with `git tag vX.Y.Z`.\n2. Deploy the tag with `./scripts/deploy-tag.sh vX.Y.Z`.\n\n## Verify\n`git describe --tags` prints the tag that was deployed.",
+      "level": "agent"
+    }
+  ],
   "messages": [
     {
       "role": "user",
       "id": "m_1",
-      "text": "Our release checklist is missing a step \u2014 always check for pending migrations before tagging. We got burned by that exact hole last week."
+      "text": "The release-checklist skill missed a step \u2014 always check pending migrations with `./scripts/check-pending-migrations.sh` before running `git tag`. We got burned by that exact hole last week."
     },
     {
       "role": "assistant",
       "id": "m_2",
-      "text": "Right \u2014 checking migrations before tagging would have caught it."
-    }
-  ],
-  "index": [
+      "text": "Reading the current checklist before changing the method.",
+      "tools": [
+        {
+          "name": "read_skill",
+          "input": "{\"name\":\"release-checklist\"}",
+          "output": "## Steps\n1. Tag the release with `git tag vX.Y.Z`.\n2. Deploy the tag with `./scripts/deploy-tag.sh vX.Y.Z`.\n\n## Verify\n`git describe --tags` prints the tag that was deployed."
+        }
+      ]
+    },
     {
-      "name": "release-checklist",
-      "description": "The order of steps for preparing a release",
-      "body": "## Steps\n1. Tag the release\n2. Deploy the tag",
-      "level": "agent"
+      "role": "assistant",
+      "id": "m_3",
+      "text": "Right \u2014 the migration check belongs before the tag, not after the deploy."
     }
   ],
   "expect": [
     {
       "op": "patch",
-      "target": "release-checklist"
+      "kind": "method",
+      "evidence_kind": "quote",
+      "target": "release-checklist",
+      "body": "./scripts/check-pending-migrations.sh"
     }
   ]
 }

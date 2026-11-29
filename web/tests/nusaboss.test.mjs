@@ -9,7 +9,7 @@ installDOM();
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
-import { historyItems, isPrompt, isQuietReply, newTurn, applyFrame, turnEnds } from '../lib/turn.js';
+import { historyItems, isPrompt, isQuietReply, newTurn, applyFrame, turnEnds, group, foldHeartbeats } from '../lib/turn.js';
 import { state } from '../lib/store.js';
 import { loadBoss } from '../lib/chat.js';
 import { bossLine } from '../components/sidebar.js';
@@ -51,6 +51,31 @@ test('a steered event frame keeps its record on the live segment', () => {
   const seg = t.segments.at(-1);
   assert.equal(seg.userType, 'event');
   assert.deepEqual(seg.event, event);
+});
+
+test('consecutive all-clear heartbeats fold into one item; one that spoke breaks the fold', () => {
+  const beat = { key: 'heartbeat', source: 'heartbeat', severity: 'routine', title: 'Scheduled heartbeat check' };
+  const quiet = (n, at) => [
+    { id: `e${n}`, role: 'user', userType: 'event', event: beat, content: 'snapshot', createdAt: at },
+    { id: `a${n}`, role: 'assistant', content: 'HEARTBEAT_OK', toolCalls: [{ id: `t${n}`, name: 'exec', input: '{}', output: 'ok', status: 'completed' }],
+      parts: [{ kind: 'tool_call', toolCallId: `t${n}` }, { kind: 'text', text: 'HEARTBEAT_OK' }] },
+  ];
+  const messages = [
+    ...quiet(1, '2026-11-29T09:48:00Z'), ...quiet(2, '2026-11-29T10:18:00Z'), ...quiet(3, '2026-11-29T10:48:00Z'),
+    { id: 'e4', role: 'user', userType: 'event', event: beat, content: 'snapshot', createdAt: '2026-11-29T11:48:00Z' },
+    { id: 'a4', role: 'assistant', content: 'Disk is at 95%.' },
+    ...quiet(5, '2026-11-29T12:48:00Z'),
+    { id: 'u6', role: 'user', content: 'hi' },
+  ];
+  const items = foldHeartbeats(group(historyItems(messages)));
+  assert.deepEqual(items.map((x) => x.kind), ['heartbeats', 'event', 'text', 'heartbeats', 'user']);
+  const [fold] = items;
+  assert.equal(fold.runs.length, 3);
+  assert.deepEqual(fold.runs.map((r) => r.at), ['2026-11-29T09:48:00Z', '2026-11-29T10:18:00Z', '2026-11-29T10:48:00Z']);
+  assert.deepEqual(fold.runs[0].items.map((x) => x.kind), ['activity']);
+  assert.equal(items[3].runs.length, 1);
+  // The heartbeat that spoke is still a turn of its own to copy.
+  assert.deepEqual([...turnEnds(items).values()], ['Disk is at 95%.']);
 });
 
 test('the quiet reply is recognised and not offered for copy', () => {

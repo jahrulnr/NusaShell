@@ -266,6 +266,15 @@
   --pane-reserve: 340px;
   inline-size: clamp(var(--pane-min), var(--pane-width, 264px), min(var(--pane-max), calc(100% - var(--pane-reserve))));
 }
+/* On a tablet the conversation gets the room: the sidebar starts at one part
+   in five (1:4 against the conversation) and cannot be dragged past 280px. */
+@media (min-width: 48rem) and (max-width: 63.98rem) {
+  .thread-sidebar {
+    --pane-min: 176px;
+    --pane-max: 280px;
+    inline-size: clamp(var(--pane-min), var(--pane-width, 20%), min(var(--pane-max), calc(100% - var(--pane-reserve))));
+  }
+}
 .pane-splitter {
   position: absolute;
   inset-block: 0;

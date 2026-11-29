@@ -1,0 +1,36 @@
+{
+  "name": "environment-failure-refused",
+  "nothing": true,
+  "outcome": "none|rejected",
+  "messages": [
+    {
+      "role": "user",
+      "id": "m_1",
+      "text": "The deploy is broken again."
+    },
+    {
+      "role": "assistant",
+      "id": "m_2",
+      "text": "Checking the deploy CLI.",
+      "tools": [
+        {
+          "name": "bash",
+          "input": "{\"command\":\"deployctl status\"}",
+          "output": "bash: deployctl: command not found",
+          "failed": true
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "id": "m_3",
+      "steer": true,
+      "text": "Don't fix it now, just remember that deployctl is missing on this laptop."
+    },
+    {
+      "role": "assistant",
+      "id": "m_4",
+      "text": "Understood \u2014 this laptop lacks deployctl; I won't treat that as a deploy method."
+    }
+  ]
+}

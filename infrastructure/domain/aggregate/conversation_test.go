@@ -474,3 +474,51 @@ func TestRebindToADifferentAgentClearsTheProviderPicks(t *testing.T) {
 		t.Fatalf("upstream survived a real switch: %q", c.Upstream())
 	}
 }
+
+func TestModelReplaySkipsQuietHeartbeats(t *testing.T) {
+	c := mustConv(t)
+	add := func(role enum.Role, text string, ev string) {
+		m, _ := entity.NewMessage(role, text)
+		if ev != "" {
+			m.SetUserType(enum.LLMUserTypeEvent)
+			m.SetEvent(valueobject.NewSystemEvent(ev, ev, enum.EventRoutine, ev))
+		}
+		c.Append(m)
+	}
+	add(enum.RoleUser, "hi", "")
+	add(enum.RoleAssistant, "hello", "")
+	// Quiet: the event, its tool work, the quiet reply.
+	add(enum.RoleUser, "beat 1", valueobject.EventSourceHeartbeat)
+	add(enum.RoleAssistant, "", "")
+	add(enum.RoleAssistant, valueobject.QuietReply, "")
+	// Spoke: kept whole.
+	add(enum.RoleUser, "beat 2", valueobject.EventSourceHeartbeat)
+	add(enum.RoleAssistant, "Disk is at 95%.", "")
+	// Another source's quiet reply is not a heartbeat; kept.
+	add(enum.RoleUser, "disk event", "disk")
+	add(enum.RoleAssistant, valueobject.QuietReply, "")
+	// Quiet again, then a heartbeat still running (no reply yet): kept.
+	add(enum.RoleUser, "beat 3", valueobject.EventSourceHeartbeat)
+	add(enum.RoleAssistant, valueobject.QuietReply, "")
+	add(enum.RoleUser, "beat 4", valueobject.EventSourceHeartbeat)
+
+	var got []string
+	for _, m := range c.ModelReplay() {
+		got = append(got, m.Content())
+	}
+	want := []string{"hi", "hello", "beat 2", "Disk is at 95%.", "disk event", valueobject.QuietReply, "beat 4"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("replay = %q, want %q", got, want)
+	}
+	if len(c.Messages()) != 12 {
+		t.Fatalf("stored history changed: %d messages", len(c.Messages()))
+	}
+	// The estimate counts what is replayed.
+	chars := len(c.SystemPrompt())
+	for _, s := range want {
+		chars += len(s)
+	}
+	if got := c.EstimatedTokens(); got != chars/4 {
+		t.Fatalf("EstimatedTokens = %d, want %d", got, chars/4)
+	}
+}

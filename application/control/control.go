@@ -199,10 +199,7 @@ func (a *App) roomTerminal(ctx context.Context, i drepo.ConversationInfo) (strin
 	if i.MessageCount == 0 {
 		return appconversation.ResolveTerminal(i.Terminal, nil, nil)
 	}
-	start := i.MessageCount - 8
-	if start < 0 {
-		start = 0
-	}
+	start := max(i.MessageCount-8, 0)
 	msgs, err := a.rooms.History(ctx, i.ID, start, i.MessageCount)
 	if err != nil || len(msgs) == 0 {
 		return "", false

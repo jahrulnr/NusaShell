@@ -286,6 +286,9 @@ Full schemas, typed errors, and examples live in
 | `GET /api/profile` · `PUT /api/profile` | The owner's profile — `{user, soul, dir, clipped[], maxBytes}`: `user.md` (who the owner is) and `soul.md` (the assistant they want), kept beside the config file. `PUT` changes the fields given (absent keeps, `""` empties and removes the file); text is trimmed, and one over `maxBytes` (8 KiB) is `400`. See [Owner profile](#owner-profile). |
 | `GET /api/boss` | NusaBoss status — `BossStatus`: `conversationId`, `workspace`, optional `workspaceError`, `heartbeat{on,interval,lastAt?,lastOutcome?,lastError?,nextAt?}`, `incidents[]`, `deliveries[]`, `sources[]`. See [NusaBoss](#nusaboss). |
 | `POST /api/boss/heartbeat` | Run one heartbeat now ("Check now"). Answers `{delivery, status}` with `delivery` `turn` or `dropped` (busy — never queued) and the status after the tick. |
+| `GET /api/boss/watchers` · `POST /api/boss/watchers` | List the owner's watchers (`{data: BossWatcher[]}`) · add one (`BossWatcherInput`; `name`, `check`, `target` required) → `201 BossWatcher`. See [Watchers](#nusaboss). |
+| `GET` · `PATCH` · `DELETE /api/boss/watchers/{ref}` | One watcher by id or name · edit (only the fields given) · delete (`204`, closes its incidents). |
+| `POST /api/boss/watchers/{ref}/run` | Run its check now and answer the watcher after the run; `409` while it already runs. |
 | `POST /api/boss/events` | Report a system event (or close one with `resolved: true`). Body `{key?, source?, severity?, title?, body?, resolved?}`. `200 {delivery:"resolved"}` when closed; `202 {delivery}` with `turn`, `steer`, `after_prompt`, `queued`, or `coalesced` when accepted. |
 | `GET /api/conversations/{id}/browser` | The thread's browser — `{ open: false }`, or `{ open: true, page: { url, title, width, height }, device: { preset, width, height, dpr, mobile, touch, userAgent? }, lease: { controller?, agentLock }, profile }`. |
 | `POST /api/conversations/{id}/browser` | Opens the thread's browser for its owner, body `{url}` — on that address when one is given, a blank tab otherwise — and answers as the status read does. A bare host gets `https://`; only `http` and `https` are accepted, anything else is `400` before a browser starts. The agent's browser tools open the same session. When no Chrome or Chromium can be found the call fails; `GET /api/browser/install` says how to get one. |
@@ -996,6 +999,26 @@ waits as the next turn (`queued`). Closing uses `resolved: true` →
 `200 {delivery:"resolved"}`. Event messages use `userType: "event"` with
 an `event{key,source,severity,title}` record; clients render from those
 fields, not from the body text.
+
+**Watchers.** The owner's own sources, kept in
+`<storage>/boss/watchers.json`: a check the server runs every `every`
+(≥ `1m`, default `5m`) without a model. `check: command` runs `target`
+with `/bin/sh -c` (`cmd /C` on Windows) in the NusaBoss workspace — exit 0
+passes, 60 s timeout, exit 127 (not found) is a broken check.
+`check: url` GETs `target` without following redirects — 2xx/3xx passes,
+20 s timeout, no answer is a broken check. Output is kept to 16 KiB per
+run and 2000 bytes in `detail`. `fireOn`: `fail` holds while the check
+fails; `match` while the output matches `pattern`; `change` once when the
+output differs from the previous run (the first run is the baseline, the
+next unchanged run clears it). While it holds, every run refreshes the
+incident `watch.<name>` (source `watcher`): `wake: heartbeat` records it
+for the next heartbeat (routine, no turn); `wake: now` delivers it as an
+urgent event — body with the check, the output, and the owner's `note`.
+When it stops holding the incident closes. A check that cannot run opens
+`watch.<name>.broken` (routine) and never fires. Editing `check`,
+`target`, `fireOn` or `pattern`, renaming, or disabling starts it over
+and closes its incidents. Every heartbeat lists the watchers, with the
+output and note of each one firing or broken.
 
 **Sources.** `watching` means the probe can read what it needs.
 `limited` means a partial read (Linux journald example: only the user's

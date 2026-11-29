@@ -72,8 +72,8 @@ func scanContent(name, description, body, reason string) []Violation {
 // punctuation followed by whitespace, or a line break. A bare period is not one —
 // the targets of these commands are full of them (.ssh/id_, .netrc, AGENTS.md),
 // and splitting there would shred the patterns before they can match. Quotes use
-// the stricter sentenceEnd instead, because a splice is a fabrication even
-// without the trailing space.
+// sentenceEnd instead, because a splice is a fabrication; both keep
+// periods inside paths such as .netrc and ./scripts/tool.sh intact.
 var statementEnd = regexp.MustCompile(`[.!?]+["')*\]]*\s+|\n+`)
 
 // instructed reports whether text issues the command, looking one statement at a

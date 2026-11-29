@@ -265,6 +265,12 @@ export const api = {
   profile: () => request('GET', '/api/profile'),
   saveProfile: (body) => request('PUT', '/api/profile', { body }),
   bossHeartbeat: () => request('POST', '/api/boss/heartbeat'),
+  watchers: () => request('GET', '/api/boss/watchers'),
+  createWatcher: (body) => request('POST', '/api/boss/watchers', { body }),
+  updateWatcher: (wid, body) => request('PATCH', `/api/boss/watchers/${id(wid)}`, { body }),
+  deleteWatcher: (wid) => request('DELETE', `/api/boss/watchers/${id(wid)}`),
+  // A check may take a minute; the request waits for its verdict.
+  runWatcher: (wid) => request('POST', `/api/boss/watchers/${id(wid)}/run`, { timeout: 90_000 }),
   settings: () => request('GET', '/api/settings'),
   setSetting: (key, value) => request('PATCH', '/api/settings', { body: { values: { [key]: value } } }),
   // setSettings writes several keys as one change: all land or none do.

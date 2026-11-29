@@ -14,6 +14,7 @@ import { MenuButton } from './chat.js';
 import { Agents } from './agents.js';
 import { Channels } from './channels.js';
 import { Automations } from './automations.js';
+import { Watchers } from './watchers.js';
 import { Memory } from './memory.js';
 import { Skills } from './skills.js';
 import { WebSearch } from './websearch.js';
@@ -765,7 +766,7 @@ function BossSettings() {
       </${Card}>
     </section>`}
     <section>
-      <${SectionTitle} title="Watching" desc="What reaches NusaBoss without waiting for a heartbeat." />
+      <${SectionTitle} title="Watching" desc="What NusaShell itself watches and reports to NusaBoss." />
       <${Card}>
         ${!b && s.bossLoad?.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load NusaBoss" message=${s.bossLoad.error} onRetry=${loadBoss} /></div>`}
         ${!b && s.bossLoad?.status !== 'error' && html`<div class="px-4 py-3.5"><div class="skeleton h-4 w-1/2" data-boss-loading></div></div>`}
@@ -781,8 +782,9 @@ function BossSettings() {
         })}
       </${Card}>
     </section>
+    <${Watchers} />
     <section>
-      <${SectionTitle} title="Reports" desc="A report — anything but a quiet all-clear — shows on this machine's desktop and goes to every chat linked to the NusaBoss thread. Link a chat by sending /room @nusaboss from it." />
+      <${SectionTitle} title="Reports" desc="A report — anything but a quiet all-clear — shows on this machine's desktop and goes to every chat linked to the NusaBoss thread. Your own private WhatsApp and Telegram chats with NusaShell are that thread." />
       <${Card}>
         ${!b && s.bossLoad?.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load NusaBoss" message=${s.bossLoad.error} onRetry=${loadBoss} /></div>`}
         ${!b && s.bossLoad?.status !== 'error' && html`<div class="px-4 py-3.5"><div class="skeleton h-4 w-1/2" data-boss-loading></div></div>`}

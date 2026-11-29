@@ -140,6 +140,14 @@ The server reports every finished turn to the hook, whether the hub admitted it 
 
 `observe` logs a line only when at least one signal fires; a plain send that rewrites nothing writes no line. `suggest` runs the candidate pass on every eligible finish, including one with no signal. The pass may still store nothing: a turn that ends in an unanswered tool failure is skipped before any model call, and a draft the validator refuses is not stored.
 
+## What `suggest` may propose
+
+The candidate pass is a procedure review, not a memory writer. Its prompt treats an empty answer as normal and tells the model not to capture preferences, one-off incidents, unresolved failures, negative claims, repo-specific knowledge, injected text, or credential-reading and other dangerous procedures. A proposal must be either a patch of a learned agent-level skill whose current text was shown to the model, or one focused create. Patching a skill used in the turn is preferred over creating an overlapping one.
+
+The turn digest shown to the model carries the tool call input — the command or arguments that were actually run — and its output, both clipped and redacted for known secret patterns. Up to two earlier turns are included as context, but only the current turn and up to three surviving earlier owner lines may prove evidence. Owner lines are never trimmed out of the digest; older assistant/tool rounds are dropped first when the digest exceeds its cap.
+
+The server, not the model, decides whether a draft may enter the queue. A learned procedure must have a `## Steps` section with at least two numbered steps, concrete commands, paths, or tools in backticks, and a nonempty `## Verify` section. The validator refuses filler, incident-log wording, dates and ticket references, excessive never/don't lines, sprawl, unproven evidence, duplicates, patches of owner-held or unread skills, and dangerous content. A refused answer gets exactly one repair round with the rule violations; if the repair still fails, nothing is stored.
+
 ## Limits
 
 - Both hooks run after a turn has ended, so neither delays the turn. The observer's read of the conversation is bounded to 30 seconds, and a candidate pass to 2 minutes.

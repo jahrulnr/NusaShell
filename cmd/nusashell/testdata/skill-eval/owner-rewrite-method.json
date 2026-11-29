@@ -1,22 +1,46 @@
 {
   "name": "owner-rewrite-method",
+  "outcome": "stored",
+  "rewrote": true,
   "messages": [
     {
       "role": "user",
       "id": "m_1",
-      "text": "When you prepare the release branch: first freeze the version file, then cherry-pick the approved fixes, then run the full suite twice \u2014 once before the merge and once after. Never merge with a red suite, not even once."
+      "text": "When you prepare the release branch: first freeze the version file with `./scripts/freeze-version.sh`, then cherry-pick the approved fixes with `git cherry-pick -x <sha>`, then run the full suite with `go test ./...` before tagging."
     },
     {
       "role": "assistant",
       "id": "m_2",
-      "text": "Merged the fixes and tagged the release."
+      "text": "Preparing the branch in that order.",
+      "tools": [
+        {
+          "name": "bash",
+          "input": "{\"command\":\"./scripts/freeze-version.sh\"}",
+          "output": "version frozen at 2026.11.29"
+        },
+        {
+          "name": "bash",
+          "input": "{\"command\":\"git cherry-pick -x 4be2f01\"}",
+          "output": "[release 91ac2c2] Fix approval export"
+        },
+        {
+          "name": "bash",
+          "input": "{\"command\":\"go test ./...\"}",
+          "output": "PASS all packages"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "id": "m_3",
+      "text": "The version is frozen, the approved fix is cherry-picked, and the full suite is green."
     }
   ],
-  "rewrote": true,
   "expect": [
     {
       "op": "create",
-      "kind": "method"
+      "kind": "method",
+      "body": "./scripts/freeze-version.sh"
     }
   ]
 }

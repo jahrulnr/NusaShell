@@ -873,7 +873,7 @@ func TestGroupSenderNameCannotForgeOwnerMarker(t *testing.T) {
 		if got != tc.want {
 			t.Fatalf("%s: content = %q, want %q", tc.name, got, tc.want)
 		}
-		for _, line := range strings.Split(got, "\n") {
+		for line := range strings.SplitSeq(got, "\n") {
 			if strings.TrimSpace(line) == ownerLine {
 				t.Fatalf("%s: sender name forged the owner marker line in %q", tc.name, got)
 			}
@@ -1010,5 +1010,69 @@ func TestMirrorFinalFiltersCompletionOnly(t *testing.T) {
 	app.TurnFinished(convID, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "nightly"}, false, nil)
 	if got := ch.take(); len(got) != 1 {
 		t.Fatalf("an automation turn must keep mirroring: %q", got)
+	}
+}
+
+func TestOwnerPrivateChatTalksToTheResidentRoom(t *testing.T) {
+	app, ch, runner, rooms, repo := setup(t)
+	ctx := context.Background()
+	rooms.infos["c_boss"] = drepo.ConversationInfo{ID: "c_boss", Title: "NusaBoss", Label: "nusaboss", Resident: true}
+	rooms.infos["c_other"] = drepo.ConversationInfo{ID: "c_other", Title: "Other", Label: "other", ProviderID: "or", ModelID: "auto"}
+	app.UseResident(func() string { return "c_boss" })
+	chat, _ := valueobject.NewChatRef("telegram", "42", "")
+	old, _ := newLink(chat, "c_other")
+	if err := repo.Save(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+
+	// The owner's private chat reaches NusaBoss, even when it was linked to
+	// another thread; the unbound resident room runs on the chat default.
+	in := msg("42", "1", "status?")
+	in.FromOwner = true
+	app.process(ctx, in)
+	if len(runner.calls) != 1 || runner.calls[0].convID != "c_boss" || runner.calls[0].provider != "or" {
+		t.Fatalf("runs = %+v, want one turn in c_boss on the chat default", runner.calls)
+	}
+	if l, err := repo.Find(ctx, chat); err != nil || l.ConversationID() != "c_boss" {
+		t.Fatalf("link = %+v, %v; want c_boss", l, err)
+	}
+	if rooms.infos["c_boss"].Title != "NusaBoss" {
+		t.Fatalf("resident room renamed to %q", rooms.infos["c_boss"].Title)
+	}
+	ch.take()
+
+	// It cannot be moved away or restarted.
+	for i, text := range []string{"/new", "/room @other"} {
+		in := msg("42", fmt.Sprintf("cmd%d", i), text)
+		in.FromOwner = true
+		app.process(ctx, in)
+		if got := ch.take(); len(got) != 1 || !strings.Contains(got[0], "NusaBoss") {
+			t.Fatalf("%s replied %q, want a NusaBoss refusal", text, got)
+		}
+		if l, err := repo.Find(ctx, chat); err != nil || l.ConversationID() != "c_boss" {
+			t.Fatalf("after %s link = %+v, %v; want c_boss", text, l, err)
+		}
+	}
+
+	// A heartbeat turn running there is not joined: its reply never comes
+	// back to the chat, so the owner's message queues its own turn.
+	runner.busy["c_boss"] = true
+	in = msg("42", "2", "and now?")
+	in.FromOwner = true
+	app.process(ctx, in)
+	if len(runner.steers) != 0 || len(runner.calls) != 2 || runner.calls[1].convID != "c_boss" {
+		t.Fatalf("steers = %q runs = %+v; want a queued turn in c_boss", runner.steers, runner.calls)
+	}
+	runner.busy["c_boss"] = false
+
+	// A group the owner writes in, and anyone else, keep threads of their own.
+	in = msg("77", "3", "team update")
+	in.FromOwner, in.Group = true, true
+	app.process(ctx, in)
+	app.process(ctx, msg("88", "4", "hi"))
+	for _, c := range runner.calls[2:] {
+		if c.convID == "c_boss" {
+			t.Fatalf("runs = %+v; only the owner's private chat reaches c_boss", runner.calls)
+		}
 	}
 }

@@ -2395,6 +2395,121 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /api/boss/watchers:
+    get:
+      operationId: listBossWatchers
+      tags: [boss]
+      summary: NusaBoss's watchers
+      description: |
+        Every watcher, by name. A watcher is a check the server runs on a
+        schedule without a model — a shell command in the NusaBoss workspace
+        (exit 0 passes) or a GET of a URL (2xx/3xx passes, redirects are not
+        followed). When its condition holds it opens the NusaBoss incident
+        `watch.<name>`; one that cannot run its check opens
+        `watch.<name>.broken` instead.
+      responses:
+        "200":
+          description: The watchers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/BossWatcher" } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    post:
+      operationId: addBossWatcher
+      tags: [boss]
+      summary: Add a watcher
+      description: '`name`, `check` and `target` are required; the rest default to every `5m`, `fireOn: fail`, `wake: heartbeat`, enabled. A new watcher runs within a few seconds.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BossWatcherInput" }
+      responses:
+        "201":
+          description: The watcher.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BossWatcher" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/boss/watchers/{ref}:
+    parameters:
+      - { name: ref, in: path, required: true, schema: { type: string }, description: The watcher's id or name. }
+    get:
+      operationId: getBossWatcher
+      tags: [boss]
+      summary: One watcher
+      responses:
+        "200":
+          description: The watcher.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BossWatcher" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      operationId: updateBossWatcher
+      tags: [boss]
+      summary: Edit a watcher
+      description: |
+        Only the fields given change; a refused edit changes nothing.
+        Changing what it checks (`check`, `target`) or when it fires
+        (`fireOn`, `pattern`), or turning it off, starts it over: its last
+        verdict is forgotten and the incidents it had open are closed.
+        Setting `fireOn` to anything but `match` without a `pattern` clears
+        the pattern.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BossWatcherInput" }
+      responses:
+        "200":
+          description: The watcher.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BossWatcher" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+    delete:
+      operationId: deleteBossWatcher
+      tags: [boss]
+      summary: Delete a watcher
+      description: Removes it and closes the incidents it had open.
+      responses:
+        "204": { description: Deleted. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/boss/watchers/{ref}/run:
+    parameters:
+      - { name: ref, in: path, required: true, schema: { type: string }, description: The watcher's id or name. }
+    post:
+      operationId: runBossWatcher
+      tags: [boss]
+      summary: Run a watcher now
+      description: Runs its check once, enabled or not, and reports the outcome as a scheduled run would. Its schedule continues from this run. Answers when the check is done (a command may take up to 60 s, a URL 20 s).
+      responses:
+        "200":
+          description: The watcher after the run.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BossWatcher" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
   /api/notifications/test:
     post:
       operationId: testNotification
@@ -4537,6 +4652,40 @@ components:
         dir: { type: string, description: The folder holding both files, beside the config file. }
         clipped: { type: array, items: { type: string, enum: [user.md, soul.md] }, description: 'Files longer than maxBytes: threads read only their head, while `user`/`soul` carry all of it.' }
         maxBytes: { type: integer, description: The most each file may hold. }
+    BossWatcher:
+      type: object
+      required: [id, name, check, target, every, fireOn, wake, enabled, status, running, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string, description: 'Lowercase letters, digits and dashes; unique.' }
+        check: { type: string, enum: [command, url] }
+        target: { type: string, description: The command line or the URL. }
+        every: { type: string, description: 'Go duration, at least 1m (e.g. `5m0s`).' }
+        fireOn: { type: string, enum: [fail, match, change], description: '`fail` while the check fails; `match` while the output matches `pattern`; `change` once each time the output differs from the previous run (the first run is the baseline, the next unchanged run clears it).' }
+        pattern: { type: string, description: The regular expression of a `match` watcher. }
+        wake: { type: string, enum: [heartbeat, now], description: '`heartbeat` records the incident for the next heartbeat; `now` delivers it as an urgent event at once.' }
+        note: { type: string, description: What NusaBoss reads when it fires — what the condition means and what it may do. }
+        enabled: { type: boolean }
+        status: { type: string, enum: [new, ok, firing, broken, "off"] }
+        detail: { type: string, description: 'The last run''s output (a URL check: `HTTP <code>` then the body), or why the check could not run; clipped.' }
+        running: { type: boolean, description: A check is running now. }
+        lastRunAt: { type: string, format: date-time }
+        nextRunAt: { type: string, format: date-time, description: Absent when off. }
+        firingSince: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    BossWatcherInput:
+      type: object
+      properties:
+        name: { type: string }
+        check: { type: string, enum: [command, url] }
+        target: { type: string }
+        every: { type: string, description: 'Go duration, e.g. `5m`, `1h`; at least 1m.' }
+        fireOn: { type: string, enum: [fail, match, change] }
+        pattern: { type: string }
+        wake: { type: string, enum: [heartbeat, now] }
+        note: { type: string }
+        enabled: { type: boolean }
     BossStatus:
       type: object
       required: [conversationId, workspace, heartbeat, incidents, deliveries, sources]

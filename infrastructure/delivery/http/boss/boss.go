@@ -20,6 +20,12 @@ type Service interface {
 	Heartbeat(ctx context.Context) (string, error)
 	Emit(ctx context.Context, ev valueobject.SystemEvent, body string) (string, error)
 	Resolve(key string)
+	Watchers() []appboss.WatcherView
+	Watcher(ref string) (appboss.WatcherView, error)
+	AddWatcher(ctx context.Context, in appboss.WatcherInput) (appboss.WatcherView, error)
+	UpdateWatcher(ctx context.Context, ref string, in appboss.WatcherInput) (appboss.WatcherView, error)
+	DeleteWatcher(ctx context.Context, ref string) error
+	RunWatcher(ctx context.Context, ref string) (appboss.WatcherView, error)
 }
 
 type eventBody struct {
@@ -45,6 +51,57 @@ func Register(api *gin.RouterGroup, svc Service) {
 			return
 		}
 		c.JSON(200, gin.H{"delivery": delivery, "status": svc.Status()})
+	})
+	// Watchers: the owner's checks, addressed by id or name.
+	api.GET("/boss/watchers", func(c *gin.Context) { c.JSON(200, gin.H{"data": svc.Watchers()}) })
+	api.GET("/boss/watchers/:ref", func(c *gin.Context) {
+		v, err := svc.Watcher(c.Param("ref"))
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, v)
+	})
+	api.POST("/boss/watchers", func(c *gin.Context) {
+		var in appboss.WatcherInput
+		if err := c.ShouldBindJSON(&in); err != nil {
+			transport.RespondError(c, apperror.New(400, "invalid watcher", err))
+			return
+		}
+		v, err := svc.AddWatcher(c.Request.Context(), in)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(201, v)
+	})
+	api.PATCH("/boss/watchers/:ref", func(c *gin.Context) {
+		var in appboss.WatcherInput
+		if err := c.ShouldBindJSON(&in); err != nil {
+			transport.RespondError(c, apperror.New(400, "invalid watcher", err))
+			return
+		}
+		v, err := svc.UpdateWatcher(c.Request.Context(), c.Param("ref"), in)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, v)
+	})
+	api.DELETE("/boss/watchers/:ref", func(c *gin.Context) {
+		if err := svc.DeleteWatcher(c.Request.Context(), c.Param("ref")); err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.Status(204)
+	})
+	api.POST("/boss/watchers/:ref/run", func(c *gin.Context) {
+		v, err := svc.RunWatcher(c.Request.Context(), c.Param("ref"))
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, v)
 	})
 	// A local producer — the owner's own script, a monitor — reports an
 	// event. Its source names it; "heartbeat" is the scheduler's alone.

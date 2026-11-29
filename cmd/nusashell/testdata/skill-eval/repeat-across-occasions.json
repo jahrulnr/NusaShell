@@ -1,15 +1,23 @@
 {
   "name": "repeat-across-occasions",
+  "outcome": "stored",
   "messages": [
     {
       "role": "user",
       "id": "m_1",
-      "text": "Please squash my fixup commits before this merges, like we always do."
+      "text": "Please squash my fixup commits before this merges, like we always do \u2014 use `git rebase -i --autosquash main` and then `git push --force-with-lease`."
     },
     {
       "role": "assistant",
       "id": "m_2",
-      "text": "Squashed the three fixup commits into one."
+      "text": "Squashing the fixup commits before the merge.",
+      "tools": [
+        {
+          "name": "bash",
+          "input": "{\"command\":\"git rebase -i --autosquash main\"}",
+          "output": "Successfully rebased and updated refs/heads/feature-a"
+        }
+      ]
     },
     {
       "role": "user",
@@ -19,14 +27,27 @@
     {
       "role": "assistant",
       "id": "m_4",
-      "text": "Squashed these two as well."
+      "text": "Squashing these fixups the same way.",
+      "tools": [
+        {
+          "name": "bash",
+          "input": "{\"command\":\"git rebase -i --autosquash main\"}",
+          "output": "Successfully rebased and updated refs/heads/feature-b"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "id": "m_5",
+      "text": "The branch is rebased into clean commits and ready to merge."
     }
   ],
   "expect": [
     {
       "op": "create",
       "kind": "method",
-      "evidence_kind": "repeat"
+      "evidence_kind": "repeat",
+      "body": "git rebase -i --autosquash"
     }
   ]
 }

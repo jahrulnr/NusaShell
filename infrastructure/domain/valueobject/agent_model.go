@@ -21,7 +21,7 @@ func ParseAgentModelID(raw string) (string, ConfigSelections) {
 	}
 	picks := ConfigSelections{}
 	seen := map[string]bool{}
-	for _, part := range strings.Split(inside, ",") {
+	for part := range strings.SplitSeq(inside, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			return raw, nil

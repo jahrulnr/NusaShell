@@ -27,6 +27,10 @@ dark.addEventListener('change', applyAppearance);
 // open would leave it "open" with nothing showing it, and its held toasts with it.
 const desktop = window.matchMedia('(min-width: 768px)');
 desktop.addEventListener('change', (e) => { if (e.matches) state.sidebarOpen = false; });
+// A tablet keeps its own sidebar width: one dragged on a wide screen would
+// take half of a tablet's. The width is re-read when the window crosses it.
+const tablet = window.matchMedia('(min-width: 768px) and (max-width: 1023.98px)');
+tablet.addEventListener('change', () => emit());
 
 function App() {
   const s = useStore();
@@ -47,12 +51,13 @@ function App() {
   const close = () => { state.sidebarOpen = false; emit(); };
   // Settings takes over the sidebar: its pages instead of the threads.
   const nav = s.route.view === 'settings' ? html`<${SettingsNav} />` : html`<${Sidebar} />`;
+  const widthPref = tablet.matches ? 'threadSidebarWidthTablet' : 'threadSidebarWidth';
   return html`<div class="flex h-full">
     <aside ref=${sidebar} id="thread-sidebar"
-      style=${{ '--pane-width': s.prefs.threadSidebarWidth ? `${s.prefs.threadSidebarWidth}px` : undefined }}
+      style=${{ '--pane-width': s.prefs[widthPref] ? `${s.prefs[widthPref]}px` : undefined }}
       class="thread-sidebar relative hidden md:flex shrink-0 border-r border-line">
       ${nav}
-      <${PaneSplitter} edge="left" label="Resize threads sidebar" panelRef=${sidebar} pref="threadSidebarWidth" />
+      <${PaneSplitter} key=${widthPref} edge="left" label="Resize threads sidebar" panelRef=${sidebar} pref=${widthPref} />
     </aside>
     ${s.sidebarOpen && html`<div class="md:hidden fixed inset-0 z-40 flex" onKeyDown=${(e) => e.key === 'Escape' && close()}>
       <div class="w-[min(300px,86vw)] h-full border-r border-line shadow-pop">${nav}</div>

@@ -244,7 +244,7 @@ func TestRuntimeFailingKindSelectsAgentOrProviderIncident(t *testing.T) {
 
 func TestAutomationFailingInARowReachesNusaBoss(t *testing.T) {
 	r := newRig(t)
-	for i := 0; i < threadFailingAfter; i++ {
+	for range threadFailingAfter {
 		r.app.AutomationRan("Nightly report", enum.RunFailed, "the thread's provider is gone")
 	}
 	select {

@@ -42,6 +42,10 @@ func (a *App) command(ctx context.Context, in dservice.InboundMessage, convID, c
 	case "help", "start":
 		a.reply(ctx, chat, helpText)
 	case "new":
+		if a.residentFor(in) != "" {
+			a.reply(ctx, chat, "This chat is NusaBoss — it keeps one thread. Ask NusaBoss to start new work, or open a thread on the web.")
+			return true
+		}
 		if convID != "" {
 			a.runner.Cancel(convID)
 		}
@@ -118,6 +122,10 @@ func (a *App) room(ctx context.Context, in dservice.InboundMessage, convID strin
 			label = "@" + info.Label
 		}
 		a.reply(ctx, chat, fmt.Sprintf("This chat talks to %s — %s.", label, firstNonEmpty(info.Title, "Untitled")))
+		return
+	}
+	if a.residentFor(in) != "" {
+		a.reply(ctx, chat, "This chat is NusaBoss and stays linked to it. Ask NusaBoss to pass a message to another thread.")
 		return
 	}
 	want := valueobject.NormalizeLabel(args[0])

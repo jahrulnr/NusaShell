@@ -629,14 +629,44 @@ func (c *Conversation) ReportAgentContext(a valueobject.AgentContext) {
 func (c Conversation) AgentContext() valueobject.AgentContext { return c.agentContext }
 
 // ModelReplay is the history as a model runtime sends it: every message
-// with the tool calls an external agent ran folded into text. The live
-// history is untouched.
+// with the tool calls an external agent ran folded into text, and without
+// the heartbeats that ended quiet. The live history is untouched.
+//
+// A quiet heartbeat is a heartbeat event, the work it did, and the quiet
+// reply, with no other user-role message inside: it told nobody anything,
+// so replaying it only teaches the model that every check ends quiet and
+// pushes the owner's own words toward the next fold. The record stays —
+// the UI shows it, and the next heartbeat's snapshot names its time. A
+// heartbeat that reported anything, or that an owner message joined, is
+// kept whole.
 func (c Conversation) ModelReplay() []entity.Message {
-	out := make([]entity.Message, len(c.messages))
-	for i, m := range c.messages {
-		out[i] = m.AsModelReplay()
+	out := make([]entity.Message, 0, len(c.messages))
+	for i := 0; i < len(c.messages); i++ {
+		if end := c.quietHeartbeatEnd(i); end > i {
+			i = end
+			continue
+		}
+		out = append(out, c.messages[i].AsModelReplay())
 	}
 	return out
+}
+
+// quietHeartbeatEnd is the index of the quiet reply that closes a quiet
+// heartbeat starting at i, or i when no such heartbeat starts there. It is
+// the one definition ModelReplay and EstimatedTokens skip by.
+func (c Conversation) quietHeartbeatEnd(i int) int {
+	m := c.messages[i]
+	if m.Role() != enum.RoleUser || m.UserType() != enum.LLMUserTypeEvent || m.Event().Source != valueobject.EventSourceHeartbeat {
+		return i
+	}
+	j := i + 1
+	for j < len(c.messages) && c.messages[j].Role() == enum.RoleAssistant {
+		j++
+	}
+	if j > i+1 && valueobject.IsQuietReply(c.messages[j-1].Content()) {
+		return j - 1
+	}
+	return i
 }
 
 // Runtime reports who runs this room's turns. The kind is derived in one
@@ -688,7 +718,14 @@ func (c *Conversation) EstimatedTokens() int {
 		chars += len(t.Name()) + len(t.Description()) + len(t.Parameters())
 	}
 	flat := 0
-	for _, m := range c.messages {
+	// What the model is sent, not what is stored: a quiet heartbeat costs
+	// no context, so it never forces a fold.
+	for i := 0; i < len(c.messages); i++ {
+		if end := c.quietHeartbeatEnd(i); end > i {
+			i = end
+			continue
+		}
+		m := c.messages[i]
 		chars += len(m.Content())
 		flat += len(m.Attachments()) * attachmentTokenEstimate
 		for _, v := range m.OptionalContent() {

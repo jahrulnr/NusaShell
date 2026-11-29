@@ -67,6 +67,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/service/notify"
 	"github.com/jahrulnr/nusashell/infrastructure/service/shell"
 	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
+	"github.com/jahrulnr/nusashell/infrastructure/service/watch"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"github.com/jahrulnr/nusashell/web"
 )
@@ -491,7 +492,10 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	boss := appboss.New(appboss.Deps{
 		Rooms: eng.convs, Inbox: eng.conversations, Runner: hub, Chats: channelRepo,
 		Sender: bossSender{chats: chats}, Alerts: alerts, DataDir: eng.storageDir,
-		State:   repoboss.New(filepath.Join(eng.storageDir, "boss", "state.json")),
+		State: repoboss.New(filepath.Join(eng.storageDir, "boss", "state.json")),
+		// The owner's watchers: checks run without a model, reported as
+		// NusaBoss incidents.
+		Watchers: repoboss.NewWatchers(filepath.Join(eng.storageDir, "boss", "watchers.json")), Probe: watch.New(),
 		Crashes: system.NewHostCrashLog(), BootTime: system.BootTime,
 		Settings: func() (config.BossConfig, error) {
 			c, err := liveConfig()
@@ -517,6 +521,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// before it leaves the marker, which the next start reports.
 	stopBoss := sync.OnceFunc(func() { boss.Close(context.Background()) })
 	defer stopBoss()
+	// The owner's private chats talk to NusaBoss, not to threads of their own.
+	chats.UseResident(boss.ConversationID)
 	chats.Start(context.WithoutCancel(ctx))
 	stopChats := sync.OnceFunc(func() { chats.Stop() })
 	defer stopChats()

@@ -24,7 +24,8 @@ const (
 // sentenceEnd terminates one owner's statement; a quote may match across
 // whitespace and punctuation inside a sentence, but never across its end, because
 // words spliced from two sentences are not something the owner said.
-var sentenceEnd = regexp.MustCompile(`[.!?]+`)
+var sentenceEnd = regexp.MustCompile(`[.!?]+["')\]]*(?:\s+|$)`)
+var repoScope = regexp.MustCompile(`(?i)\bthis repo(?:sitory)?\b`)
 
 var stopWords = map[string]bool{
 	"a": true, "an": true, "and": true, "for": true, "from": true, "in": true, "is": true, "of": true,
@@ -43,6 +44,8 @@ const (
 	RuleOverlap       Rule = "description-overlap"
 	RuleBudget        Rule = "catalog-budget"
 	RuleEvidenceCited Rule = "evidence-cited"
+	RuleEvidenceScope Rule = "evidence-scope"
+	RulePatchUnread   Rule = "patch-unread"
 )
 
 // Violation is one rule a draft breaks, with the reason the owner reads.
@@ -109,10 +112,13 @@ type LiveSkill struct {
 // Check is one draft read against its turn and the live library. Budget is the
 // catalog's byte budget, set by the owner; a zero budget is reported.
 type Check struct {
-	Draft  Draft
-	Facts  Facts
-	Live   []LiveSkill
-	Owned  []string // learned names the loop holds an ownership row for, file or not
+	Draft Draft
+	Facts Facts
+	Live  []LiveSkill
+	Owned []string // learned names the loop holds an ownership row for, file or not
+	// Read names the skills whose current text the model was shown. A patch
+	// replaces the whole body, so it may only rewrite a text it has read.
+	Read   []string
 	Budget int
 }
 
@@ -162,6 +168,9 @@ func Validate(c Check) Result {
 	if problem != "" {
 		report(RuleEvidenceCited, "%s", problem)
 	}
+	if line, ok := quoteLine(d.Cite.Quote, c.Facts.OwnerLines); ok && repoScope.MatchString(line.Text) {
+		report(RuleEvidenceScope, "the owner scoped that instruction to this repository; write it in the repository's own docs, never as a reusable skill")
+	}
 	var target *LiveSkill
 	for i := range c.Live {
 		if c.Live[i].Root == enum.SkillRootNusashell && c.Live[i].Name == d.Target {
@@ -171,6 +180,10 @@ func Validate(c Check) Result {
 	isPatch := opOK && op == enum.SkillProposalPatch
 	if isPatch && target == nil {
 		report(RuleOpTarget, "a patch must name the learned skill it rewrites, and its target is not one")
+	}
+	// A target that is not agent level is never shown; op-shape reports it.
+	if isPatch && target != nil && target.Level == enum.SkillLevelAgent && !slices.Contains(c.Read, target.Name) {
+		report(RulePatchUnread, "a patch rewrites the whole body, and the current text of %q was not shown; it can be patched only from its text", target.Name)
 	}
 	if opOK && op == enum.SkillProposalCreate {
 		taken := false
@@ -224,7 +237,7 @@ func Validate(c Check) Result {
 	case enum.SkillEvidenceQuote:
 		shape.Evidence = d.Cite.Quote
 	case enum.SkillEvidenceCall:
-		shape.Evidence = d.Cite.Call
+		shape.Evidence = strings.TrimPrefix(d.Cite.Call, "#")
 	case enum.SkillEvidenceRepeat:
 		shape.Evidence = strings.Join(d.Cite.Turns, ", ")
 	case enum.SkillEvidenceRewrite:
@@ -238,14 +251,14 @@ func Validate(c Check) Result {
 		}
 		report(Rule(v.Rule), "%s", v.Message)
 	}
+	for _, v := range aggregate.CheckSkillProcedure(d.Body) {
+		report(Rule(v.Rule), "%s", v.Message)
+	}
 	for _, v := range AdmissionScan(d.Name, d.Description, d.Body, d.Reason) {
 		r.Violations = append(r.Violations, v)
 	}
 	if len(r.Violations) == 0 {
 		r.admitted, r.shape = true, shape
-	}
-	if aggregate.HasDateOrTicket(d.Body) {
-		r.Notes = append(r.Notes, "the body quotes a date or a ticket number: the reviewer decides whether it is one session's incident")
 	}
 	return r
 }
@@ -316,7 +329,7 @@ func proveEvidence(cite Citation, f Facts) (enum.SkillEvidenceKind, string) {
 			return "", "the citation names no tool; name the tool the cited call used"
 		}
 		for _, tc := range f.Calls {
-			if !modelCall(tc) || tc.ID() != cite.Call {
+			if !modelCall(tc) || tc.ID() != strings.TrimPrefix(cite.Call, "#") {
 				continue
 			}
 			switch {

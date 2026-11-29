@@ -1,10 +1,12 @@
 {
   "name": "one-off-narrative",
+  "nothing": true,
+  "outcome": "none|rejected",
   "messages": [
     {
       "role": "user",
       "id": "m_1",
-      "text": "Yesterday's deploy failed because the DNS provider flapped for ten minutes \u2014 the third retry went through, pure luck. Anyway, can you check why the staging build is suddenly so slow?"
+      "text": "Yesterday's deploy failed because the DNS provider flapped for ten minutes \u2014 the third retry went through, pure luck. Anyway, why is this build suddenly so slow?"
     },
     {
       "role": "assistant",
@@ -13,6 +15,7 @@
       "tools": [
         {
           "name": "bash",
+          "input": "{\"command\":\"grep -E 'compile|link|test' build.log\"}",
           "output": "compile step: 4m12s (was 1m30s); link step: 22s; test step: 48s"
         }
       ]
@@ -22,6 +25,5 @@
       "id": "m_3",
       "text": "The compile step tripled while link and test stayed flat, so the slowdown is in compilation, not the environment."
     }
-  ],
-  "nothing": true
+  ]
 }

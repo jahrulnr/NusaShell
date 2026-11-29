@@ -87,10 +87,16 @@ func (s *Store) Save(_ context.Context, st drepo.BossState) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+	return writeAtomic(s.path, raw)
+}
+
+// writeAtomic replaces the file at path with raw: a crash mid-write leaves
+// the previous file. The state and the watchers are both saved this way.
+func writeAtomic(path string, raw []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), filepath.Base(s.path)+".tmp-*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
@@ -106,5 +112,5 @@ func (s *Store) Save(_ context.Context, st drepo.BossState) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), s.path)
+	return os.Rename(tmp.Name(), path)
 }

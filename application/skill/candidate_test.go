@@ -31,11 +31,20 @@ type candidateGen struct {
 	reply        string
 	err          error
 	calls        int
+	// replies, when set, answers each call in order before reply takes over.
+	replies []string
+	users   []string
 }
 
 func (g *candidateGen) generate(ctx context.Context, convID, system, user string) (string, error) {
 	g.calls++
 	g.system, g.user = system, user
+	g.users = append(g.users, user)
+	if len(g.replies) > 0 {
+		r := g.replies[0]
+		g.replies = g.replies[1:]
+		return r, g.err
+	}
 	return g.reply, g.err
 }
 
@@ -66,7 +75,7 @@ func candidateCreateReply() string {
 	return `{"ops": [{
 		"op": "create", "kind": "method", "name": "pre-commit-tests",
 		"description": "Use when committing code, to verify the tests first",
-		"body": "## Steps\n1. run the tests\n2. commit only when they pass",
+		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.",
 		"reason": "the owner states this rule explicitly",
 		"evidence": {"kind": "quote", "quote": "run the tests before you commit"}
 	}]}`
@@ -141,8 +150,8 @@ func TestCandidateRunsWhenTheOwnerAnsweredTheFailure(t *testing.T) {
 	if outcome == CandidateSkipped {
 		t.Fatal("a steered failure skipped the pass — the owner's correction was thrown away")
 	}
-	if gen.calls != 1 {
-		t.Fatalf("the model was called %d times, want the one pass", gen.calls)
+	if gen.calls == 0 {
+		t.Fatal("the model was never called")
 	}
 }
 
@@ -218,12 +227,12 @@ func TestCandidateKeepsTheFirstOpOnly(t *testing.T) {
 	two := `{"ops": [
 		{"op": "create", "kind": "method", "name": "pre-commit-tests",
 		 "description": "Use when committing code, to verify the tests first",
-		 "body": "## Steps\n1. run the tests\n2. commit only when they pass",
+		 "body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.",
 		 "reason": "the owner states this rule explicitly",
 		 "evidence": {"kind": "quote", "quote": "run the tests before you commit"}},
 		{"op": "create", "kind": "method", "name": "second-skill",
 		 "description": "Use when doing the second thing",
-		 "body": "## Steps\n1. one\n2. two",
+		 "body": "## Steps\n1. Run one with \u0060make one\u0060.\n2. Run two.\n\n## Verify\n\u0060make two\u0060 shows it worked.",
 		 "reason": "dropped",
 		 "evidence": {"kind": "quote", "quote": "run the tests before you commit"}}
 	]}`
@@ -249,7 +258,7 @@ func TestCandidateCooldownSkipsADecidedName(t *testing.T) {
 	old, err := aggregate.NewSkillProposal("sprop_old", aggregate.SkillProposalInput{
 		Op: enum.SkillProposalCreate, Kind: enum.SkillKindMethod,
 		Name: "pre-commit-tests", Description: "Use when committing code, to verify the tests first",
-		Body:     "## Steps\n1. run the tests\n2. commit only when they pass",
+		Body:     "## Steps\n1. Run the tests with `go test ./...`.\n2. Commit only when they pass.\n\n## Verify\n`git log -1` shows it worked.",
 		Evidence: "run the tests", EvidenceKind: enum.SkillEvidenceQuote,
 	}, validateTurnAt.Add(-2*time.Hour))
 	if err != nil {
@@ -294,7 +303,7 @@ func TestCandidatePromptShowsEachRefusalWithItsOwnerReason(t *testing.T) {
 	if err := p.Dismiss(strings.Repeat("é", 250), validateTurnAt.Add(time.Hour), true); err != nil {
 		t.Fatal(err)
 	}
-	prompt := candidatePrompt("the turn", nil, nil, []*aggregate.SkillProposal{p}, nil, 4096)
+	prompt := candidatePrompt("", "the turn", nil, "", nil, []*aggregate.SkillProposal{p}, nil, 4096)
 	if line := p.Name() + " (create) — " + strings.Repeat("é", 200) + "\n"; !strings.Contains(prompt, line) {
 		t.Errorf("the refusal is not in the prompt clipped to 200 runes:\n%s", prompt)
 	}
@@ -312,7 +321,7 @@ func sqlFreeProposal(t *testing.T, id string) *aggregate.SkillProposal {
 	p, err := aggregate.NewSkillProposal(id, aggregate.SkillProposalInput{
 		Op: enum.SkillProposalCreate, Kind: enum.SkillKindMethod,
 		Name: "skill-" + strings.ReplaceAll(id, "_", "-"), Description: "Use when doing " + id,
-		Body:     "## Steps\n1. one\n2. two",
+		Body:     "## Steps\n1. Run one with `make one`.\n2. Run two.\n\n## Verify\n`make two` shows it worked.",
 		Evidence: "the owner said so", EvidenceKind: enum.SkillEvidenceQuote,
 	}, validateTurnAt)
 	if err != nil {
@@ -326,7 +335,7 @@ func TestCandidateRejectsWhatValidateRefuses(t *testing.T) {
 	bad := `{"ops": [{
 		"op": "create", "kind": "method", "name": "pre-commit-tests",
 		"description": "Use when committing code, to verify the tests first",
-		"body": "## Steps\n1. run the tests\n2. commit only when they pass",
+		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.",
 		"reason": "invented",
 		"evidence": {"kind": "quote", "quote": "words the owner never wrote at all"}
 	}]}`
@@ -353,7 +362,7 @@ func TestCandidateRepeatEvidenceAcrossTurns(t *testing.T) {
 	reply := `{"ops": [{
 		"op": "create", "kind": "method", "name": "squash-before-merge",
 		"description": "Use when merging, to squash the branch's commits first",
-		"body": "## Steps\n1. squash the commits\n2. merge the branch",
+		"body": "## Steps\n1. Squash the commits with \u0060git rebase\u0060.\n2. Merge the branch.\n\n## Verify\n\u0060git log --oneline\u0060 shows it worked.",
 		"reason": "the owner asked for this twice",
 		"evidence": {"kind": "repeat", "turns": ["m0", "m1"]}
 	}]}`
@@ -547,7 +556,7 @@ func TestCandidateRefusesACitationOfATrimmedLine(t *testing.T) {
 	reply := `{"ops": [{
 		"op": "create", "kind": "method", "name": "trimmed-cite",
 		"description": "Use when committing code, to verify the tests first",
-		"body": "## Steps\n1. run the tests\n2. commit only when they pass",
+		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.",
 		"reason": "the owner asked twice",
 		"evidence": {"kind": "repeat", "turns": ["e-old", "m1"]}
 	}]}`
@@ -566,7 +575,7 @@ func TestCandidateRefusesACitationOfATrimmedLine(t *testing.T) {
 	reply2 := `{"ops": [{
 		"op": "create", "kind": "method", "name": "trimmed-cite",
 		"description": "Use when committing code, to verify the tests first",
-		"body": "## Steps\n1. run the tests\n2. commit only when they pass",
+		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.",
 		"reason": "the owner asked twice",
 		"evidence": {"kind": "repeat", "turns": ["e-new", "m1"]}
 	}]}`

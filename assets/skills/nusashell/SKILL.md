@@ -91,6 +91,22 @@ nusashell automation history <id>
 
 Exactly one of `--cron` (five-field) or `--at` (RFC 3339 or `YYYY-MM-DDTHH:MM` in `--tz`) is required, plus a runtime (`--agent`, or `--provider` and `--model`). `--thread new` opens a fresh thread per run; `same` reuses one. The server must be running when a schedule is due; an overdue run fires once after startup. Automation turns have no person present: do not ask questions in them; decide, state assumptions, and finish or report the blocker.
 
+## NusaBoss watchers
+
+A watcher is a check NusaShell runs on a schedule without a model — a shell command in the NusaBoss workspace (exit 0 passes) or a GET of a URL (2xx/3xx passes) — that tells NusaBoss only when its condition holds. Use one instead of re-checking the same thing every heartbeat.
+
+```sh
+nusashell watcher list
+nusashell watcher add --name site-up --url https://example.com/health --every 5m --wake now \
+  --note "If it is down, check the nginx container; restart it once, then report."
+nusashell watcher add --name disk-root --command "df --output=pcent / | tail -1 | tr -dc 0-9 | awk '\$1<90'" --every 15m
+nusashell watcher add --name release --url https://api.github.com/repos/o/r/releases/latest --fire-on change --every 1h
+nusashell watcher set site-up --every 10m
+nusashell watcher disable site-up      # enable / remove / run / get the same way
+```
+
+`--fire-on fail` (default) fires while the check fails and clears when it passes; `match --pattern RE` while the output matches; `change` once whenever the output differs from the previous run (keep the output free of timestamps, or every run is a change). `--wake heartbeat` (default) waits for the next heartbeat; `--wake now` delivers an urgent event at once. A check that cannot run (missing command, no answer, timeout) is reported as broken, never as firing. Every heartbeat lists the watchers with the output and `--note` of each one firing or broken. Ask the owner before adding, changing, or removing a watcher they did not ask for.
+
 ## Config, data, and secrets
 
 `nusashell config path` prints the config file. An installed binary defaults to `~/.config/nusashell/config.json`; a source build uses `$CONFIG_PATH` or `./data/config.json`. `nusashell config show` prints effective values, `config set <dotted.key> <value>` patches one leaf, and `config validate` checks the file. Unknown keys are refused by the server rather than silently ignored.

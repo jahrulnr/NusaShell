@@ -20,7 +20,7 @@ func patchProposal(t *testing.T, id, target, digest string) *aggregate.SkillProp
 	p, err := aggregate.NewSkillProposal(id, aggregate.SkillProposalInput{
 		Op: enum.SkillProposalPatch, Kind: enum.SkillKindMethod,
 		Name: target, Description: "Use when " + target,
-		Body:         "## Steps\n1. read the log\n2. group by area",
+		Body:         "## Steps\n1. Read the log with `journalctl -u app`.\n2. Group the lines by area.\n\n## Verify\n`sort | uniq -c` shows it worked.",
 		Reason:       "the owner states this rule explicitly",
 		Evidence:     "write release notes like the last one",
 		EvidenceKind: enum.SkillEvidenceQuote,
@@ -337,8 +337,9 @@ func TestACreateOverAnOrphanRowIsRejectedByTheValidator(t *testing.T) {
 	deps := candidateDeps(w, gen)
 	buf := logged(&deps)
 	outcome := Candidate(context.Background(), deps, candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if outcome != CandidateRejected || gen.calls != 1 {
-		t.Fatalf("outcome %s after %d model calls, want rejected after one", outcome, gen.calls)
+	// The draft gets its one repair, and the same answer is refused again.
+	if outcome != CandidateRejected || gen.calls != 2 {
+		t.Fatalf("outcome %s after %d model calls, want rejected after the one repair", outcome, gen.calls)
 	}
 	if !strings.Contains(buf.String(), "orphan-row") {
 		t.Errorf("the refusal did not name the orphan rule: %s", buf)

@@ -178,7 +178,9 @@ func (a *App) readCrashes(ctx context.Context) {
 		ev = valueobject.NewSystemEvent("crash", SourceCrash, enum.EventUrgent, fmt.Sprintf("%d crash incidents on the host", len(urgent)))
 	}
 	var b strings.Builder
-	b.WriteString("The host crash log (" + src.Name + ") recorded:\n")
+	b.WriteString("The host crash log (")
+	b.WriteString(src.Name)
+	b.WriteString(") recorded:\n")
 	for _, g := range urgent {
 		fmt.Fprintf(&b, "\nIncident %s — %s\n", g.key, g.title)
 		sort.Slice(g.records, func(i, j int) bool { return g.records[i].At.Before(g.records[j].At) })
@@ -190,11 +192,14 @@ func (a *App) readCrashes(ctx context.Context) {
 			if r.Detail != "" {
 				line += ": " + r.Detail
 			}
-			b.WriteString(line + "\n")
+			b.WriteString(line)
+			b.WriteString("\n")
 		}
 	}
 	if limit != "" {
-		b.WriteString("\nNote: " + limit + "\n")
+		b.WriteString("\nNote: ")
+		b.WriteString(limit)
+		b.WriteString("\n")
 	}
 	b.WriteString("\nFind out what was affected — a NusaShell thread, an agent, a service the owner runs — and whether it is still happening.\n")
 	if _, err := a.Deliver(ctx, ev, b.String()); err != nil {

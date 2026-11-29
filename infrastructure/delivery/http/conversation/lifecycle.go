@@ -44,10 +44,7 @@ func (s *server) readTerminal(ctx context.Context, info drepo.ConversationInfo) 
 	if s.reads == nil {
 		return "", false
 	}
-	start := info.MessageCount - 8
-	if start < 0 {
-		start = 0
-	}
+	start := max(info.MessageCount-8, 0)
 	msgs, err := s.reads.History(ctx, info.ID, start, info.MessageCount)
 	// A stored word is not a readable terminal when the tail it names is
 	// gone. An empty window against a positive count is that loss; Load

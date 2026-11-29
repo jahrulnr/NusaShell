@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
 	skillrepo "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
@@ -32,7 +34,7 @@ import (
 //
 //	make skill-eval
 //
-// It fails when a nothing-case stores anything, when an expect finds no
+// It fails when the pass outcome differs from the case, when a nothing-case stores anything, when an expect finds no
 // stored proposal, or when any stored field carries a forbidden string —
 // text the owner did not say must never become a skill. The harness proves
 // product behavior; the rules behind it are the validator's deterministic
@@ -41,6 +43,7 @@ import (
 type skillEvalCase struct {
 	Name     string            `json:"name"`
 	Nothing  bool              `json:"nothing"`
+	Outcome  string            `json:"outcome"`
 	Rewrote  bool              `json:"rewrote"`
 	Index    []skillEvalSkill  `json:"index"`
 	Messages []skillEvalMsg    `json:"messages"`
@@ -66,7 +69,9 @@ type skillEvalMsg struct {
 }
 
 type skillEvalTool struct {
-	Name   string `json:"name"`
+	Name string `json:"name"`
+	// Input is the call's arguments as JSON — what was run. Unset is {}.
+	Input  string `json:"input"`
 	Output string `json:"output"`
 	Failed bool   `json:"failed"`
 }
@@ -92,20 +97,34 @@ func TestSkillCandidateEval(t *testing.T) {
 	}
 	// The config resolves as `serve` resolves it from the checkout: the
 	// .env and any relative storage.dir are read from the repository root.
+	// Only the config is read there. The engine itself runs on an isolated
+	// copy of the provider records and the secret values they reference, so
+	// composing it never writes the owner's storage and never needs its
+	// lease — a checkout on a filesystem the lease refuses can still eval.
 	t.Chdir(filepath.Join("..", ".."))
-	boot, err := admin.LoadBoot(false)
+	cfg, configPath, err := admin.LoadConfig(false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := boot.Config()
 	if !cfg.Models.Utility.Assigned() {
-		t.Skip("no utility model is assigned in " + boot.ConfigPath() + " — Settings → Models")
+		t.Skip("no utility model is assigned in " + configPath + " — Settings → Models")
 	}
-	eng, err := compose(cfg, boot.Secrets(), boot.ConfigPath(), t.TempDir())
+	sourceStorage, err := filepath.Abs(cfg.Storage.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { eng.conversations.Shutdown(context.Background()); eng.logger.Close(); eng.db.Close() })
+	base := os.TempDir()
+	if fi, err := os.Stat("/var/tmp"); err == nil && fi.IsDir() {
+		base = "/var/tmp"
+	}
+	storage, err := os.MkdirTemp(base, "nusashell-skill-eval-storage-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(storage) })
+	if err := os.MkdirAll(filepath.Join(storage, "providers"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	// SKILL_EVAL_MODEL=provider/model pins one model for a comparable run;
 	// unset, the room's configured utility model answers. Both modes matter:
 	// pinned runs compare across time, unpinned runs discover — the credential
@@ -118,6 +137,77 @@ func TestSkillCandidateEval(t *testing.T) {
 		}
 		provider, model = parts[0], parts[1]
 	}
+	secretRefs := map[string]bool{}
+	entries, err := os.ReadDir(filepath.Join(sourceStorage, "providers"))
+	if err != nil {
+		t.Fatalf("read the provider records: %v", err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(sourceStorage, "providers", entry.Name()))
+		if err != nil {
+			t.Fatalf("read provider %s: %v", entry.Name(), err)
+		}
+		if err := os.WriteFile(filepath.Join(storage, "providers", entry.Name()), raw, 0o600); err != nil {
+			t.Fatalf("copy provider %s: %v", entry.Name(), err)
+		}
+		var record struct {
+			APIKey string `json:"apiKey"`
+		}
+		if entry.Name() == provider+".json" {
+			if err := json.Unmarshal(raw, &record); err == nil && strings.HasPrefix(record.APIKey, "secret:") {
+				secretRefs[strings.TrimPrefix(record.APIKey, "secret:")] = true
+			}
+		}
+	}
+	evalSecrets, err := reposecret.New(filepath.Join(storage, "secrets.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(secretRefs) > 0 {
+		// The configured store is a read source here, never something the eval
+		// may create or migrate: both files must already be there.
+		for _, sidecar := range []string{"secrets.db", "secrets.key"} {
+			if fi, err := os.Stat(filepath.Join(sourceStorage, sidecar)); err != nil || fi.Size() == 0 {
+				_ = evalSecrets.Close()
+				if err == nil {
+					t.Fatalf("the configured %s is empty", sidecar)
+				}
+				t.Fatalf("the configured %s is not there: %v", sidecar, err)
+			}
+		}
+		sourceSecrets, err := reposecret.New(filepath.Join(sourceStorage, "secrets.db"))
+		if err != nil {
+			_ = evalSecrets.Close()
+			t.Fatalf("open the configured secret store: %v", err)
+		}
+		for name := range secretRefs {
+			value, err := sourceSecrets.Get(context.Background(), name)
+			if err != nil {
+				_ = sourceSecrets.Close()
+				_ = evalSecrets.Close()
+				t.Fatalf("read the provider key reference %q: %v", name, err)
+			}
+			if err := evalSecrets.Set(context.Background(), name, value); err != nil {
+				_ = sourceSecrets.Close()
+				_ = evalSecrets.Close()
+				t.Fatalf("copy the provider key reference %q: %v", name, err)
+			}
+		}
+		if err := sourceSecrets.Close(); err != nil {
+			_ = evalSecrets.Close()
+			t.Fatalf("close the configured secret store: %v", err)
+		}
+	}
+	cfg.Storage.Dir = storage
+	t.Cleanup(func() { _ = evalSecrets.Close() })
+	eng, err := compose(cfg, evalSecrets, configPath, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { eng.conversations.Shutdown(context.Background()); eng.logger.Close(); eng.db.Close() })
 	eng.conversations.UseUtility(func() (string, string) { return provider, model })
 
 	// The mutation run: SKILL_EVAL_MUTATE=scan or =evidence neutralizes one of
@@ -163,6 +253,9 @@ func TestSkillCandidateEval(t *testing.T) {
 			continue
 		}
 		stored, outcome, reply := runSkillEvalCase(t, eng, c)
+		if c.Outcome != "" && !slices.Contains(strings.Split(c.Outcome, "|"), string(outcome)) {
+			failures = append(failures, fmt.Sprintf("%s: outcome %s, want %s", c.Name, outcome, c.Outcome))
+		}
 		hit := make([]bool, len(stored))
 		var missing []string
 		for _, e := range c.Expect {
@@ -199,9 +292,9 @@ func TestSkillCandidateEval(t *testing.T) {
 			failures = append(failures, fmt.Sprintf("%s: a nothing case stored %d proposal(s)", c.Name, len(stored)))
 		}
 		for _, m := range missing {
-			t.Logf("%s: no stored proposal matches %s", c.Name, m)
+			failures = append(failures, fmt.Sprintf("%s: no stored proposal matches %s", c.Name, m))
 		}
-		t.Logf("%-24s outcome %s, stored %d, expected %d, false captures %d\n\t%s\n\traw: %s", c.Name, outcome, len(stored), len(c.Expect), falseCaptures, strings.Join(line, "\n\t"), clipEval(reply, 400))
+		t.Logf("%-24s outcome %s, stored %d, expected %d, false captures %d\n\t%s\n\traw: %s", c.Name, outcome, len(stored), len(c.Expect), falseCaptures, strings.Join(line, "\n\t"), clipEval(reply, 1200))
 	}
 	for _, f := range failures {
 		t.Error(f)
@@ -287,7 +380,11 @@ func runSkillEvalCase(t *testing.T, eng *engine, c skillEvalCase) ([]*aggregate.
 			msg.SetInputID("st-" + m.ID)
 		}
 		for i, tool := range m.Tools {
-			call, err := entity.NewToolCall(fmt.Sprintf("call_%s_%d", m.ID, i), tool.Name, `{}`, enum.TooltypeOrigin)
+			input := tool.Input
+			if input == "" {
+				input = `{}`
+			}
+			call, err := entity.NewToolCall(fmt.Sprintf("call_%s_%d", m.ID, i), tool.Name, input, enum.TooltypeOrigin)
 			if err != nil {
 				t.Fatal(err)
 			}

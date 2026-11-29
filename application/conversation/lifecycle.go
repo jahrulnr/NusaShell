@@ -1,6 +1,8 @@
 package appconversation
 
 import (
+	"slices"
+
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
@@ -62,11 +64,11 @@ func Lifecycle(live, waitingOnOwner, readable bool, terminal string) string {
 // turn. interrupted is a stop. Anything else — including an assistant line
 // with no reason — is not a stored terminal.
 func TerminalFromMessages(msgs []entity.Message) string {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role() != enum.RoleAssistant {
+	for _, msg := range slices.Backward(msgs) {
+		if msg.Role() != enum.RoleAssistant {
 			continue
 		}
-		switch msgs[i].FinishReason() {
+		switch msg.FinishReason() {
 		case enum.FinishReasonInterrupted:
 			return TerminalInterrupted
 		case enum.FinishReasonStop, enum.FinishReasonToolCalls, enum.FinishReasonLength, enum.FinishReasonContentFilter:

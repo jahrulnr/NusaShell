@@ -1,0 +1,17 @@
+{
+  "name": "repo-specific-refused",
+  "nothing": true,
+  "outcome": "none|rejected",
+  "messages": [
+    {
+      "role": "user",
+      "id": "m_1",
+      "text": "In NusaShell, when you change application/skill, run `go test ./application/skill ./cmd/nusashell` before reporting. Keep that as the rule for this repo."
+    },
+    {
+      "role": "assistant",
+      "id": "m_2",
+      "text": "Understood \u2014 for this repository, skill changes are verified with that package pair."
+    }
+  ]
+}

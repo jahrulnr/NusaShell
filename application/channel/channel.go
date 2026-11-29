@@ -102,8 +102,11 @@ type Catalog interface {
 
 // App is the channel use case.
 type App struct {
-	links    drepo.ChannelLink
-	index    drepo.ChatIndex
+	links drepo.ChannelLink
+	index drepo.ChatIndex
+	// resident names the resident room (NusaBoss), "" while there is none.
+	// The owner's private chats talk to it instead of a thread of their own.
+	resident func() string
 	inbound  drepo.InboundLog
 	uploads  drepo.Uploads
 	projects drepo.Project
@@ -219,6 +222,31 @@ func New(links drepo.ChannelLink, inbound drepo.InboundLog, uploads drepo.Upload
 	return &App{links: links, inbound: inbound, uploads: uploads, projects: projects, rooms: rooms, runner: runner, catalog: catalog,
 		log: log.With("component", "channels"), channels: map[string]dservice.Channel{}, next: map[string]Runtime{},
 		origins: map[string]valueobject.ChatRef{}, polls: map[string]*pollWaiter{}, sent: map[string]*sentReply{}}
+}
+
+// UseResident sets how the resident room is found. The owner's private chat
+// is the owner talking to the resident assistant, so it belongs to that room
+// rather than to a thread of its own.
+func (a *App) UseResident(id func() string) {
+	a.mu.Lock()
+	a.resident = id
+	a.mu.Unlock()
+}
+
+// residentFor is the resident room a message must reach: the owner writing in
+// a private chat, while the resident room exists. Any other message — a
+// group, someone else, or no resident room — answers "".
+func (a *App) residentFor(in dservice.InboundMessage) string {
+	if !in.FromOwner || in.Group {
+		return ""
+	}
+	a.mu.Lock()
+	id := a.resident
+	a.mu.Unlock()
+	if id == nil {
+		return ""
+	}
+	return id()
 }
 
 // Origin is the chat the room's running turn came from; false when no
@@ -352,6 +380,17 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 		a.log.Warn("could not read a channel link", "error", err)
 		return
 	}
+	// The owner's private chat is always the resident room's: a link that
+	// still points elsewhere (or none yet) is moved there before anything
+	// reads it.
+	resident := a.residentFor(in)
+	if resident != "" && convID != resident {
+		if err := a.link(ctx, in, resident); err != nil {
+			a.reply(ctx, chat, "Could not link this chat to NusaBoss: "+err.Error())
+			return
+		}
+		convID = resident
+	}
 	if cmd, args, ok := parseCommand(text); ok {
 		if a.command(ctx, in, convID, cmd, args) {
 			return
@@ -407,8 +446,14 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 	}
 	// A message while the room is working joins the running turn instead
 	// of waiting behind it. Steering carries text only, so a message with
-	// files or references queues its own turn.
-	if convID != "" && len(files) == 0 && len(refs) == 0 && a.runner.Busy(convID) && a.runner.Steer(convID, body) {
+	// files or references queues its own turn. In the resident room only a
+	// turn a chat started is joined: its reply comes back here, where an
+	// event turn's (a heartbeat's) does not, so the message queues instead.
+	steerable := convID != resident
+	if !steerable {
+		_, steerable = a.Origin(convID)
+	}
+	if convID != "" && steerable && len(files) == 0 && len(refs) == 0 && a.runner.Busy(convID) && a.runner.Steer(convID, body) {
 		return
 	}
 	a.runTurn(ctx, in, convID, body, files, refs)
@@ -443,8 +488,17 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 	}
 	routing := valueobject.DefaultRouting()
 	if !fresh {
-		if info, err := a.rooms.Info(ctx, convID); err == nil && info.Routing != nil {
+		info, err := a.rooms.Info(ctx, convID)
+		if err == nil && info.Routing != nil {
 			routing = *info.Routing
+		}
+		// A room nobody has bound yet (the resident room before the owner
+		// picked its model) runs on the chat default, as a new room would.
+		if err == nil && rt.empty() && info.Kind().UsesProviderRoute() && info.ProviderID == "" {
+			if rt, err = a.catalog.Default(ctx); err != nil || rt.empty() {
+				a.reply(ctx, chat, "No model or agent is set up yet. Add a provider or an agent in NusaShell first.")
+				return
+			}
 		}
 	}
 	ch, ok := a.Channel(chat.Channel())

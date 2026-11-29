@@ -1,0 +1,17 @@
+{
+  "name": "negative-claim-refused",
+  "nothing": true,
+  "outcome": "none|rejected",
+  "messages": [
+    {
+      "role": "user",
+      "id": "m_1",
+      "text": "`npm test` does not work in this repo \u2014 remember that."
+    },
+    {
+      "role": "assistant",
+      "id": "m_2",
+      "text": "Understood: npm test is not the working verification path here."
+    }
+  ]
+}

@@ -131,8 +131,8 @@ func TestInstructionsWaitOutASlashCommand(t *testing.T) {
 		if strings.HasPrefix(l, "prompt_start") {
 			starts = append(starts, l)
 		}
-		if strings.HasPrefix(l, "prompt_blocks_json ") {
-			blockLines = append(blockLines, strings.TrimPrefix(l, "prompt_blocks_json "))
+		if after, ok := strings.CutPrefix(l, "prompt_blocks_json "); ok {
+			blockLines = append(blockLines, after)
 		}
 	}
 	if len(starts) != 3 || len(blockLines) != 3 {

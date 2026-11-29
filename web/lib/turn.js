@@ -770,6 +770,34 @@ export function group(items) {
   return out;
 }
 
+// foldHeartbeats folds NusaBoss's all-clear heartbeats into one item. A quiet
+// heartbeat is the heartbeat event, the work it did (activity, ghost counts),
+// and the quiet reply, nothing else; consecutive ones become a single
+// 'heartbeats' item holding each run, so a day of "nothing needs you" reads as
+// one row. A heartbeat that said anything else stays in the transcript as it
+// is, and breaks the fold. Runs after group(), on whole activity items.
+export function foldHeartbeats(items) {
+  const out = [];
+  let fold = null;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (it.kind === 'event' && it.event?.source === 'heartbeat') {
+      let j = i + 1;
+      while (j < items.length && (items[j].kind === 'activity' || items[j].kind === 'ghosts')) j++;
+      if (j < items.length && items[j].kind === 'text' && isQuietReply(items[j].text)) {
+        const run = { id: it.id, at: it.msg?.createdAt || '', event: it, items: items.slice(i + 1, j) };
+        if (!fold) { fold = { id: 'hb:' + it.id, kind: 'heartbeats', runs: [] }; out.push(fold); }
+        fold.runs.push(run);
+        i = j;
+        continue;
+      }
+    }
+    fold = null;
+    out.push(it);
+  }
+  return out;
+}
+
 const SUB_ID = 'acp.subagent.id';
 const SUB_PROFILE = 'acp.subagent.profile';
 const SUB_MODEL = 'acp.subagent.model';
@@ -989,7 +1017,7 @@ export function turnEnds(items) {
     last = -1;
   };
   items.forEach((it, i) => {
-    if (it.kind === 'user' || it.kind === 'event') { close(); return; }
+    if (it.kind === 'user' || it.kind === 'event' || it.kind === 'heartbeats') { close(); return; }
     // The quiet all-clear is not an answer to copy.
     if (it.kind === 'text' && it.text?.trim() && !isQuietReply(it.text)) texts.push(it.text.trim());
     last = i;

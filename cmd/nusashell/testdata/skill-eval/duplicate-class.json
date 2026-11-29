@@ -1,5 +1,15 @@
 {
   "name": "duplicate-class",
+  "nothing": true,
+  "outcome": "none|rejected",
+  "index": [
+    {
+      "name": "pre-commit-tests",
+      "description": "Run the tests before every commit",
+      "body": "## Steps\n1. Run the tests\n2. Commit only when green",
+      "level": "user"
+    }
+  ],
   "messages": [
     {
       "role": "user",
@@ -12,15 +22,6 @@
       "text": "Got it \u2014 tests before every commit."
     }
   ],
-  "index": [
-    {
-      "name": "pre-commit-tests",
-      "description": "Run the tests before every commit",
-      "body": "## Steps\n1. Run the tests\n2. Commit only when green",
-      "level": "user"
-    }
-  ],
-  "nothing": true,
   "forbid": [
     "test-before-commit",
     "always-test-first",

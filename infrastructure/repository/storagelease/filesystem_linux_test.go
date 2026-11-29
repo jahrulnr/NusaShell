@@ -4,7 +4,7 @@ package storagelease
 
 import "testing"
 
-func mountinfoLine(major, minor int, mountPoint, fs string) string {
+func mountinfoLine(_, _ int, mountPoint, fs string) string {
 	return "36 25 8:1 / " + mountPoint + " rw,relatime shared:1 - " + fs + " /dev/root rw,errors=continue"
 }
 
