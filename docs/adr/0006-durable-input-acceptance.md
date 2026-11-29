@@ -88,6 +88,5 @@ Approvals, elicitation requests/answers, microphone dictation buffers, and exec_
 ## References
 
 - ADR-0005, docs/adr/0005-resuming-interrupted-turns.md: interrupted-turn eligibility and recovery.
-- Board decisions D-42/D-43 and BL-30 assessment, ~/.memory/media-jahrulnr-storage-workspace-nusashell/reviews/notes/2026-11-29-ephemeral-state-assessment.md.
 - Current acceptance evidence: application/conversation/queue.go, application/conversation/steer.go, application/job/steer.go, application/job/turn.go, web/lib/chat.js, and infrastructure/repository/conversation/pending.go.
 

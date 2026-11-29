@@ -4,9 +4,8 @@
 
 **Accepted — 2026-11-30 — BL-37 conditional probe contract.** Base
 `8ff10ab` plus the shared dirty tree. This implements the owner's approval
-of the conditional probe assessed in
-`~/.memory/media-jahrulnr-storage-workspace-nusashell/assessments/2026-11-30-acp-websearch/`.
-It does not make ACP a general production search backend.
+of the BL-37 conditional probe assessment. It does not make ACP a general
+production search backend.
 
 ## Context
 

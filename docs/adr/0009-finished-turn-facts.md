@@ -101,8 +101,8 @@ exactly when a streak fires.
 
 ### The store read, measured
 
-B-149's verification (`~/.memory/…/b149/VERIFICATION.md`), on ext4 outside the
-tree, one room, 1000 sequential `Info` calls:
+B-149's verification, on ext4 outside the tree, one room, 1000 sequential
+`Info` calls:
 
 | Case | Result |
 |---|---|
@@ -436,9 +436,7 @@ still grows it — log depth at a threshold rather than dropping incidents.
 
 ## References
 
-- B-149 verification: `~/.memory/media-jahrulnr-storage-workspace-nusashell/b149/VERIFICATION.md`
-  (baseline, four mutations as assertion failures, the `Info` benchmark and the
-  worst-case harness).
+- B-149 verification measurements are summarized in “The store read, measured” above.
 - `infrastructure/delivery/websocket/conversation/hub.go` — `finish` (`:863`),
   `finishHook` (`:876`), `post`/`drain`/`settle` (`:886`–`:933`), `StopTurns`
   (`:1262`), `shutdownTurnGrace = 2 * time.Second` (`:57`), the turn record's

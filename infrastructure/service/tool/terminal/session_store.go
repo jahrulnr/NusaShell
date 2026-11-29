@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
@@ -112,6 +113,10 @@ const completionTail = 2000
 // deleted room never leaves an orphan record.
 func (s *SessionStore) watchExit(convID string, gen, global uint64, sess *terminalSession) {
 	<-sess.done
+	select {
+	case <-sess.readerEOF:
+	case <-time.After(postExitDrainWait):
+	}
 	s.mu.Lock()
 	reaped := s.epoch[convID] != gen || s.globalEpoch != global
 	fn := s.onExit

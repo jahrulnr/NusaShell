@@ -495,12 +495,9 @@ and it is statistical by nature.
 
 ## References
 
-- Triage: `~/.memory/media-jahrulnr-storage-workspace-nusashell/b148/TRIAGE.md`.
 - B-147 — same mechanism, test-side: `Conversation.ID()`'s value receiver
   copying `agentSession` while `SetAgentSession` wrote it; fixed by hoisting the
   id in the test.
-- Probe: `/tmp/b148probe` (outside the tree; imports the real `aggregate` package
-  through a `replace` directive).
 - Session lifecycle: `infrastructure/domain/aggregate/conversation.go:39`,
   `:293-296` (`forgetSession`), `:611-616` (`SetAgentSession`), `:618-625`
   (`ReportAgentContext`); `infrastructure/service/agent/runtime.go:603`

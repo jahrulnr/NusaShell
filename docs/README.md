@@ -25,4 +25,4 @@ source .venv-docs/bin/activate
 python -m pip install -r requirements-docs.txt
 ```
 
-Then run `make docs-serve` for a live preview or `make docs-build` to run the same strict build used by CI. Add new pages to `zensical.toml` so they appear in the navigation. Keep product tutorials under `docs/tutorials/` and update them alongside behavior changes.
+Then run `make docs-serve` for a live preview or `make docs-build` to run the same strict build used by CI. `make check` and `make check-full` include this documentation validation; it runs in a disposable copy so `.cache/` and `site/` do not appear in the repository tree. Add new pages to `zensical.toml` so they appear in the navigation. Keep product tutorials under `docs/tutorials/` and update them alongside behavior changes.

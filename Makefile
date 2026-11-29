@@ -37,13 +37,14 @@ test: build
 	go test ./...
 
 # One read-only gate over the whole tree: host build, vet, tests (including
-# the tagged symbol-map engine), Go unused/deadcode, the WebUI checks, and a
-# cross-compile of every package for the platforms the roadmap claims.
+# the tagged symbol-map engine), Go unused/deadcode, the WebUI checks, strict
+# documentation validation, and a cross-compile of every package for the
+# platforms the roadmap claims.
 # Separate from `test` because `test` runs `go fix`, which rewrites
 # sources — a check that mutates its subject cannot report on it.
 # A failing platform names itself in the output; `GOOS=X go build ./...`
 # leaves no binary behind because it covers more than one package.
-check: artifacts fmt-check lint-go check-web
+check: artifacts fmt-check lint-go check-web docs-build
 	go build ./...
 	go vet ./...
 	go vet -tags memoryeval ./cmd/nusashell/
@@ -113,7 +114,20 @@ skill-eval:
 docs-serve:
 	zensical serve
 
+# Zensical keeps its cache beside the config and only writes site/ inside the
+# project root, so build a disposable copy: the strict check must not leave
+# .cache/ or site/ artifacts in the repository tree.
 docs-build:
+	@command -v zensical >/dev/null 2>&1 || { \
+		echo "zensical not found; install the pinned documentation toolchain (see docs/README.md)" >&2; \
+		exit 1; \
+	}
+	@set -eu; \
+	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/nusashell-docs.XXXXXX"); \
+	trap 'rm -rf "$$tmp"' EXIT HUP INT TERM; \
+	cp -a docs zensical.toml "$$tmp"/; \
+	if [ -f README.md ]; then cp -a README.md "$$tmp"/; fi; \
+	cd "$$tmp"; \
 	zensical build --clean --strict
 
 provider-add: build
@@ -124,7 +138,7 @@ provider-add: build
 
 # check-full runs the same gate without Go's test cache (-count=1). Use it before a
 # commit; plain `check` is for the inner loop, where a cached pass is fine.
-check-full: artifacts fmt-check lint-go check-web
+check-full: artifacts fmt-check lint-go check-web docs-build
 	go build ./...
 	go vet ./...
 	go vet -tags memoryeval ./cmd/nusashell/

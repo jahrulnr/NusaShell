@@ -1,9 +1,9 @@
 # Desktop notification identity and delivery
 
-Status: Accepted BL-33 contract — 2026-11-30. Base `8ff10abb822ce6957fdf39154bd55e2a84f082b7`, tree `b2240f780795d4a21ead9ac24b4c6f1e65a32086`.
-Decision: [ADR-0010](adr/0010-notification-identity.md). Execution flow: `~/.memory/media-jahrulnr-storage-workspace-nusashell/design/bl33/spec/notification-dedup/seq.md` (kept outside the repository).
+Status: Implemented BL-33 contract — 2026-11-30.
+Decision: [ADR-0010](adr/0010-notification-identity.md). This document is the current implementation contract and execution flow.
 
-## 1. Ownership
+## 1. Ownership and execution flow
 
 | Rule | Owner layer/component |
 |---|---|
@@ -14,6 +14,15 @@ Decision: [ADR-0010](adr/0010-notification-identity.md). Execution flow: `~/.mem
 | Existing global enable, shutdown mute, availability, timeout | `application/notify` and existing sender |
 | Approval/failure/incident source of truth | Existing application records; no new notification store |
 | Public settings/API/UI/storage | Unchanged |
+
+### 1.1 Execution flow
+
+1. A source entry point (`TurnFinished`, `TurnEvent`, `Report`, `AutomationRan`, `UpdateAvailable`, or `Test`) provides typed source facts: source kind, origin, external flag, typed error or run status, and a source ID when one exists.
+2. `application/notify` classifies the event as suppressed, routine, protected, or standalone. Title, body, urgency, and icon never decide identity.
+3. Admission applies the explicit gates (global disable, shutdown mute, unavailable backend). An accepted delivery receives its process sequence and, for `reply_ready`, its routine revision before title lookup or backend work. Category and key validation fails before any OS call.
+4. Room lookup only fills presentation. A lookup failure or empty title falls back to `Untitled thread` without changing identity.
+5. `infrastructure/service/notify` attaches process-local platform identity — a freedesktop ID, Windows Tag/Group, or macOS standalone delivery — and performs the platform notification. Protected and standalone categories bypass replacement state.
+6. The backend returns a receipt or error. Once an OS call starts, its effect is uncertain until return; errors are logged or returned without an automatic resend.
 
 ## 2. Domain contract
 
@@ -195,7 +204,7 @@ The source records for pending approvals, failed turns, and urgent incidents rem
 
 `GET /api/notifications`, `POST /api/notifications/test`, settings projection, WebSocket events, CLI, and storage formats do not change. `notifications.desktop` remains the only setting. No OpenAPI edit is required for this internal service-contract change.
 
-BL-33 must not touch migration, CLI migrate, storage lease, conversation, boss, or web files. This document is the pre-implementation contract; production code and tests are BE scope. CHANGELOG behavior claims wait until real OS/browser evidence exists.
+BL-33 did not touch migration, CLI migrate, storage lease, conversation, boss, or web files. The production implementation lives in `application/notify`, `infrastructure/domain/service`, and `infrastructure/service/notify`; this document is its behavior contract.
 
 ## 8. Acceptance trace
 

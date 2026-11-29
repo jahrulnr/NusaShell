@@ -170,4 +170,3 @@ This contract is local process coordination only. It adds no HTTP, WebSocket, MC
 - `cmd/nusashell/serve.go` — current server boot order.
 - `infrastructure/delivery/cli/admin/admin.go` — `LoadBoot` opens the secret store.
 - `infrastructure/repository/conversation/lock_unix.go` and `lock_windows.go` — existing platform lock primitives; they are per-conversation, not storage-wide.
-- BL-34 assessment: `~/.memory/media-jahrulnr-storage-workspace-nusashell/reviews/notes/2026-11-29-nusamation-migration-assessment.md`.

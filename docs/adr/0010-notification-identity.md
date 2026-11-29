@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted design direction — 2026-11-30, accepted by the Lead for BL-33. This is the binding SA contract for notification identity, classification, ordering, and platform replacement. It is not implemented yet. The exact internal contract is in [Desktop notifications](../notifications.md); the execution flow is in [notification-dedup](../../design/notification-dedup/seq.md).
+Accepted design direction — 2026-11-30, accepted by the Lead for BL-33. This ADR records the binding decision for notification identity, classification, ordering, and platform replacement. The current implementation contract and execution flow are in [Desktop notifications](../notifications.md).
 
 Base: `8ff10abb822ce6957fdf39154bd55e2a84f082b7` / tree `b2240f780795d4a21ead9ac24b4c6f1e65a32086`.
 

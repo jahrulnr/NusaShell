@@ -197,5 +197,3 @@ Domain validation returns plain sentinel errors. Infrastructure adapters transla
 | Crash/resume ledger and populated-target refusal | Lifecycle; ledger schema |
 | Slice-1 layer ownership and exact ports | §0; ADR-0012 §10 |
 | Windows proof | Acceptance |
-
-The compact execution flow is maintained outside the repo at `~/.memory/media-jahrulnr-storage-workspace-nusashell/design/migrate-nusamation/`.
