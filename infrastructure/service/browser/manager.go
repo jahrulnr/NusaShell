@@ -32,7 +32,10 @@ import (
 const (
 	defaultWidth  = 1280
 	defaultHeight = 800
-	launchWait    = 20 * time.Second
+	// launchWait bounds a cold launch. The first start on a fresh profile
+	// builds its caches, and on a loaded machine it has passed 20 s (CI,
+	// 30 Nov 2026) while the next launch took 8 s and a warm one 150 ms.
+	launchWait = 45 * time.Second
 	// openWait bounds the tab-opening calls after the browser is up —
 	// target creation, protocol setup, and the device update. A cold
 	// launch is bounded by launchWait inside launch; a warm open pays

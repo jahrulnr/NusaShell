@@ -315,12 +315,7 @@ func TestExplicitRetryIsNotHeldByThePause(t *testing.T) {
 	}
 	waitForPause(t, "claude")
 
-	heldCtx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	heldErr := make(chan error, 1)
-	go func() {
-		heldErr <- runHonestModel(t, d, "room-held", "opus", heldCtx)
-	}()
+	holdRoom(t, d, "room-held", "opus")
 	time.Sleep(80 * time.Millisecond)
 	if rt.callCount("room-held") != 0 {
 		t.Fatal("another room on the limited model started during the pause")
@@ -332,7 +327,7 @@ func TestExplicitRetryIsNotHeldByThePause(t *testing.T) {
 	if err := resume.Execute(t.Context()); err != nil {
 		t.Fatalf("retry = %v", err)
 	}
-	if time.Since(start) > 200*time.Millisecond {
+	if time.Since(start) > notHeld {
 		t.Fatalf("explicit retry sat out the pause: %s", time.Since(start))
 	}
 	if rt.callCount("room-a") != 2 {
@@ -341,8 +336,6 @@ func TestExplicitRetryIsNotHeldByThePause(t *testing.T) {
 	if rt.callCount("room-held") != 0 {
 		t.Fatal("the retry released the other room")
 	}
-	cancel()
-	<-heldErr
 }
 
 // The pause remembers the model and upstream it was limited on. A send
@@ -365,12 +358,7 @@ func TestChangedModelOrUpstreamIsNotHeld(t *testing.T) {
 	}
 	waitForPause(t, "claude")
 
-	heldCtx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	heldErr := make(chan error, 1)
-	go func() {
-		heldErr <- runHonestModel(t, d, "room-held", "opus", heldCtx)
-	}()
+	holdRoom(t, d, "room-held", "opus")
 	time.Sleep(80 * time.Millisecond)
 	if rt.callCount("room-held") != 0 {
 		t.Fatal("the same model started during the pause")
@@ -380,7 +368,7 @@ func TestChangedModelOrUpstreamIsNotHeld(t *testing.T) {
 	if err := runHonestModel(t, d, "room-other", "sonnet", nil); err != nil {
 		t.Fatalf("different model = %v", err)
 	}
-	if time.Since(start) > 200*time.Millisecond {
+	if time.Since(start) > notHeld {
 		t.Fatalf("a different model sat out the pause: %s", time.Since(start))
 	}
 	if rt.callCount("room-other") != 1 {
@@ -402,7 +390,7 @@ func TestChangedModelOrUpstreamIsNotHeld(t *testing.T) {
 	if err := runHonestModel(t, d, "room-a", "", nil); err != nil {
 		t.Fatalf("changed upstream = %v", err)
 	}
-	if time.Since(start) > 200*time.Millisecond {
+	if time.Since(start) > notHeld {
 		t.Fatalf("a changed upstream sat out the pause: %s", time.Since(start))
 	}
 	if rt.callCount("room-a") != 2 {
@@ -411,8 +399,28 @@ func TestChangedModelOrUpstreamIsNotHeld(t *testing.T) {
 	if rt.callCount("room-held") != 0 {
 		t.Fatal("the upstream change released the limited model")
 	}
-	cancel()
-	<-heldErr
+}
+
+// notHeld bounds a send the pause must not hold. A held send waits the
+// whole 2 s pause, so half of it tells the two apart and leaves room for
+// a loaded -race runner, where an unheld send has taken over 200 ms.
+const notHeld = time.Second
+
+// holdRoom starts a send on room that the pause is expected to hold. The
+// send is cancelled and waited for before shortenBackoff's cleanup resets
+// the pause state it reads, even when the test stops early.
+func holdRoom(t *testing.T, d Deps, room, model string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = runHonestModel(t, d, room, model, ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 }
 
 func runHonestModel(t *testing.T, d Deps, room, model string, ctx context.Context) error {

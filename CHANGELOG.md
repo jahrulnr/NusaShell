@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Web search and fetch recognize a provider by what it declares or by its host, never by its id.** OmniRoute and 9router are recognized by `aggregator`, and OpenCode by the `opencode.ai` host. A provider whose id never matched (such as `OpenCodeGo`) now uses OpenCode's native search and still falls back to metasearch when that fails. A provider merely *named* `omniroute` without the declaration is no longer treated as one. The web search settings copy says so.
 - Media generation options through an aggregator stay unoffered: OmniRoute and 9router rebuild the body from fixed field lists and would drop an option without an error. Settings and the docs now call them aggregators.
 
+### Fixed
+
+- The first browser launch on a fresh profile gets 45 s instead of 20 s. On a loaded machine that start builds the profile's caches and has run past 20 s, which failed the tab with "did not start" while the next launch took 8 s.
+
 ### Removed
 
 - **The Veo (Gemini API) and Sora (OpenAI) video paths.** Both upstream APIs have shut down (Veo on the Gemini API on 22 Oct 2026, the Sora video API on 24 Sep 2026); Gemini video now goes through Omni.
