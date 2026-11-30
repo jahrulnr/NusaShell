@@ -465,6 +465,7 @@ export function start() {
   loadThreadDefault();
   loadAgents();
   loadPersonas();
+  loadFusions();
   loadProjects();
   checkUpdate();
   setInterval(checkUpdate, 60 * 60_000);
@@ -725,6 +726,55 @@ export async function setPersona(r, id) {
   } catch (err) {
     r.sel = { ...r.sel, personaId: undefined, runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, effort: undefined, upstream: undefined, agentOptions: undefined };
     toast('Could not switch the persona: ' + errorText(err), 'error');
+  }
+  emit();
+}
+
+export async function loadFusions() {
+  const f = state.fusions;
+  f.status = f.items.length ? 'ready' : 'loading';
+  emit();
+  try {
+    const page = await api.fusions();
+    Object.assign(f, { items: page.items || [], status: 'ready', error: null });
+  } catch (err) {
+    Object.assign(f, { status: 'error', error: errorText(err) });
+  }
+  emit();
+}
+
+// fusionLead is the picker patch that binds a room to a fusion's lead: the
+// runtime the owner talks to in a fusion thread.
+export function fusionLead(f) {
+  return f.lead.agentId
+    ? { runtime: 'agent', agentId: f.lead.agentId, providerId: '', modelId: f.lead.modelId || '', effort: 'default', upstream: '' }
+    : { runtime: 'harness', agentId: '', providerId: f.lead.providerId, modelId: f.lead.modelId, effort: 'default', upstream: '' };
+}
+
+// setFusion makes the room the lead of a fusion. A room that exists stores
+// it at once — the server binds it to the fusion's lead, and a running turn
+// keeps what it started with; a thread not started yet stages it, and it
+// rides its first send. Leaving a fusion is picking any plain model.
+export async function setFusion(r, id) {
+  const f = state.fusions.items.find((x) => x.id === id);
+  if (!f) return;
+  const bind = fusionLead(f);
+  if (!r.id) {
+    setSelection(r, { ...bind, fusionId: id });
+    return;
+  }
+  r.sel = { ...r.sel, ...bind, fusionId: id };
+  emit();
+  const clear = () => { r.sel = { ...r.sel, fusionId: undefined, runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, effort: undefined, upstream: undefined }; };
+  try {
+    applyRoomInfo(await api.annotate(r.id, { fusionId: id }));
+    clear();
+    toast(`${f.name}${isBusy(r) ? ' from the next turn' : ''}.`);
+    if (!isBusy(r)) fetchContext(r, { force: true });
+    loadCommands(r, { force: true });
+  } catch (err) {
+    clear();
+    toast('Could not switch to the fusion: ' + errorText(err), 'error');
   }
   emit();
 }
@@ -1022,6 +1072,9 @@ export function selection(r) {
     // else the room's own; a thread not started yet takes the last one the
     // owner picked.
     personaId: r.sel.personaId ?? pend?.personaId ?? info?.personaId ?? (r.id ? 'default' : state.prefs.lastPersona || 'default'),
+    // The fusion the room leads: a pick in flight, else one parked for the
+    // next turn ("" there means leaving it), else the room's own.
+    fusionId: r.sel.fusionId ?? pend?.fusionId ?? info?.fusionId ?? '',
   };
 }
 
@@ -1038,6 +1091,11 @@ export function setSelection(r, patch) {
   // pick, even inside the agent the room is already bound to.
   const prevAgent = selection(r).agentId;
   r.sel = { ...r.sel, ...patch };
+  // A plain model pick leaves the fusion; the server drops it with the same
+  // write, so the staged value only keeps the picker honest meanwhile.
+  if (patch.fusionId === undefined && (patch.runtime !== undefined || patch.agentId !== undefined || patch.providerId !== undefined || patch.modelId !== undefined)) {
+    r.sel = { ...r.sel, fusionId: '' };
+  }
   // A different agent has different options; a choice staged for the last
   // one must not follow it.
   if (patch.agentId !== undefined && patch.agentId !== prevAgent && !patch.agentOptions) {
@@ -1253,7 +1311,7 @@ let writes = 0;
 // what a stream of refreshes does all day. A different key is a change, and
 // the record is applied.
 const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'label', 'runtime', 'providerId', 'modelId',
-  'agentId', 'effort', 'upstream', 'personaId', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive',
+  'agentId', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive',
   'lifecycle', 'agentClass', 'retry', 'retryAt', 'agentMessage',
   // Binding health is a fact about the room a pull can change (a provider or
   // agent deleted elsewhere): without these two, sameRecords() would call the
@@ -1311,11 +1369,11 @@ async function persistSelection(r, s, bindModel = true) {
     const names = (x) => agent
       ? x?.runtime === 'agent' && x?.agentId === s.agentId && (s.modelId ? x?.modelId === s.modelId : true)
       : x?.runtime === 'harness' && x?.providerId === s.providerId && x?.modelId === s.modelId;
-    if (names(r.info) || names(r.info?.pending)) r.sel = { runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, effort: undefined, upstream: undefined };
+    if (names(r.info) || names(r.info?.pending)) r.sel = { runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, effort: undefined, upstream: undefined, fusionId: undefined };
   } catch (err) {
     // The picker had already shown the choice; put it back to the room's
     // binding rather than leave a selection the server never took.
-    r.sel = { runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, effort: undefined, upstream: undefined };
+    r.sel = { runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, effort: undefined, upstream: undefined, fusionId: undefined };
     toast('Could not save this thread\'s model: ' + errorText(err), 'error');
   }
   emit();
@@ -1354,6 +1412,7 @@ function turnPayload(r, extra, resend = false) {
   // A thread not started yet opens on the persona the composer shows; an
   // existing one already stored its own.
   if (!r.id && !resend && s.personaId && s.personaId !== 'default') p.personaId = s.personaId;
+  if (!r.id && !resend && s.fusionId) p.fusionId = s.fusionId;
   return p;
 }
 

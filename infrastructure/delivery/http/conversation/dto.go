@@ -34,6 +34,12 @@ type conversationDTO struct {
 	// PersonaID is the persona the room runs; always named, "default"
 	// included.
 	PersonaID string `json:"personaId"`
+	// FusionID is the fusion the room leads; SidekickOf is the lead room a
+	// sidekick room works for. Absent = an ordinary room.
+	FusionID   string `json:"fusionId,omitempty"`
+	SidekickOf string `json:"sidekickOf,omitempty"`
+	// SidekickID is a lead's sidekick room, once its first handoff opened it.
+	SidekickID string `json:"sidekickId,omitempty"`
 	// Runtime is the kind the server decided. Clients read it. They do
 	// not infer a kind from agentId. AgentID is that kind's identifier.
 	Runtime enum.Runtime `json:"runtime"`
@@ -156,6 +162,9 @@ type pendingDTO struct {
 	Effort     string `json:"effort,omitempty"`
 	Upstream   string `json:"upstream,omitempty"`
 	PersonaID  string `json:"personaId,omitempty"`
+	// FusionID is the parked fusion; "" takes the room out of its fusion,
+	// absent leaves it as it is.
+	FusionID *string `json:"fusionId,omitempty"`
 	// Options is an array, sorted by id: a map would reorder between reads and
 	// the surface showing it must not flicker.
 	Options    []pendingOption `json:"options,omitempty"`
@@ -171,7 +180,7 @@ type pendingOption struct {
 // beside the agent id; on the wire both runtimes use modelId.
 func toPending(sel drepo.PendingSelection) *pendingDTO {
 	out := &pendingDTO{
-		Upstream: deref(sel.Upstream), PersonaID: deref(sel.Persona), AcceptedAt: sel.AcceptedAt,
+		Upstream: deref(sel.Upstream), PersonaID: deref(sel.Persona), FusionID: sel.Fusion, AcceptedAt: sel.AcceptedAt,
 	}
 	if sel.Effort != nil {
 		out.Effort = sel.Effort.String()
@@ -221,6 +230,9 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		Effort:          i.Effort,
 		Upstream:        i.Upstream,
 		PersonaID:       personaOf(i.PersonaID),
+		FusionID:        i.FusionID,
+		SidekickOf:      i.SidekickOf,
+		SidekickID:      i.SidekickID,
 		Runtime:         i.Kind(),
 		AgentID:         i.AgentID,
 		BindingStatus:   i.BindingStatus,

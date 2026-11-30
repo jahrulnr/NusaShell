@@ -119,6 +119,8 @@ tags:
     description: The owner's profile — user.md and soul.md, read by every thread.
   - name: persona
     description: Personas — how a thread's assistant works, picked per thread.
+  - name: fusion
+    description: Fusions — a lead runtime and one persistent sidekick runtime working one thread together.
   - name: browser
     description: A thread's browser - live view, annotations, saved logins, recordings, and installing one.
   - name: workspace
@@ -2432,6 +2434,74 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Persona" }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/fusions:
+    get:
+      operationId: listFusions
+      tags: [fusion]
+      summary: Every fusion
+      description: In creation order.
+      responses:
+        "200":
+          description: The fusions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Fusion" } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    post:
+      operationId: createFusion
+      tags: [fusion]
+      summary: Create a fusion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FusionInput" }
+      responses:
+        "201":
+          description: The stored fusion.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Fusion" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/fusions/{fusionId}:
+    parameters:
+      - { name: fusionId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    put:
+      operationId: updateFusion
+      tags: [fusion]
+      summary: Rewrite a fusion
+      description: Replaces every field. A room already leading the fusion keeps the lead runtime it was bound to until the fusion is picked again; a new sidekick opens on the new sidekick, while one already opened keeps its runtime.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FusionInput" }
+      responses:
+        "200":
+          description: The stored fusion.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Fusion" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    delete:
+      operationId: deleteFusion
+      tags: [fusion]
+      summary: Delete a fusion
+      description: A room that led it runs its lead alone from its next turn, without the sidekick tools.
+      responses:
+        "204": { description: Deleted. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
 
@@ -4865,6 +4935,37 @@ components:
           items: { $ref: "#/components/schemas/ConfigSelection" }
         updatedAt: { type: string, format: date-time, description: The version the edit was based on; a persona that moved since is `409`. Omit to skip the check. }
       additionalProperties: false
+    FusionSide:
+      type: object
+      description: One side of a fusion — an ACP agent (`agentId`, with `modelId` the agent's model) or a provider model (`providerId` and `modelId`), never both.
+      properties:
+        agentId: { type: string }
+        providerId: { type: string }
+        modelId: { type: string }
+      additionalProperties: false
+    Fusion:
+      type: object
+      required: [id, name, description, lead, sidekick, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string, maxLength: 40 }
+        description: { type: string, maxLength: 160 }
+        lead: { $ref: "#/components/schemas/FusionSide" }
+        sidekick: { $ref: "#/components/schemas/FusionSide" }
+        sidekickEffort: { type: string, description: The reasoning effort a provider-model sidekick runs; absent for its configured effort, and always absent for an agent sidekick. }
+        updatedAt: { type: string, format: date-time, description: The version a rewrite is based on. }
+      additionalProperties: false
+    FusionInput:
+      type: object
+      required: [name, lead, sidekick]
+      properties:
+        name: { type: string, maxLength: 40 }
+        description: { type: string, maxLength: 160 }
+        lead: { $ref: "#/components/schemas/FusionSide" }
+        sidekick: { $ref: "#/components/schemas/FusionSide" }
+        sidekickEffort: { type: string, enum: ["", default, none, minimal, low, medium, high, xhigh, max], description: Only with a provider-model sidekick (`400` on an agent sidekick). }
+        updatedAt: { type: string, format: date-time, description: The version the edit was based on; a fusion that moved since is `409`. Omit to skip the check. }
+      additionalProperties: false
     OwnerProfile:
       type: object
       required: [user, soul, dir, clipped, maxBytes]
@@ -5043,6 +5144,15 @@ components:
         personaId:
           type: string
           description: The persona the room runs; always present, `default` included. A room whose persona was deleted runs the default one from its next turn.
+        fusionId:
+          type: string
+          description: The fusion the room leads; absent for a room that runs alone. The lead gets the `sidekick`, `sidekick_wait`, and `sidekick_stop` tools (the `fusion` MCP server for an agent). A room whose fusion was deleted runs alone from its next turn.
+        sidekickOf:
+          type: string
+          description: Present on a sidekick room — the lead room that opened it. Sidekick rooms are left out of the room list and deleted with their lead.
+        sidekickId:
+          type: string
+          description: On a lead room, its sidekick room once the first handoff opened it.
         workspace:
           type: string
           description: Directory the room's tools work in according to its selected environment; empty defers to that driver's default workspace.
@@ -5431,6 +5541,9 @@ components:
         personaId:
           type: string
           description: "Switches the room's persona (`\"\"` and `default` = the default one; an unknown id is `400`). The persona's suggested model and effort come with it unless this body names its own; a suggestion whose provider, agent, or model is gone is skipped and the room keeps its model. While a turn runs the switch parks for the next turn like a model pick (`202`)."
+        fusionId:
+          type: string
+          description: "Makes the room lead this fusion and binds it to the fusion's lead runtime (an unknown id is `400`); `\"\"` takes it out of its fusion. A runtime pick (`agentId`/`providerId`) without `fusionId` also takes the room out. While a turn runs the switch parks for the next turn (`202`)."
       additionalProperties: false
 
     Provider:
@@ -6448,6 +6561,7 @@ components:
         effort: { type: string, description: The reasoning effort picked. }
         upstream: { type: string, description: The aggregator backend picked. }
         personaId: { type: string, description: The persona picked. }
+        fusionId: { type: string, description: 'The fusion picked; `""` is a pick to leave the fusion.' }
         options:
           type: array
           description: Session-option picks waiting to apply, sorted by id — a map would reorder between reads and the surface showing it must not flicker.

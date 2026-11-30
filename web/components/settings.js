@@ -9,7 +9,7 @@ import { useSettingsDoc, getPath } from '../lib/settings.js';
 import { ensureSkillsRoute, skillsRouteState, watchSkillsRoute } from '../lib/skills.js';
 import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue } from '../lib/providers.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, Dialog, Select, Toggle, ErrorBlock, Spinner, fmtTokens } from './ui.js';
+import { cx, Button, Checkbox, Dialog, Select, TabIntro, Tabs, Toggle, ErrorBlock, Spinner, fmtTokens } from './ui.js';
 import { MenuButton } from './chat.js';
 import { Agents } from './agents.js';
 import { Channels } from './channels.js';
@@ -20,17 +20,20 @@ import { Skills } from './skills.js';
 import { WebSearch } from './websearch.js';
 import { McpServers, BrowserSetup, BrowserLogins } from './mcp.js';
 import { Models } from './models.js';
+import { Fusions } from './fusions.js';
 import { Personas } from './personas.js';
 import { Markdown } from './transcript.js';
 import { settleInstall } from '../lib/install.js';
 
 // SECTIONS are the settings pages, grouped as the settings sidebar shows
-// them. The sidebar replaces the thread list while Settings is open.
+// them. The sidebar replaces the thread list while Settings is open. `also`
+// names the other routes a page owns as its tabs: #/settings/agents is the
+// Providers page on its ACP tab, so the nav and the header name Providers.
 export const SECTION_GROUPS = [
   { label: 'Runtimes', items: [
-    { id: 'providers', label: 'Providers', icon: 'server', desc: 'Model APIs and keys' },
-    { id: 'agents', label: 'Agents', icon: 'bot', desc: 'ACP agent CLIs' },
-    { id: 'models', label: 'Models', icon: 'spark', desc: 'Roles: utility, media, embedding' },
+    { id: 'providers', label: 'Providers', icon: 'server', desc: 'Model APIs and ACP agents', also: ['agents'] },
+    { id: 'models', label: 'Models', icon: 'spark', desc: 'Text, image, video, audio roles' },
+    { id: 'fusions', label: 'Fusions', icon: 'link', desc: 'Lead and sidekick pairs' },
   ] },
   { label: 'Capabilities', items: [
     { id: 'tools', label: 'Tools', icon: 'tool', desc: 'Browser, MCP servers, catalog' },
@@ -51,7 +54,7 @@ export const SECTION_GROUPS = [
   ] },
 ];
 const SECTIONS = SECTION_GROUPS.flatMap((g) => g.items);
-const sectionOf = (id) => SECTIONS.find((x) => x.id === id) || SECTIONS[0];
+const sectionOf = (id) => SECTIONS.find((x) => x.id === id || x.also?.includes(id)) || SECTIONS[0];
 
 // The nav and the page share one answer: a server that has no skills route
 // must not keep a row that opens an error.
@@ -104,7 +107,9 @@ export function SettingsNav() {
 export function SettingsView() {
   const s = useStore();
   const skillsRoute = useSkillsRoute();
-  const section = sectionOf(s.route.section).id;
+  const page = sectionOf(s.route.section);
+  // The route itself when the page owns it as a tab, else the page's own.
+  const section = page.also?.includes(s.route.section) ? s.route.section : page.id;
   const hidden = skillsRoute === 'missing' && section === 'skills';
   // A link to a page this server does not have lands on the first page,
   // not on an empty one. replaceState keeps Back from returning to the dead link.
@@ -118,13 +123,13 @@ export function SettingsView() {
     <header class="flex items-center gap-1 h-12 px-2 sm:px-4 border-b border-line shrink-0">
       <${MenuButton} />
       <span class="text-muted">Settings</span>
-      ${!hidden && html`<span class="text-faint mx-1">/</span><span class="font-medium">${sectionOf(section).label}</span>`}
+      ${!hidden && html`<span class="text-faint mx-1">/</span><span class="font-medium">${page.label}</span>`}
     </header>
     <div class="flex-1 min-h-0 overflow-y-auto">
       <div class="mx-auto w-full max-w-3xl px-4 sm:px-6 py-6 sm:py-8">
-        ${section === 'providers' && html`<${Providers} arg=${s.route.arg} />`}
-        ${section === 'agents' && html`<${Agents} arg=${s.route.arg} />`}
-        ${section === 'models' && html`<${Models} />`}
+        ${(section === 'providers' || section === 'agents') && html`<${ProvidersPage} tab=${section} arg=${s.route.arg} />`}
+        ${section === 'models' && html`<${Models} arg=${s.route.arg} />`}
+        ${section === 'fusions' && html`<${Fusions} arg=${s.route.arg} />`}
         ${section === 'channels' && html`<${Channels} />`}
         ${section === 'automations' && html`<${Automations} arg=${s.route.arg} />`}
         ${section === 'memory' && html`<${Memory} />`}
@@ -170,13 +175,30 @@ const KEY_STATE = {
   broken: ['Key unresolved', 'text-bad'],
 };
 
+// The Providers page holds both ways a thread reaches a model: an API
+// provider, or an ACP agent CLI. Each tab keeps its own route, so an editor
+// opened at #/settings/agents/<id> opens over the ACP tab.
+const PROVIDER_TABS = [
+  { id: 'providers', label: 'API providers', icon: 'server', href: '#/settings/providers' },
+  { id: 'agents', label: 'ACP agents', icon: 'bot', href: '#/settings/agents' },
+];
+
+function ProvidersPage({ tab, arg }) {
+  return html`<div>
+    <h2 class="text-[17px] font-semibold">Providers</h2>
+    <p class="text-muted text-[13px] mt-0.5">Where threads get their models: an API you hold a key for, or an agent CLI on this machine.</p>
+    <${Tabs} label="Provider kind" tabs=${PROVIDER_TABS} current=${tab} class="mt-4 mb-5" />
+    ${tab === 'providers' ? html`<${Providers} arg=${arg} />` : html`<${Agents} arg=${arg} />`}
+  </div>`;
+}
+
 function Providers({ arg }) {
   const s = useStore();
   const g = s.providers;
   const editing = arg === 'new' ? { isNew: true } : g.items.find((x) => x.id === arg);
   const close = () => navigate('#/settings/providers');
   return html`<div>
-    <${SectionTitle} title="Providers" desc="Model providers reached over an API, such as OpenRouter, OpenAI, or a local server. Keys are write-only — they never come back to the browser."
+    <${TabIntro} desc="Models reached over an API, such as OpenRouter, OpenAI, or a local server. Keys are write-only — they never come back to the browser."
       action=${html`<${Button} kind="primary" onClick=${() => navigate('#/settings/providers/new')}><${Icon} name="plus" size=${14} /> Add provider</${Button}>`} />
     ${g.status === 'loading' && html`<div class="flex flex-col gap-2">${[1, 2].map(() => html`<div class="skeleton h-[72px] rounded-xl"></div>`)}</div>`}
     ${g.status === 'error' && html`<${ErrorBlock} title="Could not load providers" message=${g.error} onRetry=${loadProviders} />`}

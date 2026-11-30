@@ -66,6 +66,14 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	if err := c.SetPersona(meta.PersonaID); err != nil {
 		return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
 	}
+	if meta.SidekickOf != "" {
+		if err := c.SetSidekickOf(meta.SidekickOf); err != nil {
+			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+		}
+	}
+	if err := c.SetFusion(meta.FusionID); err != nil {
+		return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+	}
 	c.SetWorkspace(meta.Workspace)
 	if err := c.SetEnvironment(enum.Environment(meta.Environment)); err != nil {
 		return nil, err

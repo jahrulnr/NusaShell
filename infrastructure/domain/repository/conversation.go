@@ -25,7 +25,14 @@ type ConversationInfo struct {
 	Effort   string
 	Upstream string
 	// PersonaID is the persona the room runs; empty = the default one.
-	PersonaID   string
+	PersonaID string
+	// FusionID is the fusion the room leads; empty = none. SidekickOf is the
+	// lead room this room is the sidekick of; empty = an owner's room.
+	FusionID   string
+	SidekickOf string
+	// SidekickID is the sidekick room of a lead, once its first handoff
+	// opened one. The application decorates it; storage never holds it.
+	SidekickID  string
 	Workspace   string
 	Environment enum.Environment
 	// AgentID names the bound external agent; empty = the harness.
@@ -97,7 +104,9 @@ type PendingSelection struct {
 	Effort   *enum.Effort                `json:"effort,omitempty"`
 	Upstream *string                     `json:"upstream,omitempty"`
 	// Persona is the parked persona id; "" returns the room to the default.
-	Persona *string           `json:"persona,omitempty"`
+	Persona *string `json:"persona,omitempty"`
+	// Fusion is the parked fusion id; "" takes the room out of its fusion.
+	Fusion  *string           `json:"fusion,omitempty"`
 	Options map[string]string `json:"options,omitempty"`
 	// AcceptedAt is when the owner's latest pick was taken — the answer a 202
 	// carries, and what a surface shows a returning owner.
@@ -146,12 +155,13 @@ type pendingWire struct {
 	Effort     *enum.Effort      `json:"effort,omitempty"`
 	Upstream   *string           `json:"upstream,omitempty"`
 	Persona    *string           `json:"persona,omitempty"`
+	Fusion     *string           `json:"fusion,omitempty"`
 	Options    map[string]string `json:"options,omitempty"`
 	AcceptedAt time.Time         `json:"acceptedAt"`
 }
 
 func (s PendingSelection) MarshalJSON() ([]byte, error) {
-	w := pendingWire{Effort: s.Effort, Upstream: s.Upstream, Persona: s.Persona, Options: s.Options, AcceptedAt: s.AcceptedAt}
+	w := pendingWire{Effort: s.Effort, Upstream: s.Upstream, Persona: s.Persona, Fusion: s.Fusion, Options: s.Options, AcceptedAt: s.AcceptedAt}
 	if s.Binding != nil {
 		w.AgentID = s.Binding.AgentID()
 		w.AgentModel = s.Binding.AgentModel()
@@ -166,7 +176,7 @@ func (s *PendingSelection) UnmarshalJSON(raw []byte) error {
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return err
 	}
-	s.Effort, s.Upstream, s.Persona, s.Options, s.AcceptedAt = w.Effort, w.Upstream, w.Persona, w.Options, w.AcceptedAt
+	s.Effort, s.Upstream, s.Persona, s.Fusion, s.Options, s.AcceptedAt = w.Effort, w.Upstream, w.Persona, w.Fusion, w.Options, w.AcceptedAt
 	s.Binding = nil
 	switch {
 	case w.AgentID != "" && (w.ProviderID != "" || w.ModelID != ""): // binding-constructor
@@ -193,7 +203,7 @@ func (s *PendingSelection) UnmarshalJSON(raw []byte) error {
 // not a pick: a generation stamp alone does not make a selection non-empty.
 func (s PendingSelection) Empty() bool {
 	return (s.Binding == nil || s.Binding.IsZero()) &&
-		s.Effort == nil && s.Upstream == nil && s.Persona == nil && len(s.Options) == 0
+		s.Effort == nil && s.Upstream == nil && s.Persona == nil && s.Fusion == nil && len(s.Options) == 0
 }
 
 // Covered names which parked fields an explicit idle pick supersedes: the
@@ -204,6 +214,7 @@ type Covered struct {
 	Effort   bool
 	Upstream bool
 	Persona  bool
+	Fusion   bool
 	Options  []string
 }
 

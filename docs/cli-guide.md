@@ -667,7 +667,7 @@ provider that is missing, prints that cause and no catalog.
 
 `nusashell model <thread> <selector>` remains a runtime binding. It is
 not NusaMation's ACP session-option selector (`value[k=v,...]`);
-session options stay in Settings → Agents.
+session options stay in Settings → Providers → ACP agents.
 
 ### `nusashell conversations`
 

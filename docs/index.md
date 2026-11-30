@@ -21,6 +21,7 @@ Follow these short tutorials in order. You will install NusaShell, connect one r
 ## Then make it yours
 
 - Keep related conversations and working folders together with [projects](tutorials/projects-and-folders.md).
+- Let a lead model plan and review while a sidekick does the work, in a [fusion](tutorials/fusions.md).
 - Continue work from [WhatsApp or Telegram](tutorials/chat-channels.md).
 - Let a conversation use the [built-in browser](tutorials/browser.md).
 - Start recurring work with [automations](tutorials/automations.md).

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Fusions: a lead and one persistent sidekick in one thread.** A fusion pairs two runtimes, either side an API model or an ACP agent (all four pairings), with an optional reasoning effort for an API sidekick. Pick one from the new NusaShell Fusion group at the top of a thread's model picker, and the thread runs the lead. The lead talks to the owner, plans and reviews; it hands work to its sidekick with the `sidekick` tool and gets the sidekick's report back. The first call opens the sidekick, a separate thread in the same project, folders and environment, and later calls continue its context. A call made while the sidekick works is folded in as an update; there is never a second sidekick. A blocking call returns `running` after about 100 s, and `sidekick_wait` keeps waiting. `block: false` returns at once. `sidekick_stop` stops the work and keeps the context. The three tools come from a `fusion` MCP server that is attached only while a thread leads a fusion: ACP agents get it through their MCP relay, and API threads get it as built-in tools. Picking a plain model or agent detaches it. The lead and the sidekick each follow a role prompt adapted from the Fusion blueprint: when to delegate, what a brief contains, how to review a report, and how to report with evidence. The picker shows the pair and links the sidekick thread. Sidekick threads stay out of the thread list, show a banner that leads back to the lead, and are deleted with their lead. A thread whose fusion was deleted runs its lead alone. API: `GET/POST /api/fusions`, `PUT/DELETE /api/fusions/{id}`, `fusionId` on `PATCH /api/conversations/{id}` and on `turn.send` for a new room, and `fusionId`, `sidekickOf` and `sidekickId` on the conversation projection.
+- **Settings → Fusions** lists fusions with each side's runtime (API or ACP) and edits them: name, description, lead and sidekick from the model picker, sidekick effort, and a short explanation of how a fusion thread runs.
+- Documentation: a new tutorial, *Pair two runtimes in a fusion* (`docs/tutorials/fusions.md`); the fusion tools' contract in `docs/api/contract.md`; `/api/fusions` and the conversation's fusion fields in the OpenAPI document; and the tutorials that pointed to Settings → Agents now point to the ACP agents tab under Providers.
+
+### Changed
+
+- **Settings → Runtimes is now Providers, Models, and Fusions.** Providers holds two tabs, API providers and ACP agents; the old Agents page is the second tab. Models is split into Text (new threads, chat channels, utility, embedding, vision), Image, Video, and Audio (speech and speech-to-text) tabs, each with its own link (`#/settings/models/<tab>`).
+- A queued message from another thread with no relay head, such as a lead's handoff, is now written to the receiving thread when it is accepted, like a relayed message, and shown as another thread's words that the owner cannot edit.
+
+### Fixed
+
+- ACP Bypass Permissions no longer produces duplicate NusaShell approval cards for writes inside the session folders.
+- A model selected for an ACP thread, such as Devin Fusion, takes precedence over the agent's configured default model.
+
 ## [0.1.4] - 2026-11-30
 
 ### Added

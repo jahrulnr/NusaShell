@@ -74,6 +74,10 @@ type sendPayload struct {
 	// PersonaID is the persona a new room starts on; ignored for an
 	// existing room, which switches through PATCH /api/conversations/{id}.
 	PersonaID string `json:"personaId,omitempty"`
+	// FusionID is the fusion a new room leads; the picker already set the
+	// runtime to its lead. Ignored for an existing room, which switches
+	// through PATCH /api/conversations/{id}.
+	FusionID string `json:"fusionId,omitempty"`
 	// AgentOptions are the agent's session options picked before the room
 	// existed (its mode, for one). An existing room keeps its own, set
 	// through PUT /api/conversations/{id}/agent-options.

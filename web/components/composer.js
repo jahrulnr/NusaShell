@@ -161,7 +161,7 @@ export function useDictation(onText, key) {
       const doc = await api.settings();
       const role = doc.models?.transcription;
       if (!role?.provider || !role?.model) {
-        toast('Voice input needs a speech-to-text model.', 'info', 8000, { label: 'Choose one', run: () => navigate('#/settings/models') });
+        toast('Voice input needs a speech-to-text model.', 'info', 8000, { label: 'Choose one', run: () => navigate('#/settings/models/audio') });
         setPhase('idle');
         return;
       }

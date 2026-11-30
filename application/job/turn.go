@@ -75,7 +75,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// model invents names it was never offered. The catalog already
 	// carries the harness's ToolPermissionSystem tools (e.g. workspace)
 	// so the pin's call name resolves — they stay off the wire's list.
-	conv.SetTools(driver.ToolSchemas())
+	conv.SetTools(RoomTools(conv, driver))
 	// The system prompt is code plus the room's persona, never persisted: it
 	// is applied to the live aggregate every turn, after any parked pick, so
 	// a template upgrade or a persona switch reaches the room on its next

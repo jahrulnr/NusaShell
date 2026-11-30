@@ -3,6 +3,7 @@ package appconversation
 import (
 	"context"
 
+	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
@@ -52,7 +53,7 @@ func (app *ConversationApp) ContextFooterStats(ctx context.Context, convID, prov
 			if driver == nil {
 				return stats, apperror.New(400, "conversation environment unavailable", nil)
 			}
-			conv.SetTools(driver.ToolSchemas())
+			conv.SetTools(appjob.RoomTools(conv, driver))
 			stats.Estimate = conv.EstimatedTokens()
 			if providerID == "" {
 				providerID = conv.ProviderID()

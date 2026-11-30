@@ -125,6 +125,13 @@ func ApplyPendingSelection(ctx context.Context, d Deps, conv *aggregate.Conversa
 			notice("the persona you picked is not valid: " + err.Error())
 		}
 	}
+	// A fusion deleted while its pick waited is caught when the turn reads
+	// it: the room runs its lead alone.
+	if sel.Fusion != nil {
+		if err := conv.SetFusion(*sel.Fusion); err != nil {
+			notice("the fusion you picked is not valid: " + err.Error())
+		}
+	}
 	if len(sel.Options) > 0 {
 		kept, dropped, err := PendingOptionPicks(ctx, d, conv, sel.Options)
 		if err != nil {

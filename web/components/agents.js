@@ -1,13 +1,13 @@
-// Settings → Agents: external agent CLIs that speak ACP. Lists configured
-// agents, discovers installed CLIs, and edits one agent at a time. Launch
-// environment values are write-only: a stored value comes back as its
-// reference and is kept unless the user replaces or removes it.
+// Settings → Providers → ACP agents: external agent CLIs that speak ACP.
+// Lists configured agents, discovers installed CLIs, and edits one agent at
+// a time. Launch environment values are write-only: a stored value comes
+// back as its reference and is kept unless the user replaces or removes it.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, state, emit } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadAgents, loadAgentModels, navigate, agentOptionList } from '../lib/chat.js';
 import { Icon } from './icons.js';
-import { Button, Dialog, Select, ErrorBlock, Spinner, Toggle } from './ui.js';
+import { Button, Dialog, Select, ErrorBlock, Spinner, TabIntro, Toggle } from './ui.js';
 import { useXterm } from './terminal.js';
 import { DefaultOptions } from './agent-options.js';
 
@@ -27,13 +27,8 @@ export function Agents({ arg }) {
   const editing = arg === 'new' ? { isNew: true } : a.items.find((x) => x.id === arg);
   const close = () => navigate('#/settings/agents');
   return html`<div>
-    <div class="flex items-end justify-between gap-4 mb-4">
-      <div>
-        <h2 class="text-[17px] font-semibold">Agents</h2>
-        <p class="text-muted text-[13px] mt-0.5">Agent CLIs that speak the Agent Client Protocol. They run their own tools; you approve what they ask for.</p>
-      </div>
-      <${Button} kind="primary" onClick=${() => navigate('#/settings/agents/new')}><${Icon} name="plus" size=${14} /> Add agent</${Button}>
-    </div>
+    <${TabIntro} desc="Agent CLIs that speak the Agent Client Protocol. They run their own tools; you approve what they ask for."
+      action=${html`<${Button} kind="primary" onClick=${() => navigate('#/settings/agents/new')}><${Icon} name="plus" size=${14} /> Add agent</${Button}>`} />
     ${a.status === 'loading' && html`<div class="flex flex-col gap-2">${[1, 2].map((i) => html`<div key=${i} class="skeleton h-[64px] rounded-xl"></div>`)}</div>`}
     ${a.status === 'error' && html`<${ErrorBlock} title="Could not load agents" message=${a.error} onRetry=${loadAgents} />`}
     <div class="flex flex-col gap-2">

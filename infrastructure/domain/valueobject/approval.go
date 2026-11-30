@@ -7,6 +7,19 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
+// AgentFileWriteApproval describes whether a client-mediated agent write
+// still needs the owner's approval, apart from any request the agent made.
+type AgentFileWriteApproval struct {
+	InSessionFolders         bool
+	AgentBypassesPermissions bool
+}
+
+// Required reports whether the client must ask its approver. The agent's
+// bypass mode does not cover files outside its session folders.
+func (w AgentFileWriteApproval) Required() bool {
+	return !w.InSessionFolders || !w.AgentBypassesPermissions
+}
+
 // ApprovalOption is one answer an approval request offers. ID is the
 // runtime's own token for the answer; Choice is its normalized meaning.
 type ApprovalOption struct {

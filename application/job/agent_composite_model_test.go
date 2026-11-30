@@ -9,6 +9,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoagent "github.com/jahrulnr/nusashell/infrastructure/repository/agent"
 	appserviceagent "github.com/jahrulnr/nusashell/infrastructure/service/agent"
 )
@@ -82,5 +83,74 @@ func TestCompositeAgentModelNormalizesAndResendKeepsRoomModel(t *testing.T) {
 	}
 	if !strings.Contains(lines, "config reasoning_effort max") {
 		t.Fatalf("effort option was not applied:\n%s", lines)
+	}
+}
+
+// The room's explicit model wins over the agent's registered default pick:
+// the default is a session option, and applying it after select_model would
+// switch the session back before the prompt. Across a live resend and a
+// fresh session the trace must show the room model selected once per new
+// session and the default never sent.
+func TestRoomAgentModelWinsOverAgentDefault(t *testing.T) {
+	trace := t.TempDir() + "/trace.txt"
+	a, err := aggregate.NewAgent("fake", "Fake", liveFake(t), nil, enum.ApprovalPolicyAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetDefaults(valueobject.ConfigSelections{{ID: "model", Value: "fake-fast"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_ACP_TRACE", trace)
+	agents := repoagent.New(t.TempDir(), nil)
+	if err := agents.Save(t.Context(), &a); err != nil {
+		t.Fatal(err)
+	}
+	rt := appserviceagent.New(appserviceagent.Options{ClientName: "nusashell-test", ClientVersion: "0"})
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+	d := hydrationDeps(t, nil)
+	d.Agents = agents
+	d.AgentRuntime = rt
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	send := func(model, message string) {
+		t.Helper()
+		j := &Send{Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(),
+			ModelID: model, Message: message, Opts: SendOptions{Agent: "fake"}}
+		j.Bind("room", nil)
+		if err := j.Execute(ctx); err != nil {
+			t.Fatalf("send %q = %v", message, err)
+		}
+	}
+	send("fake-smart", "first")
+	send("", "resend live")
+
+	conv, err := d.Convs.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Release(t.Context(), "room")
+	conv.ForgetAgentSession()
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	send("", "resend fresh session")
+
+	if conv.ModelID() != "fake-smart" {
+		t.Fatalf("room model = %q, want fake-smart", conv.ModelID())
+	}
+	raw, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := string(raw)
+	if got := strings.Count(lines, "config model fake-smart\n"); got != 2 {
+		t.Fatalf("config model fake-smart count = %d, want 2 (one per session):\n%s", got, lines)
+	}
+	if strings.Contains(lines, "config model fake-fast\n") {
+		t.Fatalf("the agent default must never reach the wire ahead of the room model:\n%s", lines)
+	}
+	if got := strings.Count(lines, "prompt_start"); got != 3 {
+		t.Fatalf("prompt_start count = %d, want 3:\n%s", got, lines)
 	}
 }

@@ -179,9 +179,11 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 }
 
 // persistAcceptedLine is the room's one writer of a recorded input's
-// provenance: one relay-typed user message carrying relay{id,label,title}, or
-// one event-typed message carrying the system event. Delivery paths decide
-// when the input runs; they never decide whether this line exists.
+// provenance: one relay-typed user message carrying relay{id,label,title}, one
+// event-typed message carrying the system event, or — for another thread's
+// words that carry no relay head, a fusion lead's handoff — one relay-typed
+// message with no relay. Delivery paths decide when the input runs; they never
+// decide whether this line exists.
 func (app *ConversationApp) persistAcceptedLine(ctx context.Context, convID string, in valueobject.UserInput) (*entity.Message, error) {
 	msg, err := entity.NewUserMessage(in)
 	if err != nil {
@@ -194,6 +196,8 @@ func (app *ConversationApp) persistAcceptedLine(ctx context.Context, convID stri
 	case in.Event != nil:
 		msg.SetUserType(enum.LLMUserTypeEvent)
 		msg.SetEvent(*in.Event)
+	default:
+		msg.SetUserType(enum.LLMUserTypeRelay)
 	}
 	// The line's own id is the identity the live steer event names: a frontend
 	// pairs them and draws one bubble, never the row plus a second live copy.

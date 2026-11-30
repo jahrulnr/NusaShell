@@ -469,6 +469,7 @@ func (h *Hub) turnSend(c *conn, cmd command) {
 	}
 	opts.Agent = strings.TrimSpace(payload.AgentID)
 	opts.Persona = strings.TrimSpace(payload.PersonaID)
+	opts.Fusion = strings.TrimSpace(payload.FusionID)
 	opts.AgentOptions = payload.AgentOptions
 	opts.Project = strings.TrimSpace(payload.ProjectID)
 	in, ok := h.resolveMessageInput(c, cmd, convID, payload.messageInputPayload)

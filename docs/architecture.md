@@ -211,10 +211,12 @@ room takes the same path to `job.Send`, then branches to `runAgentTurn`
 over ACP in `infrastructure/service/agent/`.
 
 The client surface advertised to agents is narrow and enforced, not just
-declared: `fs` reads are confined to the session's workspace folders and
-size-capped, `fs` writes are confined the same way and additionally routed
-through the owner's approval (a room with no answerable surface refuses
-the write), and `terminal/wait_for_exit` is capped at **15 minutes** —
+declared. `fs` reads are size-capped. `fs` writes require an active turn and
+go through NusaShell's approval policy, except writes inside the session
+folders when the agent reports an active bypass mode. Explicit agent
+permission requests, writes outside the session folders, and protected
+paths keep their existing handling. `terminal/wait_for_exit` is capped at
+**15 minutes** —
 a timed-out wait kills the process tree and releases the terminal, so a
 child that never exits cannot hang the turn. Agents running longer
 commands are expected to poll `terminal/output` instead of waiting.

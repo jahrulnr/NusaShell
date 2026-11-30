@@ -30,6 +30,8 @@ type Conversation struct {
 	effort       enum.Effort // reasoning effort the owner picked for the room; unset = the model's configured effort
 	upstream     string      // aggregator backend the owner pinned for the room; "" = the provider decides
 	personaID    string      // the persona the owner picked for the room; "" = DefaultPersonaID
+	fusionID     string      // the fusion the room leads; "" = the room runs alone
+	sidekickOf   string      // the lead room this room is the sidekick of; "" = an owner's room
 	systemPrompt string
 	title        string // optional display title for conversation lists
 	workspace    string // absolute directory the room's tools work in; empty = the delivery's default
@@ -117,6 +119,9 @@ func (c Conversation) Fork() (*Conversation, error) {
 	fork.effort = c.effort
 	fork.upstream = c.upstream
 	fork.personaID = c.personaID
+	// A fork of a lead runs the same fusion and opens its own sidekick on
+	// its first handoff; a fork of a sidekick is an ordinary room.
+	fork.fusionID = c.fusionID
 	fork.workspace = c.workspace
 	if err := fork.SetEnvironment(c.environment); err != nil {
 		return nil, err
@@ -421,6 +426,49 @@ func (c *Conversation) SetPersona(id string) error {
 	c.personaID = id
 	return nil
 }
+
+// SetFusion names the fusion the room leads; "" takes the room out of it.
+// A sidekick room never leads a fusion of its own: one level of pairing is
+// the whole design, and a sidekick handing work further down would hide
+// work from the lead that reviews it.
+func (c *Conversation) SetFusion(id string) error {
+	id = strings.TrimSpace(id)
+	if id != "" {
+		if c.sidekickOf != "" {
+			return ErrSidekickLeads
+		}
+		if err := valueobject.ValidID(id); err != nil {
+			return err
+		}
+	}
+	c.fusionID = id
+	return nil
+}
+
+// FusionID is the fusion the room leads; "" = none.
+func (c Conversation) FusionID() string { return c.fusionID }
+
+// ErrSidekickLeads refuses a fusion on a sidekick room.
+var ErrSidekickLeads = errors.New("a sidekick thread cannot lead a fusion")
+
+// SetSidekickOf marks the room as the persistent sidekick of the lead room
+// leadID. It is set once, when the lead's first handoff opens the room, and
+// never changes: a sidekick belongs to exactly one lead.
+func (c *Conversation) SetSidekickOf(leadID string) error {
+	leadID = strings.TrimSpace(leadID)
+	if leadID == "" || leadID == c.id {
+		return errors.New("a sidekick needs a lead thread other than itself")
+	}
+	if err := valueobject.ValidID(leadID); err != nil {
+		return err
+	}
+	c.sidekickOf, c.fusionID = leadID, ""
+	return nil
+}
+
+// SidekickOf is the lead room this room is the sidekick of; "" = an
+// ordinary room.
+func (c Conversation) SidekickOf() string { return c.sidekickOf }
 
 // PersonaID is the persona the room runs.
 func (c Conversation) PersonaID() string {

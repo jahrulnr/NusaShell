@@ -1,48 +1,63 @@
 // Settings → Models: what a new thread starts on, and which model does each
 // job the app runs on its own — answering chat channels, small utility
-// tasks, embeddings, media.
+// tasks, embeddings, media. One tab per medium: text, image, video, audio.
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, state, emit } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { readingConsent, rolePatch, setReadingConsent, setRoleEffort, useSettingsDoc } from '../lib/settings.js';
 import { loadAgentModels } from '../lib/chat.js';
 import { Icon } from './icons.js';
-import { cx, ErrorBlock, Select, Spinner, Toggle } from './ui.js';
+import { cx, ErrorBlock, Select, Spinner, TabIntro, Tabs, Toggle } from './ui.js';
 
-// kinds lists the model types a role can use. A text role also takes a model
+// tab is the Models tab a role sits on. kinds lists the model types a role
+// can use. A text role also takes a model
 // whose type is not declared, since an untyped model is a chat model until
 // someone says otherwise; every other role takes only the models typed for
 // it, so an embedding picker never offers a chat model.
 export const ROLES = [
-  { id: 'threads', icon: 'plus', title: 'New threads', agents: true, effort: true, kinds: ['text'],
+  { id: 'threads', tab: 'text', icon: 'plus', title: 'New threads', agents: true, effort: true, kinds: ['text'],
     desc: 'What a new thread starts on, on every device. Picking another in the composer changes only that thread.',
     none: 'The last one picked in this browser' },
-  { id: 'chat', icon: 'message', title: 'Chat channels', agents: true, effort: true, kinds: ['text'],
+  { id: 'chat', tab: 'text', icon: 'message', title: 'Chat channels', agents: true, effort: true, kinds: ['text'],
     desc: 'Answers the threads WhatsApp and Telegram start. An agent or a model, so replies come from the one you chose.',
     none: 'Automatic · first agent, then first provider' },
-  { id: 'utility', icon: 'spark', title: 'Utility', kinds: ['text'],
+  { id: 'utility', tab: 'text', icon: 'spark', title: 'Utility', kinds: ['text'],
     desc: 'Small jobs for the app: names a thread after its first reply. A fast, cheap model is enough.',
     none: 'Off' },
-  { id: 'embedding', icon: 'layers', title: 'Embedding', kinds: ['embedding'], later: 'Memory uses it; not in use yet.',
+  { id: 'embedding', tab: 'text', icon: 'layers', title: 'Embedding', kinds: ['embedding'], later: 'Memory uses it; not in use yet.',
     desc: 'Turns text into vectors so threads can recall what was said before.',
-    none: 'Off' },
-  { id: 'transcription', icon: 'mic', title: 'Speech to text', kinds: ['transcription'],
-    desc: 'Turns speech into text: voice input in the composer, and when a thread transcribes an audio or video file.',
     none: 'Off' },
   // Vision reads an image for a thread whose own model cannot see it. Assigning
   // it sends nothing: media.reading_consent is the switch that decides whether
   // a file may leave the app at all.
-  { id: 'vision', icon: 'eye', title: 'Vision', kinds: ['text'], needs: 'image',
+  { id: 'vision', tab: 'text', icon: 'eye', title: 'Vision', kinds: ['text'], needs: 'image',
     desc: 'Describes an image for a model that cannot see one. Picking it sends nothing on its own; the switch below decides whether a file may be sent.',
     none: 'Off' },
-  { id: 'image', group: 'media', icon: 'image', title: 'Image', kinds: ['image'],
+  { id: 'image', tab: 'image', icon: 'image', title: 'Image', kinds: ['image'],
     desc: 'Makes images from text, or from text and images.', none: 'Off' },
-  { id: 'video', group: 'media', icon: 'video', title: 'Video', kinds: ['video'],
+  { id: 'video', tab: 'video', icon: 'video', title: 'Video', kinds: ['video'],
     desc: 'Makes video from text, images, or sound.', none: 'Off' },
-  { id: 'speech', group: 'media', icon: 'volume', title: 'Speech', kinds: ['speech'],
+  { id: 'speech', tab: 'audio', icon: 'volume', title: 'Speech', kinds: ['speech'],
     desc: 'Reads text aloud: text to speech.', none: 'Off' },
+  { id: 'transcription', tab: 'audio', icon: 'mic', title: 'Speech to text', kinds: ['transcription'],
+    desc: 'Turns speech into text: voice input in the composer, and when a thread transcribes an audio or video file.',
+    none: 'Off' },
 ];
-const MEDIA = { title: 'Media generation', desc: 'Makes images, video, and speech when a thread asks for them. A thread’s model calls these through its media tools; a role left off turns its tool away with a note to set it here.' };
+
+// TABS are the Models page's tabs, one per medium. #/settings/models opens
+// Text; the others sit at #/settings/models/<id>. A media role is called by
+// a thread's model through its media tools, and one left off turns its tool
+// away with a note to set it here — each media tab says so in its intro.
+const TABS = [
+  { id: 'text', label: 'Text', icon: 'message', href: '#/settings/models',
+    desc: 'What new threads start on, and what runs the jobs the app does on its own.' },
+  { id: 'image', label: 'Image', icon: 'image', href: '#/settings/models/image',
+    desc: 'Makes images when a thread asks for one. A thread’s model calls it through its media tools; left off, the tool turns the request away with a note to set it here.' },
+  { id: 'video', label: 'Video', icon: 'video', href: '#/settings/models/video',
+    desc: 'Makes video when a thread asks for one. A thread’s model calls it through its media tools; left off, the tool turns the request away with a note to set it here.' },
+  { id: 'audio', label: 'Audio', icon: 'volume', href: '#/settings/models/audio',
+    desc: 'Speaks text aloud when a thread asks, and turns speech into text for voice input and audio files.' },
+];
 
 // EFFORTS lists every level the harness can send. A model that declares its
 // own list narrows this; one that declares nothing keeps the full set, the
@@ -58,28 +73,24 @@ function decode(v) {
   return { agent: '', provider: '', model: '' };
 }
 
-export function Models() {
+// arg is the route's tab; an unknown one opens Text rather than an empty page.
+export function Models({ arg }) {
   const s = useStore();
   const [doc, { reload, saved }] = useSettingsDoc();
   const lists = s.providers.status === 'loading' || s.agents.status === 'loading';
+  const tab = TABS.find((t) => t.id === arg) || TABS[0];
+  const roles = ROLES.filter((r) => r.tab === tab.id);
   return html`<div>
-    <div class="mb-4">
-      <h2 class="text-[17px] font-semibold">Models</h2>
-      <p class="text-muted text-[13px] mt-0.5">What new threads start on, and what runs the jobs the app does on its own.</p>
-    </div>
-    ${(doc.status === 'loading' || lists) && html`<div class="flex flex-col gap-2">${ROLES.map((r) => html`<div key=${r.id} class="skeleton h-[92px] rounded-xl"></div>`)}</div>`}
+    <h2 class="text-[17px] font-semibold">Models</h2>
+    <p class="text-muted text-[13px] mt-0.5">Which model does each job, by what it works with.</p>
+    <${Tabs} label="Model roles" tabs=${TABS} current=${tab.id} class="mt-4 mb-5" />
+    <${TabIntro} desc=${tab.desc} />
+    ${(doc.status === 'loading' || lists) && html`<div class="flex flex-col gap-2">${roles.map((r) => html`<div key=${r.id} class="skeleton h-[92px] rounded-xl"></div>`)}</div>`}
     ${doc.status === 'error' && html`<${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${reload} />`}
     ${doc.status === 'ready' && !lists && html`<div class="flex flex-col gap-3">
-      ${ROLES.filter((r) => !r.group).map((role) => html`<${RoleCard} key=${role.id} role=${role} value=${doc.d.models?.[role.id]}
+      ${roles.map((role) => html`<${RoleCard} key=${role.id} role=${role} value=${doc.d.models?.[role.id]}
         onSaved=${saved} />`)}
-      <${ReadingConsent} d=${doc.d} onSaved=${saved} />
-      <div class="mt-3 flex items-center gap-2">
-        <h3 class="font-medium">${MEDIA.title}</h3>
-        <span class="rounded px-1 border border-line text-[10px] leading-4 text-faint">Later</span>
-      </div>
-      <p class="text-muted text-[13px] -mt-2">${MEDIA.desc}</p>
-      ${ROLES.filter((r) => r.group === 'media').map((role) => html`<${RoleCard} key=${role.id} role=${role} value=${doc.d.models?.[role.id]}
-        onSaved=${saved} />`)}
+      ${tab.id === 'text' && html`<${ReadingConsent} d=${doc.d} onSaved=${saved} />`}
     </div>`}
   </div>`;
 }
@@ -149,11 +160,12 @@ function ReadingConsent({ d, onSaved }) {
   // What is still missing before the switch can keep its promise. One consent
   // covers both readings, so each role it depends on is named on its own.
   const needs = [!visionName && 'vision', !sttName && 'transcription'].filter(Boolean);
+  const audioTab = html`<a href="#/settings/models/audio" class="underline">Audio</a>`;
   const note = needs.length === 2
-    ? html`Needs a vision model above (and a transcription model for audio) — without one, <code class="font-mono text-[11px]">read_media</code> refuses instead of sending.`
+    ? html`Needs a vision model above (and a speech-to-text model on the ${audioTab} tab for audio) — without one, <code class="font-mono text-[11px]">read_media</code> refuses instead of sending.`
     : needs[0] === 'vision'
       ? html`Needs a vision model above — without one, <code class="font-mono text-[11px]">read_media</code> refuses instead of sending.`
-      : html`Needs a transcription model above — without one, <code class="font-mono text-[11px]">read_media</code> refuses audio instead of sending.`;
+      : html`Needs a speech-to-text model on the ${audioTab} tab — without one, <code class="font-mono text-[11px]">read_media</code> refuses audio instead of sending.`;
   return html`<section class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-2.5">
     <div class="flex items-start gap-3">
       <span class="mt-0.5 size-8 shrink-0 rounded-lg bg-raised flex items-center justify-center text-muted"><${Icon} name="file" size=${16} /></span>
@@ -162,7 +174,7 @@ function ReadingConsent({ d, onSaved }) {
         <p class="text-muted text-[13px] mt-0.5">When a thread’s model cannot read an image or hear audio, ${' '}
           <code class="font-mono text-[12px]">read_media</code> sends the file to ${' '}
           ${visionName ? html`<span class="font-mono text-[12px]">${visionName}</span>` : 'the vision model above'} for a description, or to the ${' '}
-          transcription model ${sttName ? html`(<span class="font-mono text-[12px]">${sttName}</span>)` : '(none is set above)'} for a transcript.
+          speech-to-text model ${sttName ? html`(<span class="font-mono text-[12px]">${sttName}</span>)` : html`(none is set; choose one on the <a href="#/settings/models/audio" class="underline">Audio</a> tab)`} for a transcript.
           Off by default. Only a file the model explicitly asks for is sent; each thread caches its answers for itself and never shares them with another thread.</p>
       </div>
       <${Toggle} checked=${on} disabled=${busy} onChange=${save} label="Send files to a model that can read them" />

@@ -162,7 +162,7 @@ func (f *fakeTurns) Run(_ context.Context, convID, provider, model, text string,
 	if !known {
 		// A creation title names the fresh room from its first save —
 		// the send job's Title option mirrors that ordering here.
-		f.rooms.infos = append(f.rooms.infos, drepo.ConversationInfo{ID: convID, AgentID: opts.Agent, ProviderID: provider, ModelID: model, ProjectID: opts.Project, Title: opts.Title})
+		f.rooms.infos = append(f.rooms.infos, drepo.ConversationInfo{ID: convID, AgentID: opts.Agent, ProviderID: provider, ModelID: model, ProjectID: opts.Project, Title: opts.Title, SidekickOf: opts.SidekickOf})
 	}
 	f.rooms.mu.Unlock()
 	f.rooms.add(convID, enum.RoleUser, text)

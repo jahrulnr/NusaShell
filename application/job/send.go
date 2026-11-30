@@ -99,6 +99,12 @@ type SendOptions struct {
 	// Persona is the persona a new room starts on; "" = the default one. An
 	// existing room switches through its own metadata.
 	Persona string
+	// Fusion is the fusion a new room leads; "" = none. The caller already
+	// bound the room's runtime to the fusion's lead.
+	Fusion string
+	// SidekickOf opens the new room as the persistent sidekick of that lead
+	// room. An existing room ignores it.
+	SidekickOf string
 	// Title names the room this send creates — a cross-thread spawn, for
 	// one — instead of the first-message default. An existing room
 	// ignores it.
@@ -493,6 +499,14 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			conv.SetModelID(rt.modelID)
 			if err := conv.SetPersona(j.Opts.Persona); err != nil {
 				return apperror.New(400, "invalid persona", err)
+			}
+			if j.Opts.SidekickOf != "" {
+				if err := conv.SetSidekickOf(j.Opts.SidekickOf); err != nil {
+					return apperror.New(400, "invalid sidekick", err)
+				}
+			}
+			if err := conv.SetFusion(j.Opts.Fusion); err != nil {
+				return apperror.New(400, "invalid fusion", err)
 			}
 			ex.rememberFresh(conv, j.Opts)
 			// An explicit creation title names the room from its first

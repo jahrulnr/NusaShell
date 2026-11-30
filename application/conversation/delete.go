@@ -54,7 +54,7 @@ func (app *ConversationApp) Delete(ctx context.Context, convID string) error {
 		if descriptions != nil {
 			_ = descriptions.Purge(convID)
 		}
-		return nil
+		return app.deleteSidekick(context.WithoutCancel(ctx), convID)
 	case <-ctx.Done():
 		return apperror.New(408, "delete request canceled", ctx.Err())
 	}

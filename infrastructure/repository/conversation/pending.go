@@ -144,6 +144,9 @@ func (r *ConversationRepository) SupersedePendingSelection(ctx context.Context, 
 	if cover.Persona {
 		stored.Persona = nil
 	}
+	if cover.Fusion {
+		stored.Fusion = nil
+	}
 	for _, k := range cover.Options {
 		delete(stored.Options, k)
 	}
@@ -201,6 +204,9 @@ func mergeSelection(stored, next repo.PendingSelection) repo.PendingSelection {
 	}
 	if next.Persona != nil {
 		out.Persona = next.Persona
+	}
+	if next.Fusion != nil {
+		out.Fusion = next.Fusion
 	}
 	if len(next.Options) > 0 {
 		merged := make(map[string]string, len(out.Options)+len(next.Options))

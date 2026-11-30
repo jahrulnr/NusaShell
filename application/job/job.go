@@ -117,6 +117,8 @@ type Deps struct {
 	// Personas resolves the persona each room runs; nil runs every room
 	// without one.
 	Personas drepo.Persona
+	// Fusions resolves the fusion a room leads; nil runs every room alone.
+	Fusions drepo.Fusion
 	// Projects resolves the folders of rooms that belong to a project;
 	// nil means projects are not wired and project bindings are ignored.
 	Projects drepo.Project

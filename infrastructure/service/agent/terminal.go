@@ -119,7 +119,7 @@ func (tm *TerminalManager) Handle(ctx context.Context, method string, params jso
 	}
 }
 
-func (tm *TerminalManager) create(ctx context.Context, raw json.RawMessage, roots []string, notify func(TerminalUpdate)) (any, *acp.RPCError) {
+func (tm *TerminalManager) create(_ context.Context, raw json.RawMessage, roots []string, notify func(TerminalUpdate)) (any, *acp.RPCError) {
 	var req acp.TerminalCreateRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "invalid terminal/create params"}

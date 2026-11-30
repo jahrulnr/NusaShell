@@ -326,49 +326,174 @@ func TestSessionReopensWhenFoldersChange(t *testing.T) {
 }
 
 // Agents read and write files inside their session folders through the
-// client. A regular absolute path outside those folders is anchored at its
-// deepest existing parent, while secret or execution-control files stay
-// refused.
+// client. Every write needs the owner's answer except inside the folders
+// under an active bypass mode — the agent's own permission mode already
+// decided that operation. A regular absolute path outside those folders is
+// anchored at its deepest existing parent, while secret or
+// execution-control files stay refused.
 func TestClientFiles(t *testing.T) {
-	rt, in := setup(t, "fs-demo")
-	rt.opts.Workspace = repoworkspace.NewLocal()
-	allow := func(_ context.Context, req valueobject.ApprovalRequest) (string, error) {
-		opt, _ := req.Option("allow-once")
-		return opt.ID, nil
+	cases := []struct {
+		name      string
+		mode      string
+		legacy    bool
+		approvals []string
+	}{
+		{name: "ask", mode: "ask", approvals: []string{"Write notes/hello.txt", "Write ns-outwrite-probe.txt"}},
+		{name: "bypass", mode: "bypass", approvals: []string{"Write ns-outwrite-probe.txt"}},
+		{name: "legacy bypass", mode: "bypass", legacy: true, approvals: []string{"Write ns-outwrite-probe.txt"}},
+		{name: "Claude bypass", mode: "bypassPermissions", approvals: []string{"Write ns-outwrite-probe.txt"}},
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := rt.Prompt(ctx, in, nil, allow); err != nil {
-		t.Fatal(err)
-	}
-	got := in.Conversation.Last().Content()
-	if got != `read: "line two\n" env-refused: true outside-refused: false outwrite-refused: false` {
-		t.Fatalf("answer = %q", got)
-	}
-	if data, err := os.ReadFile(filepath.Join(in.Workspace, "notes", "hello.txt")); err != nil || string(data) != "line one\nline two\n" {
-		t.Fatalf("file = %q, %v", data, err)
-	}
-	if _, err := os.Stat(filepath.Join(in.Workspace, ".env")); err == nil {
-		t.Fatal(".env must not be written")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rt, in := setup(t, "fs-demo")
+			rt.opts.Workspace = repoworkspace.NewLocal()
+			if tc.legacy {
+				if err := in.Agent.SetEnv(map[string]string{"FAKE_ACP_MODES": "legacy"}); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.mode == "bypassPermissions" {
+				if err := in.Agent.SetEnv(map[string]string{"FAKE_ACP_BYPASS_MODE_ID": tc.mode}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			in.Options = valueobject.ConfigSelections{{ID: "mode", Value: tc.mode}}
+			var approvals []string
+			allow := func(_ context.Context, req valueobject.ApprovalRequest) (string, error) {
+				approvals = append(approvals, req.Title())
+				opt, _ := req.Option("allow-once")
+				return opt.ID, nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := rt.Prompt(ctx, in, nil, allow); err != nil {
+				t.Fatal(err)
+			}
+			got := in.Conversation.Last().Content()
+			if got != `read: "line two\n" env-refused: true outside-refused: false outwrite-refused: false` {
+				t.Fatalf("answer = %q", got)
+			}
+			if data, err := os.ReadFile(filepath.Join(in.Workspace, "notes", "hello.txt")); err != nil || string(data) != "line one\nline two\n" {
+				t.Fatalf("file = %q, %v", data, err)
+			}
+			if !slices.Equal(approvals, tc.approvals) {
+				t.Fatalf("approvals = %v, want %v", approvals, tc.approvals)
+			}
+			approvalParts := 0
+			for _, p := range in.Conversation.Last().Parts() {
+				if p.Kind == entity.MessagePartApproval {
+					approvalParts++
+				}
+			}
+			if approvalParts != len(tc.approvals) {
+				t.Fatalf("transcript approval parts = %d, want %d", approvalParts, len(tc.approvals))
+			}
+			if _, err := os.Stat(filepath.Join(in.Workspace, ".env")); err == nil {
+				t.Fatal(".env must not be written")
+			}
+		})
 	}
 }
 
-// A write with no answer surface is refused rather than written: the
-// approver is nil, the question cancels itself, and the file never lands.
-func TestClientFileWriteRefusedWithoutAnAnswer(t *testing.T) {
+// Under bypass a write inside the session folders does not need a host
+// approval — the agent's own permission mode owns that decision. A write
+// outside them still does, so with no answer surface only the outside write
+// is refused. And once the turn ends the session is idle: a write then is
+// refused outright, because nobody is running whose operation it could be.
+func TestClientFileWriteOutsideNeedsAnAnswer(t *testing.T) {
 	rt, in := setup(t, "fs-demo")
 	rt.opts.Workspace = repoworkspace.NewLocal()
+	in.Options = valueobject.ConfigSelections{{ID: "mode", Value: "bypass"}}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	got := in.Conversation.Last().Content()
-	if !strings.HasPrefix(got, `read: ""`) {
-		t.Fatalf("answer = %q, want the write refused so the read-back is empty", got)
+	if got != `read: "line two\n" env-refused: true outside-refused: false outwrite-refused: true` {
+		t.Fatalf("answer = %q, want the inside write applied and only the outside write refused", got)
 	}
-	if _, err := os.Stat(filepath.Join(in.Workspace, "notes", "hello.txt")); err == nil {
-		t.Fatal("hello.txt was written without anyone allowing it")
+	if data, err := os.ReadFile(filepath.Join(in.Workspace, "notes", "hello.txt")); err != nil || string(data) != "line one\nline two\n" {
+		t.Fatalf("file = %q, %v", data, err)
+	}
+
+	s := rt.sessions[in.Conversation.ID()]
+	h := &handler{runtime: rt, proc: s.proc}
+	idle := filepath.Join(in.Workspace, "notes", "idle.txt")
+	params, err := json.Marshal(map[string]any{"sessionId": in.Conversation.AgentSession(), "path": idle, "content": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, rpcErr := h.file(ctx, "fs/write_text_file", params); rpcErr == nil {
+		t.Fatal("a write with no active turn must be refused")
+	}
+	if _, err := os.Stat(idle); !os.IsNotExist(err) {
+		t.Fatalf("the idle write reached the disk: %v", err)
+	}
+
+	// A turn that just ended is no surface either: the write arriving as
+	// the prompt winds down is refused the same way.
+	turnCtx, stop := context.WithCancel(ctx)
+	stop()
+	s.mu.Lock()
+	s.turn = newTurnSink(turnCtx, nil, nil)
+	s.mu.Unlock()
+	if _, rpcErr := h.file(ctx, "fs/write_text_file", params); rpcErr == nil {
+		t.Fatal("a write on a finished turn must be refused")
+	}
+	if _, err := os.Stat(idle); !os.IsNotExist(err) {
+		t.Fatalf("the finished turn's write reached the disk: %v", err)
+	}
+}
+
+// Without bypass every write needs the owner's answer, inside the session
+// folders included: with no answer surface the inside write never lands,
+// exactly like the outside one.
+func TestClientFileWriteInAskNeedsAnAnswer(t *testing.T) {
+	rt, in := setup(t, "fs-demo")
+	rt.opts.Workspace = repoworkspace.NewLocal()
+	in.Options = valueobject.ConfigSelections{{ID: "mode", Value: "ask"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := in.Conversation.Last().Content()
+	if got != `read: "" env-refused: true outside-refused: false outwrite-refused: true` {
+		t.Fatalf("answer = %q, want every write refused", got)
+	}
+	if _, err := os.Stat(filepath.Join(in.Workspace, "notes", "hello.txt")); !os.IsNotExist(err) {
+		t.Fatalf("hello.txt was written without anyone allowing it: %v", err)
+	}
+}
+
+// Bypass skips only the client's synthetic write approval inside the
+// session folders. The agent's own permission requests still reach the
+// owner, and their answers persist on the transcript.
+func TestExplicitPermissionStillReachesApproverInBypass(t *testing.T) {
+	rt, in := setup(t, "please inspect")
+	in.Options = valueobject.ConfigSelections{{ID: "mode", Value: "bypass"}}
+	var asked []valueobject.ApprovalRequest
+	approve := func(_ context.Context, req valueobject.ApprovalRequest) (string, error) {
+		asked = append(asked, req)
+		opt, _ := req.Option("allow-once")
+		return opt.ID, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := rt.Prompt(ctx, in, nil, approve); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || asked[0].CallID() != "fake-tool-1" {
+		t.Fatalf("approval requests = %+v, want the agent's own fake-tool-1 request", asked)
+	}
+	approvalParts := 0
+	for _, p := range in.Conversation.Last().Parts() {
+		if p.Kind == entity.MessagePartApproval {
+			approvalParts++
+		}
+	}
+	if approvalParts != 1 {
+		t.Fatalf("transcript approval parts = %d, want 1", approvalParts)
 	}
 }
 

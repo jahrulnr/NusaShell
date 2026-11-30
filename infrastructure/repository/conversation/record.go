@@ -21,6 +21,8 @@ type metaRecord struct {
 	Effort         string                       `json:"effort,omitempty"`
 	Upstream       string                       `json:"upstream,omitempty"`
 	PersonaID      string                       `json:"personaId,omitempty"`
+	FusionID       string                       `json:"fusionId,omitempty"`
+	SidekickOf     string                       `json:"sidekickOf,omitempty"`
 	Workspace      string                       `json:"workspace,omitempty"`
 	Environment    string                       `json:"environment"`
 	AgentID        string                       `json:"agentId,omitempty"`
@@ -68,6 +70,8 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		Effort:       conv.Effort().String(),
 		Upstream:     conv.Upstream(),
 		PersonaID:    personaRecord(conv.PersonaID()),
+		FusionID:     conv.FusionID(),
+		SidekickOf:   conv.SidekickOf(),
 		Workspace:    conv.Workspace(),
 		Environment:  conv.Environment().String(),
 		AgentID:      conv.AgentID(),

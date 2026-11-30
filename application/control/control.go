@@ -106,6 +106,10 @@ type App struct {
 	// personas are the ones a spawned thread may run; nil refuses a named
 	// persona instead of ignoring it.
 	personas drepo.Persona
+	// fusions and sidekicks let a fusion's lead hand work to its sidekick;
+	// nil answers that fusions are unavailable.
+	fusions   drepo.Fusion
+	sidekicks Sidekicks
 
 	mu       sync.Mutex
 	reported map[string]time.Time // the last report of each thread

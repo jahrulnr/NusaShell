@@ -53,6 +53,41 @@ func TestEnqueueRecordsAnAcceptedRelayBeforeItsTurn(t *testing.T) {
 	}
 }
 
+// Another thread's prompt with no relay head — a fusion lead's handoff — is
+// still a queued conversation send to an existing room: its line is written at
+// accept as another thread's words, and the turn runs on it instead of
+// refusing for want of a record.
+func TestEnqueuedConversationSendWithoutRelayRuns(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "c_side", "gw1", "m1", "first handoff", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Enqueue(ctx, "c_side", "", "", "next handoff", nil, appjob.SendOptions{
+		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows := userRowsWithText(t, app, "c_side", "next handoff")
+	if len(rows) != 1 {
+		t.Fatalf("the handoff has %d lines, want one", len(rows))
+	}
+	if rows[0].UserType() != enum.LLMUserTypeRelay || rows[0].Relay().ID != "" || rows[0].Editable() {
+		t.Fatalf("the handoff reads as %s (relay %q, editable %v); want another thread's words with no relay head",
+			rows[0].UserType(), rows[0].Relay().ID, rows[0].Editable())
+	}
+	// The turn runs on that line: the room answers after it.
+	waitFor(t, "the queued handoff's turn", func() bool {
+		conv, err := app.deps.Convs.Load(ctx, "c_side")
+		if err != nil {
+			return false
+		}
+		msgs := conv.Messages()
+		return len(msgs) > 0 && msgs[len(msgs)-1].Role() == enum.RoleAssistant &&
+			len(userRowsWithText(t, app, "c_side", "next handoff")) == 1
+	})
+}
+
 // A recorded relay an agent turn could not consume rides the next turn through
 // the same accept path: the text reaches the agent, and the room keeps one line.
 func TestRecordedRelayReachesTheNextAgentTurn(t *testing.T) {

@@ -72,12 +72,16 @@ type Launch struct {
 // For lists the servers an agent gets in a thread.
 func (l Launch) For(convID string) []dservice.MCPServer {
 	out := make([]dservice.MCPServer, 0, len(l.Servers))
-	tok := l.Grants.Token(convID)
 	for _, name := range l.Servers {
-		out = append(out, dservice.MCPServer{
-			Name: name, Command: l.Exec, Args: []string{"mcp", "run", name},
-			Env: map[string]string{EnvURL: l.URL, EnvToken: tok},
-		})
+		out = append(out, l.Server(convID, name))
 	}
 	return out
+}
+
+// Server is how an agent in a thread starts one built-in server.
+func (l Launch) Server(convID, name string) dservice.MCPServer {
+	return dservice.MCPServer{
+		Name: name, Command: l.Exec, Args: []string{"mcp", "run", name},
+		Env: map[string]string{EnvURL: l.URL, EnvToken: l.Grants.Token(convID)},
+	}
 }

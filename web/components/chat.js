@@ -140,6 +140,7 @@ export function ChatView({ id }) {
   <div class="flex-1 flex flex-col h-full min-w-0">
     <${Header} room=${r} browser=${browser} pane=${pane} setPane=${setPane} />
     ${isBossRoom({ id: r.id, ...r.info }) && html`<${BossStrip} room=${r} />`}
+    ${r.info?.sidekickOf && html`<${SidekickStrip} room=${r} />`}
     ${r.infoStatus === 'error' && html`<div class="px-4 pt-3"><${ErrorBlock} title="Could not load thread details" message=${r.infoError} onRetry=${() => openRoom(r.id)} /></div>`}
     <div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto">
       <div class="mx-auto w-full max-w-3xl px-4 sm:px-6">
@@ -159,6 +160,18 @@ export function ChatView({ id }) {
     </div>
   </div>
   <${SidePane} room=${r} browser=${browser} pane=${pane} setPane=${setPane} />
+  </div>`;
+}
+
+// SidekickStrip marks a fusion's sidekick thread: it is reached from its
+// lead, stays out of the thread list, and what the owner types here goes to
+// the sidekick directly — the lead does not see it.
+function SidekickStrip({ room: r }) {
+  const lead = r.info.sidekickOf;
+  return html`<div class="flex items-center gap-2 px-3 sm:px-4 h-9 border-b border-line bg-raised text-[12px] shrink-0">
+    <${Icon} name="link" size=${13} class="text-accent shrink-0" />
+    <span class="flex-1 min-w-0 truncate text-muted">Fusion sidekick. Its lead hands it work here; a message you type goes to the sidekick only.</span>
+    <a href=${'#/c/' + encodeURIComponent(lead)} class="shrink-0 text-accent hover:underline">Back to the lead</a>
   </div>`;
 }
 

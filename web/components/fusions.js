@@ -1,0 +1,234 @@
+// Settings → Fusions: a lead and a sidekick paired in one thread. The lead
+// is the runtime the owner talks to; it plans, reviews, and hands the
+// hands-on work to one persistent sidekick through NusaShell's fusion tools.
+// Each side is an agent (ACP) or a provider model (API), so any of the four
+// pairings works. A thread picks a fusion in the composer's model picker.
+import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
+import { useStore, toast, askConfirm } from '../lib/store.js';
+import { api, errorText } from '../lib/api.js';
+import { loadFusions, navigate } from '../lib/chat.js';
+import { Icon } from './icons.js';
+import { cx, Button, Select, ErrorBlock, Spinner } from './ui.js';
+import { ModelPicker, sideLabel } from './pickers.js';
+
+const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const cap = (s) => s[0].toUpperCase() + s.slice(1);
+const kindOf = (side) => (side?.agentId ? 'ACP' : side?.providerId ? 'API' : '');
+
+// sideMissing says when a side names an agent or a model the lists no longer
+// hold — only once the lists have answered, never while they load.
+function sideMissing(s, side) {
+  if (side?.agentId) return s.agents.status === 'ready' && !s.agents.items.some((a) => a.id === side.agentId);
+  if (side?.providerId) {
+    return s.providers.status === 'ready' && !s.providers.items.find((p) => p.id === side.providerId)?.models.some((m) => m.id === side.modelId);
+  }
+  return false;
+}
+
+function SideChip({ role, side }) {
+  const s = useStore();
+  const missing = sideMissing(s, side);
+  return html`<span class="flex items-center gap-1.5 min-w-0 text-[12px]">
+    <span class="shrink-0 text-faint w-14">${role}</span>
+    <span class="shrink-0 rounded px-1 border border-line text-[10px] leading-4 text-faint">${kindOf(side)}</span>
+    <span class=${cx('truncate', missing ? 'text-warn' : 'text-fg')}>${sideLabel(s, side)}${missing ? ' (not found)' : ''}</span>
+  </span>`;
+}
+
+export function Fusions({ arg }) {
+  const s = useStore();
+  const fs = s.fusions;
+  useEffect(() => { loadFusions(); }, []);
+  if (arg) {
+    const editing = arg === 'new' ? null : fs.items.find((f) => f.id === arg);
+    if (arg !== 'new' && !editing) {
+      if (fs.status === 'loading') return html`<div class="flex items-center gap-2 text-muted"><${Spinner} /> Loading…</div>`;
+      return html`<div>
+        <${BackLink} />
+        <${ErrorBlock} title="Fusion not found" message=${`No fusion named “${arg}”. It may have been deleted.`} />
+      </div>`;
+    }
+    return html`<${FusionEditor} key=${arg + ':' + (editing?.updatedAt || '')} fusion=${editing} />`;
+  }
+  return html`<div>
+    <div class="flex items-end justify-between gap-4 mb-4">
+      <div>
+        <h2 class="text-[17px] font-semibold">Fusions</h2>
+        <p class="text-muted text-[13px] mt-0.5">Two runtimes in one thread. The lead talks to you, plans, and reviews; one persistent sidekick does the hands-on work it hands off. Pick a fusion in a thread's model picker.</p>
+      </div>
+      <${Button} kind="primary" class="shrink-0" onClick=${() => navigate('#/settings/fusions/new')}><${Icon} name="plus" size=${14} /> New</${Button}>
+    </div>
+    ${fs.status === 'loading' && !fs.items.length && html`<div class="flex flex-col gap-2">${[1, 2].map((i) => html`<div key=${i} class="skeleton h-[88px] rounded-xl"></div>`)}</div>`}
+    ${fs.status === 'error' && html`<${ErrorBlock} title="Could not load fusions" message=${fs.error} onRetry=${loadFusions} />`}
+    ${fs.status === 'ready' && !fs.items.length && html`<div class="rounded-xl border border-dashed border-line px-5 py-8 text-center">
+      <span class="mx-auto mb-3 size-10 rounded-xl bg-raised flex items-center justify-center text-accent"><${Icon} name="link" size=${20} /></span>
+      <p class="font-medium">No fusions yet</p>
+      <p class="text-muted text-[13px] mt-1 max-w-md mx-auto">Pair a strong model as the lead with a cheaper one as the sidekick. The lead keeps the plan and the review; the sidekick implements, builds, and tests. Agents and API models mix freely.</p>
+      <${Button} class="mt-4" kind="primary" onClick=${() => navigate('#/settings/fusions/new')}>Create a fusion</${Button}>
+    </div>`}
+    <div class="flex flex-col gap-2">
+      ${fs.items.map((f) => html`<a key=${f.id} href=${'#/settings/fusions/' + encodeURIComponent(f.id)}
+        class="rounded-xl border border-line bg-panel hover:bg-hover px-3.5 py-3 flex items-start gap-3 min-w-0">
+        <span class="shrink-0 size-9 inline-flex items-center justify-center rounded-lg bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-accent">
+          <${Icon} name="link" size=${18} />
+        </span>
+        <span class="flex-1 min-w-0 flex flex-col gap-1">
+          <span class="font-medium truncate">${f.name}</span>
+          ${f.description && html`<span class="text-xs text-muted line-clamp-2">${f.description}</span>`}
+          <${SideChip} role="Lead" side=${f.lead} />
+          <${SideChip} role="Sidekick" side=${f.sidekick} />
+        </span>
+        <${Icon} name="chevronRight" size=${15} class="text-faint mt-1 shrink-0" />
+      </a>`)}
+    </div>
+  </div>`;
+}
+
+function BackLink() {
+  return html`<a href="#/settings/fusions" class="inline-flex items-center gap-1 mb-4 text-[13px] text-muted hover:text-fg">
+    <${Icon} name="chevronLeft" size=${14} /> Fusions
+  </a>`;
+}
+
+const inputCls = 'h-9 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
+
+// pickerValue is a side in the model picker's own shape.
+const pickerValue = (side) => (side.agentId ? { runtime: 'agent', agentId: side.agentId, modelId: side.modelId }
+  : side.providerId ? { runtime: 'harness', providerId: side.providerId, modelId: side.modelId } : { runtime: '' });
+// fromPicker is the picker's answer as a side.
+const fromPicker = (v) => (v.runtime === 'agent' ? { agentId: v.agentId, providerId: '', modelId: v.modelId || '' }
+  : { agentId: '', providerId: v.providerId, modelId: v.modelId });
+
+// SideCard picks one side of the pair, with what that side does.
+function SideCard({ title, desc, side, onPick, children }) {
+  const s = useStore();
+  const set = !!(side.agentId || (side.providerId && side.modelId));
+  const missing = set && sideMissing(s, side);
+  return html`<div class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
+    <div>
+      <div class="flex items-center gap-2">
+        <span class="text-[13px] font-medium">${title}</span>
+        ${set && html`<span class="rounded px-1 border border-line text-[10px] leading-4 text-faint">${kindOf(side)}</span>`}
+      </div>
+      <p class="text-xs text-muted mt-0.5">${desc}</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <div class="rounded-lg border border-line bg-raised min-w-0 max-w-full">
+        <${ModelPicker} simple placement="bottom-start" value=${pickerValue(side)} onPick=${(v) => onPick(fromPicker(v))} />
+      </div>
+      ${!set && html`<span class="text-xs text-warn">Required</span>`}
+      ${missing && html`<span class="text-xs text-warn">Not found any more — pick another.</span>`}
+    </div>
+    ${children}
+  </div>`;
+}
+
+// FusionEditor edits one fusion on its own page. Nothing is stored until
+// Save; an edit reaches every thread on the fusion from its next turn.
+function FusionEditor({ fusion }) {
+  const s = useStore();
+  const isNew = !fusion;
+  const [f, setF] = useState(() => ({
+    name: fusion?.name || '',
+    description: fusion?.description || '',
+    lead: { agentId: '', providerId: '', modelId: '', ...(fusion?.lead || {}) },
+    sidekick: { agentId: '', providerId: '', modelId: '', ...(fusion?.sidekick || {}) },
+    sidekickEffort: fusion?.sidekickEffort || '',
+  }));
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const set = (patch) => setF((x) => ({ ...x, ...patch }));
+  const complete = (side) => !!(side.agentId || (side.providerId && side.modelId));
+  const dirty = isNew || JSON.stringify({ name: fusion.name, description: fusion.description, lead: { agentId: '', providerId: '', modelId: '', ...fusion.lead },
+    sidekick: { agentId: '', providerId: '', modelId: '', ...fusion.sidekick }, sidekickEffort: fusion.sidekickEffort || '' }) !== JSON.stringify(f);
+  const sideModel = f.sidekick.providerId && s.providers.items.find((p) => p.id === f.sidekick.providerId)?.models.find((m) => m.id === f.sidekick.modelId);
+  const efforts = sideModel?.supportedEfforts?.length ? sideModel.supportedEfforts : EFFORTS;
+  const pairing = complete(f.lead) && complete(f.sidekick) ? `${kindOf(f.lead)} lead · ${kindOf(f.sidekick)} sidekick` : '';
+
+  const save = async (e) => {
+    e?.preventDefault();
+    if (!f.name.trim()) { setError('Give the fusion a name.'); return; }
+    if (!complete(f.lead) || !complete(f.sidekick)) { setError('Pick both a lead and a sidekick.'); return; }
+    setBusy('save');
+    setError('');
+    try {
+      const body = { ...f, sidekickEffort: f.sidekick.agentId ? '' : f.sidekickEffort, ...(fusion ? { updatedAt: fusion.updatedAt } : {}) };
+      const v = isNew ? await api.createFusion(body) : await api.saveFusion(fusion.id, body);
+      await loadFusions();
+      toast(isNew ? `${v.name} created. Pick it in a thread's model picker.` : `${v.name} saved.`);
+      navigate('#/settings/fusions');
+    } catch (err) { setError(errorText(err)); }
+    setBusy('');
+  };
+  const remove = async () => {
+    if (!await askConfirm({ title: `Delete ${fusion.name}?`, body: 'Threads on this fusion keep running on its lead alone from their next turn. Their sidekick threads stay until the thread is deleted.', confirm: 'Delete', danger: true })) return;
+    setBusy('delete');
+    try {
+      await api.deleteFusion(fusion.id);
+      await loadFusions();
+      toast(`${fusion.name} deleted.`);
+      navigate('#/settings/fusions');
+    } catch (err) { setError(errorText(err)); setBusy(''); }
+  };
+
+  return html`<form noValidate onSubmit=${save} class="pb-24 sm:pb-0">
+    <${BackLink} />
+    <div class="flex items-center gap-3 mb-6">
+      <span class="shrink-0 size-9 inline-flex items-center justify-center rounded-lg bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-accent">
+        <${Icon} name="link" size=${18} />
+      </span>
+      <div class="min-w-0">
+        <h2 class="text-[17px] font-semibold truncate">${f.name.trim() || (isNew ? 'New fusion' : fusion.name)}</h2>
+        <p class="text-xs text-muted">${pairing || 'Lead and sidekick'}</p>
+      </div>
+    </div>
+
+    <div class="flex flex-col gap-5">
+      <div class="grid sm:grid-cols-[1fr_1.4fr] gap-5">
+        <label class="flex flex-col gap-1.5">
+          <span class="text-[13px] font-medium">Name</span>
+          <input class=${inputCls} value=${f.name} maxLength=${40} placeholder="e.g. Opus + Codex" onInput=${(e) => set({ name: e.target.value })} />
+        </label>
+        <label class="flex flex-col gap-1.5">
+          <span class="text-[13px] font-medium">Description</span>
+          <input class=${inputCls} value=${f.description} maxLength=${160} placeholder="What the pair is for" onInput=${(e) => set({ description: e.target.value })} />
+          <span class="text-xs text-faint">One line the model picker shows.</span>
+        </label>
+      </div>
+
+      <${SideCard} title="Lead" side=${f.lead} onPick=${(v) => set({ lead: v })}
+        desc="Talks to you. Owns the plan, the decisions, the review, and anything that needs your authority — commits, pushes, secrets. Pick the strongest model you trust." />
+
+      <div class="flex items-center gap-2 -my-2 px-4 text-xs text-faint">
+        <${Icon} name="arrowUp" size=${12} class="rotate-180" /> briefs go down, reports come back up
+      </div>
+
+      <${SideCard} title="Sidekick" side=${f.sidekick} onPick=${(v) => set({ sidekick: v, sidekickEffort: v.agentId ? '' : f.sidekickEffort })}
+        desc="Does the hands-on work the lead hands it: implementation, builds, tests, verification. It keeps its context across handoffs, works in the same folders, and never talks to you. A cheaper, fast model fits.">
+        ${f.sidekick.providerId && html`<label class="flex flex-col gap-1 min-w-0 sm:w-56 border-t border-line pt-3">
+          <span class="text-xs text-muted">Reasoning effort</span>
+          <${Select} dense label="Sidekick reasoning effort" class="w-full" value=${f.sidekickEffort}
+            options=${[{ value: '', text: 'Model default' }, ...efforts.map((e) => ({ value: e, text: cap(e) }))]}
+            onChange=${(v) => set({ sidekickEffort: v })} />
+        </label>`}
+        ${f.sidekick.agentId && html`<p class="text-xs text-faint border-t border-line pt-3">An agent sidekick keeps its own session options (mode, effort). Change them in its thread once it opens.</p>`}
+      </${SideCard}>
+
+      <div class="rounded-xl bg-raised px-4 py-3 text-xs text-muted flex flex-col gap-1">
+        <span class="font-medium text-fg text-[12px]">How a fusion thread runs</span>
+        <span>The lead gets the <code class="font-mono">sidekick</code>, <code class="font-mono">sidekick_wait</code>, and <code class="font-mono">sidekick_stop</code> tools — an agent lead through NusaShell's <code class="font-mono">fusion</code> MCP server, attached only while the thread runs this fusion.</span>
+        <span>The first handoff opens the sidekick thread; later ones continue it. You can open it from the model picker; it stays out of the thread list.</span>
+        <span>A permission the sidekick asks for waits in the sidekick thread — the lead tells you when one does.</span>
+      </div>
+
+      ${error && html`<p role="alert" class="text-[13px] text-bad">${error}</p>`}
+    </div>
+
+    <div class="fixed sm:static inset-x-0 bottom-0 z-10 mt-6 flex items-center gap-2 px-4 sm:px-0 py-3 sm:py-0 border-t sm:border-0 border-line bg-bg sm:bg-transparent pb-[max(12px,env(safe-area-inset-bottom))] sm:pb-0">
+      ${!isNew && html`<${Button} kind="danger" busy=${busy === 'delete'} disabled=${!!busy} onClick=${remove}>Delete</${Button}>`}
+      <span class="flex-1"></span>
+      <${Button} onClick=${() => navigate('#/settings/fusions')} disabled=${!!busy}>Cancel</${Button}>
+      <${Button} kind="primary" type="submit" busy=${busy === 'save'} disabled=${!!busy || !dirty}>${isNew ? 'Create' : 'Save'}</${Button}>
+    </div>
+  </form>`;
+}

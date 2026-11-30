@@ -438,6 +438,27 @@ export function ConfirmHost() {
 
 // Checkbox is a labelled yes-or-no in a line of text, drawn here rather than
 // by the browser.
+// Tabs is a page's tab bar. Each tab is a link to its own route, so Back and
+// a shared link land on the same tab; a narrow screen scrolls the bar
+// sideways instead of wrapping it.
+export function Tabs({ label, tabs, current, class: cls = '' }) {
+  return html`<div role="tablist" aria-label=${label} class=${cx('page-tabs flex gap-1 border-b border-line overflow-x-auto', cls)}>
+    ${tabs.map((t) => html`<a key=${t.id} href=${t.href} role="tab" aria-selected=${t.id === current}
+      class=${cx('inline-flex items-center gap-1.5 shrink-0 h-9 px-2.5 -mb-px border-b-2 text-[13px] whitespace-nowrap',
+        t.id === current ? 'border-accent text-fg font-medium' : 'border-transparent text-muted hover:text-fg')}>
+      ${t.icon && html`<${Icon} name=${t.icon} size=${14} />`}${t.label}</a>`)}
+  </div>`;
+}
+
+// TabIntro opens a tab under its page's heading: what the tab holds, and its
+// one action. The tab already names it, so it carries no title of its own.
+export function TabIntro({ desc, action }) {
+  return html`<div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-4">
+    <p class="text-muted text-[13px] min-w-0">${desc}</p>
+    ${action && html`<div class="shrink-0">${action}</div>`}
+  </div>`;
+}
+
 export function Checkbox({ checked, onChange, children, class: cls = '' }) {
   return html`<button type="button" role="checkbox" aria-checked=${checked} onClick=${() => onChange(!checked)}
     class=${cx('inline-flex items-center gap-1.5 text-left', cls)}>

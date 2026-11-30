@@ -16,6 +16,7 @@ export const state = {
   providers: { items: [], status: 'loading', error: null },
   agents: { items: [], status: 'loading', error: null },
   personas: { items: [], status: 'loading', error: null },
+  fusions: { items: [], status: 'loading', error: null },
   projects: { items: [], status: 'loading', error: null },
   // projectThreads: project id → its threads, fetched when the project
   // has more than the main list paged in.

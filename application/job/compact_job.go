@@ -107,6 +107,9 @@ type Annotate struct {
 	// Persona switches the room's persona; the caller already checked that
 	// it exists.
 	Persona *string
+	// Fusion makes the room the lead of a fusion ("" = none); the caller
+	// already checked that it exists and set Runtime to its lead.
+	Fusion *string
 }
 
 // RuntimeBinding is the picker's selection applied to a room on its own,
@@ -261,6 +264,11 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 				return apperror.New(400, "invalid persona", err)
 			}
 		}
+		if j.Fusion != nil {
+			if err := conv.SetFusion(*j.Fusion); err != nil {
+				return apperror.New(400, "invalid fusion", err)
+			}
+		}
 		// The explicit pick just became the room's value NOW — any parked
 		// older generation of the same fields is superseded by it, and only
 		// those fields drop without notice. Everything else stays parked:
@@ -270,12 +278,13 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 			Effort:   j.Effort != nil,
 			Upstream: j.Upstream != nil,
 			Persona:  j.Persona != nil,
+			Fusion:   j.Fusion != nil,
 			Options:  optionKeys(j.AgentOptions),
 		}
 		// A write that supersedes a parked pick is refused before it saves when
 		// that pick cannot be read: the save would land, and the unreadable
 		// generation would survive it unseen.
-		if cover.Runtime || cover.Effort || cover.Upstream || cover.Persona || len(cover.Options) > 0 {
+		if cover.Runtime || cover.Effort || cover.Upstream || cover.Persona || cover.Fusion || len(cover.Options) > 0 {
 			if _, _, err := d.Convs.PendingSelection(ctx, conv.ID()); err != nil {
 				return apperror.New(500, "the room's waiting pick cannot be read, so nothing was saved", err)
 			}

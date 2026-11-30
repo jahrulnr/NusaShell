@@ -47,6 +47,15 @@ func (app *ConversationApp) Info(ctx context.Context, id string) (drepo.Conversa
 		info.ModelID = active.ModelID
 	}
 	info.BindingStatus, info.BindingFallback = status, fallback
+	if info.FusionID != "" {
+		side, ok, err := app.Sidekick(ctx, id)
+		if err != nil {
+			return info, err
+		}
+		if ok {
+			info.SidekickID = side.ID
+		}
+	}
 	return info, nil
 }
 
@@ -100,7 +109,9 @@ func (app *ConversationApp) CanCompact(ctx context.Context, id string) (bool, er
 	return conv.CanManualCompact(deps.Config.CompactKeepTail), nil
 }
 
-// List returns conversation projections ordered by recent activity.
+// List returns conversation projections ordered by recent activity. A
+// fusion's sidekick room is not one of the owner's threads: it is reached
+// through its lead, so it is not listed.
 func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo, error) {
 	app.refreshConfig()
 	deps := app.depsSnapshot()
@@ -108,6 +119,7 @@ func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo,
 	if err != nil {
 		return nil, err
 	}
+	rows = slices.DeleteFunc(rows, func(r drepo.ConversationInfo) bool { return r.SidekickOf != "" })
 	if err := app.decorateBindingHealth(ctx, deps, rows); err != nil {
 		return nil, err
 	}
@@ -214,6 +226,10 @@ type Annotation struct {
 	// ride it — effort and upstream for a provider model, session options for
 	// an agent — unless the same annotation names its own.
 	Persona *string
+	// Fusion makes the room the lead of a fusion ("" = none). It brings the
+	// fusion's lead as the room's runtime; a runtime pick that names no
+	// fusion takes the room out of the one it leads.
+	Fusion *string
 }
 
 // RuntimeBinding is the picker's selection. It is the job's type: the
@@ -235,12 +251,21 @@ func (app *ConversationApp) Annotate(ctx context.Context, convID string, a Annot
 			return false, err
 		}
 	}
+	if a.Fusion != nil {
+		if a, err = app.withFusion(ctx, a); err != nil {
+			return false, err
+		}
+	} else if a.Runtime != nil {
+		// The picker chose a plain runtime: the room leaves its fusion.
+		none := ""
+		a.Fusion = &none
+	}
 	if sel, ok := pickOf(a); ok && app.running(convID) {
 		if err := app.parkSelection(ctx, convID, a, sel); err != nil {
 			return false, err
 		}
 		parked = true
-		a.Runtime, a.Effort, a.Upstream, a.AgentOptions, a.Persona = nil, nil, nil, nil, nil
+		a.Runtime, a.Effort, a.Upstream, a.AgentOptions, a.Persona, a.Fusion = nil, nil, nil, nil, nil, nil
 		if a.nothingElse() {
 			return true, nil
 		}
@@ -248,7 +273,7 @@ func (app *ConversationApp) Annotate(ctx context.Context, convID string, a Annot
 	res := make(chan error, 1)
 	j := &appjob.Annotate{Ctx: ctx, Title: a.Title, IfTitle: a.IfTitle, ProjectID: a.ProjectID, FromProjectID: a.FromProjectID, Pinned: a.Pinned, MemoryOff: a.MemoryOff,
 		Label: a.Label, Routing: a.Routing, ResetRouting: a.ResetRouting, AgentOptions: a.AgentOptions, Runtime: a.Runtime,
-		Effort: a.Effort, Upstream: a.Upstream, Persona: a.Persona}
+		Effort: a.Effort, Upstream: a.Upstream, Persona: a.Persona, Fusion: a.Fusion}
 	j.Result = res
 	app.post(convID, j)
 	select {
@@ -266,7 +291,7 @@ func (app *ConversationApp) Annotate(ctx context.Context, convID string, a Annot
 // pickOf answers the part of an annotation that waits for the next turn, if it
 // carries one.
 func pickOf(a Annotation) (drepo.PendingSelection, bool) {
-	if a.Runtime == nil && a.Effort == nil && a.Upstream == nil && len(a.AgentOptions) == 0 && a.Persona == nil {
+	if a.Runtime == nil && a.Effort == nil && a.Upstream == nil && len(a.AgentOptions) == 0 && a.Persona == nil && a.Fusion == nil {
 		return drepo.PendingSelection{}, false
 	}
 	sel := drepo.PendingSelection{}
@@ -292,7 +317,45 @@ func pickOf(a Annotation) (drepo.PendingSelection, bool) {
 		persona := *a.Persona
 		sel.Persona = &persona
 	}
+	if a.Fusion != nil {
+		fusion := *a.Fusion
+		sel.Fusion = &fusion
+	}
 	return sel, true
+}
+
+// withFusion checks the fusion an annotation makes the room lead and binds
+// the room to the fusion's lead: the lead is the runtime the owner talks
+// to. "" takes the room out of its fusion and keeps its runtime. A lead
+// that is gone refuses the pick, since the room would run something the
+// owner did not choose.
+func (app *ConversationApp) withFusion(ctx context.Context, a Annotation) (Annotation, error) {
+	id := strings.TrimSpace(*a.Fusion)
+	a.Fusion = &id
+	if id == "" {
+		return a, nil
+	}
+	deps := app.depsSnapshot()
+	if deps.Fusions == nil {
+		return a, apperror.New(503, "fusions are unavailable", nil)
+	}
+	f, err := deps.Fusions.Get(ctx, id)
+	if err != nil {
+		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+			return a, apperror.New(400, "unknown fusion", err)
+		}
+		return a, err
+	}
+	scratch, err := aggregate.NewConversation("")
+	if err != nil {
+		return a, err
+	}
+	lead := f.Lead()
+	if err := appjob.BindRuntime(ctx, deps, scratch, lead); err != nil {
+		return a, err
+	}
+	a.Runtime = &lead
+	return a, nil
 }
 
 // withPersona checks the persona an annotation switches to and brings the

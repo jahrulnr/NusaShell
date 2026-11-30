@@ -404,13 +404,18 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	browsers.UseInstaller(browserMgr)
 	browsers.UseHistory(repobrowserhistory.New(eng.db))
 	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo)
-	catalogs := []deliverymcp.Catalog{deliverymcp.Conversation(control), deliverymcp.Browser(browsers), deliverymcp.Memory(eng.memory)}
+	control.UseFusions(eng.fusionRepo, eng.conversations)
+	catalogs := []deliverymcp.Catalog{deliverymcp.Conversation(control), deliverymcp.Browser(browsers), deliverymcp.Memory(eng.memory), deliverymcp.Fusion(control)}
 	mcpPool := toolmcp.NewPool()
 	closeMCPPool := sync.OnceFunc(func() { mcpPool.Close() })
 	defer closeMCPPool()
+	// serverNames are the built-in servers every agent session gets; the
+	// fusion server joins only a thread that leads a fusion.
 	serverNames := make([]string, 0, len(catalogs))
 	for _, cat := range catalogs {
-		serverNames = append(serverNames, cat.Name)
+		if cat.Name != deliverymcp.FusionServer {
+			serverNames = append(serverNames, cat.Name)
+		}
 		prefix := ""
 		if cat.Name == "conversation" || cat.Name == "memory" {
 			prefix = cat.Name + "_"
@@ -448,6 +453,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		var out []dservice.MCPServer
 		if launch.Exec != "" {
 			out = launch.For(convID)
+			// The fusion server is attached while the thread leads a fusion
+			// and detached once it does not: a changed server list reopens
+			// the agent's session with the new set.
+			if info, err := eng.conversations.Info(context.Background(), convID); err == nil && info.FusionID != "" {
+				out = append(out, launch.Server(convID, deliverymcp.FusionServer))
+			}
 		}
 		return append(out, mcpServers.ForAgents(context.Background())...)
 	})
@@ -637,6 +648,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Boss:               boss,
 		Profile:            eng.profile,
 		Personas:           eng.personas,
+		Fusions:            eng.fusions,
 		Browser:            browsers,
 		BrowserWS:          wsdelivery.NewBrowserHandler(browsers, authorities).Serve,
 		TerminalWS:         terminals.Serve,

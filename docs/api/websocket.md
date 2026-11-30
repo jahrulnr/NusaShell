@@ -137,6 +137,11 @@ Common envelope fields:
   switch with `PATCH /api/conversations/{id}` `{personaId}`. The persona's
   suggested model is not applied here — the turn runs the model the payload
   names, which a client picking a persona sets to that suggestion.
+- `payload.fusionId` — optional, new rooms only: the fusion the room leads.
+  The turn runs the runtime the payload names, which a client picking a
+  fusion sets to the fusion's lead; the room then gets the sidekick tools.
+  Existing rooms join or leave a fusion with `PATCH /api/conversations/{id}`
+  `{fusionId}`.
 - `payload.projectId` — optional, new rooms only: opens the room inside that
   project (`400` for an unknown id). A room in a project works in the
   project's primary folder; agents also get its other folders. Existing

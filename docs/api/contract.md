@@ -897,6 +897,16 @@ A restart that leaves `finishReason: interrupted` shows `interrupted` on the lis
 
 `conversation_spawn` takes `persona`, an id or a name from `conversation_personas`. The new thread runs that persona; without it, the thread runs Default. The runtime comes from the first of these that is set: `agent`, or `provider` with `model`; the model the persona brings, with its effort and upstream or its agent session options; or the caller's own runtime. An unknown persona is `400`, and its detail lists the personas that exist. `conversation_personas` lists `id`, `name`, `description`, `builtin`, and `brings` when the persona suggests a model: `{agent, model, options}` or `{provider, model, effort, upstream}`.
 
+## Fusion tools
+
+A room that leads a fusion (`fusionId` on its projection) also gets the `fusion` server: `sidekick`, `sidekick_wait`, and `sidekick_stop`. The server is attached to that room only. An agent session reopens with it when the owner picks the fusion and without it when the owner picks a plain runtime. A provider room gets the same three tools as built-in tools. Every call names no thread; the caller's own room is the lead. A room that does not lead a fusion, or whose fusion was deleted, is refused with `400`.
+
+- `sidekick {message, block?}` hands the brief to the room's one sidekick. The first call opens the sidekick room (`delivery: "opened"`) on the fusion's sidekick runtime, in the lead's project, workspace, and environment, with `sidekickOf` set. A call while the sidekick is idle continues it (`"continued"`). A call while it works is folded into that turn (`"update"`), or, when the turn can no longer take input, queued behind it (`"queued"`) or run as the next turn (`"turn"`) if that turn has just ended. A sidekick waiting on an owner approval refuses a new brief with `409`. With `block` absent or true, the call waits up to about 100 s for the turn that runs on this brief.
+- `sidekick_wait {timeoutSeconds?}` waits for the current handoff, 1–100 s, default 100. Before the first handoff it is `400`.
+- `sidekick_stop {}` cancels the running turn: `{stopped, sidekick}`. The sidekick's context stays.
+
+A finished wait answers `status` `completed`, `failed`, or `stopped`, with `report` (the sidekick's last text after the handoff, at most 16,000 characters, or a note that it wrote none) and `toolCalls` (at most the last 12 tool names). A wait that ends first answers `status: "running"` with `recentToolCalls`, `latest` (its newest text, when there is one), `waitingOnOwner` while an approval waits in the sidekick room, and `next`. `block: false` answers `status: "running"` at once. Every answer carries `sidekick`, the sidekick room's row.
+
 ## Binding health (BL-35)
 
 When a room's stored binding no longer resolves (provider deleted, model

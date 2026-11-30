@@ -56,8 +56,8 @@ type AgentPrompt struct {
 	// an automation, or another thread. The runtime sends it as turn
 	// context ahead of the prompt; the zero value adds nothing.
 	Origin valueobject.TurnOrigin
-	// Model is the agent model to run the turn on; "" keeps the agent's
-	// current choice.
+	// Model is the explicit agent model to run the turn on. When empty, a
+	// model pick in Options may select it; otherwise the session keeps its choice.
 	Model string
 	// Persona is the room's persona as the model reads it; "" adds nothing.
 	// The runtime tells the session again only when it changes.

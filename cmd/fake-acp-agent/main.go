@@ -540,12 +540,16 @@ func (s *server) configOptions() []any {
 			}
 		}
 	}
+	bypassID := os.Getenv("FAKE_ACP_BYPASS_MODE_ID")
+	if bypassID == "" {
+		bypassID = "bypass"
+	}
 	mode := map[string]any{
 		"id": "mode", "name": "Session Mode", "category": "mode", "type": "select",
 		"currentValue": s.values["mode"], "options": []any{
 			map[string]any{"value": "ask", "name": "Ask"},
 			map[string]any{"value": "accept-edits", "name": "Code"},
-			map[string]any{"value": "bypass", "name": "Bypass permissions"},
+			map[string]any{"value": bypassID, "name": "Bypass permissions"},
 		},
 	}
 	return append([]any{mode}, options...)

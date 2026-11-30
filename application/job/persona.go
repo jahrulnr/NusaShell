@@ -2,29 +2,91 @@ package job
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
-// RoomPersona answers the persona a room runs, as the model reads it — ""
-// when it adds nothing. A room whose persona was deleted runs the default
-// one again, and the room says so from then on: the next save stores it.
-// Every runtime reads it here, so a harness turn, an agent turn, and the
-// context meter agree on what the room runs.
+// RoomPersona answers the standing instructions a room runs, as the model
+// reads them — its persona, then its part in a fusion — or "" when they add
+// nothing. A room whose persona was deleted runs the default one again, and
+// a room whose fusion was deleted runs its lead alone; the room says so from
+// then on: the next save stores it. Every runtime reads it here, so a
+// harness turn, an agent turn, and the context meter agree on what the room
+// runs.
 func (d Deps) RoomPersona(ctx context.Context, conv *aggregate.Conversation) (string, error) {
-	if d.Personas == nil {
-		return "", nil
-	}
-	p, err := d.Personas.Get(ctx, conv.PersonaID())
-	if apperror.As(err).StatusCode() == apperror.StatusNotFound && conv.PersonaID() != aggregate.DefaultPersonaID {
-		if err := conv.SetPersona(aggregate.DefaultPersonaID); err != nil {
+	persona := ""
+	if d.Personas != nil {
+		p, err := d.Personas.Get(ctx, conv.PersonaID())
+		if apperror.As(err).StatusCode() == apperror.StatusNotFound && conv.PersonaID() != aggregate.DefaultPersonaID {
+			if err := conv.SetPersona(aggregate.DefaultPersonaID); err != nil {
+				return "", err
+			}
+			p, err = d.Personas.Get(ctx, aggregate.DefaultPersonaID)
+		}
+		if err != nil {
 			return "", err
 		}
-		p, err = d.Personas.Get(ctx, aggregate.DefaultPersonaID)
+		persona = p.Prompt()
+	}
+	role, err := d.fusionRole(ctx, conv)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case persona == "":
+		return role, nil
+	case role == "":
+		return persona, nil
+	}
+	return persona + "\n\n" + role, nil
+}
+
+// fusionRole is the doctrine of the room's part in a fusion: the lead's,
+// naming its sidekick, or the sidekick's, naming its lead. "" for a room
+// that runs alone.
+func (d Deps) fusionRole(ctx context.Context, conv *aggregate.Conversation) (string, error) {
+	if lead := conv.SidekickOf(); lead != "" {
+		title, who := "the lead thread", "another runtime"
+		if info, err := d.Convs.Info(ctx, lead); err == nil {
+			if info.Title != "" {
+				title = info.Title
+			}
+			who = runtimeName(info.Kind(), info.AgentID, info.ProviderID, info.ModelID)
+		}
+		return strings.NewReplacer("{{LEAD_TITLE}}", title, "{{LEAD}}", who).Replace(prompt.SystemPrompt("fusion-sidekick")), nil
+	}
+	if conv.FusionID() == "" || d.Fusions == nil {
+		return "", nil
+	}
+	f, err := d.Fusions.Get(ctx, conv.FusionID())
+	if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+		return "", conv.SetFusion("")
 	}
 	if err != nil {
 		return "", err
 	}
-	return p.Prompt(), nil
+	return strings.NewReplacer("{{FUSION}}", f.Name(), "{{SIDEKICK}}", bindingName(f.Sidekick())).Replace(prompt.SystemPrompt("fusion-lead")), nil
+}
+
+// bindingName describes a runtime to the model on the other side of a pair.
+func bindingName(b valueobject.RuntimeBinding) string {
+	if b.Kind() == enum.RuntimeAgent {
+		return runtimeName(b.Kind(), b.AgentID(), "", b.AgentModel())
+	}
+	return runtimeName(b.Kind(), "", b.ProviderID(), b.ModelID())
+}
+
+func runtimeName(kind enum.Runtime, agentID, providerID, modelID string) string {
+	if kind == enum.RuntimeAgent {
+		if modelID != "" {
+			return "the agent `" + agentID + "` on model `" + modelID + "`"
+		}
+		return "the agent `" + agentID + "`"
+	}
+	return "the model `" + modelID + "` from provider `" + providerID + "`"
 }

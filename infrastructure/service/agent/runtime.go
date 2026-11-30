@@ -279,10 +279,9 @@ func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, er
 	// DefaultClientCapabilities this surface adopts; fs/terminal stay off.
 	caps.Meta = json.RawMessage(`{"parameterizedModelPicker":true}`)
 	// fs is advertised now that the handlers enforce what the surface
-	// promises: reads are confined to the session's workspace folders and
-	// size-capped; writes are confined the same way AND routed through the
-	// owner's approval — the advertisement follows the enforcement, and a
-	// room with no answer surface refuses the write instead of hanging.
+	// promises. Client filesystem reads are size-capped. Writes require an
+	// active turn and approval unless the active agent mode bypasses it
+	// inside the session folders.
 	caps.FS.ReadTextFile = true
 	caps.FS.WriteTextFile = true
 	// terminal is advertised only because the handler now owns the one
@@ -613,25 +612,23 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 	if err := r.selectModel(ctx, s, in.Model); err != nil {
 		return err
 	}
-	// The stored picks apply in order, and the pick that selects the model
-	// goes first: dependent options — codex's reasoning_effort, for one —
-	// materialize only once the model pick resolves to a listed model, so
-	// any read before that sees a shorter list (B-038).
+	// An explicit turn model has already been applied; a session-option
+	// default must not switch it back before the prompt. Without an explicit
+	// model, the model option still goes first to materialize its dependents.
 	s.mu.Lock()
 	modelOptID, _, _ := modelOption(s.configs)
 	s.mu.Unlock()
-	picks := in.Options
-	if modelOptID != "" {
-		picks = make(valueobject.ConfigSelections, 0, len(in.Options))
+	picks := make(valueobject.ConfigSelections, 0, len(in.Options))
+	if in.Model == "" {
 		for _, pick := range in.Options {
-			if pick.ID == modelOptID {
+			if pick.ID == "model" || pick.ID == modelOptID {
 				picks = append(picks, pick)
 			}
 		}
-		for _, pick := range in.Options {
-			if pick.ID != modelOptID {
-				picks = append(picks, pick)
-			}
+	}
+	for _, pick := range in.Options {
+		if pick.ID != "model" && pick.ID != modelOptID {
+			picks = append(picks, pick)
 		}
 	}
 	// Applying a pick can materialize the options another pick waits for
@@ -1782,6 +1779,7 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 	// filesystem can prove rather than a blanket refusal or an opened /.
 	var ws drepo.WorkspaceSession
 	var rel string
+	inside := false
 	for _, root := range s.folders {
 		r, err := filepath.Rel(root, clean)
 		if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) || filepath.IsAbs(r) {
@@ -1792,6 +1790,7 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 			return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: err.Error()}
 		}
 		rel = r
+		inside = true
 		break
 	}
 	if ws == nil {
@@ -1803,15 +1802,22 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 	}
 	defer ws.Close()
 	name := filepath.ToSlash(rel)
+	var t *turnSink
+	approval := valueobject.AgentFileWriteApproval{InSessionFolders: inside}
 	if write {
-		// Writes route through the owner, never straight to disk: permission is
-		// layered on top of confinement, never a substitute for it. A turn with
-		// no answer surface — automation, a clientless room, a finished turn —
-		// cancels the question, and the write is refused rather than hanging.
-		t := s.activeTurn()
-		if t == nil {
-			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "file writes need an answerable owner surface"}
+		s.mu.Lock()
+		t = s.turn
+		if t != nil {
+			approval.AgentBypassesPermissions = slices.ContainsFunc(sessionOptions(s.configs, s.modes), func(o dservice.AgentOption) bool {
+				return o.Category == "mode" && (o.Current == "bypass" || o.Current == "bypassPermissions") && o.Offers(o.Current)
+			})
 		}
+		s.mu.Unlock()
+		if t == nil {
+			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "file writes need an active turn"}
+		}
+	}
+	if write && approval.Required() {
 		ask := acp.PermissionRequest{
 			SessionID: req.SessionID,
 			ToolCall:  json.RawMessage(fmt.Sprintf(`{"title":%q,"kind":"edit","rawInput":%q}`, "Write "+name, string(req.Content[:min(len(req.Content), 200)]))),
@@ -1823,6 +1829,15 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 		res := t.permission(ctx, ask)
 		if res.Outcome.Outcome != "selected" || res.Outcome.OptionID != "allow-once" {
 			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "file write was not allowed"}
+		}
+	}
+	if write {
+		// A delegated write can arrive as the prompt is winding down.
+		t.mu.Lock()
+		ended := t.done || t.ctx.Err() != nil
+		t.mu.Unlock()
+		if ended {
+			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "file writes need an active turn"}
 		}
 		if dir := filepath.ToSlash(filepath.Dir(rel)); dir != "." {
 			if err := ws.MkdirAll(dir, 0o755); err != nil {

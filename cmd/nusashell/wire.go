@@ -13,6 +13,7 @@ import (
 	appagent "github.com/jahrulnr/nusashell/application/agent"
 	appauth "github.com/jahrulnr/nusashell/application/auth"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	appfusion "github.com/jahrulnr/nusashell/application/fusion"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	appmedia "github.com/jahrulnr/nusashell/application/media"
 	appmemory "github.com/jahrulnr/nusashell/application/memory"
@@ -33,6 +34,7 @@ import (
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
+	repofusion "github.com/jahrulnr/nusashell/infrastructure/repository/fusion"
 	repolog "github.com/jahrulnr/nusashell/infrastructure/repository/log"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/mediadescription"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
@@ -96,6 +98,8 @@ type engine struct {
 	projectRepo  drepo.Project
 	personas     *apppersona.App
 	personaRepo  drepo.Persona
+	fusions      *appfusion.App
+	fusionRepo   drepo.Fusion
 	auth         *appauth.AuthApp
 	// db is the application database; the caller closes it after the
 	// conversation app has shut down.
@@ -527,10 +531,12 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 
 	projectRepo := repoproject.New(db)
 	personaRepo := repopersona.New(db)
+	fusionRepo := repofusion.New(db)
 	conversations := appconversation.New(convs, providers, environments, cfg, repoconfig.NewLocal(), configPath, terminals, summaryTool,
 		appconversation.WithAgents(agentRepo, agentRepo, agentRuntime),
 		appconversation.WithProjects(projectRepo),
 		appconversation.WithPersonas(personaRepo),
+		appconversation.WithFusions(fusionRepo),
 		appconversation.WithToolOutputs(toolOutputs),
 		appconversation.WithChannelLinks(repochannel.New(db)),
 		appconversation.WithUploads(uploads, picks))
@@ -549,6 +555,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		projectRepo:   projectRepo,
 		personas:      apppersona.New(personaRepo),
 		personaRepo:   personaRepo,
+		fusions:       appfusion.New(fusionRepo),
+		fusionRepo:    fusionRepo,
 		agents:        appagent.New(agentRepo, agentRuntime, serviceagent.Detector{}, slog.Default()),
 		agentRuntime:  agentRuntime,
 		auth:          auth,

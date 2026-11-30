@@ -1,0 +1,55 @@
+# Pair two runtimes in a fusion
+
+A fusion puts two runtimes on one thread. The **lead** talks with you, plans the work, and reviews it. The **sidekick** does the hands-on part the lead hands it: exploring, implementing, and verifying. A common pairing is a strong model as the lead and a faster, cheaper one as the sidekick, so the expensive model spends its time on decisions instead of on reading files and running commands.
+
+Either side can be an API model or an ACP agent, so any of the four pairings works: API + API, API + ACP, ACP + API, and ACP + ACP.
+
+## Create a fusion
+
+1. Open **Settings → Fusions** and select **New**.
+2. Give it a name, such as *Opus + Sonnet*, and optionally a one-line description.
+3. Under **Lead**, pick the runtime that should talk with you and plan. Under **Sidekick**, pick the one that should do the work. Both lists are the same model picker the composer uses, with API models and ACP agents.
+4. For an API sidekick, you can also set its reasoning effort.
+5. Save.
+
+Both sides need a model or agent that is already set up: [connect a provider](connect-a-model.md) or [add an agent](use-an-agent.md) first.
+
+## Use it in a thread
+
+Open the model picker in the composer. Your fusions are listed at the top, under **NusaShell Fusion**. Pick one, and the thread runs on the fusion's lead. The picker shows both sides, and the chip shows the fusion's name.
+
+Then work with the lead as usual. When the lead decides part of the work should go to the sidekick, it writes a brief and hands it off:
+
+- **The first handoff opens the sidekick.** It is a separate thread in the same project, folders, and environment, with its own context window.
+- **Every later handoff continues the same sidekick.** It keeps what it learned, so the lead does not have to repeat earlier context. A thread has one sidekick, never more.
+- **The lead waits for the report.** The sidekick ends each handoff with a report: what it did, how it checked it, and anything it needs. The lead reviews that report before it tells you the work is done.
+- **A long handoff keeps running.** If the sidekick takes more than about 100 seconds, the lead gets a "still running" answer with its recent activity and waits again. It can also do other work in between and collect the report later.
+- **The lead can redirect or stop the sidekick.** A new brief sent while the sidekick works is folded in as an update. Stopping keeps its context for the next handoff.
+
+## Follow the sidekick
+
+Sidekick threads are not listed with your other threads. To watch one, open the model picker in the lead thread and select **Sidekick thread**. A banner at the top of the sidekick thread links back to the lead.
+
+You can type in the sidekick thread, but that message goes to the sidekick only; the lead does not see it. In most cases, talk to the lead and let it relay.
+
+When the sidekick needs your permission for an action, the approval waits in the sidekick thread. The lead is told that the sidekick is waiting on you; open the sidekick thread to answer.
+
+## Leave or change a fusion
+
+- **Leave:** pick a plain model or agent in the picker. The thread runs that runtime alone from its next turn, and the sidekick tools go away. The sidekick thread stays until the lead thread is deleted.
+- **Edit:** a changed sidekick applies to sidekicks opened after the change; a sidekick that is already open keeps the runtime it opened on. A changed lead applies when you pick the fusion again in a thread.
+- **Delete:** threads that led the fusion run their lead alone from their next turn.
+
+Deleting a lead thread also deletes its sidekick thread.
+
+## How it works
+
+The lead gets three tools, `sidekick`, `sidekick_wait`, and `sidekick_stop`, from a built-in `fusion` MCP server. NusaShell attaches that server only while a thread leads a fusion: an ACP agent reaches it through its MCP relay, and an API model gets the tools directly. Picking a plain runtime detaches it.
+
+Both sides also get role instructions. The lead's cover when to delegate, what a brief must contain (the goal, the settled plan, files not to touch, how to verify, what evidence to return), and how to review a report. The sidekick's cover following the lead's plan, verifying its own work, and reporting with evidence. Only briefs and reports pass between the two; each keeps its own context.
+
+## Related guides
+
+- [Connect a model](connect-a-model.md)
+- [Use an ACP agent](use-an-agent.md)
+- [Work in a persona](personas.md)

@@ -359,3 +359,8 @@
    no scrollbar; the padding keeps a snapped chip off the screen's edge. */
 .persona-row { scrollbar-width: none; scroll-padding-inline: 12px; }
 .persona-row::-webkit-scrollbar { display: none; }
+
+/* A page's tab bar scrolls sideways on a phone rather than wrapping; the
+   underline already marks the tab, so no scrollbar is drawn under it. */
+.page-tabs { scrollbar-width: none; }
+.page-tabs::-webkit-scrollbar { display: none; }

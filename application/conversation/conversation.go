@@ -191,6 +191,11 @@ func WithToolOutputs(outputs drepo.ToolOutput) Option {
 	return func(app *ConversationApp) { app.deps.ToolOutputs = outputs }
 }
 
+// WithFusions lets rooms lead the fusion the owner picked for them.
+func WithFusions(fusions drepo.Fusion) Option {
+	return func(app *ConversationApp) { app.deps.Fusions = fusions }
+}
+
 // WithPersonas lets rooms run the persona the owner picked for them.
 func WithPersonas(personas drepo.Persona) Option {
 	return func(app *ConversationApp) { app.deps.Personas = personas }
