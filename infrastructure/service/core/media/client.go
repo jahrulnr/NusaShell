@@ -81,7 +81,10 @@ type Request struct {
 	Body        []byte
 	ContentType string
 	Style       enum.Style // decides the credential header
-	Limit       int64
+	// Header carries extra request headers a surface needs, such as the
+	// connection a job was made on; never the credential.
+	Header http.Header
+	Limit  int64
 	// Log names the call in the diagnostic log; request and response
 	// bodies are not logged — they carry media payloads.
 	Log string
@@ -130,6 +133,11 @@ func (c *Client) Do(ctx context.Context, prov *aggregate.Provider, r Request) (R
 	}
 	if r.ContentType != "" {
 		req.Header.Set("Content-Type", r.ContentType)
+	}
+	for k, vs := range r.Header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
 	}
 	if c.referer != "" {
 		req.Header.Set("HTTP-Referer", c.referer)

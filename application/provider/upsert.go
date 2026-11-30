@@ -67,6 +67,9 @@ func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
 	if in.Stream != nil && !*in.Stream {
 		prov.DisableStream()
 	}
+	if err := prov.SetAggregator(in.Aggregator); err != nil {
+		return apperror.New(400, "invalid provider", err)
+	}
 	seen := map[string]bool{}
 	var models []entity.Model
 	for _, mi := range in.Models {

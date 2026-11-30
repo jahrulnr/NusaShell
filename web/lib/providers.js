@@ -8,6 +8,15 @@ export const API_STYLES = [
   { value: 'generatecontent', text: 'generateContent (Gemini)' },
 ];
 
+// AGGREGATORS are the self-hosted aggregator programs a provider may run.
+// Their host is the owner's, so the provider says which one it is; each has
+// its own image, video, and web search behavior.
+export const AGGREGATORS = [
+  { value: '', text: 'None' },
+  { value: 'omniroute', text: 'OmniRoute' },
+  { value: '9router', text: '9router' },
+];
+
 // STYLE_SHORT names a style where the long label does not fit (a badge).
 export const STYLE_SHORT = Object.fromEntries(API_STYLES.map((s) => [s.value, s.text.replace(/ \(.*\)$/, '')]));
 

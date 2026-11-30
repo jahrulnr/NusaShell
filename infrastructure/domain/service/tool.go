@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -114,27 +113,28 @@ type webProviderCtxKey struct{}
 
 // WebProvider carries the bound provider's provider identity for the turn, so
 // provider-capable tools (web search/fetch) can prefer the provider's own
-// endpoint over the generic backend. Kind is the normalized provider name —
-// the provider id. Endpoint/APIKey are the provider's resolved credentials so
-// a tool never needs a second credential source for the same provider.
+// endpoint over the generic backend. Aggregator is the self-hosted software
+// the provider declares; a hosted provider is known by its Endpoint's host.
+// Endpoint/APIKey are the provider's resolved credentials so a tool never
+// needs a second credential source for the same provider.
 // Model is the bound model's wire id — required by provider-native paths
 // whose search executes through the provider's own model surface (e.g. the
 // OpenCode Responses web_search server tool).
 type WebProvider struct {
-	Kind     string
-	Endpoint string
-	APIKey   string
-	Model    string
+	Aggregator enum.Aggregator
+	Endpoint   string
+	APIKey     string
+	Model      string
 }
 
 // WebProviderOf is a provider's web identity with model as the wire model.
 func WebProviderOf(prov *aggregate.Provider, model string) WebProvider {
-	return WebProvider{Kind: strings.ToLower(prov.ID()), Endpoint: prov.Endpoint(), APIKey: prov.ApiKey(), Model: model}
+	return WebProvider{Aggregator: prov.Aggregator(), Endpoint: prov.Endpoint(), APIKey: prov.ApiKey(), Model: model}
 }
 
 // WithWebProvider binds the turn's provider identity for web tools.
 func WithWebProvider(ctx context.Context, p WebProvider) context.Context {
-	if p.Kind == "" {
+	if p.Endpoint == "" {
 		return ctx
 	}
 	return context.WithValue(ctx, webProviderCtxKey{}, p)

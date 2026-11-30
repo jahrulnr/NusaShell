@@ -487,7 +487,7 @@ the same record are wrong.
 | `core/image` | **Implemented** — `ImageModelService`: OpenRouter `/images` (with `input_references` for edits), OpenAI-shaped `/images/generations` and multipart `/images/edits`, Gemini `generateContent` with image output |
 | `core/speech` | **Implemented** — `SpeechModelService`: `/audio/speech` (mp3 asked; PCM answers wrapped as WAV), Gemini `generateContent` audio output (L16 → WAV) |
 | `core/transcription` | **Implemented** — `TranscriptionModelService`: multipart `/audio/transcriptions`, Gemini `generateContent` reading audio |
-| `core/video` | **Implemented** — `VideoModelService`: submit → poll → fetch. OpenRouter-shaped JSON `/videos` (`frame_images`, `input_references`), OpenAI's multipart `/videos` (keyed off its host), Gemini `predictLongRunning` operations |
+| `core/video` | **Implemented** — `VideoModelService`: submit → poll → fetch. OpenRouter-shaped JSON `/videos` (`frame_images`, `input_references`), xAI's `videos/generations` (keyed off its host), and Gemini Omni over the Interactions API with the file polled through the Files API |
 | `core/media` | Shared HTTP mechanics for the families above: credential header per wire style, capped idle-guarded reads, the status→`apperror` convention, downloads that send the key only to the provider's own host |
 | `core/embedding` | **Implemented** — `EmbeddingModelService`: `/embeddings` (float vectors, batches of 96, `input_type` search_query/search_document on OpenRouter only), Gemini `batchEmbedContents` (`RETRIEVAL_QUERY` / `RETRIEVAL_DOCUMENT`). Memory search is its consumer |
 | `core/audio`, `core/decision`, `core/rerank` | Scaffolded (`.gitkeep` only) — no port or adapter exists yet |
@@ -670,9 +670,11 @@ metasearch; `provider` uses the provider `websearch.provider` names (with
 `websearch.model` for providers that search through a model) whatever the
 thread runs on; `auto`, the default, uses the turn's own provider:
 `runTurn` binds the resolved provider's identity into the tool
-context (`service.WithWebProvider` — `Kind` is the provider id, `Endpoint`
-/`APIKey` its resolved credentials, built by `service.WebProviderOf`). When `Kind` is `omniroute` (or its
-`9router` alias), the tool prefers the router's own APIs —
+context (`service.WithWebProvider` — `Aggregator` is the provider's declared
+aggregator, `Endpoint`/`APIKey` its resolved credentials, built by
+`service.WebProviderOf`). A provider is recognized by what it declares or by
+its host, never by its id. When it declares `omniroute` or `9router`, the
+tool prefers the router's own APIs —
 `POST {endpoint}/search` and `POST {endpoint}/web/fetch` — with the
 provider's bearer key, normalizing the response into the same JSON document
 searchwire emits so the model sees one output contract. Any OmniRoute
@@ -680,7 +682,7 @@ failure (missing fetch-provider credentials, transport error, empty
 results) falls back to searchwire in the same call, so a router-bound
 provider never makes web tools worse than the generic path.
 
-When `Kind` is `opencode` (or `opencode-go`), `web_search` prefers the
+When its endpoint's host is OpenCode's (`enum.OpenCode`), `web_search` prefers the
 provider's own Responses API — `POST {endpoint}/responses` with the
 `web_search` server tool and the turn's bound model — which works on both
 the Zen (`/zen/v1`) and Go (`/zen/go/v1`) lanes since the path resolves
@@ -781,12 +783,58 @@ model-level `/videos/models` passthrough list plus the text
 sendable only with a value type — typed by the metadata (enum, range) or by
 the small registry of verified provider options (`moderation` on OpenAI
 image, `watermark` on Seedance, `negativePrompt` nested under `parameters` on
-Veo). Anything else, an unreadable capability, or a pinned upstream that is
-gone fails the call (409, or the read's status) without spending; direct
-providers take no options. `core/media.WithOptions` lays the checked set
-onto the body: values beside — never over — the call's own fields, and when
-pinned, `provider.only` (plus `allow_fallbacks: false` on images) with
-`provider.options[slug]`.
+Veo). OpenAI and xAI publish no option metadata, so `mediaoption/direct.go`
+types their image options from their documentation per model prefix
+(OpenAI GPT Image: quality, background, moderation, output format and
+compression; xAI Grok Imagine: resolution, and quality on 2.0) — one
+implicit endpoint, no read. Self-hosted aggregators (OmniRoute, 9router, LiteLLM) publish
+no option metadata and rebuild the upstream body from fixed fields, so they
+answer unsupported. Anything else, an unreadable capability, or a pinned
+upstream that is gone fails the call (409, or the read's status) without
+spending. `core/media.WithOptions` lays the checked set onto a JSON body:
+values beside — never over — the call's own fields, and when pinned,
+`provider.only` (plus `allow_fallbacks: false` on images) with
+`provider.options[slug]`; OpenAI's multipart edits carry them as form fields.
+
+xAI has its own dialect on both media families, keyed off `api.x.ai`: images
+are JSON on generations and edits alike (references as `image`/`images` data
+URIs, at most 5; a size tier becomes `resolution`, a pixel size is refused),
+and video submits to `videos/generations`, answers `request_id`, and polls
+`videos/{id}` until `done` with `video.url` (an empty URL is a moderation
+withhold). A last frame is refused because the reference documents no field
+for it.
+
+Gemini's video is Omni (`gemini-omni-*`) on the Interactions API — Veo on the
+Gemini API and OpenAI's Sora were shut down in 2026, and their surfaces are
+gone. `POST interactions` answers when the video is made; with `delivery:
+"uri"` the answer names a Files API entry, polled until `ACTIVE` and fetched
+at `files/{id}:download?alt=media` with the key header. One image is the
+first frame and a second the last (`task: image_to_video`); reference images
+(at most 6) take `reference_to_video`; frames and references together, audio
+references, and a silent video (Omni always makes sound) are refused before
+the call. The call waits on the media client's response-header timeout
+(at least 5 minutes).
+
+A provider that declares an aggregator (`Provider.Aggregator`) is spoken to
+the way that software works, read from OmniRoute release/v3.8.55 and
+9router v0.5.123. Both take one `POST videos/generations` and pass the body
+on in the dialect of the upstream the model id's prefix names, so the body
+follows it: `xai/` (and, on 9router, an id without a prefix) takes xAI's
+fields, `openrouter/` on OmniRoute takes OpenRouter's, `vertex/` on 9router
+takes the fields 9router rebuilds Vertex from; any other upstream gets the
+basic fields only, and a frame, reference, or sound switch — whose field
+would be a guess — is refused. OmniRoute holds the call until the video is
+made and answers the file inline or at a URL on its own host. 9router
+answers a job id plus `X-9router-Connection-Id`, which every poll of
+`videos/{id}` sends back as `X-Connection-Id` (without it 9router asks
+xAI); a job an executor finished at once is not polled. 9router cannot hand
+over an OpenRouter upstream's video — the file stays behind OpenRouter's
+key — so that is refused. 9router has no image edit route: references ride
+the generations body as `image`/`images` data URLs, which its Gemini, Codex,
+and Fal adapters read and its OpenAI-shaped adapters drop. OmniRoute's own
+multipart edit route takes the default edit body. No media option is
+offered through either: they rebuild the upstream request from fixed
+fields, so an option can vanish without an error.
 
 ### `exec` — terminal execution
 

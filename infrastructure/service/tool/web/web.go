@@ -19,6 +19,7 @@ import (
 
 	"github.com/jahrulnr/searchwire"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -230,7 +231,7 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 			backend string
 		)
 		switch {
-		case omniRouteKinds[p.Kind]:
+		case omniRouteAggregators[p.Aggregator]:
 			client := t.omniRouteClient()
 			switch t.name {
 			case searchwire.ToolSearch:
@@ -239,7 +240,7 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 				out, err = client.fetch(ctx, p, args)
 			}
 			backend = omniRouteBackend
-		case openCodeKinds[p.Kind] && t.name == searchwire.ToolSearch && p.Model != "":
+		case enum.OpenCode.MatchesEndpoint(p.Endpoint) && t.name == searchwire.ToolSearch && p.Model != "":
 			probeKey := p.Endpoint + "\x00" + p.Model
 			if !t.probeFailed(probeKey) {
 				out, err = t.openCodeClient().search(ctx, p, args)
@@ -446,10 +447,10 @@ var LibraryDefaults = Defaults{
 	UserAgent:        "searchwire/0 (+https://github.com/jahrulnr/searchwire)",
 }
 
-// NativeSearch reports whether a provider id names a provider whose own
-// endpoint can serve web search: OmniRoute and 9Router as is, OpenCode Zen
-// and Go through a model, which needsModel says.
-func NativeSearch(providerID string) (native, needsModel bool) {
-	k := strings.ToLower(providerID)
-	return omniRouteKinds[k] || openCodeKinds[k], openCodeKinds[k]
+// NativeSearch reports whether a provider's own endpoint can serve web
+// search: a declared OmniRoute or 9router as is, OpenCode (by its host)
+// through a model, which needsModel says.
+func NativeSearch(prov *aggregate.Provider) (native, needsModel bool) {
+	openCode := enum.OpenCode.MatchesEndpoint(prov.Endpoint())
+	return omniRouteAggregators[prov.Aggregator()] || openCode, openCode
 }

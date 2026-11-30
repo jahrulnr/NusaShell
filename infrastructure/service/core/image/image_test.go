@@ -354,3 +354,43 @@ func TestImageAnswerAboveCeilingFails(t *testing.T) {
 		t.Fatalf("err %v: excess upstream images must fail, not silently pass through", err)
 	}
 }
+
+// 9router has no edit route: references go in the generations body as
+// data URLs; without them the plain generations body serves.
+func TestNineRouterImageReferences(t *testing.T) {
+	var paths []string
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		bodies = append(bodies, body)
+		_, _ = io.WriteString(w, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString(png)+`"}]}`)
+	}))
+	defer srv.Close()
+	s := service(srv)
+	nine := provider(t, "http://localhost:20128/v1", enum.StyleCompletion)
+	if err := nine.SetAggregator(enum.AggregatorNineRouter); err != nil {
+		t.Fatal(err)
+	}
+	ref := dservice.Media{MediaType: "image/png", Data: png}
+	for _, refs := range [][]dservice.Media{{ref}, {ref, ref}, nil} {
+		if _, err := s.GenerateImage(context.Background(), nine, model("gemini/gemini-3.1-flash-image"), dservice.ImageRequest{Prompt: "p", References: refs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(paths, []string{"/v1/images/generations", "/v1/images/generations", "/v1/images/generations"}) {
+		t.Errorf("paths %v — 9router has no images/edits", paths)
+	}
+	if one, _ := bodies[0]["image"].(string); !strings.HasPrefix(one, "data:image/png;base64,") {
+		t.Errorf("one reference: %v", bodies[0])
+	}
+	if many, _ := bodies[1]["images"].([]any); len(many) != 2 {
+		t.Errorf("references: %v", bodies[1])
+	}
+	if bodies[2]["image"] != nil || bodies[2]["images"] != nil {
+		t.Errorf("no reference: %v", bodies[2])
+	}
+}

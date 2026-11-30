@@ -10,6 +10,7 @@ import (
 
 	"github.com/jahrulnr/searchwire"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -41,9 +42,9 @@ func toolWithClient(t *testing.T, def searchwire.ToolDef, client *http.Client) s
 
 func omniCtx() context.Context {
 	return service.WithWebProvider(context.Background(), service.WebProvider{
-		Kind:     "omniroute",
-		Endpoint: "http://router.local:20128/v1",
-		APIKey:   "omni_key",
+		Aggregator: enum.AggregatorOmniRoute,
+		Endpoint:   "http://router.local:20128/v1",
+		APIKey:     "omni_key",
 	})
 }
 
@@ -139,7 +140,6 @@ func TestNonOmniRouteProviderUsesSearchwire(t *testing.T) {
 	}
 	tool := toolWithClient(t, def, nil)
 	ctx := service.WithWebProvider(context.Background(), service.WebProvider{
-		Kind:     "openrouter",
 		Endpoint: "https://openrouter.ai/api/v1",
 		APIKey:   "k",
 	})
@@ -149,5 +149,33 @@ func TestNonOmniRouteProviderUsesSearchwire(t *testing.T) {
 	}
 	if !ran {
 		t.Fatal("searchwire fallback did not run for openrouter")
+	}
+}
+
+// Native search follows the provider's declaration or host, never its id:
+// an OpenCode provider named OpenCodeGo searches through a model, a
+// declared router named anything searches as is, and a provider merely
+// named "omniroute" does not.
+func TestNativeSearchByDeclarationOrHost(t *testing.T) {
+	prov := func(id, endpoint string, a enum.Aggregator) *aggregate.Provider {
+		p, err := aggregate.NewProvider(id, "", endpoint, enum.StyleCompletion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = p.SetAggregator(a)
+		return &p
+	}
+	for name, tc := range map[string]struct {
+		p                  *aggregate.Provider
+		native, needsModel bool
+	}{
+		"opencode by host":  {prov("OpenCodeGo", "https://opencode.ai/inference/go/v1", ""), true, true},
+		"declared 9router":  {prov("home", "http://localhost:20128/v1", enum.AggregatorNineRouter), true, false},
+		"named, undeclared": {prov("omniroute", "http://localhost:20128/v1", ""), false, false},
+		"openrouter":        {prov("or", "https://openrouter.ai/api/v1", ""), false, false},
+	} {
+		if native, needsModel := NativeSearch(tc.p); native != tc.native || needsModel != tc.needsModel {
+			t.Errorf("%s: native %v needsModel %v", name, native, needsModel)
+		}
 	}
 }

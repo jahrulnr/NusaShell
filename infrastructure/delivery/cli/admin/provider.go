@@ -99,6 +99,7 @@ add/set flags:
   --model <m>         same as --models with one entry
   --stream            enable streaming
   --no-stream         disable streaming
+  --aggregator <a>    self-hosted aggregator software: omniroute | 9router | none
   --key-env <VAR>     store an env:VAR reference — resolved at send time
   --key <literal>     vault the literal into the SecretStore (leaks to ps/history)
   --key-stdin         read the key from one stdin line (no argv, no history)
@@ -141,6 +142,7 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 	fs.StringVar(models, "model", "", "alias for --models")
 	streamOn := fs.Bool("stream", false, "enable streaming")
 	noStream := fs.Bool("no-stream", false, "disable streaming")
+	aggregator := fs.String("aggregator", "", "omniroute | 9router | none")
 	keyEnv := fs.String("key-env", "", "store an env:VAR key reference")
 	keyLiteral := fs.String("key", "", "vault a literal key (leaks to ps/history)")
 	keyStdin := fs.Bool("key-stdin", false, "read the key from stdin")
@@ -157,8 +159,11 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 	modelsSet := false
 	modelsFlagSet := false
 	modelFlagSet := false
+	aggregatorSet := false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "aggregator":
+			aggregatorSet = true
 		case "key-env", "key", "key-stdin", "clear-key":
 			keyFlags = append(keyFlags, "--"+f.Name)
 		case "models":
@@ -229,6 +234,18 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 			}
 			in.Models = append(in.Models, appprovider.ModelInput{ID: mid})
 		}
+	}
+	if aggregatorSet {
+		a := *aggregator
+		if a == "none" {
+			a = ""
+		}
+		parsed, ok := enum.ParseAggregator(a)
+		if !ok || *aggregator == "" {
+			fmt.Fprintf(stderr, "nusashell: unknown aggregator %q — omniroute | 9router | none\n", *aggregator)
+			return 2
+		}
+		in.Aggregator = parsed
 	}
 	if *streamOn {
 		stream := true
@@ -382,6 +399,9 @@ func providerShow(b *Boot, id string, stdout, stderr io.Writer) int {
 	}
 	printProviderRow(stdout, g)
 	fmt.Fprintf(stdout, "  endpoint  %s\n  stream    %v\n", g.Endpoint, g.Stream)
+	if g.Aggregator != "" {
+		fmt.Fprintf(stdout, "  aggregator %s\n", g.Aggregator)
+	}
 	if len(g.Models) == 0 {
 		fmt.Fprintln(stdout, "  models    (none)")
 		return 0

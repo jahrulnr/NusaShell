@@ -142,3 +142,25 @@ func TestMediaCapabilitiesRoute(t *testing.T) {
 		t.Errorf("route mounted without a media service: %d", rec.Code)
 	}
 }
+
+// The aggregator crosses both ways as its enum string; the use case owns
+// the check, so any string reaches it typed.
+func TestAggregatorField(t *testing.T) {
+	w := &fakeWriter{}
+	r := router(Deps{Reads: &fakeReader{infos: []appprovider.ProviderInfo{
+		{ID: "nine", Endpoint: "http://localhost:20128/v1", Aggregator: enum.AggregatorNineRouter},
+	}}, Writes: w})
+	rec := doJSON(r, "PUT", "/api/providers/nine", `{"style":"completion","endpoint":"http://localhost:20128/v1","aggregator":"9router"}`)
+	if rec.Code != 200 || w.lastInput.Aggregator != enum.AggregatorNineRouter {
+		t.Fatalf("PUT %d %q: %s", rec.Code, w.lastInput.Aggregator, rec.Body)
+	}
+	var doc map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &doc)
+	if doc["aggregator"] != "9router" {
+		t.Errorf("read %v", doc["aggregator"])
+	}
+	doJSON(r, "PUT", "/api/providers/nine", `{"style":"completion","endpoint":"http://localhost:20128/v1"}`)
+	if w.lastInput.Aggregator != enum.AggregatorNone {
+		t.Errorf("an absent aggregator reached the use case as %q", w.lastInput.Aggregator)
+	}
+}

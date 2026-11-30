@@ -11,6 +11,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/application/setting"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -18,6 +19,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
+	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 )
 
 type vault map[string]string
@@ -61,7 +63,9 @@ func newApp(t *testing.T) (*App, vault, string) {
 		},
 		Settings: setting.New(repoconfig.NewLocal(), path),
 		Secrets:  secrets,
-		Native:   func(id string) (bool, bool) { return id == "omniroute", false },
+		Native: func(p *aggregate.Provider) (bool, bool) {
+			return p.Aggregator() == enum.AggregatorOmniRoute, false
+		},
 		Defaults: Defaults{Limit: 10, Timeout: 10 * time.Second},
 	})
 	return app, secrets, path
@@ -251,6 +255,34 @@ func TestProviderBackendProblem(t *testing.T) {
 	}
 	if st.ProviderProblem == "" {
 		t.Fatal("a provider without native search was not flagged")
+	}
+}
+
+// Native search is read off the loaded provider — its declared
+// aggregator — never its id, so a router named anything is recognized and
+// a provider named "omniroute" without the declaration is not.
+func TestProviderBackendNativeByAggregator(t *testing.T) {
+	app, _, _ := newApp(t)
+	providers := repoprovider.NewProviderRepository(t.TempDir(), nil)
+	router, _ := aggregate.NewProvider("my-router", "", "http://localhost:20128/v1", enum.StyleCompletion)
+	_ = router.SetAggregator(enum.AggregatorOmniRoute)
+	named, _ := aggregate.NewProvider("omniroute", "", "http://localhost:20129/v1", enum.StyleCompletion)
+	for _, p := range []*aggregate.Provider{&router, &named} {
+		if err := providers.Save(context.Background(), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.d.Providers = providers
+	for id, flagged := range map[string]bool{"my-router": false, "omniroute": true, "missing": true} {
+		st, err := app.Update(context.Background(), map[string]json.RawMessage{
+			"backend": json.RawMessage(`"provider"`), "provider": json.RawMessage(`"` + id + `"`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (st.ProviderProblem != "") != flagged {
+			t.Errorf("%s: problem %q, want flagged=%v", id, st.ProviderProblem, flagged)
+		}
 	}
 }
 

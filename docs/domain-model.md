@@ -120,6 +120,7 @@ budgeting concern, never a hard gate.
 | `apiKey` | Secret material, or a `"env:"`/`"secret:"` reference (see below) |
 | `models` | Catalog of `entity.Model` entries the provider can serve |
 | `stream` | Whether streaming mode is enabled; `NewProvider` defaults it to `true` |
+| `aggregator` | `enum.Aggregator` — the self-hosted aggregator software the endpoint runs (`omniroute`, `9router`), or `""`; `SetAggregator` refuses a value outside the set. Its host is the owner's, so the provider declares it; a hosted provider is known by `enum.ProviderHost` instead |
 
 **Style defaults to the provider; a model may pin an override.** One model id
 can be spoken through multiple paradigms depending on the provider — OpenRouter,
@@ -330,6 +331,7 @@ adapter.
 |---|---|---|
 | `Role` | `system`, `user`, `developer`, `assistant` | Message authorship |
 | `Style` | `completion`, `responses`, `messages`, `generatecontent` | Wire paradigm; the provider owns it and the app keys adapters on it |
+| `Aggregator` | `""`, `omniroute`, `9router` | Self-hosted aggregator a provider declares; adapters key its media and web surfaces on it |
 | `Tooltype` | `injection`, `origin` | App-injected hydration call vs model-originated call |
 | `TurnOriginKind` | `web`, `channel`, `automation`, `conversation` | Where a turn started; carried per turn, never in the system prompt |
 | `LLMUserType` | `origin`, `system` | Real user input vs system payload (compaction checkpoints are `system`) |

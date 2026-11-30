@@ -42,6 +42,8 @@ nusashell provider delete <id>
 
 Wire styles: `completion` (OpenAI-shaped `/chat/completions`; also OpenRouter, DeepSeek, Groq, xAI, Mistral, Ollama, and compatible endpoints), `responses` (OpenAI `/responses`), `messages` (Anthropic `/messages`), `generatecontent` (Gemini). Key flags: `--key-stdin` or `--key-env NAME` (preferred), `--key` only when the owner accepts shell-history exposure, `--clear-key` on `set`. A provider whose `env:` variable is unset shows as `broken` and cannot be selected.
 
+When the endpoint is the owner's own OmniRoute or 9router, declare it with `--aggregator omniroute` or `--aggregator 9router` (`--aggregator none` clears it). NusaShell recognizes these by the declaration, never by the provider id; it changes how image, video, and web search go through them.
+
 A thread binds a provider/model; `nusashell model <thread> <provider>/<model>` rebinds it. The split is at the first `/`.
 
 ## ACP agents

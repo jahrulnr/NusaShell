@@ -10,13 +10,15 @@ import (
 )
 
 type providerRecord struct {
-	ID       string        `json:"id"`
-	Name     string        `json:"name,omitempty"`
-	Style    string        `json:"style"`
-	Endpoint string        `json:"endpoint"`
-	ApiKey   string        `json:"apiKey,omitempty"` // literal, "env:NAME", or "secret:<key>" ref
-	Stream   bool          `json:"stream"`
-	Models   []modelRecord `json:"models,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name,omitempty"`
+	Style    string `json:"style"`
+	Endpoint string `json:"endpoint"`
+	ApiKey   string `json:"apiKey,omitempty"` // literal, "env:NAME", or "secret:<key>" ref
+	Stream   bool   `json:"stream"`
+	// Aggregator is the self-hosted aggregator software; absent = none.
+	Aggregator string        `json:"aggregator,omitempty"`
+	Models     []modelRecord `json:"models,omitempty"`
 }
 
 // modelRecord mirrors every Model field — request params and catalog
@@ -72,12 +74,13 @@ type pricingRecord struct {
 
 func encodeProvider(g *aggregate.Provider) providerRecord {
 	rec := providerRecord{
-		ID:       g.ID(),
-		Name:     g.Name(),
-		Style:    g.Style().String(),
-		Endpoint: g.Endpoint(),
-		ApiKey:   g.ApiKey(),
-		Stream:   g.StreamMode(),
+		ID:         g.ID(),
+		Name:       g.Name(),
+		Style:      g.Style().String(),
+		Endpoint:   g.Endpoint(),
+		ApiKey:     g.ApiKey(),
+		Stream:     g.StreamMode(),
+		Aggregator: g.Aggregator().String(),
 	}
 	for _, m := range g.Models() {
 		mr := modelRecord{
@@ -143,6 +146,9 @@ func decodeProvider(rec providerRecord, apiKey string) (*aggregate.Provider, err
 		return nil, err
 	}
 	g.SetApiKey(apiKey)
+	if err := g.SetAggregator(enum.Aggregator(rec.Aggregator)); err != nil {
+		return nil, fmt.Errorf("provider %q: %w", rec.ID, err)
+	}
 	if rec.Stream {
 		g.EnableStream()
 	} else {

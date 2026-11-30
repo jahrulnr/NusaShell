@@ -237,3 +237,49 @@ func TestVideoCapabilities(t *testing.T) {
 		t.Errorf("unlisted %#v %v", caps, err)
 	}
 }
+
+func TestDirectCatalog(t *testing.T) {
+	s, hits := fixture(t)
+	values := func(endpoint, id, key string) []string {
+		t.Helper()
+		caps, err := s.MediaCapabilities(context.Background(), provider(t, endpoint), model(id), enum.ModelTypeImage, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(caps.Endpoints) == 0 {
+			return nil
+		}
+		for _, d := range caps.Endpoints[0].Options {
+			if d.Key == key {
+				return d.Values
+			}
+		}
+		return nil
+	}
+	if got := values("https://api.openai.com/v1", "gpt-image-2.5-sunburst-2026-09-08", "quality"); !slices.Contains(got, "max") {
+		t.Errorf("sunburst quality %v — the narrower entry goes first and wins", got)
+	}
+	if got := values("https://api.openai.com/v1", "gpt-image-2", "quality"); slices.Contains(got, "max") {
+		t.Errorf("gpt-image-2 quality %v — max is a 2.5 value", got)
+	}
+	if got := values("https://api.x.ai/v1", "grok-imagine-image-2.0", "quality"); !slices.Equal(got, []string{"auto", "low", "medium"}) {
+		t.Errorf("grok 2.0 quality %v", got)
+	}
+	if got := values("https://api.x.ai/v1", "grok-imagine-image", "quality"); got != nil {
+		t.Errorf("grok-imagine-image quality %v — documented for 2.0 only", got)
+	}
+	if got := values("https://api.x.ai/v1", "grok-imagine-image", "resolution"); !slices.Equal(got, []string{"1k", "2k"}) {
+		t.Errorf("grok resolution %v", got)
+	}
+	caps, err := s.MediaCapabilities(context.Background(), provider(t, "http://localhost:20128/v1"), model("openai/gpt-image-2"), enum.ModelTypeImage, false)
+	if err != nil || len(caps.Endpoints) != 0 || caps.Reason == "" {
+		t.Errorf("aggregator %#v %v — no metadata, no options", caps, err)
+	}
+	caps, err = s.MediaCapabilities(context.Background(), provider(t, "https://api.x.ai/v1"), model("grok-imagine-video"), enum.ModelTypeVideo, false)
+	if err != nil || len(caps.Endpoints) != 0 {
+		t.Errorf("xAI video %#v %v — the request's own fields cover what xAI documents", caps, err)
+	}
+	if len(*hits) != 0 {
+		t.Errorf("a catalog answer read the network: %v", *hits)
+	}
+}

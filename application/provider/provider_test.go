@@ -97,6 +97,35 @@ func TestUpsertGetRoundtrip(t *testing.T) {
 	}
 }
 
+// The declared aggregator is part of the document: it reads back, the
+// projection codec carries it, a rewrite without it clears it, and a
+// value outside the set is a 400 before anything is stored.
+func TestUpsertAggregator(t *testing.T) {
+	app, _, _ := newApp(t)
+	in := ProviderInput{ID: "omni", Style: enum.StyleCompletion, Endpoint: "http://localhost:20128/v1", Aggregator: enum.AggregatorOmniRoute}
+	if _, err := app.Upsert(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	info, err := app.Get(t.Context(), "omni")
+	if err != nil || info.Aggregator != enum.AggregatorOmniRoute {
+		t.Fatalf("aggregator %q %v", info.Aggregator, err)
+	}
+	if got := InputFromInfo(info).Aggregator; got != enum.AggregatorOmniRoute {
+		t.Fatalf("InputFromInfo dropped the aggregator: %q", got)
+	}
+	in.Aggregator = enum.AggregatorNone
+	if _, err := app.Upsert(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := app.Get(t.Context(), "omni"); info.Aggregator != enum.AggregatorNone {
+		t.Fatalf("a document without the aggregator kept %q", info.Aggregator)
+	}
+	in.Aggregator = "litellm"
+	if _, err := app.Upsert(t.Context(), in); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("unknown aggregator: %v", err)
+	}
+}
+
 // ApiKey nil keeps the stored credential — and keeps it as the stored
 // ref, so an env: indirection survives an unrelated rename instead of
 // being pinned to the value it resolved to that day.

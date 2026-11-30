@@ -14,13 +14,11 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
-// openCodeKinds are provider-id kinds mapped to the OpenCode provider (Zen and
-// Go lanes both speak the Responses API at {endpoint}/responses). OpenCode's
+// OpenCode is known by its host (enum.OpenCode): the Zen and Go lanes both
+// speak the Responses API at {endpoint}/responses. OpenCode's
 // native web search is the web_search server tool: the provider executes the
 // search inside the response and returns web_search_call actions plus a
 // grounded answer — no client-side search backend involved.
-var openCodeKinds = map[string]bool{"opencode": true, "opencode-go": true}
-
 const openCodeBackend = "opencode"
 
 // errNoWebSearchCall marks the capability failure — the model completed a

@@ -142,15 +142,18 @@ func promptCacheDeclarationOf(m entity.Model) string {
 }
 
 type providerDTO struct {
-	ID       string     `json:"id"`
-	Name     string     `json:"name"`
-	Style    string     `json:"style"`
-	Endpoint string     `json:"endpoint"`
-	KeySet   bool       `json:"keySet"`
-	KeyState string     `json:"keyState"`
-	Broken   bool       `json:"broken"`
-	Stream   bool       `json:"stream"`
-	Models   []modelDTO `json:"models"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Style    string `json:"style"`
+	Endpoint string `json:"endpoint"`
+	KeySet   bool   `json:"keySet"`
+	KeyState string `json:"keyState"`
+	Broken   bool   `json:"broken"`
+	Stream   bool   `json:"stream"`
+	// Aggregator is the self-hosted aggregator software: "" (none),
+	// omniroute, or 9router.
+	Aggregator string     `json:"aggregator"`
+	Models     []modelDTO `json:"models"`
 }
 
 // keyState flattens the credential projection: the raw KeyRef string
@@ -167,15 +170,16 @@ func toProvider(i appprovider.ProviderInfo) providerDTO {
 		state = "vaulted"
 	}
 	out := providerDTO{
-		ID:       i.ID,
-		Name:     i.Name,
-		Style:    i.Style.String(),
-		Endpoint: i.Endpoint,
-		KeySet:   i.KeySet,
-		KeyState: state,
-		Broken:   i.Broken,
-		Stream:   i.Stream,
-		Models:   make([]modelDTO, 0, len(i.Models)),
+		ID:         i.ID,
+		Name:       i.Name,
+		Style:      i.Style.String(),
+		Endpoint:   i.Endpoint,
+		KeySet:     i.KeySet,
+		KeyState:   state,
+		Broken:     i.Broken,
+		Stream:     i.Stream,
+		Aggregator: i.Aggregator.String(),
+		Models:     make([]modelDTO, 0, len(i.Models)),
 	}
 	for _, m := range i.Models {
 		out.Models = append(out.Models, toModel(m))

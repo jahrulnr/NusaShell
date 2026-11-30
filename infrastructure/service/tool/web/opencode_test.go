@@ -14,7 +14,6 @@ import (
 
 func openCodeCtx() context.Context {
 	return service.WithWebProvider(context.Background(), service.WebProvider{
-		Kind:     "opencode",
 		Endpoint: "https://opencode.ai/zen/go/v1",
 		APIKey:   "oc_key",
 		Model:    "deepseek-v4-flash",
@@ -210,7 +209,6 @@ func TestOpenCodeWithoutModelStaysOnSearchwire(t *testing.T) {
 	}
 	tool, _ := New(def, nil)
 	ctx := service.WithWebProvider(context.Background(), service.WebProvider{
-		Kind:     "opencode",
 		Endpoint: "https://opencode.ai/zen/go/v1",
 		APIKey:   "k",
 	})

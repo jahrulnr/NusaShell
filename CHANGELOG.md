@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A provider can declare the self-hosted aggregator it runs.** `aggregator` (`""`, `omniroute`, or `9router`) is a Provider field, set in Settings → Providers, on `PUT /api/providers/{id}`, or with `--aggregator omniroute|9router|none` on `nusashell provider add|set`, and `provider show` prints it. These aggregators are self-hosted, so their host cannot identify them; OpenRouter stays recognized by its host and is not in the enum. A `PUT` without the field clears it, a value outside the enum answers `400`, and a stored record carrying an unknown value fails to load instead of being read as a plain provider.
+- **Video through OmniRoute and 9router.** Both take one `POST videos/generations`, and the body follows the upstream the model id names: `xai/` (and, on 9router, an id with no prefix) gets the xAI dialect, `openrouter/` on OmniRoute gets OpenRouter's, and `vertex/` on 9router gets the fields 9router rebuilds a Vertex request from (first frame and `generate_audio`). Any other upstream gets prompt, duration, aspect ratio and resolution only, and a frame, reference or sound setting for it is refused with `400` instead of being sent under a guessed field name. OmniRoute holds the call and answers the file, inline or at a URL on its own host. A 9router job is polled with its `X-9router-Connection-Id` echoed as `X-Connection-Id`, without which 9router asks xAI. A job an executor finished at once is not polled again. 9router with an `openrouter/` model is refused, because the finished file sits behind OpenRouter's key, which 9router does not give out.
+- **Image references through 9router.** 9router has no edits path, so references go in the generations body as `image` (one) or `images` (several).
+- **Gemini video runs on Omni.** Interactions (`POST /v1beta/interactions`) with a video `response_format`, first-frame and reference tasks (up to six references), and the finished file is downloaded from the Files API once it is `ACTIVE`.
+
+### Changed
+
+- **Web search and fetch recognize a provider by what it declares or by its host, never by its id.** OmniRoute and 9router are recognized by `aggregator`, and OpenCode by the `opencode.ai` host. A provider whose id never matched (such as `OpenCodeGo`) now uses OpenCode's native search and still falls back to metasearch when that fails. A provider merely *named* `omniroute` without the declaration is no longer treated as one. The web search settings copy says so.
+- Media generation options through an aggregator stay unoffered: OmniRoute and 9router rebuild the body from fixed field lists and would drop an option without an error. Settings and the docs now call them aggregators.
+
+### Removed
+
+- **The Veo (Gemini API) and Sora (OpenAI) video paths.** Both upstream APIs have shut down (Veo on the Gemini API on 22 Oct 2026, the Sora video API on 24 Sep 2026); Gemini video now goes through Omni.
+
 ## [0.1.3] - 2026-11-30
 
 ### Added

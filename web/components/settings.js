@@ -7,7 +7,7 @@ import { api, errorText, setCsrf } from '../lib/api.js';
 import { loadProviders, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
 import { useSettingsDoc, getPath } from '../lib/settings.js';
 import { ensureSkillsRoute, skillsRouteState, watchSkillsRoute } from '../lib/skills.js';
-import { API_STYLES, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue } from '../lib/providers.js';
+import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue } from '../lib/providers.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, Dialog, Select, Toggle, ErrorBlock, Spinner, fmtTokens } from './ui.js';
 import { MenuButton } from './chat.js';
@@ -218,7 +218,7 @@ function ProviderDialog({ provider, onClose }) {
   const isNew = !!provider?.isNew;
   const [f, setF] = useState(() => ({
     id: provider?.id || '', name: provider?.name || '', style: provider?.style || 'completion',
-    endpoint: provider?.endpoint || '', stream: provider?.stream ?? true, apiKey: '', clearKey: false,
+    endpoint: provider?.endpoint || '', stream: provider?.stream ?? true, aggregator: provider?.aggregator || '', apiKey: '', clearKey: false,
   }));
   const [models, setModels] = useState(provider?.models || []);
   const [q, setQ] = useState('');
@@ -233,7 +233,7 @@ function ProviderDialog({ provider, onClose }) {
 
   const save = async () => {
     setBusy('save'); setErr(''); setNote('');
-    const doc = { name: f.name, style: f.style, endpoint: f.endpoint.trim(), stream: f.stream, models: models.map(stripModel) };
+    const doc = { name: f.name, style: f.style, endpoint: f.endpoint.trim(), stream: f.stream, aggregator: f.aggregator, models: models.map(stripModel) };
     if (f.clearKey) doc.apiKey = '';
     else if (f.apiKey) doc.apiKey = f.apiKey;
     try {
@@ -294,6 +294,10 @@ function ProviderDialog({ provider, onClose }) {
       </label>
       <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Endpoint</span>
         <input class=${inputCls} value=${f.endpoint} onInput=${(e) => set('endpoint')(e.target.value)} placeholder="https://api.example.com/v1" inputmode="url" />
+      </label>
+      <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Aggregator</span>
+        <${Select} label="Aggregator" value=${f.aggregator} options=${AGGREGATORS} onChange=${set('aggregator')} />
+        <span class="text-xs text-faint">Choose the program when this endpoint is your own OmniRoute or 9router. Its image, video, and web search work differently from a direct provider.</span>
       </label>
       <div class="flex flex-col gap-1.5 text-[13px]">
         <div class="flex items-center justify-between"><span class="text-muted">API key</span>${!isNew && html`<span class=${cx('text-xs', kc)}>${kl}</span>`}</div>
@@ -547,7 +551,11 @@ function MediaOptions({ providerId, saved, model: m, onChange }) {
       <${Button} kind="ghost" onClick=${() => load(false)}>Retry</${Button}></div>`}
     ${stillLoading && html`<p class="text-xs text-muted flex items-center gap-2" role="status"><${Spinner} size=${12} /> Checking generation options…</p>`}
     ${caps.status === 'unsupported' && html`<p class="text-xs text-muted">${caps.reason || 'This model reports no generation options.'} Provider defaults are used.</p>`}
-    ${caps.status === 'endpoint_unavailable' && html`<p class="text-xs text-bad" role="alert">The upstream ${endpoint} no longer serves this model. Choose another, or Automatic.</p>`}
+    ${caps.status === 'endpoint_unavailable' && caps.aggregated && html`<p class="text-xs text-bad" role="alert">The upstream ${endpoint} no longer serves this model. Choose another, or Automatic.</p>`}
+    ${caps.status === 'endpoint_unavailable' && !caps.aggregated && html`<div class="flex items-center gap-2 text-xs" role="alert">
+      <span class="flex-1 text-bad [overflow-wrap:anywhere]">This model is pinned to upstream ${endpoint}, but this provider does not route between upstreams. Generation with this model stops until the pin is removed.</span>
+      <${Button} kind="ghost" onClick=${() => write({ endpoint: '', options: values, providerOptions: po })}>Remove pin</${Button}>
+    </div>`}
 
     ${caps.aggregated && (caps.endpoints.length > 0 || endpoint) && html`<label class="flex flex-col gap-1">
       <span class="text-xs text-muted">Generation endpoint</span>
@@ -577,13 +585,13 @@ function MediaOptions({ providerId, saved, model: m, onChange }) {
     </fieldset>`}
 
     ${stale.length > 0 && !stillLoading && html`<div class="flex flex-col gap-1.5 rounded-lg border border-bad/40 p-2" role="alert">
-      <div class="text-xs text-bad">Needs attention — ${endpoint ? `upstream ${endpoint}` : 'Automatic'} does not take these saved options. Generation with this model stops until they are removed.</div>
+      <div class="text-xs text-bad">Needs attention — ${endpoint ? `upstream ${endpoint}` : caps.aggregated ? 'Automatic' : 'this model'} does not take these saved options. Generation with this model stops until they are removed.</div>
       ${stale.map((x) => html`<div class="flex items-center gap-2 text-xs">
         <span class="flex-1 font-mono [overflow-wrap:anywhere]">${x.key} = ${showValue(x.v)}</span>
         <${Button} kind="ghost" onClick=${() => setValue(x.layer, x.key, undefined)}>Remove</${Button}>
       </div>`)}
     </div>`}
-    ${dormant.length > 0 && html`<p class="text-xs text-faint">Saved for ${dormant.map(([slug, s]) => `${slug} (${Object.keys(s).length})`).join(', ')} — not sent while ${endpoint ? endpoint : 'Automatic'} is selected.</p>`}
+    ${dormant.length > 0 && html`<p class="text-xs text-faint">Saved for ${dormant.map(([slug, s]) => `${slug} (${Object.keys(s).length})`).join(', ')} — ${caps.aggregated ? `not sent while ${endpoint || 'Automatic'} is selected` : 'not sent, because this provider does not route between upstreams'}.</p>`}
   </section>`;
 }
 

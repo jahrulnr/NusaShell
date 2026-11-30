@@ -122,6 +122,25 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 		}
 		body, err = coremedia.JSON(coremedia.WithOptions(fields, req.Options, false))
 		contentType = "application/json"
+	case prov.Aggregator() == enum.AggregatorNineRouter && len(req.References) > 0:
+		// 9router has no edit route: references ride the generations body
+		// as data URLs, read by the adapters that edit (Gemini, Codex, Fal
+		// — the first only) and dropped by the OpenAI-shaped ones.
+		fields := map[string]any{"model": model.ID(), "prompt": req.Prompt, "n": count}
+		if req.Size != "" {
+			fields["size"] = req.Size
+		}
+		refs := make([]string, 0, len(req.References))
+		for _, r := range req.References {
+			refs = append(refs, wire.DataURI(r.MediaType, r.Data))
+		}
+		if len(refs) == 1 {
+			fields["image"] = refs[0]
+		} else {
+			fields["images"] = refs
+		}
+		body, err = coremedia.JSON(fields)
+		contentType, path = "application/json", "images/generations"
 	case len(req.References) > 0:
 		// The OpenAI-shaped edit surface takes its sources as files.
 		form := coremedia.NewForm()

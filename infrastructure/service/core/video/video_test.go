@@ -145,68 +145,72 @@ func TestVideoFailureAndWait(t *testing.T) {
 	}
 }
 
-// OpenAI's dialect: multipart with seconds and a pixel size; the file is
-// served at videos/{id}/content.
-func TestOpenAIVideo(t *testing.T) {
+// Gemini Omni: one Interactions call answers when the video is made and
+// names a Files API entry; the entry is polled until ACTIVE, then its
+// download route is fetched with the key header.
+func TestGeminiOmniVideo(t *testing.T) {
+	var submitted map[string]any
+	var polls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-goog-api-key") != "k" {
+			t.Errorf("%s %s without key", r.Method, r.URL.Path)
+		}
 		switch {
-		case r.Method == http.MethodPost:
-			if err := r.ParseMultipartForm(1 << 20); err != nil {
-				t.Fatal(err)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1beta/interactions":
+			_ = json.NewDecoder(r.Body).Decode(&submitted)
+			_, _ = io.WriteString(w, `{"id":"v1_x","status":"completed","steps":[{"type":"user_input","content":[]},
+{"type":"model_output","content":[{"type":"video","mime_type":"video/mp4","uri":"https://generativelanguage.googleapis.com/v1beta/files/abc123:download?alt=media"}]}]}`)
+		case r.URL.Path == "/v1beta/files/abc123":
+			if polls.Add(1) < 2 {
+				_, _ = io.WriteString(w, `{"name":"files/abc123","state":"PROCESSING"}`)
+				return
 			}
-			if r.FormValue("seconds") != "4" || r.FormValue("size") != "720x1280" || len(r.MultipartForm.File["input_reference"]) != 1 {
-				t.Errorf("form = %v", r.MultipartForm.Value)
-			}
-			_, _ = io.WriteString(w, `{"id":"video_1","status":"queued"}`)
-		case r.URL.Path == "/v1/videos/video_1":
-			_, _ = io.WriteString(w, `{"id":"video_1","status":"completed"}`)
-		case r.URL.Path == "/v1/videos/video_1/content":
+			_, _ = io.WriteString(w, `{"name":"files/abc123","state":"ACTIVE","mimeType":"video/mp4"}`)
+		case r.URL.Path == "/v1beta/files/abc123:download" && r.URL.Query().Get("alt") == "media":
 			_, _ = w.Write(mp4)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.String())
 		}
 	}))
 	defer srv.Close()
 	s := New(coremedia.New(coremedia.Options{Client: &http.Client{Transport: redirect{srv}}}), time.Millisecond)
-	got, err := s.GenerateVideo(context.Background(), provider(t, "https://api.openai.com/v1", enum.StyleResponses), model("sora-2"),
-		dservice.VideoRequest{Prompt: "p", Duration: 4, AspectRatio: "9:16", FirstFrame: &dservice.Media{MediaType: "image/png", Data: []byte("x")}}, nil)
+	gemini := provider(t, "https://generativelanguage.googleapis.com/v1beta", enum.StyleGenerateContent)
+	frame := &dservice.Media{MediaType: "image/png", Data: []byte("png")}
+	got, err := s.GenerateVideo(context.Background(), gemini, model("models/gemini-omni-1.2-flash"),
+		dservice.VideoRequest{Prompt: "bloom", Duration: 8, AspectRatio: "9:16", Resolution: "1080p", FirstFrame: frame, LastFrame: frame}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.MediaType != "video/mp4" {
-		t.Fatalf("type = %s", got.MediaType)
+	if string(got.Data) != string(mp4) || got.MediaType != "video/mp4" {
+		t.Fatalf("got %s %q", got.MediaType, got.Data)
 	}
-}
+	raw, _ := json.Marshal(submitted)
+	want := `{"generation_config":{"video_config":{"task":"image_to_video"}},"input":[{"data":"cG5n","mime_type":"image/png","type":"image"},{"data":"cG5n","mime_type":"image/png","type":"image"},{"text":"bloom","type":"text"}],"model":"gemini-omni-1.2-flash","response_format":{"aspect_ratio":"9:16","delivery":"uri","duration":"8s","resolution":"1080p","type":"video"},"store":false}`
+	if string(raw) != want {
+		t.Errorf("body\n got %s\nwant %s — frames in order before the prompt", raw, want)
+	}
 
-// Gemini: predictLongRunning, poll the operation, fetch the sample URI.
-func TestGeminiVideo(t *testing.T) {
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("x-goog-api-key") != "k" {
-			t.Errorf("%s without key", r.URL.Path)
-		}
-		switch r.URL.Path {
-		case "/v1beta/models/veo-3.1:predictLongRunning":
-			raw, _ := io.ReadAll(r.Body)
-			if !strings.Contains(string(raw), `"aspectRatio":"16:9"`) || !strings.Contains(string(raw), `"bytesBase64Encoded"`) {
-				t.Errorf("body = %s", raw)
-			}
-			_, _ = io.WriteString(w, `{"name":"models/veo-3.1/operations/op1"}`)
-		case "/v1beta/models/veo-3.1/operations/op1":
-			_, _ = io.WriteString(w, `{"done":true,"response":{"generateVideoResponse":{"generatedSamples":[{"video":{"uri":"`+srv.URL+`/v1beta/files/f:download?alt=media"}}]}}}`)
-		case "/v1beta/files/f:download":
-			_, _ = w.Write(mp4)
-		default:
-			t.Errorf("unexpected %s", r.URL.Path)
-		}
-	}))
-	defer srv.Close()
-	s := New(coremedia.New(coremedia.Options{}), time.Millisecond)
-	got, err := s.GenerateVideo(context.Background(), provider(t, srv.URL+"/v1beta", enum.StyleGenerateContent), model("veo-3.1"),
-		dservice.VideoRequest{Prompt: "p", AspectRatio: "16:9", FirstFrame: &dservice.Media{MediaType: "image/png", Data: []byte("x")}}, nil)
-	if err != nil {
+	submitted = nil
+	if _, err := s.GenerateVideo(context.Background(), gemini, model("gemini-omni-1.2-flash"), dservice.VideoRequest{Prompt: "p"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if string(got.Data) != string(mp4) {
-		t.Fatalf("data = %q", got.Data)
+	if submitted["input"] != "p" || submitted["generation_config"] != nil {
+		t.Errorf("text only: %v — the prompt is the whole input, no task", submitted)
+	}
+
+	off := false
+	for name, req := range map[string]dservice.VideoRequest{
+		"silent":          {Prompt: "p", GenerateAudio: &off},
+		"frames and refs": {Prompt: "p", FirstFrame: frame, References: []dservice.Media{*frame}},
+		"last frame only": {Prompt: "p", LastFrame: frame},
+		"audio reference": {Prompt: "p", References: []dservice.Media{{MediaType: "audio/mpeg", Data: []byte("a")}}},
+		"options":         {Prompt: "p", Options: valueobject.MediaRequestOptions{Values: map[string]any{"seed": 1.0}}},
+		"too many refs":   {Prompt: "p", References: make([]dservice.Media, 7)},
+	} {
+		submitted = nil
+		if _, err := s.GenerateVideo(context.Background(), gemini, model("gemini-omni-1.2-flash"), req, nil); err == nil || submitted != nil {
+			t.Errorf("%s: err %v, submitted %v — refused before any request", name, err, submitted)
+		}
 	}
 }
 

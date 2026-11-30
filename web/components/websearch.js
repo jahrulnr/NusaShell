@@ -148,7 +148,7 @@ function Backend({ d, busy, change }) {
     ${d.backend !== 'provider' && html`<p class="text-xs text-faint">
       ${native.length
         ? html`With web search of their own: ${native.map((p, i) => html`${i ? ', ' : ''}<span class="text-muted">${p.id}</span>`)}.`
-        : 'None of your providers has web search of its own (OmniRoute, 9Router, OpenCode Zen and Go do).'}
+        : 'None of your providers has web search of its own (OpenCode does, and so does a provider set to OmniRoute or 9router in Settings → Providers).'}
     </p>`}
   </${Section}>`;
 }

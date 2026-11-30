@@ -27,6 +27,9 @@ type Provider struct {
 	apiKey   string // optional secret material
 	models   []entity.Model
 	stream   bool
+	// aggregator is the self-hosted software the provider runs when it
+	// serves many upstreams; AggregatorNone for every other provider.
+	aggregator enum.Aggregator
 }
 
 func NewProvider(id, name, endpoint string, style enum.Style) (Provider, error) {
@@ -109,6 +112,16 @@ func (g *Provider) SetModels(models []entity.Model) {
 	g.models = models
 }
 
+// SetAggregator declares the self-hosted aggregator software the
+// provider runs; a value outside the enum is refused.
+func (g *Provider) SetAggregator(a enum.Aggregator) error {
+	if _, ok := enum.ParseAggregator(a.String()); !ok {
+		return fmt.Errorf("unknown aggregator %q", a)
+	}
+	g.aggregator = a
+	return nil
+}
+
 func (g *Provider) EnableStream()  { g.stream = true }
 func (g *Provider) DisableStream() { g.stream = false }
 
@@ -130,3 +143,5 @@ func (g Provider) Model(id string) (entity.Model, bool) {
 	return entity.Model{}, false
 }
 func (g Provider) StreamMode() bool { return g.stream }
+
+func (g Provider) Aggregator() enum.Aggregator { return g.aggregator }

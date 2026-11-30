@@ -79,7 +79,7 @@ func (s *Service) MediaCapabilities(ctx context.Context, prov *aggregate.Provide
 				return caps, nil
 			}
 		}
-		// Gateways (OmniRoute, 9router, LiteLLM) publish no option
+		// Aggregators (OmniRoute, 9router, LiteLLM) publish no option
 		// metadata and rebuild the upstream body from fixed fields.
 		return valueobject.MediaCapabilities{
 			Reason: "this provider does not publish generation options, so its defaults apply", FetchedAt: s.now(),

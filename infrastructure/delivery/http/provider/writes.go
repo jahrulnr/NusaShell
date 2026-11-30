@@ -18,21 +18,24 @@ import (
 // id (path is authoritative), no apiKey material echo, no
 // optionalContent; unknown fields are rejected by DecodeJSON.
 type upsertBody struct {
-	Name     string           `json:"name"`
-	Style    string           `json:"style"`
-	Endpoint string           `json:"endpoint"`
-	Stream   *bool            `json:"stream"`
-	ApiKey   json.RawMessage  `json:"apiKey"`
-	Models   []modelInputBody `json:"models"`
+	Name     string          `json:"name"`
+	Style    string          `json:"style"`
+	Endpoint string          `json:"endpoint"`
+	Stream   *bool           `json:"stream"`
+	ApiKey   json.RawMessage `json:"apiKey"`
+	// Aggregator absent or "" declares none — the document replaces.
+	Aggregator string           `json:"aggregator"`
+	Models     []modelInputBody `json:"models"`
 }
 
 func (b *upsertBody) toInput(id string) (appprovider.ProviderInput, error) {
 	in := appprovider.ProviderInput{
-		ID:       id,
-		Name:     b.Name,
-		Style:    enum.Style(b.Style),
-		Endpoint: b.Endpoint,
-		Stream:   b.Stream,
+		ID:         id,
+		Name:       b.Name,
+		Style:      enum.Style(b.Style),
+		Endpoint:   b.Endpoint,
+		Stream:     b.Stream,
+		Aggregator: enum.Aggregator(b.Aggregator),
 	}
 	if b.ApiKey != nil {
 		// Tri-state: absent keeps the stored credential, "" clears it,

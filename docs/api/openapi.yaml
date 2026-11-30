@@ -643,6 +643,7 @@ paths:
                     keyState: "vaulted"
                     broken: false
                     stream: true
+                    aggregator: ""
                     models:
                       - id: "openai/gpt-5"
                         contextWindow: 400000
@@ -658,6 +659,7 @@ paths:
                     keyState: "broken"
                     broken: true
                     stream: true
+                    aggregator: ""
                     models: []
                 page: { offset: 0, limit: 30, total: 2, hasMore: false }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -723,8 +725,12 @@ paths:
         verified for that model and upstream, and is otherwise listed in
         `unavailable`. Without `endpoint` the answer is for Automatic
         routing: `options` holds only what every upstream takes, and no
-        provider-specific option applies. A direct provider, or an id the
-        provider does not publish, answers `status: unsupported`.
+        provider-specific option applies. OpenAI and xAI publish no
+        option metadata; their answer comes from a catalog typed from
+        their documentation, with no read and `aggregated: false`. Any
+        other provider (self-hosted aggregators such as OmniRoute, 9router, or LiteLLM
+        included), or an id the provider does not publish, answers
+        `status: unsupported`.
       parameters:
         - name: model
           in: query
@@ -5293,7 +5299,7 @@ components:
 
     Provider:
       type: object
-      required: [id, name, style, endpoint, keySet, keyState, broken, stream, models]
+      required: [id, name, style, endpoint, keySet, keyState, broken, stream, aggregator, models]
       properties:
         id: { type: string, example: "openrouter" }
         name: { type: string, description: "Display name; may be empty." }
@@ -5325,6 +5331,8 @@ components:
         stream:
           type: boolean
           description: Whether the provider streams (SSE upstream — internal only; never leaks to this API's clients).
+        aggregator:
+          $ref: "#/components/schemas/Aggregator"
         models:
           type: array
           items: { $ref: "#/components/schemas/Model" }
@@ -5332,7 +5340,7 @@ components:
 
     ProviderWriteResult:
       type: object
-      required: [id, name, style, endpoint, keySet, keyState, broken, stream, models, added]
+      required: [id, name, style, endpoint, keySet, keyState, broken, stream, aggregator, models, added]
       description: |
         The provider projection plus the import outcome of the write that
         produced it — the response shape of `PUT /api/providers/{id}` and
@@ -5368,6 +5376,8 @@ components:
         stream:
           type: boolean
           description: Whether the provider streams (SSE upstream — internal only; never leaks to this API's clients).
+        aggregator:
+          $ref: "#/components/schemas/Aggregator"
         models:
           type: array
           items: { $ref: "#/components/schemas/Model" }
@@ -5640,6 +5650,18 @@ components:
         cacheWritePerMillionUsd: { type: number, minimum: 0 }
       additionalProperties: false
 
+    Aggregator:
+      type: string
+      enum: ["", omniroute, "9router"]
+      description: |
+        The self-hosted aggregator software the provider runs, when its
+        endpoint is the owner's own OmniRoute or 9router; `""` for every
+        other provider (OpenRouter is known by its host). Each has its own
+        image, video, and web search behavior, so NusaShell speaks to it
+        accordingly; media options are not offered through one, because
+        an aggregator rebuilds the upstream request from fixed fields and
+        drops the rest without saying so.
+
     ProviderUpsert:
       type: object
       required: [style, endpoint]
@@ -5659,6 +5681,9 @@ components:
           enum: [completion, responses, messages, generatecontent]
         endpoint: { type: string, format: uri }
         stream: { type: boolean }
+        aggregator:
+          $ref: "#/components/schemas/Aggregator"
+          description: Absent or `""` declares none — the document replaces. Any other value outside the enum is `400`.
         apiKey:
           type: string
           writeOnly: true

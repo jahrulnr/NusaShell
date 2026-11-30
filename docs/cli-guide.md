@@ -307,6 +307,7 @@ the source of truth):
 | `--models a,b,c` | replace the whole catalog |
 | `--model <m>` | alias for `--models` with a single entry |
 | `--stream` / `--no-stream` | toggle streaming (on by default) |
+| `--aggregator <a>` | the self-hosted aggregator the endpoint runs: `omniroute`, `9router`, or `none` |
 | `--key-env <VAR>` | store an `env:VAR` reference, resolved at send time |
 | `--key <literal>` | vault a literal key — visible in `ps` and shell history |
 | `--key-stdin` | read one key line from stdin, hidden on a TTY |

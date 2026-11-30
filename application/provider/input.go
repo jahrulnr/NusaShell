@@ -32,7 +32,10 @@ type ProviderInput struct {
 	Endpoint string
 	ApiKey   *string
 	Stream   *bool
-	Models   []ModelInput
+	// Aggregator is the self-hosted aggregator software the provider runs;
+	// "" declares none, like every other readable field of the document.
+	Aggregator enum.Aggregator
+	Models     []ModelInput
 }
 
 // ModelInput carries one catalog entry. Pointers mirror the entity's
@@ -94,7 +97,9 @@ type ProviderInfo struct {
 	KeySet   bool   // a credential is stored in any form — ref or literal
 	Broken   bool   // record can't decode, or its key ref won't resolve
 	Stream   bool
-	Models   []entity.Model
+	// Aggregator is the self-hosted aggregator software; "" = none.
+	Aggregator enum.Aggregator
+	Models     []entity.Model
 }
 
 // UpsertOutcome reports what a write or refresh did beyond storing the
@@ -116,11 +121,12 @@ type UpsertOutcome struct {
 // echo key material into the store.
 func InputFromInfo(info ProviderInfo) ProviderInput {
 	in := ProviderInput{
-		ID:       info.ID,
-		Name:     info.Name,
-		Style:    info.Style,
-		Endpoint: info.Endpoint,
-		Stream:   &info.Stream,
+		ID:         info.ID,
+		Name:       info.Name,
+		Style:      info.Style,
+		Endpoint:   info.Endpoint,
+		Stream:     &info.Stream,
+		Aggregator: info.Aggregator,
 	}
 	for _, m := range info.Models {
 		pricing := m.Pricing()
@@ -356,6 +362,7 @@ func (app *ProviderApp) toInfo(snap drepo.ProviderSnapshot) ProviderInfo {
 	info.Style = prov.Style()
 	info.Endpoint = prov.Endpoint()
 	info.Stream = prov.StreamMode()
+	info.Aggregator = prov.Aggregator()
 	info.Models = prov.Models()
 	info.Broken = !snap.KeyResolved
 	return info

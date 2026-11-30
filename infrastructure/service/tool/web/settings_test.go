@@ -71,7 +71,7 @@ func TestProviderBackendUsesTheChosenProvider(t *testing.T) {
 	tool := toolWithClient(t, stubDef("search", `{"results":[]}`, nil), client).(*Tool)
 	st := defaults
 	st.Backend = service.WebBackendProvider
-	st.Provider = service.WebProvider{Kind: "9router", Endpoint: "http://r.local/v1", APIKey: "chosen"}
+	st.Provider = service.WebProvider{Aggregator: enum.AggregatorNineRouter, Endpoint: "http://r.local/v1", APIKey: "chosen"}
 	tool.settings = &fixedSettings{st: st}
 	// The turn runs on another provider; the policy names 9router.
 	if _, err := tool.Execute(context.Background(), searchCall(t), nil); err != nil {

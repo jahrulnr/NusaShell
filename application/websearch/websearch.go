@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/config"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -57,9 +58,9 @@ type Deps struct {
 	Secrets  drepo.SecretStore
 	// Providers resolves the provider the "provider" backend names.
 	Providers drepo.Provider
-	// Native reports whether a provider id can serve web search itself,
-	// and whether only through a chosen model.
-	Native   func(providerID string) (native, needsModel bool)
+	// Native reports whether a provider can serve web search itself, and
+	// whether only through a chosen model.
+	Native   func(prov *aggregate.Provider) (native, needsModel bool)
 	Defaults Defaults
 	Log      *slog.Logger
 }
@@ -308,26 +309,30 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 		}
 		for _, snap := range list {
 			opt := ProviderOption{ID: snap.ID}
-			if a.d.Native != nil {
-				opt.Native, opt.NeedsModel = a.d.Native(snap.ID)
+			if a.d.Native != nil && snap.Provider != nil {
+				opt.Native, opt.NeedsModel = a.d.Native(snap.Provider)
 			}
 			out.Providers = append(out.Providers, opt)
 		}
 	}
 	if c.Backend == string(dservice.WebBackendProvider) {
+		// Whether the provider searches itself is read off the provider —
+		// its declared aggregator or its host — so it must load first.
 		native, needsModel := false, false
-		if a.d.Native != nil {
-			native, needsModel = a.d.Native(c.Provider)
+		var loadErr error
+		if a.d.Providers != nil {
+			var p *aggregate.Provider
+			if p, loadErr = a.d.Providers.Load(ctx, c.Provider); loadErr == nil && a.d.Native != nil {
+				native, needsModel = a.d.Native(p)
+			}
 		}
 		switch {
+		case loadErr != nil:
+			out.ProviderProblem = "This provider cannot be used: " + apperror.As(loadErr).Error()
 		case !native:
 			out.ProviderProblem = "This provider has no web search of its own; searches use the built-in metasearch."
 		case needsModel && c.Model == "":
 			out.ProviderProblem = "This provider searches through a model — choose one, or searches use the built-in metasearch."
-		case a.d.Providers != nil:
-			if _, err := a.d.Providers.Load(ctx, c.Provider); err != nil {
-				out.ProviderProblem = "This provider cannot be used: " + apperror.As(err).Error()
-			}
 		}
 	}
 	return out, nil

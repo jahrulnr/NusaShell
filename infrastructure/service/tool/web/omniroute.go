@@ -12,14 +12,14 @@ import (
 
 	"github.com/jahrulnr/searchwire"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
-// omniRouteKinds are the provider-id kinds that map to the OmniRoute/9Router
-// provider — the one provider whose search/fetch are plain APIs rather than
-// a model-mediated or mid-turn tool. The router product ships under both
-// names; users name their provider either way.
-var omniRouteKinds = map[string]bool{"omniroute": true, "9router": true}
+// omniRouteAggregators are the declared aggregators whose search/fetch are
+// plain APIs rather than a model-mediated or mid-turn tool — OmniRoute and
+// 9router, which share those routes.
+var omniRouteAggregators = map[enum.Aggregator]bool{enum.AggregatorOmniRoute: true, enum.AggregatorNineRouter: true}
 
 const (
 	omniRouteBackend  = "omniroute"
@@ -162,7 +162,7 @@ func postProviderJSON(ctx context.Context, client *http.Client, p service.WebPro
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s request: %w", p.Kind, err)
+		return fmt.Errorf("%s request: %w", p.Aggregator, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -170,10 +170,10 @@ func postProviderJSON(ctx context.Context, client *http.Client, p service.WebPro
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s %s returned %s: %s", p.Kind, path, resp.Status, truncateBody(body))
+		return fmt.Errorf("%s %s returned %s: %s", p.Aggregator, path, resp.Status, truncateBody(body))
 	}
 	if err := json.Unmarshal(body, into); err != nil {
-		return fmt.Errorf("parse %s %s response: %w", p.Kind, path, err)
+		return fmt.Errorf("parse %s %s response: %w", p.Aggregator, path, err)
 	}
 	return nil
 }

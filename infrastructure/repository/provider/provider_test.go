@@ -589,3 +589,33 @@ func TestDecodeDropsUnknownSupportedEffort(t *testing.T) {
 		t.Fatalf("efforts = %v, want [high max]", got)
 	}
 }
+
+// The aggregator a self-hosted provider runs round-trips; an unknown one
+// on disk fails the record instead of hydrating as no aggregator, which
+// would send its requests down another provider's surface.
+func TestAggregatorRoundtrip(t *testing.T) {
+	repo := newRepo(t)
+	g, _ := aggregate.NewProvider("nine", "", "http://localhost:20128/v1", enum.StyleCompletion)
+	if err := g.SetAggregator(enum.AggregatorNineRouter); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Save(t.Context(), &g); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Load(t.Context(), "nine")
+	if err != nil || got.Aggregator() != enum.AggregatorNineRouter {
+		t.Fatalf("aggregator %q %v", got.Aggregator(), err)
+	}
+	raw, _ := os.ReadFile(repo.(*ProviderRepository).file("nine"))
+	if !strings.Contains(string(raw), `"aggregator": "9router"`) {
+		t.Errorf("record %s", raw)
+	}
+
+	if err := os.WriteFile(repo.(*ProviderRepository).file("odd"),
+		[]byte(`{"id":"odd","style":"completion","endpoint":"http://localhost:1/v1","stream":true,"aggregator":"litellm"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Load(t.Context(), "odd"); err == nil {
+		t.Error("an unknown aggregator hydrated")
+	}
+}

@@ -118,7 +118,7 @@ func TestOversizedDocWithoutStoreKeepsInline(t *testing.T) {
 	}
 }
 
-func TestNineRouterKindUsesOmniRoutePath(t *testing.T) {
+func TestNineRouterUsesOmniRoutePath(t *testing.T) {
 	var saw bool
 	client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		saw = true
@@ -126,15 +126,15 @@ func TestNineRouterKindUsesOmniRoutePath(t *testing.T) {
 	})}
 	tool := toolWithClient(t, stubDef("search", `{"query":"x","results":[]}`, nil), client)
 	ctx := service.WithWebProvider(context.Background(), service.WebProvider{
-		Kind:     "9router",
-		Endpoint: "http://router.local:20128/v1",
-		APIKey:   "k",
+		Aggregator: enum.AggregatorNineRouter,
+		Endpoint:   "http://router.local:20128/v1",
+		APIKey:     "k",
 	})
 	call, _ := entity.NewToolCall("c1", "web_search", `{"query":"x"}`, enum.TooltypeOrigin)
 	if _, err := tool.Execute(ctx, call, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !saw {
-		t.Fatal("9router kind did not route to the omniroute endpoint")
+		t.Fatal("a declared 9router did not route to the omniroute endpoint")
 	}
 }
