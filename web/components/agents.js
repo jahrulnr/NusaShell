@@ -5,11 +5,11 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, state, emit } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { loadAgents, loadAgentModels, navigate, agentOptionMap, agentOptionList, agentCatalog } from '../lib/chat.js';
+import { loadAgents, loadAgentModels, navigate, agentOptionList } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { Button, Dialog, Select, ErrorBlock, Spinner, Toggle } from './ui.js';
 import { useXterm } from './terminal.js';
-import { groupCatalogModels } from '../lib/models.js';
+import { DefaultOptions } from './agent-options.js';
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 const areaCls = 'rounded-lg bg-raised border border-line px-2.5 py-2 text-[13px] font-mono outline-none focus:border-accent w-full';
@@ -114,61 +114,6 @@ function parseEnv(text) {
 }
 // Arguments are one per line so values with spaces need no quoting.
 const parseArgs = (text) => text.split('\n').map((x) => x.trim()).filter(Boolean);
-
-// DefaultOptions picks what a thread of this agent starts with, for the
-// session options the agent offers (its mode, a model parameter, …). The
-// options come from the agent itself, so reading them starts it; a thread
-// that picks its own keeps its pick. value carries the wire's ordered
-// [{id, value}] form; the rows index it through agentOptionMap so an older
-// {id: value} document reads the same.
-function DefaultOptions({ id, value, onChange }) {
-  const [doc, setDoc] = useState({ status: 'idle' });
-  const picks = agentOptionMap(value);
-  const load = async () => {
-    setDoc({ status: 'loading' });
-    try {
-      const [res, catalog] = await Promise.all([api.agentOptionsFor(id), api.agentModels(id)]);
-      const cat = agentCatalog(catalog);
-      const models = cat.report === 'known' ? groupCatalogModels(cat.list || [], { source: 'agent' }) : [];
-      setDoc({ status: 'ready', options: res.data || [], models, report: res.status === 'empty' ? 'empty' : 'ready' });
-    } catch (e) { setDoc({ status: 'error', error: errorText(e) }); }
-  };
-  if (doc.status === 'idle') {
-    return html`<div class="flex items-center gap-3"><${Button} kind="ghost" onClick=${load}>Choose defaults</${Button}>
-      <span class="text-xs text-faint">${Object.keys(picks).length ? `${Object.keys(picks).length} set. ` : ''}Starts the agent to read its options.</span></div>`;
-  }
-  if (doc.status === 'loading') return html`<div class="flex items-center gap-2 text-muted"><${Spinner} /> Asking the agent for its options…</div>`;
-  if (doc.status === 'error') return html`<${ErrorBlock} title="Could not read the agent's options" message=${doc.error} onRetry=${load} />`;
-  if (!doc.options?.length && doc.report === 'empty') {
-    return html`<div class="flex items-center gap-3">
-      <span class="flex-1 text-xs text-faint">The agent reports no options right now.</span>
-      <${Button} kind="ghost" onClick=${load}>Refresh</${Button}>
-    </div>`;
-  }
-  if (!doc.options?.length && !doc.models?.length) return html`<p class="text-xs text-faint">This agent offers no session options.</p>`;
-  const order = ['model', ...(doc.options || []).map((x) => x.id)];
-  const change = (id, v) => {
-    const next = { ...picks };
-    if (v) next[id] = v; else delete next[id];
-    onChange(agentOptionList(next, order));
-  };
-  return html`<div class="flex flex-col gap-2">
-    ${doc.models?.length > 0 && html`<div class="flex items-center gap-3">
-      <span class="flex-1 min-w-0 truncate" title="Model">Model</span>
-      <${Select} dense label="Model" class="w-44" value=${picks.model || ''}
-        options=${[{ value: '', text: 'Agent’s default' }, ...doc.models.map((m) => ({ value: m.id, text: m.name || m.id }))]}
-        onChange=${(v) => change('model', v)} />
-    </div>`}
-    ${doc.options.map((o) => {
-    const choices = o.type === 'boolean' ? [{ value: 'true', text: 'On' }, { value: 'false', text: 'Off' }] : (o.choices || []).map((c) => ({ value: c.value, text: c.name || c.value }));
-    return html`<div key=${o.id} class="flex items-center gap-3">
-      <span class="flex-1 min-w-0 truncate" title=${o.description || o.name}>${o.name || o.id}</span>
-      <${Select} dense label=${o.name || o.id} class="w-44" value=${picks[o.id] || ''}
-        options=${[{ value: '', text: 'Agent’s default' }, ...choices]}
-        onChange=${(v) => change(o.id, v)} />
-    </div>`;
-  })}</div>`;
-}
 
 function AgentDialog({ agent, onClose }) {
   const open = !!agent;

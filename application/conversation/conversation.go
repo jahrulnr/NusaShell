@@ -185,6 +185,11 @@ func WithProjects(projects drepo.Project) Option {
 	return func(app *ConversationApp) { app.deps.Projects = projects }
 }
 
+// WithPersonas lets rooms run the persona the owner picked for them.
+func WithPersonas(personas drepo.Persona) Option {
+	return func(app *ConversationApp) { app.deps.Personas = personas }
+}
+
 // WithChannelLinks lets binding-health previews choose the same role a
 // channel-born room's interactive send would use.
 func WithChannelLinks(links drepo.ChannelLink) Option {

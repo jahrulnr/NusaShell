@@ -102,7 +102,13 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
     : selection(room);
   // In controlled use the owner of the dialog stores the pick; in a room the
   // room binding store owns it. The rows themselves are one implementation.
-  const choose = (patch) => (onPick ? onPick({ ...sel, ...patch }) : setSelection(room, patch));
+  // A simple picker is a form field with no controls under its list, so a
+  // pick is the whole answer and the panel closes on it.
+  const choose = (patch) => {
+    if (onPick) onPick({ ...sel, ...patch });
+    else setSelection(room, patch);
+    if (simple) setOpen(false);
+  };
   const provs = s.providers;
   const agents = s.agents;
   const cur = sel.runtime === 'agent' ? null : provs.items.find((g) => g.id === sel.providerId)?.models.find((m) => m.id === sel.modelId);

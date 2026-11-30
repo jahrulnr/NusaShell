@@ -17,11 +17,11 @@ The guides are Markdown in this directory. Edit the relevant tutorial with produ
 
 ## Preview the guide locally
 
-Install the pinned documentation toolchain in a virtual environment:
+Install the pinned documentation toolchain in a virtual environment outside the repository, which keeps the tree free of generated files:
 
 ```bash
-python3 -m venv .venv-docs
-source .venv-docs/bin/activate
+python3 -m venv ~/.cache/nusashell-docs-venv
+source ~/.cache/nusashell-docs-venv/bin/activate
 python -m pip install -r requirements-docs.txt
 ```
 

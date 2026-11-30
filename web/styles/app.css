@@ -353,3 +353,9 @@
   .agent-pointer { transition: opacity .4s ease; }
   .agent-pointer .ring { animation: none; }
 }
+
+/* The persona chips over a new thread's composer: one row that scrolls
+   sideways on a phone. The row is a choice, not a list to read, so it shows
+   no scrollbar; the padding keeps a snapped chip off the screen's edge. */
+.persona-row { scrollbar-width: none; scroll-padding-inline: 12px; }
+.persona-row::-webkit-scrollbar { display: none; }

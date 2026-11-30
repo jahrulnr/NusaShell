@@ -16,6 +16,7 @@ import (
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	appmedia "github.com/jahrulnr/nusashell/application/media"
 	appmemory "github.com/jahrulnr/nusashell/application/memory"
+	apppersona "github.com/jahrulnr/nusashell/application/persona"
 	appprofile "github.com/jahrulnr/nusashell/application/profile"
 	appproject "github.com/jahrulnr/nusashell/application/project"
 	"github.com/jahrulnr/nusashell/application/setting"
@@ -35,6 +36,7 @@ import (
 	repolog "github.com/jahrulnr/nusashell/infrastructure/repository/log"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/mediadescription"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
+	repopersona "github.com/jahrulnr/nusashell/infrastructure/repository/persona"
 	repopick "github.com/jahrulnr/nusashell/infrastructure/repository/pick"
 	repoprofile "github.com/jahrulnr/nusashell/infrastructure/repository/profile"
 	repoproject "github.com/jahrulnr/nusashell/infrastructure/repository/project"
@@ -92,6 +94,8 @@ type engine struct {
 	agentRuntime dservice.AgentRuntime
 	projects     *appproject.ProjectApp
 	projectRepo  drepo.Project
+	personas     *apppersona.App
+	personaRepo  drepo.Persona
 	auth         *appauth.AuthApp
 	// db is the application database; the caller closes it after the
 	// conversation app has shut down.
@@ -522,9 +526,11 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	})
 
 	projectRepo := repoproject.New(db)
+	personaRepo := repopersona.New(db)
 	conversations := appconversation.New(convs, providers, environments, cfg, repoconfig.NewLocal(), configPath, terminals, summaryTool,
 		appconversation.WithAgents(agentRepo, agentRepo, agentRuntime),
 		appconversation.WithProjects(projectRepo),
+		appconversation.WithPersonas(personaRepo),
 		appconversation.WithChannelLinks(repochannel.New(db)),
 		appconversation.WithUploads(uploads, picks))
 	conversations.UseMediaDescriptions(descriptions)
@@ -540,6 +546,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		convs:         convs,
 		projects:      appproject.New(projectRepo, workspaceStore, conversations),
 		projectRepo:   projectRepo,
+		personas:      apppersona.New(personaRepo),
+		personaRepo:   personaRepo,
 		agents:        appagent.New(agentRepo, agentRuntime, serviceagent.Detector{}, slog.Default()),
 		agentRuntime:  agentRuntime,
 		auth:          auth,

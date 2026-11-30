@@ -20,6 +20,7 @@ import { Skills } from './skills.js';
 import { WebSearch } from './websearch.js';
 import { McpServers, BrowserSetup, BrowserLogins } from './mcp.js';
 import { Models } from './models.js';
+import { Personas } from './personas.js';
 import { Markdown } from './transcript.js';
 import { settleInstall } from '../lib/install.js';
 
@@ -43,6 +44,7 @@ export const SECTION_GROUPS = [
   ] },
   { label: 'App', items: [
     { id: 'profile', label: 'Profile', icon: 'user', desc: 'You, and the assistant you want' },
+    { id: 'personas', label: 'Personas', icon: 'compass', desc: 'How threads work: agent, creator, …' },
     { id: 'boss', label: 'NusaBoss', icon: 'shield', desc: 'Resident assistant, heartbeat' },
     { id: 'general', label: 'General', icon: 'sliders', desc: 'Appearance, limits, account' },
     { id: 'about', label: 'About', icon: 'info', desc: 'Version and updates' },
@@ -131,6 +133,7 @@ export function SettingsView() {
         ${section === 'general' && html`<${General} />`}
         ${section === 'boss' && html`<${BossSettings} />`}
         ${section === 'profile' && html`<${Profile} />`}
+        ${section === 'personas' && html`<${Personas} arg=${s.route.arg} />`}
         ${section === 'tools' && html`<${Tools} />`}
         ${section === 'about' && html`<${About} />`}
       </div>

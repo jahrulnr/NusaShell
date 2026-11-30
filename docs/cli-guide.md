@@ -690,11 +690,14 @@ nusashell conversations read c_abc123 --limit 20
 nusashell conversations wait c_abc123 --timeout 30
 nusashell conversations send c_abc123 "check the failing test"
 nusashell conversations spawn "summarize today's changes" --title "Daily summary"
+nusashell conversations spawn "compare the three vendors" --persona researcher
 nusashell conversations export --project nusashell
 ```
 
-The commands mirror the tools: `list`, `projects`, `search`, `export`,
-`read`, `wait`, `send`, `stop`, `spawn`, and `report`. `send` does not wait
+The commands mirror the tools: `list`, `projects`, `personas`, `search`,
+`export`, `read`, `wait`, `send`, `stop`, `spawn`, and `report`. `spawn
+--persona` runs the new thread on that persona, and on the model it brings
+when you name no `--agent` or `--provider`. `send` does not wait
 for the reply; follow it with `wait`. `export` writes JSONL into the calling
 thread's tool-output folder and prints the path.
 

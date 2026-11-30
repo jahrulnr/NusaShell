@@ -1,6 +1,6 @@
 // Package toolmedia offers the media models the owner assigned in
 // Settings → Models as tools: generate_image, generate_video, speak, and
-// transcribe. Which model runs is the application's decision
+// transcribe, with media_models to check them before a paid call. Which model runs is the application's decision
 // (dservice.MediaModels); these tools read the files a call names, keep
 // what comes back as files of the thread, and attach them so the thread
 // shows them, chats receive them, and the model can see or reuse them.
@@ -54,7 +54,14 @@ func (d Deps) validate() error {
 	return nil
 }
 
-// Tools builds the four media tools.
+// MediaModelsToolName is the catalog name of the media check; the other
+// media tools' descriptions point at it.
+const MediaModelsToolName = "media_models"
+
+// maxEndpoints bounds the upstreams media_models lists for one model.
+const maxEndpoints = 8
+
+// Tools builds the media tools.
 func Tools(d Deps) ([]dservice.Tool, error) {
 	if err := d.validate(); err != nil {
 		return nil, err
@@ -68,8 +75,12 @@ func Tools(d Deps) ([]dservice.Tool, error) {
 		name, desc, params string
 		run                func(context.Context, Deps, entity.ToolCall, dservice.ToolEmitter) (dservice.ToolResult, error)
 	}{
+		{MediaModelsToolName,
+			"Check the media models before generating: which model each role (image, video, speech, speech-to-text) runs, or why it cannot run; what it reads besides text (an image model with image input takes references); the generation options the owner saved, which every request sends and a call cannot override; and the options its provider takes, with their allowed values — the values to use for aspect_ratio, size, resolution, and duration. Free and fast; call it before a first generation in a thread, or after a refusal.",
+			`{"type":"object","properties":{
+"role":{"type":"string","enum":["image","video","speech","transcription"],"description":"Only this role; leave out for all"}}}`, mediaModels},
 		{"generate_image",
-			"Make images with the image model set in Settings → Models. Give references (paths of images) to edit them or draw from them. The images are attached to the result and saved; the result names each saved path, which works as a reference or a video frame in later calls and can be copied into the workspace with exec.",
+			"Make images with the image model set in Settings → Models; check it with media_models first. Give references (paths of images) to edit them or draw from them. The images are attached to the result and saved; the result names each saved path, which works as a reference or a video frame in later calls and can be copied into the workspace with exec.",
 			`{"type":"object","properties":{
 "prompt":{"type":"string","description":"What to draw, or how to change the references"},
 "references":{"type":"array","items":{"type":"string"},"maxItems":8,"description":"Image paths (workspace-relative or absolute) to edit or draw from"},
@@ -78,7 +89,7 @@ func Tools(d Deps) ([]dservice.Tool, error) {
 "count":{"type":"integer","minimum":1,"maximum":4,"description":"How many images; default 1"}},
 "required":["prompt"]}`, generateImage},
 		{"generate_video",
-			"Make a video with the video model set in Settings → Models: from a prompt, from a first (and last) frame image, or from reference images or a soundtrack. Rendering takes minutes; progress is streamed. The video is attached to the result and saved; the result names its path.",
+			"Make a video with the video model set in Settings → Models (check it with media_models first): from a prompt, from a first (and last) frame image, or from reference images or a soundtrack. Rendering takes minutes; progress is streamed. The video is attached to the result and saved; the result names its path.",
 			`{"type":"object","properties":{
 "prompt":{"type":"string","description":"What happens in the video"},
 "first_frame":{"type":"string","description":"Path of the image the video opens on"},
@@ -128,6 +139,89 @@ func (t *tool) Execute(ctx context.Context, call entity.ToolCall, emit dservice.
 		return dservice.ToolResult{}, err
 	}
 	return t.run(ctx, t.deps, call, emit)
+}
+
+func mediaModels(ctx context.Context, d Deps, call entity.ToolCall, _ dservice.ToolEmitter) (dservice.ToolResult, error) {
+	var in struct {
+		Role string `json:"role"`
+	}
+	if raw := strings.TrimSpace(call.Input()); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &in); err != nil {
+			return dservice.ToolResult{}, fmt.Errorf("invalid media_models input: %w", err)
+		}
+	}
+	roles, err := d.Models.Roster(ctx)
+	if err != nil {
+		return dservice.ToolResult{}, err
+	}
+	type option struct {
+		Key         string   `json:"key"`
+		Kind        string   `json:"kind"`
+		Values      []string `json:"values,omitempty"`
+		Min         *float64 `json:"min,omitempty"`
+		Max         *float64 `json:"max,omitempty"`
+		Description string   `json:"description,omitempty"`
+		Warning     string   `json:"warning,omitempty"`
+	}
+	type upstream struct {
+		Name    string   `json:"name,omitempty"`
+		Options []option `json:"options"`
+	}
+	type row struct {
+		Role      string          `json:"role"`
+		Ready     bool            `json:"ready"`
+		Problem   string          `json:"problem,omitempty"`
+		Provider  string          `json:"provider,omitempty"`
+		Model     string          `json:"model,omitempty"`
+		Name      string          `json:"name,omitempty"`
+		Inputs    []enum.Modality `json:"inputs,omitempty"`
+		Pinned    string          `json:"pinnedUpstream,omitempty"`
+		Defaults  map[string]any  `json:"savedOptions,omitempty"`
+		Upstreams []upstream      `json:"options,omitempty"`
+		More      int             `json:"moreUpstreams,omitempty"`
+		Note      string          `json:"optionsNote,omitempty"`
+	}
+	out := []row{}
+	for _, r := range roles {
+		if in.Role != "" && string(r.Role) != in.Role {
+			continue
+		}
+		x := row{Role: string(r.Role), Ready: r.Problem == "", Problem: r.Problem, Provider: r.ProviderID, Model: r.ModelID,
+			Name: r.Name, Inputs: r.Inputs, Pinned: r.Defaults.Endpoint(), Defaults: r.Defaults.Values(), Note: r.CapabilitiesProblem}
+		if c := r.Capabilities; c != nil {
+			if len(c.Endpoints) == 0 && c.Reason != "" {
+				x.Note = c.Reason
+			}
+			// A pinned upstream is the one every request reaches; otherwise
+			// the provider routes, and each upstream it may pick is listed.
+			endpoints := c.Endpoints
+			if pin := r.Defaults.Endpoint(); pin != "" {
+				if e, ok := c.Endpoint(pin); ok {
+					endpoints = []valueobject.MediaEndpoint{e}
+				}
+			}
+			if len(endpoints) > maxEndpoints {
+				x.More = len(endpoints) - maxEndpoints
+				endpoints = endpoints[:maxEndpoints]
+			}
+			for _, e := range endpoints {
+				u := upstream{Name: e.Name, Options: []option{}}
+				for _, o := range e.Options {
+					u.Options = append(u.Options, option{Key: o.Key, Kind: string(o.Kind), Values: o.Values, Min: o.Min, Max: o.Max, Description: o.Description, Warning: o.Warning})
+				}
+				x.Upstreams = append(x.Upstreams, u)
+			}
+		}
+		out = append(out, x)
+	}
+	if len(out) == 0 {
+		return dservice.ToolResult{}, fmt.Errorf("unknown media role %q; use image, video, speech, or transcription", in.Role)
+	}
+	raw, err := json.MarshalIndent(out, "", " ")
+	if err != nil {
+		return dservice.ToolResult{}, err
+	}
+	return dservice.ToolResult{Text: string(raw)}, nil
 }
 
 func generateImage(ctx context.Context, d Deps, call entity.ToolCall, _ dservice.ToolEmitter) (dservice.ToolResult, error) {

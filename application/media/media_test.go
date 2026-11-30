@@ -221,3 +221,36 @@ func TestCapabilitiesNamesTheMedia(t *testing.T) {
 		t.Errorf("missing model: %v", err)
 	}
 }
+
+// Roster answers each role as a request would find it: the model it runs, or
+// the reason a request would fail. A failed capability read is that role's
+// note, never the roster's error.
+func TestRosterAnswersEachRole(t *testing.T) {
+	caps := &capabilities{caps: valueobject.MediaCapabilities{Endpoints: []valueobject.MediaEndpoint{{Options: []valueobject.MediaOptionDescriptor{{Key: "aspect_ratio", Kind: valueobject.MediaOptionEnum, Values: []string{"1:1"}}}}}}}
+	app := New(providers{prov: catalog(t)}, func() (Roles, error) {
+		return Roles{Image: Assignment{ProviderID: "or", ModelID: "nano"}, Video: Assignment{ProviderID: "or", ModelID: "gone"}}, nil
+	}, Adapters{Image: &images{}, Video: &videos{}, Options: caps})
+	roster, err := app.Roster(context.Background())
+	if err != nil || len(roster) != 4 {
+		t.Fatalf("roster = %+v, %v", roster, err)
+	}
+	img, vid, speech := roster[0], roster[1], roster[2]
+	if img.Role != enum.ModelTypeImage || img.Problem != "" || img.ModelID != "nano" || img.Capabilities == nil || img.Capabilities.Endpoints[0].Options[0].Key != "aspect_ratio" {
+		t.Fatalf("image = %+v", img)
+	}
+	if !strings.Contains(vid.Problem, "no longer in provider") || vid.Capabilities != nil {
+		t.Fatalf("video = %+v, want the missing model named", vid)
+	}
+	if !strings.Contains(speech.Problem, "not available in this build") {
+		t.Fatalf("speech = %+v, want the missing adapter named", speech)
+	}
+	if caps.reads != 1 {
+		t.Fatalf("capabilities read %d times, want once for the one ready model", caps.reads)
+	}
+
+	caps.err = apperror.New(502, "the provider did not answer", nil)
+	roster, err = app.Roster(context.Background())
+	if err != nil || roster[0].Problem != "" || roster[0].Capabilities != nil || !strings.Contains(roster[0].CapabilitiesProblem, "did not answer") {
+		t.Fatalf("failed read = %+v, %v", roster[0], err)
+	}
+}

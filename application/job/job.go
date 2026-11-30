@@ -111,6 +111,9 @@ type Deps struct {
 	// can be validated against when no live session answers.
 	AgentCatalog drepo.AgentCatalogStore
 	Approvals    *Approvals
+	// Personas resolves the persona each room runs; nil runs every room
+	// without one.
+	Personas drepo.Persona
 	// Projects resolves the folders of rooms that belong to a project;
 	// nil means projects are not wired and project bindings are ignored.
 	Projects drepo.Project

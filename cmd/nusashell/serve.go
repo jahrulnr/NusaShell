@@ -403,7 +403,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	eng.conversations.UseRecordings(recordings)
 	browsers.UseInstaller(browserMgr)
 	browsers.UseHistory(repobrowserhistory.New(eng.db))
-	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog)
+	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo)
 	catalogs := []deliverymcp.Catalog{deliverymcp.Conversation(control), deliverymcp.Browser(browsers), deliverymcp.Memory(eng.memory)}
 	mcpPool := toolmcp.NewPool()
 	closeMCPPool := sync.OnceFunc(func() { mcpPool.Close() })
@@ -636,6 +636,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Notifications:      alerts,
 		Boss:               boss,
 		Profile:            eng.profile,
+		Personas:           eng.personas,
 		Browser:            browsers,
 		BrowserWS:          wsdelivery.NewBrowserHandler(browsers, authorities).Serve,
 		TerminalWS:         terminals.Serve,

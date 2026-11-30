@@ -11,7 +11,6 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
 // ActiveBinding is the kind and identifiers a turn is using while it runs.
@@ -145,9 +144,6 @@ func (harnessExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Co
 		conv, err = d.Convs.Load(ctx, convID)
 		if err != nil {
 			return err
-		}
-		if conv.SystemPrompt() == "" {
-			conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident()))
 		}
 	}
 	if workspace != "" {

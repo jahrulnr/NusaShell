@@ -2,6 +2,7 @@ package toolmedia
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 )
@@ -41,6 +43,58 @@ func (m *models) GenerateVideo(_ context.Context, req dservice.VideoRequest, pro
 	m.video = req
 	progress("in_progress")
 	return dservice.Media{MediaType: "video/mp4", Data: []byte("mp4")}, nil
+}
+
+func (m *models) Roster(context.Context) ([]dservice.MediaRole, error) {
+	lo, hi := 1.0, 4.0
+	caps := valueobject.MediaCapabilities{Aggregated: true, Endpoints: []valueobject.MediaEndpoint{
+		{Slug: "fal", Name: "Fal", Options: []valueobject.MediaOptionDescriptor{{Key: "aspect_ratio", Kind: valueobject.MediaOptionEnum, Values: []string{"1:1", "16:9"}}}},
+		{Slug: "google", Name: "Google", Options: []valueobject.MediaOptionDescriptor{{Key: "n", Kind: valueobject.MediaOptionInteger, Min: &lo, Max: &hi}}},
+	}}
+	pinned, _ := valueobject.NewMediaOptions("google", map[string]any{"quality": "high"}, nil)
+	return []dservice.MediaRole{
+		{Role: enum.ModelTypeImage, ProviderID: "router", ModelID: "img", Name: "Img", Inputs: []enum.Modality{enum.ModalityText, enum.ModalityImage}, Defaults: pinned, Capabilities: &caps},
+		{Role: enum.ModelTypeVideo, ProviderID: "router", ModelID: "vid", Name: "Vid", CapabilitiesProblem: "the provider did not answer"},
+		{Role: enum.ModelTypeSpeech, Problem: "no speech model is set — the owner chooses one in Settings → Models"},
+	}, nil
+}
+
+// media_models answers each role as a request would find it: the pinned
+// upstream's options only, the saved options, and why a role cannot run.
+func TestMediaModelsReportsTheRoles(t *testing.T) {
+	tools, _, _, ctx := setup(t)
+	res, err := tools[MediaModelsToolName].Execute(ctx, call(t, MediaModelsToolName, `{}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Role      string         `json:"role"`
+		Ready     bool           `json:"ready"`
+		Problem   string         `json:"problem"`
+		Pinned    string         `json:"pinnedUpstream"`
+		Saved     map[string]any `json:"savedOptions"`
+		Upstreams []struct {
+			Name    string `json:"name"`
+			Options []struct {
+				Key string `json:"key"`
+			} `json:"options"`
+		} `json:"options"`
+		Note string `json:"optionsNote"`
+	}
+	if err := json.Unmarshal([]byte(res.Text), &rows); err != nil || len(rows) != 3 {
+		t.Fatalf("result = %s, %v", res.Text, err)
+	}
+	img := rows[0]
+	if !img.Ready || img.Pinned != "google" || img.Saved["quality"] != "high" || len(img.Upstreams) != 1 || img.Upstreams[0].Options[0].Key != "n" {
+		t.Fatalf("image row = %+v, want only the pinned upstream", img)
+	}
+	if rows[1].Note == "" || rows[2].Ready || !strings.Contains(rows[2].Problem, "no speech model") {
+		t.Fatalf("video/speech rows = %+v", rows[1:])
+	}
+	res, err = tools[MediaModelsToolName].Execute(ctx, call(t, MediaModelsToolName, `{"role":"video"}`), nil)
+	if err != nil || !strings.Contains(res.Text, `"vid"`) || strings.Contains(res.Text, `"img"`) {
+		t.Fatalf("role filter = %s, %v", res.Text, err)
+	}
 }
 
 func setup(t *testing.T) (map[string]dservice.Tool, *models, string, context.Context) {

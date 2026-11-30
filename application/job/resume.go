@@ -8,7 +8,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
 // Resume continues a conversation's turn from its current history —
@@ -102,9 +101,6 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		consumedAt, applied, err = applyPendingSelection(ctx, d, conv, onEvent)
 		if err != nil {
 			return err
-		}
-		if conv.SystemPrompt() == "" {
-			conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident()))
 		}
 		driver, err := d.environment(conv)
 		if err != nil {

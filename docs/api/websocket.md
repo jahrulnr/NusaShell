@@ -131,6 +131,11 @@ Common envelope fields:
   `providerId` without `agentId` moves an agent room back onto that provider. A room may
   switch either way at any turn; an agent that did not see the turns in
   between starts a fresh session with a recap of the conversation.
+- `payload.personaId` — optional, new rooms only: the persona the room
+  starts on (absent or `default` = the default persona). Existing rooms
+  switch with `PATCH /api/conversations/{id}` `{personaId}`. The persona's
+  suggested model is not applied here — the turn runs the model the payload
+  names, which a client picking a persona sets to that suggestion.
 - `payload.projectId` — optional, new rooms only: opens the room inside that
   project (`400` for an unknown id). A room in a project works in the
   project's primary folder; agents also get its other folders. Existing

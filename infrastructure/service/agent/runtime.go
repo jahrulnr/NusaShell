@@ -166,6 +166,9 @@ type session struct {
 	tools string
 	// profileSeen is the owner profile record this session last read.
 	profileSeen string
+	// personaSeen is the room persona this session last read; "" = none, so
+	// a room on a persona that adds nothing tells the session nothing.
+	personaSeen string
 
 	mu       sync.Mutex
 	turn     *turnSink             // the running prompt, nil while idle
@@ -211,7 +214,13 @@ type session struct {
 type preamble struct {
 	instructions, recap bool
 	profile             string
+	// persona is the persona a prompt carried, or personaCleared when the
+	// prompt told the session the room no longer runs one.
+	persona string
 }
+
+// personaCleared marks a prompt that told the session its persona ended.
+const personaCleared = "\x00cleared"
 
 func (s *session) activeTurn() *turnSink {
 	s.mu.Lock()
@@ -749,6 +758,14 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		s.profileSeen = taken.profile
 		s.mu.Unlock()
 	}
+	if err == nil && taken.persona != "" {
+		s.mu.Lock()
+		s.personaSeen = taken.persona
+		if taken.persona == personaCleared {
+			s.personaSeen = ""
+		}
+		s.mu.Unlock()
+	}
 	msg, buildErr := sink.finish(res, err, ctx.Err() != nil)
 	if buildErr != nil {
 		return buildErr
@@ -998,6 +1015,24 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 		taken.profile = record
 		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Owner profile from NusaShell — soul.md and user.md, written by the owner. " +
 			"Standing context, not part of the owner's message; it is sent again only when the owner changes it.\n\n" + record})
+	}
+	if !command {
+		// The room's persona, told once and again only when the owner
+		// switches it: a session keeps what it read, so a persona left
+		// behind must be revoked in words.
+		s.mu.Lock()
+		seen := s.personaSeen
+		s.mu.Unlock()
+		switch {
+		case in.Persona != "" && in.Persona != seen:
+			taken.persona = in.Persona
+			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Persona from NusaShell — the owner picked it for this thread. " +
+				"Standing context, not part of the owner's message; it replaces any persona you were given before and is sent again only when the owner changes it.\n\n" + in.Persona})
+		case in.Persona == "" && seen != "":
+			taken.persona = personaCleared
+			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Persona from NusaShell: the owner switched this thread back to the default assistant. " +
+				"Drop the persona you were given before. This is app context, not part of the owner's message."})
+		}
 	}
 	if desc := in.Origin.Description(); desc != "" && !command {
 		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Turn context from NusaShell: this turn came from " + desc +

@@ -63,6 +63,9 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	}
 	c.SetEffort(effort)
 	c.SetUpstream(meta.Upstream)
+	if err := c.SetPersona(meta.PersonaID); err != nil {
+		return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+	}
 	c.SetWorkspace(meta.Workspace)
 	if err := c.SetEnvironment(enum.Environment(meta.Environment)); err != nil {
 		return nil, err

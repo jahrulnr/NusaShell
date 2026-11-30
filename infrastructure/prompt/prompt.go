@@ -1,8 +1,11 @@
 package prompt
 
-import "embed"
+import (
+	"embed"
+	"strings"
+)
 
-//go:embed system/*.md user/*.md
+//go:embed system/*.md user/*.md persona/*.md
 var PromptsFS embed.FS
 
 // SystemPrompt returns embedded system prompt text. Names are code
@@ -33,13 +36,27 @@ func UserPrompt(name string) string {
 	return string(data)
 }
 
+// PersonaPrompt returns the shipped instructions of a built-in persona under
+// the same contract as SystemPrompt. The default persona ships empty.
+func PersonaPrompt(id string) string {
+	data, err := PromptsFS.ReadFile("persona/" + id + ".md")
+	if err != nil {
+		panic("prompt: missing embedded persona prompt " + id + ": " + err.Error())
+	}
+	return strings.TrimSpace(string(data))
+}
+
 // ConversationPrompt is the system prompt of a harness-run thread: the
 // NusaShell assistant prompt, with the resident assistant's role appended
-// for the one resident thread. It is fixed per room, so the prompt cache
-// holds across turns.
-func ConversationPrompt(resident bool) string {
+// for the one resident thread, then the room's persona. It changes only when
+// the room's persona does, so the prompt cache holds across turns.
+func ConversationPrompt(resident bool, persona string) string {
+	out := SystemPrompt("conversation")
 	if resident {
-		return SystemPrompt("conversation") + "\n" + SystemPrompt("resident")
+		out += "\n" + SystemPrompt("resident")
 	}
-	return SystemPrompt("conversation")
+	if persona != "" {
+		out += "\n\n" + persona
+	}
+	return out
 }

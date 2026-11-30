@@ -100,6 +100,9 @@ type App struct {
 	// refuses a named model that is not on that list. Nil means the catalog
 	// is not wired, and a named model is refused rather than stored.
 	models ModelCatalog
+	// personas are the ones a spawned thread may run; nil refuses a named
+	// persona instead of ignoring it.
+	personas drepo.Persona
 
 	mu       sync.Mutex
 	reported map[string]time.Time // the last report of each thread
@@ -119,12 +122,12 @@ type ModelCatalog interface {
 	Catalog(ctx context.Context, agentID string) (drepo.AgentCatalog, error)
 }
 
-func New(ctx context.Context, rooms Rooms, turns Turns, queue Queue, steers Steers, uploads drepo.Uploads, projects drepo.Project, chats Chats, outputs drepo.ToolOutput, log *slog.Logger, models ModelCatalog) *App {
+func New(ctx context.Context, rooms Rooms, turns Turns, queue Queue, steers Steers, uploads drepo.Uploads, projects drepo.Project, chats Chats, outputs drepo.ToolOutput, log *slog.Logger, models ModelCatalog, personas drepo.Persona) *App {
 	if log == nil {
 		log = slog.Default()
 	}
 	return &App{rooms: rooms, turns: turns, queue: queue, steers: steers, uploads: uploads, projects: projects, chats: chats, outputs: outputs,
-		log: log.With("component", "control"), ctx: ctx, reported: map[string]time.Time{}, models: models}
+		log: log.With("component", "control"), ctx: ctx, reported: map[string]time.Time{}, models: models, personas: personas}
 }
 
 // Thread is one thread in a listing.
@@ -273,6 +276,74 @@ func (a *App) Projects(ctx context.Context, self, query string) (result []map[st
 		out = append(out, map[string]any{"id": p.ID(), "name": p.Name(), "folders": p.Folders(), "pinned": p.Pinned()})
 	}
 	return out, nil
+}
+
+// Personas lists the personas a spawned thread may run: what each is for and
+// the model it brings, so a caller can pick one without reading its
+// instructions.
+func (a *App) Personas(ctx context.Context, self, query string) (result []map[string]any, err error) {
+	defer func(start time.Time) { a.note(self, "personas", "", start, err) }(time.Now())
+	if a.personas == nil {
+		return nil, apperror.New(503, "personas are unavailable", nil)
+	}
+	list, err := a.personas.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	out := []map[string]any{}
+	for _, p := range list {
+		if q != "" && !strings.Contains(strings.ToLower(p.Name()+" "+p.Description()), q) {
+			continue
+		}
+		row := map[string]any{"id": p.ID(), "name": p.Name(), "description": p.Description(), "builtin": p.Builtin()}
+		if b := p.Binding(); !b.IsZero() {
+			model := map[string]any{}
+			if b.Kind() == enum.RuntimeAgent {
+				model["agent"], model["model"] = b.AgentID(), b.AgentModel()
+				if opts := p.AgentOptions(); len(opts) > 0 {
+					model["options"] = opts
+				}
+			} else {
+				model["provider"], model["model"] = b.ProviderID(), b.ModelID()
+				if e := p.Effort(); e != "" {
+					model["effort"] = e
+				}
+				if u := p.Upstream(); u != "" {
+					model["upstream"] = u
+				}
+			}
+			row["brings"] = model
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// persona resolves a persona by id, or by name ignoring case. A miss names
+// the ones that exist, so the caller can retry without another listing.
+func (a *App) persona(ctx context.Context, ref string) (*aggregate.Persona, error) {
+	if a.personas == nil {
+		return nil, apperror.New(503, "personas are unavailable", nil)
+	}
+	ref = strings.TrimSpace(ref)
+	if p, err := a.personas.Get(ctx, ref); err == nil {
+		return p, nil
+	} else if apperror.As(err).StatusCode() != apperror.StatusNotFound {
+		return nil, err
+	}
+	list, err := a.personas.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(list))
+	for _, p := range list {
+		if strings.EqualFold(p.Name(), ref) {
+			return p, nil
+		}
+		ids = append(ids, p.ID()+" ("+p.Name()+")")
+	}
+	return nil, apperror.New(400, fmt.Sprintf("no persona with id or name %q; there are %s", ref, strings.Join(ids, ", ")), nil)
 }
 
 // ReadInput picks a window of a thread's messages. Seq is a message's
@@ -566,7 +637,8 @@ func (a *App) Stop(ctx context.Context, self string, in StopInput) (result map[s
 }
 
 // SpawnInput opens a thread. Agent or Provider+Model pick its runtime; with
-// neither it runs on the caller's runtime.
+// neither it runs on the model its Persona brings, else on the caller's
+// runtime. Persona is an id or a name; empty runs the default one.
 type SpawnInput struct {
 	Prompt   string `json:"prompt"`
 	Title    string `json:"title"`
@@ -574,6 +646,7 @@ type SpawnInput struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
 	Project  string `json:"project"`
+	Persona  string `json:"persona"`
 }
 
 // Spawn opens a new thread and starts its first turn.
@@ -584,7 +657,25 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 	if text == "" {
 		return nil, apperror.New(400, "prompt is required", nil)
 	}
+	opts := appjob.SendOptions{Title: strings.TrimSpace(in.Title), Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}, Relay: a.relayOrigin(ctx, self)}
 	agent, provider, model := in.Agent, in.Provider, in.Model
+	if strings.TrimSpace(in.Persona) != "" {
+		p, err := a.persona(ctx, in.Persona)
+		if err != nil {
+			return nil, err
+		}
+		opts.Persona = p.ID()
+		// The model a persona brings, with the picks riding it, stands in
+		// for a runtime the caller did not name — as picking the persona in
+		// the composer does; a named one is the caller's later word.
+		if b := p.Binding(); agent == "" && provider == "" && !b.IsZero() {
+			if b.Kind() == enum.RuntimeAgent {
+				agent, model, opts.AgentOptions = b.AgentID(), b.AgentModel(), p.AgentOptions()
+			} else {
+				provider, model, opts.Effort, opts.Upstream = b.ProviderID(), b.ModelID(), p.Effort(), p.Upstream()
+			}
+		}
+	}
 	if agent == "" && provider == "" {
 		caller, err := a.rooms.Info(ctx, self)
 		if err != nil {
@@ -598,21 +689,20 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 	if err := a.offeredModel(ctx, agent, model); err != nil {
 		return nil, err
 	}
-	project := ""
 	if in.Project != "" {
 		p, err := a.project(ctx, in.Project)
 		if err != nil {
 			return nil, err
 		}
-		project = p.ID()
+		opts.Project = p.ID()
 	}
 	conv, err := aggregate.NewConversation("")
 	if err != nil {
 		return nil, err
 	}
 	target = conv.ID()
-	title := strings.TrimSpace(in.Title)
-	done := a.start(conv.ID(), agent, provider, model, text, nil, project, title, a.relayOrigin(ctx, self))
+	opts.Agent = agent
+	done := a.start(conv.ID(), provider, model, text, opts)
 	info, err := a.awaitAdmission(ctx, conv.ID(), done)
 	if err != nil {
 		return nil, err
@@ -620,7 +710,7 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 	// The title asked for is already on the room once the turn is admitted.
 	// Until that save lands, the live row still carries the name the caller gave.
 	if info.Title == "" {
-		info.Title = title
+		info.Title = opts.Title
 	}
 	thread := a.thread(ctx, self, info)
 	if unadmitted(thread) || thread.Lifecycle == appconversation.LifecycleUnknown {
@@ -708,11 +798,10 @@ func (a *App) offeredModel(ctx context.Context, agent, model string) error {
 // creation options, so the fresh thread is named from its first save —
 // naming it after the turn left the first-message default in place for
 // the whole turn, and a relayed head could echo that prompt onward.
-func (a *App) start(convID, agent, provider, model, text string, attachments []valueobject.Attachment, project, title string, relay *valueobject.Relay) <-chan error {
+func (a *App) start(convID, provider, model, text string, opts appjob.SendOptions) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := a.turns.Run(a.ctx, convID, provider, model, text, attachments, appjob.SendOptions{Agent: agent, Project: project, Title: title,
-			Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}, Relay: relay}, nil)
+		_, _, err := a.turns.Run(a.ctx, convID, provider, model, text, nil, opts, nil)
 		if err != nil {
 			a.log.Info("cross-thread turn ended with an error", "conversation", convID, "error", err)
 		}

@@ -1,6 +1,6 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, state, emit, toast } from '../lib/store.js';
-import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navigate, annotateRoom, watching, rowWorkTitle, rowStatus, isBossRoom } from '../lib/chat.js';
+import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navigate, annotateRoom, watching, rowWorkTitle, rowStatus, isBossRoom, personaOf } from '../lib/chat.js';
 import { BossStrip } from './boss.js';
 import { useCommands } from '../lib/commands.js';
 import { Icon, Logo } from './icons.js';
@@ -9,6 +9,7 @@ import { Transcript, RoomLine } from './transcript.js';
 import { useFollow } from '../lib/follow.js';
 import { SetupWizard, needsSetup } from './setup.js';
 import { Composer } from './composer.js';
+import { PersonaChips, personaHeading } from './personas.js';
 import { LabelChip, LinksButton } from './links.js';
 import { useBrowser, BrowserButton } from './browser.js';
 import { SidePane, PaneButtons } from './sidepane.js';
@@ -198,8 +199,9 @@ export function HomeView() {
         : html`<div>
         <div class="flex items-center gap-2.5 mb-5 px-1">
           <${Logo} size=${28} />
-          <h1 class="text-xl font-semibold tracking-tight">${r.sideOf ? 'Side chat' : 'What are we building?'}</h1>
+          <h1 class="text-xl font-semibold tracking-tight">${r.sideOf ? 'Side chat' : personaHeading(personaOf(r))}</h1>
         </div>
+        ${!r.sideOf && html`<${PersonaChips} room=${r} />`}
         ${r.sideOf && html`<div class="flex items-center gap-2 mb-2 pl-3 pr-1 h-9 rounded-xl border border-line bg-panel text-[13px] text-muted min-w-0">
           <${Icon} name="sideChat" size=${15} class="text-accent" />
           <span class="shrink-0">From</span>

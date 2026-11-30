@@ -13,6 +13,7 @@ import { Icon } from './icons.js';
 import { cx, Popover, Kbd, Spinner, Marker, usePopoverOpen } from './ui.js';
 import { ModelPicker, WorkspacePicker, ContextMeter } from './pickers.js';
 import { AgentOptions } from './agentbar.js';
+import { PersonaPicker } from './personas.js';
 import { useReferenceChoices, ReferenceMenu } from './references.js';
 import { referenceTrigger, reconcileReferences, liveReferences, referenceLabel } from '../lib/references.js';
 import { useCommands, parseCommand, isNativeCommand, commandBusyLabel, firstEnabled, stepRow } from '../lib/commands.js';
@@ -488,6 +489,7 @@ export function Composer({ room, hero = false }) {
         <input ref=${fileInput} type="file" multiple class="hidden" onChange=${(e) => { attachFiles(r, [...e.target.files]); e.target.value = ''; }} />
         <button type="button" onClick=${() => fileInput.current?.click()} title="Attach files" aria-label="Attach files"
           class="size-8 shrink-0 inline-flex items-center justify-center rounded-lg text-muted hover:text-fg hover:bg-hover"><${Icon} name="paperclip" size=${16} /></button>
+        ${!hero && html`<${PersonaPicker} room=${r} />`}
         <${ModelPicker} room=${r} />
         <div class="hidden sm:flex items-center gap-1 min-w-0"><${WorkspacePicker} room=${r} /></div>
         <div class="flex-1"></div>

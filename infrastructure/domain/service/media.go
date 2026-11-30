@@ -103,11 +103,35 @@ type MediaCapabilityService interface {
 // MediaModels runs media requests on the models the owner assigned to
 // each media role, so a caller (a tool) asks for an image without
 // choosing a provider. An unassigned role answers an error saying so.
+// Roster answers the roles as a request would find them now, so a caller
+// can check before it pays for one.
 type MediaModels interface {
 	GenerateImage(ctx context.Context, req ImageRequest) ([]Media, error)
 	Speak(ctx context.Context, req SpeechRequest) (Media, error)
 	Transcribe(ctx context.Context, req TranscriptionRequest) (string, error)
 	GenerateVideo(ctx context.Context, req VideoRequest, progress VideoProgress) (Media, error)
+	Roster(ctx context.Context) ([]MediaRole, error)
+}
+
+// MediaRole is one media role as a request would find it: the model it
+// runs, or why it cannot run.
+type MediaRole struct {
+	Role enum.ModelType // image, video, speech, or transcription
+	// ProviderID and ModelID are the assignment; empty when none is set.
+	ProviderID, ModelID, Name string
+	// Problem says why a request on this role fails now; "" = it runs.
+	Problem string
+	// Inputs are what the model reads: an image model with image input
+	// takes references, a video model the frames and references it lists.
+	Inputs []enum.Modality
+	// Defaults are the generation options the owner saved on the model;
+	// every request sends them.
+	Defaults valueobject.MediaOptions
+	// Capabilities are the options the provider reports the model takes,
+	// for an image or video model; nil when they were not read, and then
+	// CapabilitiesProblem says why.
+	Capabilities        *valueobject.MediaCapabilities
+	CapabilitiesProblem string
 }
 
 // EmbedPurpose says what a vector is for; retrieval models embed a query

@@ -264,6 +264,11 @@ export const api = {
 
   boss: () => request('GET', '/api/boss'),
   profile: () => request('GET', '/api/profile'),
+  personas: () => request('GET', '/api/personas'),
+  createPersona: (body) => request('POST', '/api/personas', { body }),
+  savePersona: (pid, body) => request('PUT', `/api/personas/${id(pid)}`, { body }),
+  deletePersona: (pid) => request('DELETE', `/api/personas/${id(pid)}`),
+  resetPersona: (pid) => request('POST', `/api/personas/${id(pid)}/reset`),
   saveProfile: (body) => request('PUT', '/api/profile', { body }),
   bossHeartbeat: () => request('POST', '/api/boss/heartbeat'),
   watchers: () => request('GET', '/api/boss/watchers'),

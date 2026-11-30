@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -196,8 +197,10 @@ type Annotation struct {
 	// Routing overrides where replies go; ResetRouting returns to default.
 	Routing      *valueobject.Routing
 	ResetRouting bool
-	// AgentOption is {id, value} for one of the bound agent's options.
-	AgentOption *[2]string
+	// AgentOptions are picks of the bound agent's session options, applied in
+	// order after any runtime change; an empty value returns that option to
+	// the agent's default.
+	AgentOptions valueobject.ConfigSelections
 	// Runtime rebinds the room without running a turn: the picker's
 	// choice, applied at once so every ingress — a chat, an automation,
 	// another browser — runs what the owner selected.
@@ -206,6 +209,11 @@ type Annotation struct {
 	// pin, kept on the room for the same reason.
 	Effort   *enum.Effort
 	Upstream *string
+	// Persona switches the room's persona ("" or "default" = the default
+	// one). A persona that suggests a model brings it with the picks that
+	// ride it — effort and upstream for a provider model, session options for
+	// an agent — unless the same annotation names its own.
+	Persona *string
 }
 
 // RuntimeBinding is the picker's selection. It is the job's type: the
@@ -222,20 +230,25 @@ type RuntimeBinding = appjob.RuntimeBinding
 // parked reports that a pick waits for the next turn: the difference between
 // "accepted, applies to the next turn" and "done", which a caller must not blur.
 func (app *ConversationApp) Annotate(ctx context.Context, convID string, a Annotation) (parked bool, err error) {
+	if a.Persona != nil {
+		if a, err = app.withPersona(ctx, a); err != nil {
+			return false, err
+		}
+	}
 	if sel, ok := pickOf(a); ok && app.running(convID) {
 		if err := app.parkSelection(ctx, convID, a, sel); err != nil {
 			return false, err
 		}
 		parked = true
-		a.Runtime, a.Effort, a.Upstream, a.AgentOption = nil, nil, nil, nil
+		a.Runtime, a.Effort, a.Upstream, a.AgentOptions, a.Persona = nil, nil, nil, nil, nil
 		if a.nothingElse() {
 			return true, nil
 		}
 	}
 	res := make(chan error, 1)
 	j := &appjob.Annotate{Ctx: ctx, Title: a.Title, IfTitle: a.IfTitle, ProjectID: a.ProjectID, FromProjectID: a.FromProjectID, Pinned: a.Pinned, MemoryOff: a.MemoryOff,
-		Label: a.Label, Routing: a.Routing, ResetRouting: a.ResetRouting, AgentOption: a.AgentOption, Runtime: a.Runtime,
-		Effort: a.Effort, Upstream: a.Upstream}
+		Label: a.Label, Routing: a.Routing, ResetRouting: a.ResetRouting, AgentOptions: a.AgentOptions, Runtime: a.Runtime,
+		Effort: a.Effort, Upstream: a.Upstream, Persona: a.Persona}
 	j.Result = res
 	app.post(convID, j)
 	select {
@@ -253,7 +266,7 @@ func (app *ConversationApp) Annotate(ctx context.Context, convID string, a Annot
 // pickOf answers the part of an annotation that waits for the next turn, if it
 // carries one.
 func pickOf(a Annotation) (drepo.PendingSelection, bool) {
-	if a.Runtime == nil && a.Effort == nil && a.Upstream == nil && a.AgentOption == nil {
+	if a.Runtime == nil && a.Effort == nil && a.Upstream == nil && len(a.AgentOptions) == 0 && a.Persona == nil {
 		return drepo.PendingSelection{}, false
 	}
 	sel := drepo.PendingSelection{}
@@ -269,10 +282,74 @@ func pickOf(a Annotation) (drepo.PendingSelection, bool) {
 		upstream := *a.Upstream
 		sel.Upstream = &upstream
 	}
-	if a.AgentOption != nil {
-		sel.Options = map[string]string{a.AgentOption[0]: a.AgentOption[1]}
+	if len(a.AgentOptions) > 0 {
+		sel.Options = make(map[string]string, len(a.AgentOptions))
+		for _, o := range a.AgentOptions {
+			sel.Options[o.ID] = o.Value
+		}
+	}
+	if a.Persona != nil {
+		persona := *a.Persona
+		sel.Persona = &persona
 	}
 	return sel, true
+}
+
+// withPersona checks the persona an annotation switches to and brings the
+// model it suggests and the picks riding it, for the fields the annotation
+// leaves unset: an
+// explicit pick in the same write is the owner's later word. The persona is
+// named by its stored id, so "default" and "" are one.
+func (app *ConversationApp) withPersona(ctx context.Context, a Annotation) (Annotation, error) {
+	deps := app.depsSnapshot()
+	if deps.Personas == nil {
+		return a, apperror.New(503, "personas are unavailable", nil)
+	}
+	id := strings.TrimSpace(*a.Persona)
+	if id == "" {
+		id = aggregate.DefaultPersonaID
+	}
+	p, err := deps.Personas.Get(ctx, id)
+	if err != nil {
+		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+			return a, apperror.New(400, "unknown persona", err)
+		}
+		return a, err
+	}
+	a.Persona = &id
+	b := p.Binding()
+	if b.IsZero() || a.Runtime != nil {
+		return a, nil
+	}
+	// A suggested model that is gone (its provider or agent deleted, or the
+	// catalog dropped it) does not block the switch: the room keeps its own
+	// model, and the persona editor shows the suggestion as missing. The
+	// check is the binding's one applier, run on a scratch room.
+	scratch, err := aggregate.NewConversation("")
+	if err != nil {
+		return a, err
+	}
+	if err := appjob.BindRuntime(ctx, deps, scratch, b); err != nil {
+		if apperror.As(err).StatusCode() == 400 {
+			return a, nil
+		}
+		return a, err
+	}
+	a.Runtime = &b
+	if e := p.Effort(); !e.IsUnset() && a.Effort == nil {
+		a.Effort = &e
+	}
+	if u := p.Upstream(); u != "" && a.Upstream == nil {
+		a.Upstream = &u
+	}
+	// Options join after the annotation's own, which win on the same id; the
+	// job applies them after the rebind, which clears a changed agent's.
+	for _, o := range p.AgentOptions() {
+		if _, ok := a.AgentOptions.Value(o.ID); !ok {
+			a.AgentOptions = append(a.AgentOptions, o)
+		}
+	}
+	return a, nil
 }
 
 // nothingElse reports whether an annotation carries nothing but the pick that
@@ -478,7 +555,7 @@ func (app *ConversationApp) SetAgentOption(ctx context.Context, convID, id, valu
 			}
 		}
 	}
-	return app.Annotate(ctx, convID, Annotation{AgentOption: &[2]string{id, value}})
+	return app.Annotate(ctx, convID, Annotation{AgentOptions: valueobject.ConfigSelections{{ID: id, Value: value}}})
 }
 
 // AgentCommands lists the slash commands the room's agent offers: the live

@@ -895,6 +895,8 @@ A restart that leaves `finishReason: interrupted` shows `interrupted` on the lis
 
 `conversation_spawn` answers only after the first turn is admitted or the start has failed. Success carries `started: true` next to `threadId`, `afterSeq`, and `thread`. `thread.lifecycle` is the thread at that moment: `running` or `approval` while the turn is live, `failed` or `interrupted` when it has already ended that way, or `idle` when it has already completed. It is never `unknown` on that success, and the success is never the unadmitted row (`runtime: "none"`, `busy: false`, `messages: 0`). A start that does not admit is an error whose detail names the cause. There is no successful row with `started: false`.
 
+`conversation_spawn` takes `persona`, an id or a name from `conversation_personas`. The new thread runs that persona; without it, the thread runs Default. The runtime comes from the first of these that is set: `agent`, or `provider` with `model`; the model the persona brings, with its effort and upstream or its agent session options; or the caller's own runtime. An unknown persona is `400`, and its detail lists the personas that exist. `conversation_personas` lists `id`, `name`, `description`, `builtin`, and `brings` when the persona suggests a model: `{agent, model, options}` or `{provider, model, effort, upstream}`.
+
 ## Binding health (BL-35)
 
 When a room's stored binding no longer resolves (provider deleted, model

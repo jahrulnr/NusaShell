@@ -37,6 +37,9 @@ func (s *server) annotate(c *gin.Context) {
 		// "" return them to the model's and the provider's own.
 		Effort   *string `json:"effort"`
 		Upstream *string `json:"upstream"`
+		// The persona the room switches to; it brings the model and effort
+		// it suggests unless this body names its own.
+		PersonaID *string `json:"personaId"`
 	}
 	if !transport.DecodeJSON(c, &body) {
 		return
@@ -79,6 +82,7 @@ func (s *server) annotate(c *gin.Context) {
 		a.Effort = &e
 	}
 	a.Upstream = body.Upstream
+	a.Persona = body.PersonaID
 	switch raw := bytes.TrimSpace(body.Routing); {
 	case len(raw) == 0:
 	case bytes.Equal(raw, []byte("null")):
@@ -91,8 +95,8 @@ func (s *server) annotate(c *gin.Context) {
 		}
 		a.Routing = &r
 	}
-	if a.Title == nil && a.ProjectID == nil && a.Pinned == nil && a.MemoryOff == nil && a.Label == nil && a.Routing == nil && !a.ResetRouting && a.Runtime == nil && a.Effort == nil && a.Upstream == nil {
-		transport.WriteProblem(c, 400, "invalid_argument", "nothing to update — send title, projectId, pinned, memoryOff, label, routing, agentId, providerId, modelId, effort, or upstream")
+	if a.Title == nil && a.ProjectID == nil && a.Pinned == nil && a.MemoryOff == nil && a.Label == nil && a.Routing == nil && !a.ResetRouting && a.Runtime == nil && a.Effort == nil && a.Upstream == nil && a.Persona == nil {
+		transport.WriteProblem(c, 400, "invalid_argument", "nothing to update — send title, projectId, pinned, memoryOff, label, routing, agentId, providerId, modelId, effort, upstream, or personaId")
 		return
 	}
 	ctx := c.Request.Context()

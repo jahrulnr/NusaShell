@@ -73,10 +73,8 @@ func (a *Agent) SetAutoStart(on bool) { a.autoStart = on }
 // SetDefaults replaces the agent's default session options. Ids and values
 // are the agent's own, so only their shape is checked here.
 func (a *Agent) SetDefaults(defaults valueobject.ConfigSelections) error {
-	for _, s := range defaults {
-		if strings.TrimSpace(s.ID) == "" || len(s.ID) > 128 || len(s.Value) > 256 || s.Value == "" {
-			return fmt.Errorf("invalid default for option %q", s.ID)
-		}
+	if err := defaults.Validate(); err != nil {
+		return err
 	}
 	a.defaults = slices.Clone(defaults)
 	return nil

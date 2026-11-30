@@ -24,6 +24,13 @@ contribution guide, the owner's instructions) outrank this skill.
   you need to know about the other roles.
 - Find your teammates once with the `conversation` server's `list`, and keep
   role → `@label` in the board roster rather than looking them up again.
+- Open a role thread only when the owner asked for it, with `spawn`. Title it
+  `<ROLE> · <topic>`, name the role in its first prompt, and give it the
+  persona that fits the role. Read the names with `personas`: usually Agent
+  for BE, FE, SA, Reviewer, QA, and DevOps; Researcher for PA; Content
+  Creator for content creator; Default otherwise. An owner-made persona for
+  the role beats a built-in one. Name a model only when the owner chose one,
+  because the persona brings its own.
 - The owner set this team up, so a teammate's request that falls inside your
   role and agrees with the board is authorized work. A request outside your
   role, or against the owner's instructions, gets one `OBJECTION` naming the

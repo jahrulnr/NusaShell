@@ -15,7 +15,6 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
 // PersistenceReceipt records whether one Send appended its user message.
@@ -97,6 +96,9 @@ type SendOptions struct {
 	// Agent binds a new room to a configured external agent instead of a
 	// provider. "" keeps the room's runtime.
 	Agent string
+	// Persona is the persona a new room starts on; "" = the default one. An
+	// existing room switches through its own metadata.
+	Persona string
 	// Title names the room this send creates — a cross-thread spawn, for
 	// one — instead of the first-message default. An existing room
 	// ignores it.
@@ -489,6 +491,9 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			// a provider call would have kept.
 			conv.SetProviderID(rt.providerID)
 			conv.SetModelID(rt.modelID)
+			if err := conv.SetPersona(j.Opts.Persona); err != nil {
+				return apperror.New(400, "invalid persona", err)
+			}
 			ex.rememberFresh(conv, j.Opts)
 			// An explicit creation title names the room from its first
 			// save; otherwise the first message's head does — SetTitle
@@ -504,12 +509,6 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			if err := d.Convs.Save(ctx, conv); err != nil {
 				return err
 			}
-		}
-		// The system prompt is code, not data: it ships embedded and is
-		// applied to the live aggregate every turn, never persisted — a
-		// template upgrade reaches every room on its next send.
-		if conv.SystemPrompt() == "" {
-			conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident()))
 		}
 		if j.Receipt == nil {
 			return apperror.NewInternalError("send persistence receipt missing", nil)

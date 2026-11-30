@@ -29,6 +29,7 @@ type Conversation struct {
 	modelID      string      // bound model id on that providerID — Send may still override per request
 	effort       enum.Effort // reasoning effort the owner picked for the room; unset = the model's configured effort
 	upstream     string      // aggregator backend the owner pinned for the room; "" = the provider decides
+	personaID    string      // the persona the owner picked for the room; "" = DefaultPersonaID
 	systemPrompt string
 	title        string // optional display title for conversation lists
 	workspace    string // absolute directory the room's tools work in; empty = the delivery's default
@@ -91,8 +92,8 @@ func NewConversation(id string) (*Conversation, error) {
 }
 
 // Fork returns the aggregate for a copy of this room: a fresh id, the same
-// runtime bindings, workspace, environment, project, memory setting, and
-// agent session options, and the same title. A room still on its default
+// runtime bindings, persona, workspace, environment, project, memory
+// setting, and agent session options, and the same title. A room still on its default
 // title keeps it, so the copy auto-titles on its first send; any other title
 // gains the "(fork)" marker.
 //
@@ -115,6 +116,7 @@ func (c Conversation) Fork() (*Conversation, error) {
 	}
 	fork.effort = c.effort
 	fork.upstream = c.upstream
+	fork.personaID = c.personaID
 	fork.workspace = c.workspace
 	if err := fork.SetEnvironment(c.environment); err != nil {
 		return nil, err
@@ -404,6 +406,30 @@ func (c *Conversation) Terminal() string { return c.terminal }
 // unreadable instead of inventing a completed turn.
 func (c *Conversation) SetTerminal(v string) { c.terminal = v }
 
+// SetPersona names the persona the room runs. The default one is stored as
+// "", so a room never picked a persona and a room that went back to the
+// default read the same.
+func (c *Conversation) SetPersona(id string) error {
+	if id == DefaultPersonaID {
+		id = ""
+	}
+	if id != "" {
+		if err := valueobject.ValidID(id); err != nil {
+			return err
+		}
+	}
+	c.personaID = id
+	return nil
+}
+
+// PersonaID is the persona the room runs.
+func (c Conversation) PersonaID() string {
+	if c.personaID == "" {
+		return DefaultPersonaID
+	}
+	return c.personaID
+}
+
 // SetEffort stores the reasoning effort the owner picked for the room, so a
 // turn started anywhere — another browser, a chat, an automation — runs with
 // it. Default and the empty effort both mean "the model's configured effort"
@@ -514,7 +540,11 @@ func (c *Conversation) SetAgentOption(id, value string) error {
 		return fmt.Errorf("agent options need a room bound to an agent")
 	}
 	id = strings.TrimSpace(id)
-	if id == "" || len(id) > 128 || len(value) > 256 {
+	if value != "" {
+		if err := (valueobject.ConfigSelection{ID: id, Value: value}).Valid(); err != nil {
+			return err
+		}
+	} else if id == "" {
 		return fmt.Errorf("invalid agent option")
 	}
 	if value == "" {

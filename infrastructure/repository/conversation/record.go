@@ -20,6 +20,7 @@ type metaRecord struct {
 	ModelID        string                       `json:"modelId,omitempty"`
 	Effort         string                       `json:"effort,omitempty"`
 	Upstream       string                       `json:"upstream,omitempty"`
+	PersonaID      string                       `json:"personaId,omitempty"`
 	Workspace      string                       `json:"workspace,omitempty"`
 	Environment    string                       `json:"environment"`
 	AgentID        string                       `json:"agentId,omitempty"`
@@ -66,6 +67,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		ModelID:      conv.ModelID(),
 		Effort:       conv.Effort().String(),
 		Upstream:     conv.Upstream(),
+		PersonaID:    personaRecord(conv.PersonaID()),
 		Workspace:    conv.Workspace(),
 		Environment:  conv.Environment().String(),
 		AgentID:      conv.AgentID(),
@@ -538,4 +540,13 @@ func decodeRouting(r *routingRecord) *valueobject.Routing {
 		return nil
 	}
 	return &valueobject.Routing{ReplyToOrigin: r.ReplyToOrigin, MirrorFinal: r.MirrorFinal, NotifyApprovals: r.NotifyApprovals}
+}
+
+// personaRecord stores the default persona as absence, the form a room that
+// never picked one already has.
+func personaRecord(id string) string {
+	if id == aggregate.DefaultPersonaID {
+		return ""
+	}
+	return id
 }

@@ -930,7 +930,7 @@ func TestAgentOptionsNeverReportACurrentOutsideItsChoices(t *testing.T) {
 	}
 	// Written through the annotation job, the way a build before this fix did.
 	poison := [2]string{"mode", "nope"}
-	if _, err := app.Annotate(ctx, "c_opt", Annotation{AgentOption: &poison}); err != nil {
+	if _, err := app.Annotate(ctx, "c_opt", Annotation{AgentOptions: valueobject.ConfigSelections{{ID: poison[0], Value: poison[1]}}}); err != nil {
 		t.Fatal(err)
 	}
 	opts, _, _, err := app.AgentOptions(ctx, "c_opt")
@@ -1284,7 +1284,7 @@ func TestDeferredPickRejoinsTheOfferedListWhenItMaterializes(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Stored directly: a pick made while "effort" was still offered.
-	if _, err := app.Annotate(ctx, "c_opt", Annotation{AgentOption: &[2]string{"effort", "high"}}); err != nil {
+	if _, err := app.Annotate(ctx, "c_opt", Annotation{AgentOptions: valueobject.ConfigSelections{{ID: "effort", Value: "high"}}}); err != nil {
 		t.Fatal(err)
 	}
 	list, _, _, err := app.AgentOptions(ctx, "c_opt")

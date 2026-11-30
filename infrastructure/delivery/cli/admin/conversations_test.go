@@ -100,6 +100,10 @@ func TestConversationsTools(t *testing.T) {
 	if code != 0 || f.tool != "projects" || f.args["query"] != "web" {
 		t.Fatalf("projects: %d %s %v", code, f.tool, f.args)
 	}
+	code, _, _ = runConversations(t, srv, "personas", "--query", "code")
+	if code != 0 || f.tool != "personas" || f.args["query"] != "code" {
+		t.Fatalf("personas: %d %s %v", code, f.tool, f.args)
+	}
 	code, _, _ = runConversations(t, srv, "search", "find", "this", "--project", "p", "--kinds", "text,tool", "--limit", "3")
 	if code != 0 || f.tool != "search" || f.args["query"] != "find this" || f.args["project"] != "p" ||
 		f.args["limit"] != float64(3) {
@@ -140,9 +144,9 @@ func TestConversationsTools(t *testing.T) {
 	if code != 0 || f.tool != "stop" || f.args["conversationId"] != "c3" {
 		t.Fatalf("stop: %d %s %v", code, f.tool, f.args)
 	}
-	code, _, _ = runConversations(t, srv, "spawn", "do", "stuff", "--title", "T", "--agent", "codex", "--project", "p1")
+	code, _, _ = runConversations(t, srv, "spawn", "do", "stuff", "--title", "T", "--agent", "codex", "--project", "p1", "--persona", "agent")
 	if code != 0 || f.tool != "spawn" || f.args["prompt"] != "do stuff" || f.args["title"] != "T" ||
-		f.args["agent"] != "codex" || f.args["project"] != "p1" {
+		f.args["agent"] != "codex" || f.args["project"] != "p1" || f.args["persona"] != "agent" {
 		t.Fatalf("spawn: %d %s %v", code, f.tool, f.args)
 	}
 	code, _, _ = runConversations(t, srv, "report", "half", "done")

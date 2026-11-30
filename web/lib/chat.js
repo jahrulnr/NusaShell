@@ -1,7 +1,7 @@
 // Chat controller: owns the socket, the per-room state, and every command.
 // Components read `state` and call these functions; nothing else talks to
 // the socket.
-import { state, emit, toast, dismissToast, askConfirm } from './store.js';
+import { state, emit, toast, dismissToast, askConfirm, setPref } from './store.js';
 import { api, errorText, ApiError } from './api.js';
 import { TurnSocket, newRequestId } from './socket.js';
 import { newTurn, applyFrame, snapshotSegments, isPrompt, roomSubjects, shortHandle, STEER_INPUT } from './turn.js';
@@ -464,6 +464,7 @@ export function start() {
   loadProviders();
   loadThreadDefault();
   loadAgents();
+  loadPersonas();
   loadProjects();
   checkUpdate();
   setInterval(checkUpdate, 60 * 60_000);
@@ -650,6 +651,82 @@ export async function loadProjects() {
 export function newThreadIn(projectId) {
   state.newProjectId = projectId || '';
   navigate('#/');
+}
+
+export async function loadPersonas() {
+  const p = state.personas;
+  p.status = p.items.length ? 'ready' : 'loading';
+  emit();
+  try {
+    const page = await api.personas();
+    Object.assign(p, { items: page.items || [], status: 'ready', error: null });
+  } catch (err) {
+    Object.assign(p, { status: 'error', error: errorText(err) });
+  }
+  emit();
+}
+
+// personaOf answers the persona a room runs. One the loaded list does not
+// hold was deleted, and the server runs the room on Default, so Default
+// answers. Without a loaded list nothing can say which persona the room runs,
+// so a room naming another one gets a stand-in marked unknown, never Default.
+export function personaOf(r) {
+  const id = selection(r).personaId || 'default';
+  const items = state.personas.items;
+  const fallback = { id: 'default', name: 'Default', icon: 'spark', description: '', builtin: true };
+  const hit = items.find((p) => p.id === id);
+  if (hit) return hit;
+  if (state.personas.status === 'ready' || id === 'default') return items.find((p) => p.id === 'default') || fallback;
+  return { id, name: 'Persona', icon: 'spark', description: '', unknown: true };
+}
+
+// personaBinding is the model patch a persona suggests, in the picker's own
+// shape, or null when it suggests none.
+export function personaBinding(p) {
+  if (p?.agentId) {
+    return { runtime: 'agent', agentId: p.agentId, providerId: '', modelId: p.modelId || '', ...(p.agentOptions?.length ? { agentOptions: p.agentOptions } : {}) };
+  }
+  if (p?.providerId && p?.modelId) {
+    return { runtime: 'harness', agentId: '', providerId: p.providerId, modelId: p.modelId, ...(p.effort ? { effort: p.effort } : {}), ...(p.upstream ? { upstream: p.upstream } : {}) };
+  }
+  return null;
+}
+
+// setPersona switches the room's persona. A room that exists stores it at
+// once — a running turn keeps the one it started with, and the switch waits
+// for the next turn — and the server brings the model the persona suggests.
+// A thread not started yet stages both, and they ride its first send.
+export async function setPersona(r, id) {
+  const p = state.personas.items.find((x) => x.id === id);
+  if (!p) return;
+  setPref('lastPersona', id);
+  const bind = personaBinding(p);
+  if (!r.id) {
+    r.sel = { ...r.sel, personaId: id };
+    if (bind) setSelection(r, bind);
+    else emit();
+    return;
+  }
+  const before = selection(r);
+  r.sel = { ...r.sel, personaId: id, ...(bind || {}) };
+  emit();
+  try {
+    applyRoomInfo(await api.annotate(r.id, { personaId: id }));
+    r.sel = { ...r.sel, personaId: undefined, runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, effort: undefined, upstream: undefined, agentOptions: undefined };
+    const now = selection(r);
+    const moved = bind && (now.modelId !== before.modelId || now.agentId !== before.agentId || now.providerId !== before.providerId);
+    const next = isBusy(r) ? ' from the next turn' : '';
+    const model = now.runtime === 'agent'
+      ? state.agents.items.find((x) => x.id === now.agentId)?.name || now.agentId
+      : state.providers.items.find((x) => x.id === now.providerId)?.models.find((m) => m.id === now.modelId)?.name || now.modelId;
+    toast(moved ? `${p.name}${next}, on ${model}.` : `${p.name}${next}.`);
+    if (!isBusy(r)) fetchContext(r, { force: true });
+    if (moved) loadCommands(r, { force: true });
+  } catch (err) {
+    r.sel = { ...r.sel, personaId: undefined, runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, effort: undefined, upstream: undefined, agentOptions: undefined };
+    toast('Could not switch the persona: ' + errorText(err), 'error');
+  }
+  emit();
 }
 
 export async function loadAgents() {
@@ -941,6 +1018,10 @@ export function selection(r) {
     effort: r.sel.effort ?? (stored ? stored.effort || 'default' : fallback ? (fallback.effort || 'default') : p.effort) ?? 'default',
     upstream: r.sel.upstream ?? (stored ? stored.upstream || '' : fallback ? '' : p.upstream) ?? '',
     workspace: r.sel.workspace ?? r.info?.workspace ?? '',
+    // The persona: a switch in flight, else one parked for the next turn,
+    // else the room's own; a thread not started yet takes the last one the
+    // owner picked.
+    personaId: r.sel.personaId ?? pend?.personaId ?? info?.personaId ?? (r.id ? 'default' : state.prefs.lastPersona || 'default'),
   };
 }
 
@@ -1172,7 +1253,7 @@ let writes = 0;
 // what a stream of refreshes does all day. A different key is a change, and
 // the record is applied.
 const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'label', 'runtime', 'providerId', 'modelId',
-  'agentId', 'effort', 'upstream', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive',
+  'agentId', 'effort', 'upstream', 'personaId', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive',
   'lifecycle', 'agentClass', 'retry', 'retryAt', 'agentMessage',
   // Binding health is a fact about the room a pull can change (a provider or
   // agent deleted elsewhere): without these two, sameRecords() would call the
@@ -1270,6 +1351,9 @@ function turnPayload(r, extra, resend = false) {
     if (s.upstream) p.upstream = s.upstream;
   }
   if (r.sel.workspace !== undefined && r.sel.workspace !== (r.info?.workspace || '')) p.workspace = r.sel.workspace;
+  // A thread not started yet opens on the persona the composer shows; an
+  // existing one already stored its own.
+  if (!r.id && !resend && s.personaId && s.personaId !== 'default') p.personaId = s.personaId;
   return p;
 }
 

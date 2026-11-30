@@ -32,6 +32,7 @@ export it. <id> is a thread id or its @label.
   list [--query Q] [--project P] [--limit N] [--offset N]
                             threads, most recent first
   projects [--query Q]      projects: id, name, folders
+  personas [--query Q]      personas: id, name, what each is for, its model
   search <text> [--conversation ID | --project P] [--kinds K,K] [--limit N]
                             message snippets across threads; K: text, tool
   export (--conversation ID | --project P) [--include-tool-output]
@@ -44,7 +45,8 @@ export it. <id> is a thread id or its @label.
   send <id> <text...>       a prompt for the thread (or --text S)
   stop <id>                 cancel its running turn
   spawn <prompt...> [--title T] [--agent A | --provider P --model M] [--project P]
-                            open a thread and start its first turn
+        [--persona P]       open a thread and start its first turn; without a
+                            runtime it runs on the model the persona brings
   report <text...>          a progress note to the chat your turn came from
 
 --json prints the raw MCP result instead of the tool's text.
@@ -63,7 +65,7 @@ func Conversations(args []string, stdout, stderr io.Writer) int {
 	}
 	op, rest := args[0], args[1:]
 	switch op {
-	case "list", "projects", "search", "export", "read", "wait", "send", "stop", "spawn", "report":
+	case "list", "projects", "personas", "search", "export", "read", "wait", "send", "stop", "spawn", "report":
 	default:
 		fmt.Fprintf(stderr, "%s: unknown conversations command %q\n", CLIName, op)
 		fmt.Fprint(stderr, conversationsUsage)
@@ -78,6 +80,7 @@ func Conversations(args []string, stdout, stderr io.Writer) int {
 	var (
 		query, project, kinds, convID, text string
 		title, agentID, providerID, modelID string
+		persona                             string
 		limit, offset, afterSeq, beforeSeq  int
 		timeout                             int
 		includeToolData, includeToolOutput  bool
@@ -88,7 +91,7 @@ func Conversations(args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&project, "project", "", "")
 		fs.IntVar(&limit, "limit", 0, "")
 		fs.IntVar(&offset, "offset", 0, "")
-	case "projects":
+	case "projects", "personas":
 		fs.StringVar(&query, "query", "", "")
 	case "search":
 		fs.StringVar(&convID, "conversation", "", "")
@@ -115,6 +118,7 @@ func Conversations(args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&providerID, "provider", "", "")
 		fs.StringVar(&modelID, "model", "", "")
 		fs.StringVar(&project, "project", "", "")
+		fs.StringVar(&persona, "persona", "", "")
 	}
 	pos, err := parseInterleaved(fs, rest)
 	if err != nil {
@@ -150,7 +154,7 @@ func Conversations(args []string, stdout, stderr io.Writer) int {
 		if offset > 0 {
 			toolArgs["offset"] = offset
 		}
-	case "projects":
+	case "projects", "personas":
 		if len(pos) > 0 {
 			return fail("unexpected arguments: %s", strings.Join(pos, " "))
 		}
@@ -246,7 +250,7 @@ func Conversations(args []string, stdout, stderr io.Writer) int {
 			return fail("a provider run needs --provider and --model")
 		}
 		toolArgs["prompt"] = strings.Join(pos, " ")
-		for _, kv := range [][2]string{{"title", title}, {"agent", agentID}, {"provider", providerID}, {"model", modelID}, {"project", project}} {
+		for _, kv := range [][2]string{{"title", title}, {"agent", agentID}, {"provider", providerID}, {"model", modelID}, {"project", project}, {"persona", persona}} {
 			if kv[1] != "" {
 				toolArgs[kv[0]] = kv[1]
 			}

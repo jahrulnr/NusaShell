@@ -144,6 +144,55 @@ func (a *App) GenerateVideo(ctx context.Context, req dservice.VideoRequest, prog
 	return a.adapters.Video.GenerateVideo(ctx, prov, model, req, progress)
 }
 
+// Roster answers each media role as a request would find it now: the
+// model it runs, or the reason a request would fail. An image or video
+// model also answers the options its provider reports it takes; a failed
+// read of those is the role's note, never the roster's error.
+func (a *App) Roster(ctx context.Context) ([]dservice.MediaRole, error) {
+	roles, err := a.roles()
+	if err != nil {
+		return nil, apperror.New(500, "could not read the model settings", err)
+	}
+	specs := []struct {
+		kind    enum.ModelType
+		name    string
+		as      Assignment
+		adapter bool
+	}{
+		{enum.ModelTypeImage, "image", roles.Image, a.adapters.Image != nil},
+		{enum.ModelTypeVideo, "video", roles.Video, a.adapters.Video != nil},
+		{enum.ModelTypeSpeech, "speech", roles.Speech, a.adapters.Speech != nil},
+		{enum.ModelTypeTranscription, "speech-to-text", roles.Transcription, a.adapters.Transcription != nil},
+	}
+	out := make([]dservice.MediaRole, 0, len(specs))
+	for _, s := range specs {
+		r := dservice.MediaRole{Role: s.kind, ProviderID: s.as.ProviderID, ModelID: s.as.ModelID}
+		if !s.adapter {
+			r.Problem = s.name + " is not available in this build"
+			out = append(out, r)
+			continue
+		}
+		prov, model, err := a.resolve(ctx, s.name, s.kind, func(Roles) Assignment { return s.as })
+		if err != nil {
+			r.Problem = apperror.As(err).Error()
+			out = append(out, r)
+			continue
+		}
+		r.Name, r.Inputs, r.Defaults = model.Name(), model.InputModalities(), model.MediaOptions()
+		if s.kind == enum.ModelTypeImage || s.kind == enum.ModelTypeVideo {
+			if a.adapters.Options == nil {
+				r.CapabilitiesProblem = "generation options cannot be read in this build"
+			} else if caps, err := a.adapters.Options.MediaCapabilities(ctx, prov, model, s.kind, false); err != nil {
+				r.CapabilitiesProblem = apperror.As(err).Error()
+			} else {
+				r.Capabilities = &caps
+			}
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
 // options checks the model's saved generation options against what its
 // provider reports now and answers what this request sends. It runs
 // before any paid call and fails closed: an option that cannot be

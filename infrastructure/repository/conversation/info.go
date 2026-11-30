@@ -32,6 +32,7 @@ func (r *ConversationRepository) Info(ctx context.Context, convID string) (drepo
 		ModelID:        meta.ModelID,
 		Effort:         meta.Effort,
 		Upstream:       meta.Upstream,
+		PersonaID:      meta.PersonaID,
 		Workspace:      meta.Workspace,
 		Environment:    enum.Environment(meta.Environment),
 		AgentID:        meta.AgentID,

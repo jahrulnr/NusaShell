@@ -43,6 +43,9 @@ type AgentPrompt struct {
 	// Model is the agent model to run the turn on; "" keeps the agent's
 	// current choice.
 	Model string
+	// Persona is the room's persona as the model reads it; "" adds nothing.
+	// The runtime tells the session again only when it changes.
+	Persona string
 	// MCPServers are the tool servers the agent gets in this room's
 	// session.
 	MCPServers []MCPServer

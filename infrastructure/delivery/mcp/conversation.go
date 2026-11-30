@@ -23,6 +23,9 @@ func Conversation(app *appcontrol.App) Catalog {
 					"limit": num("At most this many (default 50)"), "offset": num("Skip this many")})},
 			{Name: "projects", Description: "List projects: id, name, and folders.",
 				InputSchema: schema(map[string]any{"query": str("Match project names")})},
+			{Name: "personas", Description: oneLine(`List the personas a spawned thread can run: id, name, what it is for, and
+				the model it brings (agent or provider, model, and the picks riding it), if any. Pass one to spawn as persona.`),
+				InputSchema: schema(map[string]any{"query": str("Match persona names and descriptions")})},
 			{Name: "search", Description: oneLine(`Search message text across threads (the 300 most recently active,
 				or one thread, or one project) and return snippets with the thread id and seq, newest first. Pass kinds ["text","tool"]
 				to include tool calls. Use it to find the thread the user means, then read around the hit.`),
@@ -74,10 +77,12 @@ func Conversation(app *appcontrol.App) Catalog {
 			{Name: "stop", Description: "Stop the running turn of another thread. Only when the user asked for it.",
 				InputSchema: schema(map[string]any{"conversationId": thread}, "conversationId")},
 			{Name: "spawn", Description: oneLine(`Open a new thread and start it on a prompt. It runs on agent, or on provider and
-				model, or on your own thread's runtime when neither is given. Returns its id; use wait to follow it.`),
+				model; when neither is given, on the model its persona brings, else on your own thread's runtime. persona sets
+				how the thread works (list them with personas); without it the thread runs the default persona. Returns its id;
+				use wait to follow it.`),
 				InputSchema: schema(map[string]any{"prompt": str("The first prompt"), "title": str("Thread title"),
 					"agent": str("Agent id"), "provider": str("Provider id"), "model": str("Model id"),
-					"project": str("Project id or name")}, "prompt")},
+					"project": str("Project id or name"), "persona": str("Persona id or name, from personas")}, "prompt")},
 		},
 		Call: func(ctx context.Context, self, tool string, args json.RawMessage) (mcp.Result, error) {
 			switch tool {
@@ -95,6 +100,14 @@ func Conversation(app *appcontrol.App) Catalog {
 					return mcp.Result{}, err
 				}
 				return jsonResult(app.Projects(ctx, self, in.Query))
+			case "personas":
+				var in struct {
+					Query string `json:"query"`
+				}
+				if err := decode(args, &in); err != nil {
+					return mcp.Result{}, err
+				}
+				return jsonResult(app.Personas(ctx, self, in.Query))
 			case "read":
 				var in appcontrol.ReadInput
 				if err := decode(args, &in); err != nil {

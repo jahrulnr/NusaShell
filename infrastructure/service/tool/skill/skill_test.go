@@ -94,7 +94,7 @@ func TestBuiltinCatalogAndReadThroughTools(t *testing.T) {
 	if err := json.Unmarshal([]byte(result.Text), &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Skills) != 5 || len(catalog.Diagnostics) != 0 {
+	if len(catalog.Skills) != 6 || len(catalog.Diagnostics) != 0 {
 		t.Fatalf("builtins = %+v", catalog)
 	}
 	readTool, err := NewReadSkillTool(store)

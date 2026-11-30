@@ -10,7 +10,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
 // Edit rewrites one user message and regenerates the turn from it —
@@ -123,11 +122,6 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 			return err
 		}
 
-		// Same embedded-prompt contract as send: applied per execution,
-		// never persisted — an edit turn runs under the same rules.
-		if conv.SystemPrompt() == "" {
-			conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident()))
-		}
 		driver, err := d.environment(conv)
 		if err != nil {
 			return err

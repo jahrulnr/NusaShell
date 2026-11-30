@@ -14,6 +14,7 @@ package http
 import (
 	"context"
 	httpboss "github.com/jahrulnr/nusashell/infrastructure/delivery/http/boss"
+	httppersona "github.com/jahrulnr/nusashell/infrastructure/delivery/http/persona"
 	httpprofile "github.com/jahrulnr/nusashell/infrastructure/delivery/http/profile"
 	"io/fs"
 	"net/http"
@@ -90,6 +91,8 @@ type Deps struct {
 	Boss httpboss.Service
 	// Profile is the owner's user.md and soul.md; nil registers nothing.
 	Profile httpprofile.Service
+	// Personas manages personas; nil registers nothing.
+	Personas httppersona.Service
 	// Browser shows threads' browser sessions; nil leaves the routes
 	// unregistered. BrowserWS upgrades the live view.
 	Browser   httpbrowser.Service
@@ -197,6 +200,7 @@ func NewHandler(d Deps) *gin.Engine {
 	if d.Boss != nil {
 		httpboss.Register(api, d.Boss)
 	}
+	httppersona.Register(api, d.Personas)
 	if d.Profile != nil {
 		httpprofile.Register(api, d.Profile)
 	}

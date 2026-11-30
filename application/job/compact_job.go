@@ -93,9 +93,9 @@ type Annotate struct {
 	// to the server default.
 	Routing      *valueobject.Routing
 	ResetRouting bool
-	// AgentOption sets one of the bound agent's session options; an empty
-	// value returns it to the agent's default.
-	AgentOption *[2]string
+	// AgentOptions set the bound agent's session options in order, after
+	// any Runtime change; an empty value returns one to the agent's default.
+	AgentOptions valueobject.ConfigSelections
 	// Runtime rebinds the room without running a turn — what the model
 	// picker does.
 	Runtime *RuntimeBinding
@@ -104,6 +104,9 @@ type Annotate struct {
 	// provider's own.
 	Effort   *enum.Effort
 	Upstream *string
+	// Persona switches the room's persona; the caller already checked that
+	// it exists.
+	Persona *string
 }
 
 // RuntimeBinding is the picker's selection applied to a room on its own,
@@ -228,14 +231,16 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 		case j.Routing != nil:
 			conv.SetRouting(j.Routing)
 		}
-		if j.AgentOption != nil {
-			if err := conv.SetAgentOption(j.AgentOption[0], j.AgentOption[1]); err != nil {
-				return apperror.New(400, err.Error(), err)
-			}
-		}
 		if j.Runtime != nil {
 			if err := BindRuntime(ctx, d, conv, *j.Runtime); err != nil {
 				return err
+			}
+		}
+		// Options after the rebind: binding another agent clears the old
+		// one's picks, and these belong to the agent the room now runs.
+		for _, o := range j.AgentOptions {
+			if err := conv.SetAgentOption(o.ID, o.Value); err != nil {
+				return apperror.New(400, err.Error(), err)
 			}
 		}
 		// Effort and upstream are picks of a provider call, judged on the runtime
@@ -251,6 +256,11 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 		if j.Upstream != nil {
 			conv.SetUpstream(strings.TrimSpace(*j.Upstream))
 		}
+		if j.Persona != nil {
+			if err := conv.SetPersona(*j.Persona); err != nil {
+				return apperror.New(400, "invalid persona", err)
+			}
+		}
 		// The explicit pick just became the room's value NOW — any parked
 		// older generation of the same fields is superseded by it, and only
 		// those fields drop without notice. Everything else stays parked:
@@ -259,12 +269,13 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 			Runtime:  j.Runtime != nil,
 			Effort:   j.Effort != nil,
 			Upstream: j.Upstream != nil,
-			Options:  optionKeys(j.AgentOption),
+			Persona:  j.Persona != nil,
+			Options:  optionKeys(j.AgentOptions),
 		}
 		// A write that supersedes a parked pick is refused before it saves when
 		// that pick cannot be read: the save would land, and the unreadable
 		// generation would survive it unseen.
-		if cover.Runtime || cover.Effort || cover.Upstream || len(cover.Options) > 0 {
+		if cover.Runtime || cover.Effort || cover.Upstream || cover.Persona || len(cover.Options) > 0 {
 			if _, _, err := d.Convs.PendingSelection(ctx, conv.ID()); err != nil {
 				return apperror.New(500, "the room's waiting pick cannot be read, so nothing was saved", err)
 			}
@@ -284,11 +295,11 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 	return err
 }
 
-// optionKeys names the session-option key one pick carries, none when the
-// annotation is not an option pick.
-func optionKeys(opt *[2]string) []string {
-	if opt == nil {
-		return nil
+// optionKeys names the session-option keys the picks carry.
+func optionKeys(opts valueobject.ConfigSelections) []string {
+	var keys []string
+	for _, o := range opts {
+		keys = append(keys, o.ID)
 	}
-	return []string{opt[0]}
+	return keys
 }

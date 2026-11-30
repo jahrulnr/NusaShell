@@ -118,6 +118,13 @@ func ApplyPendingSelection(ctx context.Context, d Deps, conv *aggregate.Conversa
 	if sel.Upstream != nil && !slices.Contains(dropped, "upstream") {
 		conv.SetUpstream(*sel.Upstream)
 	}
+	// A persona deleted while its pick waited is caught when the turn reads
+	// it: the room runs the default one again.
+	if sel.Persona != nil {
+		if err := conv.SetPersona(*sel.Persona); err != nil {
+			notice("the persona you picked is not valid: " + err.Error())
+		}
+	}
 	if len(sel.Options) > 0 {
 		kept, dropped, err := PendingOptionPicks(ctx, d, conv, sel.Options)
 		if err != nil {

@@ -33,6 +33,10 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 		}
 		return err
 	}
+	persona, err := d.RoomPersona(ctx, conv)
+	if err != nil {
+		return err
+	}
 	// The runtime calls back from its own goroutines; subscribers expect
 	// one ordered stream. Usage rides the finished event onto the room, and
 	// the agent's report on its context window rides the context event.
@@ -197,7 +201,7 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 			})
 		}
 		attempted := conv.ModelID()
-		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Workspace: dir, Input: input, Model: attempted, ExtraFolders: extra, MCPServers: servers, Options: agentOptions(agent, conv), Elicit: elicit, OnStarted: started, Origin: origin}, emit, approve)
+		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Workspace: dir, Input: input, Model: attempted, Persona: persona, ExtraFolders: extra, MCPServers: servers, Options: agentOptions(agent, conv), Elicit: elicit, OnStarted: started, Origin: origin}, emit, approve)
 		stopLive()
 		steering.Wait()
 		if err != nil && modelNotOffered(err) {

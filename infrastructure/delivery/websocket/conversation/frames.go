@@ -71,6 +71,9 @@ type sendPayload struct {
 	// Agent runs the turn on a configured external agent instead of the
 	// provider; modelId then names the agent's model.
 	AgentID string `json:"agentId,omitempty"`
+	// PersonaID is the persona a new room starts on; ignored for an
+	// existing room, which switches through PATCH /api/conversations/{id}.
+	PersonaID string `json:"personaId,omitempty"`
 	// AgentOptions are the agent's session options picked before the room
 	// existed (its mode, for one). An existing room keeps its own, set
 	// through PUT /api/conversations/{id}/agent-options.

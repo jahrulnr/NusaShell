@@ -1,0 +1,65 @@
+// DefaultOptions: the editor for a pick list of an agent's session options,
+// shared by an agent's defaults (Settings → Agents) and a persona's model
+// (Settings → Personas). It reads the options from the agent itself.
+import { html, useState } from '/vendor/preact/htm-preact.mjs';
+import { api, errorText } from '../lib/api.js';
+import { agentOptionMap, agentOptionList, agentCatalog } from '../lib/chat.js';
+import { Button, Select, ErrorBlock, Spinner } from './ui.js';
+import { groupCatalogModels } from '../lib/models.js';
+
+// DefaultOptions picks what a thread of this agent starts with, for the
+// session options the agent offers (its mode, a model parameter, …). The
+// options come from the agent itself, so reading them starts it; a thread
+// that picks its own keeps its pick. value carries the wire's ordered
+// [{id, value}] form; the rows index it through agentOptionMap so an older
+// {id: value} document reads the same. Without model the model row stays
+// out, for a caller that picks the model itself (the persona editor does,
+// through the model picker); a pick it does not show is kept.
+export function DefaultOptions({ id, value, onChange, model = true, action = 'Choose defaults' }) {
+  const [doc, setDoc] = useState({ status: 'idle' });
+  const picks = agentOptionMap(value);
+  const load = async () => {
+    setDoc({ status: 'loading' });
+    try {
+      const [res, catalog] = await Promise.all([api.agentOptionsFor(id), api.agentModels(id)]);
+      const cat = agentCatalog(catalog);
+      const models = cat.report === 'known' ? groupCatalogModels(cat.list || [], { source: 'agent' }) : [];
+      setDoc({ status: 'ready', options: res.data || [], models, report: res.status === 'empty' ? 'empty' : 'ready' });
+    } catch (e) { setDoc({ status: 'error', error: errorText(e) }); }
+  };
+  if (doc.status === 'idle') {
+    return html`<div class="flex items-center gap-3"><${Button} kind="ghost" onClick=${load}>${action}</${Button}>
+      <span class="text-xs text-faint">${Object.keys(picks).length ? `${Object.keys(picks).length} set. ` : ''}Starts the agent to read its options.</span></div>`;
+  }
+  if (doc.status === 'loading') return html`<div class="flex items-center gap-2 text-muted"><${Spinner} /> Asking the agent for its options…</div>`;
+  if (doc.status === 'error') return html`<${ErrorBlock} title="Could not read the agent's options" message=${doc.error} onRetry=${load} />`;
+  if (!doc.options?.length && doc.report === 'empty') {
+    return html`<div class="flex items-center gap-3">
+      <span class="flex-1 text-xs text-faint">The agent reports no options right now.</span>
+      <${Button} kind="ghost" onClick=${load}>Refresh</${Button}>
+    </div>`;
+  }
+  if (!doc.options?.length && !(model && doc.models?.length)) return html`<p class="text-xs text-faint">This agent offers no session options.</p>`;
+  const order = ['model', ...(doc.options || []).map((x) => x.id)];
+  const change = (id, v) => {
+    const next = { ...picks };
+    if (v) next[id] = v; else delete next[id];
+    onChange(agentOptionList(next, order));
+  };
+  return html`<div class="flex flex-col gap-2">
+    ${model && doc.models?.length > 0 && html`<div class="flex items-center gap-3">
+      <span class="flex-1 min-w-0 truncate" title="Model">Model</span>
+      <${Select} dense label="Model" class="w-44" value=${picks.model || ''}
+        options=${[{ value: '', text: 'Agent’s default' }, ...doc.models.map((m) => ({ value: m.id, text: m.name || m.id }))]}
+        onChange=${(v) => change('model', v)} />
+    </div>`}
+    ${doc.options.map((o) => {
+    const choices = o.type === 'boolean' ? [{ value: 'true', text: 'On' }, { value: 'false', text: 'Off' }] : (o.choices || []).map((c) => ({ value: c.value, text: c.name || c.value }));
+    return html`<div key=${o.id} class="flex items-center gap-3">
+      <span class="flex-1 min-w-0 truncate" title=${o.description || o.name}>${o.name || o.id}</span>
+      <${Select} dense label=${o.name || o.id} class="w-44" value=${picks[o.id] || ''}
+        options=${[{ value: '', text: 'Agent’s default' }, ...choices]}
+        onChange=${(v) => change(o.id, v)} />
+    </div>`;
+  })}</div>`;
+}

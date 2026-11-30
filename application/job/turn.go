@@ -16,6 +16,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
 // Transient upstream failures earn one provider call plus this many
@@ -75,6 +76,17 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// carries the harness's ToolPermissionSystem tools (e.g. workspace)
 	// so the pin's call name resolves — they stay off the wire's list.
 	conv.SetTools(driver.ToolSchemas())
+	// The system prompt is code plus the room's persona, never persisted: it
+	// is applied to the live aggregate every turn, after any parked pick, so
+	// a template upgrade or a persona switch reaches the room on its next
+	// turn. A prompt the caller already set is kept.
+	if conv.SystemPrompt() == "" {
+		persona, err := d.RoomPersona(ctx, conv)
+		if err != nil {
+			return err
+		}
+		conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident(), persona))
+	}
 	// A long turn can fill the window more than once, so it may fold
 	// again — but only over history it added since the last fold: a fat
 	// tail that still overflows right after folding is the provider's

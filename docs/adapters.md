@@ -527,6 +527,7 @@ backpressure the tool, and chunks are never persisted.
 | `exec` | `tool/terminal` (`exec.go`) | Shell command, merged output — see below |
 | `exec_session` | `tool/terminal` (`exec_session.go`) | Open a persistent terminal session — see below |
 | `write_stdin` | `tool/terminal` (`write_stdin.go`) | Write/poll an open session; writes need `tty`, `\x03` maps to Ctrl-C |
+| `media_models` | `tool/media` | Read-only check of each media role: the model it runs or why it cannot, its inputs, saved options, and the options its provider takes |
 | `generate_image` | `tool/media` | Text-to-image, or image-to-image from `references`; runs on the image role's model |
 | `generate_video` | `tool/media` | Text/first-frame/last-frame/reference-to-video; streams job status, waits up to 30 min |
 | `speak` | `tool/media` | Text-to-speech on the speech role's model |
@@ -756,12 +757,19 @@ dimensions, or is an unsupported format resolves to the same placeholder a
 missing file would. The original bytes, its pin, and remote references are
 untouched — conversion happens on the payload only.
 
-### Media tools — `generate_image`, `generate_video`, `speak`, `transcribe`
+### Media tools — `media_models`, `generate_image`, `generate_video`, `speak`, `transcribe`
 
 `tool/media` holds no model choice: it calls `dservice.MediaModels`
 (`application/media`), which reads the role from Settings → Models on every
 call. An unassigned role answers a 409 the model reads as "set one in
 Settings → Models", so the tools stay in the catalog and explain themselves.
+`media_models` reads `MediaModels.Roster` to answer the same checks before a
+paid call. It reports each role's model or the reason a request would fail,
+what the model reads, the saved options, and the provider's options for the
+pinned upstream (or up to eight upstreams when none is pinned). A failed
+capability read becomes that role's note rather than the tool's error. The
+builtin `media-generation` skill tells the model to call it first. The tools
+exist only in the harness runtime; an ACP agent brings its own.
 Input paths follow `read_media`'s rules — workspace-relative through the
 repository session (traversal and symlink escapes fail), absolute through
 `Workspace.OpenHost` — with the type sniffed from the bytes (Ogg and audio-only

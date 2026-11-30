@@ -117,6 +117,8 @@ tags:
     description: NusaBoss, the resident assistant — status, heartbeat, system events.
   - name: profile
     description: The owner's profile — user.md and soul.md, read by every thread.
+  - name: persona
+    description: Personas — how a thread's assistant works, picked per thread.
   - name: browser
     description: A thread's browser - live view, annotations, saved logins, recordings, and installing one.
   - name: workspace
@@ -2345,6 +2347,93 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/BossStatus" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/personas:
+    get:
+      operationId: listPersonas
+      tags: [persona]
+      summary: Every persona
+      description: The built-in personas (default, agent, creator, researcher) in that order — as shipped until the owner rewrites one — then the owner's own by creation.
+      responses:
+        "200":
+          description: The personas.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Persona" } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    post:
+      operationId: createPersona
+      tags: [persona]
+      summary: Create a persona of the owner's
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PersonaInput" }
+      responses:
+        "201":
+          description: The stored persona.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Persona" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/personas/{personaId}:
+    parameters:
+      - { name: personaId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    put:
+      operationId: updatePersona
+      tags: [persona]
+      summary: Rewrite a persona
+      description: Replaces every field. A built-in persona's first rewrite stores the owner's version of it; `POST …/reset` returns the shipped one. Rooms on the persona read the change on their next turn.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PersonaInput" }
+      responses:
+        "200":
+          description: The stored persona.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Persona" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    delete:
+      operationId: deletePersona
+      tags: [persona]
+      summary: Delete a persona of the owner's
+      description: A built-in persona cannot be deleted (`400`); reset it instead. Rooms on a deleted persona run the default one from their next turn.
+      responses:
+        "204": { description: Deleted. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/personas/{personaId}/reset:
+    parameters:
+      - { name: personaId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: resetPersona
+      tags: [persona]
+      summary: Return a built-in persona to how it ships
+      description: An owner-made persona has nothing to reset to (`400`).
+      responses:
+        "200":
+          description: The shipped persona.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Persona" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/profile:
     get:
@@ -4735,6 +4824,47 @@ components:
         source: { type: string, description: 'Producer, e.g. `heartbeat` or `disk`.' }
         severity: { type: string, enum: [routine, urgent], description: Set by the producer from source facts; missing or unknown reads as routine. }
         title: { type: string, description: The event in one line. }
+    Persona:
+      type: object
+      required: [id, name, icon, description, instructions, builtin, modified, agentOptions, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string, maxLength: 40 }
+        icon: { type: string, enum: [spark, code, palette, flask, book, compass, bot, user, globe, terminal, pencil, image, video, shield, layers, message] }
+        description: { type: string, maxLength: 160 }
+        instructions: { type: string, description: 'Added after NusaShell''s own system prompt on every turn of a room that runs the persona; an agent over ACP gets it as session context, again only when it changes. Empty adds nothing.' }
+        builtin: { type: boolean }
+        modified: { type: boolean, description: A built-in persona the owner rewrote; reset returns it. }
+        agentId: { type: string, description: The agent the persona suggests; `modelId` is then the model it reports. }
+        providerId: { type: string, description: With `modelId`, the provider model the persona suggests. }
+        modelId: { type: string }
+        effort: { type: string, description: The reasoning effort that rides a suggested provider model. }
+        upstream: { type: string, description: The aggregator upstream pin that rides a suggested provider model. }
+        agentOptions:
+          type: array
+          description: The session options (mode, effort, …) that ride a suggested agent, in apply order. Empty for a provider model or no suggestion.
+          items: { $ref: "#/components/schemas/ConfigSelection" }
+        updatedAt: { type: string, format: date-time, description: The version a rewrite is based on; zero for a built-in persona as shipped. }
+      additionalProperties: false
+    PersonaInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 40 }
+        icon: { type: string, description: One of Persona.icon; empty takes `spark`. }
+        description: { type: string, maxLength: 160 }
+        instructions: { type: string, description: At most 16 KiB. }
+        agentId: { type: string }
+        providerId: { type: string }
+        modelId: { type: string }
+        effort: { type: string, enum: ["", default, none, minimal, low, medium, high, xhigh, max], description: Only with a provider model. }
+        upstream: { type: string, description: Only with a provider model; empty leaves the provider's own choice. }
+        agentOptions:
+          type: array
+          description: Only with an agent. Each option once, in apply order; ids and values are the agent's own.
+          items: { $ref: "#/components/schemas/ConfigSelection" }
+        updatedAt: { type: string, format: date-time, description: The version the edit was based on; a persona that moved since is `409`. Omit to skip the check. }
+      additionalProperties: false
     OwnerProfile:
       type: object
       required: [user, soul, dir, clipped, maxBytes]
@@ -4910,6 +5040,9 @@ components:
         upstream:
           type: string
           description: The aggregator backend the owner pinned for the room; absent means the provider decides.
+        personaId:
+          type: string
+          description: The persona the room runs; always present, `default` included. A room whose persona was deleted runs the default one from its next turn.
         workspace:
           type: string
           description: Directory the room's tools work in according to its selected environment; empty defers to that driver's default workspace.
@@ -5295,6 +5428,9 @@ components:
         upstream:
           type: string
           description: "The room's aggregator backend pin, kept for every turn that names none; `\"\"` lets the provider decide."
+        personaId:
+          type: string
+          description: "Switches the room's persona (`\"\"` and `default` = the default one; an unknown id is `400`). The persona's suggested model and effort come with it unless this body names its own; a suggestion whose provider, agent, or model is gone is skipped and the room keeps its model. While a turn runs the switch parks for the next turn like a model pick (`202`)."
       additionalProperties: false
 
     Provider:
@@ -6311,6 +6447,7 @@ components:
         providerId: { type: string, description: The provider, when the pick is a provider room's. }
         effort: { type: string, description: The reasoning effort picked. }
         upstream: { type: string, description: The aggregator backend picked. }
+        personaId: { type: string, description: The persona picked. }
         options:
           type: array
           description: Session-option picks waiting to apply, sorted by id — a map would reorder between reads and the surface showing it must not flicker.
