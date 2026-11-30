@@ -6,7 +6,6 @@ package appcontrol
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -17,6 +16,7 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/application/transcript"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -76,6 +76,9 @@ const (
 	maxList      = 200
 	maxText      = 4000
 	maxToolInput = 200
+	// A whole-message read still has a ceiling: past it, export is the way.
+	maxWhole     = 60000
+	maxWholeCall = 12000
 	maxSearch    = 100
 	searchScan   = 300 // the most recent threads a search reads
 	snippetSide  = 80
@@ -354,15 +357,21 @@ type ReadInput struct {
 	BeforeSeq       *int   `json:"beforeSeq"`
 	Limit           int    `json:"limit"`
 	IncludeToolData bool   `json:"includeToolData"`
+	// Seq asks for that one message whole: uncut text and every tool
+	// call's input and output.
+	Seq *int `json:"seq"`
 }
 
 // Message is one message in a read.
 type Message struct {
-	Seq   int      `json:"seq"`
-	Role  string   `json:"role"`
-	Text  string   `json:"text,omitempty"`
-	Tools []string `json:"tools,omitempty"`
-	At    string   `json:"at"`
+	Seq   int                `json:"seq"`
+	Role  string             `json:"role"`
+	By    *transcript.Author `json:"by,omitempty"`
+	Text  string             `json:"text,omitempty"`
+	Tools []string           `json:"tools,omitempty"`
+	// Calls replaces Tools on a whole-message read.
+	Calls []transcript.Tool `json:"calls,omitempty"`
+	At    string            `json:"at"`
 }
 
 // Read returns a thread's state and a window of its messages, oldest
@@ -379,6 +388,11 @@ func (a *App) Read(ctx context.Context, self string, in ReadInput) (result map[s
 	end := info.MessageCount
 	start := max(end-limit, 0)
 	switch {
+	case in.Seq != nil:
+		if *in.Seq < 0 || *in.Seq >= end {
+			return nil, apperror.New(404, "the thread has no message at that seq", nil)
+		}
+		start, end = *in.Seq, *in.Seq+1
 	case in.AfterSeq != nil:
 		start = min(max(*in.AfterSeq+1, 0), end)
 		end = min(start+limit, end)
@@ -386,7 +400,7 @@ func (a *App) Read(ctx context.Context, self string, in ReadInput) (result map[s
 		end = min(max(*in.BeforeSeq, 0), end)
 		start = max(end-limit, 0)
 	}
-	msgs, err := a.window(ctx, info.ID, start, end, in.IncludeToolData)
+	msgs, err := a.window(ctx, info.ID, start, end, in.IncludeToolData, in.Seq != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +414,7 @@ func (a *App) Read(ctx context.Context, self string, in ReadInput) (result map[s
 	}, nil
 }
 
-func (a *App) window(ctx context.Context, id string, start, end int, tools bool) ([]Message, error) {
+func (a *App) window(ctx context.Context, id string, start, end int, tools, whole bool) ([]Message, error) {
 	if start >= end {
 		return []Message{}, nil
 	}
@@ -413,15 +427,23 @@ func (a *App) window(ctx context.Context, id string, start, end int, tools bool)
 		if m.Role() != enum.RoleUser && m.Role() != enum.RoleAssistant {
 			continue
 		}
-		msg := Message{Seq: start + n, Role: string(m.Role()), Text: cut(m.Content(), maxText), At: m.CreatedAt().UTC().Format(time.RFC3339)}
+		textLimit := maxText
+		if whole {
+			textLimit = maxWhole
+		}
+		msg := Message{Seq: start + n, Role: string(m.Role()), By: transcript.AuthorOf(m), Text: cut(m.Content(), textLimit), At: m.CreatedAt().UTC().Format(time.RFC3339)}
 		for _, c := range m.ToolCalls() {
+			if whole {
+				msg.Calls = append(msg.Calls, transcript.Tool{Name: c.Name(), Input: cut(c.Input(), maxWholeCall), Output: cut(c.Output(), maxWholeCall), Failed: c.Failed()})
+				continue
+			}
 			line := c.Name()
 			if tools {
 				line += " " + cut(c.Input(), maxToolInput)
 			}
 			msg.Tools = append(msg.Tools, line)
 		}
-		if msg.Text == "" && len(msg.Tools) == 0 {
+		if msg.Text == "" && len(msg.Tools) == 0 && len(msg.Calls) == 0 {
 			continue
 		}
 		out = append(out, msg)
@@ -460,7 +482,7 @@ func (a *App) Wait(ctx context.Context, self string, in WaitInput) (result map[s
 			return nil, err
 		}
 		if info.MessageCount > after+1 && !a.turns.Busy(info.ID) {
-			msgs, err := a.window(ctx, info.ID, after+1, min(info.MessageCount, after+1+maxRead), false)
+			msgs, err := a.window(ctx, info.ID, after+1, min(info.MessageCount, after+1+maxRead), false, false)
 			if err != nil {
 				return nil, err
 			}
@@ -1070,21 +1092,6 @@ func (a *App) Export(ctx context.Context, self string, in ExportInput) (result m
 	if err != nil {
 		return nil, err
 	}
-	enc := json.NewEncoder(w)
-	type tool struct {
-		Name   string `json:"name"`
-		Input  string `json:"input"`
-		Output string `json:"output,omitempty"`
-	}
-	type line struct {
-		Thread string `json:"threadId"`
-		Title  string `json:"title"`
-		Seq    int    `json:"seq"`
-		Role   string `json:"role"`
-		Text   string `json:"text,omitempty"`
-		Tools  []tool `json:"tools,omitempty"`
-		At     string `json:"at"`
-	}
 	count := 0
 	for _, info := range infos {
 		hist, err := a.rooms.History(ctx, info.ID, 0, info.MessageCount)
@@ -1092,24 +1099,12 @@ func (a *App) Export(ctx context.Context, self string, in ExportInput) (result m
 			w.Close()
 			return nil, err
 		}
-		for n, m := range hist {
-			if m.Role() != enum.RoleUser && m.Role() != enum.RoleAssistant {
-				continue
-			}
-			l := line{Thread: info.ID, Title: info.Title, Seq: n, Role: string(m.Role()), Text: m.Content(), At: m.CreatedAt().UTC().Format(time.RFC3339)}
-			for _, c := range m.ToolCalls() {
-				t := tool{Name: c.Name(), Input: c.Input()}
-				if in.IncludeToolOutput {
-					t.Output = c.Output()
-				}
-				l.Tools = append(l.Tools, t)
-			}
-			if err := enc.Encode(l); err != nil {
-				w.Close()
-				return nil, err
-			}
-			count++
+		n, err := transcript.Write(w, info.ID, info.Title, hist, in.IncludeToolOutput)
+		if err != nil {
+			w.Close()
+			return nil, err
 		}
+		count += n
 	}
 	if err := w.Close(); err != nil {
 		return nil, err

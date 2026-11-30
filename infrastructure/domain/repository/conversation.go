@@ -77,7 +77,7 @@ func (i ConversationInfo) Kind() enum.Runtime {
 	if i.Runtime != "" {
 		return i.Runtime
 	}
-	return aggregate.RuntimeOfBinding(i.AgentID)
+	return enum.RuntimeOfBinding(i.AgentID)
 }
 
 // PendingSelection is a room's runtime pick and session-option picks waiting for

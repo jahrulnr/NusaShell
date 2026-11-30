@@ -47,6 +47,9 @@ type Message struct {
 	// so one submission renders once. Empty for every message a steer did
 	// not write.
 	inputID string
+	// author is the runtime that wrote an assistant reply; unset = not
+	// recorded.
+	author valueobject.Author
 }
 
 // MessagePart records the provider-independent order of assistant text,
@@ -351,6 +354,14 @@ func (m *Message) SetID(id string) { m.id = id }
 // projection; a model replay never sees it.
 func (m *Message) SetInputID(id string) { m.inputID = id }
 
+// SetAuthor records which runtime wrote this reply. The body stays what
+// the model produced; readers that show the thread to another runtime
+// render the label from this record.
+func (m *Message) SetAuthor(a valueobject.Author) { m.author = a }
+
+// Author is who wrote this reply, zero when not recorded.
+func (m Message) Author() valueobject.Author { return m.author }
+
 // InputID is the submitting request's id, "" when no steer wrote this message.
 func (m Message) InputID() string { return m.inputID }
 
@@ -462,7 +473,10 @@ const delegatedReplayOutput = 2000
 // being replayed as calls the model would have to have issued. Input the
 // owner steered into the agent's turn is folded the same way, and the
 // owner's selections and live-page marks are spelled out after their
-// text. A message with none of these is returned unchanged.
+// text. A reply an external agent wrote is not this model's earlier
+// output either: it opens with its author, so the model reads it as
+// another runtime's work rather than reasoning of its own to defend. A
+// message with none of these is returned unchanged.
 func (m Message) AsModelReplay() Message {
 	delegated := map[string]ToolCall{}
 	for _, tc := range m.toolCalls {
@@ -472,7 +486,11 @@ func (m Message) AsModelReplay() Message {
 	}
 	steered := slices.ContainsFunc(m.parts, func(p MessagePart) bool { return p.Kind == MessagePartSteer })
 	selected := strings.TrimSpace(valueobject.ReferenceNote(m.references) + "\n\n" + valueobject.AnnotationNote(m.annotations) + "\n\n" + valueobject.RecordingNote(m.recording))
-	if len(delegated) == 0 && !steered && selected == "" {
+	byAgent := ""
+	if m.role == enum.RoleAssistant && m.author.Runtime().ReplaysAsAnothersWork() {
+		byAgent = "[written by the agent " + m.author.Label() + ", not by you]"
+	}
+	if len(delegated) == 0 && !steered && selected == "" && byAgent == "" {
 		return m
 	}
 	render := func(tc ToolCall) string {
@@ -497,8 +515,14 @@ func (m Message) AsModelReplay() Message {
 		}
 	}
 	var notes []string
+	if byAgent != "" {
+		notes = append(notes, byAgent)
+	}
 	if len(m.parts) > 0 {
-		out.parts = make([]MessagePart, 0, len(m.parts))
+		out.parts = make([]MessagePart, 0, len(m.parts)+1)
+		if byAgent != "" {
+			out.parts = append(out.parts, MessagePart{Kind: MessagePartText, Text: byAgent + "\n"})
+		}
 		for _, p := range m.parts {
 			if tc, ok := delegated[p.ToolCallID]; ok && p.Kind == MessagePartToolCall {
 				notes = append(notes, render(tc))

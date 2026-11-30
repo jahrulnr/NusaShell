@@ -42,7 +42,8 @@ conventions:
 │       ├── active.jsonl        the live tail
 │       ├── pending-selection.json  a pick parked for the next turn (absent when nothing waits)
 │       ├── completions.json    async finishes no turn has read yet, plus the keys already read
-│       └── tool-output/        created on exec; full-output files only when result exceeds budget
+│       └── tool-output/        created on exec; full-output files only when result exceeds budget,
+│                               and transcript.jsonl — the snapshot a fresh agent session is pointed at
 ├── logs/
 │   ├── active.jsonl            current diagnostic log
 │   └── 0.jsonl.gz, 1.jsonl.gz … compressed rotated archives
@@ -221,6 +222,7 @@ A `message` line's `data` is a `messageRecord`:
 |---|---|
 | `id`, `role`, `content`, `createdAt` | `role` is `system`/`user`/`developer`/`assistant` |
 | `userType` | `origin` (real user input) or `system` (harness-injected) |
+| `author` | on an assistant reply: `agentId` or `providerId`, plus `modelId` — the runtime that wrote it; absent = not recorded |
 | `finishReason` | `stop`/`tool_calls`/`length`/`content_filter` |
 | `parts` | Ordered assistant text, reasoning, and tool-call positions, and an agent's records: `plan` (its JSON entries, the latest only), `approval` (`{id, callId, title, action, input, options, optionId}`), `elicitation` (`{id, mode, message, url, action}` — never what the owner entered), and `steer` (input the owner sent into the running agent turn, where the agent took it) |
 | `toolCalls` | each with `id`, `name`, `input`, raw `output`, `outputSet`, `outputLatency`, `outputBudget`, `outputAttachments`, `type` (`origin`/`injection`), `callAt`, `optionalContent` |
@@ -695,6 +697,7 @@ sealed segments stay intact.
 | `providers/<id>.json` | `0600` | same |
 | `conversations/<id>/` and its files | `0755` / `0644` | conversation content, no refs |
 | `conversations/<id>/tool-output/*.log` | `0600` | conversation-owned full tool output |
+| `conversations/<id>/tool-output/transcript.jsonl` | `0600` | the thread's history with tool outputs, replaced whole on each write |
 | `logs/active.jsonl` | `0600` | may carry opted-in payloads |
 | `secrets.db` | `0600` under `0700` parent | key material, sealed |
 | `secrets.key` | `0600` | the sealing key |

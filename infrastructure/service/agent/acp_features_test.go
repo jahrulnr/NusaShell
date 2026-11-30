@@ -701,7 +701,7 @@ func TestRecapSaysWhatItLeavesOut(t *testing.T) {
 	conv.Append(first)
 	conv.Append(reply)
 	conv.Append(input)
-	got := transcriptRecap(conv.Messages(), input.ID())
+	got := renderRecap(conv.Messages(), input.ID(), dservice.ThreadTranscript{}, time.Now())
 	for _, want := range []string{"User: refactor the cache", "Assistant: done, I moved it to cache.go", "changed on disk may still be there"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("recap lacks %q:\n%s", want, got)

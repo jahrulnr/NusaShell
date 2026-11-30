@@ -130,7 +130,8 @@ Common envelope fields:
   choice). `providerId`, `effort`, and `upstream` do not apply. Naming a
   `providerId` without `agentId` moves an agent room back onto that provider. A room may
   switch either way at any turn; an agent that did not see the turns in
-  between starts a fresh session with a recap of the conversation.
+  between starts a fresh session with a recap of the conversation and the
+  path of a JSONL snapshot of the whole thread.
 - `payload.personaId` — optional, new rooms only: the persona the room
   starts on (absent or `default` = the default persona). Existing rooms
   switch with `PATCH /api/conversations/{id}` `{personaId}`. The persona's

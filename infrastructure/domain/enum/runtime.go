@@ -13,6 +13,17 @@ const (
 
 func (r Runtime) String() string { return string(r) }
 
+// RuntimeOfBinding is the only derivation of a kind from a binding — a
+// room's current one, or the one recorded on a reply. A stored agent id is
+// an agent. Anything else is the harness. A new kind changes this
+// function, not its callers.
+func RuntimeOfBinding(agentID string) Runtime {
+	if agentID != "" { // binding-constructor
+		return RuntimeAgent
+	}
+	return RuntimeHarness
+}
+
 // UsesProviderRoute is provider and model resolution. The harness resolves
 // a provider route; an agent does not.
 func (r Runtime) UsesProviderRoute() bool { return r == RuntimeHarness }
@@ -37,6 +48,11 @@ func (r Runtime) QueriesAgentSessionOptions() bool { return r == RuntimeAgent }
 // ReadsAgentLaunchEnvironment is the bound agent's launch environment,
 // including typed [[env:NAME]] resolution.
 func (r Runtime) ReadsAgentLaunchEnvironment() bool { return r == RuntimeAgent }
+
+// ReplaysAsAnothersWork is how the harness replays a reply this kind
+// wrote: an agent's reply is another runtime's work, not the model's own
+// earlier output.
+func (r Runtime) ReplaysAsAnothersWork() bool { return r == RuntimeAgent }
 
 // RequiresLocalExecution is where the kind may run. An agent process is
 // local; the harness drives a provider from any environment.

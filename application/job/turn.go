@@ -230,6 +230,10 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		if err := d.appendToolContexts(ctx, convID, conv, driver, dir); err != nil {
 			return err
 		}
+		author := valueobject.Author{ModelID: model.ID()}
+		if prov != nil {
+			author.ProviderID = prov.ID()
+		}
 		before := len(conv.Messages())
 		var parts []entity.MessagePart
 		captureEvent := func(ev event.TurnEvent) {
@@ -363,6 +367,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 					return perr
 				}
 				if ok {
+					partial.SetAuthor(author)
 					conv.Append(partial)
 					conv.SetTerminal("interrupted")
 					if _, perr := d.Convs.AppendMessage(ctx, convID, partial); perr != nil {
@@ -400,6 +405,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				if partial, ok, perr := interruptedReply(parts); perr != nil {
 					return perr
 				} else if ok {
+					partial.SetAuthor(author)
 					if perr := stampInterrupted(ctx, &partial); perr != nil {
 						return perr
 					}
@@ -426,6 +432,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		}
 		if len(parts) > 0 {
 			conv.Last().SetParts(parts)
+		}
+		for i := range added {
+			if added[i].Role() == enum.RoleAssistant {
+				added[i].SetAuthor(author)
+			}
 		}
 		persistCtx := ctx
 		if canceled || ctx.Err() != nil {

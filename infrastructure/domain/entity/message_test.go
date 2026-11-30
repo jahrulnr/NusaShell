@@ -127,3 +127,31 @@ func TestUserMessageRecordingReplay(t *testing.T) {
 		t.Fatalf("text lost: %q", replay.Content())
 	}
 }
+
+// A reply an external agent wrote replays under its author's name, in the
+// text and in the ordered parts; a provider model's own reply is untouched.
+func TestAgentReplyReplaysUnderItsAuthor(t *testing.T) {
+	const label = "[written by the agent devin · swe-2.1, not by you]"
+	reply, err := NewMessage(enum.RoleAssistant, "the answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply.SetParts([]MessagePart{{Kind: MessagePartText, Text: "the answer"}})
+	reply.SetAuthor(valueobject.Author{AgentID: "devin", ModelID: "swe-2.1"})
+	got := reply.AsModelReplay()
+	if got.Content() != label+"\n\nthe answer" {
+		t.Fatalf("content = %q", got.Content())
+	}
+	if parts := got.Parts(); len(parts) != 2 || !strings.HasPrefix(parts[0].Text, label) || parts[1].Text != "the answer" {
+		t.Fatalf("parts = %+v", parts)
+	}
+
+	own, err := NewMessage(enum.RoleAssistant, "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	own.SetAuthor(valueobject.Author{ProviderID: "prov", ModelID: "m1"})
+	if got := own.AsModelReplay(); got.Content() != "mine" {
+		t.Fatalf("a provider reply was relabeled: %q", got.Content())
+	}
+}

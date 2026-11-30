@@ -45,10 +45,6 @@ import (
 // session/cancel before the runtime stops waiting for the agent's reply.
 const cancelGrace = 15 * time.Second
 
-// recapMessages bounds the transcript recap a fresh session receives when
-// the agent could not restore the conversation's earlier session.
-const recapMessages = 40
-
 // Options configure the runtime.
 type Options struct {
 	// ClientName and ClientVersion identify this harness to agents.
@@ -771,6 +767,15 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		return buildErr
 	}
 	if msg != nil {
+		// The model the session reports is the one that answered; the
+		// requested id stands in for an agent that reports none.
+		s.mu.Lock()
+		_, current, _ := modelOption(s.configs)
+		s.mu.Unlock()
+		if current == "" {
+			current = in.Model
+		}
+		msg.SetAuthor(valueobject.Author{AgentID: in.Agent.ID(), ModelID: current})
 		in.Conversation.Append(*msg)
 	}
 	switch {
@@ -1007,7 +1012,7 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 			"They are not part of the user's message, which follows.\n\n" + s.instructions})
 	}
 	if taken.recap {
-		if recap := transcriptRecap(in.Conversation.Messages(), in.Input.ID()); recap != "" {
+		if recap := r.recap(ctx, in); recap != "" {
 			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: recap})
 		}
 	}
@@ -1171,40 +1176,6 @@ func textual(a valueobject.Attachment) bool {
 		return true
 	}
 	return false
-}
-
-// transcriptRecap summarizes the visible dialogue before the current input.
-func transcriptRecap(msgs []entity.Message, inputID string) string {
-	var lines []string
-	for _, m := range msgs {
-		if m.ID() == inputID {
-			break
-		}
-		text := strings.TrimSpace(m.Content())
-		if text == "" {
-			continue
-		}
-		switch m.Role() {
-		case enum.RoleUser:
-			if !m.Editable() {
-				continue
-			}
-			lines = append(lines, "User: "+text)
-		case enum.RoleAssistant:
-			lines = append(lines, "Assistant: "+text)
-		}
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	if len(lines) > recapMessages {
-		lines = lines[len(lines)-recapMessages:]
-	}
-	return "This conversation continues from an earlier session you no longer have. " +
-		"Earlier messages, oldest first:\n\n" + strings.Join(lines, "\n\n") +
-		"\n\nWork the earlier session did with tools is not listed here, and anything it changed on disk may still be there: " +
-		"check the files rather than trusting these messages alone." +
-		"\n\nContinue from here. The next message is the user's new request."
 }
 
 // errAuthRequired is the owner-facing error of an agent that needs a

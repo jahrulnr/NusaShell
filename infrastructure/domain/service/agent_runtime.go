@@ -21,6 +21,17 @@ type Elicitor func(ctx context.Context, e valueobject.Elicitation) (valueobject.
 // ends; on ctx end it returns ctx's error and the runtime declines.
 type Approver func(ctx context.Context, req valueobject.ApprovalRequest) (optionID string, err error)
 
+// ThreadTranscript locates a thread's written history.
+type ThreadTranscript struct {
+	// Path is the JSONL file, one message per line, tool outputs included.
+	Path string
+	// Fields describes the shape of one line.
+	Fields string
+	// LiveSeq is the seq of the first message of the live context; the
+	// messages before it are sealed history only the file still holds.
+	LiveSeq int
+}
+
 // AgentPrompt is one user turn handed to an external agent.
 type AgentPrompt struct {
 	// Agent is the launch configuration, environment resolved.
@@ -34,6 +45,11 @@ type AgentPrompt struct {
 	// project's non-primary folders). Agents that cannot take extra
 	// directories work in Workspace only.
 	ExtraFolders []string
+	// Transcript writes the whole thread before Input, sealed history
+	// included, to a file the agent can read. The runtime calls it only for
+	// a session that has to be told about earlier messages. Nil, or an
+	// error, leaves the recap without a file.
+	Transcript func(ctx context.Context) (ThreadTranscript, error)
 	// Input is the user message just appended to the room.
 	Input entity.Message
 	// Origin says where this turn started — the web UI, a chat channel,

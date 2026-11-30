@@ -185,6 +185,12 @@ func WithProjects(projects drepo.Project) Option {
 	return func(app *ConversationApp) { app.deps.Projects = projects }
 }
 
+// WithToolOutputs lets a turn write the files a room owns beside its
+// record.
+func WithToolOutputs(outputs drepo.ToolOutput) Option {
+	return func(app *ConversationApp) { app.deps.ToolOutputs = outputs }
+}
+
 // WithPersonas lets rooms run the persona the owner picked for them.
 func WithPersonas(personas drepo.Persona) Option {
 	return func(app *ConversationApp) { app.deps.Personas = personas }

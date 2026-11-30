@@ -130,6 +130,10 @@ func TestConversationsTools(t *testing.T) {
 		f.args["beforeSeq"] != float64(9) || f.args["limit"] != float64(5) || f.args["includeToolData"] != true {
 		t.Fatalf("read: %d %s %v", code, f.tool, f.args)
 	}
+	code, _, _ = runConversations(t, srv, "read", "c2", "--seq", "0")
+	if v, ok := f.args["seq"]; code != 0 || !ok || v != float64(0) {
+		t.Fatalf("read --seq 0: %d %v", code, f.args)
+	}
 	// An explicit --after-seq 0 differs from an absent one.
 	code, _, _ = runConversations(t, srv, "read", "c2", "--after-seq", "0")
 	v, ok := f.args["afterSeq"]

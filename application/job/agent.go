@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jahrulnr/nusashell/application/transcript"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -201,7 +202,14 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 			})
 		}
 		attempted := conv.ModelID()
-		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Workspace: dir, Input: input, Model: attempted, Persona: persona, ExtraFolders: extra, MCPServers: servers, Options: agentOptions(agent, conv), Elicit: elicit, OnStarted: started, Origin: origin}, emit, approve)
+		var writeTranscript func(context.Context) (dservice.ThreadTranscript, error)
+		if d.ToolOutputs != nil {
+			inputID := input.ID()
+			writeTranscript = func(tctx context.Context) (dservice.ThreadTranscript, error) {
+				return d.writeThreadTranscript(tctx, conv, inputID)
+			}
+		}
+		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ExtraFolders: extra, MCPServers: servers, Options: agentOptions(agent, conv), Elicit: elicit, OnStarted: started, Origin: origin}, emit, approve)
 		stopLive()
 		steering.Wait()
 		if err != nil && modelNotOffered(err) {
@@ -322,6 +330,39 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 			input = joined
 		}
 	}
+}
+
+// writeThreadTranscript writes the room's whole history before inputID,
+// sealed segments included and tool outputs with it, to the one snapshot
+// file the room owns — replacing the one an earlier session was given.
+func (d Deps) writeThreadTranscript(ctx context.Context, conv *aggregate.Conversation, inputID string) (dservice.ThreadTranscript, error) {
+	history, err := d.Convs.LoadAt(ctx, conv.ID(), 0, 0)
+	if err != nil {
+		return dservice.ThreadTranscript{}, err
+	}
+	if i := slices.IndexFunc(history, func(m entity.Message) bool { return m.ID() == inputID }); i >= 0 {
+		history = history[:i]
+	}
+	liveSeq := 0
+	if live := conv.Messages(); len(live) > 0 {
+		liveSeq = max(slices.IndexFunc(history, func(m entity.Message) bool { return m.ID() == live[0].ID() }), 0)
+	}
+	spill, err := d.ToolOutputs.Transcript(ctx, conv.ID())
+	if err != nil {
+		return dservice.ThreadTranscript{}, err
+	}
+	w, err := spill.Open()
+	if err != nil {
+		return dservice.ThreadTranscript{}, err
+	}
+	_, err = transcript.Write(w, conv.ID(), conv.Title(), history, true)
+	if cerr := w.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return dservice.ThreadTranscript{}, err
+	}
+	return dservice.ThreadTranscript{Path: spill.Reference(), Fields: transcript.Fields, LiveSeq: liveSeq}, nil
 }
 
 // modelNotOffered is the identity refusal selectModel returns. Other

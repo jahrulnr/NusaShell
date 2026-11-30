@@ -144,6 +144,8 @@ func (a *scriptedAgent) Prompt(ctx context.Context, p dservice.AgentPrompt, onEv
 	}
 	optionID, err := approve(ctx, req)
 	msg, _ := entity.NewMessage(enum.RoleAssistant, "")
+	// Like the real runtime, the reply records the agent that wrote it.
+	msg.SetAuthor(valueobject.Author{AgentID: "fake", ModelID: "fake-model"})
 	_ = msg.AddToolCall(call)
 	if err != nil {
 		_ = msg.SetToolOutput("call-1", "interrupted")
@@ -1116,7 +1118,7 @@ func TestRoomSwitchesBetweenAgentAndProvider(t *testing.T) {
 	if err := json.Unmarshal([]byte((*bodies)[0]), &req); err != nil {
 		t.Fatal(err)
 	}
-	replayed := false
+	replayed, labeled := false, false
 	for _, m := range req.Messages {
 		for _, tc := range m.ToolCalls {
 			if raw, _ := json.Marshal(tc); strings.Contains(string(raw), "Read files") {
@@ -1125,10 +1127,12 @@ func TestRoomSwitchesBetweenAgentAndProvider(t *testing.T) {
 		}
 		if s, ok := m.Content.(string); ok && strings.Contains(s, "[agent tool: Read files]") {
 			replayed = true
+			// The model must not take the agent's reply for its own.
+			labeled = strings.HasPrefix(s, "[written by the agent fake · fake-model, not by you]")
 		}
 	}
-	if !replayed {
-		t.Fatalf("the agent's work is missing from the model request: %s", (*bodies)[0])
+	if !replayed || !labeled {
+		t.Fatalf("the agent's work is missing or unlabeled in the model request (replayed %v, labeled %v): %s", replayed, labeled, (*bodies)[0])
 	}
 
 	// Back to the agent: it never saw the provider turn, so it starts fresh.

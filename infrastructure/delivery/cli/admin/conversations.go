@@ -37,7 +37,7 @@ export it. <id> is a thread id or its @label.
                             message snippets across threads; K: text, tool
   export (--conversation ID | --project P) [--include-tool-output]
                             write the thread(s) as JSONL, print the path
-  read <id> [--after-seq N] [--before-seq N] [--limit N] [--include-tool-data]
+  read <id> [--seq N] [--after-seq N] [--before-seq N] [--limit N] [--include-tool-data]
                             a window of a thread, oldest first
   wait <id> [--after-seq N] [--timeout S]
                             up to S seconds (server caps at 30) for new
@@ -82,7 +82,7 @@ func Conversations(args []string, stdout, stderr io.Writer) int {
 		title, agentID, providerID, modelID string
 		persona                             string
 		limit, offset, afterSeq, beforeSeq  int
-		timeout                             int
+		timeout, seq                        int
 		includeToolData, includeToolOutput  bool
 	)
 	switch op {
@@ -105,6 +105,7 @@ func Conversations(args []string, stdout, stderr io.Writer) int {
 	case "read":
 		fs.IntVar(&afterSeq, "after-seq", 0, "")
 		fs.IntVar(&beforeSeq, "before-seq", 0, "")
+		fs.IntVar(&seq, "seq", 0, "")
 		fs.IntVar(&limit, "limit", 0, "")
 		fs.BoolVar(&includeToolData, "include-tool-data", false, "")
 	case "wait":
@@ -211,6 +212,9 @@ func Conversations(args []string, stdout, stderr io.Writer) int {
 			toolArgs["afterSeq"] = afterSeq
 		}
 		if op == "read" {
+			if given["seq"] {
+				toolArgs["seq"] = seq
+			}
 			if given["before-seq"] {
 				toolArgs["beforeSeq"] = beforeSeq
 			}

@@ -105,7 +105,10 @@ type Deps struct {
 	// Agents and AgentRuntime serve rooms bound to an external agent;
 	// Approvals holds the permission requests those agents raise. All
 	// three may be nil when the composition registers no agent runtime.
-	Agents       drepo.Agent
+	Agents drepo.Agent
+	// ToolOutputs keeps the transcript a fresh agent session is pointed at;
+	// nil sends the recap without one.
+	ToolOutputs  drepo.ToolOutput
 	AgentRuntime dservice.AgentRuntime
 	// AgentCatalog is the persisted per-agent offered surface — what a pick
 	// can be validated against when no live session answers.

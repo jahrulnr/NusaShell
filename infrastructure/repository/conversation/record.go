@@ -160,6 +160,7 @@ type messageRecord struct {
 	// requestId. Absent on every other message, and on records written before
 	// the field existed.
 	InputID         string              `json:"inputId,omitempty"`
+	Author          *authorRecord       `json:"author,omitempty"`
 	FinishReason    string              `json:"finishReason,omitempty"`
 	Parts           []messagePartRecord `json:"parts,omitempty"`
 	CreatedAt       time.Time           `json:"createdAt"`
@@ -171,6 +172,13 @@ type messageRecord struct {
 	OptionalContent map[string]string   `json:"optionalContent,omitempty"`
 	SentFiles       []attachmentRecord  `json:"sentFiles,omitempty"`
 	Receipt         string              `json:"receipt,omitempty"`
+}
+
+// authorRecord is the runtime that wrote a reply.
+type authorRecord struct {
+	AgentID    string `json:"agentId,omitempty"`
+	ProviderID string `json:"providerId,omitempty"`
+	ModelID    string `json:"modelId,omitempty"`
 }
 
 type referenceRecord struct {
@@ -246,6 +254,9 @@ func encodeMessage(m entity.Message) messageRecord {
 		FinishReason:    m.FinishReason().String(),
 		CreatedAt:       m.CreatedAt(),
 		OptionalContent: m.OptionalContent(),
+	}
+	if a := m.Author(); !a.IsZero() {
+		r.Author = &authorRecord{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID}
 	}
 	for _, part := range m.Parts() {
 		r.Parts = append(r.Parts, messagePartRecord{
@@ -343,6 +354,9 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 	}
 	m.SetID(r.ID)
 	m.SetInputID(r.InputID)
+	if a := r.Author; a != nil {
+		m.SetAuthor(valueobject.Author{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID})
+	}
 	if r.UserType != "" {
 		ut, ok := enum.ParseLLMUserType(r.UserType)
 		if !ok {

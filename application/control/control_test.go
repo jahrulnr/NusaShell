@@ -975,3 +975,49 @@ func TestSpawnThatDoesNotAdmitIsAnError(t *testing.T) {
 		t.Fatalf("a start that did not admit left %d rooms", n)
 	}
 }
+
+// A window cuts long text; asking for one seq answers it whole, with the
+// call's output.
+func TestReadOneMessageWhole(t *testing.T) {
+	app, rooms, _ := setup(t)
+	long := strings.Repeat("a", maxText+10) + "END"
+	reply, err := entity.NewMessage(enum.RoleAssistant, long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := entity.NewToolCall("t1", "exec", `{"command":"ls"}`, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.SetOutput("OUTPUT")
+	if err := reply.AddToolCall(call); err != nil {
+		t.Fatal(err)
+	}
+	reply.SetAuthor(valueobject.Author{AgentID: "devin"})
+	rooms.msgs["c_other"] = []entity.Message{reply}
+	for i := range rooms.infos {
+		if rooms.infos[i].ID == "c_other" {
+			rooms.infos[i].MessageCount = 1
+		}
+	}
+	read := func(in ReadInput) Message {
+		t.Helper()
+		in.Thread = "c_other"
+		out, err := app.Read(context.Background(), "c_self", in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out["messages"].([]Message)[0]
+	}
+	if got := read(ReadInput{}); strings.HasSuffix(got.Text, "END") || got.Calls != nil || got.By == nil || got.By.Agent != "devin" {
+		t.Fatalf("window row = %+v", got)
+	}
+	seq := 0
+	if got := read(ReadInput{Seq: &seq}); got.Text != long || len(got.Calls) != 1 || got.Calls[0].Output != "OUTPUT" {
+		t.Fatalf("whole row calls = %+v, text %d bytes", got.Calls, len(got.Text))
+	}
+	missing := 5
+	if _, err := app.Read(context.Background(), "c_self", ReadInput{Thread: "c_other", Seq: &missing}); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("err = %v, want 404", err)
+	}
+}

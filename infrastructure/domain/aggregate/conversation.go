@@ -702,17 +702,7 @@ func (c Conversation) quietHeartbeatEnd(i int) int {
 // Runtime reports who runs this room's turns. The kind is derived in one
 // place; callers read the matrix instead of the identifier.
 func (c Conversation) Runtime() enum.Runtime {
-	return RuntimeOfBinding(c.agentID)
-}
-
-// RuntimeOfBinding is the only derivation of a kind from the current
-// binary binding. A stored agent id is an agent room. Anything else is
-// the harness. A new kind changes this function, not its callers.
-func RuntimeOfBinding(agentID string) enum.Runtime {
-	if agentID != "" { // binding-constructor
-		return enum.RuntimeAgent
-	}
-	return enum.RuntimeHarness
+	return enum.RuntimeOfBinding(c.agentID)
 }
 
 // AddUsage accumulates the token accounting reported for one request —

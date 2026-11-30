@@ -47,6 +47,61 @@ func (r *ToolOutputRepository) Reserve(ctx context.Context, conversationID, call
 	return toolOutputSpill{path: path}, nil
 }
 
+// transcriptFile is the one snapshot of a thread's history its folder holds.
+const transcriptFile = "transcript.jsonl"
+
+// transcriptSpill writes the snapshot beside its final name and renames it
+// into place on Close: a reader never meets a half-written file, a link
+// planted at the name is replaced rather than followed, and a write that
+// failed leaves the previous snapshot as it was.
+type transcriptSpill struct{ dir, path string }
+
+func (s transcriptSpill) Reference() string { return s.path }
+
+func (s transcriptSpill) Open() (io.WriteCloser, error) {
+	f, err := os.CreateTemp(s.dir, ".transcript-*.jsonl")
+	if err != nil {
+		return nil, err
+	}
+	return &replacingFile{File: f, path: s.path}, nil
+}
+
+type replacingFile struct {
+	*os.File
+	path   string
+	failed bool
+}
+
+func (f *replacingFile) Write(p []byte) (int, error) {
+	n, err := f.File.Write(p)
+	if err != nil {
+		f.failed = true
+	}
+	return n, err
+}
+
+func (f *replacingFile) Close() error {
+	err := f.File.Close()
+	if err == nil && f.failed {
+		err = fmt.Errorf("transcript %s: an earlier write failed", f.path)
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), f.path)
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
+}
+
+func (r *ToolOutputRepository) Transcript(ctx context.Context, conversationID string) (drepo.ToolOutputSpill, error) {
+	dir, err := r.outputDir(ctx, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	return transcriptSpill{dir: dir, path: filepath.Join(dir, transcriptFile)}, nil
+}
+
 // mediaExt names stored media for its type, so a kept file opens as what
 // it is wherever its path is shown or reused.
 var mediaExt = map[string]string{

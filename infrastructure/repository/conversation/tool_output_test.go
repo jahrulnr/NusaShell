@@ -219,3 +219,73 @@ func TestToolOutputKeepPinsMedia(t *testing.T) {
 		t.Fatalf("second keep = %v, %v", other.URI(), err)
 	}
 }
+
+// A thread keeps one transcript: each write replaces it whole, a failed
+// write leaves the previous one, and a link planted at its name is
+// replaced, never written through.
+func TestToolOutputTranscriptIsReplacedWhole(t *testing.T) {
+	root := t.TempDir()
+	repo, err := NewToolOutputRepository(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "c1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(text string, fail bool) error {
+		t.Helper()
+		spill, err := repo.Transcript(context.Background(), "c1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := spill.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(text)); err != nil {
+			t.Fatal(err)
+		}
+		if fail {
+			// Closing the file under the writer makes the next write fail.
+			w.(*replacingFile).File.Close()
+			if _, err := w.Write([]byte("more")); err == nil {
+				t.Fatal("a write to a closed file succeeded")
+			}
+		}
+		return w.Close()
+	}
+	spill, err := repo.Transcript(context.Background(), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := spill.Reference()
+	outside := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(outside, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := write("first", false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(outside); string(got) != "untouched" {
+		t.Fatalf("the transcript wrote through a planted link: %q", got)
+	}
+	if err := write("second", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := write("broken", true); err == nil {
+		t.Fatal("a failed write closed cleanly")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "second" {
+		t.Fatalf("transcript = %q, %v", got, err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+		t.Fatalf("tool-output folder holds %v, want the transcript alone", entries)
+	}
+}
