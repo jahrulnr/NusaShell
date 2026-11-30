@@ -2,6 +2,8 @@
 
 A project groups related conversations and the folders they should work in. Use one for a codebase, a research area, or another task that needs the same context across conversations.
 
+![Editing a project's folders, browsing its files, and running the checks in its terminal](../assets/media/nusashell-projects.gif)
+
 ## Create a project
 
 1. Select **+** beside **Projects** in the sidebar.

@@ -2,6 +2,8 @@
 
 An automation starts a prompt on a schedule and records its run in a conversation. Use one for repeatable checks, summaries, or reminders that should run while NusaShell is available.
 
+![Running a scheduled morning brief now, opening its history, and reading the run in its conversation](../assets/media/nusashell-automations.gif)
+
 ## Create a schedule
 
 1. Open **Settings → Automations**.

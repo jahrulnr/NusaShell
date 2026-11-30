@@ -414,13 +414,13 @@ export function WorkspacePicker({ room }) {
   const press = usePopoverTrigger(open, setOpen);
   if (project) {
     return html`<button type="button" onClick=${() => editProject(project)} title=${project.folders.join('\n')}
-      class="flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover max-w-[40vw] sm:max-w-56">
-      <${Icon} name="layers" size=${15} /><span class="truncate">${project.name}</span>
+      class="flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover max-w-[40vw] sm:max-w-56">
+      <${Icon} name="layers" size=${15} class="shrink-0" /><span class="truncate">${project.name}</span>
     </button>`;
   }
-  return html`<div class="relative">
+  return html`<div class="relative min-w-0">
     <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-haspopup="dialog" aria-expanded=${open} title=${sel.workspace || 'Choose a working directory'}
-      class="flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover max-w-[40vw] sm:max-w-56">
+      class="flex w-full min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover max-w-[40vw] sm:max-w-56">
       <${Icon} name="folder" size=${15} />
       <span class="truncate">${base(sel.workspace) || 'Workspace'}</span>
     </button>

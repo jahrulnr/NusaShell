@@ -17,6 +17,12 @@ Bring models and coding agents into one place. Give every conversation its proje
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white" alt="Go 1.27+"></a>
 </p>
 
+<p align="center">
+  <img src="docs/assets/media/nusashell-hero.gif" alt="A real NusaShell run: the model is asked why scripts/check.sh fails, works through the repository step by step, shows the failing test output, fixes the ledger split, and re-runs the checks until they pass" width="100%">
+</p>
+
+<p align="center"><sub>One real run, recorded in the app: <code>gpt-6-luna</code> finds why <code>scripts/check.sh</code> fails in a Go repo, fixes it, and re-runs the checks. The working phase is sped up 5×. <a href="https://jahrulnr.github.io/NusaShell/">Watch the full tour</a>.</sub></p>
+
 ---
 
 NusaShell is a local workspace for working with AI. Use an API model or an ACP-compatible agent in the same conversation space, keep work grouped by project, and follow each turn from a live web interface. Connect WhatsApp or Telegram when you want to talk from chat, or let an automation start a conversation on a schedule.
@@ -29,6 +35,25 @@ NusaShell is a local workspace for working with AI. Use an API model or an ACP-c
 - **Meet the conversation in chat.** Link WhatsApp or Telegram and continue the same work across the web and chat, with control over where replies go.
 - **Let routine work run.** Schedule one-time or recurring prompts and revisit each run in its conversation.
 - **Local by design.** NusaShell runs as a single binary on your computer, with an embedded web interface and local conversation storage. Connect the model endpoints and agent tools that fit your setup.
+
+## See it work
+
+Every clip is a real session in the WebUI, not a mock-up.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/media/nusashell-runtimes.gif" alt="The runtime picker searching models across providers, then the ACP agents detected on the machine"><br><b>Models and agents.</b> Search every provider's models in one picker, or run a coding agent over ACP.</td>
+    <td width="50%"><img src="docs/assets/media/nusashell-projects.gif" alt="Editing a project's folders, browsing its files, and running the checks in its terminal"><br><b>Projects.</b> A project binds real folders; its files and a terminal open beside the thread.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/assets/media/nusashell-browser.gif" alt="A thread opening go.dev in its own browser tab and comparing the latest Go release with the repository's go.mod"><br><b>Browser.</b> The thread drives its own Chrome tab while you watch, and you can take over.</td>
+    <td width="50%"><img src="docs/assets/media/nusashell-automations.gif" alt="Running a scheduled morning brief now, opening its history, and reading the run in its thread"><br><b>Automations.</b> Run prompts on a schedule; every run lands in its thread.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/assets/media/nusashell-phone.gif" alt="The WebUI on a phone: opening the morning brief thread and replying to it"><br><b>From your phone.</b> Follow the same thread on the go, or link WhatsApp or Telegram.</td>
+    <td width="50%" align="center"><a href="https://jahrulnr.github.io/NusaShell/"><img src="docs/assets/media/nusashell-tour-poster.jpg" alt="NusaShell tour video"></a><br><b>The full tour.</b> All of it in about a minute, in the <a href="https://jahrulnr.github.io/NusaShell/">NusaShell Guide</a>.</td>
+  </tr>
+</table>
 
 ## Get started
 

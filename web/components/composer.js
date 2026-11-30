@@ -491,7 +491,7 @@ export function Composer({ room, hero = false }) {
           class="size-8 shrink-0 inline-flex items-center justify-center rounded-lg text-muted hover:text-fg hover:bg-hover"><${Icon} name="paperclip" size=${16} /></button>
         ${!hero && html`<${PersonaPicker} room=${r} />`}
         <${ModelPicker} room=${r} />
-        <div class="hidden sm:flex items-center gap-1 min-w-0"><${WorkspacePicker} room=${r} /></div>
+        <div class="hidden sm:flex items-center gap-1 min-w-0 shrink-[3]"><${WorkspacePicker} room=${r} /></div>
         <div class="flex-1"></div>
         <div class="hidden sm:flex items-center gap-1 min-w-0">
           <${AgentOptions} room=${r} />

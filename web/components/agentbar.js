@@ -88,9 +88,9 @@ export function AgentOptions({ room: r }) {
   // own marker on the option it names.
   const pendOpts = agentOptionMap(r.info?.pending?.options);
   const hint = Object.keys(pendOpts).length ? 'Applies to the next turn' : '';
-  return html`<div class="relative">
+  return html`<div class="relative min-w-0">
     <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-expanded=${open} title="Agent session options"
-      class="flex items-center gap-1.5 h-8 px-2 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover max-w-40">
+      class="flex w-full min-w-0 items-center gap-1.5 h-8 px-2 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover max-w-40">
       <${Icon} name="sliders" size=${14} class="shrink-0" />
       <span class="truncate">${modeName || 'Options'}</span>
     </button>

@@ -2,6 +2,8 @@
 
 Use a provider when you want NusaShell's model runtime to call an API endpoint. The endpoint may be hosted by a provider or run locally on your machine.
 
+![The runtime picker searching models across providers, then the ACP agents detected on the machine](../assets/media/nusashell-runtimes.gif)
+
 ## Add a provider
 
 On first run, choose **Connect a provider** and pick a preset, or add a compatible endpoint. To add another provider later, open **Settings → Providers**.

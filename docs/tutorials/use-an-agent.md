@@ -2,6 +2,8 @@
 
 NusaShell can run an external coding agent that implements the [Agent Client Protocol (ACP)](https://agentclientprotocol.com/). The agent process runs on the machine where NusaShell is installed; NusaShell provides the conversation, project folders, transcript, and approval interface.
 
+![The runtime picker next to the ACP agents NusaShell detected on the machine](../assets/media/nusashell-runtimes.gif)
+
 ## Before you start
 
 Install an ACP-compatible agent CLI on the same machine and complete its own sign-in. NusaShell can detect supported agent commands on `PATH`; you can also register a command manually.

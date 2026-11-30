@@ -56,7 +56,7 @@ func TestSkillsImprovementAcceptsTheThreeModes(t *testing.T) {
 		mode string
 		ok   bool
 	}{{"off", true}, {"observe", true}, {"suggest", true}, {"on", false}} {
-		cfg, err := Validate([]byte(fmt.Sprintf(`{"skills":{"improvement":%q}}`, tc.mode)))
+		cfg, err := Validate(fmt.Appendf(nil, `{"skills":{"improvement":%q}}`, tc.mode))
 		if got := err == nil; got != tc.ok {
 			t.Fatalf("improvement %q accepted = %v, want %v (err %v)", tc.mode, got, tc.ok, err)
 		}

@@ -4,6 +4,12 @@ NusaShell is a local workspace for AI conversations. Bring API models and ACP-co
 
 ![NusaShell — models and agents converging into one local workspace](assets/banner.webp)
 
+## See it at work
+
+<video src="assets/media/nusashell-tour.mp4" poster="assets/media/nusashell-tour-poster.jpg" controls muted playsinline preload="metadata" width="100%"></video>
+
+A one-minute tour recorded in the WebUI. Every turn in it is a real run: the model reads the repository, reruns its checks, opens a browser tab, and answers from the phone. Parts are sped up to keep it short; the long waits are labeled with their real time.
+
 ## Start with a working conversation
 
 Follow these short tutorials in order. You will install NusaShell, connect one runtime, and send your first message.

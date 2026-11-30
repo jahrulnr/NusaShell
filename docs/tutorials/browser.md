@@ -2,6 +2,8 @@
 
 NusaShell provides a browser session that conversations can use through browser tools. Each conversation has its own tab, and the web interface can show that tab while the agent is working.
 
+![A conversation opening go.dev in its own browser tab while the side pane shows the live page](../assets/media/nusashell-browser.gif)
+
 ## Set up the browser
 
 1. Open **Settings → Tools → Browser**.
