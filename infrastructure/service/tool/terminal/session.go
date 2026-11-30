@@ -112,7 +112,7 @@ func sessionEnv(parent []string) []string {
 // spawnSession starts the child detached from any caller ctx — a session
 // must outlive the tool call that opened it, so exec.CommandContext is
 // deliberately not used. Terminate is the only reaper.
-func spawnSession(convID string, id int, req dservice.TerminalOpenRequest, env []string) (*terminalSession, error) {
+func spawnSession(_ string, id int, req dservice.TerminalOpenRequest, env []string) (*terminalSession, error) {
 	sess := &terminalSession{
 		id:          id,
 		tty:         req.TTY,
@@ -278,7 +278,11 @@ func (s *terminalSession) append(p []byte) {
 			drop++
 		}
 		s.omitted += drop
-		s.pending = append([]byte(nil), s.pending[drop:]...)
+		// Reslice instead of copying: a full window under flood would
+		// otherwise copy the whole cap on every read. The next growing
+		// append moves only the live window, so the backing array stays
+		// bounded and the copy cost is amortized.
+		s.pending = s.pending[drop:]
 	}
 	s.mu.Unlock()
 	select {
@@ -421,7 +425,7 @@ func (s *terminalSession) Collect(ctx context.Context, maxWait time.Duration, si
 				drop++
 			}
 			omitted += drop
-			tail = append([]byte(nil), tail[drop:]...)
+			tail = tail[drop:]
 		}
 	}
 	flush := func() {
@@ -443,15 +447,27 @@ func (s *terminalSession) Collect(ctx context.Context, maxWait time.Duration, si
 	for {
 		flush()
 		if s.exited.Load() {
-			// One last window for the reader to drain bytes written just
-			// before death — pty output can still be in flight.
-			select {
-			case <-s.readerEOF:
-			case <-time.After(postExitDrainWait):
-			case <-ctx.Done():
+			// Drain until the stream ends or goes quiet. Bytes written
+			// just before death can still be in flight, and a reader busy
+			// delivering them keeps the window open; postExitDrainWait
+			// bounds only silence, so an escaped inheritor holding the
+			// stream without writing cannot pin the poll.
+			quiet := time.NewTimer(postExitDrainWait)
+			defer quiet.Stop()
+			for {
+				select {
+				case <-s.notify:
+					flush()
+					quiet.Reset(postExitDrainWait)
+					continue
+				case <-s.readerEOF:
+				case <-quiet.C:
+				case <-ctx.Done():
+				case <-deadline.C:
+				}
+				flush()
+				return s.finishedPoll(output(), total)
 			}
-			flush()
-			return s.finishedPoll(output(), total)
 		}
 		select {
 		case <-s.notify:
