@@ -762,6 +762,54 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "502": { $ref: "#/components/responses/UpstreamError" }
 
+  /api/providers/{providerId}/media-options:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+    put:
+      operationId: putMediaOptions
+      tags: [providers]
+      summary: Save one model's generation defaults
+      description: |
+        Replaces one model's `mediaOptions` and nothing else: the rest of
+        the record, its credential reference, and its catalog stay as
+        stored, and no catalog import runs. This is the write behind
+        Settings → Models, where a media role edits the options of the
+        model it runs; a whole-document `PUT /api/providers/{id}` would
+        race the hourly import for every field it did not mean to touch.
+        Zero options clear them. The body is the model's `mediaOptions`
+        object; an absent or empty one clears it. The shape is checked
+        (option keys, opaque slugs, scalar values, at most 32 values and 8
+        slugs) — whether the provider takes a value is checked before each
+        generation, not here, so an unreachable provider does not block an
+        edit. The model id rides the query because it may contain `/`.
+      parameters:
+        - name: model
+          in: query
+          required: true
+          schema: { type: string }
+          description: Model id in the provider's catalog.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MediaOptions" }
+      responses:
+        "200":
+          description: The stored options; `mediaOptions` is null when they were cleared.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mediaOptions]
+                properties:
+                  mediaOptions:
+                    allOf: [{ $ref: "#/components/schemas/MediaOptions" }]
+                    nullable: true
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
   /api/providers/{providerId}/import-models:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
@@ -5787,13 +5835,17 @@ components:
     MediaOptions:
       type: object
       description: |
-        Generation defaults for an image or video model. Every request the
-        model serves carries them after a check against the provider's
-        live capabilities; an option that cannot be checked, or that the
-        selected upstream does not take, stops the request before any
-        paid call rather than being dropped. An absent key is the provider
-        default; a present value — `false`, `0`, `"auto"` — is sent.
-        `generate_image` and `generate_video` cannot override them.
+        Generation defaults for an image or video model, and the voice and
+        language defaults for a speech or speech-to-text model. An image or
+        video request carries every saved value after a check against the
+        provider's live capabilities; a value that cannot be checked, or
+        that the selected upstream does not take, stops the request before
+        any paid call rather than being dropped, and `generate_image` /
+        `generate_video` cannot override them. A speech-to-text or speech
+        request uses a saved value only for a field the call left empty
+        (`voice`, `instructions`, `speed`, `language`, `prompt`), so a
+        caller's own choice wins. An absent key is the provider default; a
+        present value — `false`, `0`, `"auto"` — is sent.
       properties:
         endpoint:
           type: string
@@ -5842,7 +5894,10 @@ components:
       type: object
       required: [media, status, aggregated, endpoint, endpoints, options, providerOptions, unavailable, fetchedAt]
       properties:
-        media: { type: string, enum: [image, video] }
+        media:
+          type: string
+          enum: [image, video, speech, transcription]
+          description: The model's media type. A speech or speech-to-text model answers one implicit endpoint of the fields its adapter sends.
         status:
           type: string
           enum: [ready, unsupported, endpoint_unavailable]

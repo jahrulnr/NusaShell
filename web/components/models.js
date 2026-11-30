@@ -5,12 +5,14 @@ import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, state, emit } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { readingConsent, rolePatch, setReadingConsent, setRoleEffort, useSettingsDoc } from '../lib/settings.js';
-import { loadAgentModels } from '../lib/chat.js';
+import { loadAgentModels, setProviderModelOptions } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { cx, ErrorBlock, Select, Spinner, TabIntro, Tabs, Toggle } from './ui.js';
+import { MediaOptions } from './media-options.js';
 
-// tab is the Models tab a role sits on. kinds lists the model types a role
-// can use. A text role also takes a model
+// tab is the Models tab a role sits on; options marks a media role whose
+// model's saved options are edited on its card. kinds lists the model types
+// a role can use. A text role also takes a model
 // whose type is not declared, since an untyped model is a chat model until
 // someone says otherwise; every other role takes only the models typed for
 // it, so an embedding picker never offers a chat model.
@@ -33,13 +35,13 @@ export const ROLES = [
   { id: 'vision', tab: 'text', icon: 'eye', title: 'Vision', kinds: ['text'], needs: 'image',
     desc: 'Describes an image for a model that cannot see one. Picking it sends nothing on its own; the switch below decides whether a file may be sent.',
     none: 'Off' },
-  { id: 'image', tab: 'image', icon: 'image', title: 'Image', kinds: ['image'],
+  { id: 'image', options: true, tab: 'image', icon: 'image', title: 'Image', kinds: ['image'],
     desc: 'Makes images from text, or from text and images.', none: 'Off' },
-  { id: 'video', tab: 'video', icon: 'video', title: 'Video', kinds: ['video'],
+  { id: 'video', options: true, tab: 'video', icon: 'video', title: 'Video', kinds: ['video'],
     desc: 'Makes video from text, images, or sound.', none: 'Off' },
-  { id: 'speech', tab: 'audio', icon: 'volume', title: 'Speech', kinds: ['speech'],
+  { id: 'speech', options: true, tab: 'audio', icon: 'volume', title: 'Speech', kinds: ['speech'],
     desc: 'Reads text aloud: text to speech.', none: 'Off' },
-  { id: 'transcription', tab: 'audio', icon: 'mic', title: 'Speech to text', kinds: ['transcription'],
+  { id: 'transcription', options: true, tab: 'audio', icon: 'mic', title: 'Speech to text', kinds: ['transcription'],
     desc: 'Turns speech into text: voice input in the composer, and when a thread transcribes an audio or video file.',
     none: 'Off' },
 ];
@@ -245,6 +247,11 @@ function RoleCard({ role, value, onSaved }) {
     setBusy(false);
   };
 
+  // A media model's options are saved on the model in its provider; the
+  // store's copy follows the stored answer, so every card and the
+  // Providers page read the same values.
+  const optionsSaved = (mo) => setProviderModelOptions(value.provider, value.model, mo);
+
   // An agent offers its models only once it runs; ask when one is picked.
   useEffect(() => { if (agentId) loadAgentModels(agentId); }, [agentId]);
   const am = agentId ? s.agentModels[agentId] : null;
@@ -280,6 +287,8 @@ function RoleCard({ role, value, onSaved }) {
     </p>`}
     ${!agentId && takesEffort && html`<p class="text-xs text-faint sm:pl-11">The effort list follows what the selected model declares. Reasoning models often do better at medium or higher.</p>`}
     ${am?.status === 'error' && html`<p class="text-xs text-bad sm:pl-11">The agent did not list its models: ${am.error}</p>`}
+    ${role.options && picked && html`<${MediaOptions} media=${role.id} providerId=${value.provider} modelId=${value.model}
+      value=${picked.mediaOptions} onSaved=${optionsSaved} />`}
     ${!offeredModel && !offeredAgent && (hasProviders
       ? role.needs
         ? html`<p class="text-xs text-faint sm:pl-11">No model in this catalog takes an ${role.needs}. A provider’s catalog says what each model can read; the ones that can will appear here.</p>`

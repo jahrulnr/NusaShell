@@ -87,6 +87,10 @@ func (f *fakeGwWrites) Delete(_ context.Context, id string) error {
 	return f.err
 }
 
+func (f *fakeGwWrites) SetMediaOptions(context.Context, string, string, valueobject.MediaOptions) error {
+	return f.err
+}
+
 type fakeControl struct {
 	entries []appcontrol.ActivityEntry
 	last    appcontrol.ActivityFilter

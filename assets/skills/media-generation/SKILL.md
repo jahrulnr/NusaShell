@@ -27,9 +27,12 @@ a refusal.
   `aspect_ratio`, `size`, `resolution`, and `duration`. When nothing is
   listed, leave those fields out so the model uses its defaults. Do not guess
   a value.
-- `savedOptions` and `pinnedUpstream` are the owner's choices. They ride
-  every request and a call cannot change them. If they block what the owner
-  wants, say which one and where to change it.
+- `savedOptions` and `pinnedUpstream` are the owner's choices. For an image
+  or video they ride every request and a call cannot change them; for speech
+  and speech-to-text they only fill a field the call leaves out, so passing
+  `voice`, `instructions`, or `speed` (or `language` and `prompt`) wins. If a
+  saved option blocks what the owner wants, say which one and that it is set
+  in Settings → Models, on the role's tab.
 
 ## 2. Settle the brief
 

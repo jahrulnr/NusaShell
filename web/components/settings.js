@@ -1,7 +1,7 @@
 // Settings workspace: providers, agents, application settings, tool
 // catalog, and about/update. Global scope only — per-thread choices live in
 // the composer.
-import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, setPref, toast, emit, state, askConfirm } from '../lib/store.js';
 import { api, errorText, setCsrf } from '../lib/api.js';
 import { loadProviders, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
@@ -22,6 +22,7 @@ import { McpServers, BrowserSetup, BrowserLogins } from './mcp.js';
 import { Models } from './models.js';
 import { Fusions } from './fusions.js';
 import { Personas } from './personas.js';
+import { optionCount } from './media-options.js';
 import { Markdown } from './transcript.js';
 import { settleInstall } from '../lib/install.js';
 
@@ -347,13 +348,12 @@ function ProviderDialog({ provider, onClose }) {
           <${AddModel} models=${models} onAdd=${(id) => { setModels([...models, { id }]); setQ(id); }} />
         </div>
         ${models.length > 0 && html`<div class="rounded-lg border border-line max-h-[26rem] overflow-y-auto divide-y divide-line has-[[data-model-toggle][aria-expanded=true]]:max-h-none has-[[data-model-toggle][aria-expanded=true]]:overflow-visible">
-          ${shown.map((m) => html`<${ModelRow} key=${m.id} model=${m} providerStyle=${f.style} providerId=${f.id}
-            saved=${!isNew && (provider?.models || []).some((x) => x.id === m.id)}
+          ${shown.map((m) => html`<${ModelRow} key=${m.id} model=${m} providerStyle=${f.style}
             onChange=${(next) => setModels(models.map((x) => (x === m ? next : x)))}
             onRemove=${() => setModels(models.filter((x) => x !== m))} />`)}
           ${!shown.length && html`<div class="px-3 py-2 text-faint">No model matches.</div>`}
         </div>`}
-        ${models.length > 0 && html`<p class="text-xs text-faint">Model and generation option changes apply when you save the provider.</p>`}
+        ${models.length > 0 && html`<p class="text-xs text-faint">Model changes apply when you save the provider. A media model's options are set in Models.</p>`}
       </div>
     </form>
     <${Dialog} open=${confirmDelete} onClose=${() => setConfirmDelete(false)} title="Delete provider?"
@@ -381,9 +381,10 @@ const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 // ModelRow: one catalog entry with an inline editor for the per-model
 // overrides the provider document carries (API style pin, defaults, limits).
-function ModelRow({ model: m, providerStyle, providerId, saved, onChange, onRemove }) {
+function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
   const [open, setOpen] = useState(false);
-  const media = isMediaModel(m);
+  const kind = mediaKind(m);
+  const media = kind === 'image' || kind === 'video';
   const set = optionCount(m.mediaOptions);
   const put = (k, v) => {
     const next = { ...m };
@@ -432,7 +433,10 @@ function ModelRow({ model: m, providerStyle, providerId, saved, onChange, onRemo
         <span class="text-xs text-muted">Display name</span>
         <input class=${inputCls} value=${m.name ?? ''} placeholder=${m.id} onChange=${(e) => put('name', e.target.value.trim())} />
       </label>
-      ${media && html`<${MediaOptions} providerId=${providerId} saved=${saved} model=${m} onChange=${onChange} />`}
+      ${kind && html`<p class="sm:col-span-2 text-xs text-muted border-t border-line pt-3">
+        ${set > 0 ? `${set} option${set === 1 ? '' : 's'} saved. ` : ''}${kind === 'image' || kind === 'video' ? 'Generation options' : 'Voice and language defaults'} are set where the model is used:
+        <a class="underline" href=${'#/settings/models/' + MEDIA_TAB[kind]}>Models → ${MEDIA_TAB[kind][0].toUpperCase() + MEDIA_TAB[kind].slice(1)}</a>.
+      </p>`}
       ${!media && html`<label class="flex flex-col gap-1 sm:col-span-2">
         <span class="text-xs text-muted">Prompt cache</span>
         <${Select} label="Prompt cache" value=${promptCacheTtlValue(m.promptCacheTtl)}
@@ -453,218 +457,13 @@ function ModelRow({ model: m, providerStyle, providerId, saved, onChange, onRemo
   </div>`;
 }
 
-// A media model is one whose type, or declared output, is image or video —
-// the models generation options apply to. Text-generation fields do not.
-const isMediaModel = (m) => m.modelType === 'image' || m.modelType === 'video'
-  || (!m.modelType && (m.outputModalities || []).some((x) => x === 'image' || x === 'video'));
-
-const optionCount = (mo) => !mo ? 0 : Object.keys(mo.options || {}).length
-  + Object.values(mo.providerOptions || {}).reduce((n, set) => n + Object.keys(set).length, 0);
-
-// optionAccepts mirrors the server's descriptor check, so the editor flags
-// what a generation would refuse before anything is sent.
-function optionAccepts(d, v) {
-  switch (d.type) {
-    case 'enum': return typeof v === 'string' && (d.values || []).includes(v);
-    case 'boolean': return typeof v === 'boolean';
-    case 'string': return typeof v === 'string' && new TextEncoder().encode(v).length <= (d.maxLength || 512);
-    case 'integer': case 'number':
-      return typeof v === 'number' && Number.isFinite(v) && (d.type !== 'integer' || Number.isInteger(v))
-        && (d.min == null || v >= d.min) && (d.max == null || v <= d.max);
-  }
-  return false;
-}
-
-const showValue = (v) => (typeof v === 'string' ? `“${v}”` : String(v));
-
-// MediaOptions edits an image or video model's generation defaults: the
-// upstream the model is pinned to, options every request carries, and
-// provider-specific options for the pinned upstream. Which options exist
-// comes from the provider, read for the saved provider; a value the
-// current selection does not take is shown for removal, because a
-// generation with it set stops instead of sending something unchecked.
-function MediaOptions({ providerId, saved, model: m, onChange }) {
-  const mo = m.mediaOptions || {};
-  const endpoint = mo.endpoint || '';
-  const values = mo.options || {};
-  const po = mo.providerOptions || {};
-  const [caps, setCaps] = useState(null);
-  const [phase, setPhase] = useState('loading'); // loading | ready | error
-  const [err, setErr] = useState('');
-  const [slow, setSlow] = useState(false);
-  const flight = useRef(0);
-
-  const load = async (refresh) => {
-    const n = ++flight.current;
-    setPhase('loading'); setErr(''); setSlow(false);
-    const timer = setTimeout(() => { if (n === flight.current) setSlow(true); }, 2500);
-    try {
-      const res = await api.mediaCapabilities(providerId, m.id, endpoint, refresh);
-      if (n === flight.current) { setCaps(res); setPhase('ready'); }
-    } catch (e) {
-      if (n === flight.current) { setErr(errorText(e)); setPhase('error'); }
-    }
-    clearTimeout(timer);
-  };
-  // A late answer for an earlier model or endpoint is dropped by the
-  // flight counter; the draft is never touched by a read.
-  useEffect(() => { if (saved) load(false); }, [providerId, m.id, endpoint, saved]);
-
-  const write = (next) => {
-    const clean = { endpoint: next.endpoint || '', options: next.options || {}, providerOptions: {} };
-    for (const [slug, s] of Object.entries(next.providerOptions || {})) if (Object.keys(s).length) clean.providerOptions[slug] = s;
-    const nm = { ...m };
-    if (!clean.endpoint && !Object.keys(clean.options).length && !Object.keys(clean.providerOptions).length) delete nm.mediaOptions;
-    else nm.mediaOptions = clean;
-    onChange(nm);
-  };
-  const setValue = (layer, key, v) => {
-    const next = { endpoint, options: { ...values }, providerOptions: { ...po } };
-    const target = layer === 'options' ? next.options : (next.providerOptions[endpoint] = { ...(po[endpoint] || {}) });
-    if (v === undefined) delete target[key]; else target[key] = v;
-    write(next);
-  };
-
-  const kind = caps?.media === 'video' ? 'Video' : 'Image';
-  const head = html`<div class="flex items-center justify-between gap-2">
-    <div><div class="text-[13px]">Generation options</div>
-      <div class="text-xs text-faint">Defaults for every ${kind.toLowerCase()} this model makes. Provider default sends nothing and lets the provider decide.</div></div>
-    ${saved && html`<${Button} kind="ghost" busy=${phase === 'loading' && !!caps} disabled=${phase === 'loading'} onClick=${() => load(true)}><${Icon} name="refresh" size=${14} /> Refresh</${Button}>`}
-  </div>`;
-
-  if (!saved) {
-    return html`<section class="sm:col-span-2 flex flex-col gap-2 border-t border-line pt-3">${head}
-      <p class="text-xs text-muted">Save the provider first — generation options are read from the saved provider.</p></section>`;
-  }
-  if (!caps) {
-    return html`<section class="sm:col-span-2 flex flex-col gap-2 border-t border-line pt-3" aria-busy=${phase === 'loading'}>${head}
-      ${phase === 'loading' && html`<p class="text-xs text-muted flex items-center gap-2" role="status"><${Spinner} size=${12} />
-        ${slow ? 'Still checking generation options. You can keep editing the model.' : 'Checking generation options…'}</p>`}
-      ${phase === 'error' && html`<div class="flex items-center gap-2 text-xs text-bad" role="alert"><span class="flex-1">Could not check generation options: ${err}</span>
-        <${Button} kind="ghost" onClick=${() => load(false)}>Retry</${Button}></div>`}
-    </section>`;
-  }
-
-  const pinnable = caps.endpoints.filter((e) => e.pinnable);
-  const unpinnable = caps.endpoints.length - pinnable.length;
-  const endpointOptions = [{ value: '', text: 'Automatic — provider chooses' },
-    ...pinnable.map((e) => ({ value: e.slug, text: e.name && e.name !== e.slug ? `${e.name} · ${e.slug}` : e.slug }))];
-  if (endpoint && !pinnable.some((e) => e.slug === endpoint)) endpointOptions.push({ value: endpoint, text: `${endpoint} — unavailable` });
-
-  // Saved values the current selection does not take — an unknown key or a
-  // value its descriptor refuses; generation stops on them.
-  const refused = (ds, set, layer) => Object.entries(set).filter(([k, v]) => {
-    const d = ds.find((x) => x.key === k);
-    return !d || !optionAccepts(d, v);
-  }).map(([k, v]) => ({ layer, key: k, v }));
-  const stale = [
-    ...refused(caps.options, values, 'options'),
-    ...(endpoint ? refused(caps.providerOptions, po[endpoint] || {}, 'providerOptions') : []),
-  ];
-  const usable = (ds, set) => Object.fromEntries(Object.entries(set).filter(([k, v]) => {
-    const d = ds.find((x) => x.key === k);
-    return d && optionAccepts(d, v);
-  }));
-  const shownValues = usable(caps.options, values);
-  const shownPO = usable(caps.providerOptions, po[endpoint] || {});
-  const dormant = Object.entries(po).filter(([slug]) => slug !== endpoint);
-  const stillLoading = phase === 'loading';
-
-  return html`<section class="sm:col-span-2 flex flex-col gap-3 border-t border-line pt-3" aria-busy=${stillLoading}>
-    ${head}
-    ${phase === 'error' && html`<div class="flex items-center gap-2 text-xs text-bad" role="alert"><span class="flex-1">Could not check generation options: ${err}. Your values are kept.</span>
-      <${Button} kind="ghost" onClick=${() => load(false)}>Retry</${Button}></div>`}
-    ${stillLoading && html`<p class="text-xs text-muted flex items-center gap-2" role="status"><${Spinner} size=${12} /> Checking generation options…</p>`}
-    ${caps.status === 'unsupported' && html`<p class="text-xs text-muted">${caps.reason || 'This model reports no generation options.'} Provider defaults are used.</p>`}
-    ${caps.status === 'endpoint_unavailable' && caps.aggregated && html`<p class="text-xs text-bad" role="alert">The upstream ${endpoint} no longer serves this model. Choose another, or Automatic.</p>`}
-    ${caps.status === 'endpoint_unavailable' && !caps.aggregated && html`<div class="flex items-center gap-2 text-xs" role="alert">
-      <span class="flex-1 text-bad [overflow-wrap:anywhere]">This model is pinned to upstream ${endpoint}, but this provider does not route between upstreams. Generation with this model stops until the pin is removed.</span>
-      <${Button} kind="ghost" onClick=${() => write({ endpoint: '', options: values, providerOptions: po })}>Remove pin</${Button}>
-    </div>`}
-
-    ${caps.aggregated && (caps.endpoints.length > 0 || endpoint) && html`<label class="flex flex-col gap-1">
-      <span class="text-xs text-muted">Generation endpoint</span>
-      <${Select} label="Generation endpoint" value=${endpoint} options=${endpointOptions} disabled=${stillLoading}
-        onChange=${(v) => write({ endpoint: v, options: values, providerOptions: po })} />
-      <span class="text-xs text-faint">Provider-specific options need a fixed upstream; Automatic lets the provider route and sends only options every upstream takes.${unpinnable ? ` ${unpinnable} upstream${unpinnable === 1 ? '' : 's'} cannot be pinned.` : ''}</span>
-    </label>`}
-
-    ${caps.options.length > 0 && html`<fieldset class="flex flex-col gap-2" disabled=${stillLoading}>
-      <legend class="text-xs text-muted mb-1">${kind} settings</legend>
-      <div class="grid sm:grid-cols-2 gap-3">
-        ${caps.options.map((d) => html`<${OptionControl} key=${'o:' + endpoint + ':' + d.key} d=${d} value=${shownValues[d.key]} onSet=${(v) => setValue('options', d.key, v)} />`)}
-      </div>
-    </fieldset>`}
-
-    ${caps.aggregated && html`<fieldset class="flex flex-col gap-2" disabled=${stillLoading}>
-      <legend class="text-xs text-muted mb-1">Provider-specific options</legend>
-      ${!endpoint && html`<p class="text-xs text-faint">Choose a generation endpoint to set options only that upstream takes.</p>`}
-      ${endpoint && caps.providerOptions.length === 0 && caps.status === 'ready' && html`<p class="text-xs text-faint">${endpoint} takes no provider-specific option NusaShell can send.</p>`}
-      ${endpoint && caps.providerOptions.length > 0 && html`<div class="grid sm:grid-cols-2 gap-3">
-        ${caps.providerOptions.map((d) => html`<${OptionControl} key=${'p:' + endpoint + ':' + d.key} d=${d} value=${shownPO[d.key]} onSet=${(v) => setValue('providerOptions', d.key, v)} />`)}
-      </div>`}
-      ${caps.unavailable.length > 0 && html`<details class="text-xs text-faint">
-        <summary class="cursor-pointer">Not offered (${caps.unavailable.length})</summary>
-        <ul class="mt-1 flex flex-col gap-0.5">${caps.unavailable.map((u) => html`<li class="[overflow-wrap:anywhere]"><span class="font-mono">${u.key}</span> — ${u.reason}</li>`)}</ul>
-      </details>`}
-    </fieldset>`}
-
-    ${stale.length > 0 && !stillLoading && html`<div class="flex flex-col gap-1.5 rounded-lg border border-bad/40 p-2" role="alert">
-      <div class="text-xs text-bad">Needs attention — ${endpoint ? `upstream ${endpoint}` : caps.aggregated ? 'Automatic' : 'this model'} does not take these saved options. Generation with this model stops until they are removed.</div>
-      ${stale.map((x) => html`<div class="flex items-center gap-2 text-xs">
-        <span class="flex-1 font-mono [overflow-wrap:anywhere]">${x.key} = ${showValue(x.v)}</span>
-        <${Button} kind="ghost" onClick=${() => setValue(x.layer, x.key, undefined)}>Remove</${Button}>
-      </div>`)}
-    </div>`}
-    ${dormant.length > 0 && html`<p class="text-xs text-faint">Saved for ${dormant.map(([slug, s]) => `${slug} (${Object.keys(s).length})`).join(', ')} — ${caps.aggregated ? `not sent while ${endpoint || 'Automatic'} is selected` : 'not sent, because this provider does not route between upstreams'}.</p>`}
-  </section>`;
-}
-
-// OptionControl renders one typed option. Empty is the provider default:
-// the key is left out of the request, which is not the same as sending a
-// value such as "auto" or false.
-function OptionControl({ d, value, onSet }) {
-  const [text, setText] = useState(value === undefined ? '' : String(value));
-  const [bad, setBad] = useState('');
-  useEffect(() => { setText(value === undefined ? '' : String(value)); setBad(''); }, [value]);
-  const help = html`${d.description && html`<span class="text-xs text-faint">${d.description}</span>`}
-    ${d.warning && html`<span class="text-xs text-warn">${d.warning}</span>`}`;
-  const label = d.label || d.key;
-  if (d.type === 'enum' || d.type === 'boolean') {
-    const opts = d.type === 'enum'
-      ? [{ value: '', text: 'Provider default (omit)' }, ...d.values.map((v) => ({ value: v, text: v === 'auto' ? 'Auto (send auto)' : v }))]
-      : [{ value: '', text: 'Provider default (omit)' }, { value: 'true', text: 'On (send true)' }, { value: 'false', text: 'Off (send false)' }];
-    const cur = value === undefined ? '' : String(value);
-    return html`<label class="flex flex-col gap-1">
-      <span class="text-xs text-muted">${label}</span>
-      <${Select} label=${label} value=${cur} options=${opts}
-        onChange=${(v) => onSet(v === '' ? undefined : d.type === 'boolean' ? v === 'true' : v)} />
-      ${help}
-    </label>`;
-  }
-  const numeric = d.type === 'integer' || d.type === 'number';
-  const commit = () => {
-    const t = numeric ? text.trim() : text;
-    if (t === '') { setBad(''); onSet(undefined); return; }
-    if (!numeric) {
-      if (d.maxLength && new TextEncoder().encode(t).length > d.maxLength) { setBad(`At most ${d.maxLength} bytes.`); return; }
-      setBad(''); onSet(t); return;
-    }
-    const n = Number(t);
-    if (!Number.isFinite(n)) { setBad('Enter a number.'); return; }
-    if (d.type === 'integer' && !Number.isInteger(n)) { setBad('Enter a whole number.'); return; }
-    if ((d.min != null && n < d.min) || (d.max != null && n > d.max)) { setBad(`Enter a value from ${d.min ?? '−∞'} to ${d.max ?? '∞'}.`); return; }
-    setBad(''); onSet(n);
-  };
-  const range = numeric && (d.min != null || d.max != null) ? ` (${d.min ?? '−∞'}–${d.max ?? '∞'})` : '';
-  return html`<label class="flex flex-col gap-1">
-    <span class="text-xs text-muted">${label}${range}</span>
-    <input class=${cx(inputCls, bad && 'border-bad')} value=${text} placeholder="Provider default" inputmode=${numeric ? (d.type === 'integer' ? 'numeric' : 'decimal') : 'text'}
-      aria-invalid=${!!bad} onInput=${(e) => setText(e.target.value)} onChange=${commit} />
-    ${bad && html`<span class="text-xs text-bad">${bad}</span>`}
-    ${help}
-  </label>`;
-}
+// A media model is one a media role runs: image, video, speech, or
+// speech-to-text. Its options are edited where the role is picked
+// (Settings → Models); image and video take no text-generation fields.
+const MEDIA_TAB = { image: 'image', video: 'video', speech: 'audio', transcription: 'audio' };
+const mediaKind = (m) => m.modelType in MEDIA_TAB ? m.modelType
+  : !m.modelType && (m.outputModalities || []).includes('image') ? 'image'
+    : !m.modelType && (m.outputModalities || []).includes('video') ? 'video' : '';
 
 // ---------------- General ----------------
 

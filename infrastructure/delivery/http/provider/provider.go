@@ -10,6 +10,7 @@ import (
 
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // Reader is the read surface — the sanitized ProviderInfo projection,
@@ -21,11 +22,12 @@ type Reader interface {
 }
 
 // Writer is the mutation surface — full-document upsert, catalog
-// re-import, and removal. *appprovider.ProviderApp satisfies it.
+// re-import, removal, and one model's generation defaults. *appprovider.ProviderApp satisfies it.
 type Writer interface {
 	Upsert(ctx context.Context, in appprovider.ProviderInput) (appprovider.UpsertOutcome, error)
 	ImportModels(ctx context.Context, id string) (appprovider.UpsertOutcome, error)
 	Delete(ctx context.Context, id string) error
+	SetMediaOptions(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions) error
 }
 
 // Deps wires the use cases; Reads and Writes are optional — nil leaves
@@ -65,6 +67,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 		// handler that dereferences a nil reader.
 		if d.Reads != nil {
 			api.PUT("/providers/:id", s.put)
+			api.PUT("/providers/:id/media-options", s.putMediaOptions)
 			api.POST("/providers/:id/import-models", s.importModels)
 		}
 	}

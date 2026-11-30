@@ -254,3 +254,76 @@ func TestRosterAnswersEachRole(t *testing.T) {
 		t.Fatalf("failed read = %+v, %v", roster[0], err)
 	}
 }
+
+type speaker struct{ req dservice.SpeechRequest }
+
+func (s *speaker) Speak(_ context.Context, _ *aggregate.Provider, _ entity.Model, req dservice.SpeechRequest) (dservice.Media, error) {
+	s.req = req
+	return dservice.Media{MediaType: "audio/mpeg"}, nil
+}
+
+type transcriber struct{ req dservice.TranscriptionRequest }
+
+func (s *transcriber) Transcribe(_ context.Context, _ *aggregate.Provider, _ entity.Model, req dservice.TranscriptionRequest) (string, error) {
+	s.req = req
+	return "words", nil
+}
+
+// A speech or speech-to-text model's saved defaults fill only what the
+// call left empty, after the same fail-closed check generation options
+// get: a default the model does not take stops the call.
+func TestAudioDefaultsFillWhatTheCallLeftEmpty(t *testing.T) {
+	prov := catalog(t)
+	tts, _ := entity.NewModel("tts")
+	tts.SetModelType(enum.ModelTypeSpeech)
+	stt, _ := entity.NewModel("stt")
+	stt.SetModelType(enum.ModelTypeTranscription)
+	set := func(m *entity.Model, values map[string]any) {
+		t.Helper()
+		o, err := valueobject.NewMediaOptions("", values, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.SetMediaOptions(o)
+		prov.SetModels([]entity.Model{tts, stt})
+	}
+	set(&tts, map[string]any{"voice": "nova", "instructions": "calm", "speed": 1.5})
+	set(&stt, map[string]any{"language": "id", "prompt": "NusaShell"})
+	f := func(v float64) *float64 { return &v }
+	caps := &capabilities{caps: valueobject.MediaCapabilities{Endpoints: []valueobject.MediaEndpoint{{Options: []valueobject.MediaOptionDescriptor{
+		{Key: "voice", Kind: valueobject.MediaOptionString}, {Key: "instructions", Kind: valueobject.MediaOptionString},
+		{Key: "speed", Kind: valueobject.MediaOptionNumber, Min: f(0.25), Max: f(4)},
+		{Key: "language", Kind: valueobject.MediaOptionString}, {Key: "prompt", Kind: valueobject.MediaOptionString},
+	}}}}}
+	sp, tr := &speaker{}, &transcriber{}
+	app := New(providers{prov: prov}, func() (Roles, error) {
+		return Roles{Speech: Assignment{ProviderID: "or", ModelID: "tts"}, Transcription: Assignment{ProviderID: "or", ModelID: "stt"}}, nil
+	}, Adapters{Speech: sp, Transcription: tr, Options: caps})
+	ctx := context.Background()
+
+	if _, err := app.Speak(ctx, dservice.SpeechRequest{Text: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	if sp.req.Voice != "nova" || sp.req.Instructions != "calm" || sp.req.Speed == nil || *sp.req.Speed != 1.5 {
+		t.Fatalf("defaults not applied: %+v", sp.req)
+	}
+	if _, err := app.Speak(ctx, dservice.SpeechRequest{Text: "hi", Voice: "alloy", Speed: f(1)}); err != nil {
+		t.Fatal(err)
+	}
+	if sp.req.Voice != "alloy" || *sp.req.Speed != 1 || sp.req.Instructions != "calm" {
+		t.Fatalf("the call's own values must win: %+v", sp.req)
+	}
+	if _, err := app.Transcribe(ctx, dservice.TranscriptionRequest{Audio: dservice.Media{Data: []byte("a")}}); err != nil {
+		t.Fatal(err)
+	}
+	if tr.req.Language != "id" || tr.req.Prompt != "NusaShell" {
+		t.Fatalf("transcription defaults not applied: %+v", tr.req)
+	}
+
+	set(&tts, map[string]any{"speed": 9.0})
+	sp.req = dservice.SpeechRequest{}
+	_, err := app.Speak(ctx, dservice.SpeechRequest{Text: "hi"})
+	if apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "Settings → Models → Audio") || sp.req.Text != "" {
+		t.Fatalf("an out-of-range default must stop the call: %v, sent %+v", err, sp.req)
+	}
+}

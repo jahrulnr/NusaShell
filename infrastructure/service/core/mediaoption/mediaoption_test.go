@@ -283,3 +283,46 @@ func TestDirectCatalog(t *testing.T) {
 		t.Errorf("a catalog answer read the network: %v", *hits)
 	}
 }
+
+// Speech and speech-to-text defaults are the fields their adapters send
+// for the model's wire style: a Gemini voice takes no speed, a messages
+// surface takes none at all.
+func TestAudioDefaultsFollowTheWireStyle(t *testing.T) {
+	s := New(nil)
+	keys := func(style enum.Style, media enum.ModelType) []string {
+		t.Helper()
+		prov, err := aggregate.NewProvider("p", "", "https://example.test/v1", style)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, _ := entity.NewModel("m")
+		m.SetModelType(media)
+		caps, err := s.MediaCapabilities(t.Context(), &prov, m, media, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(caps.Endpoints) == 0 {
+			return nil
+		}
+		var out []string
+		for _, d := range caps.Endpoints[0].Options {
+			out = append(out, d.Key)
+		}
+		return out
+	}
+	for _, c := range []struct {
+		style enum.Style
+		media enum.ModelType
+		want  []string
+	}{
+		{enum.StyleCompletion, enum.ModelTypeSpeech, []string{"voice", "instructions", "speed"}},
+		{enum.StyleGenerateContent, enum.ModelTypeSpeech, []string{"voice", "instructions"}},
+		{enum.StyleCompletion, enum.ModelTypeTranscription, []string{"language", "prompt"}},
+		{enum.StyleGenerateContent, enum.ModelTypeTranscription, []string{"language", "prompt"}},
+		{enum.StyleMessages, enum.ModelTypeSpeech, nil},
+	} {
+		if got := keys(c.style, c.media); !slices.Equal(got, c.want) {
+			t.Errorf("%s %s: %v, want %v", c.style, c.media, got, c.want)
+		}
+	}
+}

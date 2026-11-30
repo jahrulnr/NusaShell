@@ -76,7 +76,7 @@ func Tools(d Deps) ([]dservice.Tool, error) {
 		run                func(context.Context, Deps, entity.ToolCall, dservice.ToolEmitter) (dservice.ToolResult, error)
 	}{
 		{MediaModelsToolName,
-			"Check the media models before generating: which model each role (image, video, speech, speech-to-text) runs, or why it cannot run; what it reads besides text (an image model with image input takes references); the generation options the owner saved, which every request sends and a call cannot override; and the options its provider takes, with their allowed values — the values to use for aspect_ratio, size, resolution, and duration. Free and fast; call it before a first generation in a thread, or after a refusal.",
+			"Check the media models before generating: which model each role (image, video, speech, speech-to-text) runs, or why it cannot run; what it reads besides text (an image model with image input takes references); the options the owner saved — an image or video request sends every one and a call cannot override them, while a speech or speech-to-text default (voice, delivery, speed, language, vocabulary) applies only when the call leaves that field empty; and the options its provider takes, with their allowed values — the values to use for aspect_ratio, size, resolution, and duration. Free and fast; call it before a first generation in a thread, or after a refusal.",
 			`{"type":"object","properties":{
 "role":{"type":"string","enum":["image","video","speech","transcription"],"description":"Only this role; leave out for all"}}}`, mediaModels},
 		{"generate_image",

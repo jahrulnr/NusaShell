@@ -1,5 +1,6 @@
 // Package coremediaoption reads which generation options a provider's
-// image or video model takes. Direct providers (OpenAI, xAI) answer from
+// image or video model takes, and names the defaults a speech or
+// speech-to-text model takes (audio.go). Direct providers (OpenAI, xAI) answer from
 // the catalog in direct.go, typed from their documentation. OpenRouter
 // publishes them live: per upstream
 // endpoint for images (/images/models/{id}/endpoints), per model for video
@@ -68,7 +69,13 @@ func New(c *coremedia.Client) *Service {
 var _ dservice.MediaCapabilityService = (*Service)(nil)
 
 func (s *Service) MediaCapabilities(ctx context.Context, prov *aggregate.Provider, model entity.Model, media enum.ModelType, refresh bool) (valueobject.MediaCapabilities, error) {
-	if media != enum.ModelTypeImage && media != enum.ModelTypeVideo {
+	switch media {
+	case enum.ModelTypeSpeech, enum.ModelTypeTranscription:
+		caps := audio(prov, model, media)
+		caps.FetchedAt = s.now()
+		return caps, nil
+	case enum.ModelTypeImage, enum.ModelTypeVideo:
+	default:
 		return valueobject.MediaCapabilities{}, apperror.New(400, fmt.Sprintf("%s models take no generation options", media), nil)
 	}
 	if !enum.OpenRouter.MatchesEndpoint(prov.Endpoint()) {
@@ -82,7 +89,7 @@ func (s *Service) MediaCapabilities(ctx context.Context, prov *aggregate.Provide
 		// Aggregators (OmniRoute, 9router, LiteLLM) publish no option
 		// metadata and rebuild the upstream body from fixed fields.
 		return valueobject.MediaCapabilities{
-			Reason: "this provider does not publish generation options, so its defaults apply", FetchedAt: s.now(),
+			Reason: "This provider publishes no generation options, so its defaults apply.", FetchedAt: s.now(),
 		}, nil
 	}
 	key := strings.Join([]string{prov.ID(), prov.Endpoint(), media.String(), model.ID()}, "\x00")
@@ -134,7 +141,7 @@ func (s *Service) image(ctx context.Context, prov *aggregate.Provider, id string
 	}
 	found, err := s.get(ctx, prov, "images/models/"+path+"/endpoints", &body)
 	if err != nil || !found {
-		return valueobject.MediaCapabilities{Reason: "OpenRouter publishes no image options for this exact model id"}, err
+		return valueobject.MediaCapabilities{Reason: "OpenRouter publishes no image options for this exact model id."}, err
 	}
 	var caps valueobject.MediaCapabilities
 	for _, e := range body.Endpoints[:min(len(body.Endpoints), maxEndpoints)] {
@@ -182,7 +189,7 @@ func (s *Service) video(ctx context.Context, prov *aggregate.Provider, id string
 	}
 	vm, ok := list[id]
 	if !ok {
-		return valueobject.MediaCapabilities{Reason: "OpenRouter lists no video model with this exact id"}, nil
+		return valueobject.MediaCapabilities{Reason: "OpenRouter lists no video model with this exact id."}, nil
 	}
 	// The video list describes one serving endpoint per model; the
 	// upstreams themselves come from the model's endpoint list.
@@ -211,7 +218,7 @@ func (s *Service) video(ctx context.Context, prov *aggregate.Provider, id string
 		caps.Endpoints = append(caps.Endpoints, ep)
 	}
 	if len(caps.Endpoints) == 0 {
-		caps.Reason = "OpenRouter publishes no upstream this video model can be pinned to"
+		caps.Reason = "OpenRouter publishes no upstream this video model can be pinned to."
 	}
 	return caps, nil
 }
@@ -375,7 +382,7 @@ var registry = []providerOption{
 func passthrough(ep *valueobject.MediaEndpoint, media enum.ModelType, id string, allowed []string) {
 	for _, k := range allowed[:min(len(allowed), maxDescriptors)] {
 		if ep.Tag == "" {
-			ep.Unavailable = append(ep.Unavailable, valueobject.UnavailableMediaOption{Key: k, Reason: "this upstream cannot be pinned, so its options are never sent"})
+			ep.Unavailable = append(ep.Unavailable, valueobject.UnavailableMediaOption{Key: k, Reason: "This upstream cannot be pinned, so its options are never sent."})
 			continue
 		}
 		i := slices.IndexFunc(registry, func(r providerOption) bool {

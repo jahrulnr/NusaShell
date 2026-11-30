@@ -634,6 +634,16 @@ export async function loadProviders() {
   emit();
 }
 
+// setProviderModelOptions applies a model's saved mediaOptions to the
+// store's copy, so the role cards and the Providers page read the same
+// answer without a second list read.
+export function setProviderModelOptions(providerId, modelId, mediaOptions) {
+  state.providers.items = state.providers.items.map((p) => (p.id !== providerId ? p : {
+    ...p, models: p.models.map((m) => (m.id !== modelId ? m : { ...m, mediaOptions: mediaOptions || undefined })),
+  }));
+  emit();
+}
+
 export async function loadProjects() {
   const p = state.projects;
   p.status = p.items.length ? 'ready' : 'loading';

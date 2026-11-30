@@ -781,9 +781,14 @@ video frame) or copy it into the workspace with `exec`. A payload past the
 send-time cap is kept but not attached. `generate_video` streams job status
 through `emit` and stops waiting after 30 minutes, reporting the job id.
 
-A model's saved `mediaOptions` (Settings → Providers) ride every image and
-video request it serves, and the tool schemas stay unchanged — the model
-cannot override them. `application/media` checks them against
+A model's saved `mediaOptions` are edited in **Settings → Models**, on the
+role that runs the model (image, video, speech, speech-to-text); the provider
+page only points there, and `PUT /api/providers/{id}/media-options` writes
+them one model at a time. They ride every image and video request the model
+serves, and the tool schemas stay unchanged — the model cannot override them.
+A speech or speech-to-text model's defaults are different: they fill only the
+fields a call left empty (voice, delivery, speed; language, vocabulary hint),
+so a caller's own choice always wins. `application/media` checks them against
 `dservice.MediaCapabilityService` (`core/mediaoption`) before the paid call:
 the service reads OpenRouter's image endpoints route, or for video the
 model-level `/videos/models` passthrough list plus the text

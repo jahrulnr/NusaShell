@@ -164,3 +164,42 @@ func TestAggregatorField(t *testing.T) {
 		t.Errorf("an absent aggregator reached the use case as %q", w.lastInput.Aggregator)
 	}
 }
+
+// One model's options are written alone: the model id rides the query (it
+// may hold "/"), the body is the model's mediaOptions object, an empty one
+// clears them, and the answer is what was stored.
+func TestPutMediaOptionsRoute(t *testing.T) {
+	w := &fakeWriter{}
+	r := router(Deps{Reads: &fakeReader{}, Writes: w})
+	rec := doJSON(r, "PUT", "/api/providers/oa/media-options?model=openai%2Ftts-1", `{"options":{"voice":"nova","speed":1.25}}`)
+	if rec.Code != 200 {
+		t.Fatalf("PUT %d: %s", rec.Code, rec.Body)
+	}
+	if w.media.provider != "oa" || w.media.model != "openai/tts-1" || w.media.opts.Values()["voice"] != "nova" || w.media.opts.Values()["speed"] != 1.25 {
+		t.Errorf("use case got %+v", w.media)
+	}
+	var out struct {
+		MediaOptions map[string]any `json:"mediaOptions"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out.MediaOptions["options"].(map[string]any)["voice"] != "nova" {
+		t.Errorf("answer %s", rec.Body)
+	}
+
+	rec = doJSON(r, "PUT", "/api/providers/oa/media-options?model=m", `{}`)
+	if rec.Code != 200 || !w.media.opts.IsZero() || !strings.Contains(rec.Body.String(), `"mediaOptions":null`) {
+		t.Errorf("clear: %d %s %+v", rec.Code, rec.Body, w.media.opts)
+	}
+	for name, path := range map[string]string{"no model": "/api/providers/oa/media-options"} {
+		if rec := doJSON(r, "PUT", path, `{}`); rec.Code != 400 {
+			t.Errorf("%s: want 400, got %d", name, rec.Code)
+		}
+	}
+	if rec := doJSON(r, "PUT", "/api/providers/oa/media-options?model=m", `{"options":{"voice":null}}`); rec.Code != 400 {
+		t.Errorf("null value: want 400, got %d", rec.Code)
+	}
+	w.err = apperror.New(404, "provider oa has no model m", nil)
+	if rec := doJSON(r, "PUT", "/api/providers/oa/media-options?model=m", `{}`); rec.Code != 404 {
+		t.Errorf("unknown model: want 404, got %d", rec.Code)
+	}
+}

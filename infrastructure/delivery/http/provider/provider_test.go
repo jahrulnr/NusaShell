@@ -13,6 +13,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -43,6 +44,16 @@ type fakeWriter struct {
 	err           error
 	importOutcome appprovider.UpsertOutcome
 	importErr     error
+	// media records the last SetMediaOptions call.
+	media struct {
+		provider, model string
+		opts            valueobject.MediaOptions
+	}
+}
+
+func (f *fakeWriter) SetMediaOptions(_ context.Context, providerID, modelID string, opts valueobject.MediaOptions) error {
+	f.media.provider, f.media.model, f.media.opts = providerID, modelID, opts
+	return f.err
 }
 
 func (f *fakeWriter) Upsert(_ context.Context, in appprovider.ProviderInput) (appprovider.UpsertOutcome, error) {

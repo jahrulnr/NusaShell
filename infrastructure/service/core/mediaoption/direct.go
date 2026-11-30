@@ -79,7 +79,7 @@ func direct(host enum.ProviderHost, media enum.ModelType, id string) valueobject
 		}
 	}
 	if len(ep.Options) == 0 {
-		return valueobject.MediaCapabilities{Reason: "NusaShell knows no generation option " + directHosts[host] + " documents for this model"}
+		return valueobject.MediaCapabilities{Reason: "NusaShell knows no generation option " + directHosts[host] + " documents for this model."}
 	}
 	ep.Name = directHosts[host]
 	return valueobject.MediaCapabilities{Endpoints: []valueobject.MediaEndpoint{ep}}

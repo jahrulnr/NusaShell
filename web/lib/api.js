@@ -117,6 +117,7 @@ export const api = {
   deleteProvider: (pid) => request('DELETE', `/api/providers/${id(pid)}`),
   upstreams: (pid, model) => request('GET', `/api/providers/${id(pid)}/upstreams` + q({ model })),
   mediaCapabilities: (pid, model, endpoint, refresh) => request('GET', `/api/providers/${id(pid)}/media-capabilities` + q({ model, endpoint, refresh: refresh ? 'true' : '' })),
+  saveMediaOptions: (pid, model, options) => request('PUT', `/api/providers/${id(pid)}/media-options` + q({ model }), { body: options }),
 
   projects: () => request('GET', '/api/projects'),
   createProject: (doc) => request('POST', '/api/projects', { body: doc }),

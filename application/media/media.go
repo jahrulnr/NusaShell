@@ -104,6 +104,21 @@ func (a *App) Speak(ctx context.Context, req dservice.SpeechRequest) (dservice.M
 	if err != nil {
 		return dservice.Media{}, err
 	}
+	// The owner's saved defaults fill what the caller left empty; a
+	// caller's own voice, delivery, or speed wins.
+	o, err := a.options(ctx, prov, model, enum.ModelTypeSpeech)
+	if err != nil {
+		return dservice.Media{}, err
+	}
+	if v, ok := o.Values["voice"].(string); ok && req.Voice == "" {
+		req.Voice = v
+	}
+	if v, ok := o.Values["instructions"].(string); ok && req.Instructions == "" {
+		req.Instructions = v
+	}
+	if v, ok := o.Values["speed"].(float64); ok && req.Speed == nil {
+		req.Speed = &v
+	}
 	return a.adapters.Speech.Speak(ctx, prov, model, req)
 }
 
@@ -114,6 +129,17 @@ func (a *App) Transcribe(ctx context.Context, req dservice.TranscriptionRequest)
 	prov, model, err := a.resolve(ctx, "speech-to-text", enum.ModelTypeTranscription, func(r Roles) Assignment { return r.Transcription })
 	if err != nil {
 		return "", err
+	}
+	// As for speech: a saved default fills only what the caller left empty.
+	o, err := a.options(ctx, prov, model, enum.ModelTypeTranscription)
+	if err != nil {
+		return "", err
+	}
+	if v, ok := o.Values["language"].(string); ok && req.Language == "" {
+		req.Language = v
+	}
+	if v, ok := o.Values["prompt"].(string); ok && req.Prompt == "" {
+		req.Prompt = v
 	}
 	return a.adapters.Transcription.Transcribe(ctx, prov, model, req)
 }
@@ -179,14 +205,12 @@ func (a *App) Roster(ctx context.Context) ([]dservice.MediaRole, error) {
 			continue
 		}
 		r.Name, r.Inputs, r.Defaults = model.Name(), model.InputModalities(), model.MediaOptions()
-		if s.kind == enum.ModelTypeImage || s.kind == enum.ModelTypeVideo {
-			if a.adapters.Options == nil {
-				r.CapabilitiesProblem = "generation options cannot be read in this build"
-			} else if caps, err := a.adapters.Options.MediaCapabilities(ctx, prov, model, s.kind, false); err != nil {
-				r.CapabilitiesProblem = apperror.As(err).Error()
-			} else {
-				r.Capabilities = &caps
-			}
+		if a.adapters.Options == nil {
+			r.CapabilitiesProblem = "generation options cannot be read in this build"
+		} else if caps, err := a.adapters.Options.MediaCapabilities(ctx, prov, model, s.kind, false); err != nil {
+			r.CapabilitiesProblem = apperror.As(err).Error()
+		} else {
+			r.Capabilities = &caps
 		}
 		out = append(out, r)
 	}
@@ -214,13 +238,25 @@ func (a *App) options(ctx context.Context, prov *aggregate.Provider, model entit
 	out, err := caps.Apply(saved)
 	if err != nil {
 		return valueobject.MediaRequestOptions{}, apperror.New(409,
-			fmt.Sprintf("the %s model %s has generation options that cannot be sent — fix them in Settings → Providers → %s: %v", media, model.ID(), prov.ID(), err), nil)
+			fmt.Sprintf("the %s model %s has saved options that cannot be sent — fix them in Settings → Models → %s: %v", media, model.ID(), modelsTab(media), err), nil)
 	}
 	return out, nil
 }
 
-// Capabilities reports the generation options a provider's image or
-// video model takes, for the Settings editor. refresh skips the cached
+// modelsTab names the Settings → Models tab a media role sits on.
+func modelsTab(media enum.ModelType) string {
+	switch media {
+	case enum.ModelTypeVideo:
+		return "Video"
+	case enum.ModelTypeSpeech, enum.ModelTypeTranscription:
+		return "Audio"
+	}
+	return "Image"
+}
+
+// Capabilities reports the options a provider's media model takes — an
+// image or video model's generation options, a speech or speech-to-text
+// model's defaults — for the Settings editor. refresh skips the cached
 // read. It answers which media the model makes alongside.
 func (a *App) Capabilities(ctx context.Context, providerID, modelID string, refresh bool) (enum.ModelType, valueobject.MediaCapabilities, error) {
 	if a.adapters.Options == nil {
@@ -239,14 +275,14 @@ func (a *App) Capabilities(ctx context.Context, providerID, modelID string, refr
 	// for a model that declares nothing.
 	var media enum.ModelType
 	switch t := model.ModelType(); {
-	case t == enum.ModelTypeImage, t == enum.ModelTypeVideo:
+	case t == enum.ModelTypeImage, t == enum.ModelTypeVideo, t == enum.ModelTypeSpeech, t == enum.ModelTypeTranscription:
 		media = t
 	case t == "" && slices.Contains(model.OutputModalities(), enum.ModalityImage):
 		media = enum.ModelTypeImage
 	case t == "" && slices.Contains(model.OutputModalities(), enum.ModalityVideo):
 		media = enum.ModelTypeVideo
 	default:
-		return "", valueobject.MediaCapabilities{}, apperror.New(400, fmt.Sprintf("%s is not an image or video model; only those take generation options", modelID), nil)
+		return "", valueobject.MediaCapabilities{}, apperror.New(400, fmt.Sprintf("%s is not an image, video, speech, or speech-to-text model; only those take saved options", modelID), nil)
 	}
 	caps, err := a.adapters.Options.MediaCapabilities(ctx, prov, model, media, refresh)
 	return media, caps, err

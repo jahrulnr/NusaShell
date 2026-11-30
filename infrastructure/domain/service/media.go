@@ -91,9 +91,10 @@ type VideoModelService interface {
 	GenerateVideo(ctx context.Context, prov *aggregate.Provider, model entity.Model, req VideoRequest, progress VideoProgress) (Media, error)
 }
 
-// MediaCapabilityService reports which generation options a provider's
-// image or video model takes, per upstream endpoint. media is
-// ModelTypeImage or ModelTypeVideo. A provider that publishes none answers
+// MediaCapabilityService reports which options a provider's media model
+// takes: an image or video model's generation options, per upstream
+// endpoint, and a speech or speech-to-text model's defaults on one implicit
+// endpoint. media is the model's type. A provider that publishes none answers
 // capabilities with no endpoint and a reason, not an error; an error is a
 // failed read. refresh skips any cached answer.
 type MediaCapabilityService interface {
@@ -124,11 +125,12 @@ type MediaRole struct {
 	// Inputs are what the model reads: an image model with image input
 	// takes references, a video model the frames and references it lists.
 	Inputs []enum.Modality
-	// Defaults are the generation options the owner saved on the model;
-	// every request sends them.
+	// Defaults are the options the owner saved on the model. An image or
+	// video request sends every one; a speech or speech-to-text request
+	// uses one only for a field the call left empty.
 	Defaults valueobject.MediaOptions
-	// Capabilities are the options the provider reports the model takes,
-	// for an image or video model; nil when they were not read, and then
+	// Capabilities are the options the provider reports the model takes;
+	// nil when they were not read, and then
 	// CapabilitiesProblem says why.
 	Capabilities        *valueobject.MediaCapabilities
 	CapabilitiesProblem string

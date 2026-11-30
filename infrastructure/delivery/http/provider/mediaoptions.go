@@ -6,6 +6,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -119,4 +121,34 @@ func (s *server) mediaCapabilities(c *gin.Context) {
 		}
 	}
 	c.JSON(200, out)
+}
+
+// putMediaOptions replaces ?model='s generation defaults alone — the
+// options a media role edits in place. The body is the mediaOptions object
+// a model carries; an empty one clears them. A model id may hold "/", so
+// it rides the query, as on media-capabilities.
+func (s *server) putMediaOptions(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	modelID := c.Query("model")
+	if modelID == "" {
+		transport.WriteProblem(c, 400, "invalid_argument", "query parameter model is required")
+		return
+	}
+	var body mediaOptionsDTO
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	mo, err := valueobject.NewMediaOptions(body.Endpoint, body.Options, body.ProviderOptions)
+	if err != nil {
+		transport.RespondError(c, apperror.New(400, "invalid mediaOptions: "+err.Error(), err))
+		return
+	}
+	if err := s.writes.SetMediaOptions(c.Request.Context(), id, modelID, mo); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"mediaOptions": toMediaOptions(mo)})
 }
