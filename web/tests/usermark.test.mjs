@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import './env.mjs';
-import { lexUser, markedUser, userMarked, withRefSentinels, applyRefHighlights, stripRefSentinels } from '../lib/usermark.js';
-import { splitReplyQuote } from '../lib/turn.js';
+import { Marked } from '/vendor/marked/marked.esm.js';
+import { lexUser, markedUser, userMarked, withRefSentinels, applyRefHighlights, stripRefSentinels, literalTags } from '../lib/usermark.js';
 import { referencesFromStored } from '../lib/references.js';
 
 // markedUser is the owner-typed profile: GFM with single-newline breaks,
@@ -91,10 +91,12 @@ test('a lexer that works is not marked as a fallback', (t) => {
   assert.equal(warnings.length, 0);
 });
 
-test('raw HTML passes through to the sanitizer unchanged', () => {
-  // The script element is sanitized downstream by the same DOMPurify
-  // allowlist assistant prose uses — the profile must not pre-mangle it.
-  assert.match(parse('<script>alert(1)</script>'), /<script>/);
+test('raw HTML an owner types is shown, never parsed', () => {
+  // Typed text is the source of truth: a pasted element is text on screen,
+  // escaped before the sanitizer ever sees it.
+  const html = parse('<script>alert(1)</script>');
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
 });
 
 test('sentinels wrap each label in a copy of the source', () => {
@@ -111,27 +113,39 @@ test('sentinels survive the parse beside and inside markdown', () => {
   assert.match(out, /<code>code \uE0001\uE001@y\uE0001\uE002<\/code>/);
 });
 
-test('an emoji label and a label after a reply quote line up', () => {
-  const text = 'Ana: [In reply to: hi 👋]\nask about @🧠proj now';
-  const reply = splitReplyQuote(text);
-  assert.ok(reply);
-  const stored = referencesFromStored(text, byteRefs(text, [['project', 'p1', '@🧠proj']]));
-  const shown = stored.filter((r) => r.start >= reply.head).map((r) => ({ ...r, start: r.start - reply.head, end: r.end - reply.head }));
+test('an emoji label lines up with its stored byte offsets', () => {
+  const text = 'ask about @🧠proj now';
+  const shown = referencesFromStored(text, byteRefs(text, [['project', 'p1', '@🧠proj']]));
   assert.equal(shown.length, 1);
-  const out = withRefSentinels(reply.body, shown);
-  assert.equal(out, 'ask about \uE0000\uE001@🧠proj\uE0000\uE002 now');
+  assert.equal(withRefSentinels(text, shown), 'ask about \uE0000\uE001@🧠proj\uE0000\uE002 now');
 });
 
-test('a ref clipped by the quote head gets no sentinel', () => {
-  const text = '[In reply to: @gone]\nbody @here';
-  const reply = splitReplyQuote(text);
-  const stored = referencesFromStored(text, [
-    { kind: 'conversation', id: 'a', label: '@gone', start: 14, end: 20 },
-    { kind: 'conversation', id: 'b', label: '@here', start: 26, end: 31 },
-  ]);
-  const shown = stored.filter((r) => r.start >= reply.head).map((r) => ({ ...r, start: r.start - reply.head, end: r.end - reply.head }));
-  assert.equal(shown.length, 1, 'the ref inside the quote head drops');
-  assert.equal(withRefSentinels(reply.body, shown), 'body \uE0000\uE001@here\uE0000\uE002');
+// Typed text is never markup: an angle-bracket word stays on screen as typed
+// instead of becoming an element the sanitizer drops (B: "~/.memory/<projek>/"
+// rendered as "~/.memory//").
+test('a typed tag stays literal text in an owner message', () => {
+  const inline = parse('cek board di ~/.memory/<projek>/ deh');
+  assert.match(inline, /~\/\.memory\/&lt;projek&gt;\/ deh/);
+  assert.doesNotMatch(inline, /<projek>/);
+  // A tag on its own line is a paragraph of text, not an HTML block: the
+  // lines around it keep their breaks and the words inside stay markdown.
+  const block = parse('<lead_handoff>\nship **it**\n</lead_handoff>');
+  assert.match(block, /&lt;lead_handoff&gt;<br[^>]*>\s*ship <strong>it<\/strong><br[^>]*>\s*&lt;\/lead_handoff&gt;/);
+  // Even an element the sanitizer would allow is typed text here.
+  assert.match(parse('press <kbd>Esc</kbd>'), /&lt;kbd&gt;Esc&lt;\/kbd&gt;/);
+  // An autolink is still a link: it is not a tag.
+  assert.match(parse('<https://a.b>'), /<a href="https:\/\/a\.b">/);
+});
+
+// The assistant profile keeps the elements the sanitizer allows as markup and
+// shows any other tag as written.
+test('literalTags keeps allowed elements and shows the rest as text', () => {
+  const md = new Marked({ gfm: true });
+  md.use({ tokenizer: literalTags((name) => name === 'kbd' || name === 'details' || name === 'summary') });
+  assert.match(md.parse('press <kbd>Esc</kbd>'), /<kbd>Esc<\/kbd>/);
+  assert.match(md.parse('edit ~/.memory/<project>/board.md'), /&lt;project&gt;\/board\.md/);
+  assert.match(md.parse('<details>\n<summary>more</summary>\n\nbody\n</details>'), /<details>/);
+  assert.match(md.parse('<lead_handoff>\nbrief\n</lead_handoff>'), /<p>&lt;lead_handoff&gt;\nbrief\n&lt;\/lead_handoff&gt;<\/p>/);
 });
 
 test('overlapping and out-of-range refs produce no sentinel', () => {

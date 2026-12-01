@@ -52,7 +52,7 @@ func TestRunIsAWebVisibleTurn(t *testing.T) {
 	for f := readAnyFrame(t, ws); f.Type != "conversation.activity"; f = readAnyFrame(t, ws) {
 	}
 	waitUntil(t, func() bool { return h.Busy("c_ext") })
-	if !h.Steer("c_ext", "also this") {
+	if !h.Steer("c_ext", valueobject.UserInput{Text: "also this"}) {
 		t.Fatal("a running external turn must take steering")
 	}
 	if len(steered) != 1 || steered[0] != "also this" {
@@ -68,7 +68,7 @@ func TestRunIsAWebVisibleTurn(t *testing.T) {
 	if ext := <-finished; !ext {
 		t.Fatal("the finished hook must mark the turn external")
 	}
-	if h.Busy("c_ext") || h.Steer("c_ext", "late") {
+	if h.Busy("c_ext") || h.Steer("c_ext", valueobject.UserInput{Text: "late"}) {
 		t.Fatal("a finished turn is neither busy nor steerable")
 	}
 

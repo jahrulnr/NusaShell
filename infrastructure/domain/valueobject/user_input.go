@@ -22,6 +22,15 @@ type UserInput struct {
 	// resident assistant. Like a relay, it is accepted with a stored line
 	// before delivery, so steer, queue, and follow-up carry one record.
 	Event *SystemEvent
+	// Handoff is the provenance of a brief a fusion lead handed its sidekick:
+	// another thread's words, accepted with a stored line before delivery like
+	// a relay, so the room draws the lead's handoff and never an owner line.
+	Handoff *Handoff
+	// Chat is the provenance of a message a linked chat delivered — channel,
+	// group sender, owner recognition, reply quote. It is not accepted ahead
+	// of delivery: the line it rides is the owner's ordinary input, written
+	// wherever the input runs.
+	Chat *ChatSource
 	// InputID is the submitting request's id when the transport issued one —
 	// a steer's requestId. An ordinary send submits as itself, so it carries
 	// none. The id rides into the user message a steer writes, where a
@@ -30,9 +39,9 @@ type UserInput struct {
 }
 
 // Recorded reports whether the input carries provenance its accepting room
-// must write as one line before delivery — a relay or a system event. Such
-// an input is never folded as a fresh owner line.
-func (u UserInput) Recorded() bool { return u.Relay != nil || u.Event != nil }
+// must write as one line before delivery — a relay, a system event, or a
+// lead's handoff. Such an input is never folded as a fresh owner line.
+func (u UserInput) Recorded() bool { return u.Relay != nil || u.Event != nil || u.Handoff != nil }
 
 // Empty reports whether the input carries nothing — no text, uploads,
 // marks, or recording. An empty submission would mint an empty room and

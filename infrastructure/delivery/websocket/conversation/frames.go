@@ -355,16 +355,25 @@ type attachmentPayload struct {
 // marks the last chunk of one input so identical consecutive inputs
 // never concatenate into one render segment.
 type steerPayload struct {
-	Text     string             `json:"text"`
-	InputID  string             `json:"inputId,omitempty"`
-	Final    bool               `json:"final"`
-	UserType string             `json:"userType,omitempty"`
-	Relay    *valueobject.Relay `json:"relay,omitempty"`
-	// Event is a system event's provenance when the steered line is one.
-	Event *valueobject.SystemEvent `json:"event,omitempty"`
+	Text    string `json:"text"`
+	InputID string `json:"inputId,omitempty"`
+	Final   bool   `json:"final"`
+	// steerOrigin is the line's provenance — sent on the first chunk only.
+	steerOrigin
 	// Attachments are the uploads the steered input carried — sent on
 	// the first chunk only, with the provenance.
 	Attachments []attachmentPayload `json:"attachments,omitempty"`
+}
+
+// steerOrigin is the provenance a steered line carries: the same records its
+// history row holds — userType, and a relay, system event, lead's handoff, or
+// linked chat — so a client draws the live bubble from data, never the text.
+type steerOrigin struct {
+	UserType string                   `json:"userType,omitempty"`
+	Relay    *valueobject.Relay       `json:"relay,omitempty"`
+	Event    *valueobject.SystemEvent `json:"event,omitempty"`
+	Handoff  *valueobject.Handoff     `json:"handoff,omitempty"`
+	Chat     *valueobject.ChatSource  `json:"chat,omitempty"`
 }
 
 // steerRecallCommandPayload is the turn.steer_recall request body — the

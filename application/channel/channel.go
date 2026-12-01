@@ -37,7 +37,7 @@ type Runner interface {
 	// mints a room; the room id comes back.
 	Run(ctx context.Context, convID, providerID, modelID, content string, attachments []valueobject.Attachment, opts appjob.SendOptions, observe event.TurnEventHandler) (string, appconversation.SendResult, error)
 	// Steer adds text to the room's running turn; false when none runs.
-	Steer(convID, text string) bool
+	Steer(convID string, in valueobject.UserInput) bool
 	// Cancel stops the room's running turn; false when none runs.
 	Cancel(convID string) bool
 	// Busy reports whether a turn of the room runs.
@@ -131,12 +131,6 @@ type App struct {
 // maxInboundFiles bounds the files one chat message brings into a turn.
 const maxInboundFiles = 6
 
-// maxQuoteRunes bounds the quoted message a reply carries into the turn.
-const maxQuoteRunes = 120
-
-// ownerLine heads a message the channel recognized as the owner's.
-const ownerLine = "[This message comes from the owner]"
-
 // isLineSeparator is the one set of runes that starts a new visual line:
 // names and message text must agree on it, or a marker hidden behind one
 // kind of break survives in the other. LF, CR, VT, FF, NEL, LS, PS.
@@ -194,7 +188,7 @@ func isOwnerMarkerLine(line string) bool {
 		}
 		return r
 	}, line)
-	return strings.TrimSpace(visible) == ownerLine
+	return strings.TrimSpace(visible) == valueobject.OwnerMarker
 }
 
 // sanitizeDisplayName keeps a display name on one line and denies it the
@@ -396,23 +390,12 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 			return
 		}
 	}
-	prefix := ""
-	// The room learns who asks: one line, ahead of everything else, when
-	// the channel recognized the owner.
-	if in.FromOwner {
-		prefix = ownerLine + "\n"
-	}
-	if sender := sanitizeDisplayName(in.SenderName); in.Group && strings.TrimSpace(sender) != "" {
-		prefix += sender + ": "
-	}
-	// A reply carries what it replies to, so a short answer such as "yes"
-	// still means something to the room.
-	if q := strings.Join(strings.Fields(in.Quote), " "); q != "" {
-		prefix += "[In reply to: " + truncateRunes(q, maxQuoteRunes) + "]\n"
-	}
-	body, shift := text, 0
-	if prefix != "" {
-		body, shift = strings.TrimSpace(prefix+text), len(prefix)
+	// Who sent it, what it answers, and what did not arrive ride the line as
+	// its chat record — the body is what the sender typed — so the room's
+	// model reads them as a head and the web draws them from data.
+	sender := ""
+	if in.Group {
+		sender = strings.TrimSpace(sanitizeDisplayName(in.SenderName))
 	}
 	var files []valueobject.Attachment
 	lost := 0
@@ -437,12 +420,10 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 		}
 		files = append(files, att)
 	}
-	if lost > 0 {
-		body = strings.TrimSpace(body + fmt.Sprintf("\n\n[%d more file(s) the sender attached could not be passed on.]", lost))
-	}
+	source := valueobject.NewChatSource(chat.Channel(), sender, in.FromOwner, in.Quote, lost)
 	var refs []valueobject.Reference
 	if in.Inline {
-		refs = a.inlineReferences(ctx, text, body, shift)
+		refs = a.inlineReferences(ctx, text)
 	}
 	// A message while the room is working joins the running turn instead
 	// of waiting behind it. Steering carries text only, so a message with
@@ -453,15 +434,15 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 	if !steerable {
 		_, steerable = a.Origin(convID)
 	}
-	if convID != "" && steerable && len(files) == 0 && len(refs) == 0 && a.runner.Busy(convID) && a.runner.Steer(convID, body) {
+	if convID != "" && steerable && len(files) == 0 && len(refs) == 0 && a.runner.Busy(convID) && a.runner.Steer(convID, valueobject.UserInput{Text: text, Chat: &source}) {
 		return
 	}
-	a.runTurn(ctx, in, convID, body, files, refs)
+	a.runTurn(ctx, in, convID, text, source, files, refs)
 }
 
 // runTurn opens (or continues) the chat's room and runs one turn there,
 // then routes the final reply.
-func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, body string, files []valueobject.Attachment, refs []valueobject.Reference) {
+func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, body string, source valueobject.ChatSource, files []valueobject.Attachment, refs []valueobject.Reference) {
 	chat := in.Chat
 	fresh := convID == ""
 	rt := a.takeNext(convID)
@@ -526,7 +507,7 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 			a.dropPolls(func(w *pollWaiter) bool { return w.elicitation == id })
 		}
 	}
-	opts := appjob.SendOptions{Agent: rt.AgentID, Effort: rt.Effort, References: refs,
+	opts := appjob.SendOptions{Agent: rt.AgentID, Effort: rt.Effort, References: refs, Chat: &source,
 		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: chat.Channel()}}
 	a.mu.Lock()
 	a.origins[convID] = chat

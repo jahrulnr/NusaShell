@@ -203,3 +203,29 @@ func TestRelaySteerResyncSnapshotCarriesProvenance(t *testing.T) {
 	}
 	t.Fatalf("resync parts lack the steer: %+v", p.Parts)
 }
+
+// A lead's update steered into the sidekick carries its handoff record on the
+// live frame, and its text is the brief alone — the same line history holds.
+func TestHandoffSteerFrameCarriesTheHandoff(t *testing.T) {
+	record, err := entity.NewUserMessage(valueobject.UserInput{Text: "stop at the API", Handoff: &valueobject.Handoff{Kind: enum.HandoffUpdate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.SetUserType(enum.LLMUserTypeRelay)
+	h := newHub(t, stubSender{})
+	p := watchSteerFrame(t, h, "c_side", event.NewSteerRecordEvent(record))
+	if p.Text != "stop at the API" || p.Handoff == nil || p.Handoff.Kind != enum.HandoffUpdate || p.UserType != "relay" {
+		t.Fatalf("frame = %q handoff %+v userType %q", p.Text, p.Handoff, p.UserType)
+	}
+}
+
+// A chat message steered in has no line of its own yet; the live frame still
+// carries the chat that delivered it, so the bubble names its sender at once.
+func TestChatSteerFrameCarriesTheChat(t *testing.T) {
+	chat := valueobject.NewChatSource("telegram", "Ana", false, "shall we?", 0)
+	h := newHub(t, stubSender{})
+	p := watchSteerFrame(t, h, "c_chat", event.NewInputSteerEvent(valueobject.UserInput{Text: "yes", Chat: &chat}))
+	if p.Text != "yes" || p.Chat == nil || *p.Chat != chat {
+		t.Fatalf("frame = %q chat %+v, want %+v", p.Text, p.Chat, chat)
+	}
+}

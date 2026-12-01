@@ -221,7 +221,7 @@ func TestSteerJournalOnlyTurnForwardsToTheWorker(t *testing.T) {
 		t.Fatal("surface refused the turn")
 	}
 	defer seal(true, nil)
-	if !h.Steer("c_job", "second message") {
+	if !h.Steer("c_job", valueobject.UserInput{Text: "second message"}) {
 		t.Fatal("steer reported not taken while the worker accepted it")
 	}
 	select {

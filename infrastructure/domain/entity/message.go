@@ -24,6 +24,8 @@ type Message struct {
 	userType        enum.LLMUserType
 	relay           valueobject.Relay                  // who relayed this prompt; empty id = not relayed
 	event           valueobject.SystemEvent            // the system event this line delivers; unset = none
+	handoff         valueobject.Handoff                // the fusion lead's brief this line carries; unset = none
+	chat            valueobject.ChatSource             // the linked chat that delivered this line; unset = none
 	bindingFallback *valueobject.BindingFallbackNotice // fallback routing provenance; nil = none
 	finishReason    enum.FinishReason
 	parts           []MessagePart
@@ -157,6 +159,12 @@ func NewUserMessage(in valueobject.UserInput) (Message, error) {
 	}
 	m.SetAnnotations(in.Annotations)
 	m.SetRecording(in.Recording)
+	if in.Handoff != nil {
+		m.SetHandoff(*in.Handoff)
+	}
+	if in.Chat != nil {
+		m.SetChat(*in.Chat)
+	}
 	// Only a steer carries a submitting request id; the message keeps it so a
 	// reloaded history line can be matched against the journal's live bubble.
 	m.SetInputID(in.InputID)
@@ -230,6 +238,8 @@ func (m Message) Recording() *valueobject.RecordingRef { return m.recording }
 func (m Message) UserType() enum.LLMUserType      { return m.userType }
 func (m Message) Relay() valueobject.Relay        { return m.relay }
 func (m Message) Event() valueobject.SystemEvent  { return m.event }
+func (m Message) Handoff() valueobject.Handoff    { return m.handoff }
+func (m Message) Chat() valueobject.ChatSource    { return m.chat }
 func (m Message) FinishReason() enum.FinishReason { return m.finishReason }
 
 // BindingFallback is the durable routing provenance of a system notice, false
@@ -320,6 +330,18 @@ func (m *Message) SetRelay(r valueobject.Relay) {
 // event's detail; the head a model reads is rendered from this record.
 func (m *Message) SetEvent(e valueobject.SystemEvent) {
 	m.event = e
+}
+
+// SetHandoff records the fusion lead's brief this line carries. The body is
+// the brief; the frame a model reads around it is rendered from this record.
+func (m *Message) SetHandoff(h valueobject.Handoff) {
+	m.handoff = h
+}
+
+// SetChat records the linked chat that delivered this line. The body is what
+// the sender typed; the head a model reads is rendered from this record.
+func (m *Message) SetChat(c valueobject.ChatSource) {
+	m.chat = c
 }
 
 // SetBindingFallback records why this system line exists: the configured role

@@ -125,6 +125,15 @@ type SendOptions struct {
 	// assistant. Like a relay, the accepting room writes its line first and
 	// the job runs on that record.
 	Event *valueobject.SystemEvent
+	// Handoff is the fusion lead's brief this input carries to its sidekick.
+	// Like a relay, the accepting room writes its line first — a fresh
+	// sidekick room gets its first line from the job — and the frame is
+	// rendered from it at request time.
+	Handoff *valueobject.Handoff
+	// Chat is the linked chat that delivered this input. The job records it
+	// on the user message; the sender's head is rendered from it at request
+	// time, never stored.
+	Chat *valueobject.ChatSource
 	// LiveTurn names the transport's live turn for this send — a websocket
 	// turnId — when one exists. The app binds the turn's mailbox to it, so a
 	// steer naming that exact turn reaches this job whether it is queued or
@@ -462,6 +471,8 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				Attachments: j.Attachments,
 				Annotations: j.Opts.Annotations,
 				Recording:   j.Opts.Recording,
+				Handoff:     j.Opts.Handoff,
+				Chat:        j.Opts.Chat,
 			})
 			if err != nil {
 				return apperror.New(400, "invalid references", err)

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // liveDocMaxBytes bounds the text a turn's snapshot document holds. A
@@ -20,23 +19,22 @@ const liveDocMaxBytes = 384 << 10
 // part is pointer-shared between `parts` order and its index maps;
 // updates land through the doc's helpers so the byte accounting holds.
 type livePart struct {
-	Kind        string                   `json:"kind"`
-	Text        string                   `json:"text,omitempty"`
-	CallID      string                   `json:"callId,omitempty"`
-	Name        string                   `json:"name,omitempty"`
-	Input       string                   `json:"input,omitempty"`
-	Output      string                   `json:"output,omitempty"`
-	Status      string                   `json:"status,omitempty"`
-	InputID     string                   `json:"inputId,omitempty"`
-	Final       bool                     `json:"final,omitempty"`
-	UserType    string                   `json:"userType,omitempty"`
-	Relay       *valueobject.Relay       `json:"relay,omitempty"`
-	Event       *valueobject.SystemEvent `json:"event,omitempty"`
-	Entries     json.RawMessage          `json:"entries,omitempty"`
-	Request     any                      `json:"request,omitempty"`
-	OptionID    string                   `json:"optionId,omitempty"`
-	Action      string                   `json:"action,omitempty"`
-	Attachments []attachmentPayload      `json:"attachments,omitempty"`
+	Kind    string `json:"kind"`
+	Text    string `json:"text,omitempty"`
+	CallID  string `json:"callId,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Input   string `json:"input,omitempty"`
+	Output  string `json:"output,omitempty"`
+	Status  string `json:"status,omitempty"`
+	InputID string `json:"inputId,omitempty"`
+	Final   bool   `json:"final,omitempty"`
+	// steerOrigin is a steer part's provenance; empty on every other kind.
+	steerOrigin
+	Entries     json.RawMessage     `json:"entries,omitempty"`
+	Request     any                 `json:"request,omitempty"`
+	OptionID    string              `json:"optionId,omitempty"`
+	Action      string              `json:"action,omitempty"`
+	Attachments []attachmentPayload `json:"attachments,omitempty"`
 	// Keys is the acp.subagent family. A later tool_call replaces it
 	// on this same part. Ordinary tools omit it.
 	Keys map[string]string `json:"keys,omitempty"`
@@ -151,8 +149,8 @@ func (d *liveDoc) clearPhase() {
 
 // steer records one user input as a sealed part. The event carries the
 // whole text, so the document never merges pieces of one input itself.
-func (d *liveDoc) steer(inputID, text string, atts []attachmentPayload, userType string, relay *valueobject.Relay, sysEvent *valueobject.SystemEvent) {
-	d.push(&livePart{Kind: "steer", InputID: inputID, Text: text, Attachments: atts, Final: true, UserType: userType, Relay: relay, Event: sysEvent})
+func (d *liveDoc) steer(inputID, text string, atts []attachmentPayload, origin steerOrigin) {
+	d.push(&livePart{Kind: "steer", InputID: inputID, Text: text, Attachments: atts, Final: true, steerOrigin: origin})
 	d.trim()
 }
 
@@ -213,6 +211,12 @@ func partBytes(p *livePart) int {
 		len(p.CallID) + len(p.Name) + len(p.InputID) + len(p.OptionID) + len(p.Action) + len(p.UserType)
 	if p.Relay != nil {
 		n += len(p.Relay.ID) + len(p.Relay.Label) + len(p.Relay.Title)
+	}
+	if p.Handoff != nil {
+		n += len(p.Handoff.Kind)
+	}
+	if p.Chat != nil {
+		n += len(p.Chat.Channel) + len(p.Chat.Sender) + len(p.Chat.Quote)
 	}
 	switch r := p.Request.(type) {
 	case approvalPayload:

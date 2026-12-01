@@ -11,7 +11,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // onEvent projects one application turn event onto the turn's
@@ -163,16 +162,8 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 				MediaType: a.MediaType(), Modality: a.Modality().String(), URI: a.URI(), Name: a.Name(),
 			})
 		}
-		userType := ev.SteerUserType().String()
-		var relay *valueobject.Relay
-		if r := ev.SteerRelay(); r.ID != "" {
-			relay = &r
-		}
-		var sysEvent *valueobject.SystemEvent
-		if e := ev.SteerEvent(); e.Set() {
-			sysEvent = &e
-		}
-		t.live.steer(inputID, ev.Delta(), atts, userType, relay, sysEvent)
+		origin := steerOriginOf(ev)
+		t.live.steer(inputID, ev.Delta(), atts, origin)
 		// The job persisted this line before announcing it: a retry later in
 		// the turn must keep it in the live document.
 		t.live.markCommitted()
@@ -185,9 +176,7 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 			}
 			if i == 0 {
 				p.Attachments = atts
-				p.UserType = userType
-				p.Relay = relay
-				p.Event = sysEvent
+				p.steerOrigin = origin
 			}
 			if !h.emitLocked(t, "turn.steer", p, false) {
 				h.markOverflowedLocked(t)
@@ -432,4 +421,22 @@ type planPayload struct {
 // optionalContent itself never crosses, and neither does cognition.ai.
 func subagentKeys(all map[string]string) map[string]string {
 	return entity.SubagentKeys(all)
+}
+
+// steerOriginOf reads the provenance a steer event carries.
+func steerOriginOf(ev event.TurnEvent) steerOrigin {
+	o := steerOrigin{UserType: ev.SteerUserType().String()}
+	if r := ev.SteerRelay(); r.ID != "" {
+		o.Relay = &r
+	}
+	if e := ev.SteerEvent(); e.Set() {
+		o.Event = &e
+	}
+	if h := ev.SteerHandoff(); h.Set() {
+		o.Handoff = &h
+	}
+	if c := ev.SteerChat(); c.Set() {
+		o.Chat = &c
+	}
+	return o
 }

@@ -179,33 +179,13 @@ export function applyFrame(t, f) {
       const s = last(t);
       if (s?.kind === 'steer' && !s.final && s.inputId === p.inputId) {
         s.text += p.text || '';
-        // Provenance rides the first chunk; later chunks must not invent a
-        // head from text. Keep what the first frame carried.
-        if (!s.relay && p.userType === 'relay' && p.relay) {
-          s.userType = 'relay';
-          s.relay = p.relay;
-        }
-        if (!s.event && p.userType === 'event' && p.event) {
-          s.userType = 'event';
-          s.event = p.event;
-        }
+        // Provenance rides the first chunk; a later chunk carries none and
+        // never replaces what the first one said.
       } else {
         settleTools(t, 'Model activity resumed');
-        const seg = { id: `${t.turnId}:${++t.n}`, kind: 'steer', inputId: p.inputId, text: p.text || '', attachments: p.attachments || [] };
-        // Same provenance the history row carries (userType + relay). Never
-        // parse "[From thread …]" out of the text — if the frame omits it,
-        // the live bubble has no head.
-        if (p.userType === 'relay' && p.relay) {
-          seg.userType = 'relay';
-          seg.relay = p.relay;
-        }
-        // A system event steered into the turn is drawn as its card, from
-        // the record the frame carries.
-        if (p.userType === 'event' && p.event) {
-          seg.userType = 'event';
-          seg.event = p.event;
-        }
-        t.segments.push(seg);
+        // The same provenance records the history row carries — never read
+        // out of the text: a frame without them draws a bubble with no head.
+        t.segments.push({ id: `${t.turnId}:${++t.n}`, kind: 'steer', inputId: p.inputId, text: p.text || '', attachments: p.attachments || [], ...provenance(p) });
       }
       if (p.final) last(t).final = true;
       break;
@@ -299,19 +279,9 @@ export function snapshotSegments(t, parts) {
           title: typeof p.title === 'string' ? p.title : '', toolKind: typeof p.kind === 'string' ? p.kind : '',
         });
         break;
-      case 'steer': {
-        const seg = { id, kind: 'steer', inputId: p.inputId, text: p.text || '', final: !!p.final, attachments: p.attachments || [] };
-        if (p.userType === 'relay' && p.relay) {
-          seg.userType = 'relay';
-          seg.relay = p.relay;
-        }
-        if (p.userType === 'event' && p.event) {
-          seg.userType = 'event';
-          seg.event = p.event;
-        }
-        t.segments.push(seg);
+      case 'steer':
+        t.segments.push({ id, kind: 'steer', inputId: p.inputId, text: p.text || '', final: !!p.final, attachments: p.attachments || [], ...provenance(p) });
         break;
-      }
       case 'plan':
         t.segments.push({ id: `${t.turnId}:plan`, kind: 'plan', entries: p.entries || [] });
         break;
@@ -328,15 +298,42 @@ export function snapshotSegments(t, parts) {
   }
 }
 
-// splitReplyQuote reads the head a chat reply carries: appchannel puts what
-// the message replies to on one line ahead of its text, after the sender's
-// name in a group — "Ana: [In reply to: shall we?]" — and the text follows
-// on the next line. It answers { sender, quote, head, body }, head being the
-// length of that line with its break, or null for any other message.
-export function splitReplyQuote(text) {
-  const m = /^([^\r\n]*?: )?\[In reply to: ([^\r\n]*)\](?:\r?\n|$)/.exec(text || '');
-  if (!m) return null;
-  return { sender: (m[1] || '').replace(/: $/, ''), quote: m[2], head: m[0].length, body: text.slice(m[0].length) };
+// provenance reads the records a user line carries — from a stored message,
+// a turn.steer frame, or a snapshot part, which all use the same fields — and
+// is the one place the client takes them. Each is the server's word: who
+// relayed it (relay), the system event (event), the fusion lead's brief
+// (handoff), the linked chat that delivered it (chat). Nothing is read out of
+// the text, which is always the sender's words alone. A record is kept only
+// when it names something, so a consumer tests the key, never a shape.
+export function provenance(src) {
+  const out = {};
+  if (src?.userType) out.userType = src.userType;
+  if (src?.userType === 'relay' && src.relay?.id) out.relay = src.relay;
+  if (src?.userType === 'event' && src.event?.source) out.event = src.event;
+  if (src?.handoff?.kind) out.handoff = src.handoff;
+  if (src?.chat?.channel) out.chat = src.chat;
+  return out;
+}
+
+// CHANNEL_NAME is how the transcript names a linked chat's channel.
+const CHANNEL_NAME = { whatsapp: 'WhatsApp', telegram: 'Telegram' };
+
+// chatOrigin answers the line a chat message's bubble is headed by: who wrote
+// it (the owner, a group member by name, or just "via" the channel) and the
+// channel it came through — from the chat record alone.
+export function chatOrigin(chat) {
+  if (!chat?.channel) return null;
+  const channel = CHANNEL_NAME[chat.channel] || chat.channel;
+  const who = chat.owner ? 'You' : (chat.sender || '');
+  return { who, channel, label: who ? `${who} · ${channel}` : `via ${channel}` };
+}
+
+// HANDOFF_TITLE is what a sidekick's line from its lead is, by kind.
+const HANDOFF_TITLE = { first: 'Handoff from the lead', next: 'Next handoff from the lead', update: 'Update from the lead' };
+
+// handoffTitle names a lead's brief on the sidekick's side.
+export function handoffTitle(handoff) {
+  return HANDOFF_TITLE[handoff?.kind] || 'From the lead';
 }
 
 // relayName names the sender a relayed prompt's header shows, from the
@@ -394,13 +391,16 @@ export function toolEnding(item) {
   return { kind: 'ok', mark: 'ok', word: '', tone: '' };
 }
 
-// userLayout answers how a user message is laid out. Whether it came from
-// another thread is the server's word — userType 'relay' on the stored message
-// — not something read back out of the text: a prompt the owner happens to
-// start with the relay head's wording is still theirs. A relayed prompt carries what
-// it brought inside its own block, and is not the owner's to rewrite.
-export function userLayout(relayed) {
-  return { relayed: !!relayed, extras: relayed ? 'relay' : 'own', editable: !relayed };
+// userLayout answers how a user message is laid out, from its provenance
+// (provenance above). Whether it came from another thread is the server's word
+// — userType 'relay' on the stored line or the steer frame — not something read
+// back out of the text: a prompt the owner happens to start with the relay
+// head's wording is still theirs. Another thread's prompt — a relay, or a
+// fusion lead's brief — carries what it brought inside its own block, and is
+// not the owner's to rewrite.
+export function userLayout(origin) {
+  const relayed = origin?.userType === 'relay';
+  return { relayed, extras: relayed ? 'relay' : 'own', editable: !relayed };
 }
 
 // isPrompt answers whether a stored line is a prompt the room owes an answer
@@ -621,14 +621,11 @@ export function historyItems(messages, cwd = '') {
         id: m.id, kind: m.bindingFallback ? 'fallback' : isPrompt(m) ? 'user' : m.userType === 'compaction' ? 'compaction' : m.userType === 'event' && m.event ? 'event' : 'note', msg: m,
         fallback: m.bindingFallback,
         steerInput: m[STEER_INPUT] || '',
-        // A prompt another thread sent is the server's to say (userType), never
-        // something the transcript guesses from the text. Its provenance rides
-        // as data — the header reads it, the body stays untouched.
-        relayed: m.userType === 'relay',
-        relay: m.relay,
-        // A system event's card reads its record — source, severity,
-        // incident, title — never the body text.
-        event: m.event,
+        // Who the line came from is the server's to say — another thread, a
+        // system event, the lead's brief, a linked chat — never something the
+        // transcript guesses from the text: the header reads these records,
+        // the body stays the sender's words.
+        ...provenance(m),
       });
       continue;
     }

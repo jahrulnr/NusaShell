@@ -251,6 +251,38 @@ func eventOf(e valueobject.SystemEvent) *eventRecord {
 	return &eventRecord{Key: e.Key, Source: e.Source, Severity: e.Severity.String(), Title: e.Title}
 }
 
+// handoffRecord is the stored provenance of a fusion lead's brief.
+type handoffRecord struct {
+	Kind string `json:"kind"`
+}
+
+// handoffOf answers the record for a message's handoff, nil when it carries
+// none.
+func handoffOf(h valueobject.Handoff) *handoffRecord {
+	if !h.Set() {
+		return nil
+	}
+	return &handoffRecord{Kind: h.Kind.String()}
+}
+
+// chatRecord is the stored provenance of a line a linked chat delivered.
+type chatRecord struct {
+	Channel string `json:"channel"`
+	Sender  string `json:"sender,omitempty"`
+	Owner   bool   `json:"owner,omitempty"`
+	Quote   string `json:"quote,omitempty"`
+	Lost    int    `json:"lost,omitempty"`
+}
+
+// chatOf answers the record for a message's chat source, nil when it carries
+// none.
+func chatOf(c valueobject.ChatSource) *chatRecord {
+	if !c.Set() {
+		return nil
+	}
+	return &chatRecord{Channel: c.Channel, Sender: c.Sender, Owner: c.Owner, Quote: c.Quote, Lost: c.Lost}
+}
+
 // bindingEndpointRecord is one endpoint inside the fallback notice record.
 type bindingEndpointRecord struct {
 	AgentID    string `json:"agentId,omitempty"`

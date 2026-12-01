@@ -157,6 +157,12 @@ type messageRecord struct {
 	// Event is a system event's provenance on a line the harness delivered to
 	// the resident assistant. Its own record, never text inside Content.
 	Event *eventRecord `json:"event,omitempty"`
+	// Handoff is a fusion lead's brief on a sidekick line. Its own record,
+	// never the brief's frame inside Content.
+	Handoff *handoffRecord `json:"handoff,omitempty"`
+	// Chat is the linked chat that delivered the line: sender, owner, quote.
+	// Its own record, never text inside Content.
+	Chat *chatRecord `json:"chat,omitempty"`
 	// BindingFallback is the routing provenance of one fallback notice. Its
 	// own record, never text inside Content.
 	BindingFallback *bindingFallbackRecord `json:"bindingFallback,omitempty"`
@@ -253,6 +259,8 @@ func encodeMessage(m entity.Message) messageRecord {
 		UserType:        m.UserType().String(),
 		Relay:           relayOf(m.Relay()),
 		Event:           eventOf(m.Event()),
+		Handoff:         handoffOf(m.Handoff()),
+		Chat:            chatOf(m.Chat()),
 		BindingFallback: bindingFallbackOf(m),
 		InputID:         m.InputID(),
 		FinishReason:    m.FinishReason().String(),
@@ -373,6 +381,16 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 	}
 	if r.Event != nil {
 		m.SetEvent(valueobject.NewSystemEvent(r.Event.Key, r.Event.Source, enum.EventSeverity(r.Event.Severity), r.Event.Title))
+	}
+	if r.Handoff != nil {
+		kind, ok := enum.ParseHandoffKind(r.Handoff.Kind)
+		if !ok {
+			return entity.Message{}, fmt.Errorf("unknown handoff kind %q", r.Handoff.Kind)
+		}
+		m.SetHandoff(valueobject.Handoff{Kind: kind})
+	}
+	if r.Chat != nil {
+		m.SetChat(valueobject.NewChatSource(r.Chat.Channel, r.Chat.Sender, r.Chat.Owner, r.Chat.Quote, r.Chat.Lost))
 	}
 	if r.BindingFallback != nil {
 		reason, ok := enum.ParseBindingStatus(r.BindingFallback.Reason)

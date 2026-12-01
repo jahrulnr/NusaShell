@@ -7,7 +7,7 @@ import { Marked } from '/vendor/marked/marked.esm.js';
 import DOMPurify from '/vendor/dompurify/purify.es.mjs';
 import hljs from '/vendor/highlight/highlight.min.mjs';
 import { mountDiagram, validateDiagramSource } from './diagram.js';
-import { lexUser, userMarked, withRefSentinels, applyRefHighlights } from './usermark.js';
+import { lexUser, userMarked, withRefSentinels, applyRefHighlights, literalTags } from './usermark.js';
 import { renderImage, localTarget, baseName } from './mdlinks.js';
 import { CHROME_ATTRS, CHROME_CLASSES, NONCE_ATTR, newNonce, stripForeignChrome, diagramParts } from './mdchrome.js';
 import { fileURL } from './api.js';
@@ -17,6 +17,10 @@ const DIAGRAM_LANGS = new Set(['mermaid', 'mmd']);
 
 const marked = new Marked({ gfm: true, breaks: false });
 marked.use({
+  // Raw HTML is markup only when the sanitizer would keep the element (TAGS
+  // below); any other tag — a placeholder such as "<project>" in a path, a
+  // prompt's "<lead_handoff>" — shows as written instead of vanishing.
+  tokenizer: literalTags((name) => ALLOWED_TAG.has(name)),
   renderer: {
     code({ text, lang, raw }) {
       const language = (lang || '').trim().split(/\s+/)[0].toLowerCase();
@@ -103,6 +107,7 @@ const TAGS = [
   'pre', 's', 'samp', 'section', 'small', 'span', 'strike', 'strong', 'sub', 'summary', 'sup', 'table',
   'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'u', 'ul', 'var',
 ];
+const ALLOWED_TAG = new Set(TAGS);
 const ATTRS = ['href', 'title', 'type', 'checked', 'disabled', 'align', 'start', 'open', 'colspan', 'rowspan', 'target', 'rel',
   'class', 'data-file', NONCE_ATTR, ...CHROME_ATTRS];
 // Only the renderer's own class names survive, so pasted HTML cannot reach

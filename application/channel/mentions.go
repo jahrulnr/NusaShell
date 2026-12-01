@@ -56,11 +56,10 @@ func (a *App) Mentions(ctx context.Context, query string) []dservice.ChannelMent
 }
 
 // inlineReferences resolves the @tokens of a message written through a
-// chat's mention picker into references on body, where text starts at
-// offset shift. A room label wins over a project handle; a token naming
+// chat's mention picker into references on the text. A room label wins over a project handle; a token naming
 // neither stays plain text, so the rest of the message can still mention
 // people.
-func (a *App) inlineReferences(ctx context.Context, text, body string, shift int) []valueobject.Reference {
+func (a *App) inlineReferences(ctx context.Context, text string) []valueobject.Reference {
 	locs := mentionTokenRe.FindAllStringIndex(text, -1)
 	if len(locs) == 0 {
 		return nil
@@ -88,11 +87,7 @@ func (a *App) inlineReferences(ctx context.Context, text, body string, shift int
 		if id == "" {
 			continue
 		}
-		start, end := loc[0]+shift, loc[1]+shift
-		if end > len(body) || body[start:end] != text[loc[0]:loc[1]] {
-			continue
-		}
-		if ref, err := valueobject.NewReference(kind, id, text[loc[0]:loc[1]], start, end); err == nil {
+		if ref, err := valueobject.NewReference(kind, id, text[loc[0]:loc[1]], loc[0], loc[1]); err == nil {
 			refs = append(refs, ref)
 		}
 	}

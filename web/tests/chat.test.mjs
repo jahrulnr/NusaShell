@@ -2084,3 +2084,66 @@ test('a bare 408 stop keeps no honesty card (B-140)', async () => {
   assert.equal(chat.honestyCard(r), null);
   assert.deepEqual([state.toasts.at(-1)?.kind, state.toasts.at(-1)?.message], ['info', 'Turn was interrupted.']);
 });
+
+// ---------- fusion sidekick ----------
+
+test('the sidekick row says what the sidekick room is doing', () => {
+  assert.equal(chat.sidekickState(null).word, '');
+  assert.deepEqual(chat.sidekickState({ turnActive: true, waiting: 2 }), { word: 'Working', tone: 'accent', busy: true });
+  assert.deepEqual(chat.sidekickState({ activeTurnId: 't1' }), { word: 'Working', tone: 'accent', busy: true });
+  assert.equal(chat.sidekickState({ waiting: 2, lifecycle: 'interrupted' }).word, '2 waiting');
+  assert.equal(chat.sidekickState({ lifecycle: 'interrupted' }).word, 'Stopped');
+  assert.equal(chat.sidekickState({ lifecycle: 'idle' }).word, 'Idle');
+});
+
+test('a lead reads its sidekick record and reads it again when the sidekick moves', async () => {
+  let sideReads = 0;
+  let busy = false;
+  serveThread('c_lead', { info: { fusionId: 'f1', sidekickId: 'c_side' } }, {
+    'GET /api/conversations/c_side': () => { sideReads++; return { id: 'c_side', title: 'Side', sidekickOf: 'c_lead', turnActive: busy }; },
+  });
+  chat.navigate('#/c/c_lead');
+  await sleep(40);
+  const r = state.rooms.c_lead;
+  await chat.loadSidekick(r);
+  assert.equal(r.sidekick.id, 'c_side');
+  assert.equal(chat.sidekickState(r.sidekick).word, 'Idle');
+  const before = sideReads;
+  busy = true;
+  ws.serve({ type: 'conversation.activity', conversationId: 'c_side', turnId: 't1', payload: { state: 'opened', kind: 'send' } });
+  await sleep(30);
+  assert.equal(sideReads, before + 1, 'the sidekick moving reads its record once');
+  assert.equal(chat.sidekickState(r.sidekick).word, 'Working');
+});
+
+test('a lead that names no sidekick yet learns it from its own record when a room moves', async () => {
+  let named = false;
+  mockApi({
+    'GET /api/conversations/c_lead2/messages': () => [200, { messages: [], effectiveStart: 0, total: 0 }],
+    'GET /api/conversations/c_lead2': () => ({ id: 'c_lead2', title: 'Lead', fusionId: 'f1', ...(named ? { sidekickId: 'c_side2' } : {}) }),
+  });
+  chat.navigate('#/c/c_lead2');
+  await sleep(40);
+  const r = state.rooms.c_lead2;
+  assert.equal(r.info.sidekickId, undefined);
+  named = true;
+  ws.serve({ type: 'conversation.activity', conversationId: 'c_side2', turnId: 't1', payload: { state: 'opened', kind: 'send' } });
+  await sleep(40);
+  assert.equal(r.info.sidekickId, 'c_side2');
+});
+
+test('a sidekick answer for an id the lead no longer names is dropped', async () => {
+  let release;
+  serveThread('c_lead3', { info: { fusionId: 'f1', sidekickId: 'c_old' } }, {
+    'GET /api/conversations/c_old': () => new Promise((res) => { release = () => res({ id: 'c_old' }); }),
+  });
+  chat.navigate('#/c/c_lead3');
+  await sleep(40);
+  const r = state.rooms.c_lead3;
+  const read = chat.loadSidekick(r);
+  await sleep(10);
+  r.info.sidekickId = 'c_new';
+  release();
+  await read;
+  assert.notEqual(r.sidekick?.id, 'c_old');
+});

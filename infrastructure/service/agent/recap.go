@@ -81,6 +81,9 @@ func recapEntries(msgs []entity.Message, inputID string) (checkpoint *recapEntry
 			switch m.UserType() {
 			case enum.LLMUserTypeRelay:
 				e.label = "Another thread"
+				if m.Handoff().Set() {
+					e.label = "The lead"
+				}
 			case enum.LLMUserTypeEvent:
 				e.label = "App event"
 			}

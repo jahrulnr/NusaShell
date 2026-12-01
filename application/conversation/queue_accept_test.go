@@ -45,6 +45,11 @@ func TestEnqueueRecordsAnAcceptedRelayBeforeItsTurn(t *testing.T) {
 	if rows[0].UserType() != enum.LLMUserTypeRelay || rows[0].Relay().ID != "c_pa" {
 		t.Fatalf("the line lost its record: %s %+v", rows[0].UserType(), rows[0].Relay())
 	}
+	// A queued line is its turn's prompt, never a steer: no inputId pairs it
+	// with a live steer bubble.
+	if rows[0].InputID() != "" {
+		t.Fatalf("a queued line carries inputId %q", rows[0].InputID())
+	}
 	close(hold.release)
 	waitIdle(t, app, "c_queue")
 	// The turn used that line: still one, and the model read it.

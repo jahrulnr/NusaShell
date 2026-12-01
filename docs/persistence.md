@@ -221,7 +221,9 @@ A `message` line's `data` is a `messageRecord`:
 | Field | Notes |
 |---|---|
 | `id`, `role`, `content`, `createdAt` | `role` is `system`/`user`/`developer`/`assistant` |
-| `userType` | `origin` (real user input) or `system` (harness-injected) |
+| `userType` | `origin` (real user input), `system` (harness-injected), `compaction`, `relay` (another thread's words), or `event` (a system event) |
+| `relay`, `event`, `handoff`, `chat` | provenance records, each its own object and never text inside `content`: who relayed the prompt `{id, label, title}`; the system event `{key, source, severity, title}`; a fusion lead's brief `{kind}` (`first`/`next`/`update`); the linked chat that delivered the line `{channel, sender, owner, quote, lost}`. The head or frame a model reads is rendered from them at request time |
+| `inputId` | on a line a running turn folded mid-turn (a steer): the submitting request id, or the line's own id when it was written at acceptance. Absent on a queued line |
 | `author` | on an assistant reply: `agentId` or `providerId`, plus `modelId` — the runtime that wrote it; absent = not recorded |
 | `finishReason` | `stop`/`tool_calls`/`length`/`content_filter` |
 | `parts` | Ordered assistant text, reasoning, and tool-call positions, and an agent's records: `plan` (its JSON entries, the latest only), `approval` (`{id, callId, title, action, input, options, optionId}`), `elicitation` (`{id, mode, message, url, action}` — never what the owner entered), and `steer` (input the owner sent into the running agent turn, where the agent took it) |

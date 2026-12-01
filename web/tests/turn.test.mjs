@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, splitReplyQuote, relayName, turnEnds, toolRoom, shortHandle } from '../lib/turn.js';
+import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, turnEnds, toolRoom, shortHandle } from '../lib/turn.js';
 
 const turn = () => newTurn({ turnId: 't1', requestId: 'r1', conversationId: 'c1', kind: 'send' });
 const frame = (type, payload, seq) => ({ type, payload, seq });
@@ -226,29 +226,37 @@ test('group folds consecutive work into one activity item', () => {
   assert.equal(out[1].items.length, 2);
 });
 
-test('a chat reply splits into what it answers and what it says', () => {
-  assert.deepEqual(splitReplyQuote('[In reply to: shall we?]\nyes'), { sender: '', quote: 'shall we?', head: 25, body: 'yes' });
-  const group = splitReplyQuote('Ana: [In reply to: an image]\nlook at this');
-  assert.deepEqual([group.sender, group.quote, group.body], ['Ana', 'an image', 'look at this']);
-  // The head's length is what the stored selections were shifted by.
-  assert.equal('Ana: [In reply to: an image]\nlook at this'.slice(group.head), 'look at this');
+// A chat line's sender, quote, and missing files are its record, never a head
+// in the text: the body is what the sender typed.
+test('a chat line carries its sender and quote as a record', () => {
+  const item = historyItems([{
+    id: 'm1', role: 'user', userType: 'origin', content: 'yes',
+    chat: { channel: 'whatsapp', sender: 'Ana', owner: false, quote: 'shall we?', lost: 1 },
+  }])[0];
+  assert.equal(item.kind, 'user');
+  assert.equal(item.msg.content, 'yes', 'the body is only what the sender typed');
+  assert.deepEqual(item.chat, { channel: 'whatsapp', sender: 'Ana', owner: false, quote: 'shall we?', lost: 1 });
+  assert.deepEqual(chatOrigin(item.chat), { who: 'Ana', channel: 'WhatsApp', label: 'Ana · WhatsApp' });
+  // the owner writing from a chat is "You", and a private chat from someone
+  // else names only the channel
+  assert.equal(chatOrigin({ channel: 'telegram', sender: '', owner: true }).label, 'You · Telegram');
+  assert.equal(chatOrigin({ channel: 'telegram', sender: '', owner: false }).label, 'via Telegram');
+  assert.equal(chatOrigin(undefined), null);
+  // a reply-looking text without the record is just text
+  assert.equal(historyItems([{ id: 'm2', role: 'user', content: 'Ana: [In reply to: x]\nyes' }])[0].chat, undefined);
 });
 
-test('a reply with no text of its own is all quote', () => {
-  const r = splitReplyQuote('[In reply to: a video]');
-  assert.deepEqual([r.quote, r.body], ['a video', '']);
-});
-
-test('a quote that holds a colon or brackets is kept whole', () => {
-  const r = splitReplyQuote('Bo: [In reply to: note: [draft] v2]\nok');
-  assert.deepEqual([r.sender, r.quote, r.body], ['Bo', 'note: [draft] v2', 'ok']);
-});
-
-test('other messages are not replies', () => {
-  assert.equal(splitReplyQuote('Ana: hello'), null);
-  assert.equal(splitReplyQuote('hello\n[In reply to: x]'), null);
-  assert.equal(splitReplyQuote(''), null);
-  assert.equal(splitReplyQuote(undefined), null);
+// A fusion lead's brief is another thread's words with its own record: never
+// the owner's to edit, and named by its kind — not by the frame a model reads.
+test('a lead handoff is read from its record', () => {
+  const item = historyItems([{ id: 'm1', role: 'user', userType: 'relay', content: 'add the endpoint', handoff: { kind: 'next' } }])[0];
+  assert.deepEqual(item.handoff, { kind: 'next' });
+  assert.equal(item.relay, undefined);
+  assert.equal(userLayout(item).editable, false);
+  assert.equal(handoffTitle(item.handoff), 'Next handoff from the lead');
+  assert.equal(handoffTitle({ kind: 'update' }), 'Update from the lead');
+  // a record without a name is no record
+  assert.deepEqual(provenance({ userType: 'origin', chat: {}, handoff: {} }), { userType: 'origin' });
 });
 
 test('a tool result lists the media the call showed the model', () => {
@@ -353,7 +361,7 @@ test('a relay header is named by its provenance, not its text', () => {
     id: 'm1', role: 'user', userType: 'relay', content: 'ship it',
     relay: { id: 'c_self', label: 'otter', title: 'Planner' },
   }])[0];
-  assert.equal(item.relayed, true);
+  assert.equal(userLayout(item).relayed, true);
   assert.deepEqual(item.relay, { id: 'c_self', label: 'otter', title: 'Planner' });
   assert.equal(item.msg.content, 'ship it', 'the body is only what the sender wrote');
   assert.equal(relayName(item.relay), '@otter');
@@ -744,23 +752,23 @@ test('a relayed prompt is told by its field, not by its text', () => {
   const head = '[From thread @raven Audit (c_4TCLFPOTI7LSWB4FYSYZWY4V5N)]\n[Your answer here does not reach that thread. Use the send tool.]\n\nhere is the file';
 
   // the server says relay: its artefacts stay inside the block, no edit
-  const relayed = userLayout(true);
+  const relayed = userLayout({ userType: 'relay' });
   assert.deepEqual(relayed, { relayed: true, extras: 'relay', editable: false });
 
   // an owner message that merely starts like a relay is the owner's own
-  const own = userLayout(false);
+  const own = userLayout({});
   assert.deepEqual(own, { relayed: false, extras: 'own', editable: true });
   const ownItem = historyItems([{ id: 'm1', role: 'user', content: head }])[0];
-  assert.equal(ownItem.relayed, false, 'the text does not decide it');
-  assert.equal(userLayout(ownItem.relayed).editable, true, 'so its Edit stays');
+  assert.equal(userLayout(ownItem).relayed, false, 'the text does not decide it');
+  assert.equal(userLayout(ownItem).editable, true, 'so its Edit stays');
 
   // a relay the server marks but whose provenance is missing (a record that
   // predates the field) is still not editable — and renders as a plain
   // message, its head not guessed from the text
   const bare = historyItems([{ id: 'm2', role: 'user', content: 'no head here', userType: 'relay' }])[0];
-  assert.equal(bare.relayed, true);
+  assert.equal(userLayout(bare).relayed, true);
   assert.equal(bare.relay, undefined);
-  assert.equal(userLayout(bare.relayed).editable, false);
+  assert.equal(userLayout(bare).editable, false);
 
   // a note is not a prompt
   assert.equal(historyItems([{ id: 'm3', role: 'user', userType: 'system', content: 'note' }])[0].kind, 'note');
@@ -791,7 +799,7 @@ test('a compaction checkpoint becomes one divider between the messages it seals'
   // the owner's own and a relayed prompt are still prompts
   const relay = historyItems([{ id: 'm7', role: 'user', userType: 'relay', content: 'x' }])[0];
   assert.equal(relay.kind, 'user');
-  assert.equal(relay.relayed, true);
+  assert.equal(userLayout(relay).relayed, true);
 });
 
 // A tool row that points at another room shows a name, never a raw id: the
@@ -987,4 +995,24 @@ test('snapshot steer parts keep relay provenance', () => {
   }]);
   assert.equal(t.segments[0].userType, 'relay');
   assert.equal(t.segments[0].relay.label, 'bobcat');
+});
+
+// A lead's update and a chat message steered in arrive with their records on
+// the frame and in the snapshot, the same ones history keeps; a later chunk
+// never replaces what the first one said.
+test('steer frames and snapshots keep handoff and chat provenance', () => {
+  const t = turn();
+  applyFrame(t, frame('turn.steer', { inputId: 'm_up', text: 'stop at ', final: false, userType: 'relay', handoff: { kind: 'update' } }, 0));
+  applyFrame(t, frame('turn.steer', { inputId: 'm_up', text: 'the API', final: true }, 1));
+  applyFrame(t, frame('turn.steer', { text: 'yes', final: true, chat: { channel: 'whatsapp', sender: '', owner: true, quote: 'ship?', lost: 0 } }, 2));
+  const [up, chat] = t.segments;
+  assert.equal(up.text, 'stop at the API');
+  assert.deepEqual(up.handoff, { kind: 'update' });
+  assert.equal(userLayout(up).editable, false);
+  assert.equal(chat.chat.quote, 'ship?');
+  assert.equal(userLayout(chat).editable, true);
+
+  const s = turn();
+  snapshotSegments(s, [{ kind: 'steer', inputId: 'i1', text: 'brief', final: true, userType: 'relay', handoff: { kind: 'next' } }]);
+  assert.deepEqual(s.segments[0].handoff, { kind: 'next' });
 });

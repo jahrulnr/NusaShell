@@ -28,6 +28,10 @@ export function userMarked(nonce = '') {
   const ns = nonce ? ` ${NONCE_ATTR}="${esc(nonce)}"` : '';
   const profile = new Marked({ gfm: true, breaks: true });
   profile.use({
+    // Typed text is never markup: "<projek>" in "~/.memory/<projek>/" or a
+    // pasted "<lead_handoff>" stays on screen as typed, instead of becoming an
+    // element the sanitizer then drops with everything it seemed to wrap.
+    tokenizer: literalTags(() => false),
     renderer: {
       code({ text, lang }) {
         const language = (lang || '').trim().split(/\s+/)[0].toLowerCase();
@@ -44,6 +48,24 @@ export function userMarked(nonce = '') {
 }
 
 export const markedUser = userMarked();
+
+// TAG_NAME reads the element name a raw HTML token would open or close; a
+// comment, declaration, or processing instruction has none.
+const TAG_NAME = /^ {0,3}<\/?([a-zA-Z][\w-]*)/;
+
+// literalTags is the tokenizer override that decides which raw HTML a profile
+// takes as markup: an element allow(name) refuses is not HTML at all, so it
+// lexes as ordinary text and the renderer escapes it — the reader sees the
+// tag as written. Anything without an element name is left to the default
+// tokenizer (and the sanitizer).
+export function literalTags(allow) {
+  const take = (src) => {
+    const name = TAG_NAME.exec(src)?.[1];
+    if (!name) return false;
+    return allow(name.toLowerCase()) ? false : undefined;
+  };
+  return { html: take, tag: take };
+}
 
 // lexUser is the lexing step of the owner profile. A lexer that throws is the
 // last resort: the whole text becomes one plain paragraph. That failure has to

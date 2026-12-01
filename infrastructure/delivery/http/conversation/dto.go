@@ -340,6 +340,15 @@ type messageDTO struct {
 	// source, severity, incident key and title. A client draws the event card
 	// from these fields, never from the body text.
 	Event *eventDTO `json:"event,omitempty"`
+	// Handoff is a fusion lead's brief on a sidekick line, beside userType
+	// ("relay"): kind is "first", "next", or "update". Content is the brief
+	// alone; the frame a model reads around it is never stored.
+	Handoff *handoffDTO `json:"handoff,omitempty"`
+	// Chat is the linked chat that delivered the line: channel, the group
+	// sender's name, whether the channel recognized the owner, the message
+	// it replies to, and how many attached files did not arrive. Content is
+	// what the sender typed.
+	Chat *chatDTO `json:"chat,omitempty"`
 	// BindingFallback is the durable routing record of a system notice.
 	// Clients render the notice from this record, not by parsing content.
 	BindingFallback *valueobject.BindingFallbackNotice `json:"bindingFallback,omitempty"`
@@ -400,6 +409,12 @@ func toMessage(m entity.Message) messageDTO {
 		}
 		if e := m.Event(); e.Set() {
 			out.Event = &eventDTO{Key: e.Key, Source: e.Source, Severity: e.Severity.String(), Title: e.Title}
+		}
+		if h := m.Handoff(); h.Set() {
+			out.Handoff = &handoffDTO{Kind: h.Kind.String()}
+		}
+		if c := m.Chat(); c.Set() {
+			out.Chat = &chatDTO{Channel: c.Channel, Sender: c.Sender, Owner: c.Owner, Quote: c.Quote, Lost: c.Lost}
 		}
 		if f, ok := m.BindingFallback(); ok {
 			out.BindingFallback = &f
@@ -470,6 +485,20 @@ type relayDTO struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 	Title string `json:"title"`
+}
+
+// handoffDTO is a fusion lead's brief's provenance.
+type handoffDTO struct {
+	Kind string `json:"kind"`
+}
+
+// chatDTO is a linked chat's provenance. sender is "" in a private chat.
+type chatDTO struct {
+	Channel string `json:"channel"`
+	Sender  string `json:"sender"`
+	Owner   bool   `json:"owner"`
+	Quote   string `json:"quote"`
+	Lost    int    `json:"lost"`
 }
 
 // eventDTO is a system event's provenance. Every field is a string; severity

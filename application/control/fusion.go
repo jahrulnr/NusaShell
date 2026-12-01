@@ -109,7 +109,7 @@ func (a *App) Sidekick(ctx context.Context, self string, in HandoffInput) (resul
 		if n := len(a.rooms.PendingApprovals(side.ID)); n > 0 {
 			return nil, apperror.New(409, "the sidekick waits on a permission answer from the owner", nil)
 		}
-		_, err = a.queueHandoff(ctx, side, "This is your next handoff from the lead. You continue from your previous context.\n\n<lead_handoff>\n"+brief+"\n</lead_handoff>", nil)
+		_, err = a.queueHandoff(ctx, side, brief, enum.HandoffNext, nil)
 		delivery = "continued"
 	}
 	target = side.ID
@@ -129,7 +129,8 @@ func (a *App) Sidekick(ctx context.Context, self string, in HandoffInput) (resul
 
 // openSidekick opens the sidekick room on its first handoff: the fusion's
 // sidekick runtime, the lead's project and folders, and no relay header —
-// the brief is the sidekick's task, not another thread's data.
+// the brief is the sidekick's task, not another thread's data. The line keeps
+// the brief alone; its handoff record frames it for the model.
 func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *aggregate.Fusion, brief string) (drepo.ConversationInfo, error) {
 	title := lead.Title
 	if title == "" {
@@ -138,6 +139,7 @@ func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *
 	opts := appjob.SendOptions{
 		Title:       "Sidekick · " + title,
 		Origin:      valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
+		Handoff:     &valueobject.Handoff{Kind: enum.HandoffFirst},
 		SidekickOf:  lead.ID,
 		Project:     lead.ProjectID,
 		Workspace:   lead.Workspace,
@@ -154,36 +156,35 @@ func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *
 	if err != nil {
 		return drepo.ConversationInfo{}, err
 	}
-	text := "This is your first handoff from the lead. Work it to completion, then end your final message with a concise report of what you did, the evidence (diffs, test output, paths), and anything you need from the lead.\n\n<lead_handoff>\n" + brief + "\n</lead_handoff>"
-	done := a.start(conv.ID(), provider, model, text, opts)
+	done := a.start(conv.ID(), provider, model, brief, opts)
 	return a.awaitAdmission(ctx, conv.ID(), done)
 }
 
 // updateSidekick folds a brief into the sidekick's running work. A turn that
 // ended in between takes it as its next handoff instead.
 func (a *App) updateSidekick(ctx context.Context, side drepo.ConversationInfo, brief string) (string, error) {
-	text := "The lead sent an update for the handoff you are working on. Fold it in and continue (or wind down, if that is what it asks):\n\n<lead_update>\n" + brief + "\n</lead_update>"
 	if a.steers != nil {
-		taken, record, err := a.steers.SteerInput(ctx, side.ID, valueobject.UserInput{Text: text})
+		taken, record, err := a.steers.SteerInput(ctx, side.ID, valueobject.UserInput{Text: brief, Handoff: &valueobject.Handoff{Kind: enum.HandoffUpdate}})
 		if err != nil {
 			return "", err
 		}
 		if taken {
 			return "update", nil
 		}
-		return a.queueHandoff(ctx, side, text, record)
+		return a.queueHandoff(ctx, side, brief, enum.HandoffUpdate, record)
 	}
-	return a.queueHandoff(ctx, side, text, nil)
+	return a.queueHandoff(ctx, side, brief, enum.HandoffUpdate, nil)
 }
 
-// queueHandoff starts the sidekick's next turn on text through its queue,
-// so it keeps arrival order behind anything already waiting there.
-func (a *App) queueHandoff(ctx context.Context, side drepo.ConversationInfo, text string, accepted *entity.Message) (string, error) {
+// queueHandoff starts the sidekick's next turn on the brief through its
+// queue, so it keeps arrival order behind anything already waiting there.
+func (a *App) queueHandoff(ctx context.Context, side drepo.ConversationInfo, brief string, kind enum.HandoffKind, accepted *entity.Message) (string, error) {
 	if a.queue == nil {
 		return "", apperror.New(503, "thread delivery is unavailable in this build", nil)
 	}
-	position, err := a.queue.Enqueue(ctx, side.ID, "", "", text, nil, appjob.SendOptions{
+	position, err := a.queue.Enqueue(ctx, side.ID, "", "", brief, nil, appjob.SendOptions{
 		Origin:         valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
+		Handoff:        &valueobject.Handoff{Kind: kind},
 		AcceptedRecord: accepted,
 	})
 	if err != nil {

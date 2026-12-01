@@ -46,6 +46,7 @@ function blankRoom(key, id) {
   return {
     key, id,
     info: null, infoStatus: id ? 'loading' : 'ready', infoError: null,
+    sidekick: null,
     messages: [], hist: { status: id ? 'loading' : 'ready', error: null, start: 0, total: 0, more: false },
     live: null, pendingOpen: null, settling: false,
     failed: null, queue: [], steers: [],
@@ -2132,6 +2133,15 @@ function onResync(f) {
 
 function onActivity(f) {
   refreshConversationsSoon();
+  // A sidekick's turn moving changes its lead's tray. The sidekick is often a
+  // room this tab never opened, so its lead is found by the id it names; a
+  // lead whose first handoff is opening the sidekick right now does not name
+  // it yet, and reads its own record again to learn it.
+  for (const lead of Object.values(state.rooms)) {
+    if (!lead.info?.fusionId || lead.id === f.conversationId) continue;
+    if (lead.info.sidekickId === f.conversationId) loadSidekick(lead);
+    else if (!lead.info.sidekickId && state.route.id === lead.id) loadInfo(lead, { force: true });
+  }
   const r = state.rooms[f.conversationId];
   if (!r) return;
   const p = f.payload || {};
@@ -2301,6 +2311,41 @@ export function resumeQueue(r) {
   else {
     r.queue.unshift(next);
     r.held = true;
+  }
+}
+
+// ---------- fusion sidekick ----------
+
+// sidekickState is what a lead's tray says about its sidekick, read from the
+// sidekick room's own record: working while a turn runs there, how many
+// handoffs wait behind it, stopped when its last turn was interrupted, idle
+// otherwise. An unread record says nothing yet.
+export function sidekickState(info) {
+  if (!info) return { word: '', tone: 'faint' };
+  if (info.turnActive || info.activeTurnId) return { word: 'Working', tone: 'accent', busy: true };
+  if (info.waiting > 0) return { word: `${info.waiting} waiting`, tone: 'muted' };
+  if (info.lifecycle === 'interrupted') return { word: 'Stopped', tone: 'warn' };
+  return { word: 'Idle', tone: 'faint' };
+}
+
+// loadSidekick reads the lead's sidekick record for its tray. A need that
+// lands mid-read is answered by one more read, never by the older answer.
+export async function loadSidekick(r) {
+  if (r.sidekickFlight) { r.sidekickAgain = true; return; }
+  r.sidekickFlight = true;
+  try {
+    do {
+      r.sidekickAgain = false;
+      const id = r.info?.sidekickId;
+      if (!id) break;
+      try {
+        const info = await api.conversation(id);
+        if (r.info?.sidekickId === id) r.sidekick = info;
+      } catch { /* the row keeps what it last knew */ }
+      emit();
+    } while (r.sidekickAgain);
+  } finally {
+    r.sidekickFlight = false;
   }
 }
 

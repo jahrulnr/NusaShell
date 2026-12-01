@@ -164,10 +164,8 @@ func (t *turnSink) release(input valueobject.UserInput, record *entity.Message, 
 		})
 		if record != nil {
 			t.emit(event.NewSteerRecordEvent(*record))
-		} else if input.InputID != "" {
-			t.emit(event.NewRecordedSteerEvent(input.Text, input.InputID, input.Attachments...))
 		} else {
-			t.emit(event.NewSteerEvent(input.Text, input.Attachments...))
+			t.emit(event.NewInputSteerEvent(input))
 		}
 	}
 	held := t.held

@@ -3,7 +3,7 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, splitReplyQuote, turnEnds, turnSeconds, isQuietReply, foldHeartbeats } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEnds, turnSeconds, isQuietReply, foldHeartbeats } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
@@ -81,27 +81,41 @@ function UserMarkdown({ text, refs, room }) {
   return html`<div ref=${ref} class="md" data-quote="" onClick=${onMarkdownClick}></div>`;
 }
 
-// RelayHead shows who sent a prompt that came from another thread, drawn
-// from the provenance the server stored — the body it heads is only what
-// the sender wrote — and opens that thread.
-function RelayHead({ relay }) {
-  const name = relayName(relay);
+// OriginHead heads a prompt that is not the owner's own words: who sent it,
+// drawn from the provenance record the server stored — the body it heads is
+// only what the sender wrote — and, when that thread is known, a link to it.
+// data-relay-head marks the block's own head: what the message carried is
+// drawn under it, and the layout check reads the DOM order from here.
+function OriginHead({ icon, eyebrow, name, detail, href, hrefTitle }) {
   const inner = html`
-    <span class="flex items-center justify-center size-8 rounded-xl bg-accent/15 text-accent"><${Icon} name="bot" size=${16} /></span>
+    <span class="flex items-center justify-center size-8 shrink-0 rounded-xl bg-accent/15 text-accent"><${Icon} name=${icon} size=${16} /></span>
     <span class="min-w-0 flex-1 leading-tight">
-      <span class="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-accent">Relayed</span>
+      <span class="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-accent">${eyebrow}</span>
       <span class="flex items-baseline gap-1.5 min-w-0 text-[13px] mt-0.5">
-        <span class="font-medium text-fg">${name}</span>
-        ${relay.label && relay.title && html`<span class="text-muted truncate">${relay.title}</span>`}
+        <span class="font-medium text-fg shrink-0">${name}</span>
+        ${detail && html`<span class="text-muted truncate">${detail}</span>`}
       </span>
     </span>
-    ${relay.id && html`<${Icon} name="link" size=${14} class="text-faint group-hover/relay:text-accent transition-colors" />`}`;
+    ${href && html`<${Icon} name="link" size=${14} class="shrink-0 text-faint group-hover/relay:text-accent transition-colors" />`}`;
   const cls = 'group/relay flex items-center gap-2.5 px-3 py-2 bg-accent/[0.06] border-b border-accent/20';
-  // data-relay-head marks the block's own head: what the message carried is
-  // drawn under it, and the layout check reads the DOM order from here.
-  return relay.id
-    ? html`<a data-relay-head href=${'#/c/' + encodeURIComponent(relay.id)} title="Open the thread that sent this" class=${cx(cls, 'hover:bg-accent/10 transition-colors')}>${inner}</a>`
+  return href
+    ? html`<a data-relay-head href=${href} title=${hrefTitle} class=${cx(cls, 'hover:bg-accent/10 transition-colors')}>${inner}</a>`
     : html`<div data-relay-head class=${cls}>${inner}</div>`;
+}
+
+// RelayHead is a prompt another thread sent: its name, and its title beside
+// the handle when it had both.
+function RelayHead({ relay }) {
+  return html`<${OriginHead} icon="bot" eyebrow="Relayed" name=${relayName(relay)} detail=${relay.label && relay.title ? relay.title : ''}
+    href=${relay.id ? '#/c/' + encodeURIComponent(relay.id) : ''} hrefTitle="Open the thread that sent this" />`;
+}
+
+// HandoffHead is a brief this sidekick's fusion lead handed over — the first,
+// a next one, or an update to work still running — and opens the lead.
+function HandoffHead({ room, handoff }) {
+  const lead = room?.info?.sidekickOf || '';
+  return html`<${OriginHead} icon="link" eyebrow="Fusion lead" name=${handoffTitle(handoff)}
+    href=${lead ? '#/c/' + encodeURIComponent(lead) : ''} hrefTitle="Open the lead" />`;
 }
 
 // clockTime is a message's wall-clock time, "" when it has none (a live
@@ -245,13 +259,18 @@ function Annotations({ list }) {
   </div>`;
 }
 
-function UserMessage({ room, msg, text, refs, files, annotations, recording, pending, steer, relayed }) {
+// UserMessage draws one prompt: the owner's own words as a right-hand bubble,
+// or another thread's — a relay, the fusion lead's brief — as a block headed
+// by who sent it. origin is the provenance the line carries (lib/turn.js
+// provenance): the head, the chat line, and the quote are drawn from it, and
+// the text is always the sender's words alone, rendered literally.
+function UserMessage({ room, msg, text, refs, files, annotations, recording, pending, steer, origin = {} }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text);
   // Where this message's uploads belong, and whether it is the owner's to
   // rewrite: the server marks a prompt from another thread (userType 'relay'),
   // and lib/turn.js says what that means for the layout.
-  const layout = userLayout(relayed);
+  const layout = userLayout(origin);
   const own = layout.extras === 'own';
   // A steered input is not a prompt the owner can rewrite either: it was
   // folded into the turn that already consumed it, and the bubble drawn from
@@ -277,45 +296,53 @@ function UserMessage({ room, msg, text, refs, files, annotations, recording, pen
       </div>
     </div>`;
   }
-  // A prompt from another thread leads with who sent it — the provenance
-  // the server stored, not anything read back out of the text — and a chat
-  // reply with what it answers; show the head as a card or a quote and the
-  // rest as the message, its selections moved to match. A steer is owner
-  // input too — the same text the composer sends mid-turn — so it renders
-  // through this same bubble, marked as steered.
-  const relay = layout.relayed ? msg?.relay || null : null;
-  const reply = relay ? null : splitReplyQuote(text);
-  const cut = reply?.head || 0;
-  const shown = text.slice(cut);
-  const stored = referencesFromStored(text, refs || msg?.references);
-  const shownRefs = cut ? stored.filter((r) => r.start >= cut).map((r) => ({ ...r, start: r.start - cut, end: r.end - cut })) : stored;
+  // Another thread's prompt is a block headed by its sender: a relay names
+  // the thread, the lead's brief says which handoff it is. A chat message is
+  // the owner's bubble with a line naming who wrote it and where, and the
+  // message it answers quoted inside — all from the chat record.
+  const relay = layout.relayed ? origin.relay || null : null;
+  const handoff = layout.relayed && !relay ? origin.handoff || null : null;
+  const chat = chatOrigin(origin.chat);
+  const quote = origin.chat?.quote || '';
+  const lost = origin.chat?.lost || 0;
+  const shownRefs = referencesFromStored(text, refs || msg?.references);
   const rec = recording || msg?.recording;
-  // What the message carried, and the note that it was recorded: the owner's
-  // own prompt shows them above its bubble; a prompt from another thread shows
-  // them inside that block, under its head, where they read as its own.
+  // What the message carried, and the note that it was recorded: a bubble
+  // shows them above it; a block from another thread shows them inside, under
+  // its head, where they read as its own.
+  const block = relay || handoff;
   const attList = files ? files.filter((f) => !f.pickId) : msg?.attachments;
   const annList = annotations || (files ? files.filter((f) => f.pickId) : msg?.annotations);
   const hasExtras = !!(attList?.length || annList?.length || rec);
-  const extras = html`<${Attachments} room=${room} list=${attList} start=${!own} />
+  const extras = html`<${Attachments} room=${room} list=${attList} start=${!!block} />
     <${Annotations} list=${annList} />
     ${rec && html`<span class="inline-flex items-center gap-1.5 h-7 pl-2 pr-2.5 rounded-lg border border-line bg-panel text-[11px] text-muted" title=${'Browser recording ' + rec.id}>
       <${Icon} name="video" size=${12} /> Browser recording · ${rec.status || 'unknown'}
     </span>`}`;
   return html`<div class="group flex flex-col items-end gap-1">
-    ${steer && html`<span class="text-[11px] text-faint">steered</span>`}
-    ${own && extras}
-    ${text && relay && html`<div class=${cx('max-w-[85%] min-w-0 sm:min-w-72 rounded-2xl bg-raised border border-accent/25 overflow-hidden break-words', pending && 'opacity-70')}>
-      <${RelayHead} relay=${relay} />
-      ${!own && hasExtras && html`<div class="px-3.5 pt-2 pb-1 flex flex-col items-start gap-1">${extras}</div>`}
-      ${shown && html`<div class="px-3.5 py-2.5"><${Markdown} text=${shown} room=${room} /></div>`}
+    ${(chat || steer) && html`<div data-user-meta class="flex items-center gap-1.5 text-[11px] text-faint">
+      ${chat && html`<span class="inline-flex items-center gap-1" title=${chat.who ? `Sent by ${chat.who === 'You' ? 'you' : chat.who} through ${chat.channel}` : `Arrived through ${chat.channel}`}>
+        <${Icon} name="message" size=${12} />${chat.label}
+      </span>`}
+      ${chat && steer && html`<span aria-hidden="true">·</span>`}
+      ${steer && html`<span title="Sent while the turn was running; it joined that turn">steered</span>`}
     </div>`}
-    ${text && !relay && html`<div class=${cx('max-w-[85%] rounded-2xl bg-raised border border-line px-3.5 py-2 break-words', steer && 'border-dashed', pending && 'opacity-70')}>
-      ${reply && html`<div class=${cx('border-l-2 border-accent/60 pl-2.5 text-[13px] leading-snug', shown && 'mb-2')}>
-        <div class="text-[11px] text-faint">${reply.sender ? reply.sender + ' · ' : ''}In reply to</div>
-        <div class="text-muted line-clamp-3 whitespace-pre-wrap" title=${reply.quote}>${reply.quote}</div>
+    ${!block && extras}
+    ${(text || hasExtras) && block && html`<div class=${cx('max-w-[85%] min-w-0 sm:min-w-72 rounded-2xl bg-raised border border-accent/25 overflow-hidden break-words', steer && 'border-dashed', pending && 'opacity-70')}>
+      ${relay ? html`<${RelayHead} relay=${relay} />` : html`<${HandoffHead} room=${room} handoff=${handoff} />`}
+      ${hasExtras && html`<div class="px-3.5 pt-2 pb-1 flex flex-col items-start gap-1">${extras}</div>`}
+      ${text && html`<div class="px-3.5 py-2.5"><${UserMarkdown} text=${text} refs=${shownRefs} room=${room} /></div>`}
+    </div>`}
+    ${(text || quote) && !block && html`<div class=${cx('max-w-[85%] min-w-0 rounded-2xl bg-raised border border-line px-3.5 py-2 break-words', steer && 'border-dashed', pending && 'opacity-70')}>
+      ${quote && html`<div data-reply-quote class=${cx('border-l-2 border-accent/60 pl-2.5 text-[13px] leading-snug', text && 'mb-2')}>
+        <div class="text-[11px] text-faint">In reply to</div>
+        <div class="text-muted line-clamp-3 whitespace-pre-wrap" title=${quote}>${quote}</div>
       </div>`}
-      ${shown && html`<${UserMarkdown} text=${shown} refs=${shownRefs} room=${room} />`}
+      ${text && html`<${UserMarkdown} text=${text} refs=${shownRefs} room=${room} />`}
     </div>`}
+    ${lost > 0 && html`<span class="inline-flex items-center gap-1 text-[11px] text-faint">
+      <${Icon} name="paperclip" size=${12} />${lost === 1 ? '1 more file' : `${lost} more files`} could not be passed on
+    </span>`}
     <div class="flex gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
       <${CopyButton} text=${text} label="Copy message" />
       ${canEdit && html`<button type="button" title="Edit and regenerate" aria-label="Edit and regenerate" onClick=${() => { setDraft(text); setEditing(true); }}
@@ -629,17 +656,16 @@ export function Transcript({ room, scroller }) {
       // The record of a steer carries the inputId of the command that wrote
       // it, so the row that wins over the journal replay is drawn as what it
       // is — steered, dashed, no edit — with its annotations and uploads.
-      case 'user': return html`<${UserMessage} key=${it.id} room=${r} msg=${it.msg} text=${it.msg.content} steer=${!!it.steerInput} relayed=${!!it.relayed} />`;
-      // A steered input is owner text sent mid-turn — what the composer
-      // wrote, including the head a relay from another thread adds — so it
-      // renders as the same bubble a sent message does, marked steered.
-      // Provenance comes only from the frame (userType/relay), never from
-      // parsing the body; without it the bubble has no head (owner steer).
+      case 'user': return html`<${UserMessage} key=${it.id} room=${r} msg=${it.msg} text=${it.msg.content} steer=${!!it.steerInput} origin=${provenance(it)} />`;
+      // A steered input is a prompt sent mid-turn, so it renders as the same
+      // bubble a sent message does, marked steered. Its provenance comes only
+      // from the frame — the same records the history row carries — never
+      // from parsing the body; without any the bubble is the owner's own.
       case 'event': return html`<${EventCard} key=${it.id} room=${r} event=${it.event} text=${it.msg.content} at=${it.msg.createdAt} />`;
       case 'steer': return it.userType === 'event' && it.event
         ? html`<${EventCard} key=${it.id} room=${r} event=${it.event} text=${it.text} steer />`
         : html`<${UserMessage} key=${it.id} room=${r} text=${it.text} files=${it.attachments} annotations=${it.annotations}
-        steer relayed=${it.userType === 'relay' && !!it.relay} msg=${it.userType === 'relay' && it.relay ? { userType: 'relay', relay: it.relay } : null} />`;
+        steer origin=${provenance(it)} />`;
       case 'note': return html`<details key=${it.id} class="text-[13px] text-muted">
         <summary class="cursor-pointer py-1">Context note</summary>
         <pre class="rawtext mt-1">${it.msg.content}</pre>

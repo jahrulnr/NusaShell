@@ -279,10 +279,7 @@ func steerEvent(e steeringEntry) event.TurnEvent {
 	if e.record != nil {
 		return event.NewSteerRecordEvent(*e.record)
 	}
-	if e.input.InputID != "" {
-		return event.NewRecordedSteerEvent(e.input.Text, e.input.InputID, e.input.Attachments...)
-	}
-	return event.NewSteerEvent(e.input.Text, e.input.Attachments...)
+	return event.NewInputSteerEvent(e.input)
 }
 
 // claim detaches every pending entry oldest-first, flipping each receipt

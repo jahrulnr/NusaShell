@@ -19,11 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Settings → Runtimes is now Providers, Models, and Fusions.** Providers holds two tabs, API providers and ACP agents; the old Agents page is the second tab. Models is split into Text (new threads, chat channels, utility, embedding, vision), Image, Video, and Audio (speech and speech-to-text) tabs, each with its own link (`#/settings/models/<tab>`).
 - A queued message from another thread with no relay head, such as a lead's handoff, is now written to the receiving thread when it is accepted, like a relayed message, and shown as another thread's words that the owner cannot edit.
+- **Who sent a message is a record, not text inside it.** A message from WhatsApp or Telegram is stored as what the sender typed, with a `chat` record beside it (channel, group sender, whether it is the owner, the message it replies to, files that did not arrive); a fusion lead's brief to its sidekick is stored as the brief, with a `handoff` record (`first`, `next`, `update`). The model still reads the owner marker, sender, quote, and handoff wording — rendered from the record each time a request is built — and the web draws them from data: *You · WhatsApp* or *Ana · Telegram* above the bubble, the quoted message inside it, and a *Fusion lead* card on the sidekick's side. A lead's update to running work is the lead's words too, never an editable owner line. Messages and `turn.steer` frames carry the new `chat` and `handoff` fields.
+- **A fusion lead shows its sidekick above the composer.** The sidekick is a row in the same tray as steered and queued messages — *Sidekick @label*, its state (*Working*, *N waiting*, *Stopped*, *Idle*) refreshed whenever the sidekick's turn moves, and *Open* to go to it — instead of only a link in the model picker footer. When the tray holds more than two rows it folds to the first one and a line that counts the rest by kind (*3 more — 1 steered · 2 queued*); one click lists them all. The model's unavailable notice now sits above the tray so the tray stays attached to the composer.
 
 ### Fixed
 
 - ACP Bypass Permissions no longer produces duplicate NusaShell approval cards for writes inside the session folders.
 - A model selected for an ACP thread, such as Devin Fusion, takes precedence over the agent's configured default model.
+- A message shows what was typed: `~/.memory/<projek>/` no longer renders as `~/.memory//`, and a typed tag or pasted HTML is text in the bubble. In a reply, a tag the sanitizer does not keep — `<project>` in a path — shows as written instead of vanishing.
+- A message accepted into a thread's queue — a lead's next handoff, a relayed prompt — is no longer labelled *steered*; only a line folded into a running turn is.
 
 ## [0.1.4] - 2026-11-30
 

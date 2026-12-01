@@ -30,8 +30,7 @@ function RelayHead({ relay }) {
 }
 
 function SteerBubble({ seg }) {
-  const relayed = seg.userType === 'relay' && !!seg.relay;
-  const layout = userLayout(relayed);
+  const layout = userLayout(seg);
   const relay = layout.relayed ? seg.relay : null;
   return html`<div class="group flex flex-col items-end gap-1">
     <span class="text-[11px] text-faint">steered</span>

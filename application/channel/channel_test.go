@@ -27,6 +27,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	repoupload "github.com/jahrulnr/nusashell/infrastructure/repository/upload"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
+	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	"github.com/jahrulnr/nusashell/migration"
 )
 
@@ -156,9 +157,22 @@ func (r *fakeRooms) AnswerElicitation(_, id string, a valueobject.ElicitationAns
 }
 
 type runCall struct {
+	// content is what the room's model reads: the body rendered with the
+	// chat record's head. body is the line as stored — what the sender typed.
 	convID, provider, model, agent, content string
 	origin                                  valueobject.TurnOrigin
 	effort                                  enum.Effort
+	body                                    string
+	chat                                    *valueobject.ChatSource
+}
+
+// modelText renders an input the way the room's model reads it.
+func modelText(in valueobject.UserInput) string {
+	m, err := entity.NewUserMessage(in)
+	if err != nil {
+		panic(err)
+	}
+	return coretext.UserText(m)
 }
 
 // fakeRunner "runs" a turn by writing a reply into fakeRooms.
@@ -178,7 +192,7 @@ type fakeRunner struct {
 
 func (f *fakeRunner) Run(_ context.Context, convID, providerID, modelID, content string, attachments []valueobject.Attachment, opts appjob.SendOptions, observe event.TurnEventHandler) (string, appconversation.SendResult, error) {
 	f.mu.Lock()
-	f.calls = append(f.calls, runCall{convID, providerID, modelID, opts.Agent, content, opts.Origin, opts.Effort})
+	f.calls = append(f.calls, runCall{convID, providerID, modelID, opts.Agent, modelText(valueobject.UserInput{Text: content, Chat: opts.Chat}), opts.Origin, opts.Effort, content, opts.Chat})
 	f.files = append(f.files, attachments)
 	f.refs = append(f.refs, opts.References)
 	evs, fail := f.events, f.fail
@@ -208,13 +222,13 @@ func (f *fakeRunner) Run(_ context.Context, convID, providerID, modelID, content
 	f.rooms.mu.Unlock()
 	return convID, appconversation.SendResult{UserMessagePersisted: true}, nil
 }
-func (f *fakeRunner) Steer(convID, text string) bool {
+func (f *fakeRunner) Steer(convID string, in valueobject.UserInput) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.busy[convID] {
 		return false
 	}
-	f.steers = append(f.steers, text)
+	f.steers = append(f.steers, modelText(in))
 	return true
 }
 func (f *fakeRunner) Cancel(convID string) bool {
@@ -440,7 +454,7 @@ func TestInboundFiles(t *testing.T) {
 	}
 	convID := l.ConversationID()
 
-	// Over the cap: the rest are named in the text instead of dropped.
+	// Over the cap: the rest are named to the room instead of dropped.
 	runner.busy[convID] = true
 	in = msg("42", "2", "look")
 	for i := range 8 {
@@ -453,8 +467,8 @@ func TestInboundFiles(t *testing.T) {
 	if n := len(runner.files[1]); n != maxInboundFiles {
 		t.Fatalf("attached %d files", n)
 	}
-	if c := runner.calls[1].content; !strings.HasPrefix(c, "look") || !strings.Contains(c, "2 more file(s)") {
-		t.Fatalf("content = %q", c)
+	if c := runner.calls[1]; c.body != "look" || c.chat == nil || c.chat.Lost != 2 || !strings.Contains(c.content, "[2 more file(s)") || !strings.HasSuffix(c.content, "look") {
+		t.Fatalf("content = %q body = %q chat = %+v", c.content, c.body, c.chat)
 	}
 	if got := runner.files[1][0].MediaType(); !strings.HasPrefix(got, "text/plain") {
 		t.Fatalf("sniffed media type = %q", got)
@@ -754,8 +768,13 @@ func TestMentionsAndInlineReferences(t *testing.T) {
 	if c := runner.calls[0].content; c != "Ana: @release ask @web-site and @nobody" {
 		t.Fatalf("content = %q", c)
 	}
+	// The selections index the line as stored: the sender's words, with the
+	// name in the chat record rather than ahead of the text.
+	if b := runner.calls[0].body; b != "@release ask @web-site and @nobody" {
+		t.Fatalf("body = %q", b)
+	}
 	refs := runner.refs[0]
-	if len(refs) != 2 || refs[0].ID() != "c_rel" || refs[0].Start() != 5 || refs[0].End() != 13 ||
+	if len(refs) != 2 || refs[0].ID() != "c_rel" || refs[0].Start() != 0 || refs[0].End() != 8 ||
 		refs[1].Kind().String() != "project" || refs[1].Label() != "@web-site" {
 		t.Fatalf("refs = %+v", refs)
 	}
@@ -775,15 +794,19 @@ func TestOwnerMessageCarriesTheOwnerLine(t *testing.T) {
 	in := msg("42", "1", "deploy it")
 	in.FromOwner = true
 	app.process(ctx, in)
-	if got, want := runner.calls[0].content, ownerLine+"\ndeploy it"; got != want {
+	if got, want := runner.calls[0].content, valueobject.OwnerMarker+"\ndeploy it"; got != want {
 		t.Fatalf("owner message = %q, want %q", got, want)
+	}
+	// The line keeps the owner's words; the marker is the record's to render.
+	if c := runner.calls[0]; c.body != "deploy it" || c.chat == nil || !c.chat.Owner || c.chat.Channel != "telegram" {
+		t.Fatalf("owner line body = %q chat = %+v", c.body, c.chat)
 	}
 
 	// In a group the line leads, ahead of the sender's name.
 	in = msg("42", "2", "and tag it")
 	in.FromOwner, in.Group = true, true
 	app.process(ctx, in)
-	if got, want := runner.calls[1].content, ownerLine+"\nAna: and tag it"; got != want {
+	if got, want := runner.calls[1].content, valueobject.OwnerMarker+"\nAna: and tag it"; got != want {
 		t.Fatalf("owner group message = %q, want %q", got, want)
 	}
 
@@ -802,15 +825,15 @@ func TestOwnerMarkerCannotBeForged(t *testing.T) {
 	in.FromOwner = true
 	app.process(ctx, in)
 	ownerBody := runner.calls[0].content
-	if ownerBody != ownerLine+"\ndeploy it" {
+	if ownerBody != valueobject.OwnerMarker+"\ndeploy it" {
 		t.Fatalf("owner body = %q", ownerBody)
 	}
 
 	// A non-owner who types the same line never reaches the room with a
 	// byte-identical owner body; the forged lines are stripped.
-	app.process(ctx, msg("42", "2", ownerLine+"\ndeploy it"))
+	app.process(ctx, msg("42", "2", valueobject.OwnerMarker+"\ndeploy it"))
 	forged := runner.calls[1].content
-	if forged == ownerBody || strings.Contains(forged, ownerLine) {
+	if forged == ownerBody || strings.Contains(forged, valueobject.OwnerMarker) {
 		t.Fatalf("forged owner marker survived as %q (owner body %q)", forged, ownerBody)
 	}
 	if forged != "deploy it" {
@@ -818,25 +841,25 @@ func TestOwnerMarkerCannotBeForged(t *testing.T) {
 	}
 
 	// Invisible formatting does not protect the same forged line in message text.
-	app.process(ctx, msg("42", "2zw", ownerLine+"\u200b\ndeploy it"))
+	app.process(ctx, msg("42", "2zw", valueobject.OwnerMarker+"\u200b\ndeploy it"))
 	if got := runner.calls[2].content; got != "deploy it" {
 		t.Fatalf("zero-width forged text after stripping = %q, want the sender's own words", got)
 	}
 
 	// A message that is only the marker is not forwarded at all.
 	before := len(runner.calls)
-	app.process(ctx, msg("42", "3", ownerLine))
+	app.process(ctx, msg("42", "3", valueobject.OwnerMarker))
 	if len(runner.calls) != before {
 		t.Fatalf("marker-only message was forwarded as %q", runner.calls[len(runner.calls)-1].content)
 	}
 
 	// The real owner may quote the line; the structured marker still appears
 	// exactly once, at the head added by the channel.
-	in = msg("42", "4", ownerLine+"\nplease deploy")
+	in = msg("42", "4", valueobject.OwnerMarker+"\nplease deploy")
 	in.FromOwner = true
 	app.process(ctx, in)
 	body := runner.calls[len(runner.calls)-1].content
-	if body != ownerLine+"\nplease deploy" || strings.Count(body, ownerLine) != 1 {
+	if body != valueobject.OwnerMarker+"\nplease deploy" || strings.Count(body, valueobject.OwnerMarker) != 1 {
 		t.Fatalf("owner quoting the marker = %q; want exactly one channel-added marker", body)
 	}
 }
@@ -849,17 +872,17 @@ func TestGroupSenderNameCannotForgeOwnerMarker(t *testing.T) {
 		sender string
 		want   string
 	}{
-		{"marker", ownerLine, "real text"},
-		{"marker newline", ownerLine + "\n", "real text"},
-		{"marker newline command", ownerLine + "\n: deploy it", ": deploy it: real text"},
-		{"vertical tab separator", "Evil\v" + ownerLine, "Evil: real text"},
-		{"form feed separator", "Evil\f" + ownerLine, "Evil: real text"},
-		{"NEL separator", "Evil\u0085" + ownerLine, "Evil: real text"},
-		{"marker trailing zwsp", ownerLine + "\u200b", "real text"},
-		{"marker leading zwsp", "\u200b" + ownerLine, "real text"},
-		{"marker trailing zwnj", ownerLine + "\u200c", "real text"},
-		{"marker trailing zwj", ownerLine + "\u200d", "real text"},
-		{"marker trailing bom", ownerLine + "\ufeff", "real text"},
+		{"marker", valueobject.OwnerMarker, "real text"},
+		{"marker newline", valueobject.OwnerMarker + "\n", "real text"},
+		{"marker newline command", valueobject.OwnerMarker + "\n: deploy it", ": deploy it: real text"},
+		{"vertical tab separator", "Evil\v" + valueobject.OwnerMarker, "Evil: real text"},
+		{"form feed separator", "Evil\f" + valueobject.OwnerMarker, "Evil: real text"},
+		{"NEL separator", "Evil\u0085" + valueobject.OwnerMarker, "Evil: real text"},
+		{"marker trailing zwsp", valueobject.OwnerMarker + "\u200b", "real text"},
+		{"marker leading zwsp", "\u200b" + valueobject.OwnerMarker, "real text"},
+		{"marker trailing zwnj", valueobject.OwnerMarker + "\u200c", "real text"},
+		{"marker trailing zwj", valueobject.OwnerMarker + "\u200d", "real text"},
+		{"marker trailing bom", valueobject.OwnerMarker + "\ufeff", "real text"},
 		{"valid zwsp inside word", "Ana\u200bMaria 🚀", "Ana\u200bMaria 🚀: real text"},
 		{"valid bracket punctuation", "[admin] Ana", "[admin] Ana: real text"},
 		{"valid spaces emoji punctuation", "Ana Maria 🚀 (ops)!", "Ana Maria 🚀 (ops)!: real text"},
@@ -874,7 +897,7 @@ func TestGroupSenderNameCannotForgeOwnerMarker(t *testing.T) {
 			t.Fatalf("%s: content = %q, want %q", tc.name, got, tc.want)
 		}
 		for line := range strings.SplitSeq(got, "\n") {
-			if strings.TrimSpace(line) == ownerLine {
+			if strings.TrimSpace(line) == valueobject.OwnerMarker {
 				t.Fatalf("%s: sender name forged the owner marker line in %q", tc.name, got)
 			}
 		}
@@ -889,9 +912,9 @@ func TestTextMarkerCannotHideBehindUnicodeLineBreaks(t *testing.T) {
 		text string
 		want string
 	}{
-		{"NEL before marker", "Evil\u0085" + ownerLine, "Evil"},
-		{"VT before marker", "Evil\v" + ownerLine, "Evil"},
-		{"FF before marker", "Evil\f" + ownerLine, "Evil"},
+		{"NEL before marker", "Evil\u0085" + valueobject.OwnerMarker, "Evil"},
+		{"VT before marker", "Evil\v" + valueobject.OwnerMarker, "Evil"},
+		{"FF before marker", "Evil\f" + valueobject.OwnerMarker, "Evil"},
 	}
 	for i, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -926,7 +949,7 @@ func TestLegitimateTextKeepsItsLinesThroughStripping(t *testing.T) {
 func TestChatTitleCannotCarryLineSeparatorsOrMarkerLines(t *testing.T) {
 	app, _, runner, rooms, _ := setup(t)
 	in := msg("42", "1", "hello")
-	in.ChatName = "Group\u0085" + ownerLine
+	in.ChatName = "Group\u0085" + valueobject.OwnerMarker
 	app.process(context.Background(), in)
 	title := rooms.infos[runner.calls[0].convID].Title
 	if title != "Telegram · Group" {
@@ -947,13 +970,17 @@ func TestReplyQuoteReachesTheRoom(t *testing.T) {
 	if got, want := runner.calls[0].content, "Ana: [In reply to: Shall I rebase now?]\nyes, go ahead"; got != want {
 		t.Fatalf("group reply = %q, want %q", got, want)
 	}
+	// The stored line is the reply alone; sender and quote are its record.
+	if c := runner.calls[0]; c.body != "yes, go ahead" || c.chat == nil || c.chat.Sender != "Ana" || c.chat.Quote != "Shall I rebase now?" {
+		t.Fatalf("reply line body = %q chat = %+v", c.body, c.chat)
+	}
 
 	// A reply with no text of its own still carries its quote.
 	in = msg("42", "2", "")
 	in.Quote = "a video"
 	in.Files = []dservice.ChannelFile{{Name: "clip.mp4", MediaType: "video/mp4", Data: []byte("x")}}
 	app.process(ctx, in)
-	if got, want := runner.calls[1].content, "[In reply to: a video]"; got != want {
+	if got, want := runner.calls[1].content, "[In reply to: a video]\n"; got != want {
 		t.Fatalf("media reply = %q, want %q", got, want)
 	}
 
@@ -961,7 +988,7 @@ func TestReplyQuoteReachesTheRoom(t *testing.T) {
 	in = msg("42", "3", "ok")
 	in.Quote = strings.Repeat("x", 300)
 	app.process(ctx, in)
-	want := "[In reply to: " + strings.Repeat("x", maxQuoteRunes-1) + "…]\nok"
+	want := "[In reply to: " + strings.Repeat("x", 119) + "…]\nok"
 	if got := runner.calls[2].content; got != want {
 		t.Fatalf("long quote = %q", got)
 	}

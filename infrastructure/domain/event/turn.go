@@ -30,6 +30,8 @@ type TurnEvent struct {
 	steerUserType    enum.LLMUserType
 	steerRelay       valueobject.Relay
 	steerEvent       valueobject.SystemEvent
+	steerHandoff     valueobject.Handoff
+	steerChat        valueobject.ChatSource
 	// steerRecordID names the history line an accepted prompt already has, when
 	// one exists: the identity that lets a frontend draw the live steer and the
 	// row as one.
@@ -104,6 +106,18 @@ func NewRecordedSteerEvent(text, recordID string, attachments ...valueobject.Att
 	return TurnEvent{kind: enum.TurnEventSteer, delta: text, steerAttachments: attachments, steerRecordID: recordID}
 }
 
+// NewInputSteerEvent reports an input folded into the turn that has no line
+// of its own yet: it names the submitting request when there is one and
+// carries the chat that delivered the input, so the live bubble is drawn from
+// the same provenance history will hold.
+func NewInputSteerEvent(in valueobject.UserInput) TurnEvent {
+	ev := NewRecordedSteerEvent(in.Text, in.InputID, in.Attachments...)
+	if in.Chat != nil {
+		ev.steerChat = *in.Chat
+	}
+	return ev
+}
+
 // NewSteerRecordEvent reports a steering prompt from the user line the room
 // already committed. The record is the source of the text, attachments, and
 // provenance — never a parse of the text — so the live frame is the same
@@ -113,6 +127,8 @@ func NewSteerRecordEvent(record entity.Message) TurnEvent {
 	ev.steerUserType = record.UserType()
 	ev.steerRelay = record.Relay()
 	ev.steerEvent = record.Event()
+	ev.steerHandoff = record.Handoff()
+	ev.steerChat = record.Chat()
 	return ev
 }
 
@@ -202,6 +218,8 @@ func (e TurnEvent) SteerRecordID() string               { return e.steerRecordID
 func (e TurnEvent) SteerUserType() enum.LLMUserType     { return e.steerUserType }
 func (e TurnEvent) SteerRelay() valueobject.Relay       { return e.steerRelay }
 func (e TurnEvent) SteerEvent() valueobject.SystemEvent { return e.steerEvent }
+func (e TurnEvent) SteerHandoff() valueobject.Handoff   { return e.steerHandoff }
+func (e TurnEvent) SteerChat() valueobject.ChatSource   { return e.steerChat }
 func (e TurnEvent) ToolCall() entity.ToolCall           { return e.toolCall }
 func (e TurnEvent) ToolFailed() bool                    { return e.toolFailed }
 func (e TurnEvent) FinishReason() enum.FinishReason     { return e.finishReason }

@@ -5357,9 +5357,13 @@ components:
               description: The sender''s title at write time, else empty. A client falls back to the id when empty.
         event:
           $ref: "#/components/schemas/SystemEvent"
+        handoff:
+          $ref: "#/components/schemas/Handoff"
+        chat:
+          $ref: "#/components/schemas/ChatSource"
         inputId:
           type: string
-          description: 'Present on a user message a steer wrote: the `turn.steer` requestId that submitted it. A reloaded history can match the line against the live steering bubble the turn journal replays, so one submission renders once. Absent on every other message — an ordinary send or an edit carries none.'
+          description: 'Present on a user message a running turn folded mid-turn — a steer: the `turn.steer` requestId that submitted it, or, for a line written at acceptance (a relay, a lead''s update, an urgent system event), the line''s own id, which the live `turn.steer` frame names. A reloaded history matches the line against the live steering bubble the turn journal replays, so one submission renders once, and a client draws the line as steered. Absent on every other message — an ordinary send, an edit, and a line accepted into the queue (the prompt of its own turn) carry none.'
         finishReason:
           type: string
           enum: [stop, tool_calls, length, content_filter, interrupted]
@@ -5406,6 +5410,29 @@ components:
             id: { type: string }
             status: { type: string }
         createdAt: { type: string, format: date-time }
+      additionalProperties: false
+
+    Handoff:
+      type: object
+      description: 'Present beside `userType: "relay"` on a sidekick''s line: the brief its fusion lead handed over. `content` is the brief alone — the frame a model reads around it (the handoff wording and its `<lead_handoff>`/`<lead_update>` tags) is assembled at request time and never stored or served.'
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [first, next, update]
+          description: '`first` opened the sidekick''s work, `next` continues it after a report, `update` was folded into work still running.'
+      additionalProperties: false
+
+    ChatSource:
+      type: object
+      description: 'Present on a user message a linked chat delivered. `content` is what the sender typed; the owner marker, sender name, and reply quote a model reads are assembled from this record at request time and never stored in `content` — a client draws them from these fields, never by parsing the message.'
+      required: [channel, sender, owner, quote, lost]
+      properties:
+        channel: { type: string, description: 'The channel that delivered it — `whatsapp` or `telegram`.' }
+        sender: { type: string, description: The sender's display name in a group; empty in a private chat. }
+        owner: { type: boolean, description: 'The channel recognized the owner as the sender (`ownerNumber` / `ownerUserId`). A hint, not authentication.' }
+        quote: { type: string, description: 'The message this one replies to, on one line, at most 120 runes; empty when it replies to nothing.' }
+        lost: { type: integer, description: Files the sender attached that could not be passed on. }
       additionalProperties: false
 
     MessagePart:

@@ -1361,9 +1361,14 @@ func (r *Runtime) Steer(ctx context.Context, conversationID string, input valueo
 		return false
 	}
 	caps := s.proc.client.Capabilities()
+	// The agent reads the input as the line it is or will be: a committed
+	// record, else the message the input makes — either way rendered through
+	// the one conversion, so a chat's head reaches it mid-turn too.
 	promptInput := input
 	if record != nil {
 		promptInput = inputForAgent(*record)
+	} else if m, err := entity.NewUserMessage(input); err == nil {
+		promptInput = inputForAgent(m)
 	}
 	blocks := r.userBlocks(ctx, promptInput, t.workspace, s)
 	switch {

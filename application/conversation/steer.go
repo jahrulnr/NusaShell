@@ -142,7 +142,7 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 	var record *entity.Message
 	if in.Recorded() {
 		var err error
-		record, err = app.persistAcceptedLine(ctx, convID, in)
+		record, err = app.persistAcceptedLine(ctx, convID, in, true)
 		if err != nil {
 			return false, nil, nil, err
 		}
@@ -179,12 +179,17 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 }
 
 // persistAcceptedLine is the room's one writer of a recorded input's
-// provenance: one relay-typed user message carrying relay{id,label,title}, one
-// event-typed message carrying the system event, or — for another thread's
-// words that carry no relay head, a fusion lead's handoff — one relay-typed
-// message with no relay. Delivery paths decide when the input runs; they never
-// decide whether this line exists.
-func (app *ConversationApp) persistAcceptedLine(ctx context.Context, convID string, in valueobject.UserInput) (*entity.Message, error) {
+// provenance: one relay-typed user message carrying relay{id,label,title} — or
+// the lead's handoff, or neither for another thread's words that carry no
+// head — or one event-typed message carrying the system event. Delivery paths
+// decide when the input runs; they never decide whether this line exists.
+//
+// steer says the line is written for a running turn to fold: it then carries
+// its own id as inputId, the identity the live steer frame names, so a
+// frontend pairs the two and draws one bubble — and draws it as steered. A
+// line accepted into the queue is a turn's prompt, never a steer, and carries
+// none.
+func (app *ConversationApp) persistAcceptedLine(ctx context.Context, convID string, in valueobject.UserInput, steer bool) (*entity.Message, error) {
 	msg, err := entity.NewUserMessage(in)
 	if err != nil {
 		return nil, apperror.New(400, "invalid recorded message", err)
@@ -199,9 +204,9 @@ func (app *ConversationApp) persistAcceptedLine(ctx context.Context, convID stri
 	default:
 		msg.SetUserType(enum.LLMUserTypeRelay)
 	}
-	// The line's own id is the identity the live steer event names: a frontend
-	// pairs them and draws one bubble, never the row plus a second live copy.
-	msg.SetInputID(msg.ID())
+	if steer {
+		msg.SetInputID(msg.ID())
+	}
 	if _, err := app.depsSnapshot().Convs.AppendMessage(context.WithoutCancel(ctx), convID, msg); err != nil {
 		return nil, apperror.New(500, "could not record the accepted message", err)
 	}
@@ -215,6 +220,7 @@ func (app *ConversationApp) NextTurn(convID string, in valueobject.UserInput, or
 	_, err := app.Enqueue(context.Background(), convID, "", "", in.Text, in.Attachments, appjob.SendOptions{
 		References:  in.References,
 		Annotations: in.Annotations,
+		Chat:        in.Chat,
 		Origin:      origin,
 	})
 	return err
@@ -234,9 +240,10 @@ func (app *ConversationApp) RecallSteer(convID string) (string, bool) {
 	return w.RecallSteer()
 }
 
-// AcceptEvent writes the line of a system event the harness delivers to the
-// room — one event-typed user message carrying the event's record — and
-// answers it, so a turn, steer, or queue can carry that one line.
+// AcceptEvent writes the line of a system event the harness delivers to an
+// idle room — one event-typed user message carrying the event's record — and
+// answers it, so the turn it opens carries that one line. A steered event goes
+// through SteerInput instead.
 func (app *ConversationApp) AcceptEvent(ctx context.Context, convID, body string, ev valueobject.SystemEvent) (*entity.Message, error) {
-	return app.persistAcceptedLine(ctx, convID, valueobject.UserInput{Text: body, Event: &ev})
+	return app.persistAcceptedLine(ctx, convID, valueobject.UserInput{Text: body, Event: &ev}, false)
 }

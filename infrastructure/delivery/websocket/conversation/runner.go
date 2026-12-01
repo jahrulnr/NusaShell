@@ -89,12 +89,12 @@ func (h *Hub) Run(ctx context.Context, convID, providerID, modelID, content stri
 	return convID, res.receipt, res.err
 }
 
-// Steer hands text to the room's running send turn, folded at its next safe
-// point. It reports false when no such turn runs. The input goes to the worker
+// Steer hands an input to the room's running send turn, folded at its next
+// safe point. It reports false when no such turn runs. The input goes to the worker
 // that owns the turn — the hub keeps no mailbox — and a server caller does not
 // choose between steering and queueing: the running turn's position decides,
 // and text it never reaches becomes the next turn.
-func (h *Hub) Steer(convID, text string) bool {
+func (h *Hub) Steer(convID string, in valueobject.UserInput) bool {
 	h.mu.Lock()
 	live := false
 	for _, t := range h.turns {
@@ -110,7 +110,7 @@ func (h *Hub) Steer(convID, text string) bool {
 	}
 	// Forward outside the lock: the callback reaches into the application, and
 	// the fold it feeds re-enters the hub through the turn's event stream.
-	receipt, ok := steerJob(convID, "", valueobject.UserInput{Text: text})
+	receipt, ok := steerJob(convID, "", in)
 	return ok && receipt != nil
 }
 

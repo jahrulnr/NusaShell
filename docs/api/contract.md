@@ -792,16 +792,18 @@ with NusaShell; if that paired account is the owner's own account, the
 messages arrive as `IsFromMe` and are dropped before owner recognition, so
 self-chat is unsupported and there is no warning.
 
-**Owner marker boundary.** `[This message comes from the owner]` means the
-message arrived from the configured owner sender identity (`ownerNumber` or
-`ownerUserId`). The marker is text inside the message body, not
-authentication and not a security boundary: body text can be typed by another
-sender, so clients must use it as a label only, never as proof for a
-security-sensitive decision. Non-owner text that
-copies the marker is neutralized before the body is built; even so, that is
-resistance to the trivial byte-identical forgery, not authentication. A
-structured envelope that carries owner provenance outside the body is
-deliberately deferred; until then the marker is a convenience label only.
+**Owner marker boundary.** The fact that a message arrived from the
+configured owner sender identity (`ownerNumber` or `ownerUserId`) rides the
+stored line as its `chat` record (`chat.owner`), beside the channel, the group
+sender's name, the quoted message, and the count of files that did not arrive;
+`content` is what the sender typed. The model reads
+`[This message comes from the owner]` as the first line of a head rendered
+from that record at request time — the marker is never stored in `content`.
+It is a label for the model, not authentication and not a security boundary:
+non-owner text that copies the marker line is neutralized before the line is
+written, and a group sender's display name is denied the marker shape, but
+that is resistance to the trivial forgery, not proof for a security-sensitive
+decision. Clients draw the owner chip from `chat.owner`, never from the text.
 
 **Admission matrix.** An owner message always passes the sender allowlist;
 in a group, when group policy passes it, it also passes the group allowlist.

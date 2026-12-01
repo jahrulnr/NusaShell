@@ -850,16 +850,21 @@ that submitted it — absent for receipt-free input (the CLI's
 `/steer`). `final` marks the last chunk of one input, so identical
 consecutive inputs render as separate segments, never concatenated.
 
-**Provenance on the fold frame.** When the folded input came from another
-thread, the **first chunk** of that input also carries `userType: "relay"`
-and `relay: { id, label, title }` — the same record the persisted user
-message keeps and history already renders from. Owner steers of this room
-omit both fields. The client draws the live bubble's head from those frame
-fields alone, never from the text body, and the live head must match the
-reloaded history line exactly — no flash of a bare id that later becomes a
-name. Parsing a `[From thread …]` (or any other) prefix out of `text` is
-not a provenance path: that is what made live and history disagree, and it
-is forbidden.
+**Provenance on the fold frame.** The **first chunk** of a folded input
+carries the same provenance records the persisted user message keeps and
+history renders from: `userType` and `relay: { id, label, title }` for a
+prompt another thread sent; `userType: "event"` and `event` for a system
+event; `userType: "relay"` and `handoff: { kind }` for a fusion lead's brief
+to its sidekick; `chat: { channel, sender, owner, quote, lost }` for a message
+a linked chat delivered. An owner steer typed in this room omits them all.
+`text` is always the body alone — the sender's words, the lead's brief —
+never the head or frame a model reads around it. The client draws the live
+bubble's head from those frame fields alone, never from the text body, and the
+live head must match the reloaded history line exactly — no flash of a bare id
+that later becomes a name. Parsing a `[From thread …]`,
+`[This message comes from the owner]`, `<lead_handoff>` (or any other) prefix
+out of `text` is not a provenance path: that is what made live and history
+disagree, and it is forbidden.
 
 ```json
 {

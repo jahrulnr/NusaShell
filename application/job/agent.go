@@ -453,6 +453,8 @@ func joinedInput(entries []steeringEntry) (entity.Message, error) {
 		nextIn.InputID = entries[0].input.InputID
 		nextIn.Relay = entries[0].input.Relay
 		nextIn.Event = entries[0].input.Event
+		nextIn.Handoff = entries[0].input.Handoff
+		nextIn.Chat = entries[0].input.Chat
 	}
 	return entity.NewUserMessage(nextIn)
 }

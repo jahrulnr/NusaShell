@@ -168,7 +168,7 @@ test('a single long JSON line still gets a clip control (character rule)', async
   }
 });
 
-test('subagent report renders markdown: heading, table, code; scripts do not survive', async () => {
+test('subagent report renders markdown: heading, table, code; a script is only text', async () => {
   const report = [
     '## Code Review — pin-first ordering',
     '',
@@ -209,8 +209,11 @@ test('subagent report renders markdown: heading, table, code; scripts do not sur
     assert.ok(md.querySelector('h2'), 'heading rendered');
     assert.ok(md.querySelector('table'), 'GFM table rendered');
     assert.ok(md.querySelector('.codeblock') || md.querySelector('code'), 'code fence rendered');
+    // A tag outside the sanitizer's allowlist is never an element: it shows
+    // as the text the report wrote.
     assert.equal(md.querySelector('script'), null);
-    assert.ok(!String(md.innerHTML || md.textContent).includes('__pwned'));
+    assert.ok(String(md.textContent).includes('<script>window.__pwned=1</script>'), 'the tag shows as written');
+    assert.equal(globalThis.__pwned, undefined);
     assert.ok(expandBtn(host), 'long report still has clip control');
   } finally {
     render(null, host);

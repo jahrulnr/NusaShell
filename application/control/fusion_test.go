@@ -8,6 +8,7 @@ import (
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -71,8 +72,9 @@ func TestFirstHandoffOpensTheSidekickAndReturnsItsReport(t *testing.T) {
 	if r.agent != "codex" || r.model != "gpt-x" || r.opts.SidekickOf != "c_self" || r.project != "p1" {
 		t.Fatalf("sidekick opened as %+v", r)
 	}
-	if !strings.Contains(r.text, "first handoff") || !strings.Contains(r.text, "<lead_handoff>\nadd the endpoint\n</lead_handoff>") {
-		t.Fatalf("first brief = %q", r.text)
+	// The line is the brief alone; its handoff record frames it for the model.
+	if r.text != "add the endpoint" || r.opts.Handoff == nil || r.opts.Handoff.Kind != enum.HandoffFirst {
+		t.Fatalf("first brief = %q handoff = %+v", r.text, r.opts.Handoff)
 	}
 	if r.relay != nil {
 		t.Fatalf("a brief is the sidekick's task, not relayed data: %+v", r.relay)
@@ -96,8 +98,8 @@ func TestLaterHandoffContinuesTheSameSidekick(t *testing.T) {
 	if second.conv != first.conv {
 		t.Fatalf("a second sidekick was opened: %s then %s", first.conv, second.conv)
 	}
-	if !strings.Contains(second.text, "next handoff") || !strings.Contains(second.text, "<lead_handoff>\ntwo\n</lead_handoff>") {
-		t.Fatalf("continuing brief = %q", second.text)
+	if second.text != "two" || second.opts.Handoff == nil || second.opts.Handoff.Kind != enum.HandoffNext {
+		t.Fatalf("continuing brief = %q handoff = %+v", second.text, second.opts.Handoff)
 	}
 	if out["delivery"] != "turn" && out["delivery"] != "continued" {
 		t.Fatalf("delivery = %v", out["delivery"])
@@ -131,7 +133,10 @@ func TestHandoffToABusySidekickIsAnUpdate(t *testing.T) {
 	if out["delivery"] != "update" || out["status"] != "running" {
 		t.Fatalf("out = %v", out)
 	}
-	if len(steers.inputs) != 1 || !strings.Contains(steers.inputs[0].Text, "<lead_update>\nstop at the API\n</lead_update>") {
+	// An update is the lead's words, recorded as its handoff — never folded as
+	// an owner line.
+	if len(steers.inputs) != 1 || steers.inputs[0].Text != "stop at the API" || steers.inputs[0].Handoff == nil ||
+		steers.inputs[0].Handoff.Kind != enum.HandoffUpdate || !steers.inputs[0].Recorded() {
 		t.Fatalf("steered = %+v", steers.inputs)
 	}
 }
