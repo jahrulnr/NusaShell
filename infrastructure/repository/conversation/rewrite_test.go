@@ -9,6 +9,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -52,6 +53,50 @@ func TestRewriteFromActiveTruncates(t *testing.T) {
 	}
 	if info.MessageCount != 2 || info.ActiveCount != 2 || info.SealedSegments != 0 {
 		t.Fatalf("counters after rewrite: %+v", info)
+	}
+}
+
+// The rewritten text invalidates every byte-offset selection from the old
+// text. The stored record must drop them with the content, the same rule the
+// aggregate applies when it rewrites a message.
+func TestRewriteFromClearsReferencesWithOldText(t *testing.T) {
+	repo := newRepo(t)
+	if err := repo.Save(t.Context(), newConv(t, "c1")); err != nil {
+		t.Fatal(err)
+	}
+	text := "open config"
+	ref, err := valueobject.NewReference("file", "/tmp/config", "config", 5, 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := entity.NewUserMessage(valueobject.UserInput{Text: text, References: []valueobject.Reference{ref}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AppendMessage(t.Context(), "c1", msg); err != nil {
+		t.Fatal(err)
+	}
+	appendMsgs(t, repo, "c1", "after")
+	before, err := repo.LoadAt(t.Context(), "c1", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before[0].References()) != 1 {
+		t.Fatalf("the fixture itself lost its reference: %+v", before[0].References())
+	}
+
+	if err := repo.RewriteFrom(t.Context(), "c1", before[0].ID(), "rewritten"); err != nil {
+		t.Fatal(err)
+	}
+	all, err := repo.LoadAt(t.Context(), "c1", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 || all[0].Content() != "rewritten" {
+		t.Fatalf("history after rewrite: %+v", all)
+	}
+	if got := all[0].References(); len(got) != 0 {
+		t.Fatalf("rewrite kept stale references into the old text: %+v", got)
 	}
 }
 

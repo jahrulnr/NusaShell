@@ -14,6 +14,10 @@ import (
 // buffered: the caller reports the refusal instead of losing the input.
 var (
 	ErrMailboxFull = errors.New("steering mailbox full")
+	// ErrMailboxClosed answers a submission after the owning turn stopped
+	// reading the mailbox. Nothing was buffered: the caller falls back to the
+	// room queue instead of losing the input inside a dead turn.
+	ErrMailboxClosed = errors.New("steering mailbox closed")
 	// ErrRelayRecordMissing refuses a relayed input whose accepting room did not
 	// write its provenance line first.
 	ErrRelayRecordMissing = errors.New("relayed input has no acceptance record")
@@ -95,12 +99,16 @@ type steeringEntry struct {
 // optional receipt; the turn loop claims pending entries atomically at
 // inference safe points — after a tool result persisted, before the
 // next provider call — then marks each persisted only once its user
-// line commits. The lock never covers I/O or callbacks: claim is a
-// state flip under the lock, persistence writes and event emission
+// line commits. The owning job seals the mailbox when the turn stops
+// reading it: entries still pending at that moment are rescued onward,
+// and later submissions are refused instead of disappearing into a turn
+// that no longer exists. The lock never covers I/O or callbacks: claim is
+// a state flip under the lock, persistence writes and event emission
 // happen after it releases.
 type SteeringInput struct {
 	mu      sync.Mutex
 	pending []steeringEntry
+	closed  bool
 	// signal wakes a turn that can deliver input as it arrives (an
 	// agent that takes steering mid-turn).
 	signal chan struct{}
@@ -109,18 +117,20 @@ type SteeringInput struct {
 // NewSteeringInput creates an empty mailbox.
 func NewSteeringInput() *SteeringInput { return &SteeringInput{} }
 
-// Available reports whether one more input fits the mailbox right now. It is a
-// preflight for accept paths that must not write before a refusal; SubmitBefore
-// still enforces the same cap atomically.
-func (s *SteeringInput) Available(limit int) bool { return s.available(limit) }
+// Available reports whether the mailbox still takes input and whether one more
+// input fits right now. It is a preflight for accept paths that must not write
+// before a refusal; SubmitBefore still enforces the same decision atomically.
+func (s *SteeringInput) Available(limit int) (open, room bool) { return s.available(limit) }
 
-// available reports whether one more input fits the mailbox right now. It is a
-// preflight for accept paths that must not write before a refusal; SubmitBefore
-// still enforces the same cap atomically.
-func (s *SteeringInput) available(limit int) bool {
+// available is Available's lock-covered body, for jobs that already know their
+// capacity.
+func (s *SteeringInput) available(limit int) (open, room bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return limit <= 0 || len(s.pending) < limit
+	if s.closed {
+		return false, false
+	}
+	return true, limit <= 0 || len(s.pending) < limit
 }
 
 // Submit buffers input — text and its optional selected references,
@@ -143,6 +153,10 @@ func (s *SteeringInput) SubmitBefore(input valueobject.UserInput, limit int, rec
 	}
 	r := newSteeringReceipt()
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, ErrMailboxClosed
+	}
 	if limit > 0 && len(s.pending) >= limit {
 		s.mu.Unlock()
 		return nil, ErrMailboxFull
@@ -153,24 +167,32 @@ func (s *SteeringInput) SubmitBefore(input valueobject.UserInput, limit int, rec
 	return r, nil
 }
 
-// detachPending takes the inputs no turn consumed out of the mailbox without
-// recalling them: they are not a caller's draft any more, they are the next
-// turn's to fold.
-func (s *SteeringInput) detachPending() []steeringEntry {
+// seal closes the mailbox and takes the inputs no turn consumed out of it
+// without recalling them: they are not a caller's draft any more, they are the
+// next turn's to fold. Closing is part of the same critical section, so an
+// input is either detached here for rescue or refused to every later submitter.
+func (s *SteeringInput) seal() []steeringEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.closed = true
 	out := s.pending
 	s.pending = nil
 	return out
 }
 
 // push buffers receipt-free input — the worker's out-of-band Steer path,
-// which carries text only.
-func (s *SteeringInput) push(text string) {
+// which carries text only. False means the mailbox is already sealed and
+// nothing was buffered.
+func (s *SteeringInput) push(text string) bool {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false
+	}
 	s.pending = append(s.pending, steeringEntry{input: valueobject.UserInput{Text: text}})
 	s.mu.Unlock()
 	s.notify()
+	return true
 }
 
 // arrived fires when input is buffered; one signal may cover several.
@@ -267,6 +289,62 @@ func (s *SteeringInput) popLast() (string, bool) {
 		last.receipt.markRecalled()
 	}
 	return last.input.Text, true
+}
+
+// rescueFailed says out loud that a line the room accepted will not be delivered
+// by this turn. The room, not the words: a log is not a transcript.
+func (d Deps) rescueFailed(convID, step, msgID string, err error) {
+	if d.Log == nil {
+		return
+	}
+	d.Log.Warn("relay rescue failed", "conversation", convID, "message", msgID, "step", step, "error", err)
+}
+
+// rescueSteers closes the turn's mailbox and delivers what acceptance already
+// recorded but this turn did not consume. It never writes provenance:
+// acceptance owns the one relay line. An owner's steer is not the caller's to
+// decide either — the same rule covers both, and the text the turn never
+// reached becomes the next turn. followUp is the runtime's ability to prompt
+// again with a line that is already in history; harness turns read history
+// themselves, so only agent turns pass true.
+func (d Deps) rescueSteers(convID string, box *SteeringInput, origin valueobject.TurnOrigin, followUp bool) {
+	if box == nil {
+		return
+	}
+	for _, e := range box.seal() {
+		if !e.input.Recorded() {
+			// Waiting text whose turn answered without it is the next turn —
+			// never a draft, never a silent drop. A composition without the
+			// hook (the CLI's) has no queue to hand it to.
+			if d.NextTurn == nil {
+				continue
+			}
+			if err := d.NextTurn(convID, e.input, origin); err != nil {
+				d.rescueFailed(convID, "next turn", e.input.InputID, err)
+			}
+			continue
+		}
+		if e.record != nil {
+			// The line exists. A provider turn reads it from history on its next
+			// model call; an agent session never reads that history, so the text
+			// is delivered to a following turn — carrying this very line, never a
+			// second one. One attempt: the follow-up job carries the record, so
+			// its own rescue stays out of the loop.
+			if followUp && d.FollowUp != nil {
+				if err := d.FollowUp(convID, *e.record); err != nil {
+					d.rescueFailed(convID, "follow-up", e.record.ID(), err)
+				}
+			}
+			continue
+		}
+		// A relay without its acceptance record cannot be rescued honestly:
+		// writing a fresh row here would be a second provenance writer and
+		// would hide the acceptance failure. The mailbox rejects this shape,
+		// so reaching it is a loud invariant breach.
+		if d.Log != nil {
+			d.Log.Error("recorded steer has no acceptance record", "conversation", convID)
+		}
+	}
 }
 
 // steerEvent is the fold frame for one claimed input: the line acceptance

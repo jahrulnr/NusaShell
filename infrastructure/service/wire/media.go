@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -70,11 +71,61 @@ func (r Readers) For(mod enum.Modality) string {
 	return ""
 }
 
+// LocalPath names the cleaned absolute local copy behind a file:// attachment.
+// The path lands in a prompt, so a control character refuses the whole note;
+// non-local references have no local copy to name.
+func LocalPath(a valueobject.Attachment) string {
+	uri := a.URI()
+	if !strings.HasPrefix(uri, "file://") {
+		return ""
+	}
+	raw := strings.TrimPrefix(uri, "file://")
+	if raw == "" {
+		return ""
+	}
+	p := filepath.Clean(raw)
+	if !filepath.IsAbs(p) {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return ""
+		}
+		p = abs
+	}
+	for _, r := range p {
+		if unicode.IsControl(r) {
+			return ""
+		}
+	}
+	return p
+}
+
+// Attached is the location note that precedes a local attachment delivered
+// inline: the model receives the bytes and the path of the copy it may hand
+// to its tools.
+func Attached(a valueobject.Attachment) string {
+	p := LocalPath(a)
+	if p == "" {
+		return ""
+	}
+	return "(attachment " + strconv.Quote(safeName(a.Name())) + " saved at " + strconv.Quote(p) + ")"
+}
+
+// WithSavedAt inserts the local copy location into a parenthesized degraded
+// attachment label, preserving the label's own reason first.
+func WithSavedAt(label string, a valueobject.Attachment) string {
+	p := LocalPath(a)
+	if p == "" || !strings.HasSuffix(label, ")") {
+		return label
+	}
+	return strings.TrimSuffix(label, ")") + "; saved at " + strconv.Quote(p) + ")"
+}
+
 // Omitted is the placeholder that stands in for an attachment the target
-// model cannot read: it names the file and why it was dropped, and — when a
-// reader can help with that modality — the tool that can. A dropped file is
-// never silent: the model either asks the right tool or, with no reader, still
-// learns which file it is missing.
+// model cannot read: it names the file and why it was dropped, gives the
+// local copy's path when one exists, and — when a reader can help with that
+// modality — the tool that can. A dropped file is never silent: the model
+// either asks the right tool or, with no reader, still learns which file it
+// is missing and where its copy is.
 func Omitted(a valueobject.Attachment, readers Readers) string {
 	modality := a.Modality().String()
 	var b strings.Builder
@@ -83,6 +134,9 @@ func Omitted(a valueobject.Attachment, readers Readers) string {
 		b.WriteString(" " + strconv.Quote(name))
 	}
 	b.WriteString(" omitted: model does not accept " + pluralModality(a.Modality()))
+	if p := LocalPath(a); p != "" {
+		b.WriteString("; saved at " + strconv.Quote(p))
+	}
 	if reader := readers.For(a.Modality()); reader != "" {
 		b.WriteString("; " + reader + " can read it")
 	}

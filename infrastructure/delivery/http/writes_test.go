@@ -306,32 +306,6 @@ func TestDeleteConversationIs204AndRunsUnderJobsCtx(t *testing.T) {
 	}
 }
 
-func TestResetConversationSidekickIs204AndRunsUnderJobsCtx(t *testing.T) {
-	fcw := &fakeConvWrites{}
-	h := newTestHandler(t, Deps{
-		Conversations:      &fakeConversations{},
-		ConversationWrites: fcw,
-		Jobs:               context.Background(),
-	})
-
-	req := httptest.NewRequest("DELETE", "http://"+testAuthority+"/api/conversations/c_1/sidekick", nil)
-	req.Header.Set("Origin", "http://"+testAuthority)
-	deadCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-	rec := httptest.NewRecorder()
-	(*h).ServeHTTP(rec, req.WithContext(deadCtx))
-
-	if rec.Code != 204 {
-		t.Fatalf("want 204, got %d: %s", rec.Code, rec.Body.String())
-	}
-	if len(fcw.resets) != 1 || fcw.resets[0] != "c_1" {
-		t.Fatalf("reset did not reach use case: %v", fcw.resets)
-	}
-	if fcw.ctxErr != nil {
-		t.Fatalf("abandoned request canceled an accepted reset: %v", fcw.ctxErr)
-	}
-}
-
 // DELETE /api/conversations requires the typed confirm word — anything
 // else is a 400 confirm_required that never reaches the use case.
 func TestDeleteAllRequiresConfirm(t *testing.T) {

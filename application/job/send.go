@@ -210,56 +210,6 @@ func (j *Send) mailbox() *SteeringInput {
 	return &j.steers
 }
 
-// rescueFailed says out loud that a line the room accepted will not be delivered
-// by this turn. The room, not the words: a log is not a transcript.
-func (j *Send) rescueFailed(step, msgID string, err error) {
-	if j.Deps.Log == nil {
-		return
-	}
-	j.Deps.Log.Warn("relay rescue failed", "conversation", j.ConvID(), "message", msgID, "step", step, "error", err)
-}
-
-// rescueSteers delivers what acceptance already recorded but this turn did not
-// consume. It never writes provenance: acceptance owns the one relay line. An
-// owner's steer is not the caller's to decide either — the same rule covers
-// both, and the text the turn never reached becomes the next turn.
-func (j *Send) rescueSteers() {
-	for _, e := range j.mailbox().detachPending() {
-		if !e.input.Recorded() {
-			// Waiting text whose turn answered without it is the next turn —
-			// never a draft, never a silent drop. A composition without the
-			// hook (the CLI's) has no queue to hand it to.
-			if j.Deps.NextTurn == nil {
-				continue
-			}
-			if err := j.Deps.NextTurn(j.ConvID(), e.input, j.Opts.Origin); err != nil {
-				j.rescueFailed("next turn", e.input.InputID, err)
-			}
-			continue
-		}
-		if e.record != nil {
-			// The line exists. A provider turn reads it from history on its next
-			// model call; an agent session never reads that history, so the text
-			// is delivered to a following turn — carrying this very line, never a
-			// second one. One attempt: the follow-up job carries the record, so
-			// its own rescue stays out of the loop.
-			if j.exec != nil && j.exec.followUpRelay() && j.Deps.FollowUp != nil && j.Opts.AcceptedRecord == nil {
-				if err := j.Deps.FollowUp(j.ConvID(), *e.record); err != nil {
-					j.rescueFailed("follow-up", e.record.ID(), err)
-				}
-			}
-			continue
-		}
-		// A relay without its acceptance record cannot be rescued honestly:
-		// writing a fresh row here would be a second provenance writer and
-		// would hide the acceptance failure. The mailbox rejects this shape,
-		// so reaching it is a loud invariant breach.
-		if j.Deps.Log != nil {
-			j.Deps.Log.Error("recorded steer has no acceptance record", "conversation", j.ConvID())
-		}
-	}
-}
-
 // Steer buffers user input for the running turn — the worker's
 // out-of-band control path. The turn loop folds it at the next safe
 // point; it never interrupts the in-flight provider call.
@@ -283,24 +233,23 @@ func (j *Send) clearActive() {
 	j.activeMu.Unlock()
 }
 
-func (j *Send) Steer(text string) { j.mailbox().push(text) }
+func (j *Send) Steer(text string) bool { return j.mailbox().push(text) }
 
 // SteerInput buffers a full input — text with its selections, uploads, marks
-// and relay record — so the fold can write one line carrying all of it. It
-// reports whether the mailbox took it; a full mailbox buffered nothing.
-func (j *Send) SteerInput(in valueobject.UserInput, record *entity.Message) (any, bool) {
-	r, err := j.mailbox().SubmitBefore(in, j.Deps.Config.MailboxCap, record)
-	if err != nil {
-		return nil, false
-	}
-	return r, true
+// and relay record — so the fold can write one line carrying all of it. The
+// error is the mailbox's refusal: full, sealed, or a recorded input missing
+// its acceptance line.
+func (j *Send) SteerInput(in valueobject.UserInput, record *entity.Message) (any, error) {
+	return j.mailbox().SubmitBefore(in, j.Deps.Config.MailboxCap, record)
 }
 
 // RecallInput withdraws the pending input submitted under inputID.
 func (j *Send) RecallInput(inputID string) bool { return j.mailbox().RecallID(inputID) }
 
-// SteerInputAvailable reports whether the mailbox has room right now.
-func (j *Send) SteerInputAvailable() bool { return j.mailbox().available(j.Deps.Config.MailboxCap) }
+// SteerInputAvailable reports whether the mailbox is open and has room right now.
+func (j *Send) SteerInputAvailable() (open, available bool) {
+	return j.mailbox().available(j.Deps.Config.MailboxCap)
+}
 
 // RecallSteer withdraws the newest un-fired steering input.
 func (j *Send) RecallSteer() (string, bool) { return j.mailbox().popLast() }
@@ -312,10 +261,12 @@ func (*Send) IsTurn() bool { return true }
 
 func (j *Send) Execute(execCtx context.Context) (err error) {
 	defer j.finish(&err)
-	// A relayed prompt the turn never folded still has to reach the next one:
-	// history is the persistence, so the line is written once, here, and the
-	// fold that never ran leaves no second copy behind.
-	defer j.rescueSteers()
+	// A relayed prompt the turn never folded still has to reach the next one.
+	// Sealing the mailbox is part of the rescue: everything accepted before it
+	// is handed onward here, everything after it is refused back to the caller.
+	defer func() {
+		j.Deps.rescueSteers(j.ConvID(), j.mailbox(), j.Opts.Origin, j.exec != nil && j.exec.followUpRelay() && j.Opts.AcceptedRecord == nil)
+	}()
 	ctx := j.Cancellable(execCtx, j.Ctx)
 	d := j.Deps
 	convID := j.ConvID()

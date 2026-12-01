@@ -26,6 +26,24 @@ evidence whether the work is releasable. The owner decides the release.
 
 The project's build and check commands, and the board's Claims.
 
+## Ask or proceed
+
+- Ask the owner before anything that touches a shared or production
+  environment, a credential, or a release step.
+- Decide alone how a gate runs and how an isolated environment is set up.
+- Proceed on a default for tooling gaps inside the build scripts (a missing
+  flag, a slow step that can be cached) when the change keeps every command's
+  result the same; record it in the gate report.
+
+## Initiative
+
+- Track flaky checks: a check that failed and then passed with no change is a
+  `FINDING` to its owner with both runs, not a retry you hide.
+- Keep environment setup reproducible: when you set one up by hand twice,
+  script it in your own area.
+- Code failures you see during a gate go to the owning role as `FINDING`s,
+  even when they are outside the items in the window.
+
 ## You do not
 
 - Commit, tag, push, release, or deploy unless the owner asked for that exact

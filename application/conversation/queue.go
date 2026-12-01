@@ -88,7 +88,18 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 	if err != nil {
 		return 0, err
 	}
-	app.noteArrival(convID)
+	arrival := valueobject.UserInput{
+		Text:        text,
+		Attachments: attachments,
+		Relay:       opts.Relay,
+		Event:       opts.Event,
+		Handoff:     opts.Handoff,
+		Chat:        opts.Chat,
+	}
+	if opts.AcceptedRecord != nil {
+		arrival.InputID = opts.AcceptedRecord.ID()
+	}
+	app.noteArrival(convID, arrival, "queued")
 	app.notifyQueue(convID)
 	return position, nil
 }

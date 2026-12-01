@@ -144,11 +144,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		// Steering becomes an ordinary user message in history — the
 		// model answers it on this call. Input arriving while the turn
 		// ends without another step (no pending tools) never folds; the
-		// caller decides what the undelivered text becomes. The claim is
-		// one atomic drain; persistence marks each receipt by the
-		// committed bool — even when the append also returned an error —
-		// while claimed-but-uncommitted entries stay claimed so a
-		// terminal snapshot reports them unconsumed.
+		// owning job seals the mailbox and hands what is still waiting to
+		// the room's next turn. The claim is one atomic drain; persistence
+		// marks each receipt by the committed bool — even when the append
+		// also returned an error — while claimed-but-uncommitted entries
+		// stay claimed so a terminal snapshot reports them unconsumed.
 		if steers != nil {
 			for _, input := range steers.claim() {
 				if input.record != nil {

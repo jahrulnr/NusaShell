@@ -540,16 +540,27 @@ test('picking an effort saves it on the thread without rebinding its model', asy
 // already bound. Sending the agent anyway failed every edit in an agent thread
 // with "turn.edit payload is invalid".
 test('an edit or a retry in an agent thread carries no agent, a send does', async () => {
-  serveThread('c_ag', { messages: [{ id: 'm1', role: 'user', content: 'first' }], info: { runtime: 'agent', agentId: 'claude', modelId: 'opus' } }, {
+  serveThread('c_ag', {
+    messages: [{
+      id: 'm1', role: 'user', content: 'first',
+      attachments: [{ uri: 'file:///tmp/note.pdf', name: 'note.pdf', mediaType: 'application/pdf' }],
+      annotations: [{ pickId: 'p1', label: 'page' }],
+      recording: { id: 'rec1', status: 'ready' },
+    }],
+    info: { runtime: 'agent', agentId: 'claude', modelId: 'opus' },
+  }, {
     'GET /api/context': { estimate: 0, total: 0 },
   });
   chat.navigate('#/c/c_ag');
   await sleep(40);
   const r = state.rooms.c_ag;
 
-  assert.equal(chat.editMessage(r, 'm1', 'first, reworded'), true);
+  assert.equal(chat.editMessage(r, r.messages[0], 'first, reworded'), true);
   const edit = ws.sent.findLast((c) => c.type === 'turn.edit');
   assert.deepEqual(edit.payload, { messageId: 'm1', content: 'first, reworded' });
+  assert.equal(r.pendingOpen.attachments[0].name, 'note.pdf');
+  assert.equal(r.pendingOpen.annotations[0].pickId, 'p1');
+  assert.equal(r.pendingOpen.recording.id, 'rec1');
 
   r.pendingOpen = null;
   chat.retry(r);
@@ -571,7 +582,7 @@ test('an edit in a provider thread still carries the picker\'s model and effort'
   chat.navigate('#/c/c_pv');
   await sleep(40);
   const r = state.rooms.c_pv;
-  assert.equal(chat.editMessage(r, 'm1', 'reworded'), true);
+  assert.equal(chat.editMessage(r, r.messages[0], 'reworded'), true);
   const edit = ws.sent.findLast((c) => c.type === 'turn.edit');
   assert.deepEqual([edit.payload.providerId, edit.payload.modelId, edit.payload.effort], ['p', 'm', 'default']);
   assert.equal('agentId' in edit.payload, false);

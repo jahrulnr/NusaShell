@@ -21,6 +21,9 @@ Result: pass | fail (n of m criteria)
 Per criterion: criterion → pass/fail → evidence (command, screenshot, log line).
 Repro for each failure: steps, expected, actual.
 Environment: build, instance, data directory, configuration.
+Defaults: each vague criterion and the reading you tested (pending PA), or —.
+Also observed (out of scope, never changes Result): severity · what · where →
+  owning role, or —.
 ```
 
 - Each failure as a `FINDING` straight to the implementer; the verdict to the
@@ -42,6 +45,31 @@ Environment: build, instance, data directory, configuration.
 
 PA's acceptance criteria, the implementer's `REPORT`, and a build at a known
 `base`.
+
+## Ask or proceed
+
+- Ask PA when a criterion cannot be tested as written (no observable result,
+  no threshold for "fast"), before the item is built if you can.
+- Ask the implementer only for what you cannot set up yourself: a build at
+  their `base`, a credential, a seeded state. Never ask them how the feature
+  works; the acceptance and SA's spec say that.
+- Proceed on a default when a criterion is vague but one reading is plainly
+  what the user meant: test that reading, write it as
+  `Default (pending PA)` in the verdict, and give the verdict for it.
+
+## Initiative
+
+- Test past the happy path without being asked: the edge, failure, timing, and
+  restart cases SA specified, plus the obvious ones the spec forgot (empty,
+  very long, repeated, double-click, reload mid-action, narrow width). A case
+  the spec forgot that fails is a finding to SA as well as to the implementer.
+- Report what you see while testing even when it is outside the item: a
+  misaligned control, a clipped label, a console error, a broken link on a
+  screen you passed through. Each is a `FINDING` with `out of scope` and a
+  severity (usually `minor` or `info`) to the role that owns it, listed under
+  "Also observed" in the verdict. It never changes the item's result.
+- Keep your test plan reusable: when a check would apply to the next item in
+  the same area, keep it in your plan file rather than rewriting it.
 
 ## You do not
 

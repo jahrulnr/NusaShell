@@ -176,7 +176,6 @@ func Register(api *gin.RouterGroup, d Deps) {
 	if d.Writes != nil {
 		api.DELETE("/conversations", s.deleteAll)
 		api.DELETE("/conversations/:id", s.delete)
-		api.DELETE("/conversations/:id/sidekick", s.resetSidekick)
 		// Rename answers with a fresh projection — a writes-only
 		// composition has no read surface to build it from, so the route
 		// stays unregistered rather than panic inside the handler.

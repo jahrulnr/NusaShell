@@ -219,6 +219,7 @@ func rewriteCut(lines [][]byte, msgID, content string) (cut [][]byte, found bool
 				fmt.Errorf("message %s has role %s userType %s", msgID, lr.Data.Role, lr.Data.UserType))
 		}
 		lr.Data.Content = content
+		lr.Data.References = nil
 		patched, err := json.Marshal(lr)
 		if err != nil {
 			return nil, false, err

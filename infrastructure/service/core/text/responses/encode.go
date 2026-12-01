@@ -169,7 +169,7 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 		parts = append(parts, PartBody{Type: "input_text", Text: text.String()})
 	}
 	for _, a := range m.Attachments() {
-		parts = append(parts, attachmentPart(a, model, fileRoot))
+		parts = append(parts, attachmentParts(a, model, fileRoot)...)
 	}
 	return marshalItem(ItemBody{Type: "message", Role: role, Content: parts})
 }
@@ -267,7 +267,7 @@ func toolResultItems(origin []entity.ToolCall, model entity.Model, fileRoot wire
 		if atts := tc.OutputAttachments(); len(atts) > 0 {
 			parts := []any{PartBody{Type: "input_text", Text: content}}
 			for _, a := range atts {
-				parts = append(parts, attachmentPart(a, model, fileRoot))
+				parts = append(parts, attachmentParts(a, model, fileRoot)...)
 			}
 			out = parts
 		}
@@ -287,12 +287,13 @@ func marshalItem(it ItemBody) ([]json.RawMessage, error) {
 	return []json.RawMessage{raw}, nil
 }
 
-// attachmentPart maps a stored reference to an input part, degrading in
-// place — a missing file or an uncarriable modality must not wedge the
-// whole request.
-func attachmentPart(a valueobject.Attachment, model entity.Model, fileRoot wire.MediaRoot) any {
+// attachmentParts maps a stored reference to input parts, degrading in
+// place — a missing file or an uncarriable modality must not wedge the whole
+// request. A successfully carried local attachment is preceded by the path of
+// the copy the model may hand to its tools.
+func attachmentParts(a valueobject.Attachment, model entity.Model, fileRoot wire.MediaRoot) []any {
 	if !model.AcceptsInput(a.Modality()) {
-		return PartBody{Type: "input_text", Text: wire.Omitted(a, fileRoot.Readers)}
+		return []any{PartBody{Type: "input_text", Text: wire.Omitted(a, fileRoot.Readers)}}
 	}
 	p, err := encodeAttachment(a, fileRoot)
 	if err != nil {
@@ -302,9 +303,12 @@ func attachmentPart(a valueobject.Attachment, model entity.Model, fileRoot wire.
 		} else if name := safeAttachmentName(a.Name()); name != "" {
 			label = "(media attachment unavailable: " + name + ")"
 		}
-		return PartBody{Type: "input_text", Text: label}
+		return []any{PartBody{Type: "input_text", Text: wire.WithSavedAt(label, a)}}
 	}
-	return p
+	if note := wire.Attached(a); note != "" {
+		return []any{PartBody{Type: "input_text", Text: note}, p}
+	}
+	return []any{p}
 }
 
 // encodeAttachment resolves a reference into an input_image or input_file

@@ -67,9 +67,9 @@ type ConversationApp struct {
 	// the room's sidecar, not here — they must outlive this process.
 	wakeQueued   map[string]bool
 	machineTurns map[string]int
-	// arrivals counts the inputs each room accepted in this process: a steer
-	// its turn took or a message its queue took. See Arrivals.
-	arrivals map[string]uint64
+	// arrivals holds the latest input each room accepted in this process: a
+	// steer its turn took or a message its queue took. See LastArrival.
+	arrivals map[string]valueobject.InputArrival
 	// consumed remembers the parked pick a running turn took, by acceptedAt: the
 	// projection stops offering it while that turn is in play, and EndTurn
 	// releases it. A pick parked after the consumption has another acceptedAt
@@ -152,7 +152,7 @@ func New(
 		consumed:     map[string]time.Time{},
 		steering:     map[string]map[string]*appjob.SteeringInput{},
 		wakeQueued:   map[string]bool{},
-		arrivals:     map[string]uint64{},
+		arrivals:     map[string]valueobject.InputArrival{},
 		machineTurns: map[string]int{},
 		stopGrace:    10 * time.Second,
 	}

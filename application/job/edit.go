@@ -33,26 +33,25 @@ type Edit struct {
 	Opts       SendOptions
 	OnEvent    event.TurnEventHandler
 
+	exec   turnExecutor
 	steers SteeringInput
 }
 
 // Steer buffers user input for the regenerated turn — same contract as
 // Send.Steer.
-func (j *Edit) Steer(text string) { j.steers.push(text) }
+func (j *Edit) Steer(text string) bool { return j.steers.push(text) }
 
-func (j *Edit) SteerInput(in valueobject.UserInput, record *entity.Message) (any, bool) {
-	r, err := j.steers.SubmitBefore(in, j.Deps.Config.MailboxCap, record)
-	if err != nil {
-		return nil, false
-	}
-	return r, true
+func (j *Edit) SteerInput(in valueobject.UserInput, record *entity.Message) (any, error) {
+	return j.steers.SubmitBefore(in, j.Deps.Config.MailboxCap, record)
 }
 
 // RecallInput withdraws the pending input submitted under inputID.
 func (j *Edit) RecallInput(inputID string) bool { return j.steers.RecallID(inputID) }
 
-// SteerInputAvailable reports whether the mailbox has room right now.
-func (j *Edit) SteerInputAvailable() bool { return j.steers.available(j.Deps.Config.MailboxCap) }
+// SteerInputAvailable reports whether the mailbox is open and has room right now.
+func (j *Edit) SteerInputAvailable() (open, available bool) {
+	return j.steers.available(j.Deps.Config.MailboxCap)
+}
 
 // RecallSteer withdraws the newest un-fired steering input.
 func (j *Edit) RecallSteer() (string, bool) { return j.steers.popLast() }
@@ -68,6 +67,9 @@ func (*Edit) IsTurn() bool { return true }
 
 func (j *Edit) Execute(execCtx context.Context) (err error) {
 	defer j.finish(&err)
+	defer func() {
+		j.Deps.rescueSteers(j.ConvID(), &j.steers, j.Opts.Origin, j.exec != nil && j.exec.followUpRelay())
+	}()
 	ctx := j.Cancellable(execCtx, j.Ctx)
 	d := j.Deps
 	convID := j.ConvID()
@@ -137,6 +139,7 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
+		j.exec = ex
 		if err := ex.refuse(&j.Opts.Effort, &j.Opts.Upstream); err != nil {
 			return err
 		}

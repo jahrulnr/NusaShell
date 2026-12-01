@@ -160,7 +160,7 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 		parts = append(parts, PartBody{Text: text})
 	}
 	for _, a := range m.Attachments() {
-		parts = append(parts, attachmentPart(a, model, fileRoot))
+		parts = append(parts, attachmentParts(a, model, fileRoot)...)
 	}
 	if len(parts) == 0 {
 		parts = append(parts, PartBody{Text: ""})
@@ -272,7 +272,7 @@ func toolResultContents(origin []entity.ToolCall, model entity.Model, fileRoot w
 		}
 		parts = append(parts, PartBody{FunctionResponse: fr})
 		for _, a := range tc.OutputAttachments() {
-			parts = append(parts, attachmentPart(a, model, fileRoot))
+			parts = append(parts, attachmentParts(a, model, fileRoot)...)
 		}
 	}
 	return ContentBody{Role: "user", Parts: parts}
@@ -387,12 +387,14 @@ func sanitizeNode(node any) any {
 	return out
 }
 
-// attachmentPart maps a stored reference to an inlineData/fileData part,
-// degrading in place — a missing file must not wedge the whole request.
-// This wire carries every modality inline, so nothing is dropped.
-func attachmentPart(a valueobject.Attachment, model entity.Model, fileRoot wire.MediaRoot) any {
+// attachmentParts maps a stored reference to inlineData/fileData parts,
+// degrading in place — a missing file must not wedge the whole request. This
+// wire carries every modality inline, so nothing is dropped. A successfully
+// carried local attachment is preceded by the path of the copy the model may
+// hand to its tools.
+func attachmentParts(a valueobject.Attachment, model entity.Model, fileRoot wire.MediaRoot) []any {
 	if !model.AcceptsInput(a.Modality()) {
-		return PartBody{Text: wire.Omitted(a, fileRoot.Readers)}
+		return []any{PartBody{Text: wire.Omitted(a, fileRoot.Readers)}}
 	}
 	p, err := encodeAttachment(a, fileRoot)
 	if err != nil {
@@ -400,9 +402,12 @@ func attachmentPart(a valueobject.Attachment, model entity.Model, fileRoot wire.
 		if name := safeAttachmentName(a.Name()); name != "" {
 			label = "(media attachment unavailable: " + name + ")"
 		}
-		return PartBody{Text: label}
+		return []any{PartBody{Text: wire.WithSavedAt(label, a)}}
 	}
-	return p
+	if note := wire.Attached(a); note != "" {
+		return []any{PartBody{Text: note}, p}
+	}
+	return []any{p}
 }
 
 // encodeAttachment resolves a reference — remote URLs ride as fileData

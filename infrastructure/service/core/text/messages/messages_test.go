@@ -620,6 +620,7 @@ func TestImageFileAttachmentBecomesBase64(t *testing.T) {
 	conv := newConv(t)
 	m, _ := entity.NewMessage(enum.RoleUser, "look")
 	a, _ := valueobject.NewAttachment("file://"+path, "image/png")
+	a.SetName("x.png")
 	m.AddAttachment(a)
 	conv.Append(m)
 	model, _ := entity.NewModel("claude-x")
@@ -629,7 +630,12 @@ func TestImageFileAttachmentBecomesBase64(t *testing.T) {
 	}
 	msgs, _ := captured["messages"].([]any)
 	blocks := msgs[0].(map[string]any)["content"].([]any)
-	imgBlock := blocks[1].(map[string]any)
+	note := blocks[1].(map[string]any)
+	wantNote := `(attachment "x.png" saved at "` + path + `")`
+	if note["type"] != "text" || note["text"] != wantNote {
+		t.Fatalf("location note: %+v, want %q", note, wantNote)
+	}
+	imgBlock := blocks[2].(map[string]any)
 	if imgBlock["type"] != "image" {
 		t.Fatalf("block: %+v", imgBlock)
 	}
@@ -1208,6 +1214,7 @@ func TestLargeImageIsSentAsTheJPEGItBecame(t *testing.T) {
 	conv := newConv(t)
 	m, _ := entity.NewMessage(enum.RoleUser, "look")
 	a, _ := valueobject.NewAttachment("file://"+path, "image/png")
+	a.SetName("frame.png")
 	m.AddAttachment(a)
 	conv.Append(m)
 	model, _ := entity.NewModel("claude-x")
@@ -1216,7 +1223,7 @@ func TestLargeImageIsSentAsTheJPEGItBecame(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs, _ := captured["messages"].([]any)
-	src := msgs[0].(map[string]any)["content"].([]any)[1].(map[string]any)["source"].(map[string]any)
+	src := msgs[0].(map[string]any)["content"].([]any)[2].(map[string]any)["source"].(map[string]any)
 	if src["media_type"] != "image/jpeg" {
 		t.Fatalf("media_type = %v, want image/jpeg", src["media_type"])
 	}
@@ -1340,13 +1347,15 @@ func TestOmittedAttachmentPlaceholderNamesFileAndReader(t *testing.T) {
 		want      string
 	}{
 		{"image", "image/png", "screenshot.png", readers,
-			`(image "screenshot.png" omitted: model does not accept images; read_media can read it)`},
+			`(image "screenshot.png" omitted: model does not accept images; saved at "/tmp/screenshot.png"; read_media can read it)`},
 		{"image without a reader", "image/png", "screenshot.png", wire.Readers{},
-			`(image "screenshot.png" omitted: model does not accept images)`},
+			`(image "screenshot.png" omitted: model does not accept images; saved at "/tmp/screenshot.png")`},
 		{"audio", "audio/mpeg", "voice.mp3", readers,
-			`(audio "voice.mp3" omitted: model does not accept audio; transcribe can read it)`},
+			`(audio "voice.mp3" omitted: model does not accept audio; saved at "/tmp/voice.mp3"; transcribe can read it)`},
 		{"video", "video/mp4", "clip.mp4", readers,
-			`(video "clip.mp4" omitted: model does not accept video)`},
+			`(video "clip.mp4" omitted: model does not accept video; saved at "/tmp/clip.mp4")`},
+		{"pdf", "application/pdf", "brief.pdf", readers,
+			`(file "brief.pdf" omitted: model does not accept files; saved at "/tmp/brief.pdf")`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

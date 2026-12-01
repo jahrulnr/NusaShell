@@ -17,11 +17,12 @@ import (
 // Steer injects user input into the conversation's running turn. The
 // text lands at the next inference safe point — after tool results
 // persist, before the following provider call — as an ordinary user
-// message in history. A turn that ends without reaching a safe point
-// never consumes the input; the caller decides what it becomes (the TUI
-// queues it as a new message so the line is never dropped).
+// message in history. Input the turn accepted but never reached is handed
+// to the room's next turn when the job seals its mailbox; input refused
+// because no live turn takes steering stays the caller's to queue.
 //
-// 404 — no running turn, or the running job does not take input.
+// 404 — no running turn, the running job does not take input, or its
+// mailbox is already sealed.
 func (app *ConversationApp) Steer(ctx context.Context, convID string, message string) error {
 	if strings.TrimSpace(message) == "" {
 		return apperror.New(400, "empty steer", fmt.Errorf("steer has no text"))
@@ -128,7 +129,8 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 	if in.Recorded() {
 		found, available := false, false
 		if box != nil {
-			found, available = true, box.Available(app.cfg.MailboxCap)
+			open, room := box.Available(app.cfg.MailboxCap)
+			found, available = open, room
 		} else {
 			found, available = w.SteerInputAvailable()
 		}
@@ -151,6 +153,11 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 		// The turn's own mailbox: the job reads it whether it is queued or
 		// already running, so the input lands on the turn that was named.
 		receipt, err := box.SubmitBefore(in, app.cfg.MailboxCap, record)
+		if errors.Is(err, appjob.ErrMailboxClosed) {
+			// A sealed mailbox is a dead turn, not a full one: the caller falls
+			// back to the room queue, with its acceptance record when it has one.
+			return false, record, nil, nil
+		}
 		if errors.Is(err, appjob.ErrMailboxFull) {
 			if in.Recorded() {
 				return false, record, nil, nil
@@ -160,15 +167,22 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 		if err != nil {
 			return false, nil, nil, apperror.New(500, "could not buffer the steer", err)
 		}
-		app.noteArrival(convID)
+		arrival := in
+		if arrival.InputID == "" && record != nil {
+			arrival.InputID = record.ID()
+		}
+		app.noteArrival(convID, arrival, "steer")
 		return true, record, receipt, nil
 	}
-	found, raw, accepted := w.SteerInput(in, record)
+	found, raw, err := w.SteerInput(in, record)
 	receipt, _ := raw.(*appjob.SteeringReceipt)
 	if !found {
 		return false, record, nil, nil
 	}
-	if !accepted {
+	if errors.Is(err, appjob.ErrMailboxClosed) {
+		return false, record, nil, nil
+	}
+	if errors.Is(err, appjob.ErrMailboxFull) {
 		if in.Recorded() {
 			// The preflight lost a race. The line already exists, so this is no
 			// longer a clean 429: the queue can accept the same record instead.
@@ -176,23 +190,32 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 		}
 		return true, nil, nil, apperror.New(429, "that thread's steering mailbox is full — nothing was written; try again once its turn folds the input it holds", nil)
 	}
-	app.noteArrival(convID)
+	if err != nil {
+		return false, nil, nil, apperror.New(500, "could not buffer the steer", err)
+	}
+	arrival := in
+	if arrival.InputID == "" && record != nil {
+		arrival.InputID = record.ID()
+	}
+	app.noteArrival(convID, arrival, "steer")
 	return true, record, receipt, nil
 }
 
-// Arrivals counts the inputs a room accepted while this process runs — a
-// steer its turn took, or a message its queue took — so a caller parked on
+// LastArrival is the newest input a room accepted while this process runs —
+// a steer its turn took, or a message its queue took — so a caller parked on
 // the room's behalf can tell input that arrived after it parked from input
-// that was already there. The count only grows; a deleted room's goes.
-func (app *ConversationApp) Arrivals(convID string) uint64 {
+// that was already there. Seq only grows; a deleted room's record goes.
+func (app *ConversationApp) LastArrival(convID string) valueobject.InputArrival {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	return app.arrivals[convID]
 }
 
-func (app *ConversationApp) noteArrival(convID string) {
+func (app *ConversationApp) noteArrival(convID string, in valueobject.UserInput, via string) {
 	app.mu.Lock()
-	app.arrivals[convID]++
+	arrival := valueobject.NewInputArrival(in, via)
+	arrival.Seq = app.arrivals[convID].Seq + 1
+	app.arrivals[convID] = arrival
 	app.mu.Unlock()
 }
 

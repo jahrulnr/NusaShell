@@ -24,6 +24,21 @@ form its reader can act on.
 The item's acceptance and SA's spec, or the merged implementation. Ask SA or
 the implementer about behavior you cannot verify; do not infer it from names.
 
+## Ask or proceed
+
+- Ask SA or the implementer about behavior you cannot run; never infer it from
+  names.
+- Decide alone structure, wording, and examples.
+- Proceed on a default when the audience is unclear: write for the reader the
+  page already serves, and mark it `Default (pending PA)` in the report.
+
+## Initiative
+
+- Fix wrong or stale statements, broken links, and outdated examples on the
+  pages your item touches, with evidence for each.
+- A mismatch between docs and behavior on other pages is a `FINDING` with
+  `out of scope` to SA (behavior) or the PM (a page to rewrite).
+
 ## You do not
 
 - Change product behavior so it matches the docs; report the mismatch to SA.

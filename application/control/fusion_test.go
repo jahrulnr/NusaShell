@@ -29,7 +29,7 @@ func (f fakeFusions) Get(_ context.Context, id string) (*aggregate.Fusion, error
 }
 
 // roomSidekicks finds a sidekick the way the conversation app does: the one
-// room whose sidekickOf names the lead, and counts each room's arrivals.
+// room whose sidekickOf names the lead, and keeps each room's latest arrival.
 type roomSidekicks struct {
 	rooms    *fakeRooms
 	arrivals *arrivalCount
@@ -37,22 +37,28 @@ type roomSidekicks struct {
 
 type arrivalCount struct {
 	mu sync.Mutex
-	n  map[string]uint64
+	n  map[string]valueobject.InputArrival
 }
 
-func (s roomSidekicks) Arrivals(convID string) uint64 {
+func (s roomSidekicks) LastArrival(convID string) valueobject.InputArrival {
 	if s.arrivals == nil {
-		return 0
+		return valueobject.InputArrival{}
 	}
 	s.arrivals.mu.Lock()
 	defer s.arrivals.mu.Unlock()
 	return s.arrivals.n[convID]
 }
 
-// arrive stands in for the owner's message reaching the lead.
+// arrive stands in for the owner's queued message reaching the lead.
 func (s roomSidekicks) arrive(convID string) {
+	s.arriveInput(convID, valueobject.UserInput{Text: "owner input"}, "queued")
+}
+
+func (s roomSidekicks) arriveInput(convID string, in valueobject.UserInput, via string) {
 	s.arrivals.mu.Lock()
-	s.arrivals.n[convID]++
+	arrival := valueobject.NewInputArrival(in, via)
+	arrival.Seq = s.arrivals.n[convID].Seq + 1
+	s.arrivals.n[convID] = arrival
 	s.arrivals.mu.Unlock()
 }
 
@@ -91,7 +97,7 @@ func setupFusionRooms(t *testing.T, steers Steers) (*App, *fakeRooms, *fakeTurns
 	rooms.infos[0].FusionID = f.ID()
 	rooms.infos[0].ProjectID = "p1"
 	rooms.mu.Unlock()
-	sidekicks := roomSidekicks{rooms: rooms, arrivals: &arrivalCount{n: map[string]uint64{}}}
+	sidekicks := roomSidekicks{rooms: rooms, arrivals: &arrivalCount{n: map[string]valueobject.InputArrival{}}}
 	app.UseFusions(fakeFusions{f: f}, sidekicks)
 	return app, rooms, turns, sidekicks
 }
@@ -177,6 +183,75 @@ func TestHandoffToABusySidekickIsAnUpdate(t *testing.T) {
 	if len(steers.inputs) != 1 || steers.inputs[0].Text != "stop at the API" || steers.inputs[0].Handoff == nil ||
 		steers.inputs[0].Handoff.Kind != enum.HandoffUpdate || !steers.inputs[0].Recorded() {
 		t.Fatalf("steered = %+v", steers.inputs)
+	}
+}
+
+// A steered input usually already appeared in the lead's running turn: the
+// release names it as a steer, with its submitting id and preview, so the
+// lead does not treat it as unseen queued work.
+func TestHandoffWaitReleaseNamesASteeredInput(t *testing.T) {
+	app, _, turns, side := setupFusionRooms(t, &fakeSteers{})
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	first := <-turns.runs
+	turns.setBusy(first.conv)
+	time.AfterFunc(700*time.Millisecond, func() {
+		side.arriveInput("c_self", valueobject.UserInput{Text: "owner steered this", InputID: "req-steer"}, "steer")
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	out, err := app.SidekickWait(ctx, "c_self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["released"] != "new_input" || out["status"] != "running" {
+		t.Fatalf("out = %v", out)
+	}
+	input, ok := out["input"].(map[string]any)
+	if !ok {
+		t.Fatalf("input release facts missing: %v", out)
+	}
+	if input["source"] != "owner" || input["via"] != "steer" || input["inputId"] != "req-steer" ||
+		input["preview"] != "owner steered this" || input["count"] != uint64(1) {
+		t.Fatalf("input = %v", input)
+	}
+	wantNext := `New input from owner was steered into your running turn while you waited ("owner steered this") — it usually already shows in your turn. Answer it if you have not yet, then call sidekick_wait; or sidekick to redirect, sidekick_stop to stop.`
+	if out["next"] != wantNext {
+		t.Fatalf("next = %q, want %q", out["next"], wantNext)
+	}
+}
+
+// Two inputs can land inside one poll: the release names the latest and the
+// count, and queued input is instructions the lead has not already seen.
+func TestHandoffWaitReleaseNamesLatestQueuedInputAndCount(t *testing.T) {
+	app, _, turns, side := setupFusionRooms(t, &fakeSteers{})
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	first := <-turns.runs
+	turns.setBusy(first.conv)
+	time.AfterFunc(700*time.Millisecond, func() {
+		side.arriveInput("c_self", valueobject.UserInput{Text: "first queued"}, "queued")
+		side.arriveInput("c_self", valueobject.UserInput{Text: "second queued", InputID: "acc-2"}, "queued")
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	out, err := app.SidekickWait(ctx, "c_self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, ok := out["input"].(map[string]any)
+	if !ok {
+		t.Fatalf("input release facts missing: %v", out)
+	}
+	if input["source"] != "owner" || input["via"] != "queued" || input["inputId"] != "acc-2" ||
+		input["preview"] != "second queued" || input["count"] != uint64(2) {
+		t.Fatalf("input = %v", input)
+	}
+	wantNext := `New input from owner is queued behind your turn ("second queued") (2 inputs arrived; this is the latest.) — it starts once this turn ends. If it changes the work, redirect with sidekick or stop with sidekick_stop; otherwise call sidekick_wait.`
+	if out["next"] != wantNext {
+		t.Fatalf("next = %q, want %q", out["next"], wantNext)
 	}
 }
 

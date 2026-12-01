@@ -54,7 +54,7 @@ function usePreview(p) {
         }
         const type = (res.headers.get('content-type') || '').split(';')[0].trim();
         const kind = kindOf(p.name, type);
-        if (kind === 'image' || kind === 'video' || kind === 'audio') {
+        if (kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'pdf') {
           await res.body?.cancel();
           setSt({ status: 'ready', kind });
           return;
@@ -63,11 +63,6 @@ function usePreview(p) {
         const buf = await res.arrayBuffer();
         const body = buf.byteLength > cap ? buf.slice(0, cap) : buf;
         const truncated = buf.byteLength > cap || total > body.byteLength;
-        if (kind === 'pdf') {
-          if (truncated) throw new Error(`This PDF is too large to preview (${fmtSize(total)}). Open or download it instead.`);
-          setSt({ status: 'ready', kind, src: URL.createObjectURL(new Blob([body], { type })) });
-          return;
-        }
         let text;
         try { text = new TextDecoder('utf-8', { fatal: !truncated }).decode(body); }
         catch { throw new Error('This file is not text, so there is no preview. Open or download it instead.'); }
@@ -80,7 +75,6 @@ function usePreview(p) {
     })();
     return () => { clearTimeout(timer); ctl.abort(); };
   }, [p?.key]);
-  useEffect(() => () => { if (st.src) URL.revokeObjectURL(st.src); }, [st.src]);
   return st;
 }
 
@@ -137,7 +131,7 @@ export function FilePreview() {
       ? html`<div class="flex items-start gap-2 text-[13px] py-6"><${Icon} name="alert" size=${16} class="text-warn shrink-0 mt-0.5" /><span>${st.error}</span></div>`
       : st.kind === 'image' ? html`<img src=${p.url} alt=${p.name} class="max-w-full max-h-[70dvh] mx-auto rounded-lg bg-white" />`
       : st.kind === 'video' || st.kind === 'audio' ? html`<${Player} key=${p.url} kind=${st.kind} src=${p.url} />`
-      : st.kind === 'pdf' ? html`<iframe src=${st.src} title=${p.name} class="w-full h-[70dvh] rounded-lg border border-line bg-white"></iframe>`
+      : st.kind === 'pdf' ? html`<iframe src=${p.url} title=${p.name} class="w-full h-[70dvh] rounded-lg border border-line bg-white"></iframe>`
       : st.kind === 'markdown' ? html`<${MarkdownDoc} text=${st.text} conversationId=${conversationId} />`
       : html`<${Code} name=${p.name} text=${st.text} line=${p.line} />`;
   return html`<${Dialog} open=${true} onClose=${close} backdrop=${true} title=${p.name} class="w-[min(1000px,calc(100vw-24px))]"

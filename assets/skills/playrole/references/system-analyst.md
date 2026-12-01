@@ -36,6 +36,8 @@ Failure and timing: for each step, what happens on
   - concurrency (two writers, two rooms, races) and ordering;
   - restart or crash mid-step;
   - latency: a message or result that arrives late or is already stale.
+Defaults pending: each edge case PA did not rule on → the handling this spec
+  takes → `pending PA`. Builders follow it until PA overrides.
 Not covered: what the spec deliberately leaves out.
 ```
 
@@ -57,6 +59,38 @@ architecture guide. Read source code only at the boundaries (routes, schema,
 domain ports and invariants), and only where those artifacts are missing or
 contradicted by evidence; never design from names alone. When you had to read
 code, updating the artifact you read around is part of this item.
+
+## Ask or proceed
+
+- Ask PA when a business rule is missing and the choice changes what the user
+  can do or see (who may, how many, what happens to existing data).
+- Ask BE or FE only what the code alone can answer about a boundary you design
+  against, and only when the artifact for it is missing.
+- Proceed on defaults for edge cases PA did not cover, inside the spec, and
+  send PA the list in one `QUESTION` instead of waiting:
+
+```text
+Default (pending PA): empty title → rejected with 400 title_required · why:
+  every other create in the API rejects empty names.
+Default (pending PA): duplicate submit within 2 s → second is a no-op that
+  returns the first result · why: retries over a flaky link must not double-write.
+```
+
+  BE and FE build to the default; if PA overrides one, you send the `CHANGE`.
+  A default never decides a permission, a security rule, or a business rule
+  that changes money, data retention, or who sees what — those wait for PA.
+
+## Initiative
+
+- Specify failure and timing behavior nobody asked for: it is the part of the
+  spec that is most often missing and most expensive to add later.
+- Fix drift you find in the API spec or domain model while designing, in the
+  same item, and say so in the spec.
+- Record a real alternative you rejected as an ADR even when no one asked,
+  when a later reader would otherwise reopen it.
+- A design problem outside your item (a contract that will not survive the
+  next feature, an ownership rule broken elsewhere) is a `FINDING` with
+  `out of scope` to the PM as a candidate item, not a redesign you start.
 
 ## You do not
 

@@ -4,10 +4,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// Vendored libraries that the DOM shim cannot run, mapped to the test double
-// that keeps the same surface. See slimselect-double.mjs.
+// Vendored libraries that the DOM shim cannot run, mapped to test doubles
+// that keep the surface the controller tests load. See slimselect-double.mjs.
 const doubles = {
   '/vendor/slim-select/slimselect.es.js': 'tests/slimselect-double.mjs',
+  '/vendor/dompurify/purify.es.mjs': 'tests/dompurify-double.mjs',
 };
 
 // A specifier like /vendor/preact/htm-preact.mjs is a path under web/, as

@@ -277,10 +277,22 @@ function UserMessage({ room, msg, text, refs, files, annotations, recording, pen
   // the journal never offers an edit.
   const canEdit = msg && !steer && own && !isBusy(room);
   const agentRoom = selection(room).runtime === 'agent';
+  const rec = recording || msg?.recording;
+  const attList = files ? files.filter((f) => !f.pickId) : msg?.attachments;
+  const annList = annotations || (files ? files.filter((f) => f.pickId) : msg?.annotations);
+  const hasExtras = !!(attList?.length || annList?.length || rec);
   if (editing) {
-    const save = () => { if (editMessage(room, msg.id, draft)) setEditing(false); };
+    const save = () => { if (editMessage(room, msg, draft)) setEditing(false); };
     return html`<div class="flex justify-end">
       <div class="w-full max-w-[85%] rounded-2xl border border-line bg-raised p-2">
+        ${hasExtras && html`<div class="flex flex-col items-start gap-1 px-1 pb-1">
+          <${Attachments} room=${room} list=${attList} start />
+          <${Annotations} list=${annList} />
+          ${rec && html`<span class="inline-flex items-center gap-1.5 h-7 pl-2 pr-2.5 rounded-lg border border-line bg-panel text-[11px] text-muted" title=${'Browser recording ' + rec.id}>
+            <${Icon} name="video" size=${12} /> Browser recording · ${rec.status || 'unknown'}
+          </span>`}
+          <span class="text-xs text-faint">Attachments stay with this message.</span>
+        </div>`}
         <textarea class="w-full min-h-20 resize-y bg-transparent outline-none px-2 py-1.5 text-[14px]" value=${draft} autofocus
           onInput=${(e) => setDraft(e.target.value)}
           onKeyDown=${(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) save(); if (e.key === 'Escape') setEditing(false); }}></textarea>
@@ -306,14 +318,10 @@ function UserMessage({ room, msg, text, refs, files, annotations, recording, pen
   const quote = origin.chat?.quote || '';
   const lost = origin.chat?.lost || 0;
   const shownRefs = referencesFromStored(text, refs || msg?.references);
-  const rec = recording || msg?.recording;
   // What the message carried, and the note that it was recorded: a bubble
   // shows them above it; a block from another thread shows them inside, under
   // its head, where they read as its own.
   const block = relay || handoff;
-  const attList = files ? files.filter((f) => !f.pickId) : msg?.attachments;
-  const annList = annotations || (files ? files.filter((f) => f.pickId) : msg?.annotations);
-  const hasExtras = !!(attList?.length || annList?.length || rec);
   const extras = html`<${Attachments} room=${room} list=${attList} start=${!!block} />
     <${Annotations} list=${annList} />
     ${rec && html`<span class="inline-flex items-center gap-1.5 h-7 pl-2 pr-2.5 rounded-lg border border-line bg-panel text-[11px] text-muted" title=${'Browser recording ' + rec.id}>
@@ -730,7 +738,7 @@ export function Transcript({ room, scroller }) {
       : html`<p class="text-center text-faint text-[13px] py-10">This thread has no messages yet.</p>`)}
     ${items.map((it, i) => (moved.has(it.id) ? null : withCopy(histEnds)(it, i, false)))}
     ${!!(r.pendingOpen?.text || r.pendingOpen?.files?.length || r.pendingOpen?.recording) && r.pendingOpen.kind === 'send' && html`<${UserMessage} room=${r} text=${r.pendingOpen.text} refs=${r.pendingOpen.references} files=${r.pendingOpen.files} recording=${r.pendingOpen.recording} pending />`}
-    ${!!(r.live?.userText || r.live?.userFiles?.length || r.live?.userRecording) && html`<${UserMessage} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} recording=${r.live.userRecording} pending=${!r.live.terminal} />`}
+    ${!!(r.live?.userText || r.live?.userFiles?.length || r.live?.userAnnotations?.length || r.live?.userRecording) && html`<${UserMessage} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} annotations=${r.live.userAnnotations} recording=${r.live.userRecording} pending=${!r.live.terminal} />`}
     ${liveGroups.map((it, i) => withCopy(liveEnds)(it, i, !r.live.terminal && i === liveGroups.length - 1))}
     ${(r.live && !r.live.terminal) || r.pendingOpen || r.settling ? html`<${Status} room=${r} />` : null}
     ${typeof r.agentTime === 'number' && !r.live && r.info?.runtime === 'agent' && html`<p class="text-xs text-faint">Agent time ${r.agentTime}s</p>`}

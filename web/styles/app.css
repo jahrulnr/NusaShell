@@ -140,7 +140,7 @@
 .md td.md-code-cell { max-width: none; white-space: nowrap; }
 .md img { display: none; }
 .md .md-image { color: var(--muted); }
-/* A local picture, video, or sound a message shows with ![caption](path):
+/* A local picture, video, sound, or PDF a message shows with ![caption](path):
    a click opens it in the preview overlay, where video and audio play.
    Several on one line sit side by side. */
 .md .md-embed { display: inline-flex; flex-direction: column; gap: .3em; vertical-align: top; max-width: 100%; margin: .25em .5em .25em 0; }
@@ -153,6 +153,12 @@
 .md .md-embed .md-embed-audio:hover { background: var(--hover); }
 .md .md-embed .md-embed-audio svg { color: var(--muted); flex-shrink: 0; }
 .md .md-embed .md-embed-audio span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22em; }
+.md .md-embed .md-embed-pdf { display: inline-flex; align-items: center; gap: .55em; min-height: 2.7em; padding: .35em .85em; border-radius: 10px; cursor: pointer; font-size: .93em; color: var(--fg); }
+.md .md-embed .md-embed-pdf:hover { background: var(--hover); }
+.md .md-embed .md-embed-pdf svg { color: var(--muted); flex-shrink: 0; }
+.md .md-embed .md-embed-pdf .md-embed-doc { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; min-width: 0; }
+.md .md-embed .md-embed-pdf .md-embed-doc span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22em; }
+.md .md-embed .md-embed-pdf .md-embed-doc small { color: var(--faint); font-size: .78em; }
 .md .md-embed .md-embed-broken svg { color: var(--warn); }
 .md .md-embed .md-embed-caption { font-size: .85em; color: var(--muted); max-width: 520px; }
 .md dl { margin: .6em 0; } .md dt { font-weight: 600; margin-top: .5em; } .md dd { margin-left: 1.4em; }

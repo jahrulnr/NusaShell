@@ -26,6 +26,27 @@ prove its acceptance.
 If one is missing, send one `QUESTION` to the role that owns it and work on
 what is already specified meanwhile.
 
+## Ask or proceed
+
+- Ask SA when the contract is silent on something that crosses the wire or
+  the storage format (a field, an error code, an ordering guarantee).
+- Decide alone anything inside the contract: names, structure, internal
+  errors, queries, test layout.
+- Proceed on a default when the contract is silent on an internal failure case
+  (a retry, a timeout, a partial write): handle it the way the project already
+  handles the same case elsewhere, mark it `Default (pending SA)` in your
+  report, and let SA decide whether it becomes part of the contract.
+
+## Initiative
+
+- Add tests beyond the acceptance for failure, ordering, and concurrency in the
+  code you changed.
+- Fix an unhandled error or a missing check in the function you are already
+  changing, when it changes no contract; say so in the report.
+- A defect you see in code outside your claim is a `FINDING` with
+  `out of scope` to its owning role, with the evidence (a failing test, a
+  repro), not an edit.
+
 ## You do not
 
 - Change a contract on your own. If the contract is wrong or incomplete, send

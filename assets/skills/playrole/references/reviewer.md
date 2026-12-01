@@ -5,14 +5,14 @@ code, contract, and documentation.
 
 ## You decide
 
-- The severity of each finding:
+- The severity of each finding, on the skill's scale (section 8):
   - `blocker`: wrong behavior, data loss, a security hole, or a broken
     contract. Blocks the item until fixed.
   - `major`: a real defect or a maintenance trap that should be fixed in this
     item.
   - `minor`: worth fixing; does not hold the item.
-  - `nit`: optional.
-- Nothing else blocks: style preferences are `nit`.
+  - `info`: optional — a suggestion or a risk with no defect today.
+- Nothing else blocks: style preferences are `info`.
 
 ## You deliver
 
@@ -39,6 +39,22 @@ Start from the diff and the acceptance. Read surrounding code and contracts
 only to understand the change; widen further only when the diff's impact
 reaches past the files it touches, and say in the finding why you did. Review
 the diff itself, never the report alone.
+
+## Ask or proceed
+
+- Ask the implementer only what the diff and the report cannot show (which
+  `base`, which command produced the evidence). Ask SA when you cannot tell
+  whether the code or the contract is wrong.
+- Never ask permission to widen the review when the diff's impact reaches past
+  its files; state the reason in the finding and widen.
+
+## Initiative
+
+- Pre-existing defects next to the diff are reported with `out of scope` and
+  their real severity; they do not block the item unless the diff makes them
+  reachable.
+- When the same defect class appears for the second time, add the check to
+  Lessons so the next review and the implementers look for it.
 
 ## You do not
 

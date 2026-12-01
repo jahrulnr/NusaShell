@@ -195,6 +195,41 @@ func TestRecallSteer(t *testing.T) {
 	}
 }
 
+// A turn-named mailbox can outlive its job in the transport binding. Once the
+// job has sealed it, that binding is a dead turn: exact-turn input falls back
+// to the room queue unchanged instead of being acked into memory nobody reads.
+func TestSealedBoundSteeringFallsBackInsteadOfBuffering(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	box := appjob.NewSteeringInput()
+	release := app.bindSteering("room", "turn-stale", box)
+	defer release()
+
+	if _, err := app.Send(t.Context(), "room", "gw1", "m1", "go", nil, appjob.SendOptions{Steering: box}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if open, _ := box.Available(0); open {
+		t.Fatal("the completed turn's mailbox did not seal")
+	}
+	arrivals := app.LastArrival("room").Seq
+
+	if receipt, ok := app.AcceptSteer(t.Context(), "room", "turn-stale", valueobject.UserInput{Text: "late exact", InputID: "st-exact"}); ok || receipt != nil {
+		t.Fatalf("sealed exact-turn steer accepted receipt=%v ok=%v", receipt, ok)
+	}
+	taken, record, err := app.SteerInput(t.Context(), "room", valueobject.UserInput{Text: "late room", InputID: "st-room"})
+	if err != nil {
+		t.Fatalf("sealed steer produced an error instead of fallback: %v", err)
+	}
+	if taken || record != nil {
+		t.Fatalf("sealed steer taken=%v record=%v, want fallback", taken, record)
+	}
+	if box.RecallID("st-exact") || box.RecallID("st-room") {
+		t.Fatal("a refused steer was buffered in the sealed mailbox")
+	}
+	if got := app.LastArrival("room").Seq; got != arrivals {
+		t.Fatalf("refused steers counted as arrivals: before=%d after=%d", arrivals, got)
+	}
+}
+
 // With no running turn there is nothing to steer into — 404, and an
 // empty steer is rejected at the boundary.
 func TestSteerNothingRunning(t *testing.T) {

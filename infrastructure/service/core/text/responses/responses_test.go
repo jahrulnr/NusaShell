@@ -618,6 +618,7 @@ func TestImageFileAttachmentBecomesDataURI(t *testing.T) {
 	conv := newConv(t)
 	m, _ := entity.NewMessage(enum.RoleUser, "look")
 	a, _ := valueobject.NewAttachment("file://"+path, "image/png")
+	a.SetName("x.png")
 	m.AddAttachment(a)
 	conv.Append(m)
 	model, _ := entity.NewModel("gpt-x")
@@ -627,7 +628,12 @@ func TestImageFileAttachmentBecomesDataURI(t *testing.T) {
 	}
 	items, _ := captured["input"].([]any)
 	parts := items[0].(map[string]any)["content"].([]any)
-	imgPart := parts[1].(map[string]any)
+	note := parts[1].(map[string]any)
+	wantNote := `(attachment "x.png" saved at "` + path + `")`
+	if note["type"] != "input_text" || note["text"] != wantNote {
+		t.Fatalf("location note: %+v, want %q", note, wantNote)
+	}
+	imgPart := parts[2].(map[string]any)
 	if imgPart["type"] != "input_image" {
 		t.Fatalf("part: %+v", imgPart)
 	}
@@ -664,6 +670,7 @@ func TestToolOutputMediaInsideFunctionCallOutput(t *testing.T) {
 	m.AddToolCall(tc)
 	m.SetToolOutput("call_1", "loaded")
 	a, _ := valueobject.NewAttachment("file://"+path, "image/png")
+	a.SetName("shot.png")
 	m.SetToolOutputAttachments("call_1", []valueobject.Attachment{a})
 	conv.Append(m)
 
@@ -687,8 +694,10 @@ func TestToolOutputMediaInsideFunctionCallOutput(t *testing.T) {
 	if !ok || len(parts) < 2 {
 		t.Fatalf("output must be parts [text, image], got %+v", fco["output"])
 	}
+	wantNote := `(attachment "shot.png" saved at "` + path + `")`
 	if parts[0].(map[string]any)["type"] != "input_text" ||
-		parts[1].(map[string]any)["type"] != "input_image" {
+		parts[1].(map[string]any)["text"] != wantNote ||
+		parts[2].(map[string]any)["type"] != "input_image" {
 		t.Fatalf("output parts: %+v", parts)
 	}
 }
@@ -1083,13 +1092,15 @@ func TestOmittedAttachmentPlaceholderNamesFileAndReader(t *testing.T) {
 		want      string
 	}{
 		{"image", "image/png", "screenshot.png", readers,
-			`(image "screenshot.png" omitted: model does not accept images; read_media can read it)`},
+			`(image "screenshot.png" omitted: model does not accept images; saved at "/tmp/screenshot.png"; read_media can read it)`},
 		{"image without a reader", "image/png", "screenshot.png", wire.Readers{},
-			`(image "screenshot.png" omitted: model does not accept images)`},
+			`(image "screenshot.png" omitted: model does not accept images; saved at "/tmp/screenshot.png")`},
 		{"audio", "audio/mpeg", "voice.mp3", readers,
-			`(audio "voice.mp3" omitted: model does not accept audio; transcribe can read it)`},
+			`(audio "voice.mp3" omitted: model does not accept audio; saved at "/tmp/voice.mp3"; transcribe can read it)`},
 		{"video", "video/mp4", "clip.mp4", readers,
-			`(video "clip.mp4" omitted: model does not accept video)`},
+			`(video "clip.mp4" omitted: model does not accept video; saved at "/tmp/clip.mp4")`},
+		{"pdf", "application/pdf", "brief.pdf", readers,
+			`(file "brief.pdf" omitted: model does not accept files; saved at "/tmp/brief.pdf")`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

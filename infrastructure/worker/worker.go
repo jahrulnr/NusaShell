@@ -50,7 +50,9 @@ type Job interface {
 // leaf-lock, non-blocking buffer append — never I/O, never a call back
 // into the worker, the application, or the job's own execution state.
 type Steerable interface {
-	Steer(text string)
+	// Steer buffers the text and reports whether the job's mailbox took it.
+	// False means the mailbox is already closed and nothing was buffered.
+	Steer(text string) bool
 	RecallSteer() (text string, ok bool)
 }
 
@@ -60,11 +62,13 @@ type Steerable interface {
 type InputSteerable interface {
 	Steerable
 	// SteerInput buffers the input and returns the mailbox receipt the
-	// caller shares with the job. The receipt is untyped here so this
-	// package does not depend on the job layer that owns it.
-	SteerInput(in valueobject.UserInput, record *entity.Message) (receipt any, ok bool)
+	// caller shares with the job. The receipt and refusal are untyped here so
+	// this package does not depend on the job layer that owns them.
+	SteerInput(in valueobject.UserInput, record *entity.Message) (receipt any, err error)
 	RecallInput(inputID string) bool
-	SteerInputAvailable() bool
+	// SteerInputAvailable reports whether the job's mailbox is open and has
+	// room right now. open=false means the owning turn stopped reading it.
+	SteerInputAvailable() (open, available bool)
 }
 
 var (
@@ -196,8 +200,7 @@ func (w *Worker) Steer(text string) bool {
 	// Buffer under the lock: an Interrupt landing between the check and
 	// the push would otherwise take input the job will never fold.
 	if s, ok := w.running.(Steerable); ok {
-		s.Steer(text)
-		return true
+		return s.Steer(text)
 	}
 	return false
 }
@@ -215,21 +218,21 @@ func (w *Worker) RecallSteer() (string, bool) {
 }
 
 // SteerInput buffers a full input on the running job. found is false when the
-// running job takes no steering at all — the caller falls back to its queue;
-// accepted is false when the job's mailbox was full and buffered nothing.
-// receipt is the mailbox entry the caller can share with that job.
-func (w *Worker) SteerInput(in valueobject.UserInput, record *entity.Message) (found bool, receipt any, accepted bool) {
+// running job takes no steering at all — the caller falls back to its queue.
+// receipt is the mailbox entry the caller can share with that job, and err is
+// the mailbox's refusal when it buffered nothing.
+func (w *Worker) SteerInput(in valueobject.UserInput, record *entity.Message) (found bool, receipt any, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.unwind || w.dead {
-		return false, nil, false
+		return false, nil, nil
 	}
 	s, ok := w.running.(InputSteerable)
 	if !ok {
-		return false, nil, false
+		return false, nil, nil
 	}
-	receipt, accepted = s.SteerInput(in, record)
-	return true, receipt, accepted
+	receipt, err = s.SteerInput(in, record)
+	return true, receipt, err
 }
 
 // RecallInput withdraws one pending input by the id it was submitted under.
@@ -247,7 +250,8 @@ func (w *Worker) RecallInput(inputID string) bool {
 
 // SteerInputAvailable reports whether the running job both takes full input and
 // has mailbox room right now. It is only a preflight: SteerInput makes the final
-// atomic decision.
+// atomic decision. found=false also means the job's mailbox is already sealed —
+// a dead turn is not a steering target.
 func (w *Worker) SteerInputAvailable() (found, available bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -258,7 +262,11 @@ func (w *Worker) SteerInputAvailable() (found, available bool) {
 	if !ok {
 		return false, false
 	}
-	return true, s.SteerInputAvailable()
+	open, available := s.SteerInputAvailable()
+	if !open {
+		return false, false
+	}
+	return true, available
 }
 
 // OnWorkerGoroutine reports whether the CALLER is the goroutine currently

@@ -180,6 +180,158 @@ func TestUnconsumedSteerBecomesTheNextTurn(t *testing.T) {
 	}
 }
 
+// Sealing is the atomic end-of-turn boundary: entries already waiting are
+// returned in FIFO order for rescue, while every later submission is refused
+// and buffers nothing.
+func TestSteeringInputSealRefusesLateSubmissions(t *testing.T) {
+	box := NewSteeringInput()
+	first, err := box.SubmitBefore(valueobject.UserInput{Text: "first", InputID: "st-first"}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !box.push("second") {
+		t.Fatal("an open mailbox refused a push")
+	}
+	entries := box.seal()
+	if len(entries) != 2 || entries[0].input.Text != "first" || entries[1].input.Text != "second" {
+		t.Fatalf("sealed pending entries = %+v, want first,second", entries)
+	}
+	if first.State() != SteeringPending {
+		t.Fatalf("sealed receipt = %v, want pending — seal is not recall", first.State())
+	}
+	if _, err := box.SubmitBefore(valueobject.UserInput{Text: "late"}, 0, nil); !errors.Is(err, ErrMailboxClosed) {
+		t.Fatalf("late submit = %v, want ErrMailboxClosed", err)
+	}
+	if box.push("late push") {
+		t.Fatal("a sealed mailbox accepted a push")
+	}
+	if open, room := box.Available(0); open || room {
+		t.Fatalf("sealed availability = open:%v room:%v, want closed", open, room)
+	}
+	if entries := box.claim(); len(entries) != 0 {
+		t.Fatalf("a late submission entered the sealed mailbox: %+v", entries)
+	}
+}
+
+// A caller-bound send mailbox closes with the job even when the turn had no
+// steer to rescue: input submitted after Execute cannot strand inside the
+// still-bound transport mailbox.
+func TestSendSealsBoundSteeringMailbox(t *testing.T) {
+	box := NewSteeringInput()
+	d := hydrationDeps(t, doneSvc{})
+	conv := seedRoom(t, d.Convs, "room", "go")
+	conv.SetProviderID("gw1")
+	conv.SetModelID("m1")
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	job := &Send{
+		Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(),
+		Message: "go", Opts: SendOptions{Steering: box},
+	}
+	job.Bind("room", nil)
+	if err := job.Execute(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := box.SubmitBefore(valueobject.UserInput{Text: "late"}, 0, nil); !errors.Is(err, ErrMailboxClosed) {
+		t.Fatalf("submit after send = %v, want ErrMailboxClosed", err)
+	}
+	if box.push("late push") {
+		t.Fatal("push after send was accepted")
+	}
+	if open, _ := box.Available(0); open {
+		t.Fatal("the send mailbox is still open after Execute")
+	}
+}
+
+// An edit owns its mailbox through the regenerated turn: the input submitted
+// too late to fold is rescued as the room's next turn, and anything submitted
+// after Execute is refused instead of stranded.
+func TestEditRescuesLateSteerAndSealsMailbox(t *testing.T) {
+	job := &Edit{}
+	svc := &lateSteerSvc{}
+	d := hydrationDeps(t, svc)
+	conv := seedRoom(t, d.Convs, "room", "original")
+	conv.SetProviderID("gw1")
+	conv.SetModelID("m1")
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	next := make(chan valueobject.UserInput, 1)
+	d.NextTurn = func(convID string, in valueobject.UserInput, _ valueobject.TurnOrigin) error {
+		if convID != "room" {
+			t.Errorf("next turn conv = %q", convID)
+		}
+		next <- in
+		return nil
+	}
+	job.Deps = d
+	job.Ctx = t.Context()
+	job.MsgID = conv.Messages()[0].ID()
+	job.Content = "edited"
+	job.Bind("room", nil)
+	svc.box = &job.steers
+	if err := job.Execute(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case in := <-next:
+		if in.Text != "also this" || in.InputID != "st-late" {
+			t.Fatalf("next turn = %+v, want the unconsumed input with its id", in)
+		}
+	default:
+		t.Fatal("the edit dropped its unconsumed steer")
+	}
+	if _, err := job.SteerInput(valueobject.UserInput{Text: "late"}, nil); !errors.Is(err, ErrMailboxClosed) {
+		t.Fatalf("submit after edit = %v, want ErrMailboxClosed", err)
+	}
+	if open, _ := job.SteerInputAvailable(); open {
+		t.Fatal("the edit mailbox is still open after Execute")
+	}
+}
+
+// A resumed turn follows the same mailbox lifecycle as Send and Edit.
+func TestResumeRescuesLateSteerAndSealsMailbox(t *testing.T) {
+	job := &Resume{}
+	svc := &lateSteerSvc{}
+	d := hydrationDeps(t, svc)
+	conv := seedRoom(t, d.Convs, "room", "original")
+	conv.SetProviderID("gw1")
+	conv.SetModelID("m1")
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	next := make(chan valueobject.UserInput, 1)
+	d.NextTurn = func(convID string, in valueobject.UserInput, _ valueobject.TurnOrigin) error {
+		if convID != "room" {
+			t.Errorf("next turn conv = %q", convID)
+		}
+		next <- in
+		return nil
+	}
+	job.Deps = d
+	job.Ctx = t.Context()
+	job.Bind("room", nil)
+	svc.box = &job.steers
+	if err := job.Execute(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case in := <-next:
+		if in.Text != "also this" || in.InputID != "st-late" {
+			t.Fatalf("next turn = %+v, want the unconsumed input with its id", in)
+		}
+	default:
+		t.Fatal("the resume dropped its unconsumed steer")
+	}
+	if _, err := job.SteerInput(valueobject.UserInput{Text: "late"}, nil); !errors.Is(err, ErrMailboxClosed) {
+		t.Fatalf("submit after resume = %v, want ErrMailboxClosed", err)
+	}
+	if open, _ := job.SteerInputAvailable(); open {
+		t.Fatal("the resume mailbox is still open after Execute")
+	}
+}
+
 // lateSteerSvc submits one input while its model call runs — after that
 // step's claim, so the turn cannot fold it.
 type lateSteerSvc struct {
@@ -625,7 +777,7 @@ func TestRescueLogsAFailedFollowUp(t *testing.T) {
 	j := &Send{Deps: Deps{Log: slog.New(slog.NewTextHandler(&buf, nil)), FollowUp: func(string, entity.Message) error { return applied }}, exec: agentExec{}}
 	j.Opts.Steering = s
 	j.Bind("c_log", nil)
-	j.rescueSteers()
+	j.Deps.rescueSteers(j.ConvID(), s, j.Opts.Origin, j.exec != nil && j.exec.followUpRelay() && j.Opts.AcceptedRecord == nil)
 	out := buf.String()
 	if n := strings.Count(out, "relay rescue failed"); n != 1 {
 		t.Fatalf("a failed rescue logged %d entries, want one: %s", n, out)
@@ -652,7 +804,7 @@ func TestRescueLogsNothingWhenItSucceeds(t *testing.T) {
 	j := &Send{Deps: Deps{Log: slog.New(slog.NewTextHandler(&buf, nil)), FollowUp: func(string, entity.Message) error { return nil }}, exec: agentExec{}}
 	j.Opts.Steering = s
 	j.Bind("c_quiet", nil)
-	j.rescueSteers()
+	j.Deps.rescueSteers(j.ConvID(), s, j.Opts.Origin, j.exec != nil && j.exec.followUpRelay() && j.Opts.AcceptedRecord == nil)
 	if buf.Len() != 0 {
 		t.Fatalf("a working rescue logged: %s", buf.String())
 	}

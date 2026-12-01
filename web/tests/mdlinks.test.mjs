@@ -33,6 +33,7 @@ test('media kind follows the extension', () => {
   assert.equal(mediaKind('a/b.PNG'), 'image');
   assert.equal(mediaKind('render.mp4'), 'video');
   assert.equal(mediaKind('voice.m4a'), 'audio');
+  assert.equal(mediaKind('report.PDF'), 'pdf');
   assert.equal(mediaKind('notes.md'), '');
   assert.equal(mediaKind('noext'), '');
   assert.equal(baseName('/a/b/c.mp4'), 'c.mp4');
@@ -52,8 +53,11 @@ test('a remote image is a link and never an embed', () => {
   assert.match(html, /<a href="https:\/\/example\.com\/a\.png">logo<\/a>/);
 });
 
-test('a local non-media image is a file link; an unusable one stays a label', () => {
-  assert.match(renderImage({ href: '/tmp/report.pdf', text: '' }), /<a href="\/tmp\/report\.pdf">report\.pdf<\/a>/);
+test('a local PDF image becomes a document placeholder; an unusable one stays a label', () => {
+  const html = renderImage({ href: '/tmp/report.pdf', text: 'Report' });
+  assert.match(html, /class="md-media"/);
+  assert.match(html, /data-media="\/tmp\/report\.pdf"/);
+  assert.match(html, /data-kind="pdf"/);
   assert.match(renderImage({ href: 'javascript:x', text: 'x"y' }), /\[image: x&quot;y\]/);
 });
 

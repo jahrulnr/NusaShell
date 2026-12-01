@@ -149,6 +149,7 @@ func TestImageFileAttachmentBecomesDataURI(t *testing.T) {
 	conv := newConv(t)
 	m, _ := entity.NewMessage(enum.RoleUser, "see this")
 	a, _ := valueobject.NewAttachment("file://"+path, "image/png")
+	a.SetName("x.png")
 	m.AddAttachment(a)
 	conv.Append(m)
 
@@ -157,10 +158,14 @@ func TestImageFileAttachmentBecomesDataURI(t *testing.T) {
 		t.Fatal(err)
 	}
 	parts, ok := captured.Messages[0].Content.([]any)
-	if !ok || len(parts) != 2 {
-		t.Fatalf("expected text+image parts, got %v", captured.Messages[0].Content)
+	if !ok || len(parts) != 3 {
+		t.Fatalf("expected text+note+image parts, got %v", captured.Messages[0].Content)
 	}
-	imgPart := parts[1].(map[string]any)
+	wantNote := `(attachment "x.png" saved at "` + path + `")`
+	if parts[1].(map[string]any)["text"] != wantNote {
+		t.Fatalf("location note = %q, want %q", parts[1].(map[string]any)["text"], wantNote)
+	}
+	imgPart := parts[2].(map[string]any)
 	url := imgPart["image_url"].(map[string]any)["url"].(string)
 	want := "data:image/png;base64," + base64.StdEncoding.EncodeToString(img)
 	if url != want {
@@ -245,6 +250,7 @@ func TestToolOutputAttachmentsBecomeUserParts(t *testing.T) {
 	m.AddToolCall(tc)
 	m.SetToolOutput("call_1", "loaded image shot.webp")
 	att, _ := valueobject.NewAttachment("file://"+path, "image/webp")
+	att.SetName("shot.webp")
 	if err := m.SetToolOutputAttachments("call_1", []valueobject.Attachment{att}); err != nil {
 		t.Fatal(err)
 	}
@@ -266,10 +272,14 @@ func TestToolOutputAttachmentsBecomeUserParts(t *testing.T) {
 		t.Fatalf("attachment carrier must be a user message, got %+v", media)
 	}
 	parts, ok := media.Content.([]any)
-	if !ok || len(parts) != 2 {
-		t.Fatalf("expected label+image parts, got %v", media.Content)
+	if !ok || len(parts) != 3 {
+		t.Fatalf("expected label+note+image parts, got %v", media.Content)
 	}
-	url := parts[1].(map[string]any)["image_url"].(map[string]any)["url"].(string)
+	wantNote := `(attachment "shot.webp" saved at "` + path + `")`
+	if parts[1].(map[string]any)["text"] != wantNote {
+		t.Fatalf("location note = %q, want %q", parts[1].(map[string]any)["text"], wantNote)
+	}
+	url := parts[2].(map[string]any)["image_url"].(map[string]any)["url"].(string)
 	payload, ok := strings.CutPrefix(url, "data:image/jpeg;base64,")
 	if !ok {
 		t.Fatalf("a WebP must travel as JPEG, got %.40s", url)
@@ -433,8 +443,8 @@ func TestToolOutputAttachmentPinMismatchDegrades(t *testing.T) {
 	if !strings.Contains(text, "unavailable") {
 		t.Fatalf("pin mismatch must degrade in the tool output, got %q", text)
 	}
-	if strings.Contains(text, path) {
-		t.Fatal("placeholder must not leak the workspace path")
+	if !strings.Contains(text, `saved at "`+path+`"`) {
+		t.Fatalf("placeholder must name the stored copy path, got %q", text)
 	}
 }
 
@@ -470,9 +480,10 @@ func TestUserAttachmentUnavailableDegradesToPlaceholder(t *testing.T) {
 		t.Fatalf("want text plus unavailable placeholder, got %#v", captured.Messages[0].Content)
 	}
 	text, _ := parts[1].(map[string]any)["text"].(string)
-	if !strings.Contains(text, "unavailable") || !strings.Contains(text, "shot.png") ||
-		strings.Contains(text, "/gone/") || strings.Contains(text, "/secret/") {
-		t.Fatalf("unsafe or missing placeholder: %q", text)
+	missingPath := filepath.Join(root, "gone", "shot.png")
+	want := `(media attachment unavailable: shot.png; saved at "` + missingPath + `")`
+	if text != want || strings.Contains(text, "/secret/") {
+		t.Fatalf("unsafe or missing placeholder: %q, want %q without the original secret path", text, want)
 	}
 }
 
@@ -547,8 +558,9 @@ func TestUserAttachmentOutsideConfiguredRootDegrades(t *testing.T) {
 		t.Fatalf("want text plus unavailable placeholder, got %#v", captured.Messages[0].Content)
 	}
 	placeholder, _ := parts[1].(map[string]any)["text"].(string)
-	if !strings.Contains(placeholder, "unavailable") || strings.Contains(placeholder, outside) {
-		t.Fatalf("out-of-root placeholder leaked data: %q", placeholder)
+	want := `(media attachment unavailable: shot.png; saved at "` + outside + `")`
+	if placeholder != want {
+		t.Fatalf("out-of-root placeholder = %q, want %q", placeholder, want)
 	}
 }
 
@@ -1615,13 +1627,15 @@ func TestOmittedAttachmentPlaceholderNamesFileAndReader(t *testing.T) {
 		want      string
 	}{
 		{"image", "image/png", "screenshot.png", readers,
-			`(image "screenshot.png" omitted: model does not accept images; read_media can read it)`},
+			`(image "screenshot.png" omitted: model does not accept images; saved at "/tmp/screenshot.png"; read_media can read it)`},
 		{"image without a reader", "image/png", "screenshot.png", textwire.Readers{},
-			`(image "screenshot.png" omitted: model does not accept images)`},
+			`(image "screenshot.png" omitted: model does not accept images; saved at "/tmp/screenshot.png")`},
 		{"audio", "audio/mpeg", "voice.mp3", readers,
-			`(audio "voice.mp3" omitted: model does not accept audio; transcribe can read it)`},
+			`(audio "voice.mp3" omitted: model does not accept audio; saved at "/tmp/voice.mp3"; transcribe can read it)`},
 		{"video", "video/mp4", "clip.mp4", readers,
-			`(video "clip.mp4" omitted: model does not accept video)`},
+			`(video "clip.mp4" omitted: model does not accept video; saved at "/tmp/clip.mp4")`},
+		{"pdf", "application/pdf", "brief.pdf", readers,
+			`(file "brief.pdf" omitted: model does not accept files; saved at "/tmp/brief.pdf")`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1796,8 +1810,8 @@ func TestMarkdownAttachmentArrivesAsText(t *testing.T) {
 		t.Fatalf("a markdown attachment must not fail the request: %v", err)
 	}
 	parts, ok := captured.Messages[0].Content.([]any)
-	if !ok || len(parts) != 2 {
-		t.Fatalf("want the prompt plus one text block, got %#v", captured.Messages[0].Content)
+	if !ok || len(parts) != 3 {
+		t.Fatalf("want the prompt plus location note and one text block, got %#v", captured.Messages[0].Content)
 	}
 	for _, raw := range parts {
 		part, _ := raw.(map[string]any)
@@ -1805,7 +1819,11 @@ func TestMarkdownAttachmentArrivesAsText(t *testing.T) {
 			t.Fatalf("a file part reached the wire: %#v", part)
 		}
 	}
-	text, _ := parts[1].(map[string]any)["text"].(string)
+	wantNote := `(attachment "b090-report.md" saved at "` + path + `")`
+	if note, _ := parts[1].(map[string]any)["text"].(string); note != wantNote {
+		t.Fatalf("location note = %q, want %q", note, wantNote)
+	}
+	text, _ := parts[2].(map[string]any)["text"].(string)
 	if !strings.HasPrefix(text, `<attachment name="b090-report.md"`) ||
 		!strings.Contains(text, "[REPORT] B-090") || !strings.HasSuffix(text, "</attachment>") {
 		t.Fatalf("the report did not arrive inline: %q", text)
@@ -1845,6 +1863,9 @@ func TestUnreadableAttachmentIsNamed(t *testing.T) {
 		t.Fatalf("an unreadable attachment must not fail the request: %v", err)
 	}
 	parts, _ := captured.Messages[0].Content.([]any)
+	if len(parts) != 2 {
+		t.Fatalf("want prompt plus degraded file placeholder without a successful-delivery note, got %#v", parts)
+	}
 	for _, raw := range parts {
 		part, _ := raw.(map[string]any)
 		if part["type"] == "file" {

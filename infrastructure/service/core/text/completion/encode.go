@@ -184,14 +184,17 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 					"text": wire.Omitted(a, fileRoot.Readers)})
 				continue
 			}
-			p, err := encodeAttachment(a, fileRoot)
+			p, inline, err := encodeAttachment(a, fileRoot)
 			if err != nil {
 				label := "(media attachment unavailable)"
 				if name := safeAttachmentName(a.Name()); name != "" {
 					label = "(media attachment unavailable: " + name + ")"
 				}
-				parts = append(parts, map[string]any{"type": "text", "text": label})
+				parts = append(parts, map[string]any{"type": "text", "text": wire.WithSavedAt(label, a)})
 				continue
+			}
+			if note := wire.Attached(a); inline && note != "" {
+				parts = append(parts, map[string]any{"type": "text", "text": note})
 			}
 			parts = append(parts, p)
 		}
@@ -254,17 +257,20 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 			var notes []string
 			for _, a := range atts {
 				if !model.AcceptsInput(a.Modality()) {
-					notes = append(notes, "("+a.Modality().String()+" output omitted: model does not accept it)")
+					notes = append(notes, wire.WithSavedAt("("+a.Modality().String()+" output omitted: model does not accept it)", a))
 					continue
 				}
-				p, err := encodeAttachment(a, fileRoot)
+				p, inline, err := encodeAttachment(a, fileRoot)
 				if err != nil {
 					label := "(media output unavailable)"
 					if name := safeAttachmentName(a.Name()); name != "" {
 						label = "(media output unavailable: " + name + ")"
 					}
-					notes = append(notes, label)
+					notes = append(notes, wire.WithSavedAt(label, a))
 					continue
+				}
+				if note := wire.Attached(a); inline && note != "" {
+					parts = append(parts, map[string]any{"type": "text", "text": note})
 				}
 				parts = append(parts, p)
 			}
@@ -293,26 +299,26 @@ func safeAttachmentName(name string) string {
 // modality. Audio must arrive as base64 — URL audio is rejected upstream.
 // Pinned attachments verify here: a digest mismatch surfaces as a resolve
 // error, which callers degrade or propagate as their contract dictates.
-func encodeAttachment(a valueobject.Attachment, fileRoot wire.MediaRoot) (any, error) {
+func encodeAttachment(a valueobject.Attachment, fileRoot wire.MediaRoot) (any, bool, error) {
 	switch a.Modality() {
 	case enum.ModalityImage:
 		u, err := wire.ResolveURI(a, fileRoot)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": u}}, nil
+		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": u}}, true, nil
 	case enum.ModalityAudio:
 		data, mediaType, err := wire.ResolveBase64(a, fileRoot)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": data, "format": wire.FormatName(mediaType)}}, nil
+		return map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": data, "format": wire.FormatName(mediaType)}}, true, nil
 	case enum.ModalityVideo:
 		u, err := wire.ResolveURI(a, fileRoot)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"type": "video_url", "video_url": map[string]any{"url": u}}, nil // OpenRouter extension
+		return map[string]any{"type": "video_url", "video_url": map[string]any{"url": u}}, true, nil // OpenRouter extension
 	default:
 		// A chat-completions wire has no portable document part: OpenAI sends
 		// "file", and DeepSeek answers `file content parts are not supported
@@ -331,25 +337,25 @@ const inlineTextLimit = 256 << 10
 // text-shaped file arrives whole inside an <attachment> block, and anything
 // else leaves a line saying what it was — a wire without a document part must
 // never lose the fact that a file came with the message.
-func textAttachmentPart(a valueobject.Attachment, fileRoot wire.MediaRoot) (any, error) {
+func textAttachmentPart(a valueobject.Attachment, fileRoot wire.MediaRoot) (any, bool, error) {
 	name := safeAttachmentName(a.Name())
 	if name == "" {
 		name = "attachment"
 	}
 	media := a.MediaType()
 	if !readableAsText(media, name) {
-		return map[string]any{"type": "text", "text": "(attached file: " + name + ", " + media + " — not shown inline)"}, nil
+		return map[string]any{"type": "text", "text": wire.WithSavedAt("(attached file: "+name+", "+media+" — not shown inline)", a)}, false, nil
 	}
 	data, _, err := wire.ResolveBase64(a, fileRoot)
 	raw, derr := base64.StdEncoding.DecodeString(data)
 	if err != nil || derr != nil {
-		return map[string]any{"type": "text", "text": "(attached file: " + name + ", " + media + " — cannot be read here)"}, nil
+		return map[string]any{"type": "text", "text": wire.WithSavedAt("(attached file: "+name+", "+media+" — cannot be read here)", a)}, false, nil
 	}
 	if len(raw) > inlineTextLimit {
-		return map[string]any{"type": "text", "text": "(attached file: " + name + ", " + media + " — too large to inline, " + strconv.Itoa(len(raw)) + " bytes)"}, nil
+		return map[string]any{"type": "text", "text": wire.WithSavedAt("(attached file: "+name+", "+media+" — too large to inline, "+strconv.Itoa(len(raw))+" bytes)", a)}, false, nil
 	}
 	body := strings.ReplaceAll(string(raw), "</attachment", "<\\/attachment")
-	return map[string]any{"type": "text", "text": "<attachment name=\"" + name + "\" media=\"" + media + "\">\n" + body + "\n</attachment>"}, nil
+	return map[string]any{"type": "text", "text": "<attachment name=\"" + name + "\" media=\"" + media + "\">\n" + body + "\n</attachment>"}, true, nil
 }
 
 // readableAsText reports whether a file's bytes are words a model reads, rather

@@ -5,8 +5,9 @@
 // busy, queues — except an agent Yield path, whose words wait for tools
 // then the next prompt, not the ordinary queue. Stop is always its own control.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { useStore, emit, toast, askConfirm } from '../lib/store.js';
+import { useStore, emit, toast } from '../lib/store.js';
 import { submit, cancel, isBusy, roomBusy, canSteer, selection, retryCommand, dismissCommand, recallSteer, removeQueued, restoreQueued, resumeQueue, attachFiles, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, sidekickState } from '../lib/chat.js';
+import { openPreview } from './preview.js';
 import { api, errorText } from '../lib/api.js';
 import { ownNote } from '../lib/queued.js';
 import { Icon } from './icons.js';
@@ -106,26 +107,6 @@ function SidekickRow({ room }) {
   const side = room.sidekick;
   const state = sidekickState(side);
   const name = side?.label ? '@' + side.label : '';
-  const [resetting, setResetting] = useState(false);
-  const reset = async () => {
-    if (resetting) return;
-    if (!await askConfirm({
-      title: 'Reset the sidekick?',
-      body: 'Its thread and context are deleted. The next handoff opens a fresh sidekick.',
-      confirm: 'Reset', danger: true,
-    })) return;
-    setResetting(true);
-    try {
-      await api.resetSidekick(room.id);
-      room.sidekick = null;
-      if (room.info) room.info.sidekickId = '';
-      emit();
-    } catch (err) {
-      toast('Could not reset the sidekick: ' + errorText(err), 'error');
-    } finally {
-      setResetting(false);
-    }
-  };
   return html`<div data-tray-row="sidekick" class="flex items-center gap-2 min-w-0">
     ${state.busy ? html`<${Spinner} size=${14} />` : html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`}
     <span class="shrink-0">Sidekick</span>
@@ -134,8 +115,6 @@ function SidekickRow({ room }) {
     ${state.word && html`<span class=${cx('text-xs shrink-0', TONE[state.tone])}>${state.word}</span>`}
     <a href=${'#/c/' + encodeURIComponent(id)} title="Open the sidekick's thread — what it was handed and what it did"
       class="text-xs text-muted hover:text-fg px-1.5 h-6 inline-flex items-center rounded hover:bg-hover shrink-0">Open</a>
-    <button type="button" disabled=${resetting} title="Delete this sidekick's context; the next handoff starts fresh" onClick=${reset}
-      class="text-xs text-muted hover:text-fg disabled:opacity-50 px-1.5 h-6 inline-flex items-center rounded hover:bg-hover shrink-0">${resetting ? 'Resetting…' : 'Reset'}</button>
   </div>`;
 }
 
@@ -522,18 +501,27 @@ export function Composer({ room, hero = false }) {
           <button type="button" aria-label="Remove recording" onClick=${() => { r.recording = null; bump((n) => n + 1); emit(); }}
             class="size-6 shrink-0 inline-flex items-center justify-center rounded text-faint hover:text-fg hover:bg-hover"><${Icon} name="x" size=${12} /></button>
         </span>`}
-        ${r.files.map((f) => html`<span key=${f.key} title=${f.error || (f.pickId ? [f.label, f.comment].filter(Boolean).join(' — ') : f.name)}
-          class=${cx('inline-flex items-center gap-1.5 h-9 max-w-60 pl-1 pr-1 rounded-lg border bg-panel text-xs', f.status === 'error' ? 'border-bad/60' : 'border-line')}>
-          ${f.pickId ? html`<span class="size-7 inline-flex items-center justify-center"><${Marker} n=${f.marker} /></span>`
-            : f.preview ? html`<img src=${f.preview} alt="" class="size-7 rounded object-cover" />` : html`<span class="size-7 inline-flex items-center justify-center text-muted"><${Icon} name="file" size=${14} /></span>`}
-          <span class="min-w-0 flex flex-col leading-tight">
+        ${r.files.map((f) => {
+          const thumb = f.pickId
+            ? html`<span class="size-7 inline-flex items-center justify-center"><${Marker} n=${f.marker} /></span>`
+            : f.mediaType?.startsWith('image/') && f.preview
+              ? html`<img src=${f.preview} alt="" class="size-7 rounded object-cover" />`
+              : html`<span class="size-7 inline-flex items-center justify-center text-muted"><${Icon} name="file" size=${14} /></span>`;
+          const label = html`<span class="min-w-0 flex flex-col leading-tight">
             <span class="truncate">${f.pickId ? f.label : f.name}</span>
             <span class=${cx('truncate', f.status === 'error' ? 'text-bad' : 'text-faint')}>${f.pickId ? (f.comment || (f.screenshot ? 'With screenshot' : 'No screenshot')) : f.status === 'uploading' ? 'Uploading…' : f.status === 'error' ? f.error : fmtSize(f.size)}</span>
-          </span>
-          ${f.status === 'uploading' && html`<${Spinner} size=${11} />`}
-          <button type="button" aria-label=${'Remove ' + f.name} onClick=${() => removeFile(r, f.key)}
-            class="size-6 shrink-0 inline-flex items-center justify-center rounded text-faint hover:text-fg hover:bg-hover"><${Icon} name="x" size=${12} /></button>
-        </span>`)}
+          </span>`;
+          return html`<span key=${f.key} title=${f.error || (f.pickId ? [f.label, f.comment].filter(Boolean).join(' — ') : f.name)}
+            class=${cx('inline-flex items-center gap-1.5 h-9 max-w-60 pl-1 pr-1 rounded-lg border bg-panel text-xs', f.status === 'error' ? 'border-bad/60' : 'border-line')}>
+            ${f.pickId || !f.preview
+              ? html`<span class="flex min-w-0 items-center gap-1.5">${thumb}${label}</span>`
+              : html`<button type="button" title=${'Preview ' + f.name} onClick=${() => openPreview(f.preview, f.name)}
+                  class="flex min-w-0 items-center gap-1.5 rounded text-left hover:text-fg">${thumb}${label}</button>`}
+            ${f.status === 'uploading' && html`<${Spinner} size=${11} />`}
+            <button type="button" aria-label=${'Remove ' + f.name} onClick=${() => removeFile(r, f.key)}
+              class="size-6 shrink-0 inline-flex items-center justify-center rounded text-faint hover:text-fg hover:bg-hover"><${Icon} name="x" size=${12} /></button>
+          </span>`;
+        })}
       </div>`}
       ${refs.length > 0 && html`<div class="flex flex-wrap gap-1 px-3 pt-2">
         ${refs.map((x) => html`<span key=${x.start + x.label} title=${x.id} class="inline-flex items-center gap-1 h-6 max-w-full pl-2 pr-1 rounded-md border border-line bg-panel text-xs">

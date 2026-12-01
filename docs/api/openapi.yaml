@@ -531,27 +531,6 @@ paths:
         "500": { $ref: "#/components/responses/Internal" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
-  /api/conversations/{conversationId}/sidekick:
-    parameters:
-      - $ref: "#/components/parameters/ConversationId"
-    delete:
-      operationId: resetConversationSidekick
-      tags: [conversations]
-      summary: Reset a fusion lead's sidekick
-      description: |
-        Deletes the lead's persistent sidekick thread and its context. The
-        next handoff opens a fresh sidekick on the fusion the lead runs then.
-        A lead whose first handoff has not opened one is already reset.
-        Requires a same-origin `Origin` header.
-      responses:
-        "204": { description: Sidekick reset. }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "408": { $ref: "#/components/responses/Interrupted" }
-        "500": { $ref: "#/components/responses/Internal" }
-        "503": { $ref: "#/components/responses/Unavailable" }
-
   /api/conversations/{conversationId}/messages:
     parameters:
       - $ref: "#/components/parameters/ConversationId"

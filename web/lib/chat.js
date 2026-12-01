@@ -1645,7 +1645,7 @@ export function attachFiles(r, list) {
   for (const file of list) {
     if (r.files.filter((x) => !x.pickId).length >= MAX_FILES) { toast(`A message carries at most ${MAX_FILES} files.`, 'error'); break; }
     const f = { key: newRequestId(), name: file.name || 'pasted file', size: file.size, mediaType: file.type, status: 'uploading' };
-    if (file.type.startsWith('image/')) f.preview = URL.createObjectURL(file);
+    f.preview = URL.createObjectURL(file);
     r.files.push(f);
     if (file.size > MAX_UPLOAD) { f.status = 'error'; f.error = 'Larger than 25 MB'; continue; }
     if (!file.size) { f.status = 'error'; f.error = 'The file is empty'; continue; }
@@ -1729,12 +1729,15 @@ export function retry(r) {
   emit();
 }
 
-export function editMessage(r, messageId, text) {
+export function editMessage(r, msg, text) {
   text = text.trim();
   if (!text) return false;
-  const requestId = command(r, 'edit', { type: 'turn.edit', conversationId: r.id, payload: turnPayload(r, { messageId, content: text }, true) }, text);
+  const requestId = command(r, 'edit', { type: 'turn.edit', conversationId: r.id, payload: turnPayload(r, { messageId: msg.id, content: text }, true) }, text);
   if (!requestId) return false;
-  r.pendingOpen = { requestId, text, kind: 'edit', messageId };
+  r.pendingOpen = {
+    requestId, text, kind: 'edit', messageId: msg.id,
+    attachments: msg.attachments || [], annotations: msg.annotations || [], recording: msg.recording || null,
+  };
   r.failed = null;
   emit();
   return true;
@@ -2029,8 +2032,9 @@ function onOpened(f) {
   takeHonesty(r.live, f.payload);
   r.live.userText = req.kind === 'send' || req.kind === 'edit' ? req.text : null;
   r.live.userRefs = req.kind === 'send' ? r.pendingOpen?.references || null : null;
-  r.live.userFiles = req.kind === 'send' ? r.pendingOpen?.files || null : null;
-  r.live.userRecording = req.kind === 'send' ? r.pendingOpen?.recording || null : null;
+  r.live.userFiles = req.kind === 'send' ? r.pendingOpen?.files || null : req.kind === 'edit' ? r.pendingOpen?.attachments || null : null;
+  r.live.userAnnotations = req.kind === 'edit' ? r.pendingOpen?.annotations || null : null;
+  r.live.userRecording = req.kind === 'send' || req.kind === 'edit' ? r.pendingOpen?.recording || null : null;
   r.live.editOf = req.kind === 'edit' ? r.pendingOpen?.messageId : null;
   r.pendingOpen = null;
   if (req.kind === 'resume') {

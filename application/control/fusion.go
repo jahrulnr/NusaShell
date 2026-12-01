@@ -20,11 +20,11 @@ import (
 )
 
 // FusionRooms is what a lead's handoff reads of the rooms: the sidekick room
-// its first handoff opened, and how many inputs a room has accepted, so a
-// wait can tell the owner's new message from one that was already there.
+// its first handoff opened, and the latest input a room accepted, so a wait
+// can tell the owner's new message from one that was already there.
 type FusionRooms interface {
 	Sidekick(ctx context.Context, leadID string) (drepo.ConversationInfo, bool, error)
-	Arrivals(convID string) uint64
+	LastArrival(convID string) valueobject.InputArrival
 }
 
 // Limits of a handoff.
@@ -281,8 +281,8 @@ func (a *App) queueHandoff(ctx context.Context, side drepo.ConversationInfo, bri
 }
 
 // SidekickWait waits again for the report of the handoff the sidekick is
-// working on — after a wait new input released — or returns the last one
-// when it is idle.
+// working on — after new input released an earlier wait — or returns the
+// last one when it is idle.
 func (a *App) SidekickWait(ctx context.Context, self string) (result map[string]any, err error) {
 	target := ""
 	defer func(start time.Time) { a.note(self, "sidekick_wait", target, start, err) }(time.Now())
@@ -320,7 +320,7 @@ func (a *App) handedOff(lead string) {
 // TurnEnded hears a room's turn end. When the owner stopped a lead's turn
 // that handed work to its sidekick, the sidekick stops too: the work was that
 // turn's, and nobody is left to review it. Any other end — a report read, a
-// wait new input released — leaves the sidekick working. The stop is read
+// wait released by new input — leaves the sidekick working. The stop is read
 // here, from the turn's end, and never from a wait call being canceled: an
 // agent's MCP client may drop a long call on its own clock, and that must
 // not kill the work.
@@ -373,11 +373,13 @@ func (a *App) SidekickStop(ctx context.Context, self string) (result map[string]
 // nothing while it waits, and it cannot poll. The wait ends early, with
 // status "running", for the two things the lead must answer itself — new
 // input reached the lead (the owner, a chat, another thread), or the
-// sidekick asks the owner for a permission it did not ask before. A wait the
+// sidekick asks the owner for a permission it did not ask before. The input
+// release names the newest arrival and how it reached the room, so the lead
+// can tell a steer it already saw from a queued prompt it has not. A wait the
 // caller abandons returns without touching the sidekick: TurnEnded decides
 // whether the owner stopped it.
 func (a *App) awaitReport(ctx context.Context, self, sideID string, before int) (map[string]any, error) {
-	arrived := a.sidekicks.Arrivals(self)
+	start := a.sidekicks.LastArrival(self).Seq
 	asked := map[string]bool{}
 	for _, r := range a.rooms.PendingApprovals(sideID) {
 		asked[r.ID()] = true
@@ -402,11 +404,31 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int) 
 		if idle >= settleTicks {
 			return a.report(ctx, self, sideID, true)
 		}
-		if a.sidekicks.Arrivals(self) > arrived {
+		if arrival := a.sidekicks.LastArrival(self); arrival.Seq > start {
 			out, err := a.report(ctx, self, sideID, false)
 			if out != nil {
+				count := arrival.Seq - start
+				input := map[string]any{"source": arrival.Source, "via": arrival.Via, "count": count}
+				if arrival.InputID != "" {
+					input["inputId"] = arrival.InputID
+				}
+				if arrival.Preview != "" {
+					input["preview"] = arrival.Preview
+				}
+				clause := ""
+				if arrival.Preview != "" {
+					clause = ` ("` + arrival.Preview + `")`
+				}
+				if count > 1 {
+					clause += fmt.Sprintf(" (%d inputs arrived; this is the latest.)", count)
+				}
 				out["released"] = "new_input"
-				out["next"] = "New input reached you while the sidekick works — from the owner, a chat, or another thread. Answer it; the sidekick keeps working. Then call sidekick_wait to wait for the report, or sidekick to redirect it, or sidekick_stop to stop it."
+				out["input"] = input
+				if arrival.Via == "steer" {
+					out["next"] = "New input from " + arrival.Source + " was steered into your running turn while you waited" + clause + " — it usually already shows in your turn. Answer it if you have not yet, then call sidekick_wait; or sidekick to redirect, sidekick_stop to stop."
+				} else {
+					out["next"] = "New input from " + arrival.Source + " is queued behind your turn" + clause + " — it starts once this turn ends. If it changes the work, redirect with sidekick or stop with sidekick_stop; otherwise call sidekick_wait."
+				}
 			}
 			return out, err
 		}

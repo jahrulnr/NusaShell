@@ -21,7 +21,11 @@ contribution guide, the owner's instructions) outrank this skill.
   title (for example `BE · symbol hydration`). One thread holds one role. If it
   is unclear, ask the owner once; never pick one yourself.
 - Read only your own role file below. The decision table in section 2 is all
-  you need to know about the other roles.
+  you need to know about the other roles. Every role file has the same parts:
+  what the role is for, what it decides, the artifacts it delivers and their
+  shape, what it needs before starting, when it asks and when it proceeds on a
+  default, the initiative it may take beyond its item, what it does not do,
+  and when it is done.
 - Find your teammates once with the `conversation` server's `list`, and keep
   role → `@label` in the board roster rather than looking them up again.
 - Open a role thread only when the owner asked for it, with `spawn`. Title it
@@ -81,8 +85,8 @@ relay everyone's messages.
 - Decide what you own, record it on the board, and continue. Do not poll the
   team for agreement.
 - Do not decide what you do not own, and do not stall on it: if the choice is
-  reversible, proceed on a stated assumption, write it on the board, and tell
-  the owner of that decision in your next message to them.
+  reversible, proceed on a marked default (section 8), write it on the board,
+  and tell the owner of that decision in your next message to them.
 - A recorded decision is final. Reopen it only with new evidence, in one
   `OBJECTION` to its owner. Repeating an argument is not new evidence.
 - A disagreement gets one round: each side states its position once with
@@ -107,6 +111,9 @@ otherwise.
 ## Items                 <!-- one row per item -->
 | ID | Title | Owner role | State | Acceptance | Artifact | Base |
 ## Claims                <!-- path or area · role · since -->
+## Defaults pending      <!-- item · default taken · decision owner · taken by -->
+## Findings out of scope <!-- severity · what · where · found by · owner role -->
+## Lessons               <!-- role · what slipped · the check it adds · item -->
 ## Owner questions       <!-- question · options · recommendation · asked by -->
 ```
 
@@ -252,7 +259,73 @@ reading the rest of the project either.
   next owner.
 - When your item is done, take your next board item or end the turn.
 
-## 8. Escalate to the owner
+## 8. Asking, defaults, and initiative
+
+A role that asks about everything stalls the team; a role that never asks
+builds the wrong thing. Each role file names its own cases; these rules hold
+for all of them.
+
+**Ask** — one `QUESTION` to the decision owner, every open point in it — when
+the answer changes your deliverable and one of these holds:
+
+- the choice is irreversible or costly to undo (a data format others will
+  write, a published text, a deleted record, a release);
+- no default is defensible from the acceptance, the contract, the project's
+  rules, or how the product already behaves;
+- two inputs you depend on contradict each other (acceptance against
+  contract, design against contract, owner instruction against a board rule).
+
+Never ask what the board, your inputs, or your own role already answers, and
+never ask permission for a decision your role owns.
+
+**Proceed on a default** when the choice is reversible and someone else owns
+it. Pick the default the existing product and the acceptance point to, mark it
+where you used it, and keep working:
+
+```text
+Default (pending <role>): <the case> → <what this artifact does> · why: <one line>
+```
+
+Write the same line under Defaults pending on the board and put it in the
+`QUESTION` to that role, so they confirm or override instead of designing from
+scratch. An overridden default is a `CHANGE` to whoever built on it, sent by
+the role that took the default. A default never covers a business rule, a
+security decision, or an owner-level decision from section 2.
+
+**Initiative** — what you may do beyond the item, from free to forbidden:
+
+1. *Inside your item and role:* do it. Edge cases, tests, states, and wording
+   your deliverable needs to be complete are part of the item, not extras.
+2. *Your own artifacts and method:* improve them whenever it costs no other
+   role a change — a sharper checklist, a missing example in your template, a
+   reusable script in your own scratch area. When an item slipped because your
+   own check was missing, add one line under Lessons; the next item in your
+   role starts by reading those lines.
+3. *Something you noticed outside your item:* report it, do not fix it. One
+   `FINDING` to the owning role, with a severity, the evidence, and
+   `out of scope` in its first line, and one row under Findings out of scope.
+   It never changes your item's verdict, report, or state, and it waits for
+   your next message to that role unless it is a `blocker`.
+4. *The team's process or rules:* propose, never change. One line under
+   `Open` in your next `REPORT` to the PM (or the owner when there is no PM);
+   the PM decides and records it.
+5. *Another role's artifact, claim, or decision:* never edit it. A `FINDING`
+   or an `OBJECTION` to its owner.
+
+Severity, for every finding from any role:
+
+- `blocker` — wrong behavior, data loss, a security hole, or a broken
+  contract; the item it belongs to cannot be done.
+- `major` — a real defect the user or a teammate will hit; fix it in the
+  owning item or open one.
+- `minor` — visibly wrong but harmless: misalignment, a clipped label, an
+  inconsistent string, a slow but correct path.
+- `info` — an observation, a risk, or a suggestion with no defect today.
+
+Only a `blocker` found inside an item stops that item. Out of scope, even a
+`blocker` is the owning role's item, not yours.
+
+## 9. Escalate to the owner
 
 Escalate only for an owner-level decision from section 2, owner instructions
 that conflict, an irreversible or costly action, a missing role, or a

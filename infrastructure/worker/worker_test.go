@@ -252,10 +252,11 @@ func (j *steerableJob) Execute(ctx context.Context) error {
 	}
 }
 func (j *steerableJob) Interrupt() { close(j.interrupted) }
-func (j *steerableJob) Steer(text string) {
+func (j *steerableJob) Steer(text string) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.steers = append(j.steers, text)
+	return true
 }
 func (j *steerableJob) RecallSteer() (string, bool) {
 	j.mu.Lock()
@@ -347,10 +348,11 @@ func (j *doomedSteerJob) Execute(context.Context) error {
 func (j *doomedSteerJob) Interrupt() {
 	j.interruptOnce.Do(func() { close(j.interrupted) })
 }
-func (j *doomedSteerJob) Steer(text string) {
+func (j *doomedSteerJob) Steer(text string) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.steers = append(j.steers, text)
+	return true
 }
 func (j *doomedSteerJob) RecallSteer() (string, bool) {
 	j.mu.Lock()

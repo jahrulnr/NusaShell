@@ -30,7 +30,7 @@ Then work with the lead as usual. When the lead decides part of the work should 
 
 ## Follow the sidekick
 
-Sidekick threads are not listed with your other threads. Once the first handoff opens one, the lead thread shows a **Sidekick** row above its composer — beside any steered or queued messages — that says whether the sidekick is working, waiting on you, idle, or has handoffs waiting; **Open** takes you to its thread. **Reset** deletes the sidekick thread and its context; the next handoff opens a fresh one. When the tray holds more than two rows it folds to one, with a line that counts the rest; select it to see them all. The model picker's fusion footer links to the sidekick thread too. A banner at the top of the sidekick thread links back to the lead.
+Sidekick threads are not listed with your other threads. Once the first handoff opens one, the lead thread shows a **Sidekick** row above its composer — beside any steered or queued messages — that says whether the sidekick is working, waiting on you, idle, or has handoffs waiting; **Open** takes you to its thread. To start the sidekick over, run `/clear` in its thread: the history and the agent's session are dropped, and the next handoff starts from a fresh context. When the tray holds more than two rows it folds to one, with a line that counts the rest; select it to see them all. The model picker's fusion footer links to the sidekick thread too. A banner at the top of the sidekick thread links back to the lead.
 
 You can type in the sidekick thread, but that message goes to the sidekick only; the lead does not see it. In most cases, talk to the lead and let it relay.
 

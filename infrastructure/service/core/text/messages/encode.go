@@ -350,7 +350,7 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 			blocks = append(blocks, ContentBlock{Type: "text", Text: text.String()})
 		}
 		for _, a := range m.Attachments() {
-			blocks = append(blocks, attachmentBlock(a, model, fileRoot))
+			blocks = append(blocks, attachmentBlocks(a, model, fileRoot)...)
 		}
 	}
 
@@ -367,7 +367,7 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 			if atts := tc.OutputAttachments(); len(atts) > 0 {
 				parts := []any{ContentBlock{Type: "text", Text: content}}
 				for _, a := range atts {
-					parts = append(parts, attachmentBlock(a, model, fileRoot))
+					parts = append(parts, attachmentBlocks(a, model, fileRoot)...)
 				}
 				results = append(results, ContentBlock{Type: "tool_result", ToolUseID: tc.ID(), Content: parts})
 			} else {
@@ -445,12 +445,14 @@ func toolUseBlock(tc entity.ToolCall) ContentBlock {
 	return ContentBlock{Type: "tool_use", ID: tc.ID(), Name: tc.Name(), Input: in}
 }
 
-// attachmentBlock maps a stored reference to its wire block, degrading in
+// attachmentBlocks maps a stored reference to its wire blocks, degrading in
 // place when the model can't take the modality or the wire can't carry it
-// — a missing file must not wedge the whole request.
-func attachmentBlock(a valueobject.Attachment, model entity.Model, fileRoot wire.MediaRoot) any {
+// — a missing file must not wedge the whole request. A successfully carried
+// local attachment is preceded by the path of the copy the model may hand to
+// its tools.
+func attachmentBlocks(a valueobject.Attachment, model entity.Model, fileRoot wire.MediaRoot) []any {
 	if !model.AcceptsInput(a.Modality()) {
-		return ContentBlock{Type: "text", Text: wire.Omitted(a, fileRoot.Readers)}
+		return []any{ContentBlock{Type: "text", Text: wire.Omitted(a, fileRoot.Readers)}}
 	}
 	b, err := encodeAttachment(a, fileRoot)
 	if err != nil {
@@ -460,9 +462,12 @@ func attachmentBlock(a valueobject.Attachment, model entity.Model, fileRoot wire
 		} else if name := safeAttachmentName(a.Name()); name != "" {
 			label = "(media attachment unavailable: " + name + ")"
 		}
-		return ContentBlock{Type: "text", Text: label}
+		return []any{ContentBlock{Type: "text", Text: wire.WithSavedAt(label, a)}}
 	}
-	return b
+	if note := wire.Attached(a); note != "" {
+		return []any{ContentBlock{Type: "text", Text: note}, b}
+	}
+	return []any{b}
 }
 
 // encodeAttachment resolves a reference into an image or document block.

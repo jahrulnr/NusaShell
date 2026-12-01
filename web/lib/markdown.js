@@ -176,9 +176,10 @@ const svg = (d) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" 
 const PLAY = svg('M7 5l12 7-12 7z');
 const SOUND = svg('M4 10v4h4l5 4V6l-5 4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11');
 const ALERT = svg('M12 3l10 18H2zM12 10v5M12 18h.01');
+const FILE = svg('M6 3h8l4 4v14H6zM14 3v4h4');
 
 // embedMedia builds what a ![caption](path) placeholder shows: a picture,
-// a video's first frame with a play mark, or a sound chip, each a button
+// a video's first frame with a play mark, a sound chip, or a PDF card, each a button
 // the transcript opens in the preview overlay (data-media-url). Built
 // after sanitizing, from the path alone, so nothing the message wrote
 // reaches the element's attributes but the path.
@@ -221,6 +222,16 @@ function embedMedia(path, kind, caption) {
     mark.className = 'md-embed-play';
     mark.innerHTML = PLAY;
     btn.append(video, mark);
+  } else if (kind === 'pdf') {
+    btn.innerHTML = FILE;
+    const text = document.createElement('span');
+    text.className = 'md-embed-doc';
+    const label = document.createElement('span');
+    label.textContent = caption || name;
+    const sub = document.createElement('small');
+    sub.textContent = 'PDF';
+    text.append(label, sub);
+    btn.append(text);
   } else {
     btn.innerHTML = SOUND;
     const label = document.createElement('span');
@@ -244,7 +255,7 @@ function decorate(wrap, reuse) {
   for (const ph of wrap.querySelectorAll('.md-media[data-media]')) {
     if (ph.getAttribute(NONCE_ATTR) !== nonce) { ph.replaceWith(ph.textContent); continue; }
     const kind = ph.dataset.kind;
-    if (!['image', 'video', 'audio'].includes(kind)) { ph.replaceWith(ph.textContent); continue; }
+    if (!['image', 'video', 'audio', 'pdf'].includes(kind)) { ph.replaceWith(ph.textContent); continue; }
     const url = fileHref(ph.dataset.media);
     const old = reuse?.get(url);
     if (old) { reuse.delete(url); ph.replaceWith(old); continue; }

@@ -15,7 +15,7 @@ import { FolderBrowser } from './folders.js';
 import { Button, cx, Popover, Spinner, ErrorBlock, Select, fmtTokens, usePopoverOpen, usePopoverTrigger } from './ui.js';
 import { COULD_NOT_CHECK, bindingName, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
 import { editProject } from './projects.js';
-import { sideSummary } from '../lib/fusions.js';
+import { sideEffort } from '../lib/fusions.js';
 
 const ALL_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const upstreamCache = new Map();
@@ -373,7 +373,7 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
       </div>
       </div>
       ${sideRoom && !fusion && html`<div class="shrink-0 border-t border-line bg-raised px-3 py-2.5 text-[12px] text-muted">Reading the fusion…</div>`}
-      ${fusion && html`<${FusionSummary} s=${s} fusion=${fusion} room=${room} sideRoom=${sideRoom} lead=${leadInfo.title} close=${() => setOpen(false)} />`}
+      ${fusion && html`<${FusionSummary} s=${s} fusion=${fusion} room=${room} sideRoom=${sideRoom} close=${() => setOpen(false)} />`}
       ${!owned && (cur || sel.runtime === 'agent') && html`<div data-scroll="controls" class="shrink-0 min-h-0 overflow-y-auto border-t border-line bg-raised" style=${{ maxHeight: 'calc(var(--panel-room) * 0.4)' }}>
       ${cur && html`<div class="px-3 py-2.5 grid grid-cols-2 gap-x-3 gap-y-2">
         <label class="flex flex-col gap-1 min-w-0 only-of-type:col-span-full">
@@ -464,21 +464,22 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
 }
 
 // FusionSummary says what a fusion's room runs as, read-only: each side's
-// runtime and how it runs, with the links that go to the fusion and its
-// sidekick. The effort and options are the fusion's; the picker does not change them.
-function FusionSummary({ s, fusion, room, sideRoom, lead, close }) {
+// runtime and effort, with the links that go to the fusion and its other
+// thread. The effort is the fusion's; the picker does not change it.
+function FusionSummary({ s, fusion, room, sideRoom, close }) {
   return html`<div class="shrink-0 border-t border-line bg-raised px-3 py-2.5 flex flex-col gap-2 text-[12px]">
-    ${sideRoom && html`<p class="text-muted leading-snug">This thread is the sidekick of <a href=${'#/c/' + encodeURIComponent(room.info.sidekickOf)} onClick=${close} class="text-accent hover:underline">${lead || 'its lead thread'}</a>; it runs as set in fusion <span class="text-fg">${fusion.name}</span>.</p>`}
     ${[['Lead', fusion.lead], ['Sidekick', fusion.sidekick]].map(([role, side]) => html`<div key=${role} class="flex items-center gap-2 min-w-0">
       <span class="shrink-0 text-faint w-16">${role}</span>
       <span class="truncate min-w-0">${sideLabel(s, side)}</span>
-      <span class="shrink-0 text-muted truncate">· ${sideSummary(side)}</span>
+      <span class="shrink-0 text-muted truncate">· ${sideEffort(side)}</span>
     </div>`)}
     <div class="flex items-center gap-3">
       <a href=${'#/settings/fusions/' + encodeURIComponent(fusion.id)} onClick=${close} class="text-accent hover:underline">Edit fusion</a>
-      ${!sideRoom && (room.info?.sidekickId
-        ? html`<a href=${'#/c/' + encodeURIComponent(room.info.sidekickId)} onClick=${close} class="text-accent hover:underline">Sidekick thread</a>`
-        : html`<span class="text-faint">Sidekick opens on first handoff</span>`)}
+      ${sideRoom
+        ? html`<a href=${'#/c/' + encodeURIComponent(room.info.sidekickOf)} onClick=${close} class="text-accent hover:underline">Lead thread</a>`
+        : room.info?.sidekickId
+          ? html`<a href=${'#/c/' + encodeURIComponent(room.info.sidekickId)} onClick=${close} class="text-accent hover:underline">Sidekick thread</a>`
+          : html`<span class="text-faint">Sidekick opens on first handoff</span>`}
     </div>
   </div>`;
 }

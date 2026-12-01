@@ -14,8 +14,8 @@ import { cx } from './ui.js';
 // never fetched on the owner's behalf — it shows as a name only.
 const sourceOf = (room, a) => a.preview || (a.uri?.startsWith('file:') && room.id ? fileURL(room.id, a.uri) : '');
 const nameOf = (a) => a.name || (a.uri || '').split('/').pop() || 'file';
-const kindOf = (a) => (a.modality || (a.mediaType || '').split('/')[0] || 'file');
-const CHIP_ICON = { audio: 'volume', video: 'video', image: 'image' };
+const kindOf = (a) => (a.modality || (a.mediaType === 'application/pdf' ? 'pdf' : (a.mediaType || '').split('/')[0]) || 'file');
+const CHIP_ICON = { audio: 'volume', video: 'video', image: 'image', file: 'file', pdf: 'file' };
 
 // Sizes: a message's own files, a tool's output in its card, and the strip
 // under a collapsed run of tools.

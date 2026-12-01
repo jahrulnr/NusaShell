@@ -95,8 +95,6 @@ export const api = {
   // A delete waits for the room's running turn to stop, and an agent may take
   // a while to answer the stop, so it gets longer than a plain call.
   remove: (cid) => request('DELETE', `/api/conversations/${id(cid)}`, { timeout: 2 * 60_000 }),
-  // Resetting a sidekick deletes its thread, so it shares delete's budget.
-  resetSidekick: (cid) => request('DELETE', `/api/conversations/${id(cid)}/sidekick`, { timeout: 2 * 60_000 }),
   // A purge can run a while — every thread, its uploads, picks,
   // recordings, and views. The confirm word is the contract's own check.
   deleteAllConversations: () => request('DELETE', '/api/conversations', { body: { confirm: 'DELETE' }, timeout: LONG_TIMEOUT_MS }),

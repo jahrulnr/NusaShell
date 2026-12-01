@@ -31,10 +31,11 @@ const KINDS = {
   image: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'bmp', 'ico', 'apng'],
   video: ['mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv'],
   audio: ['mp3', 'wav', 'ogg', 'oga', 'opus', 'm4a', 'aac', 'flac', 'weba'],
+  pdf: ['pdf'],
 };
 const KIND_OF = new Map(Object.entries(KINDS).flatMap(([k, exts]) => exts.map((e) => [e, k])));
 
-// mediaKind is 'image', 'video', or 'audio' by the path's extension, else ''.
+// mediaKind is 'image', 'video', 'audio', or 'pdf' by the path's extension, else ''.
 // An editor position ("clip.mp4:12") is not part of the name.
 export function mediaKind(path) {
   const name = String(path ?? '').replace(/[?#].*$/, '').replace(/(?::\d+){1,2}$/, '');
@@ -45,7 +46,7 @@ export function mediaKind(path) {
 export const baseName = (path) => String(path ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || String(path ?? '');
 
 // renderImage is the image renderer both profiles use. A local picture,
-// video, or sound becomes a placeholder that lib/markdown.js turns into
+// video, sound, or PDF becomes a placeholder that lib/markdown.js turns into
 // the playable embed once the block is sanitized; another local file
 // becomes a file link; a remote address becomes a plain link.
 // nonce marks the placeholder as this render's own chrome, so a message that

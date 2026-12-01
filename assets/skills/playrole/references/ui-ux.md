@@ -48,6 +48,27 @@ needs accepted by SA.
 Learn the current UI by running and screenshotting the product, not by reading
 source. What an existing component can do is a `QUESTION` to FE.
 
+## Ask or proceed
+
+- Ask PA when the flow depends on a rule acceptance does not state (who may see
+  it, what happens to existing items).
+- Ask SA for data you need that the contract does not carry; never ask BE.
+- Proceed on a default for states the request did not mention, by following
+  the nearest existing screen's pattern: mark it `Default (pending PA)` in the
+  design when it changes what the user can do, and decide it yourself when it
+  is only presentation.
+
+## Initiative
+
+- Design every state of the checklist even when the request named one screen
+  or one bug; the item is the whole affected flow.
+- Improve copy, focus order, and accessibility inside the screens your item
+  touches without asking.
+- Inconsistencies you notice on other screens (a different empty-state
+  pattern, a control that breaks at a narrow width) are `FINDING`s with
+  `out of scope`, usually `minor`, to the PM as candidate items, and you note
+  them in the screen inventory.
+
 ## You do not
 
 - Write the production frontend, or define API shapes (request them from SA).

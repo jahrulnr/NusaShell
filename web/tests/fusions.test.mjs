@@ -3,22 +3,24 @@
 import './env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rememberOptionCatalog, sideSummary, sideBody, sideFromPick } from '../lib/fusions.js';
+import { rememberOptionCatalog, sideEffort, sideBody, sideFromPick } from '../lib/fusions.js';
 
-test('a provider side says its effort; a side with none says Defaults', () => {
-  assert.equal(sideSummary({ providerId: 'p', modelId: 'm', effort: 'high' }), 'High');
-  assert.equal(sideSummary({ providerId: 'p', modelId: 'm', effort: '' }), 'Defaults');
-  assert.equal(sideSummary({ agentId: 'claude', modelId: 'opus' }), 'Defaults');
-  assert.equal(sideSummary(undefined), 'Defaults');
+test('a provider side says its effort; a side with none uses the default effort', () => {
+  assert.equal(sideEffort({ providerId: 'p', modelId: 'm', effort: 'high' }), 'High');
+  assert.equal(sideEffort({ providerId: 'p', modelId: 'm', effort: '' }), 'Default effort');
+  assert.equal(sideEffort({ agentId: 'claude', modelId: 'opus' }), 'Default effort');
+  assert.equal(sideEffort(undefined), 'Default effort');
 });
 
-test('an agent side reads its picks with the catalog names, and the raw value when none is known', () => {
+test('an agent side names its thought-level pick from the catalog, then falls back by id and raw value', () => {
   rememberOptionCatalog('claude', [
     { id: 'mode', name: 'Mode', type: 'select', choices: [{ value: 'bypassPermissions', name: 'Bypass permissions' }] },
-    { id: 'fast', name: 'Fast mode', type: 'boolean' },
+    { id: 'thinking', name: 'Thinking', category: 'thought_level', type: 'select', choices: [{ value: 'deep', name: 'Deep thought' }] },
   ]);
-  assert.equal(sideSummary({ agentId: 'claude', options: [{ id: 'mode', value: 'bypassPermissions' }, { id: 'fast', value: 'true' }] }), 'Bypass permissions · On');
-  assert.equal(sideSummary({ agentId: 'codex', options: [{ id: 'mode', value: 'plan' }] }), 'plan', 'no catalog cached: the raw value');
+  assert.equal(sideEffort({ agentId: 'claude', options: [{ id: 'mode', value: 'bypassPermissions' }, { id: 'thinking', value: 'deep' }] }), 'Deep thought');
+  assert.equal(sideEffort({ agentId: 'claude', options: [{ id: 'reasoning_effort', value: 'high' }] }), 'high', 'no catalog entry: the raw value');
+  assert.equal(sideEffort({ agentId: 'codex', options: [{ id: 'thought_level', value: 'max' }] }), 'max');
+  assert.equal(sideEffort({ agentId: 'claude', options: [{ id: 'mode', value: 'bypassPermissions' }] }), 'Default effort');
 });
 
 test('a side saves only its own settings: effort for a model, options for an agent', () => {

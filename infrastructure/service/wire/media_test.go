@@ -285,3 +285,57 @@ func TestResolveURIHostPathRequiresPin(t *testing.T) {
 		t.Fatal("wrong pin must not resolve")
 	}
 }
+
+func TestLocalPath(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		uri  string
+		want string
+	}{
+		{"file URI", "file:///tmp/brief.pdf", "/tmp/brief.pdf"},
+		{"cleaned file URI", "file:///tmp/nested/../brief.pdf", "/tmp/brief.pdf"},
+		{"https URI", "https://example.com/brief.pdf", ""},
+		{"control character", "file:///tmp/brief\nname.pdf", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := LocalPath(mustAttachment(t, tc.uri, "application/pdf")); got != tc.want {
+				t.Fatalf("LocalPath = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOmittedNamesSavedPathBeforeReader(t *testing.T) {
+	a := mustAttachment(t, "file:///tmp/brief.pdf", "application/pdf")
+	a.SetName("brief.pdf")
+	want := `(file "brief.pdf" omitted: model does not accept files; saved at "/tmp/brief.pdf")`
+	if got := Omitted(a, Readers{}); got != want {
+		t.Fatalf("Omitted without reader = %q, want %q", got, want)
+	}
+
+	img := mustAttachment(t, "file:///tmp/shot.png", "image/png")
+	img.SetName("shot.png")
+	want = `(image "shot.png" omitted: model does not accept images; saved at "/tmp/shot.png"; read_media can read it)`
+	if got := Omitted(img, Readers{Image: "read_media"}); got != want {
+		t.Fatalf("Omitted with reader = %q, want %q", got, want)
+	}
+
+	remote := mustAttachment(t, "https://example.com/shot.png", "image/png")
+	remote.SetName("shot.png")
+	want = `(image "shot.png" omitted: model does not accept images; read_media can read it)`
+	if got := Omitted(remote, Readers{Image: "read_media"}); got != want {
+		t.Fatalf("remote Omitted = %q, want %q", got, want)
+	}
+}
+
+func TestAttachedNamesLocalCopy(t *testing.T) {
+	a := mustAttachment(t, "file:///tmp/shot.png", "image/png")
+	a.SetName("shot.png")
+	want := `(attachment "shot.png" saved at "/tmp/shot.png")`
+	if got := Attached(a); got != want {
+		t.Fatalf("Attached = %q, want %q", got, want)
+	}
+	if got := Attached(mustAttachment(t, "https://example.com/shot.png", "image/png")); got != "" {
+		t.Fatalf("remote Attached = %q, want empty", got)
+	}
+}

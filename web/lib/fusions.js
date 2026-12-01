@@ -5,9 +5,9 @@
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
 // The agent option catalogs the editor has read, by agent id: each option's
-// name and its choices' names, so a summary says "Bypass permissions" rather
-// than the raw value. A catalog the editor has not read is absent, and the
-// summary keeps the raw value.
+// name, category, and its choices' names, so the picker footer says "Medium"
+// rather than the raw value. A catalog the editor has not read is absent, and
+// the footer keeps the raw value.
 const catalogs = new Map();
 
 // rememberOptionCatalog keeps the options an agent offered when they were read.
@@ -15,22 +15,21 @@ export function rememberOptionCatalog(agentId, options) {
   if (agentId && Array.isArray(options)) catalogs.set(agentId, options);
 }
 
-// sideSummary says how a side runs, in words: its effort on a provider model,
-// its picked options on an agent (display names when the catalog is known).
-// "Defaults" when nothing is set.
-export function sideSummary(side) {
+// sideEffort says how hard a side thinks: its effort on a provider model, or
+// the effort-like pick an agent carries. The catalog's display name wins when
+// it is known; the raw value is better than inventing one when it is not.
+export function sideEffort(side) {
   if (side?.agentId) {
     const picks = side.options || [];
-    if (!picks.length) return 'Defaults';
     const catalog = catalogs.get(side.agentId) || [];
-    return picks.map(({ id, value }) => {
-      const opt = catalog.find((o) => o.id === id);
-      if (opt?.type === 'boolean') return value === 'true' ? 'On' : 'Off';
-      return opt?.choices?.find((c) => c.value === value)?.name || value;
-    }).join(' · ');
+    const optionOf = (pick) => catalog.find((o) => o.id === pick.id);
+    const pick = picks.find((p) => optionOf(p)?.category === 'thought_level')
+      || picks.find((p) => /effort|thought|reason/i.test(p.id));
+    if (!pick) return 'Default effort';
+    return optionOf(pick)?.choices?.find((c) => c.value === pick.value)?.name || pick.value || 'Default effort';
   }
   if (side?.providerId && side.effort) return cap(side.effort);
-  return 'Defaults';
+  return 'Default effort';
 }
 
 // sideBody is a side as the fusion API takes it: a provider side keeps its
