@@ -152,3 +152,30 @@ func TestToolsCallDeadlineYieldsTimedOutResult(t *testing.T) {
 		t.Fatalf("after the timeout the server must keep answering, got %+v, %v", res, err)
 	}
 }
+
+// A fusion lead's wait for its sidekick is the one call the seam does not
+// bound: it outlives the ceiling and answers its own result. Mutation
+// target: dropping the dservice.Unbounded check makes it time out.
+func TestSidekickWaitIsNotBoundByTheSeam(t *testing.T) {
+	old := toolCallDeadline
+	toolCallDeadline = 100 * time.Millisecond
+	t.Cleanup(func() { toolCallDeadline = old })
+
+	c := pair(t, Server{
+		Name: "fusion", Version: "1",
+		Call: func(ctx context.Context, name string, args json.RawMessage) (Result, error) {
+			select {
+			case <-time.After(400 * time.Millisecond):
+				return TextResult("report"), nil
+			case <-ctx.Done():
+				return Result{}, ctx.Err()
+			}
+		},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	res, err := c.Call(ctx, dservice.ToolSidekick, nil)
+	if err != nil || res.IsError || res.Text() != "report" {
+		t.Fatalf("the wait = %+v, %v — want the report past the ceiling", res, err)
+	}
+}

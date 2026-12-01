@@ -24,24 +24,25 @@ func Fusion(app *appcontrol.App) Catalog {
 		Name:    FusionServer,
 		Purpose: "Hand work to this fusion's sidekick",
 		Tools: []mcp.Tool{
-			{Name: sidekick, Description: oneLine(`Hand off work to your persistent sidekick. There is exactly one sidekick for
-				this thread: its context persists across handoffs, and it works on the same machine and folders as you (its own
-				shell and context window). The first call opens it; later calls continue the same context. With block true
-				(the default) the call waits and returns the sidekick's report; past about 100 seconds it returns status
-				"running" — call sidekick_wait to keep waiting. With block false it returns at once; collect the report with
-				sidekick_wait. Calling this while the sidekick is still working folds your message into that work as an
-				update, never a second sidekick. The message is the brief: goal, settled plan and exact interfaces, files
-				not to touch, runtime state, verification commands with what counts as passing, edge cases, and the
-				evidence to return.`),
+			{Name: sidekick, Description: oneLine(`Hand off work to your persistent sidekick and wait for its report. There
+				is exactly one sidekick for this thread: its context persists across handoffs, and it works on the same
+				machine and folders as you (its own shell and context window). The first call opens it; later calls
+				continue the same context. The call waits until the sidekick finishes, with no time limit, and returns
+				status completed, failed, or stopped with its report. While you wait you spend nothing and cannot act —
+				that is the point; do not check on the sidekick's work. The wait ends early with status "running" when new
+				input reaches you (answer it, then call sidekick_wait — or sidekick to redirect the work) or when the
+				sidekick needs the owner's permission (tell the owner, then call sidekick_wait). Calling this while the sidekick is still working folds your
+				message into that work as an update, never a second sidekick. The message is the brief: goal, settled plan
+				and exact interfaces, files not to touch, runtime state, verification commands with what counts as
+				passing, edge cases, and the evidence to return.`),
 				InputSchema: schema(map[string]any{
 					"message": str("The brief, or an update to the running one"),
-					"block":   flag("Wait for the report (default true)"),
 				}, "message")},
-			{Name: wait, Description: oneLine(`Wait for the report of the sidekick's current handoff — after a non-blocking
-				sidekick call, or one that answered "running". Returns status completed, failed, or stopped with the report,
-				or "running" with its recent activity when the wait ends first; call again to keep waiting. Never assume the
-				work is done before a report arrives.`),
-				InputSchema: schema(map[string]any{"timeoutSeconds": num("1 to 100, default 100")})},
+			{Name: wait, Description: oneLine(`Wait again for the report of the sidekick's current handoff, after a wait
+				ended early for new input or a permission. Waits until the sidekick finishes, with no time limit, and
+				returns completed, failed, or stopped with the report; it ends early only for the same two reasons. When
+				the sidekick is idle it returns its last report.`),
+				InputSchema: schema(map[string]any{})},
 			{Name: stop, Description: oneLine(`Stop the sidekick's running work. Its context stays, so the next sidekick
 				call continues it; files it already touched stay as they are.`),
 				InputSchema: schema(map[string]any{})},
@@ -55,11 +56,7 @@ func Fusion(app *appcontrol.App) Catalog {
 				}
 				return jsonResult(app.Sidekick(ctx, self, in))
 			case wait:
-				var in appcontrol.SidekickWaitInput
-				if err := decode(args, &in); err != nil {
-					return mcp.Result{}, err
-				}
-				return jsonResult(app.SidekickWait(ctx, self, in))
+				return jsonResult(app.SidekickWait(ctx, self))
 			case stop:
 				return jsonResult(app.SidekickStop(ctx, self))
 			}

@@ -225,3 +225,89 @@ func TestCompactionIsNotCapped(t *testing.T) {
 		t.Fatalf("the turn must finish past the slow fold: %+v", conv.Last())
 	}
 }
+
+// slowTool answers after a pause longer than the shrunken ceiling.
+type slowTool struct{ schema valueobject.ToolSchema }
+
+func (s slowTool) Schema() valueobject.ToolSchema { return s.schema }
+
+func (s slowTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservice.ToolEmitter) (dservice.ToolResult, error) {
+	select {
+	case <-time.After(400 * time.Millisecond):
+		return dservice.ToolResult{Text: "the sidekick's report"}, nil
+	case <-ctx.Done():
+		return dservice.ToolResult{}, ctx.Err()
+	}
+}
+
+// callThenAnswerSvc asks for one call of name, then answers final text.
+type callThenAnswerSvc struct {
+	name  string
+	calls int
+}
+
+func (s *callThenAnswerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+	s.calls++
+	m, err := entity.NewMessage(enum.RoleAssistant, "reviewed")
+	if err != nil {
+		return err
+	}
+	if s.calls == 1 {
+		call, err := entity.NewToolCall("call_1", s.name, `{"message":"build it"}`, enum.TooltypeOrigin)
+		if err != nil {
+			return err
+		}
+		if err := m.AddToolCall(call); err != nil {
+			return err
+		}
+		m.SetFinishReason(enum.FinishReasonToolCalls)
+	} else {
+		m.SetFinishReason(enum.FinishReasonStop)
+	}
+	conv.Append(m)
+	return nil
+}
+
+// A fusion lead's wait is the one call the turn seam does not bound: it runs
+// past the ceiling and its report is the call's output. Mutation target:
+// dropping the dservice.Unbounded check records the timed-out text instead.
+func TestSidekickWaitOutlivesTheTurnSeam(t *testing.T) {
+	shrinkDeadline(t, 100*time.Millisecond)
+	d := Deps{
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+	}
+	schema, err := valueobject.NewToolSchema(dservice.ToolSidekick, "hands off and waits",
+		json.RawMessage(`{"type":"object","properties":{"message":{"type":"string"}}}`), true, enum.ToolPermissionAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := EnvironmentBundle{Tools: map[string]dservice.Tool{dservice.ToolSidekick: slowTool{schema}}}
+	d.Environments = map[enum.Environment]EnvironmentDriver{enum.EnvironmentLocal: bundle}
+	conv := seedRoom(t, d.Convs, "lead", "build the endpoint")
+	if err := conv.SetFusion("fusion_pair"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	svc := &callThenAnswerSvc{name: dservice.ToolSidekick}
+	if err := d.runTurn(ctx, "lead", conv, bundle, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := d.Convs.Load(t.Context(), "lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range loaded.Messages() {
+		for _, c := range m.ToolCalls() {
+			if c.ID() == "call_1" {
+				if c.Output() != "the sidekick's report" || c.Failed() {
+					t.Fatalf("the wait recorded %q failed=%v, want the report", c.Output(), c.Failed())
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("the sidekick call is not in the persisted history")
+}

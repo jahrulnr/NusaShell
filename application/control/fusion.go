@@ -2,6 +2,7 @@ package appcontrol
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -10,22 +11,21 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// Sidekicks finds the sidekick room a lead's first handoff opened.
-type Sidekicks interface {
+// FusionRooms is what a lead's handoff reads of the rooms: the sidekick room
+// its first handoff opened, and how many inputs a room has accepted, so a
+// wait can tell the owner's new message from one that was already there.
+type FusionRooms interface {
 	Sidekick(ctx context.Context, leadID string) (drepo.ConversationInfo, bool, error)
+	Arrivals(convID string) uint64
 }
 
 // Limits of a handoff.
 const (
-	// handoffWait is the longest one blocking call waits for a report. It
-	// stays under the agents' relay timeout (two minutes), so the answer
-	// reaches an ACP lead instead of a dropped call; past it the lead gets
-	// "running" and keeps waiting with sidekick_wait.
-	handoffWait = 100 * time.Second
 	// maxHandoffReport bounds the report text one answer carries; the
 	// sidekick's whole reply stays in its own thread.
 	maxHandoffReport = 16000
@@ -37,21 +37,13 @@ const (
 
 // UseFusions lets a fusion's lead hand work to its sidekick. Without it the
 // fusion tools answer that fusions are unavailable.
-func (a *App) UseFusions(fusions drepo.Fusion, sidekicks Sidekicks) {
+func (a *App) UseFusions(fusions drepo.Fusion, sidekicks FusionRooms) {
 	a.fusions, a.sidekicks = fusions, sidekicks
 }
 
 // HandoffInput is one brief from the lead.
 type HandoffInput struct {
 	Message string `json:"message"`
-	// Block waits for the report (the default); false returns at once and
-	// the lead collects the report with SidekickWait.
-	Block *bool `json:"block"`
-}
-
-// SidekickWaitInput waits for the report of the running handoff.
-type SidekickWaitInput struct {
-	Timeout int `json:"timeoutSeconds"`
 }
 
 // lead checks that self leads a fusion and answers the fusion.
@@ -80,7 +72,7 @@ func (a *App) lead(ctx context.Context, self string) (drepo.ConversationInfo, *a
 // handoff opens the sidekick room on the fusion's sidekick runtime, in the
 // lead's folders; later ones continue the same context; a brief sent while
 // the sidekick still works joins that work as an update — there is never a
-// second sidekick. With block (the default) it waits for the report.
+// second sidekick. It then waits for the report (see awaitReport).
 func (a *App) Sidekick(ctx context.Context, self string, in HandoffInput) (result map[string]any, err error) {
 	target := ""
 	defer func(start time.Time) { a.note(self, "sidekick", target, start, err) }(time.Now())
@@ -116,11 +108,8 @@ func (a *App) Sidekick(ctx context.Context, self string, in HandoffInput) (resul
 	if err != nil {
 		return nil, err
 	}
-	if in.Block != nil && !*in.Block {
-		return map[string]any{"status": "running", "delivery": delivery, "sidekick": a.thread(ctx, self, side),
-			"next": "Do your independent work, then call sidekick_wait for the report. Do not assume the work is done before it arrives."}, nil
-	}
-	out, err := a.awaitReport(ctx, self, side.ID, before, handoffWait)
+	a.handedOff(self)
+	out, err := a.awaitReport(ctx, self, side.ID, before)
 	if out != nil {
 		out["delivery"] = delivery
 	}
@@ -196,9 +185,10 @@ func (a *App) queueHandoff(ctx context.Context, side drepo.ConversationInfo, bri
 	return "turn", nil
 }
 
-// SidekickWait waits for the report of the handoff the sidekick is working
-// on, or returns the last one when it is idle.
-func (a *App) SidekickWait(ctx context.Context, self string, in SidekickWaitInput) (result map[string]any, err error) {
+// SidekickWait waits again for the report of the handoff the sidekick is
+// working on — after a wait new input released — or returns the last one
+// when it is idle.
+func (a *App) SidekickWait(ctx context.Context, self string) (result map[string]any, err error) {
 	target := ""
 	defer func(start time.Time) { a.note(self, "sidekick_wait", target, start, err) }(time.Now())
 	if _, _, err := a.lead(ctx, self); err != nil {
@@ -212,11 +202,47 @@ func (a *App) SidekickWait(ctx context.Context, self string, in SidekickWaitInpu
 		return nil, apperror.New(400, "there is no sidekick yet — the first sidekick call opens it", nil)
 	}
 	target = side.ID
-	wait := handoffWait
-	if in.Timeout > 0 {
-		wait = time.Duration(clamp(in.Timeout, 1, int(handoffWait/time.Second))) * time.Second
+	a.handedOff(self)
+	return a.awaitReport(ctx, self, side.ID, 0)
+}
+
+// handedOff marks the lead's running turn as one that put work on its
+// sidekick, so TurnEnded can tell an owner's stop of that turn apart.
+func (a *App) handedOff(lead string) {
+	a.mu.Lock()
+	if a.handoffTurns == nil {
+		a.handoffTurns = map[string]bool{}
 	}
-	return a.awaitReport(ctx, self, side.ID, 0, wait)
+	a.handoffTurns[lead] = true
+	a.mu.Unlock()
+}
+
+// TurnEnded hears a room's turn end. When the owner stopped a lead's turn
+// that handed work to its sidekick, the sidekick stops too: the work was that
+// turn's, and nobody is left to review it. Any other end — a report read, a
+// wait new input released — leaves the sidekick working. The stop is read
+// here, from the turn's end, and never from a wait call being canceled: an
+// agent's MCP client may drop a long call on its own clock, and that must
+// not kill the work.
+func (a *App) TurnEnded(convID string, err error) {
+	a.mu.Lock()
+	handed := a.handoffTurns[convID]
+	delete(a.handoffTurns, convID)
+	a.mu.Unlock()
+	if !handed || a.sidekicks == nil {
+		return
+	}
+	// Only the owner's own stop takes the work down with the turn it belonged
+	// to. A completed turn, a failure, a restart, and a caller that went away
+	// all leave the sidekick working.
+	stopped := apperror.As(err).StatusCode() == 408 ||
+		errors.Is(err, dservice.ErrInterruptedByUser) || errors.Is(err, context.Canceled)
+	if !stopped || errors.Is(err, dservice.ErrServerRestarted) {
+		return
+	}
+	if side, ok, serr := a.sidekicks.Sidekick(a.ctx, convID); serr == nil && ok {
+		a.turns.Cancel(side.ID)
+	}
 }
 
 // SidekickStop stops the sidekick's running work. Its context stays: the
@@ -238,22 +264,23 @@ func (a *App) SidekickStop(ctx context.Context, self string) (result map[string]
 	return map[string]any{"stopped": a.turns.Cancel(side.ID), "sidekick": a.thread(ctx, self, side)}, nil
 }
 
-// awaitReport waits until the sidekick settles and answers its report: the
-// final reply after the latest handoff. A brief handed to the queue lands a
-// moment later than the call returns, and the room is idle in between, so
-// settling counts only once the room holds more than before messages. Past wait it answers "running" with
-// what the sidekick did last. A caller that goes away — the owner stopped
-// the lead — stops the sidekick too: its work was the lead's, and nobody is
-// left to review it. A deadline the caller's own tool budget set is not a
-// stop; the handoff keeps running.
-func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, wait time.Duration) (map[string]any, error) {
-	if dl, ok := ctx.Deadline(); ok {
-		if left := time.Until(dl) - 5*time.Second; left < wait {
-			wait = max(left, time.Second)
-		}
+// awaitReport parks the lead until its sidekick settles and answers the
+// report: the final reply after the latest handoff. A brief handed to the
+// queue lands a moment later than the call returns, and the room is idle in
+// between, so settling counts only once the room holds more than before
+// messages. There is no clock (see dservice.Unbounded): the lead spends
+// nothing while it waits, and it cannot poll. The wait ends early, with
+// status "running", for the two things the lead must answer itself — new
+// input reached the lead (the owner, a chat, another thread), or the
+// sidekick asks the owner for a permission it did not ask before. A wait the
+// caller abandons returns without touching the sidekick: TurnEnded decides
+// whether the owner stopped it.
+func (a *App) awaitReport(ctx context.Context, self, sideID string, before int) (map[string]any, error) {
+	arrived := a.sidekicks.Arrivals(self)
+	asked := map[string]bool{}
+	for _, r := range a.rooms.PendingApprovals(sideID) {
+		asked[r.ID()] = true
 	}
-	deadline := time.NewTimer(wait)
-	defer deadline.Stop()
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	idle := 0
@@ -274,14 +301,28 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, 
 		if idle >= settleTicks {
 			return a.report(ctx, self, sideID, true)
 		}
+		if a.sidekicks.Arrivals(self) > arrived {
+			out, err := a.report(ctx, self, sideID, false)
+			if out != nil {
+				out["released"] = "new_input"
+				out["next"] = "New input reached you while the sidekick works — from the owner, a chat, or another thread. Answer it; the sidekick keeps working. Then call sidekick_wait to wait for the report, or sidekick to redirect it, or sidekick_stop to stop it."
+			}
+			return out, err
+		}
+		for _, r := range a.rooms.PendingApprovals(sideID) {
+			if asked[r.ID()] {
+				continue
+			}
+			out, err := a.report(ctx, self, sideID, false)
+			if out != nil {
+				out["released"] = "waiting_on_owner"
+				out["next"] = "The sidekick waits on the owner's permission (" + r.Title() + ") in its own thread. Tell the owner plainly, then call sidekick_wait: it keeps waiting while the permission is open."
+			}
+			return out, err
+		}
 		select {
 		case <-ctx.Done():
-			if ctx.Err() == context.Canceled {
-				a.turns.Cancel(sideID)
-			}
 			return nil, ctx.Err()
-		case <-deadline.C:
-			return a.report(ctx, self, sideID, false)
 		case <-tick.C:
 		}
 	}
@@ -343,9 +384,5 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 	if final != "" {
 		out["latest"] = cut(final, 2000)
 	}
-	if pending := a.rooms.PendingApprovals(sideID); len(pending) > 0 {
-		out["waitingOnOwner"] = "The sidekick waits on the owner's permission (" + pending[0].Title() + "). Tell the owner it is in the sidekick's thread."
-	}
-	out["next"] = "Still working. Call sidekick_wait to keep waiting, sidekick with a message to redirect it, or sidekick_stop to stop it."
 	return out, nil
 }

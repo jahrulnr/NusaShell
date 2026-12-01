@@ -134,6 +134,8 @@ type fakeTurns struct {
 	gate  chan struct{}
 	// fail ends the turn before a room exists.
 	fail error
+	// cancelled lists the rooms Cancel was asked to stop.
+	cancelled []string
 }
 
 func (f *fakeTurns) Run(_ context.Context, convID, provider, model, text string, attachments []valueobject.Attachment, opts appjob.SendOptions, _ event.TurnEventHandler) (string, appconversation.SendResult, error) {
@@ -182,7 +184,18 @@ func (f *fakeTurns) Run(_ context.Context, convID, provider, model, text string,
 	return convID, appconversation.SendResult{}, nil
 }
 
-func (f *fakeTurns) Cancel(convID string) bool { return f.Busy(convID) }
+func (f *fakeTurns) Cancel(convID string) bool {
+	f.mu.Lock()
+	f.cancelled = append(f.cancelled, convID)
+	f.mu.Unlock()
+	return f.Busy(convID)
+}
+
+func (f *fakeTurns) cancels() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.cancelled...)
+}
 
 func (f *fakeTurns) Busy(convID string) bool {
 	f.mu.Lock()

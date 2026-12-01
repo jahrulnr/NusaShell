@@ -109,13 +109,16 @@ type App struct {
 	// fusions and sidekicks let a fusion's lead hand work to its sidekick;
 	// nil answers that fusions are unavailable.
 	fusions   drepo.Fusion
-	sidekicks Sidekicks
+	sidekicks FusionRooms
 
 	mu       sync.Mutex
 	reported map[string]time.Time // the last report of each thread
 	// activity is the bounded cross-thread call log the owner reads in
 	// Settings; entries are metadata only — never message text or args.
 	activity []ActivityEntry
+	// handoffTurns marks the leads whose running turn handed work to their
+	// sidekick; TurnEnded reads and clears it.
+	handoffTurns map[string]bool
 	// ctx outlives a single call: turns a send starts keep running after
 	// the tool answers.
 	ctx context.Context

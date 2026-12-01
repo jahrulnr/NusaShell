@@ -118,11 +118,15 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, s Server) error {
 					mu.Unlock()
 					stop()
 				}()
-				// The seam deadline caps any tool this server runs —
-				// adapters carry no timeout of their own. When it fires
+				// The seam deadline caps any tool this server runs but the
+				// one wait the domain exempts — adapters carry no timeout
+				// of their own. When it fires
 				// the caller reads a timed-out result; the parent ctx
 				// dying stays the cancel path, never a tool timeout.
-				deadlineCtx, deadlineStop := context.WithTimeout(callCtx, toolCallDeadline)
+				deadlineCtx, deadlineStop := callCtx, context.CancelFunc(func() {})
+				if !dservice.Unbounded(p.Name) {
+					deadlineCtx, deadlineStop = context.WithTimeout(callCtx, toolCallDeadline)
+				}
 				defer deadlineStop()
 				var res Result
 				if strings.TrimSpace(p.Name) == "" {

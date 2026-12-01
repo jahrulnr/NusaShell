@@ -88,6 +88,7 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 	if err != nil {
 		return 0, err
 	}
+	app.noteArrival(convID)
 	app.notifyQueue(convID)
 	return position, nil
 }

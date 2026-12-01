@@ -584,11 +584,15 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			case !registered:
 				out, failed = "error: unknown tool "+call.Name(), true
 			default:
-				// The seam deadline caps any tool this turn runs — a call
-				// that hits it is recorded as its own timed-out outcome and
-				// the turn continues; only the parent ctx dying takes the
-				// cancel path below.
-				deadlineCtx, deadlineStop := context.WithTimeout(ctx, toolCallDeadline)
+				// The seam deadline caps any tool this turn runs but the
+				// one wait the domain exempts — a call that hits it is
+				// recorded as its own timed-out outcome and the turn
+				// continues; only the parent ctx dying takes the cancel
+				// path below.
+				deadlineCtx, deadlineStop := ctx, context.CancelFunc(func() {})
+				if !dservice.Unbounded(call.Name()) {
+					deadlineCtx, deadlineStop = context.WithTimeout(ctx, toolCallDeadline)
+				}
 				res, err := tool.Execute(deadlineCtx, call, emit)
 				deadlineStop()
 				switch {

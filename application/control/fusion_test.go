@@ -3,6 +3,7 @@ package appcontrol
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -27,8 +29,32 @@ func (f fakeFusions) Get(_ context.Context, id string) (*aggregate.Fusion, error
 }
 
 // roomSidekicks finds a sidekick the way the conversation app does: the one
-// room whose sidekickOf names the lead.
-type roomSidekicks struct{ rooms *fakeRooms }
+// room whose sidekickOf names the lead, and counts each room's arrivals.
+type roomSidekicks struct {
+	rooms    *fakeRooms
+	arrivals *arrivalCount
+}
+
+type arrivalCount struct {
+	mu sync.Mutex
+	n  map[string]uint64
+}
+
+func (s roomSidekicks) Arrivals(convID string) uint64 {
+	if s.arrivals == nil {
+		return 0
+	}
+	s.arrivals.mu.Lock()
+	defer s.arrivals.mu.Unlock()
+	return s.arrivals.n[convID]
+}
+
+// arrive stands in for the owner's message reaching the lead.
+func (s roomSidekicks) arrive(convID string) {
+	s.arrivals.mu.Lock()
+	s.arrivals.n[convID]++
+	s.arrivals.mu.Unlock()
+}
 
 func (s roomSidekicks) Sidekick(ctx context.Context, leadID string) (drepo.ConversationInfo, bool, error) {
 	rows, _ := s.rooms.List(ctx)
@@ -43,6 +69,11 @@ func (s roomSidekicks) Sidekick(ctx context.Context, leadID string) (drepo.Conve
 // setupFusion makes c_self the lead of a fusion whose sidekick is the agent
 // codex on model gpt-x.
 func setupFusion(t *testing.T, steers Steers) (*App, *fakeRooms, *fakeTurns) {
+	app, rooms, turns, _ := setupFusionRooms(t, steers)
+	return app, rooms, turns
+}
+
+func setupFusionRooms(t *testing.T, steers Steers) (*App, *fakeRooms, *fakeTurns, roomSidekicks) {
 	t.Helper()
 	app, rooms, turns := setupSteer(t, nil, nil, steers)
 	f, err := aggregate.NewFusion("fusion_pair", "Pair", time.Now())
@@ -58,8 +89,9 @@ func setupFusion(t *testing.T, steers Steers) (*App, *fakeRooms, *fakeTurns) {
 	rooms.infos[0].FusionID = f.ID()
 	rooms.infos[0].ProjectID = "p1"
 	rooms.mu.Unlock()
-	app.UseFusions(fakeFusions{f: f}, roomSidekicks{rooms})
-	return app, rooms, turns
+	sidekicks := roomSidekicks{rooms: rooms, arrivals: &arrivalCount{n: map[string]uint64{}}}
+	app.UseFusions(fakeFusions{f: f}, sidekicks)
+	return app, rooms, turns, sidekicks
 }
 
 func TestFirstHandoffOpensTheSidekickAndReturnsItsReport(t *testing.T) {
@@ -118,19 +150,24 @@ func TestLaterHandoffContinuesTheSameSidekick(t *testing.T) {
 	}
 }
 
+// A brief sent while the sidekick works joins that work, and the lead waits
+// on it like any handoff — here until the owner writes to the lead.
 func TestHandoffToABusySidekickIsAnUpdate(t *testing.T) {
 	steers := &fakeSteers{taken: true}
-	app, _, turns := setupFusion(t, steers)
+	app, _, turns, side := setupFusionRooms(t, steers)
 	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
 	turns.setBusy(first.conv)
-	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "stop at the API", Block: new(bool)})
+	time.AfterFunc(700*time.Millisecond, func() { side.arrive("c_self") })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	out, err := app.Sidekick(ctx, "c_self", HandoffInput{Message: "stop at the API"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out["delivery"] != "update" || out["status"] != "running" {
+	if out["delivery"] != "update" || out["status"] != "running" || out["released"] != "new_input" {
 		t.Fatalf("out = %v", out)
 	}
 	// An update is the lead's words, recorded as its handoff — never folded as
@@ -174,5 +211,99 @@ func TestHandoffReportWaitsForTheBriefToLand(t *testing.T) {
 	<-turns.runs
 	if report, _ := out["report"].(string); !strings.Contains(report, "two") {
 		t.Fatalf("the report answered an earlier brief: %q", report)
+	}
+}
+
+// The wait has no clock and only new input ends it early: input that reached
+// the lead before it handed off is not news, so it waits through it to the
+// report.
+func TestHandoffWaitIgnoresInputFromBeforeIt(t *testing.T) {
+	app, _, turns, side := setupFusionRooms(t, &fakeSteers{})
+	side.arrive("c_self")
+	side.arrive("c_self")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	out, err := app.Sidekick(ctx, "c_self", HandoffInput{Message: "add the endpoint"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	if out["status"] != "completed" || out["released"] != nil {
+		t.Fatalf("out = %v, want the report", out)
+	}
+}
+
+// A permission the sidekick newly asks the owner for ends the wait, so the
+// lead can tell the owner; one that was already open when sidekick_wait
+// started does not end it again.
+func TestHandoffWaitEndsForANewPermissionOnly(t *testing.T) {
+	app, rooms, turns := setupFusion(t, &fakeSteers{})
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	first := <-turns.runs
+	turns.setBusy(first.conv)
+	req, err := valueobject.NewApprovalRequest("apr_1", "call-1", "Run tests", "", enum.ToolActionExecute,
+		[]valueobject.ApprovalOption{{ID: "allow", Name: "Allow", Choice: enum.ApprovalAllowOnce}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(700*time.Millisecond, func() {
+		rooms.mu.Lock()
+		rooms.approvals = map[string][]valueobject.ApprovalRequest{first.conv: {req}}
+		rooms.mu.Unlock()
+	})
+	waitCtx, stopWait := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stopWait()
+	out, err := app.SidekickWait(waitCtx, "c_self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["status"] != "running" || out["released"] != "waiting_on_owner" || !strings.Contains(out["next"].(string), "Run tests") {
+		t.Fatalf("out = %v", out)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancel()
+	if _, err := app.SidekickWait(ctx, "c_self"); err != context.DeadlineExceeded {
+		t.Fatalf("a permission already open ended the wait again: %v", err)
+	}
+}
+
+// A wait its caller abandons — an agent's MCP client dropping a long call —
+// leaves the sidekick working. Only the owner stopping the lead's turn stops
+// it, and only a turn that handed work off.
+func TestOnlyTheOwnersStopOfAHandoffTurnStopsTheSidekick(t *testing.T) {
+	app, _, turns := setupFusion(t, &fakeSteers{})
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	first := <-turns.runs
+	turns.setBusy(first.conv)
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	if _, err := app.SidekickWait(ctx, "c_self"); err != context.Canceled {
+		t.Fatalf("err = %v", err)
+	}
+	if got := turns.cancels(); len(got) != 0 {
+		t.Fatalf("an abandoned wait stopped %v", got)
+	}
+	app.TurnEnded("c_self", nil)
+	app.TurnEnded("c_self", apperror.New(408, "turn canceled", context.Canceled))
+	if got := turns.cancels(); len(got) != 0 {
+		t.Fatalf("a turn already settled stopped %v", got)
+	}
+	if _, err := app.SidekickWait(ctx, "c_self"); err != context.Canceled {
+		t.Fatalf("err = %v", err)
+	}
+	app.TurnEnded("c_self", apperror.New(408, "turn canceled", dservice.ErrServerRestarted))
+	if got := turns.cancels(); len(got) != 0 {
+		t.Fatalf("a restart stopped %v", got)
+	}
+	if _, err := app.SidekickWait(ctx, "c_self"); err != context.Canceled {
+		t.Fatalf("err = %v", err)
+	}
+	app.TurnEnded("c_self", apperror.New(408, "turn canceled", dservice.ErrInterruptedByUser))
+	if got := turns.cancels(); len(got) != 1 || got[0] != first.conv {
+		t.Fatalf("the owner's stop reached %v, want the sidekick %s", got, first.conv)
 	}
 }

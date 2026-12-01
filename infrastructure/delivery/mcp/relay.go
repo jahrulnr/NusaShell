@@ -14,8 +14,10 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/service/mcp"
 )
 
-// relayTimeout covers the longest tool (a 30 s wait) with room to spare.
-const relayTimeout = 2 * time.Minute
+// listWait bounds the relay's one listing at start. A call carries no
+// timeout of its own: the server seam it runs under bounds every tool but a
+// fusion lead's wait for its sidekick, which ends with the work.
+const listWait = 30 * time.Second
 
 // Relay serves one built-in server on in/out by forwarding every call to
 // the NusaShell server at baseURL. It is what an agent runs as
@@ -30,12 +32,15 @@ func Relay(ctx context.Context, in io.Reader, out io.Writer, baseURL, token, ser
 		return fmt.Errorf("%s: bad URL %q", EnvURL, baseURL)
 	}
 	r := relay{endpoint: base.String() + "/api/mcp/" + url.PathEscape(server), origin: base.Scheme + "://" + base.Host,
-		token: token, http: &http.Client{Timeout: relayTimeout}}
+		token: token, http: &http.Client{}}
 	var info struct {
 		Name  string     `json:"name"`
 		Tools []mcp.Tool `json:"tools"`
 	}
-	if err := r.do(ctx, http.MethodGet, nil, &info); err != nil {
+	listCtx, stopList := context.WithTimeout(ctx, listWait)
+	err = r.do(listCtx, http.MethodGet, nil, &info)
+	stopList()
+	if err != nil {
 		return fmt.Errorf("mcp run %s: %w", server, err)
 	}
 	return mcp.Serve(ctx, in, out, mcp.Server{Name: info.Name, Version: "1", Tools: info.Tools,

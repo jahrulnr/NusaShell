@@ -54,6 +54,26 @@ type Tool interface {
 // that cannot fit the ceiling runs as a session plus wake instead.
 const ToolCallDeadline = 240 * time.Second
 
+// The fusion tools a lead calls, by the names every runtime offers them under.
+const (
+	ToolSidekick     = "sidekick"
+	ToolSidekickWait = "sidekick_wait"
+	ToolSidekickStop = "sidekick_stop"
+)
+
+// Unbounded reports whether a call is exempt from ToolCallDeadline. Only a
+// fusion lead's wait for its sidekick's report is: that call parks the lead
+// so it spends nothing while delegated work runs, and it ends when the work
+// ends, when the sidekick needs the owner, or when new input reaches the
+// lead — never on a clock. The ceiling's two reasons still hold for it and
+// are accepted: the lead's next request may miss the prompt cache (one cache
+// write instead of a poll every few minutes, each of which re-reads the
+// context and spends output), and a steer releases the wait instead of
+// waiting behind it. Every seam that applies the ceiling asks here.
+func Unbounded(name string) bool {
+	return name == ToolSidekick || name == ToolSidekickWait
+}
+
 // ToolCallTimeoutText is the tool-result text recorded when the deadline
 // fires — one wording at every seam so a slow tool reads as its own
 // outcome, never confused with a turn interrupted by cancellation.

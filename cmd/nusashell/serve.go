@@ -405,6 +405,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	browsers.UseHistory(repobrowserhistory.New(eng.db))
 	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo)
 	control.UseFusions(eng.fusionRepo, eng.conversations)
+	hub.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, err error) { control.TurnEnded(convID, err) })
 	catalogs := []deliverymcp.Catalog{deliverymcp.Conversation(control), deliverymcp.Browser(browsers), deliverymcp.Memory(eng.memory), deliverymcp.Fusion(control)}
 	mcpPool := toolmcp.NewPool()
 	closeMCPPool := sync.OnceFunc(func() { mcpPool.Close() })

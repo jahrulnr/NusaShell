@@ -4,12 +4,13 @@ import (
 	"slices"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // FusionTools are the lead's tools for its sidekick, as the model runtime
 // names them. Only a room that leads a fusion is offered them.
-var FusionTools = []string{"sidekick", "sidekick_wait", "sidekick_stop"}
+var FusionTools = []string{dservice.ToolSidekick, dservice.ToolSidekickWait, dservice.ToolSidekickStop}
 
 // RoomTools is the call surface a harness room is offered: the driver's
 // tools, without the fusion tools unless the room leads a fusion. A turn

@@ -21,6 +21,9 @@ import (
 // abandons Delete mid-flight must not half-delete a room.
 func (app *ConversationApp) Delete(ctx context.Context, convID string) error {
 	app.forgetCompletions(convID)
+	app.mu.Lock()
+	delete(app.arrivals, convID)
+	app.mu.Unlock()
 	res := make(chan error, 1)
 	j := &appjob.Delete{}
 	j.Result = res

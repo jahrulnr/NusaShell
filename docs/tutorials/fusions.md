@@ -23,7 +23,8 @@ Then work with the lead as usual. When the lead decides part of the work should 
 - **The first handoff opens the sidekick.** It is a separate thread in the same project, folders, and environment, with its own context window.
 - **Every later handoff continues the same sidekick.** It keeps what it learned, so the lead does not have to repeat earlier context. A thread has one sidekick, never more.
 - **The lead waits for the report.** The sidekick ends each handoff with a report: what it did, how it checked it, and anything it needs. The lead reviews that report before it tells you the work is done.
-- **A long handoff keeps running.** If the sidekick takes more than about 100 seconds, the lead gets a "still running" answer with its recent activity and waits again. It can also do other work in between and collect the report later.
+- **The lead waits without a time limit, and without spending.** While the sidekick works, the lead's turn is parked on the handoff: it makes no requests, so it neither pays for polling nor second-guesses the sidekick by checking its work. You can still talk to it — a message you send while it waits ends the wait; the lead answers you and then waits again. The wait also ends when the sidekick needs your permission, so the lead can tell you where. With an ACP agent as the lead, the agent's own MCP client may cut a very long wait short; the lead then simply waits again.
+- **Stopping the lead stops the handoff.** If you stop the lead's turn while it waits on the sidekick, the sidekick's work stops too. Its context stays for the next handoff.
 - **The lead can redirect or stop the sidekick.** A new brief sent while the sidekick works is folded in as an update. Stopping keeps its context for the next handoff.
 
 ## Follow the sidekick

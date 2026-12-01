@@ -160,6 +160,7 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 		if err != nil {
 			return false, nil, nil, apperror.New(500, "could not buffer the steer", err)
 		}
+		app.noteArrival(convID)
 		return true, record, receipt, nil
 	}
 	found, raw, accepted := w.SteerInput(in, record)
@@ -175,7 +176,24 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 		}
 		return true, nil, nil, apperror.New(429, "that thread's steering mailbox is full — nothing was written; try again once its turn folds the input it holds", nil)
 	}
+	app.noteArrival(convID)
 	return true, record, receipt, nil
+}
+
+// Arrivals counts the inputs a room accepted while this process runs — a
+// steer its turn took, or a message its queue took — so a caller parked on
+// the room's behalf can tell input that arrived after it parked from input
+// that was already there. The count only grows; a deleted room's goes.
+func (app *ConversationApp) Arrivals(convID string) uint64 {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return app.arrivals[convID]
+}
+
+func (app *ConversationApp) noteArrival(convID string) {
+	app.mu.Lock()
+	app.arrivals[convID]++
+	app.mu.Unlock()
 }
 
 // persistAcceptedLine is the room's one writer of a recorded input's
