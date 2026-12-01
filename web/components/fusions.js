@@ -10,10 +10,17 @@ import { loadFusions, navigate } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { cx, Button, Select, ErrorBlock, Spinner } from './ui.js';
 import { ModelPicker, sideLabel } from './pickers.js';
+import { DefaultOptions } from './agent-options.js';
+import { sideBody, sideFromPick } from '../lib/fusions.js';
 
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 const kindOf = (side) => (side?.agentId ? 'ACP' : side?.providerId ? 'API' : '');
+// The efforts a provider model side offers: the model's own set, else the scale.
+const effortsOf = (s, side) => {
+  const m = side?.providerId && s.providers.items.find((p) => p.id === side.providerId)?.models.find((x) => x.id === side.modelId);
+  return m?.supportedEfforts?.length ? m.supportedEfforts : EFFORTS;
+};
 
 // sideMissing says when a side names an agent or a model the lists no longer
 // hold — only once the lists have answered, never while they load.
@@ -99,8 +106,26 @@ const pickerValue = (side) => (side.agentId ? { runtime: 'agent', agentId: side.
 const fromPicker = (v) => (v.runtime === 'agent' ? { agentId: v.agentId, providerId: '', modelId: v.modelId || '' }
   : { agentId: '', providerId: v.providerId, modelId: v.modelId });
 
-// SideCard picks one side of the pair, with what that side does.
-function SideCard({ title, desc, side, onPick, children }) {
+// SideRuns is how a side runs, applied to every turn of the side: the reasoning
+// effort of a provider model, the session options of an agent.
+function SideRuns({ side, efforts, onChange }) {
+  if (side.agentId) {
+    return html`<div class="flex flex-col gap-2 min-w-0">
+      <${DefaultOptions} id=${side.agentId} value=${side.options || []} model=${false} action="Choose options"
+        onChange=${(v) => onChange({ options: v })} />
+      <p class="text-xs text-faint">Applied on this side's next turn. Mode, effort, and the rest the agent offers.</p>
+    </div>`;
+  }
+  return html`<label class="flex flex-col gap-1 min-w-0 sm:w-56">
+    <span class="text-xs text-muted">Reasoning effort</span>
+    <${Select} dense label="Reasoning effort" class="w-full" value=${side.effort || ''}
+      options=${[{ value: '', text: 'Model default' }, ...efforts.map((e) => ({ value: e, text: cap(e) }))]}
+      onChange=${(v) => onChange({ effort: v })} />
+  </label>`;
+}
+
+// SideCard picks one side of the pair, and how that side runs.
+function SideCard({ title, desc, side, efforts, onPick, onRuns }) {
   const s = useStore();
   const set = !!(side.agentId || (side.providerId && side.modelId));
   const missing = set && sideMissing(s, side);
@@ -114,12 +139,15 @@ function SideCard({ title, desc, side, onPick, children }) {
     </div>
     <div class="flex flex-wrap items-center gap-2">
       <div class="rounded-lg border border-line bg-raised min-w-0 max-w-full">
-        <${ModelPicker} simple placement="bottom-start" value=${pickerValue(side)} onPick=${(v) => onPick(fromPicker(v))} />
+        <${ModelPicker} simple placement="bottom-start" value=${pickerValue(side)} onPick=${(v) => onPick(sideFromPick(side, fromPicker(v)))} />
       </div>
       ${!set && html`<span class="text-xs text-warn">Required</span>`}
       ${missing && html`<span class="text-xs text-warn">Not found any more — pick another.</span>`}
     </div>
-    ${children}
+    ${set && html`<div class="flex flex-col gap-2 border-t border-line pt-3">
+      <span class="text-[12px] font-medium">How it runs</span>
+      <${SideRuns} side=${side} efforts=${efforts} onChange=${onRuns} />
+    </div>`}
   </div>`;
 }
 
@@ -133,16 +161,15 @@ function FusionEditor({ fusion }) {
     description: fusion?.description || '',
     lead: { agentId: '', providerId: '', modelId: '', ...(fusion?.lead || {}) },
     sidekick: { agentId: '', providerId: '', modelId: '', ...(fusion?.sidekick || {}) },
-    sidekickEffort: fusion?.sidekickEffort || '',
   }));
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const set = (patch) => setF((x) => ({ ...x, ...patch }));
   const complete = (side) => !!(side.agentId || (side.providerId && side.modelId));
-  const dirty = isNew || JSON.stringify({ name: fusion.name, description: fusion.description, lead: { agentId: '', providerId: '', modelId: '', ...fusion.lead },
-    sidekick: { agentId: '', providerId: '', modelId: '', ...fusion.sidekick }, sidekickEffort: fusion.sidekickEffort || '' }) !== JSON.stringify(f);
-  const sideModel = f.sidekick.providerId && s.providers.items.find((p) => p.id === f.sidekick.providerId)?.models.find((m) => m.id === f.sidekick.modelId);
-  const efforts = sideModel?.supportedEfforts?.length ? sideModel.supportedEfforts : EFFORTS;
+  const body = { name: f.name, description: f.description, lead: sideBody(f.lead), sidekick: sideBody(f.sidekick) };
+  const saved = fusion && { name: fusion.name, description: fusion.description, lead: sideBody({ agentId: '', providerId: '', modelId: '', ...fusion.lead }),
+    sidekick: sideBody({ agentId: '', providerId: '', modelId: '', ...fusion.sidekick }) };
+  const dirty = isNew || JSON.stringify(saved) !== JSON.stringify(body);
   const pairing = complete(f.lead) && complete(f.sidekick) ? `${kindOf(f.lead)} lead · ${kindOf(f.sidekick)} sidekick` : '';
 
   const save = async (e) => {
@@ -152,8 +179,8 @@ function FusionEditor({ fusion }) {
     setBusy('save');
     setError('');
     try {
-      const body = { ...f, sidekickEffort: f.sidekick.agentId ? '' : f.sidekickEffort, ...(fusion ? { updatedAt: fusion.updatedAt } : {}) };
-      const v = isNew ? await api.createFusion(body) : await api.saveFusion(fusion.id, body);
+      const payload = { ...body, ...(fusion ? { updatedAt: fusion.updatedAt } : {}) };
+      const v = isNew ? await api.createFusion(payload) : await api.saveFusion(fusion.id, payload);
       await loadFusions();
       toast(isNew ? `${v.name} created. Pick it in a thread's model picker.` : `${v.name} saved.`);
       navigate('#/settings/fusions');
@@ -196,29 +223,22 @@ function FusionEditor({ fusion }) {
         </label>
       </div>
 
-      <${SideCard} title="Lead" side=${f.lead} onPick=${(v) => set({ lead: v })}
+      <${SideCard} title="Lead" side=${f.lead} efforts=${effortsOf(s, f.lead)} onPick=${(v) => set({ lead: v })} onRuns=${(p) => set({ lead: { ...f.lead, ...p } })}
         desc="Talks to you. Owns the plan, the decisions, the review, and anything that needs your authority — commits, pushes, secrets. Pick the strongest model you trust." />
 
       <div class="flex items-center gap-2 -my-2 px-4 text-xs text-faint">
         <${Icon} name="arrowUp" size=${12} class="rotate-180" /> briefs go down, reports come back up
       </div>
 
-      <${SideCard} title="Sidekick" side=${f.sidekick} onPick=${(v) => set({ sidekick: v, sidekickEffort: v.agentId ? '' : f.sidekickEffort })}
-        desc="Does the hands-on work the lead hands it: implementation, builds, tests, verification. It keeps its context across handoffs, works in the same folders, and never talks to you. A cheaper, fast model fits.">
-        ${f.sidekick.providerId && html`<label class="flex flex-col gap-1 min-w-0 sm:w-56 border-t border-line pt-3">
-          <span class="text-xs text-muted">Reasoning effort</span>
-          <${Select} dense label="Sidekick reasoning effort" class="w-full" value=${f.sidekickEffort}
-            options=${[{ value: '', text: 'Model default' }, ...efforts.map((e) => ({ value: e, text: cap(e) }))]}
-            onChange=${(v) => set({ sidekickEffort: v })} />
-        </label>`}
-        ${f.sidekick.agentId && html`<p class="text-xs text-faint border-t border-line pt-3">An agent sidekick keeps its own session options (mode, effort). Change them in its thread once it opens.</p>`}
-      </${SideCard}>
+      <${SideCard} title="Sidekick" side=${f.sidekick} efforts=${effortsOf(s, f.sidekick)} onPick=${(v) => set({ sidekick: v })} onRuns=${(p) => set({ sidekick: { ...f.sidekick, ...p } })}
+        desc="Does the hands-on work the lead hands it: implementation, builds, tests, verification. It keeps its context across handoffs, works in the same folders, and never talks to you. A cheaper, fast model fits." />
 
       <div class="rounded-xl bg-raised px-4 py-3 text-xs text-muted flex flex-col gap-1">
         <span class="font-medium text-fg text-[12px]">How a fusion thread runs</span>
         <span>The lead gets the <code class="font-mono">sidekick</code>, <code class="font-mono">sidekick_wait</code>, and <code class="font-mono">sidekick_stop</code> tools — an agent lead through NusaShell's <code class="font-mono">fusion</code> MCP server, attached only while the thread runs this fusion.</span>
         <span>The first handoff opens the sidekick thread; later ones continue it. It stays out of the thread list — open it from the Sidekick row above the lead's composer, which also says whether it is working.</span>
         <span>A permission the sidekick asks for waits in the sidekick thread — the lead tells you when one does.</span>
+        <span>Each side runs with the options set here; the thread's model picker shows them but does not change them.</span>
       </div>
 
       ${error && html`<p role="alert" class="text-[13px] text-bad">${error}</p>`}

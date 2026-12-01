@@ -159,6 +159,7 @@ func New(
 	// The turn claim is the app's own: a job reports the room busy for exactly
 	// as long as its turn runs, which is what a pick has to respect.
 	app.deps.Turns = app
+	app.deps.Sidekicks = app
 	app.deps.Log = slog.Default()
 	// A line the room already wrote reaches a following turn through the same
 	// accept path: the job carries the record, so no second line is written.

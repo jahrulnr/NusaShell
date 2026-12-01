@@ -9,9 +9,10 @@ package browser
 //   - Fetch interception covers requests the renderer makes on behalf of the
 //     tab's frames. Requests served by a service worker after it is running,
 //     and traffic from extensions, are not intercepted.
-//   - Only the request stage is intercepted. Fulfilling needs no response
-//     body, and the request stage is the one that can rewrite a URL or fail a
-//     request before it leaves the browser.
+//   - Rules act at the request stage: that is the one that can rewrite a URL
+//     or fail a request before it leaves the browser. The response stage is
+//     armed only while a response header op exists (a profile header rule, or
+//     a route's headerOps with response set); it changes headers, never bodies.
 //   - Rewriting a cross-origin request changes the origin the response is
 //     attributed to; the page's CORS checks apply to the rewrite target.
 //     Fulfilling a cross-origin request needs its Access-Control-Allow-Origin
@@ -68,6 +69,9 @@ const (
 	// routeConcurrency bounds in-flight dispositions so a burst of image
 	// requests cannot spawn unbounded goroutines.
 	routeConcurrency = 16
+	// routePendingCap bounds the response-stage ops held for requests whose
+	// response has not paused yet; past it the map starts over.
+	routePendingCap = 256
 )
 
 // RouteError reports an invalid rule (bad pattern, action, header, or body).
@@ -234,6 +238,20 @@ func prepareRouteRule(in RouteRule) (*routeRule, error) {
 	default:
 		return nil, fmt.Errorf("%w: action must be fulfill, abort, delay, or continue", ErrRouteInvalid)
 	}
+	if len(in.HeaderOps) > 0 {
+		if r.Action != RouteContinue && r.Action != RouteDelay {
+			return nil, fmt.Errorf("%w: headerOps need action continue or delay", ErrRouteInvalid)
+		}
+		if len(in.HeaderOps) > routeHeaderCap {
+			return nil, fmt.Errorf("%w: at most %d headerOps", ErrRouteInvalid, routeHeaderCap)
+		}
+		for _, op := range in.HeaderOps {
+			if err := valueobject.ValidateBrowserHeaderOp(op); err != nil {
+				return nil, fmt.Errorf("%w: headerOps: %v", ErrRouteInvalid, err)
+			}
+		}
+		r.HeaderOps = in.HeaderOps
+	}
 	return r, nil
 }
 
@@ -270,6 +288,7 @@ func (r *routeRule) state() RouteState {
 		Times:        r.Times,
 		Hits:         r.hits,
 		LastError:    r.lastError,
+		HeaderOps:    r.HeaderOps,
 	}
 	st.Remaining = -1
 	if r.remaining >= 0 {
@@ -304,9 +323,10 @@ func (s *Session) AddRoute(in RouteRule) (RouteState, error) {
 }
 
 // ClearRoutes removes one rule by id, or every rule when id is empty, and
-// disarms interception once nothing is left. It returns how many were removed.
-// The domain call runs under routeMu so a concurrent add cannot re-enable
-// interception between the empty check and the disable.
+// reports how many were removed. Interception is re-synced afterwards, so it
+// stays on while a profile header rule still needs it. The domain call runs
+// under routeMu so a concurrent add cannot re-enable interception between the
+// check and the disable.
 func (s *Session) ClearRoutes(id string) int {
 	s.routeMu.Lock()
 	defer s.routeMu.Unlock()
@@ -317,13 +337,9 @@ func (s *Session) ClearRoutes(id string) int {
 		s.routes = removeRoute(s.routes, id)
 	}
 	removed := before - len(s.routes)
-	if len(s.routes) == 0 && s.routeArmed {
-		ctx, cancel := context.WithTimeout(s.ctx, routeDispositionTimeout)
-		if _, err := chromedp.Call(ctx, fetch.Disable, cdp.Empty{}); err == nil {
-			s.routeArmed = false
-		}
-		cancel()
-	}
+	// A failed disable leaves interception on, which is safe: every paused
+	// request is still released by the dispatcher.
+	_ = s.syncFetchLocked()
 	return removed
 }
 
@@ -348,25 +364,54 @@ func removeRoute(rules []*routeRule, id string) []*routeRule {
 	return out
 }
 
-// armRoutes enables Fetch interception on the current tab and starts its
-// dispatcher once. It is a no-op without rules or when already armed.
+// armRoutes brings the Fetch domain in line with the session's rules.
 func (s *Session) armRoutes() error {
 	s.routeMu.Lock()
 	defer s.routeMu.Unlock()
-	if s.routeArmed || len(s.routes) == 0 {
+	return s.syncFetchLocked()
+}
+
+// syncFetchLocked enables Fetch interception while a route or a profile
+// header rule needs it, disables it when nothing does, and re-enables it
+// when the response stage is needed or no longer is. The call stays under
+// routeMu so a second add cannot observe a half-armed session and report
+// success before the domain is actually on.
+func (s *Session) syncFetchLocked() error {
+	want, response := len(s.routes) > 0 || len(s.identity.headers) > 0, false
+	for _, h := range s.identity.headers {
+		response = response || h.op.Response
+	}
+	for _, r := range s.routes {
+		for _, op := range r.HeaderOps {
+			response = response || op.Response
+		}
+	}
+	if want == s.routeArmed && (!want || response == s.responseArmed) {
 		return nil
 	}
-	// Enable without patterns pauses every request; matching happens in our
-	// dispatcher so a rule change never needs a re-enable. The call stays
-	// under routeMu so a second add cannot observe a half-armed session and
-	// report success before the domain is actually on.
 	ctx, cancel := context.WithTimeout(s.ctx, routeDispositionTimeout)
-	_, err := chromedp.Call(ctx, fetch.Enable, fetch.EnableParams{})
-	cancel()
-	if err != nil {
+	defer cancel()
+	if !want {
+		if _, err := chromedp.Call(ctx, fetch.Disable, cdp.Empty{}); err != nil {
+			return fmt.Errorf("%w: %v", ErrUnavailable, err)
+		}
+		s.routeArmed, s.responseArmed = false, false
+		return nil
+	}
+	// Enable without patterns pauses every request at the request stage.
+	// Matching happens in our dispatcher, so a rule change never needs a
+	// re-enable; the response stage is armed only while a response op exists.
+	params := fetch.EnableParams{}
+	if response {
+		params.Patterns = []*fetch.RequestPattern{
+			{URLPattern: "*", RequestStage: fetch.RequestStageRequest},
+			{URLPattern: "*", RequestStage: fetch.RequestStageResponse},
+		}
+	}
+	if _, err := chromedp.Call(ctx, fetch.Enable, params); err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	s.routeArmed = true
+	s.routeArmed, s.responseArmed = true, response
 	// The dispatcher outlives a disable/re-enable cycle on the same tab: a
 	// second goroutine would handle every event twice.
 	if !s.routeWatching {
@@ -398,25 +443,23 @@ func (s *Session) watchRoutes(ctx context.Context) {
 	}
 }
 
-// dispatchPaused applies the first matching rule to one paused request and
-// always resolves it. A failed disposition falls back to continueRequest: a
-// request left paused would hang the page, which is worse than a missed mock.
+// dispatchPaused resolves one paused request. A response-stage pause gets
+// the response header ops. A request-stage pause gets the first matching
+// route rule, or none; the profile's request header ops apply either way.
+// It is always released: a request left paused would hang the page, so a
+// failed disposition falls back to a plain continue.
 func (s *Session) dispatchPaused(ctx context.Context, ev fetch.EventRequestPaused) {
-	if ev.Request == nil {
-		s.continueRequest(ctx, ev.RequestID, "")
+	if ev.ResponseStatusCode != 0 || ev.ResponseErrorReason != "" {
+		s.continueResponse(ctx, ev)
 		return
 	}
-	// Defensive: interception is armed at the request stage, but a future
-	// response-stage pattern must still be released the right way.
-	if ev.ResponseStatusCode != 0 || ev.ResponseErrorReason != "" {
-		actx, cancel := context.WithTimeout(ctx, routeDispositionTimeout)
-		_, _ = chromedp.Call(actx, fetch.ContinueResponse, fetch.ContinueResponseParams{RequestID: ev.RequestID})
-		cancel()
+	if ev.Request == nil {
+		_ = s.continueRequest(ctx, ev, "", nil)
 		return
 	}
 	rule := s.matchRoute(ev.Request.Method, ev.ResourceType, ev.Request.URL)
 	if rule == nil {
-		s.continueRequest(ctx, ev.RequestID, "")
+		_ = s.continueRequest(ctx, ev, "", nil)
 		return
 	}
 	actx, cancel := context.WithTimeout(ctx, routeDispositionTimeout)
@@ -431,16 +474,18 @@ func (s *Session) dispatchPaused(ctx context.Context, ev fetch.EventRequestPause
 			ErrorReason: routeErrorReasons[rule.ErrorReason],
 		})
 	case RouteDelay:
+		s.stashResponseOps(ev.RequestID, rule.HeaderOps)
 		timer := time.NewTimer(time.Duration(rule.DelayMS) * time.Millisecond)
 		select {
 		case <-timer.C:
-			err = s.continueRequest(actx, ev.RequestID, rule.TargetURL)
+			err = s.continueRequest(actx, ev, rule.TargetURL, rule.HeaderOps)
 		case <-actx.Done():
 			err = actx.Err()
 		}
 		timer.Stop()
 	case RouteContinue:
-		err = s.continueRequest(actx, ev.RequestID, rule.TargetURL)
+		s.stashResponseOps(ev.RequestID, rule.HeaderOps)
+		err = s.continueRequest(actx, ev, rule.TargetURL, rule.HeaderOps)
 	}
 	cancel()
 	if err != nil {
@@ -448,20 +493,91 @@ func (s *Session) dispatchPaused(ctx context.Context, ev fetch.EventRequestPause
 		// The paused request still needs an answer; a second failure only
 		// means the id is already gone (navigation, tab close).
 		fctx, fcancel := context.WithTimeout(ctx, routeDispositionTimeout)
-		_ = s.continueRequest(fctx, ev.RequestID, "")
+		_ = s.continueRequest(fctx, ev, "", nil)
 		fcancel()
 	}
 	s.noteRouteHit(rule, ev)
 }
 
-// continueRequest releases a paused request, optionally rewriting its URL.
-func (s *Session) continueRequest(ctx context.Context, id fetch.RequestID, target string) error {
-	params := fetch.ContinueRequestParams{RequestID: id}
+// continueRequest releases a paused request, rewriting its URL when target is
+// set. Its headers change only when an op applies: the profile's matching
+// rules, then the route's request ops. Then the full header list is sent;
+// otherwise the request goes on as the page sent it.
+func (s *Session) continueRequest(ctx context.Context, ev fetch.EventRequestPaused, target string, routeOps []valueobject.BrowserHeaderOp) error {
+	params := fetch.ContinueRequestParams{RequestID: ev.RequestID}
 	if target != "" {
 		params.URL = target
 	}
+	if ev.Request != nil {
+		ops := append(headerOpsFor(s.identity.headers, ev.Request.URL, false), opsAt(routeOps, false)...)
+		if len(ops) > 0 {
+			h := make(map[string]string, len(ev.Request.Headers))
+			for k, v := range ev.Request.Headers {
+				h[k] = fmt.Sprint(v)
+			}
+			params.Headers = requestHeaderEntries(applyRequestHeaders(h, ops))
+		}
+	}
 	_, err := chromedp.Call(ctx, fetch.ContinueRequest, params)
 	return err
+}
+
+// continueResponse releases a paused response. Its headers change only for a
+// response that came back (an error-reason response goes on as it is) and
+// only when an op applies: the profile's matching response rules, then the
+// response ops of the route rule that continued the request.
+func (s *Session) continueResponse(ctx context.Context, ev fetch.EventRequestPaused) {
+	routeOps := s.takeResponseOps(ev.RequestID)
+	params := fetch.ContinueResponseParams{RequestID: ev.RequestID}
+	if ev.ResponseStatusCode != 0 && ev.ResponseErrorReason == "" && ev.Request != nil {
+		ops := append(headerOpsFor(s.identity.headers, ev.Request.URL, true), routeOps...)
+		if len(ops) > 0 {
+			// Chrome reads a changed header list together with its code.
+			params.ResponseCode = ev.ResponseStatusCode
+			params.ResponseHeaders = applyResponseHeaders(ev.ResponseHeaders, ops)
+		}
+	}
+	actx, cancel := context.WithTimeout(ctx, routeDispositionTimeout)
+	defer cancel()
+	_, _ = chromedp.Call(actx, fetch.ContinueResponse, params)
+}
+
+// stashResponseOps keeps the response-stage ops of a request a route rule
+// continued, until the request's response pauses.
+func (s *Session) stashResponseOps(id fetch.RequestID, ops []valueobject.BrowserHeaderOp) {
+	ops = opsAt(ops, true)
+	if len(ops) == 0 {
+		return
+	}
+	s.routeMu.Lock()
+	defer s.routeMu.Unlock()
+	if len(s.respOps) >= routePendingCap {
+		s.respOps = nil
+	}
+	if s.respOps == nil {
+		s.respOps = map[fetch.RequestID][]valueobject.BrowserHeaderOp{}
+	}
+	s.respOps[id] = ops
+}
+
+// takeResponseOps returns and forgets the response-stage ops stashed for id.
+func (s *Session) takeResponseOps(id fetch.RequestID) []valueobject.BrowserHeaderOp {
+	s.routeMu.Lock()
+	defer s.routeMu.Unlock()
+	ops := s.respOps[id]
+	delete(s.respOps, id)
+	return ops
+}
+
+// opsAt keeps the ops of one stage: response ops, or request ops.
+func opsAt(ops []valueobject.BrowserHeaderOp, response bool) []valueobject.BrowserHeaderOp {
+	var out []valueobject.BrowserHeaderOp
+	for _, op := range ops {
+		if op.Response == response {
+			out = append(out, op)
+		}
+	}
+	return out
 }
 
 // matchRoute returns a copy of the first matching rule and counts the hit.

@@ -32,7 +32,7 @@ func TestResolveSecrets(t *testing.T) {
 }
 
 func TestMask(t *testing.T) {
-	a := New(nil, nil, nil, nil)
+	a := New(nil, nil, nil, nil, nil)
 	a.remember("c1", map[string]string{"pass": "[[env:P]]", "password1": "[[env:LONG]]"})
 	if got := a.Mask("c1", "value=password1 and pass"); got != "value=[[env:LONG]] and [[env:P]]" {
 		t.Fatalf("masked = %q", got)

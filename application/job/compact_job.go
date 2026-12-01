@@ -264,10 +264,13 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 				return apperror.New(400, "invalid persona", err)
 			}
 		}
+		fusionBefore, fusionAfter := "", ""
 		if j.Fusion != nil {
+			fusionBefore = conv.FusionID()
 			if err := conv.SetFusion(*j.Fusion); err != nil {
 				return apperror.New(400, "invalid fusion", err)
 			}
+			fusionAfter = conv.FusionID()
 		}
 		// The explicit pick just became the room's value NOW — any parked
 		// older generation of the same fields is superseded by it, and only
@@ -288,6 +291,9 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 			if _, _, err := d.Convs.PendingSelection(ctx, conv.ID()); err != nil {
 				return apperror.New(500, "the room's waiting pick cannot be read, so nothing was saved", err)
 			}
+		}
+		if err := ResetSidekickForFusionChange(ctx, d, conv.ID(), fusionBefore, fusionAfter); err != nil {
+			return apperror.New(500, "the fusion changed but its old sidekick could not be reset", err)
 		}
 		if err := d.Convs.Save(ctx, conv); err != nil {
 			return err

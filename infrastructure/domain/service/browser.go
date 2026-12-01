@@ -55,12 +55,24 @@ type BrowserFrame struct {
 	State *BrowserState
 }
 
+// BrowserTab is one tab of a thread's browser: "t1", "t2", … unique within the
+// thread while its browser runs. Active is the tab the browser tools act on.
+type BrowserTab struct {
+	ID     string `json:"id"`
+	URL    string `json:"url"`
+	Title  string `json:"title"`
+	Active bool   `json:"active"`
+}
+
 // BrowserState is everything a viewer shows around the picture.
 type BrowserState struct {
 	Page    BrowserPage   `json:"page"`
 	Device  BrowserDevice `json:"device"`
 	Lease   BrowserLease  `json:"lease"`
 	Profile string        `json:"profile"`
+	// Tabs lists the thread's tabs when there is more than one, on the active
+	// tab's state.
+	Tabs []BrowserTab `json:"tabs,omitempty"`
 	// LoginOffer asks the owner whether to save a login the page just
 	// submitted; nil when nothing waits.
 	LoginOffer *BrowserLoginOffer `json:"loginOffer,omitempty"`
@@ -111,6 +123,36 @@ type BrowserLoaded struct {
 	Title          string
 }
 
+// BrowserProfile is a named profile as the owner sees it: its settings, whether
+// its browser process is up, and how many sessions are open in it.
+type BrowserProfile struct {
+	Name     string                             `json:"name"`
+	Settings valueobject.BrowserProfileSettings `json:"settings"`
+	Running  bool                               `json:"running"` // its browser process is up
+	Tabs     int                                `json:"tabs"`    // sessions open in it
+}
+
+// BrowserImportRequest names the source profile and the NusaShell profile to
+// create or replace from it.
+type BrowserImportRequest struct {
+	Name        string `json:"name"`              // NusaShell profile to create (or replace)
+	Kind        string `json:"kind"`              // chromium | firefox
+	Browser     string `json:"browser,omitempty"` // "" = custom
+	UserDataDir string `json:"userDataDir"`
+	Profile     string `json:"profile,omitempty"` // chromium only; "" = Default
+	Exec        string `json:"exec,omitempty"`    // chromium: binary to pair with; "" = detect from Browser
+	Replace     bool   `json:"replace,omitempty"` // allowed to overwrite an existing profile
+}
+
+// BrowserImportResult reports the imported profile and what came across.
+type BrowserImportResult struct {
+	Profile     BrowserProfile `json:"profile"`
+	CopiedBytes int64          `json:"copiedBytes,omitempty"` // chromium
+	Cookies     int            `json:"cookies,omitempty"`     // firefox: cookies set
+	Skipped     int            `json:"skipped,omitempty"`     // firefox: expired/partitioned/container/rejected
+	Warnings    []string       `json:"warnings,omitempty"`
+}
+
 // Browser runs one browser session per thread. Sessions run in named,
 // persistent profiles ("default" unless switched), so logins carry over
 // between threads of a profile.
@@ -121,13 +163,31 @@ type Browser interface {
 	// its page there; it returns the new session.
 	SwitchProfile(ctx context.Context, conversationID, profile string) (BrowserSession, error)
 	// Profiles lists the profiles that exist, the default one first.
-	Profiles() []string
+	Profiles() []BrowserProfile
+	// RestartProfile closes the profile's sessions and stops its browser; the
+	// next open starts it again with the profile's current settings.
+	RestartProfile(name string)
+	// DeleteProfile removes a profile's folder, its browser stopped first.
+	// The default profile cannot be deleted.
+	DeleteProfile(name string) error
+	// ImportSources lists the browser profiles on this host that can be imported.
+	ImportSources() []valueobject.BrowserImportSource
+	// Import creates or replaces a NusaShell profile from a source browser profile.
+	Import(ctx context.Context, req BrowserImportRequest) (BrowserImportResult, error)
 	// OnLogin sets what receives the logins pages submit.
 	OnLogin(fn func(BrowserLoginCapture))
 	// OnLoad sets what hears of every page a tab finished loading.
 	OnLoad(fn func(BrowserLoaded))
-	// Session returns the thread's running session.
+	// Session returns the thread's active tab, when a browser runs.
 	Session(conversationID string) (BrowserSession, bool)
+	// Tabs lists the thread's tabs in open order; nil when none runs.
+	Tabs(conversationID string) []BrowserTab
+	// NewTab opens a tab in the thread's profile (default when none runs), carrying the active tab's device, routes, init scripts and WebSocket routes; it becomes active and loads url when set.
+	NewTab(ctx context.Context, conversationID, url string) (BrowserSession, error)
+	// SelectTab makes a tab active.
+	SelectTab(conversationID, id string) (BrowserSession, error)
+	// CloseTab closes one tab; the most recently active remaining tab becomes active; closing the last one ends the thread's browser.
+	CloseTab(conversationID, id string) error
 	// Close ends the thread's session; a no-op when none runs.
 	Close(conversationID string)
 	// Shutdown ends every session and the browser.
@@ -169,27 +229,31 @@ type BrowserRouteRule struct {
 	ErrorReason string `json:"errorReason,omitempty"`
 	// Times caps how many requests the rule matches; 0 means unlimited.
 	Times int `json:"times,omitempty"`
+	// HeaderOps change headers of the request (or, with response set, of the
+	// response) before it continues. Valid with action continue or delay.
+	HeaderOps []valueobject.BrowserHeaderOp `json:"headerOps,omitempty"`
 }
 
 // RouteState is a rule as reported back to the agent: the body is replaced by
 // its size so a listing cannot flood the tool result.
 type BrowserRouteState struct {
-	ID           string            `json:"id"`
-	Pattern      string            `json:"pattern"`
-	Regex        bool              `json:"regex,omitempty"`
-	Method       string            `json:"method,omitempty"`
-	ResourceType string            `json:"resourceType,omitempty"`
-	Action       string            `json:"action"`
-	Status       int64             `json:"status,omitempty"`
-	Headers      map[string]string `json:"headers,omitempty"`
-	BodyBytes    int               `json:"bodyBytes,omitempty"`
-	DelayMS      int               `json:"delayMs,omitempty"`
-	TargetURL    string            `json:"targetUrl,omitempty"`
-	ErrorReason  string            `json:"errorReason,omitempty"`
-	Times        int               `json:"times,omitempty"`
-	Hits         int64             `json:"hits"`
-	Remaining    int               `json:"remaining"` // -1 when unlimited
-	LastError    string            `json:"lastError,omitempty"`
+	ID           string                        `json:"id"`
+	Pattern      string                        `json:"pattern"`
+	Regex        bool                          `json:"regex,omitempty"`
+	Method       string                        `json:"method,omitempty"`
+	ResourceType string                        `json:"resourceType,omitempty"`
+	Action       string                        `json:"action"`
+	Status       int64                         `json:"status,omitempty"`
+	Headers      map[string]string             `json:"headers,omitempty"`
+	BodyBytes    int                           `json:"bodyBytes,omitempty"`
+	DelayMS      int                           `json:"delayMs,omitempty"`
+	TargetURL    string                        `json:"targetUrl,omitempty"`
+	ErrorReason  string                        `json:"errorReason,omitempty"`
+	Times        int                           `json:"times,omitempty"`
+	Hits         int64                         `json:"hits"`
+	Remaining    int                           `json:"remaining"` // -1 when unlimited
+	LastError    string                        `json:"lastError,omitempty"`
+	HeaderOps    []valueobject.BrowserHeaderOp `json:"headerOps,omitempty"`
 }
 
 // WSRouteRule is one WebSocket rewrite rule as accepted from the agent.

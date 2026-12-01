@@ -811,41 +811,58 @@ const thread = { id: 'c_LOAFF7RSKLSUR25VRMTZQIJEYI', label: 'dog', title: 'FE wo
 test('a room tool reads the label and the title from its own result', () => {
   const sent = toolRoom('conversation_send', '{"conversationId":"c_LOAFF7RSKLSUR25VRMTZQIJEYI","text":"hi"}',
     JSON.stringify({ threadId: 'c_LOAFF7RSKLSUR25VRMTZQIJEYI', delivery: 'queued', position: 1, thread }));
-  assert.deepEqual(sent, { verb: 'Sent', detail: '', names: [{ label: 'dog', title: 'FE work', short: '' }] });
+  assert.deepEqual(sent, { verb: 'Sent', detail: '', names: [{ id: 'c_LOAFF7RSKLSUR25VRMTZQIJEYI', label: 'dog', title: 'FE work', short: '' }] });
   // one shape for every room tool, so they cannot drift apart
   for (const name of ['conversation_stop', 'conversation_read', 'conversation_wait']) {
     const out = toolRoom(name, '{"conversationId":"c_1"}', JSON.stringify({ thread }));
-    assert.deepEqual(out.names, [{ label: 'dog', title: 'FE work', short: '' }], name);
+    assert.deepEqual(out.names, [{ id: 'c_LOAFF7RSKLSUR25VRMTZQIJEYI', label: 'dog', title: 'FE work', short: '' }], name);
   }
 });
 
 test('a thread with no label reads as its quoted title, with no at-sign to invent a handle', () => {
   const out = toolRoom('conversation_read', '{"conversationId":"c_1"}', JSON.stringify({ thread: { id: 'c_1', title: 'Read file di luar folder' } }));
-  assert.deepEqual(out.names, [{ label: '', title: 'Read file di luar folder', short: '' }]);
+  assert.deepEqual(out.names, [{ id: 'c_1', label: '', title: 'Read file di luar folder', short: '' }]);
 });
 
 test('a thread with neither label nor title reads as the last six of its id', () => {
   const out = toolRoom('conversation_read', '{"conversationId":"c_1"}', JSON.stringify({ thread: { id: 'c_LOAFF7RSKLSUR25VRMTZQIJEYI', title: '' } }));
-  assert.deepEqual(out.names, [{ label: '', title: '', short: '@QIJEYI' }]);
+  assert.deepEqual(out.names, [{ id: 'c_LOAFF7RSKLSUR25VRMTZQIJEYI', label: '', title: '', short: '@QIJEYI' }]);
 });
 
 test('a row still streaming shows the short id, and the result’s label replaces it', () => {
   const input = '{"conversationId":"c_LOAFF7RSKLSUR25VRMTZQIJEYI","text":"hi"}';
   // no output yet: never blank, and never a name guessed from the id
-  assert.deepEqual(toolRoom('conversation_send', input, '').names, [{ label: '', title: '', short: '@QIJEYI' }]);
+  assert.deepEqual(toolRoom('conversation_send', input, '').names, [{ id: 'c_LOAFF7RSKLSUR25VRMTZQIJEYI', label: '', title: '', short: '@QIJEYI' }]);
   // a partial input is still the id the caller asked for, said short until the rest arrives
-  assert.deepEqual(toolRoom('conversation_send', '{"conversationId":"c_LOAFF', '').names, [{ label: '', title: '', short: '@_LOAFF' }]);
+  assert.deepEqual(toolRoom('conversation_send', '{"conversationId":"c_LOAFF', '').names, [{ id: '', label: '', title: '', short: '@_LOAFF' }]);
   // the result carries the name, so the handle goes away
   const landed = toolRoom('conversation_send', input, JSON.stringify({ thread }));
-  assert.deepEqual(landed.names, [{ label: 'dog', title: 'FE work', short: '' }]);
+  assert.deepEqual(landed.names, [{ id: 'c_LOAFF7RSKLSUR25VRMTZQIJEYI', label: 'dog', title: 'FE work', short: '' }]);
   // A label in the input is not a name: it is read as an opaque handle, so a
   // model that writes a room's name cannot put that name in the transcript —
   // and a call that fails never gets a result to correct it.
-  assert.deepEqual(toolRoom('conversation_stop', '{"conversationId":"@dog"}', '').names, [{ label: '', title: '', short: '@dog' }]);
-  assert.deepEqual(toolRoom('conversation_stop', '{"conversationId":"@jabberwocky"}', '').names, [{ label: '', title: '', short: '@rwocky' }],
+  assert.deepEqual(toolRoom('conversation_stop', '{"conversationId":"@dog"}', '').names, [{ id: 'dog', label: '', title: '', short: '@dog' }]);
+  assert.deepEqual(toolRoom('conversation_stop', '{"conversationId":"@jabberwocky"}', '').names, [{ id: 'jabberwocky', label: '', title: '', short: '@rwocky' }],
     'a longer one is visibly a handle, not the name it was written as');
   assert.equal(shortHandle('c_LOAFF7RSKLSUR25VRMTZQIJEYI'), '@QIJEYI');
   assert.equal(shortHandle(''), '');
+});
+
+
+test('fusion tools read their sidekick thread as the room they name', () => {
+  const side = { id: 'c_SIDE123456', label: 'otter', title: 'Hands' };
+  const output = JSON.stringify({ status: 'running', sidekick: side });
+  const handed = toolRoom('sidekick', '{"message":"do it"}', output);
+  assert.deepEqual(handed, { verb: 'Handed to', detail: '', names: [{ id: 'c_SIDE123456', label: 'otter', title: 'Hands', short: '' }] });
+  for (const [name, verb] of [['sidekick_wait', 'Waited for'], ['sidekick_stop', 'Stopped']]) {
+    const out = toolRoom(name, '{}', output);
+    assert.equal(out.verb, verb);
+    assert.deepEqual(out.names, handed.names, name);
+  }
+  // While the first handoff is still running there is no output yet; the
+  // lead's known sidekick id still lets the row name the room.
+  assert.deepEqual(toolRoom('sidekick_wait', '{}', '', undefined, 'c_SIDE123456').names,
+    [{ id: 'c_SIDE123456', label: '', title: '', short: '@123456' }]);
 });
 
 test('one search result naming two rooms renders two names, in one shape', () => {
@@ -859,9 +876,9 @@ test('one search result naming two rooms renders two names, in one shape', () =>
   assert.equal(out.verb, 'Searched');
   assert.equal(out.detail, 'prepend scroll', 'the query still says what was searched');
   assert.deepEqual(out.names, [
-    { label: 'dog', title: 'FE work', short: '' },
-    { label: '', title: 'Read file di luar folder', short: '' },
-    { label: '', title: '', short: '@c_C' },
+    { id: 'c_A', label: 'dog', title: 'FE work', short: '' },
+    { id: 'c_B', label: '', title: 'Read file di luar folder', short: '' },
+    { id: 'c_C', label: '', title: '', short: '@c_C' },
   ]);
 });
 
@@ -952,7 +969,7 @@ test('a tool that names no room keeps the summary of its arguments', () => {
   assert.equal(toolRoom('conversation_list', '{}', '{}'), null, 'a listing is not a row about one room');
   // a spawn answers the id it opened, before any name exists
   assert.deepEqual(toolRoom('conversation_spawn', '{"prompt":"go"}', '{"threadId":"c_NEW123456"}').names,
-    [{ label: '', title: '', short: '@123456' }]);
+    [{ id: 'c_NEW123456', label: '', title: '', short: '@123456' }]);
   // an export answers a file, not a thread object
   assert.deepEqual(toolRoom('conversation_export', '{"conversationId":"c_1"}', '{"path":"out/a.jsonl","threads":1}'),
     { verb: 'Exported', detail: 'out/a.jsonl', names: [] });

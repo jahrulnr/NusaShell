@@ -27,9 +27,17 @@ func TestFusionRoundTripsAndRefusesAStaleWrite(t *testing.T) {
 	r := open(t)
 	now := time.Unix(1_700_000_000, 0)
 	f, _ := aggregate.NewFusion("", "Opus + Codex", now)
-	lead, _ := valueobject.NewAgentBinding("claude", "opus")
-	side, _ := valueobject.NewHarnessBinding("openrouter", "deepseek/v4")
-	if err := f.SetPair(lead, side, "medium"); err != nil {
+	leadRuntime, _ := valueobject.NewHarnessBinding("openrouter", "deepseek/v4")
+	lead, err := valueobject.NewFusionSide(leadRuntime, "low", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sideRuntime, _ := valueobject.NewAgentBinding("claude", "opus")
+	side, err := valueobject.NewFusionSide(sideRuntime, "", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetPair(lead, side); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Save(t.Context(), f, time.Time{}); err != nil {
@@ -39,8 +47,9 @@ func TestFusionRoundTripsAndRefusesAStaleWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Lead() != lead || got.Sidekick() != side || got.SidekickEffort() != "medium" || got.Name() != "Opus + Codex" {
-		t.Fatalf("got lead=%+v sidekick=%+v effort=%q", got.Lead(), got.Sidekick(), got.SidekickEffort())
+	if got.Name() != "Opus + Codex" || got.Lead().Binding() != leadRuntime || got.Lead().Effort() != "low" ||
+		got.Sidekick().Binding() != sideRuntime || len(got.Sidekick().Options()) != 1 || got.Sidekick().Options()[0].Value != "plan" {
+		t.Fatalf("got lead=%+v sidekick=%+v", got.Lead(), got.Sidekick())
 	}
 	readAt := got.UpdatedAt()
 	got.Touch(now.Add(time.Second))

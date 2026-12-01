@@ -3,8 +3,11 @@ package appcontrol
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -33,6 +36,9 @@ const (
 	// queued brief and the turn it starts can leave the room idle for an
 	// instant between them.
 	settleTicks = 2
+	// landingWait bounds how long a handoff with wait false returns while its
+	// brief is still on the way into the sidekick's room.
+	landingWait = 30 * time.Second
 )
 
 // UseFusions lets a fusion's lead hand work to its sidekick. Without it the
@@ -41,9 +47,31 @@ func (a *App) UseFusions(fusions drepo.Fusion, sidekicks FusionRooms) {
 	a.fusions, a.sidekicks = fusions, sidekicks
 }
 
-// HandoffInput is one brief from the lead.
+// HandoffInput is one brief from the lead. Wait false returns as soon as the
+// brief is delivered, so the lead can work on something else before it waits;
+// nil means wait.
 type HandoffInput struct {
 	Message string `json:"message"`
+	Wait    *bool  `json:"wait,omitempty"`
+}
+
+// sidekickRuntime names the fusion's configured sidekick binding for results:
+// the agent and its model, or the provider model and its effort.
+func sidekickRuntime(f *aggregate.Fusion) string {
+	side := f.Sidekick()
+	b := side.Binding()
+	if b.Kind() == enum.RuntimeAgent {
+		s := "agent " + b.AgentID()
+		if m := b.AgentModel(); m != "" {
+			s += " · model " + m
+		}
+		return s
+	}
+	s := "model " + b.ProviderID() + "/" + b.ModelID()
+	if e := side.Effort(); !e.IsUnset() {
+		s += " · effort " + e.String()
+	}
+	return s
 }
 
 // lead checks that self leads a fusion and answers the fusion.
@@ -84,36 +112,101 @@ func (a *App) Sidekick(ctx context.Context, self string, in HandoffInput) (resul
 	if err != nil {
 		return nil, err
 	}
-	side, ok, err := a.sidekicks.Sidekick(ctx, self)
-	if err != nil {
-		return nil, err
-	}
-	// before is the sidekick's message count ahead of this brief: the report
-	// is the work after it, so the wait does not end until the brief landed.
-	delivery, before := "", side.MessageCount
-	switch {
-	case !ok:
-		side, err = a.openSidekick(ctx, lead, f, brief)
-		delivery = "opened"
-	case a.turns.Busy(side.ID):
-		delivery, err = a.updateSidekick(ctx, side, brief)
-	default:
-		if n := len(a.rooms.PendingApprovals(side.ID)); n > 0 {
-			return nil, apperror.New(409, "the sidekick waits on a permission answer from the owner", nil)
+	// The check-and-open below is one critical section per lead. An agent
+	// lead can issue parallel handoffs; without the lock both can observe
+	// no sidekick and open one each, and the index would name only the first.
+	side, delivery, before, err := func() (drepo.ConversationInfo, string, int, error) {
+		unlock := a.lockSidekick(self)
+		defer unlock()
+		side, ok, err := a.sidekicks.Sidekick(ctx, self)
+		if err != nil {
+			return side, "", 0, err
 		}
-		_, err = a.queueHandoff(ctx, side, brief, enum.HandoffNext, nil)
-		delivery = "continued"
-	}
+		// before is the sidekick's message count ahead of this brief: the
+		// report is the work after it, so the wait does not end until the
+		// brief landed.
+		before := side.MessageCount
+		switch {
+		case !ok:
+			side, err = a.openSidekick(ctx, lead, f, brief)
+			return side, "opened", before, err
+		case a.turns.Busy(side.ID):
+			delivery, err := a.updateSidekick(ctx, side, brief)
+			return side, delivery, before, err
+		default:
+			if n := len(a.rooms.PendingApprovals(side.ID)); n > 0 {
+				return side, "", before, apperror.New(409, "the sidekick waits on a permission answer from the owner", nil)
+			}
+			_, err = a.queueHandoff(ctx, side, brief, enum.HandoffNext, nil)
+			return side, "continued", before, err
+		}
+	}()
 	target = side.ID
 	if err != nil {
 		return nil, err
 	}
 	a.handedOff(self)
+	runtime := sidekickRuntime(f)
+	if in.Wait != nil && !*in.Wait {
+		a.awaitLanding(ctx, side.ID, before)
+		if info, err := a.rooms.Info(ctx, side.ID); err == nil {
+			side = info
+		}
+		return map[string]any{
+			"status": "running", "delivery": delivery, "runtime": runtime, "sidekick": a.thread(ctx, self, side),
+			"next": "The sidekick works on it. Do your independent work, then call sidekick_wait for the report — before you report to the owner.",
+		}, nil
+	}
 	out, err := a.awaitReport(ctx, self, side.ID, before)
 	if out != nil {
 		out["delivery"] = delivery
+		out["runtime"] = runtime
 	}
 	return out, err
+}
+
+// lockSidekick takes the lead's first-handoff lock. The map entry stays for
+// the process lifetime; there is at most one per room, same order as the
+// worker map itself.
+func (a *App) lockSidekick(leadID string) func() {
+	a.mu.Lock()
+	if a.sidekickLocks == nil {
+		a.sidekickLocks = map[string]*sync.Mutex{}
+	}
+	lock := a.sidekickLocks[leadID]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		a.sidekickLocks[leadID] = lock
+	}
+	a.mu.Unlock()
+	lock.Lock()
+	return lock.Unlock
+}
+
+// awaitLanding returns once the brief is in the sidekick's hands: its turn
+// runs, its queue holds it, or its room grew past before. The bound is for a
+// room that never answers; the lead returns then, and sidekick_wait still
+// waits for the report.
+func (a *App) awaitLanding(ctx context.Context, sideID string, before int) {
+	bound := time.NewTimer(landingWait)
+	defer bound.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if a.turns.Busy(sideID) || (a.queue != nil && a.queue.QueueDepth(sideID) > 0) {
+			return
+		}
+		if info, err := a.rooms.Info(ctx, sideID); err == nil && info.MessageCount > before {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-bound.C:
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 // openSidekick opens the sidekick room on its first handoff: the fusion's
@@ -135,11 +228,13 @@ func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *
 		Environment: lead.Environment,
 	}
 	provider, model := "", ""
-	b := f.Sidekick()
+	// The sidekick room runs with the fusion's sidekick side on every turn
+	// (the turn resolves it), so nothing about the side is copied into the room.
+	b := f.Sidekick().Binding()
 	if b.Kind() == enum.RuntimeAgent {
 		opts.Agent, model = b.AgentID(), b.AgentModel()
 	} else {
-		provider, model, opts.Effort = b.ProviderID(), b.ModelID(), f.SidekickEffort()
+		provider, model = b.ProviderID(), b.ModelID()
 	}
 	conv, err := aggregate.NewConversation("")
 	if err != nil {
@@ -191,7 +286,8 @@ func (a *App) queueHandoff(ctx context.Context, side drepo.ConversationInfo, bri
 func (a *App) SidekickWait(ctx context.Context, self string) (result map[string]any, err error) {
 	target := ""
 	defer func(start time.Time) { a.note(self, "sidekick_wait", target, start, err) }(time.Now())
-	if _, _, err := a.lead(ctx, self); err != nil {
+	_, f, err := a.lead(ctx, self)
+	if err != nil {
 		return nil, err
 	}
 	side, ok, err := a.sidekicks.Sidekick(ctx, self)
@@ -203,7 +299,11 @@ func (a *App) SidekickWait(ctx context.Context, self string) (result map[string]
 	}
 	target = side.ID
 	a.handedOff(self)
-	return a.awaitReport(ctx, self, side.ID, 0)
+	out, err := a.awaitReport(ctx, self, side.ID, 0)
+	if out != nil {
+		out["runtime"] = sidekickRuntime(f)
+	}
+	return out, err
 }
 
 // handedOff marks the lead's running turn as one that put work on its
@@ -250,7 +350,8 @@ func (a *App) TurnEnded(convID string, err error) {
 func (a *App) SidekickStop(ctx context.Context, self string) (result map[string]any, err error) {
 	target := ""
 	defer func(start time.Time) { a.note(self, "sidekick_stop", target, start, err) }(time.Now())
-	if _, _, err := a.lead(ctx, self); err != nil {
+	_, f, err := a.lead(ctx, self)
+	if err != nil {
 		return nil, err
 	}
 	side, ok, err := a.sidekicks.Sidekick(ctx, self)
@@ -258,10 +359,10 @@ func (a *App) SidekickStop(ctx context.Context, self string) (result map[string]
 		return nil, err
 	}
 	if !ok {
-		return map[string]any{"stopped": false, "reason": "there is no sidekick yet"}, nil
+		return map[string]any{"stopped": false, "reason": "there is no sidekick yet", "runtime": sidekickRuntime(f)}, nil
 	}
 	target = side.ID
-	return map[string]any{"stopped": a.turns.Cancel(side.ID), "sidekick": a.thread(ctx, self, side)}, nil
+	return map[string]any{"stopped": a.turns.Cancel(side.ID), "sidekick": a.thread(ctx, self, side), "runtime": sidekickRuntime(f)}, nil
 }
 
 // awaitReport parks the lead until its sidekick settles and answers the
@@ -328,35 +429,42 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int) 
 	}
 }
 
-// report reads the sidekick's thread since its latest handoff: the final
-// reply when done, else the activity so far.
+// report reads the sidekick's thread since its latest handoff: the report when
+// done, else the activity so far. A report is the closing text of the
+// sidekick's last reply that has any (entity.Message.Closing): the text after
+// its last tool call, so the progress narration a turn writes before it never
+// stands in for the report. reportSeq names that reply in the thread, for a
+// read of the whole text when it is cut.
 func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[string]any, error) {
 	info, err := a.rooms.Info(ctx, sideID)
 	if err != nil {
 		return nil, err
 	}
 	start := max(info.MessageCount-maxRead, 0)
-	msgs, err := a.window(ctx, sideID, start, info.MessageCount, false, true)
+	hist, err := a.rooms.History(ctx, sideID, start, info.MessageCount)
 	if err != nil {
 		return nil, err
 	}
 	// The latest handoff is the last message the lead wrote; everything
 	// after it is the sidekick's work on it.
 	from := 0
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == string(enum.RoleUser) {
+	for i := len(hist) - 1; i >= 0; i-- {
+		if hist[i].Role() == enum.RoleUser {
 			from = i + 1
 			break
 		}
 	}
-	work := msgs[from:]
-	final, tools := "", []string{}
-	for _, m := range work {
-		if m.Text != "" {
-			final = m.Text
+	final, reportSeq, tools := "", 0, []string{}
+	for i := from; i < len(hist); i++ {
+		m := hist[i]
+		if m.Role() != enum.RoleAssistant {
+			continue
 		}
-		for _, c := range m.Calls {
-			tools = append(tools, c.Name)
+		if text := m.Closing(); text != "" {
+			final, reportSeq = text, start+i
+		}
+		for _, c := range m.ToolCalls() {
+			tools = append(tools, c.Name())
 		}
 	}
 	out := map[string]any{"sidekick": a.thread(ctx, self, info)}
@@ -372,11 +480,17 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 			status = "stopped"
 		}
 		out["status"] = status
-		out["report"] = cut(final, maxHandoffReport)
+		out["toolCalls"] = tools
 		if final == "" {
 			out["report"] = "The sidekick's turn ended without a written report (" + status + "). Read its thread for what it did, or send a new brief."
+			return out, nil
 		}
-		out["toolCalls"] = tools
+		out["report"] = cut(final, maxHandoffReport)
+		out["reportSeq"] = reportSeq
+		if utf8.RuneCountInString(final) > maxHandoffReport {
+			out["reportCut"] = true
+			out["next"] = fmt.Sprintf("The report was longer than %d characters; read it whole with the conversation read tool: conversationId %s, seq %d.", maxHandoffReport, sideID, reportSeq)
+		}
 		return out, nil
 	}
 	out["status"] = "running"

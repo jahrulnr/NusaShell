@@ -47,13 +47,23 @@ func (r *PersistenceReceipt) appendUserMessage(appendMessage func() (bool, error
 }
 
 // useSelection applies the effort, upstream pin, and prompt-cache token a turn
-// runs with to the model for that call: the turn's own choice, else the one
-// stored on the room, so a turn started anywhere runs the way the owner set the
-// room up. An explicit "default" effort asks for the model's configured one,
-// which a stored effort must not override. The cache token is the owner's
-// setting for the whole process; the model still decides whether it is sent,
-// because support is the catalog declaration.
-func useSelection(model *entity.Model, conv *aggregate.Conversation, opts SendOptions, promptCacheTTL string) {
+// runs with to the model for that call. A room that runs a fusion side takes
+// the side's effort (else the model's configured one) and nothing else from
+// the room or the turn: the fusion owns how its sides run. Otherwise the
+// turn's own choice applies, else the one stored on the room, so a turn
+// started anywhere runs the way the owner set the room up. An explicit
+// "default" effort asks for the model's configured one, which a stored effort
+// must not override. The cache token is the owner's setting for the whole
+// process; the model still decides whether it is sent, because support is the
+// catalog declaration.
+func useSelection(model *entity.Model, conv *aggregate.Conversation, opts SendOptions, side *valueobject.FusionSide, promptCacheTTL string) {
+	if side != nil {
+		if e := side.Effort(); !e.IsUnset() {
+			model.SetEffort(e)
+		}
+		model.SetPromptCacheTTL(promptCacheTTL)
+		return
+	}
 	effort := opts.Effort
 	if effort == "" {
 		effort = conv.Effort()

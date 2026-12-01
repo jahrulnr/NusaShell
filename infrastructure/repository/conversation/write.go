@@ -61,6 +61,13 @@ func (r *ConversationRepository) Save(ctx context.Context, conv *aggregate.Conve
 	if err := r.assignLabel(conv, &m, fresh, prev); err != nil {
 		return err
 	}
+	previousLead := ""
+	if prevErr == nil {
+		previousLead = prev.SidekickOf
+	}
+	if err := r.claimSidekickLocked(conv.ID(), m.SidekickOf, previousLead); err != nil {
+		return err
+	}
 	return r.writeMeta(conv.ID(), m)
 }
 

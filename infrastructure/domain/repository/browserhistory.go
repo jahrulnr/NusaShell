@@ -23,4 +23,6 @@ type BrowserHistory interface {
 	// the most recent; otherwise pages whose url or title contains it,
 	// those starting with it first, then the most visited.
 	Search(ctx context.Context, profile, query string, limit int) ([]BrowserVisit, error)
+	// DeleteProfile forgets every page a profile visited.
+	DeleteProfile(ctx context.Context, profile string) error
 }

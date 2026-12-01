@@ -14,14 +14,17 @@ import (
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	cdpruntime "github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -62,12 +65,28 @@ type Session struct {
 	watchers   map[chan dservice.BrowserFrame]struct{}
 	castStop   context.CancelFunc
 
-	// routeMu guards the request routes and the Fetch domain's state;
-	// routeWatching means a dispatcher already runs.
+	// identity is what the tab presents, fixed at attach.
+	identity tabIdentity
+	// tabID is the tab's id in its thread; targetID its page target.
+	tabID    string
+	targetID target.ID
+	// tabs is the thread's tab list, set on the active tab only; guarded by mu.
+	tabs []dservice.BrowserTab
+	// onPageChange runs after the page's URL or title moved, never under mu.
+	onPageChange func()
+	// detach ends the watch streams of this tab without ending the tab; each
+	// detachViewers call closes it and installs a fresh one. Guarded by mu.
+	detach chan struct{}
+	// routeMu guards the request routes, the Fetch domain's state, and
+	// respOps; routeWatching means a dispatcher already runs.
 	routeMu       sync.Mutex
 	routes        []*routeRule
 	routeArmed    bool
+	responseArmed bool
 	routeWatching bool
+	// respOps holds the response-stage header ops of a route rule that
+	// continued a request, until that request's response pauses.
+	respOps map[fetch.RequestID][]valueobject.BrowserHeaderOp
 	// initMu guards the document-start scripts: init scripts and the
 	// WebSocket route shim.
 	initMu      sync.Mutex
@@ -86,10 +105,11 @@ type Session struct {
 
 var _ dservice.BrowserSession = (*Session)(nil)
 
-func newSession(id, profile string, tabCtx context.Context, cancel context.CancelFunc, log *slog.Logger, onLoad func() func(dservice.BrowserLoaded)) *Session {
+func newSession(id, profile string, tabCtx context.Context, cancel context.CancelFunc, log *slog.Logger, onLoad func() func(dservice.BrowserLoaded), onPageChange func()) *Session {
 	s := &Session{id: id, profile: profile, ctx: tabCtx, cancel: cancel, log: log.With("conversation", id),
-		page: dservice.BrowserPage{URL: "about:blank"}, used: time.Now(),
-		watchers: map[chan dservice.BrowserFrame]struct{}{}, netPending: map[network.RequestID]*NetEntry{}}
+		page: dservice.BrowserPage{URL: "about:blank"}, used: time.Now(), onPageChange: onPageChange,
+		watchers: map[chan dservice.BrowserFrame]struct{}{}, netPending: map[network.RequestID]*NetEntry{},
+		detach: make(chan struct{})}
 	go s.followNavigation(onLoad)
 	s.watchNetLog()
 	return s
@@ -239,7 +259,7 @@ func (s *Session) State() dservice.BrowserState {
 }
 
 func (s *Session) stateLocked() dservice.BrowserState {
-	return dservice.BrowserState{Page: s.page, Device: s.device, Lease: s.lease, Profile: s.profile, LoginOffer: s.offer, Recording: s.recState, AgentPointer: s.pointer}
+	return dservice.BrowserState{Page: s.page, Device: s.device, Lease: s.lease, Profile: s.profile, LoginOffer: s.offer, Recording: s.recState, AgentPointer: s.pointer, Tabs: s.tabs}
 }
 
 // ShowAgentPointer tells viewers where the agent acts next.
@@ -295,7 +315,12 @@ func (s *Session) UpdateDevice(ctx context.Context, change func(dservice.Browser
 		return s.fail(err)
 	}
 	if d.UserAgent != prev.UserAgent {
-		if _, err := chromedp.Call(c, emulation.SetUserAgentOverride, emulation.SetUserAgentOverrideParams{UserAgent: d.UserAgent}); err != nil {
+		// "" is the tab's own identity, not the browser's raw user agent.
+		ua := d.UserAgent
+		if ua == "" {
+			ua = s.identity.baseUA
+		}
+		if _, err := chromedp.Call(c, emulation.SetUserAgentOverride, emulation.SetUserAgentOverrideParams{UserAgent: ua, AcceptLanguage: s.identity.locale}); err != nil {
 			return s.fail(err)
 		}
 	}
@@ -436,6 +461,7 @@ func (s *Session) followNavigation(onLoad func() func(dservice.BrowserLoaded)) {
 			s.page.URL = ev.Frame.URL
 			s.mu.Unlock()
 			s.note("browser", "navigate", map[string]any{"url": ev.Frame.URL})
+			s.pageChanged()
 			go s.refresh()
 		}
 	}
@@ -459,7 +485,46 @@ func (s *Session) refresh() bool {
 	s.page.URL, s.page.Title = p.URL, p.Title
 	s.mu.Unlock()
 	s.changed()
+	s.pageChanged()
 	return true
+}
+
+// pageChanged tells the thread's tab list the page moved; the caller holds no lock.
+func (s *Session) pageChanged() {
+	if s.onPageChange != nil {
+		s.onPageChange()
+	}
+}
+
+// setPage records a page's URL and title as the browser reported them, and
+// tells viewers and the thread's tab list when either moved.
+func (s *Session) setPage(url, title string) {
+	s.mu.Lock()
+	same := s.page.URL == url && s.page.Title == title
+	s.page.URL, s.page.Title = url, title
+	s.mu.Unlock()
+	if same {
+		return
+	}
+	s.changed()
+	s.pageChanged()
+}
+
+// setTabs stores the thread's tab list and tells viewers.
+func (s *Session) setTabs(tabs []dservice.BrowserTab) {
+	s.mu.Lock()
+	s.tabs = tabs
+	s.mu.Unlock()
+	s.changed()
+}
+
+// detachViewers ends the watch streams of this tab without ending the tab. A
+// viewer whose stream ends asks for the thread's active tab and follows it.
+func (s *Session) detachViewers() {
+	s.mu.Lock()
+	close(s.detach)
+	s.detach = make(chan struct{})
+	s.mu.Unlock()
 }
 
 // Navigate loads url and waits for its load event (a slow page resolves at
@@ -853,6 +918,7 @@ func (s *Session) Watch(ctx context.Context) <-chan dservice.BrowserFrame {
 	first := len(s.watchers) == 1
 	st := s.stateLocked()
 	ch <- dservice.BrowserFrame{State: &st}
+	detach := s.detach
 	s.mu.Unlock()
 	// A still page sends no screencast frame, so every viewer starts from
 	// a screenshot.
@@ -871,6 +937,7 @@ func (s *Session) Watch(ctx context.Context) <-chan dservice.BrowserFrame {
 		select {
 		case <-ctx.Done():
 		case <-s.ctx.Done():
+		case <-detach:
 		}
 		s.mu.Lock()
 		delete(s.watchers, ch)
@@ -944,6 +1011,28 @@ func (s *Session) startCast() {
 			s.broadcast(dservice.BrowserFrame{JPEG: ev.Data})
 		}
 	}()
+}
+
+// titleBinding is the CDP binding the title tap reports to.
+const titleBinding = "__nusaReportTitle"
+
+// watchTitles follows the page's URL and title as the in-page tap reports them.
+// It runs for the tab's whole life, so a background tab's title reaches the
+// thread's tab list.
+func (s *Session) watchTitles() {
+	for ev, err := range chromedp.Events(s.ctx, cdpruntime.BindingCalled) {
+		if err != nil {
+			return
+		}
+		if ev.Name != titleBinding {
+			continue
+		}
+		var p struct{ URL, Title string }
+		if json.Unmarshal([]byte(ev.Payload), &p) != nil {
+			continue
+		}
+		s.setPage(p.URL, p.Title)
+	}
 }
 
 // loginBinding is the CDP binding the login tap reports to.

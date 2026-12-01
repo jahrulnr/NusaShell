@@ -59,6 +59,13 @@ type EditEvidence interface {
 	DiscardEdit(convID, msgID string)
 }
 
+// SidekickLifecycle owns the persistent sidekick room behind a lead. A
+// fusion change or manual reset ends that room; its next handoff opens a
+// fresh one on the fusion then in force.
+type SidekickLifecycle interface {
+	ResetSidekick(ctx context.Context, leadID string) error
+}
+
 type Deps struct {
 	// TurnSurface journals a turn no socket admitted. Nil runs it blind.
 	TurnSurface TurnSurface
@@ -119,6 +126,11 @@ type Deps struct {
 	Personas drepo.Persona
 	// Fusions resolves the fusion a room leads; nil runs every room alone.
 	Fusions drepo.Fusion
+	// Sidekicks ends a lead's persistent sidekick when the fusion binding it
+	// belonged to changes. Nil means the composition has no fusion lifecycle;
+	// applying a fusion change then fails rather than keeping a sidekick of
+	// the old fusion.
+	Sidekicks SidekickLifecycle
 	// Projects resolves the folders of rooms that belong to a project;
 	// nil means projects are not wired and project bindings are ignored.
 	Projects drepo.Project

@@ -67,7 +67,7 @@ func prootLike() bool {
 // InstallOffer reports the executable that resolves, or how to get one.
 func (m *Manager) InstallOffer() dservice.BrowserInstallOffer {
 	offer := dservice.BrowserInstallOffer{Platform: runtime.GOOS + "/" + runtime.GOARCH, Proot: prootLike(), Methods: []dservice.BrowserInstallMethod{}}
-	p, searched, err := resolveExec(m.opts.ExecPath, m.opts.InstallDir)
+	p, searched, err := resolveExec(m.opts.ExecPath, "browser.exec", m.opts.InstallDir)
 	if err == nil {
 		offer.ExecPath = p
 		return offer
@@ -126,7 +126,7 @@ func (m *Manager) Install(ctx context.Context, method string, log io.Writer) (st
 	default:
 		return "", fmt.Errorf("unknown install method %q", method)
 	}
-	p, _, err := resolveExec(m.opts.ExecPath, m.opts.InstallDir)
+	p, _, err := resolveExec(m.opts.ExecPath, "browser.exec", m.opts.InstallDir)
 	if err != nil {
 		return "", fmt.Errorf("the install ran but no browser executable resolves: %w", err)
 	}

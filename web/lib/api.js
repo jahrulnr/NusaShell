@@ -95,6 +95,8 @@ export const api = {
   // A delete waits for the room's running turn to stop, and an agent may take
   // a while to answer the stop, so it gets longer than a plain call.
   remove: (cid) => request('DELETE', `/api/conversations/${id(cid)}`, { timeout: 2 * 60_000 }),
+  // Resetting a sidekick deletes its thread, so it shares delete's budget.
+  resetSidekick: (cid) => request('DELETE', `/api/conversations/${id(cid)}/sidekick`, { timeout: 2 * 60_000 }),
   // A purge can run a while — every thread, its uploads, picks,
   // recordings, and views. The confirm word is the contract's own check.
   deleteAllConversations: () => request('DELETE', '/api/conversations', { body: { confirm: 'DELETE' }, timeout: LONG_TIMEOUT_MS }),
@@ -222,7 +224,20 @@ export const api = {
   // Starting the browser launches Chrome, which takes a moment.
   startBrowser: (cid, url) => request('POST', `/api/conversations/${id(cid)}/browser`, { body: { url }, timeout: 60_000 }),
   closeBrowser: (cid) => request('DELETE', `/api/conversations/${id(cid)}/browser`),
+  // Profiles are { name, settings, running, tabs }; the default one comes first.
   browserProfiles: () => request('GET', '/api/browser/profiles'),
+  saveBrowserProfile: (name, settings) => request('PUT', `/api/browser/profiles/${id(name)}`, { body: settings }),
+  restartBrowserProfile: (name) => request('POST', `/api/browser/profiles/${id(name)}/restart`),
+  deleteBrowserProfile: (name) => request('DELETE', `/api/browser/profiles/${id(name)}`),
+  browserImportSources: () => request('GET', '/api/browser/import-sources'),
+  // An import copies or reads a whole profile; give it time.
+  importBrowserProfile: (body) => request('POST', '/api/browser/imports', { body, timeout: 5 * 60_000 }),
+  switchBrowserProfile: (cid, profile) => request('PUT', `/api/conversations/${id(cid)}/browser/profile`, { body: { profile }, timeout: 60_000 }),
+  // Tabs of the thread's browser: the active one is the browser's target.
+  browserTabs: (cid) => request('GET', `/api/conversations/${id(cid)}/browser/tabs`),
+  newBrowserTab: (cid, url) => request('POST', `/api/conversations/${id(cid)}/browser/tabs`, { body: url ? { url } : {}, timeout: 60_000 }),
+  selectBrowserTab: (cid, tab) => request('PUT', `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}/active`),
+  closeBrowserTab: (cid, tab) => request('DELETE', `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}`),
   browserInstallOffer: () => request('GET', '/api/browser/install'),
   // The server gives an install 15 minutes.
   browserInstall: (method) => request('POST', '/api/browser/install', { body: { method }, timeout: 16 * 60_000 }),

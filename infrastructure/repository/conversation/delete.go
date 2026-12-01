@@ -30,5 +30,8 @@ func (r *ConversationRepository) Delete(ctx context.Context, convID string) erro
 	if _, err := os.Stat(r.convDir(convID)); errors.Is(err, os.ErrNotExist) {
 		return apperror.NewNotFoundError("conversation "+convID, err)
 	}
-	return os.RemoveAll(r.convDir(convID))
+	if err := os.RemoveAll(r.convDir(convID)); err != nil {
+		return err
+	}
+	return r.forgetSidekickLocked(convID)
 }

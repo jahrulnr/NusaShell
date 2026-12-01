@@ -45,7 +45,7 @@ func (a *App) Visited(ctx context.Context, profile, query string, limit int) ([]
 		return nil, nil
 	}
 	if profile == "" && a.browser != nil {
-		profile = a.browser.Profiles()[0]
+		profile = a.browser.Profiles()[0].Name
 	}
 	if limit <= 0 {
 		limit = historyLimit

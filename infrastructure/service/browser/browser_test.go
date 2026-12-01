@@ -11,6 +11,7 @@ import (
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	repobrowserprofile "github.com/jahrulnr/nusashell/infrastructure/repository/browserprofile"
 )
 
 const testPage = `<!doctype html><title>Form</title>
@@ -19,7 +20,7 @@ const testPage = `<!doctype html><title>Form</title>
 <a href="/next">Next</a>`
 
 func TestSession(t *testing.T) {
-	if _, _, err := resolveExec("", ""); err != nil {
+	if _, _, err := resolveExec("", "browser.exec", ""); err != nil {
 		t.Skip("no Chrome or Chromium on this host")
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +33,8 @@ func TestSession(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	m := New(Options{ProfileDir: t.TempDir()})
+	dir := t.TempDir()
+	m := New(Options{ProfileDir: dir, Settings: repobrowserprofile.New(dir)})
 	defer m.Shutdown()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -150,8 +152,8 @@ func TestSession(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the old session did not end")
 	}
-	if got := m.Profiles(); len(got) != 2 || got[0] != "default" || got[1] != "work" {
-		t.Fatalf("profiles = %v", got)
+	if got := m.Profiles(); len(got) != 2 || got[0].Name != "default" || got[1].Name != "work" || got[1].Tabs != 1 || !got[1].Running {
+		t.Fatalf("profiles = %+v", got)
 	}
 	s = moved.(*Session)
 
@@ -167,7 +169,7 @@ func TestSession(t *testing.T) {
 }
 
 func TestNetworkTools(t *testing.T) {
-	if _, _, err := resolveExec("", ""); err != nil {
+	if _, _, err := resolveExec("", "browser.exec", ""); err != nil {
 		t.Skip("no Chrome or Chromium on this host")
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -253,7 +255,7 @@ func TestNetworkTools(t *testing.T) {
 }
 
 func TestTypeSecret(t *testing.T) {
-	if _, _, err := resolveExec("", ""); err != nil {
+	if _, _, err := resolveExec("", "browser.exec", ""); err != nil {
 		t.Skip("no Chrome or Chromium on this host")
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -290,7 +292,7 @@ func TestTypeSecret(t *testing.T) {
 // waits for the first tool call that needs it; an idle instance holds no Chrome
 // process at all.
 func TestConstructionStartsNoBrowser(t *testing.T) {
-	if _, _, err := resolveExec("", ""); err != nil {
+	if _, _, err := resolveExec("", "browser.exec", ""); err != nil {
 		t.Skip("no Chrome or Chromium on this host")
 	}
 	m := New(Options{ProfileDir: t.TempDir()})

@@ -70,7 +70,8 @@ func Browser(app *appbrowser.App) Catalog {
 				InputSchema: schema(map[string]any{"preset": str("responsive, desktop, mobile, or tablet"), "width": num("Width"), "height": num("Height"),
 					"dpr": num("Device pixel ratio"), "mobile": flag("Mobile device"), "ua": str("User agent"), "touch": flag("Touch input")})},
 			{Name: "browser_profile", Description: oneLine(`Move this thread's tab to another persistent browser profile. Each profile keeps
-				its own cookies, storage, history, and logins across restarts; the current page reloads there. Omit profile or use
+				its own cookies, storage, history, and logins across restarts, and presents its own identity (user agent, language,
+				time zone) and header rules; the current page reloads there. The result lists the profile names. Omit profile or use
 				default for the default profile.`),
 				InputSchema: schema(map[string]any{"profile": str("Profile name: lowercase letters, digits, - and _")})},
 			{Name: "browser_lock", Description: oneLine(`Take (mode true) or release (mode false) the input lease: while held, the owner keeps
@@ -83,15 +84,21 @@ func Browser(app *appbrowser.App) Catalog {
 				200), headers, and body (JSON without a Content-Type is served as application/json; bodyBase64 for binary); abort fails
 				the request with errorReason (failed, aborted, timedout, connectionrefused, internetdisconnected, …); delay waits delayMs
 				then continues; continue rewrites the URL to targetUrl. First match wins; times caps matches (0 = unlimited). Traffic a
-				service worker serves is not intercepted. A cross-origin fulfill must set its own Access-Control-Allow-Origin.`),
+				service worker serves is not intercepted. A cross-origin fulfill must set its own Access-Control-Allow-Origin.
+				headerOps, with action continue (or delay): set, add, or remove request headers; with response true they change the
+				response headers instead. Names match case-insensitively. A matching rule's ops run after the profile's own header rules.`),
 				InputSchema: schema(map[string]any{"pattern": str("URL glob or regex"), "regex": flag("pattern is a regular expression"),
 					"method": str("HTTP method"), "resourceType": str("Resource type"), "action": str("fulfill, abort, delay, or continue"),
 					"status": num("Response status"), "headers": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
 					"body": str("Response body"), "bodyBase64": flag("body is base64"), "delayMs": num("Delay in ms"),
-					"targetUrl": str("Rewrite target"), "errorReason": str("Network error"), "times": num("Match at most this many")}, "pattern", "action")},
+					"targetUrl": str("Rewrite target"), "errorReason": str("Network error"), "times": num("Match at most this many"),
+					"headerOps": map[string]any{"type": "array", "items": map[string]any{"type": "object",
+						"properties": map[string]any{"op": str("set, add, or remove"), "name": str("Header name"),
+							"value": str("Header value; ignored by remove"), "response": flag("Change the response header instead of the request")},
+						"required": []string{"op", "name"}}}}, "pattern", "action")},
 			{Name: "browser_route_list", Description: "List the request rules in match order with hit counts, remaining budget (-1 unlimited), and last error, plus WebSocket rules and init scripts.",
 				InputSchema: schema(map[string]any{})},
-			{Name: "browser_route_clear", Description: "Remove one request rule by id, or every rule when id is omitted. Interception stops when none remain.",
+			{Name: "browser_route_clear", Description: "Remove one request rule by id, or every rule when id is omitted. Interception stops when no rule and no profile header rule needs it.",
 				InputSchema: schema(map[string]any{"id": str("Rule id")})},
 			{Name: "browser_network_log", Description: oneLine(`Read the network log — requests and failures since the tab opened, oldest first.
 				pattern filters URLs (same glob as browser_route, or regex); method and status filter exactly; errors keeps failures
@@ -132,6 +139,11 @@ func Browser(app *appbrowser.App) Catalog {
 				InputSchema: schema(map[string]any{"name": str("Artifact name")}, "name")},
 			{Name: "browser_get_annotation", Description: "Resolve a browser mark by pick id (the annotation a user or a timeline event names): its element descriptor JSON and marked screenshot.",
 				InputSchema: schema(map[string]any{"annotation_id": str("Pick id of the mark, e.g. pk_…")}, "annotation_id")},
+			{Name: "browser_tabs", Description: oneLine(`List, open, switch, or close this thread's browser tabs. Popups the page opens
+				appear as new tabs and become active. Other browser tools act on the active tab. list gives one line per tab;
+				new opens a tab (url optional) and makes it active; select makes the tab id active; close closes the tab id.`),
+				InputSchema: schema(map[string]any{"action": str("list, new, select, or close"), "id": str("Tab id, e.g. t2, for select and close"),
+					"url": str("Address for new tab; a bare host gets https://")}, "action")},
 			{Name: "browser_close", Description: "Close this thread's browser tab when the work is done.", InputSchema: schema(map[string]any{})},
 		},
 		Call: func(ctx context.Context, convID, tool string, args json.RawMessage) (mcp.Result, error) {
@@ -139,6 +151,15 @@ func Browser(app *appbrowser.App) Catalog {
 			res, err := callBrowser(ctx, app, convID, tool, args)
 			if err != nil {
 				return mcp.Result{}, fmt.Errorf("%s", app.Mask(convID, err.Error()))
+			}
+			// Every browser tool's answer names the tabs when there are several,
+			// so the agent sees which one the next call acts on. This is the one
+			// place a result is sent out.
+			if tabs := app.Tabs(convID); len(tabs) > 1 {
+				if res.Text != "" {
+					res.Text += "\n"
+				}
+				res.Text += tabsLine(tabs)
 			}
 			// Secrets the thread typed never come back in plain text.
 			res.Text = app.Mask(convID, res.Text)
@@ -172,6 +193,7 @@ func callBrowser(ctx context.Context, app *appbrowser.App, convID, tool string, 
 		Limit      int                     `json:"limit"`
 		Types      []string                `json:"types"`
 		Name       string                  `json:"name"`
+		Action     string                  `json:"action"`
 		// AnnotationID is the pick id browser_get_annotation resolves.
 		AnnotationID string `json:"annotation_id"`
 	}
@@ -221,8 +243,19 @@ func callBrowser(ctx context.Context, app *appbrowser.App, convID, tool string, 
 			return appbrowser.Result{}, err
 		}
 		return app.Emulate(ctx, convID, d)
+	case "browser_tabs":
+		return callTabs(ctx, app, convID, in.Action, in.ID, in.URL)
 	case "browser_profile":
-		return app.Profile(ctx, convID, in.Profile)
+		res, err := app.Profile(ctx, convID, in.Profile)
+		if err != nil {
+			return res, err
+		}
+		names := make([]string, 0)
+		for _, p := range app.Profiles() {
+			names = append(names, p.Name)
+		}
+		res.Text += "\nprofiles: " + strings.Join(names, ", ")
+		return res, nil
 	case "browser_lock":
 		if in.Mode == nil {
 			return appbrowser.Result{}, fmt.Errorf("mode is required")
@@ -314,6 +347,58 @@ func callBrowser(ctx context.Context, app *appbrowser.App, convID, tool string, 
 }
 
 // browserResult renders an action: the page, any text, any screenshot.
+// callTabs runs browser_tabs: list, new, select, or close.
+func callTabs(ctx context.Context, app *appbrowser.App, convID, action, id, url string) (appbrowser.Result, error) {
+	switch action {
+	case "list":
+		tabs := app.Tabs(convID)
+		if len(tabs) == 0 {
+			return appbrowser.Result{Text: "no browser tabs open"}, nil
+		}
+		var lines []string
+		for _, t := range tabs {
+			line := t.ID
+			if t.Active {
+				line += " (active)"
+			}
+			if t.Title != "" {
+				line += " " + t.Title
+			}
+			lines = append(lines, line+" — "+t.URL)
+		}
+		return appbrowser.Result{Text: strings.Join(lines, "\n")}, nil
+	case "new":
+		return app.NewTab(ctx, convID, url)
+	case "select":
+		if id == "" {
+			return appbrowser.Result{}, fmt.Errorf("id is required to select a tab")
+		}
+		return app.SelectTab(ctx, convID, id)
+	case "close":
+		if id == "" {
+			return appbrowser.Result{}, fmt.Errorf("id is required to close a tab")
+		}
+		if err := app.CloseTab(convID, id); err != nil {
+			return appbrowser.Result{}, err
+		}
+		return appbrowser.Result{Text: "closed " + id}, nil
+	}
+	return appbrowser.Result{}, fmt.Errorf("action must be list, new, select, or close")
+}
+
+// tabsLine is the compact tab list a result carries: "Tabs: t1 · t2 (active) · t3".
+func tabsLine(tabs []dservice.BrowserTab) string {
+	parts := make([]string, 0, len(tabs))
+	for _, t := range tabs {
+		if t.Active {
+			parts = append(parts, t.ID+" (active)")
+		} else {
+			parts = append(parts, t.ID)
+		}
+	}
+	return "Tabs: " + strings.Join(parts, " · ")
+}
+
 func browserResult(r appbrowser.Result) mcp.Result {
 	var lines []string
 	if r.Page.URL != "" {

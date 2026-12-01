@@ -1,0 +1,370 @@
+package job
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	repoagent "github.com/jahrulnr/nusashell/infrastructure/repository/agent"
+	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
+)
+
+// memFusions is the fusion store the turns read, held in memory.
+type memFusions struct {
+	mu sync.Mutex
+	m  map[string]*aggregate.Fusion
+}
+
+func (s *memFusions) List(context.Context) ([]*aggregate.Fusion, error) { return nil, nil }
+
+func (s *memFusions) Get(_ context.Context, id string) (*aggregate.Fusion, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, ok := s.m[id]
+	if !ok {
+		return nil, apperror.NewNotFoundError("fusion "+id, nil)
+	}
+	return f, nil
+}
+
+func (s *memFusions) Save(_ context.Context, f *aggregate.Fusion, _ time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.m[f.ID()] = f
+	return nil
+}
+
+func (s *memFusions) Delete(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.m, id)
+	return nil
+}
+
+var _ drepo.Fusion = (*memFusions)(nil)
+
+// fusionWith makes a fusion over the two sides, stored in fusions.
+func fusionWith(t *testing.T, fusions *memFusions, lead, sidekick valueobject.FusionSide) *aggregate.Fusion {
+	t.Helper()
+	f, err := aggregate.NewFusion("fusion_t", "Pair", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetPair(lead, sidekick); err != nil {
+		t.Fatal(err)
+	}
+	fusions.m[f.ID()] = f
+	return f
+}
+
+// providerSide is the model the hydration deps serve (gw1 / m1) as a side.
+func providerSide(t *testing.T, effort enum.Effort) valueobject.FusionSide {
+	t.Helper()
+	b, _ := valueobject.NewHarnessBinding("gw1", "m1")
+	s, err := valueobject.NewFusionSide(b, effort, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// sendInRoom runs one user turn on convID with the provider model m1.
+func sendInRoom(t *testing.T, d Deps, convID string, opts SendOptions) error {
+	t.Helper()
+	j := &Send{Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(), ProviderID: "gw1", ModelID: "m1", Message: "hi", Opts: opts}
+	j.Result = make(chan error, 1)
+	j.Bind(convID, nil)
+	if err := j.Execute(t.Context()); err != nil {
+		return err
+	}
+	return <-j.Result
+}
+
+// A lead room runs its fusion's lead side: the side's effort, not the room's.
+func TestFusionLeadRunsItsSideEffortAndIgnoresTheRoomsEffort(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	d.Fusions = &memFusions{m: map[string]*aggregate.Fusion{}}
+	fusionWith(t, d.Fusions.(*memFusions), providerSide(t, enum.EffortLow), providerSide(t, enum.Effort("")))
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	if err := conv.SetFusion("fusion_t"); err != nil {
+		t.Fatal(err)
+	}
+	conv.SetEffort(enum.EffortHigh)
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendInRoom(t, d, "room", SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(spy.efforts) != 1 || spy.efforts[0] != enum.EffortLow {
+		t.Fatalf("efforts = %v, want the lead side's low (the room's high is ignored)", spy.efforts)
+	}
+}
+
+// A sidekick room runs the sidekick side of the fusion its lead leads.
+func TestSidekickRoomRunsTheSidekickSide(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	d.Fusions = &memFusions{m: map[string]*aggregate.Fusion{}}
+	fusionWith(t, d.Fusions.(*memFusions), providerSide(t, enum.EffortLow), providerSide(t, enum.EffortMax))
+	lead := seedRoom(t, d.Convs, "lead", "plan")
+	if err := lead.SetFusion("fusion_t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Convs.Save(t.Context(), lead); err != nil {
+		t.Fatal(err)
+	}
+	side := seedRoom(t, d.Convs, "room", "do it")
+	if err := side.SetSidekickOf("lead"); err != nil {
+		t.Fatal(err)
+	}
+	side.SetEffort(enum.EffortMinimal)
+	if err := d.Convs.Save(t.Context(), side); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendInRoom(t, d, "room", SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(spy.efforts) != 1 || spy.efforts[0] != enum.EffortMax {
+		t.Fatalf("sidekick efforts = %v, want the sidekick side's max", spy.efforts)
+	}
+}
+
+// An edit to the fusion reaches the next turn; the rooms are not rewritten.
+func TestFusionEditReachesTheNextTurnWithoutTouchingTheRoom(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	d.Fusions = fusions
+	f := fusionWith(t, fusions, providerSide(t, enum.EffortLow), providerSide(t, enum.Effort("")))
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	if err := conv.SetFusion("fusion_t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	before, err := d.Convs.Info(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sendInRoom(t, d, "room", SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetPair(providerSide(t, enum.EffortHigh), providerSide(t, enum.Effort(""))); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendInRoom(t, d, "room", SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(spy.efforts) != 2 || spy.efforts[0] != enum.EffortLow || spy.efforts[1] != enum.EffortHigh {
+		t.Fatalf("efforts = %v, want low then the edited high", spy.efforts)
+	}
+	after, err := d.Convs.Info(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.FusionID != before.FusionID || after.Effort != before.Effort {
+		t.Fatalf("the room was rewritten by the edit: before %+v after %+v", before, after)
+	}
+}
+
+// A deleted fusion leaves its room running its own picks again.
+func TestDeletedFusionReturnsTheRoomToItsOwnPicks(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	d.Fusions = fusions
+	resets := &sidekickResetSpy{}
+	d.Sidekicks = resets
+	fusionWith(t, fusions, providerSide(t, enum.EffortLow), providerSide(t, enum.Effort("")))
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	if err := conv.SetFusion("fusion_t"); err != nil {
+		t.Fatal(err)
+	}
+	conv.SetEffort(enum.EffortHigh)
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	if err := fusions.Delete(t.Context(), "fusion_t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendInRoom(t, d, "room", SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(spy.efforts) != 1 || spy.efforts[0] != enum.EffortHigh {
+		t.Fatalf("efforts = %v, want the room's high once the fusion is gone", spy.efforts)
+	}
+	if len(resets.leads) != 1 || resets.leads[0] != "room" {
+		t.Fatalf("deleted fusion sidekick resets = %v, want the room once", resets.leads)
+	}
+}
+
+// sidekickResetSpy records the leads whose sidekicks a fusion change ended.
+type sidekickResetSpy struct {
+	leads []string
+	err   error
+}
+
+func (s *sidekickResetSpy) ResetSidekick(_ context.Context, leadID string) error {
+	s.leads = append(s.leads, leadID)
+	return s.err
+}
+
+// A parked fusion change ends the sidekick the old fusion opened; re-picking
+// the same fusion keeps its context.
+func TestPendingFusionChangeResetsOnlyAChangedFusionSidekick(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before string
+		next   string
+		resets int
+	}{
+		{name: "changed", before: "fusion_old", next: "fusion_new", resets: 1},
+		{name: "removed", before: "fusion_old", next: "", resets: 1},
+		{name: "same", before: "fusion_same", next: "fusion_same", resets: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conv := seedRoom(t, repoconversation.NewConversationRepository(t.TempDir()), "lead", "hi")
+			if err := conv.SetFusion(tc.before); err != nil {
+				t.Fatal(err)
+			}
+			reset := &sidekickResetSpy{}
+			next := tc.next
+			err := ApplyPendingSelection(t.Context(), Deps{Sidekicks: reset}, conv, drepo.PendingSelection{Fusion: &next}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(reset.leads) != tc.resets {
+				t.Fatalf("resets = %v, want %d", reset.leads, tc.resets)
+			}
+			if tc.resets == 1 && reset.leads[0] != "lead" {
+				t.Fatalf("reset lead = %q", reset.leads[0])
+			}
+		})
+	}
+}
+
+// Without the lifecycle dependency the pick fails rather than silently keeping
+// a sidekick of the old fusion.
+func TestPendingFusionChangeRequiresSidekickLifecycle(t *testing.T) {
+	conv := seedRoom(t, repoconversation.NewConversationRepository(t.TempDir()), "lead", "hi")
+	if err := conv.SetFusion("fusion_old"); err != nil {
+		t.Fatal(err)
+	}
+	next := "fusion_new"
+	err := ApplyPendingSelection(t.Context(), Deps{}, conv, drepo.PendingSelection{Fusion: &next}, nil)
+	if err == nil || !strings.Contains(err.Error(), "old sidekick") {
+		t.Fatalf("err = %v, want the reset failure", err)
+	}
+}
+
+// optionsSpy records the session options each agent prompt is given.
+type optionsSpy struct {
+	dservice.AgentRuntime
+	mu    sync.Mutex
+	picks []valueobject.ConfigSelections
+}
+
+func (s *optionsSpy) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, _ dservice.Approver) error {
+	s.mu.Lock()
+	s.picks = append(s.picks, p.Options)
+	s.mu.Unlock()
+	m, err := entity.NewMessage(enum.RoleAssistant, "agent reply")
+	if err != nil {
+		return err
+	}
+	m.SetFinishReason(enum.FinishReasonStop)
+	p.Conversation.Append(m)
+	return nil
+}
+
+func (s *optionsSpy) Steer(context.Context, string, valueobject.UserInput, *entity.Message, func()) bool {
+	return false
+}
+
+// agentFusionSetup registers an agent whose defaults are ask and low effort,
+// and a runtime that records the options each prompt receives.
+func agentFusionSetup(t *testing.T, d *Deps) *optionsSpy {
+	t.Helper()
+	agentDef, err := aggregate.NewAgent("claude", "Claude", "claude", nil, enum.ApprovalPolicyAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agentDef.SetDefaults(valueobject.ConfigSelections{{ID: "mode", Value: "ask"}, {ID: "effort", Value: "low"}}); err != nil {
+		t.Fatal(err)
+	}
+	agents := repoagent.New(t.TempDir(), nil)
+	if err := agents.Save(t.Context(), &agentDef); err != nil {
+		t.Fatal(err)
+	}
+	spy := &optionsSpy{}
+	d.Agents = agents
+	d.AgentRuntime = spy
+	return spy
+}
+
+// An agent lead runs its side's options over the agent's defaults; the room's
+// own picks are not applied.
+func TestAgentLeadRunsItsSideOptionsOverAgentDefaults(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	runtime := agentFusionSetup(t, &d)
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	d.Fusions = fusions
+	agentRuntime, _ := valueobject.NewAgentBinding("claude", "")
+	lead, err := valueobject.NewFusionSide(agentRuntime, "", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fusionWith(t, fusions, lead, providerSide(t, enum.Effort("")))
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	if err := conv.BindAgent("claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.SetAgentOption("mode", "bypassPermissions"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.SetFusion("fusion_t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendAgent(t, d, "room"); err != nil {
+		t.Fatal(err)
+	}
+	got := runtime.picks
+	if len(got) != 1 {
+		t.Fatalf("prompts = %d", len(got))
+	}
+	if v, _ := got[0].Value("mode"); v != "plan" {
+		t.Fatalf("mode = %q, want the side's plan (the room's bypassPermissions is not applied)", v)
+	}
+	if v, _ := got[0].Value("effort"); v != "low" {
+		t.Fatalf("effort = %q, want the agent default kept", v)
+	}
+}
+
+// sendAgent runs one user turn on an agent room.
+func sendAgent(t *testing.T, d Deps, convID string) error {
+	t.Helper()
+	j := &Send{Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(), Message: "hi", Opts: SendOptions{Agent: "claude"}}
+	j.Result = make(chan error, 1)
+	j.Bind(convID, nil)
+	if err := j.Execute(t.Context()); err != nil {
+		return err
+	}
+	return <-j.Result
+}

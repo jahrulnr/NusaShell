@@ -29,6 +29,12 @@ func (r *Repository) Record(ctx context.Context, profile, url, title string, at 
 	return err
 }
 
+// DeleteProfile removes a profile's history rows.
+func (r *Repository) DeleteProfile(ctx context.Context, profile string) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM browser_history WHERE profile = ?`, profile)
+	return err
+}
+
 func (r *Repository) Search(ctx context.Context, profile, query string, limit int) ([]drepo.BrowserVisit, error) {
 	q := strings.ToLower(strings.TrimSpace(query))
 	var rows *sql.Rows

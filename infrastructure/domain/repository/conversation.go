@@ -322,6 +322,12 @@ type Conversation interface {
 	// Info returns the lightweight projection for one conversation.
 	Info(ctx context.Context, convID string) (ConversationInfo, error)
 
+	// Sidekick returns the sidekick room stored for leadID, or false when
+	// its first handoff has not opened one. The lookup is indexed; it must
+	// not scan every room, and a stale index entry is dropped when its room
+	// no longer exists or no longer works for this lead.
+	Sidekick(ctx context.Context, leadID string) (ConversationInfo, bool, error)
+
 	// List returns infos for all stored conversations, newest activity
 	// first — backs the conversation list UI.
 	List(ctx context.Context) ([]ConversationInfo, error)

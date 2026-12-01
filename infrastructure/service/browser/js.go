@@ -494,6 +494,30 @@ func selectExpr(ref string, values []string) string {
 // buffer for contexts where the binding is not installed yet (the first load
 // can race addBinding); the session drains both paths. Only the password's own
 // origin is recorded — data never leaves the app.
+// titleTapJS reports the top document's URL and title through the
+// __nusaReportTitle binding: once per document, and again whenever the title
+// changes or the URL moves without a load (pushState). It is the tab list's
+// only source of titles, because a background tab's title change raises no
+// navigation event.
+const titleTapJS = `(function(){
+  if (window.top !== window || window.__nusaTitleTap) return;
+  window.__nusaTitleTap = true;
+  var last = "";
+  var report = function(){
+    var key = location.href + "\n" + document.title;
+    if (key === last) return;
+    last = key;
+    try { if (typeof window.__nusaReportTitle === 'function') window.__nusaReportTitle(JSON.stringify({url: location.href, title: document.title})); } catch (e) {}
+  };
+  document.addEventListener('DOMContentLoaded', report);
+  window.addEventListener('popstate', report);
+  var push = history.pushState, replace = history.replaceState;
+  history.pushState = function(){ var r = push.apply(this, arguments); report(); return r; };
+  history.replaceState = function(){ var r = replace.apply(this, arguments); report(); return r; };
+  new MutationObserver(report).observe(document, {subtree: true, childList: true, characterData: true});
+  report();
+})();`
+
 const loginTapJS = `(function(){
   if (window.__nusaLoginTap) return;
   window.__nusaLoginTap = true;

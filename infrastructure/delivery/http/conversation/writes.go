@@ -145,6 +145,21 @@ func (s *server) delete(c *gin.Context) {
 	c.Status(204)
 }
 
+// resetSidekick answers DELETE /api/conversations/:id/sidekick: the sidekick
+// thread of that lead is gone, and the next handoff starts a fresh one. Like
+// a room delete, the work outlives the request that accepted it.
+func (s *server) resetSidekick(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	if err := s.writes.ResetSidekick(s.jobs, id); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.Status(204)
+}
+
 // deleteAll answers DELETE /api/conversations: every thread and the
 // artifacts only threads own (uploads, picks, recordings, views) are
 // purged. The body must be {"confirm":"DELETE"} — anything else is a

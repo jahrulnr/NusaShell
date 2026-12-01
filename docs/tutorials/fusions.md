@@ -22,24 +22,26 @@ Then work with the lead as usual. When the lead decides part of the work should 
 
 - **The first handoff opens the sidekick.** It is a separate thread in the same project, folders, and environment, with its own context window.
 - **Every later handoff continues the same sidekick.** It keeps what it learned, so the lead does not have to repeat earlier context. A thread has one sidekick, never more.
-- **The lead waits for the report.** The sidekick ends each handoff with a report: what it did, how it checked it, and anything it needs. The lead reviews that report before it tells you the work is done.
+- **The lead waits for the report.** The sidekick ends each handoff with a report: what it did, how it checked it, and anything it needs. The lead reviews that report before it tells you the work is done. The report is the sidekick's closing text — what it wrote after its last tool call — so its progress notes along the way do not stand in for it. A report longer than 16,000 characters is cut in the lead's answer, and the lead can read it whole from the sidekick thread.
+- **The lead can hand off without waiting.** A brief sent with `wait: false` returns as soon as the sidekick has it, so the lead can do independent work in the meantime, then wait for the report before it answers you.
 - **The lead waits without a time limit, and without spending.** While the sidekick works, the lead's turn is parked on the handoff: it makes no requests, so it neither pays for polling nor second-guesses the sidekick by checking its work. You can still talk to it — a message you send while it waits ends the wait; the lead answers you and then waits again. The wait also ends when the sidekick needs your permission, so the lead can tell you where. With an ACP agent as the lead, the agent's own MCP client may cut a very long wait short; the lead then simply waits again.
 - **Stopping the lead stops the handoff.** If you stop the lead's turn while it waits on the sidekick, the sidekick's work stops too. Its context stays for the next handoff.
 - **The lead can redirect or stop the sidekick.** A new brief sent while the sidekick works is folded in as an update. Stopping keeps its context for the next handoff.
 
 ## Follow the sidekick
 
-Sidekick threads are not listed with your other threads. Once the first handoff opens one, the lead thread shows a **Sidekick** row above its composer — beside any steered or queued messages — that says whether the sidekick is working, idle, or has handoffs waiting; **Open** takes you to its thread. When the tray holds more than two rows it folds to one, with a line that counts the rest; select it to see them all. The model picker's fusion footer links to the sidekick thread too. A banner at the top of the sidekick thread links back to the lead.
+Sidekick threads are not listed with your other threads. Once the first handoff opens one, the lead thread shows a **Sidekick** row above its composer — beside any steered or queued messages — that says whether the sidekick is working, waiting on you, idle, or has handoffs waiting; **Open** takes you to its thread. **Reset** deletes the sidekick thread and its context; the next handoff opens a fresh one. When the tray holds more than two rows it folds to one, with a line that counts the rest; select it to see them all. The model picker's fusion footer links to the sidekick thread too. A banner at the top of the sidekick thread links back to the lead.
 
 You can type in the sidekick thread, but that message goes to the sidekick only; the lead does not see it. In most cases, talk to the lead and let it relay.
 
-When the sidekick needs your permission for an action, the approval waits in the sidekick thread. The lead is told that the sidekick is waiting on you; open the sidekick thread to answer.
+When the sidekick needs your permission for an action, the approval waits in the sidekick thread. The lead is told that the sidekick is waiting on you, and the Sidekick row says **Waiting on you**; open the sidekick thread to answer.
 
 ## Leave or change a fusion
 
-- **Leave:** pick a plain model or agent in the picker. The thread runs that runtime alone from its next turn, and the sidekick tools go away. The sidekick thread stays until the lead thread is deleted.
-- **Edit:** a changed sidekick applies to sidekicks opened after the change; a sidekick that is already open keeps the runtime it opened on. A changed lead applies when you pick the fusion again in a thread.
-- **Delete:** threads that led the fusion run their lead alone from their next turn.
+- **Leave:** pick a plain model or agent in the picker. The thread runs that runtime alone from its next turn, and the sidekick tools go away. Its sidekick thread is deleted: that context belonged to the fusion, so it cannot silently keep working as another runtime.
+- **Change:** pick another fusion. The old sidekick is deleted the same way; the next handoff opens a fresh one on the new fusion. Picking the fusion the thread already runs keeps the sidekick and its context.
+- **Edit:** a changed sidekick applies to the sidekick's next turn; the rooms are not rewritten. A changed lead applies when you pick the fusion again in a thread.
+- **Delete:** threads that led the fusion run their lead alone from their next turn; their sidekick thread is deleted too.
 
 Deleting a lead thread also deletes its sidekick thread.
 

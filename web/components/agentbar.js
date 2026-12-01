@@ -46,12 +46,15 @@ export function AgentOptionsNotice({ room: r, class: cls = '' }) {
 // either place shows in both.
 export function AgentOptions({ room: r }) {
   const sel = selection(r);
-  useStore(); // the room's list is mutated in place, then announced
+  const s = useStore(); // the room's list is mutated in place, then announced
   const [busy, setBusy] = useState('');
   const [rules, setRules] = useState([]);
   const busyTurn = isBusy(r);
   const opts = r.agentOptions;
-  const visible = !!r.id && !!sel.agentId && agentChipVisible(opts);
+  // A room that runs a fusion takes its options from the fusion's side
+  // (Settings → Fusions), so the composer offers no session options for it.
+  const runsFusion = !!r.info?.sidekickOf || (!!r.info?.fusionId && s.fusions.items.some((f) => f.id === r.info.fusionId));
+  const visible = !!r.id && !!sel.agentId && !runsFusion && agentChipVisible(opts);
   const [open, setOpen] = usePopoverOpen(visible);
   const press = usePopoverTrigger(open, setOpen);
   const load = async () => {

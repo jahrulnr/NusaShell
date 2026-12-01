@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -18,13 +17,16 @@ import (
 
 	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -56,7 +58,10 @@ type Options struct {
 	// Idle closes a session no tool or viewer used for this long; 0 keeps
 	// sessions until their thread or the server ends.
 	Idle time.Duration
-	Log  *slog.Logger
+	// Settings holds each profile's settings; nil gives every profile zero
+	// settings.
+	Settings drepo.BrowserProfiles
+	Log      *slog.Logger
 }
 
 // Manager owns the browser process and the sessions.
@@ -66,24 +71,28 @@ type Manager struct {
 
 	launchMu sync.Mutex // one launch or tab opening at a time
 	mu       sync.Mutex
-	browsers map[string]*proc // by profile, launched on first use
-	sessions map[string]*Session
+	browsers map[string]*proc   // by profile, launched on first use
+	sessions map[string]*tabSet // by thread
 	onLogin  func(dservice.BrowserLoginCapture)
 	onLoad   func(dservice.BrowserLoaded)
 	closed   bool
 	quit     chan struct{}
 }
 
-// proc is one browser process, serving one profile.
+// proc is one browser process, serving one profile. userAgent is the
+// browser's own user agent with "HeadlessChrome" replaced by "Chrome".
 type proc struct {
-	ctx  context.Context
-	stop context.CancelFunc
+	ctx       context.Context
+	stop      func()
+	userAgent string
 }
 
 // DefaultProfile is the profile a new session opens in.
 const DefaultProfile = "default"
 
-var profileName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+// gracefulWait bounds how long a browser has to close on Browser.close before
+// its process is cut off.
+const gracefulWait = 10 * time.Second
 
 var (
 	_ dservice.Browser          = (*Manager)(nil)
@@ -95,65 +104,44 @@ func New(opts Options) *Manager {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	m := &Manager{opts: opts, log: opts.Log.With("component", "browser"), browsers: map[string]*proc{}, sessions: map[string]*Session{}, quit: make(chan struct{})}
+	m := &Manager{opts: opts, log: opts.Log.With("component", "browser"), browsers: map[string]*proc{}, sessions: map[string]*tabSet{}, quit: make(chan struct{})}
 	if opts.Idle > 0 {
 		go m.reap()
 	}
 	return m
 }
 
-// Session returns the thread's running session.
-func (m *Manager) Session(conversationID string) (dservice.BrowserSession, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	s, ok := m.sessions[conversationID]
-	if !ok || s.ended() {
-		return nil, false
-	}
-	return s, true
-}
-
-// Open returns the thread's session, starting the browser and a tab when
-// needed. A warm browser never touches the launch lock — a second call
-// while the first launches waits out only the launch, nothing more.
-func (m *Manager) Open(ctx context.Context, conversationID string) (dservice.BrowserSession, error) {
-	if s, ok := m.Session(conversationID); ok {
-		return s, nil
-	}
-	return m.openTab(ctx, conversationID, DefaultProfile, nil, dservice.BrowserDevice{Preset: "responsive", Width: defaultWidth, Height: defaultHeight, DPR: 1})
-}
-
-// SwitchProfile reopens the thread's tab in another profile, at the same
-// page and device. The old session ends.
 func (m *Manager) SwitchProfile(ctx context.Context, conversationID, profile string) (dservice.BrowserSession, error) {
 	if profile == "" {
 		profile = DefaultProfile
 	}
-	if !profileName.MatchString(profile) {
+	if !valueobject.ValidBrowserProfileName(profile) {
 		return nil, apperror.New(400, "a profile name is 1-32 lowercase letters, digits, - or _", nil)
 	}
-	url, device := "", dservice.BrowserDevice{Preset: "responsive", Width: defaultWidth, Height: defaultHeight, DPR: 1}
+	url, device := "", defaultDevice()
 	m.mu.Lock()
-	old := m.sessions[conversationID]
+	old := activeLocked(m.sessions[conversationID])
 	m.mu.Unlock()
-	if old != nil && !old.ended() {
+	if old != nil {
 		if old.Profile() == profile {
 			return old, nil
 		}
 		url, device = old.Page().URL, old.Device()
 	}
-	s, err := m.openTab(ctx, conversationID, profile, old, device)
+	s, err := m.startTab(ctx, conversationID, profile, old, device)
 	if err != nil {
 		return nil, err
 	}
-	if old != nil {
-		s.inherit(old)
-		old.close()
+	// The new tab takes over the thread: the other tabs close, and it carries
+	// the old active tab's routes and scripts.
+	active, err := m.publishTab(conversationID, s, publishReplace)
+	if err != nil {
+		return nil, err
 	}
 	if url != "" && url != "about:blank" {
-		_ = s.Navigate(ctx, url)
+		_ = active.Navigate(ctx, url)
 	}
-	return s, nil
+	return active, nil
 }
 
 // OnLogin sets what receives submitted logins.
@@ -182,49 +170,153 @@ func (m *Manager) loadHandler() func(dservice.BrowserLoaded) {
 	return m.onLoad
 }
 
-// Profiles lists the profiles a browser has run in — folders holding
-// Chrome's "Local State" — always with the default one.
-func (m *Manager) Profiles() []string {
-	out := []string{DefaultProfile}
-	entries, _ := os.ReadDir(m.opts.ProfileDir)
-	for _, e := range entries {
-		if !e.IsDir() || e.Name() == DefaultProfile || !profileName.MatchString(e.Name()) {
-			continue
+// Profiles lists the profiles a browser has run in or that have settings —
+// the folders the profile store names — always with the default one first.
+// Stored settings are read before the lock; under it only the process and
+// session tables are read.
+func (m *Manager) Profiles() []dservice.BrowserProfile {
+	names := []string{DefaultProfile}
+	if m.opts.Settings != nil {
+		found, err := m.opts.Settings.Names()
+		if err != nil {
+			m.log.Warn("browser profiles could not be listed", "err", err)
 		}
-		if _, err := os.Stat(filepath.Join(m.opts.ProfileDir, e.Name(), "Local State")); err == nil {
-			out = append(out, e.Name())
+		names = append(names, found...)
+	}
+	settings := make([]valueobject.BrowserProfileSettings, len(names))
+	for i, name := range names {
+		settings[i] = m.settings(name)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]dservice.BrowserProfile, 0, len(names))
+	for i, name := range names {
+		p := dservice.BrowserProfile{Name: name, Settings: settings[i]}
+		if b := m.browsers[name]; b != nil && b.ctx.Err() == nil {
+			p.Running = true
 		}
+		for _, set := range m.sessions {
+			for _, t := range liveLocked(set) {
+				if t.profile == name {
+					p.Tabs++
+				}
+			}
+		}
+		out = append(out, p)
 	}
 	return out
 }
 
-// openTab opens a tab for the thread in profile at about:blank; callers
-// navigate afterwards if they need a page. replace names the session
-// this tab substitutes on a profile switch — it loses the register
-// check to nobody. Every DevTools call runs under the caller's deadline
-// capped at openWait — an abandoned Open closes the half-built target
-// instead of leaving it orphaned.
-func (m *Manager) openTab(ctx context.Context, conversationID, profile string, replace *Session, device dservice.BrowserDevice) (*Session, error) {
-	browserCtx, err := m.launch(ctx, profile)
-	if err != nil {
-		return nil, err
+// profileEntry is the listed profile with the name.
+func (m *Manager) profileEntry(name string) dservice.BrowserProfile {
+	for _, p := range m.Profiles() {
+		if p.Name == name {
+			return p
+		}
 	}
-	// The opening calls borrow bounded children of the browser and tab
-	// contexts — a dead caller cancels them instead of leaving a
-	// half-built target running.
+	return dservice.BrowserProfile{Name: name}
+}
+
+// settings returns a profile's stored settings; a profile without any has
+// zero settings. A file that cannot be read or decoded is logged and counts
+// as zero settings for listing; launching refuses it instead.
+func (m *Manager) settings(name string) valueobject.BrowserProfileSettings {
+	s, err := m.loadSettings(name)
+	if err != nil {
+		m.log.Warn("browser profile settings unreadable", "profile", name, "err", err)
+	}
+	return s
+}
+
+func (m *Manager) loadSettings(name string) (valueobject.BrowserProfileSettings, error) {
+	if m.opts.Settings == nil {
+		return valueobject.BrowserProfileSettings{}, nil
+	}
+	s, _, err := m.opts.Settings.Get(name)
+	return s, err
+}
+
+// newTarget creates a page target in the browser and returns its id. The
+// caller attaches it with attachTab. The call borrows a bounded child of the
+// browser context, so a dead caller cancels it.
+func (m *Manager) newTarget(ctx context.Context, browserCtx context.Context) (target.ID, error) {
 	callCtx, callCancel := context.WithTimeout(browserCtx, openWait)
 	stop := context.AfterFunc(ctx, callCancel)
 	defer stop()
 	defer callCancel()
 	created, err := chromedp.CallBrowser(callCtx, target.CreateTarget, target.CreateTargetParams{URL: "about:blank", NewWindow: new(true)})
 	if err != nil {
-		return nil, apperror.New(503, "the browser could not open a tab", err)
+		return "", apperror.New(503, "the browser could not open a tab", err)
 	}
+	return created.TargetID, nil
+}
+
+// startTab creates a tab in profile and attaches it, unpublished. opener is the
+// tab it is opened from, nil for a thread's first tab. A tab in the opener's
+// profile takes the opener's identity; a tab in another profile (a profile
+// switch) takes that profile's settings. Either way it inherits the opener's
+// routes, init scripts, and WebSocket routes.
+func (m *Manager) startTab(ctx context.Context, conversationID, profile string, opener *Session, device dservice.BrowserDevice) (*Session, error) {
+	settings, err := m.loadSettings(profile)
+	if err != nil {
+		return nil, apperror.New(503, "the profile "+profile+" settings could not be read", err)
+	}
+	rules, err := compileHeaderRules(settings.Headers)
+	if err != nil {
+		return nil, apperror.New(400, "profile "+profile+": "+err.Error(), err)
+	}
+	p, err := m.launch(ctx, profile, settings)
+	if err != nil {
+		return nil, err
+	}
+	targetID, err := m.newTarget(ctx, p.ctx)
+	if err != nil {
+		return nil, err
+	}
+	// The identity: the profile's user agent, or the browser's own with the
+	// headless marker removed.
+	id := tabIdentity{headers: rules, baseUA: settings.UserAgent, locale: settings.Locale, timezone: settings.Timezone}
+	if id.baseUA == "" {
+		id.baseUA = p.userAgent
+	}
+	if opener != nil && opener.profile == profile {
+		id = opener.identity
+	}
+	s, err := m.attachTab(ctx, p.ctx, targetID, conversationID, profile, id, device)
+	if err != nil {
+		return nil, err
+	}
+	if opener != nil {
+		s.inherit(opener)
+	}
+	return s, nil
+}
+
+// overrideHeld reports the error Chrome gives an emulation override another tab
+// of the browser already holds.
+func overrideHeld(err error) bool {
+	return strings.Contains(err.Error(), "already in effect")
+}
+
+// discardTarget ends a tab that did not come up: its context closes the
+// target when it was attached, and CloseTarget covers the case it was not.
+func discardTarget(browserCtx context.Context, cancel context.CancelFunc, id target.ID) {
+	cancel()
+	c, done := context.WithTimeout(browserCtx, openWait)
+	defer done()
+	_, _ = chromedp.CallBrowser(c, target.CloseTarget, target.CloseTargetParams{TargetID: id})
+}
+
+// attachTab attaches a session to the page target and sets it up: the DevTools
+// domains, the browser hooks, the tab's identity and header rules, and the
+// device. Every tab takes this path — a new target, a popup's target, and a
+// profile switch's. A failure closes the target, so nothing is left running.
+func (m *Manager) attachTab(ctx context.Context, browserCtx context.Context, targetID target.ID, conversationID, profile string, id tabIdentity, device dservice.BrowserDevice) (*Session, error) {
 	// The first call on a target context attaches it — and the event
 	// pump that call starts borrows the CALL's context. Attach on the
 	// long-lived tabCtx and bound only the wait: a bounded attach ctx
 	// would kill the tab's pump when it expired.
-	tabCtx, tabCancel := chromedp.NewContext(browserCtx, chromedp.WithTargetID(created.TargetID))
+	tabCtx, tabCancel := chromedp.NewContext(browserCtx, chromedp.WithTargetID(targetID))
 	attachDone := make(chan error, 1)
 	go func() {
 		_, err := chromedp.Call(tabCtx, page.Enable, page.EnableParams{})
@@ -235,16 +327,27 @@ func (m *Manager) openTab(ctx context.Context, conversationID, profile string, r
 	case err := <-attachDone:
 		timer.Stop()
 		if err != nil {
-			tabCancel()
+			discardTarget(browserCtx, tabCancel, targetID)
 			return nil, apperror.New(503, "the browser tab did not start", err)
 		}
 	case <-ctx.Done():
 		timer.Stop()
-		tabCancel()
+		discardTarget(browserCtx, tabCancel, targetID)
 		return nil, apperror.New(503, "the browser tab did not start", ctx.Err())
 	case <-timer.C:
-		tabCancel()
+		discardTarget(browserCtx, tabCancel, targetID)
 		return nil, apperror.New(503, "the browser tab did not start", errors.New("timed out"))
+	}
+	// A tab that goes away on its own — window.close(), a crashed page — ends
+	// its context here; chromedp does not do that by itself.
+	if gone, err := chromedp.Detached(tabCtx); err == nil {
+		go func() {
+			select {
+			case <-gone:
+				tabCancel()
+			case <-tabCtx.Done():
+			}
+		}()
 	}
 	// The target is attached now, so the setup and device calls can run
 	// under a bounded child honoring the caller's deadline.
@@ -252,12 +355,12 @@ func (m *Manager) openTab(ctx context.Context, conversationID, profile string, r
 	stopSetup := context.AfterFunc(ctx, setupCancel)
 	defer stopSetup()
 	defer setupCancel()
-	hooks := consoleTapJS + ";\n" + selectShimJS + ";\n" + loginTapJS + ";\n" + recordingTapJS
+	hooks := consoleTapJS + ";\n" + selectShimJS + ";\n" + loginTapJS + ";\n" + recordingTapJS + ";\n" + titleTapJS
 	setup := func() error {
 		if _, err := chromedp.Call(setupCtx, network.Enable, network.EnableParams{}); err != nil {
 			return err
 		}
-		for _, name := range []string{loginBinding, "__nusaRecPush"} {
+		for _, name := range []string{loginBinding, titleBinding, "__nusaRecPush"} {
 			if _, err := chromedp.Call(setupCtx, cdpruntime.AddBinding, cdpruntime.AddBindingParams{Name: name}); err != nil {
 				return err
 			}
@@ -265,53 +368,59 @@ func (m *Manager) openTab(ctx context.Context, conversationID, profile string, r
 		if _, err := chromedp.Call(setupCtx, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: hooks}); err != nil {
 			return err
 		}
+		// The identity is applied once per tab: user agent and language always,
+		// locale and time zone when the profile sets them.
+		if _, err := chromedp.Call(setupCtx, emulation.SetUserAgentOverride, emulation.SetUserAgentOverrideParams{UserAgent: id.baseUA, AcceptLanguage: id.locale}); err != nil {
+			return err
+		}
+		// Chrome keeps one locale and one time zone override per browser. Every
+		// tab of a profile carries the same ones, so when another tab already
+		// holds the override, the value is in effect and the error is not one.
+		if id.locale != "" {
+			if _, err := chromedp.Call(setupCtx, emulation.SetLocaleOverride, emulation.SetLocaleOverrideParams{Locale: strings.ReplaceAll(id.locale, "-", "_")}); err != nil && !overrideHeld(err) {
+				return err
+			}
+		}
+		if id.timezone != "" {
+			if _, err := chromedp.Call(setupCtx, emulation.SetTimezoneOverride, emulation.SetTimezoneOverrideParams{TimezoneID: id.timezone}); err != nil && !overrideHeld(err) {
+				return err
+			}
+		}
 		_, err := chromedp.Call(setupCtx, cdpruntime.Evaluate, cdpruntime.EvaluateParams{Expression: hooks})
 		return err
 	}
 	if err := setup(); err != nil {
-		tabCancel()
+		discardTarget(browserCtx, tabCancel, targetID)
 		return nil, apperror.New(503, "the browser tab did not start", err)
 	}
-	s := newSession(conversationID, profile, tabCtx, tabCancel, m.log, m.loadHandler)
+	s := newSession(conversationID, profile, tabCtx, tabCancel, m.log, m.loadHandler, func() { m.refreshTabs(conversationID) })
+	s.identity, s.targetID = id, targetID
 	go s.watchLogins(m.loginHandler)
-	if err := s.UpdateDevice(setupCtx, func(dservice.BrowserDevice) (dservice.BrowserDevice, error) { return device, nil }); err != nil {
-		tabCancel()
+	go s.watchTitles()
+	s.refresh() // the page may have loaded before the tap listened
+	if err := s.armRoutes(); err != nil {
+		discardTarget(browserCtx, tabCancel, targetID)
 		return nil, apperror.New(503, "the browser tab did not start", err)
 	}
-	m.mu.Lock()
-	// A session that appeared while this tab was being built wins —
-	// register last and close the duplicate. The session being replaced
-	// is not a race: the switch explicitly substitutes it.
-	if existing := m.sessions[conversationID]; existing != nil && existing != replace && !existing.ended() {
-		m.mu.Unlock()
-		s.close()
-		return existing, nil
+	if err := s.UpdateDevice(setupCtx, func(dservice.BrowserDevice) (dservice.BrowserDevice, error) { return device, nil }); err != nil {
+		discardTarget(browserCtx, tabCancel, targetID)
+		return nil, apperror.New(503, "the browser tab did not start", err)
 	}
-	m.sessions[conversationID] = s
-	m.mu.Unlock()
-	go func() {
-		<-s.Done()
-		m.mu.Lock()
-		if m.sessions[conversationID] == s {
-			delete(m.sessions, conversationID)
-		}
-		m.mu.Unlock()
-	}()
 	return s, nil
 }
 
-// Close ends the thread's session.
 func (m *Manager) Close(conversationID string) {
 	m.mu.Lock()
-	s := m.sessions[conversationID]
+	set := m.sessions[conversationID]
 	delete(m.sessions, conversationID)
 	m.mu.Unlock()
-	if s != nil {
-		s.close()
+	if set != nil {
+		for _, s := range set.tabs {
+			s.close()
+		}
 	}
 }
 
-// Shutdown ends every session and the browser.
 func (m *Manager) Shutdown() {
 	m.mu.Lock()
 	if m.closed {
@@ -320,25 +429,39 @@ func (m *Manager) Shutdown() {
 	}
 	m.closed = true
 	close(m.quit)
-	sessions := m.sessions
-	m.sessions = map[string]*Session{}
+	sets := m.sessions
+	m.sessions = map[string]*tabSet{}
 	browsers := m.browsers
 	m.browsers = map[string]*proc{}
 	m.mu.Unlock()
-	for _, s := range sessions {
-		s.close()
+	for _, set := range sets {
+		for _, s := range set.tabs {
+			s.close()
+		}
 	}
+	// Each stop may wait out a graceful close; the browsers close together.
+	var wg sync.WaitGroup
 	for _, p := range browsers {
-		p.stop()
+		wg.Add(1)
+		go func(p *proc) {
+			defer wg.Done()
+			p.stop()
+		}(p)
 	}
+	wg.Wait()
 }
 
 // launch returns the profile's running browser, starting it when it is
-// not up. The warm path never touches launchMu — only an actual launch
-// is serialized, and it bounds itself by the caller's deadline capped at
-// launchWait. Before exec, the profile's leftover Chrome from a previous
-// run is reaped so the singleton lock can't stall the fresh launch.
-func (m *Manager) launch(ctx context.Context, profile string) (context.Context, error) {
+// not up. The settings are checked first: a file edited by hand into an
+// invalid state is refused, not launched. The warm path never touches
+// launchMu — only an actual launch is serialized, and it bounds itself by
+// the caller's deadline capped at launchWait. Before exec, the profile's
+// leftover Chrome from a previous run is reaped so the singleton lock can't
+// stall the fresh launch.
+func (m *Manager) launch(ctx context.Context, profile string, settings valueobject.BrowserProfileSettings) (*proc, error) {
+	if err := settings.Validate(); err != nil {
+		return nil, apperror.New(400, "profile "+profile+": "+err.Error(), err)
+	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -346,7 +469,7 @@ func (m *Manager) launch(ctx context.Context, profile string) (context.Context, 
 	}
 	if p := m.browsers[profile]; p != nil && p.ctx.Err() == nil {
 		m.mu.Unlock()
-		return p.ctx, nil
+		return p, nil
 	}
 	m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -364,30 +487,57 @@ func (m *Manager) launch(ctx context.Context, profile string) (context.Context, 
 	}
 	if p := m.browsers[profile]; p != nil && p.ctx.Err() == nil {
 		m.mu.Unlock()
-		return p.ctx, nil
+		return p, nil
 	}
 	m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	path, _, err := resolveExec(m.opts.ExecPath, m.opts.InstallDir)
+	configured, source := m.opts.ExecPath, "browser.exec"
+	if settings.Exec != "" {
+		configured, source = settings.Exec, "profile "+profile+" exec"
+	}
+	path, _, err := resolveExec(configured, source, m.opts.InstallDir)
 	if err != nil {
 		return nil, err
 	}
 	opts := []chromedp.ExecAllocatorOption{
 		chromedp.ExecPath(path),
-		chromedp.Headless,
 		chromedp.WindowSize(defaultWidth, defaultHeight),
 		chromedp.NoFirstRun,
 		chromedp.NoDefaultBrowserCheck,
-		chromedp.DisableGPU,
 		// The one tab a viewer watches must not be throttled as a
 		// background tab.
 		chromedp.Flag("disable-background-timer-throttling", true),
 		chromedp.Flag("disable-renderer-backgrounding", true),
 		chromedp.Flag("disable-backgrounding-occluded-windows", true),
 		chromedp.Flag("disable-dev-shm-usage", true),
+	}
+	if settings.Window {
+		if runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+			return nil, apperror.New(503, "this profile shows a window, but there is no display (DISPLAY/WAYLAND_DISPLAY unset)", nil)
+		}
+	} else {
+		opts = append(opts, chromedp.Headless, chromedp.DisableGPU)
+	}
+	if settings.Proxy != "" {
+		opts = append(opts, chromedp.ProxyServer(settings.Proxy))
+	}
+	if settings.Locale != "" {
+		opts = append(opts, chromedp.Flag("lang", settings.Locale))
+	}
+	if len(settings.Extensions) > 0 {
+		list := strings.Join(settings.Extensions, ",")
+		opts = append(opts, chromedp.Flag("load-extension", list), chromedp.Flag("disable-extensions-except", list))
+	}
+	for _, arg := range settings.Args {
+		name, value, hasValue := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
+		if hasValue {
+			opts = append(opts, chromedp.Flag(name, value))
+		} else {
+			opts = append(opts, chromedp.Flag(name, true))
+		}
 	}
 	// Chrome refuses to sandbox as root, and cannot build its sandbox
 	// under proot.
@@ -406,14 +556,27 @@ func (m *Manager) launch(ctx context.Context, profile string) (context.Context, 
 	}
 	allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
 	browserCtx, browserCancel := chromedp.NewContext(allocCtx)
-	stop := func() { browserCancel(); allocCancel() }
+	// Browser.close first, so Chrome flushes its profile (cookies in
+	// particular) before the process is cut off.
+	stop := func() {
+		gctx, gcancel := context.WithTimeout(browserCtx, gracefulWait)
+		_ = chromedp.Cancel(gctx)
+		gcancel()
+		browserCancel()
+		allocCancel()
+	}
 	// The first call starts the process and binds it to browserCtx; the
 	// deadline abandons only the wait — the caller's too, when it ends
-	// first. A failed start kills the process it left half-up.
+	// first. A failed start kills the process it left half-up. The same
+	// call reads the browser's user agent, for the identity of its tabs.
 	start := time.Now()
+	var userAgent string
 	errc := make(chan error, 1)
 	go func() {
-		_, err := chromedp.CallBrowser(browserCtx, browser.GetVersion, cdp.Empty{})
+		ver, err := chromedp.CallBrowser(browserCtx, browser.GetVersion, cdp.Empty{})
+		if err == nil {
+			userAgent = strings.Replace(ver.UserAgent, "HeadlessChrome", "Chrome", 1)
+		}
 		errc <- err
 	}()
 	launchCtx, launchCancel := context.WithTimeout(ctx, launchWait)
@@ -435,13 +598,70 @@ func (m *Manager) launch(ctx context.Context, profile string) (context.Context, 
 	}
 	m.log.Info("browser started", "exec", path, "profile", profile,
 		"took", time.Since(start).Round(time.Millisecond))
+	// Popups: a page another tab opened (window.open, a target=_blank link)
+	// is a tab of that tab's thread. chromedp turns target discovery on for
+	// the browser at its first attach; asking again makes it certain.
+	if _, err := chromedp.CallBrowser(browserCtx, target.SetDiscoverTargets, target.SetDiscoverTargetsParams{Discover: true}); err != nil {
+		stop()
+		return nil, apperror.New(503, "the browser did not report its tabs", err)
+	}
+	if err := chromedp.ListenBrowser(browserCtx, func(ev any) {
+		switch ev := ev.(type) {
+		case *target.EventTargetCreated:
+			if ev.TargetInfo == nil || ev.TargetInfo.Type != "page" || ev.TargetInfo.OpenerID == "" {
+				return
+			}
+			// The listener runs on chromedp's event loop; adoption attaches a
+			// tab, which calls back into it.
+			go m.adoptPopup(profile, ev.TargetInfo.TargetID, ev.TargetInfo.OpenerID)
+		}
+	}); err != nil {
+		stop()
+		return nil, apperror.New(503, "the browser did not report its tabs", err)
+	}
+	p := &proc{ctx: browserCtx, stop: stop, userAgent: userAgent}
 	m.mu.Lock()
-	m.browsers[profile] = &proc{ctx: browserCtx, stop: stop}
+	m.browsers[profile] = p
 	m.mu.Unlock()
-	return browserCtx, nil
+	return p, nil
 }
 
-// reap closes sessions idle past opts.Idle.
+func (m *Manager) RestartProfile(name string) {
+	m.launchMu.Lock()
+	defer m.launchMu.Unlock()
+	m.mu.Lock()
+	var tabs []*Session
+	for conv, set := range m.sessions {
+		if len(set.tabs) > 0 && set.tabs[0].profile == name {
+			tabs = append(tabs, set.tabs...)
+			delete(m.sessions, conv)
+		}
+	}
+	p := m.browsers[name]
+	delete(m.browsers, name)
+	m.mu.Unlock()
+	for _, s := range tabs {
+		s.close()
+	}
+	if p != nil {
+		p.stop()
+	}
+}
+
+// DeleteProfile removes a profile's folder — its cookies, storage, and
+// settings — after restarting its browser. The default profile cannot be
+// deleted.
+func (m *Manager) DeleteProfile(name string) error {
+	if m.opts.Settings == nil {
+		return apperror.New(503, "browser profiles are not stored", nil)
+	}
+	if name == DefaultProfile || !valueobject.ValidBrowserProfileName(name) {
+		return apperror.New(400, "a profile name is 1-32 lowercase letters, digits, - or _, and default cannot be deleted", nil)
+	}
+	m.RestartProfile(name)
+	return m.opts.Settings.Delete(name)
+}
+
 func (m *Manager) reap() {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
@@ -451,31 +671,21 @@ func (m *Manager) reap() {
 			return
 		case <-t.C:
 		}
-		m.mu.Lock()
-		var idle []*Session
-		for id, s := range m.sessions {
-			if s.idleFor(m.opts.Idle) {
-				idle = append(idle, s)
-				delete(m.sessions, id)
-			}
-		}
-		m.mu.Unlock()
-		for _, s := range idle {
-			m.log.Info("closing an idle browser session", "conversation", s.id)
-			s.close()
-		}
+		m.reapIdle(m.opts.Idle)
 	}
 }
 
 // resolveExec is the configured browser, else the first Chrome or Chromium
 // on PATH, in a standard install location, or downloaded into installDir.
-// searched names where it looked, for an offer to show.
-func resolveExec(configured, installDir string) (path, searched string, err error) {
+// source names where configured came from ("browser.exec", or a profile's
+// exec), for the error that says it was not found. searched names where it
+// looked, for an offer to show.
+func resolveExec(configured, source, installDir string) (path, searched string, err error) {
 	if configured != "" {
 		if p, err := lookPath(configured); err == nil {
 			return p, "", nil
 		}
-		return "", "browser.exec " + configured, apperror.New(503, "browser.exec "+configured+" was not found", nil)
+		return "", source + " " + configured, apperror.New(503, source+" "+configured+" was not found", nil)
 	}
 	names := []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "microsoft-edge", "msedge"}
 	for _, name := range names {

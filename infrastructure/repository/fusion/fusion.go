@@ -5,6 +5,7 @@ package repofusion
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -24,7 +25,7 @@ func New(db *sql.DB) *Repository { return &Repository{db: db} }
 
 var _ drepo.Fusion = (*Repository)(nil)
 
-const cols = `id, name, description, lead_agent_id, lead_agent_model, lead_provider_id, lead_model_id, sidekick_agent_id, sidekick_agent_model, sidekick_provider_id, sidekick_model_id, sidekick_effort, created_at, updated_at`
+const cols = `id, name, description, lead_agent_id, lead_agent_model, lead_provider_id, lead_model_id, lead_effort, lead_options, sidekick_agent_id, sidekick_agent_model, sidekick_provider_id, sidekick_model_id, sidekick_effort, sidekick_options, created_at, updated_at`
 
 func (r *Repository) List(ctx context.Context) ([]*aggregate.Fusion, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT `+cols+` FROM fusions ORDER BY created_at, id`)
@@ -53,18 +54,19 @@ func (r *Repository) Get(ctx context.Context, id string) (*aggregate.Fusion, err
 
 // Save inserts a fusion whose readAt is zero and updates one otherwise.
 func (r *Repository) Save(ctx context.Context, f *aggregate.Fusion, readAt time.Time) error {
-	l, s := f.Lead(), f.Sidekick()
-	fields := []any{f.Name(), f.Description(), l.AgentID(), l.AgentModel(), l.ProviderID(), l.ModelID(),
-		s.AgentID(), s.AgentModel(), s.ProviderID(), s.ModelID(), string(f.SidekickEffort())}
+	fields, err := sideFields(f)
+	if err != nil {
+		return err
+	}
 	if readAt.IsZero() {
-		_, err := r.db.ExecContext(ctx, `INSERT INTO fusions (`+cols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		_, err := r.db.ExecContext(ctx, `INSERT INTO fusions (`+cols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			append(append([]any{f.ID()}, fields...), f.CreatedAt().UnixNano(), f.UpdatedAt().UnixNano())...)
 		if err != nil && r.exists(ctx, f.ID()) {
 			return apperror.New(409, "the fusion was changed elsewhere — reload it and try again", aggregate.ErrFusionChanged)
 		}
 		return err
 	}
-	res, err := r.db.ExecContext(ctx, `UPDATE fusions SET name = ?, description = ?, lead_agent_id = ?, lead_agent_model = ?, lead_provider_id = ?, lead_model_id = ?, sidekick_agent_id = ?, sidekick_agent_model = ?, sidekick_provider_id = ?, sidekick_model_id = ?, sidekick_effort = ?, updated_at = ? WHERE id = ? AND updated_at = ?`,
+	res, err := r.db.ExecContext(ctx, `UPDATE fusions SET name = ?, description = ?, lead_agent_id = ?, lead_agent_model = ?, lead_provider_id = ?, lead_model_id = ?, lead_effort = ?, lead_options = ?, sidekick_agent_id = ?, sidekick_agent_model = ?, sidekick_provider_id = ?, sidekick_model_id = ?, sidekick_effort = ?, sidekick_options = ?, updated_at = ? WHERE id = ? AND updated_at = ?`,
 		append(fields, f.UpdatedAt().UnixNano(), f.ID(), readAt.UnixNano())...)
 	if err != nil {
 		return err
@@ -76,6 +78,25 @@ func (r *Repository) Save(ctx context.Context, f *aggregate.Fusion, readAt time.
 		return apperror.New(409, "the fusion was changed elsewhere — reload it and try again", aggregate.ErrFusionChanged)
 	}
 	return nil
+}
+
+// sideFields are the columns after the name and description: the lead's six,
+// then the sidekick's six — runtime, effort, and options.
+func sideFields(f *aggregate.Fusion) ([]any, error) {
+	out := []any{f.Name(), f.Description()}
+	for _, side := range []valueobject.FusionSide{f.Lead(), f.Sidekick()} {
+		b := side.Binding()
+		options := ""
+		if opts := side.Options(); len(opts) > 0 {
+			raw, err := json.Marshal(opts)
+			if err != nil {
+				return nil, err
+			}
+			options = string(raw)
+		}
+		out = append(out, b.AgentID(), b.AgentModel(), b.ProviderID(), b.ModelID(), string(side.Effort()), options)
+	}
+	return out, nil
 }
 
 func (r *Repository) exists(ctx context.Context, id string) bool {
@@ -97,9 +118,11 @@ func (r *Repository) Delete(ctx context.Context, id string) error {
 type scanner interface{ Scan(dest ...any) error }
 
 func scan(s scanner) (*aggregate.Fusion, error) {
-	var id, name, desc, lAgent, lAgentModel, lProvider, lModel, sAgent, sAgentModel, sProvider, sModel, effort string
+	var id, name, desc, lAgent, lAgentModel, lProvider, lModel, lEffort, lOptions string
+	var sAgent, sAgentModel, sProvider, sModel, sEffort, sOptions string
 	var created, updated int64
-	if err := s.Scan(&id, &name, &desc, &lAgent, &lAgentModel, &lProvider, &lModel, &sAgent, &sAgentModel, &sProvider, &sModel, &effort, &created, &updated); err != nil {
+	if err := s.Scan(&id, &name, &desc, &lAgent, &lAgentModel, &lProvider, &lModel, &lEffort, &lOptions,
+		&sAgent, &sAgentModel, &sProvider, &sModel, &sEffort, &sOptions, &created, &updated); err != nil {
 		return nil, err
 	}
 	corrupt := func(err error) error { return fmt.Errorf("fusion %q corrupt: %w", id, err) }
@@ -110,28 +133,42 @@ func scan(s scanner) (*aggregate.Fusion, error) {
 	if err := f.SetDescription(desc); err != nil {
 		return nil, corrupt(err)
 	}
-	lead, err := binding(lAgent, lAgentModel, lProvider, lModel)
+	lead, err := side(lAgent, lAgentModel, lProvider, lModel, lEffort, lOptions)
 	if err != nil {
 		return nil, corrupt(err)
 	}
-	sidekick, err := binding(sAgent, sAgentModel, sProvider, sModel)
+	sidekick, err := side(sAgent, sAgentModel, sProvider, sModel, sEffort, sOptions)
 	if err != nil {
 		return nil, corrupt(err)
 	}
-	e, ok := enum.ParseEffort(effort)
-	if !ok && effort != "" {
-		return nil, corrupt(fmt.Errorf("unknown effort %q", effort))
-	}
-	if err := f.SetPair(lead, sidekick, e); err != nil {
+	if err := f.SetPair(lead, sidekick); err != nil {
 		return nil, corrupt(err)
 	}
 	f.Restore(time.Unix(0, created), time.Unix(0, updated))
 	return f, nil
 }
 
-func binding(agentID, agentModel, providerID, modelID string) (valueobject.RuntimeBinding, error) {
+// side reads one stored side: its runtime, its effort, and its options.
+func side(agentID, agentModel, providerID, modelID, effort, options string) (valueobject.FusionSide, error) {
+	var b valueobject.RuntimeBinding
+	var err error
 	if agentID != "" {
-		return valueobject.NewAgentBinding(agentID, agentModel)
+		b, err = valueobject.NewAgentBinding(agentID, agentModel)
+	} else {
+		b, err = valueobject.NewHarnessBinding(providerID, modelID)
 	}
-	return valueobject.NewHarnessBinding(providerID, modelID)
+	if err != nil {
+		return valueobject.FusionSide{}, err
+	}
+	e, ok := enum.ParseEffort(effort)
+	if !ok && effort != "" {
+		return valueobject.FusionSide{}, fmt.Errorf("unknown effort %q", effort)
+	}
+	var opts valueobject.ConfigSelections
+	if options != "" {
+		if err := json.Unmarshal([]byte(options), &opts); err != nil {
+			return valueobject.FusionSide{}, err
+		}
+	}
+	return valueobject.NewFusionSide(b, e, opts)
 }

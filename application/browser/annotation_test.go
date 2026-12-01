@@ -25,7 +25,7 @@ func annotationStores(t *testing.T) (*App, drepo.Uploads, drepo.Picks) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := New(nil, nil, nil, nil)
+	app := New(nil, nil, nil, nil, nil)
 	app.UseAnnotations(uploads, picks)
 	return app, uploads, picks
 }

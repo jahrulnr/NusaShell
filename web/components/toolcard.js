@@ -5,7 +5,7 @@
 // an MCP tool still gets a height cap and the same expand control.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import hljs from '/vendor/highlight/highlight.min.mjs';
-import { toolSummary, toolRoom, closeStatus, toolEnding, formatDuration, toolClock, subagentView } from '../lib/turn.js';
+import { toolSummary, toolRoom, closeStatus, toolEnding, formatDuration, toolClock, subagentView, shortHandle } from '../lib/turn.js';
 import { knownRoom } from '../lib/chat.js';
 import { useFollow } from '../lib/follow.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
@@ -142,7 +142,7 @@ export function ToolRow({ room, item, cwd }) {
   // runner's status line when the output carries one — a row's own room prop is
   // `room`, and this is what the call named.
   const answered = closeStatus(item.output);
-  const subject = toolRoom(item.name, item.input, answered ? answered.body : item.output || '', knownRoom);
+  const subject = toolRoom(item.name, item.input, answered ? answered.body : item.output || '', knownRoom, room?.info?.sidekickId || '');
   const { verb, detail } = subject || toolSummary(item.name, item.input);
   const shell = SHELL_TOOLS.has(item.name);
   const args = parseArgs(item.input);
@@ -194,8 +194,9 @@ export function ToolRow({ room, item, cwd }) {
   })();
 
   return html`<div class="tool-row">
+    <div class="flex items-center">
     <button type="button" ref=${row} onClick=${() => setOpen(!open)} aria-expanded=${open} aria-controls=${cardId}
-      class="group w-full flex items-center gap-2 py-1 text-left text-[13px] text-muted hover:text-fg min-w-0">
+      class="group flex-1 flex items-center gap-2 py-1 text-left text-[13px] text-muted hover:text-fg min-w-0">
       ${ending.mark !== 'none' && html`<span class=${cx('orb', ending.mark)} aria-hidden="true"></span>`}
       <span class="min-w-0 flex items-baseline gap-1 overflow-hidden">
         <span class=${cx('shrink-0', running && 'shimmer')}>${verb}</span>
@@ -216,8 +217,24 @@ export function ToolRow({ room, item, cwd }) {
       </span>
       <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${14} class="shrink-0 text-faint" />
     </button>
+    ${subject && subject.names.length === 1 && subject.names[0].id && html`<a href=${'#/c/' + encodeURIComponent(subject.names[0].id)}
+      title="Open this thread" aria-label="Open this thread" onClick=${(e) => e.stopPropagation()}
+      class="ml-1 size-6 inline-flex items-center justify-center rounded text-faint hover:text-fg hover:bg-hover shrink-0">
+      <${Icon} name="link" size=${13} />
+    </a>`}
+    </div>
     ${open && html`<div id=${cardId} class="mt-1 mb-2 rounded-xl border border-line bg-raised overflow-hidden"
       onKeyDown=${(e) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); row.current?.focus(); } }}>
+      ${subject?.names?.some((n) => n.id) && html`<section class="px-3 pt-2 pb-3 border-b border-line">
+        <div class="text-xs text-faint mb-1.5">${subject.names.length === 1 ? 'Thread' : 'Threads'}</div>
+        <div class="flex flex-wrap gap-2">
+          ${subject.names.filter((n) => n.id).map((n) => html`<a key=${n.id} href=${'#/c/' + encodeURIComponent(n.id)}
+            class="inline-flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[12.5px] text-accent hover:bg-hover">
+            <${Icon} name="link" size=${12} />
+            ${n.label ? '@' + n.label : n.title ? `“${n.title}”` : n.short || shortHandle(n.id)}
+          </a>`)}
+        </div>
+      </section>`}
       <section class="px-3 pt-2 pb-3">
         <div class="text-xs text-faint mb-1.5 truncate">${inputLabel}${!shell && html` · <span class="font-mono">${item.name}</span>`}</div>
         <${Clip} id=${item.id + ':in'} text=${inputText || '(no arguments)'} mode="head" lang=${inputLang} />

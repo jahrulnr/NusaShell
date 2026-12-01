@@ -2322,6 +2322,7 @@ export function resumeQueue(r) {
 // otherwise. An unread record says nothing yet.
 export function sidekickState(info) {
   if (!info) return { word: '', tone: 'faint' };
+  if (info.lifecycle === 'approval') return { word: 'Waiting on you', tone: 'warn' };
   if (info.turnActive || info.activeTurnId) return { word: 'Working', tone: 'accent', busy: true };
   if (info.waiting > 0) return { word: `${info.waiting} waiting`, tone: 'muted' };
   if (info.lifecycle === 'interrupted') return { word: 'Stopped', tone: 'warn' };

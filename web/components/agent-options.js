@@ -6,6 +6,7 @@ import { api, errorText } from '../lib/api.js';
 import { agentOptionMap, agentOptionList, agentCatalog } from '../lib/chat.js';
 import { Button, Select, ErrorBlock, Spinner } from './ui.js';
 import { groupCatalogModels } from '../lib/models.js';
+import { rememberOptionCatalog } from '../lib/fusions.js';
 
 // DefaultOptions picks what a thread of this agent starts with, for the
 // session options the agent offers (its mode, a model parameter, …). The
@@ -24,6 +25,7 @@ export function DefaultOptions({ id, value, onChange, model = true, action = 'Ch
       const [res, catalog] = await Promise.all([api.agentOptionsFor(id), api.agentModels(id)]);
       const cat = agentCatalog(catalog);
       const models = cat.report === 'known' ? groupCatalogModels(cat.list || [], { source: 'agent' }) : [];
+      rememberOptionCatalog(id, res.data || []);
       setDoc({ status: 'ready', options: res.data || [], models, report: res.status === 'empty' ? 'empty' : 'ready' });
     } catch (e) { setDoc({ status: 'error', error: errorText(e) }); }
   };

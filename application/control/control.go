@@ -119,6 +119,9 @@ type App struct {
 	// handoffTurns marks the leads whose running turn handed work to their
 	// sidekick; TurnEnded reads and clears it.
 	handoffTurns map[string]bool
+	// sidekickLocks serializes the first-handoff check-and-open per lead;
+	// without it parallel handoffs can both see no sidekick and open two.
+	sidekickLocks map[string]*sync.Mutex
 	// ctx outlives a single call: turns a send starts keep running after
 	// the tool answers.
 	ctx context.Context

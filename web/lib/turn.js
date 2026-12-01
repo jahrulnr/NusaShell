@@ -1085,6 +1085,9 @@ const ROOM_VERBS = {
   conversation_search: 'Searched',
   conversation_spawn: 'Spawned',
   conversation_export: 'Exported',
+  sidekick: 'Handed to',
+  sidekick_wait: 'Waited for',
+  sidekick_stop: 'Stopped',
 };
 
 // shortHandle is a room id said short: its last six characters, marked as a
@@ -1121,7 +1124,7 @@ function roomName(s, knownRoom) {
   const from = k.label || k.title ? k : s;
   const label = String(from.label || '').trim();
   const title = String(from.title || '').trim();
-  return { label, title, short: label || title ? '' : k.handle };
+  return { id: s.whole ? s.id : '', label, title, short: label || title ? '' : k.handle };
 }
 
 // partialId reads the id out of arguments that are still arriving: a tool's
@@ -1140,7 +1143,7 @@ function partialId(input) {
 // While the call still runs there is no result yet, so the row falls back to
 // what the input named (a short handle, or the label the caller already used),
 // because an empty summary would read as a tool that was never called.
-export function toolRoom(name, input, output, knownRoom = noRooms) {
+export function toolRoom(name, input, output, knownRoom = noRooms, implicitId = '') {
   const verb = ROOM_VERBS[name];
   if (!verb) return null;
   let args = null;
@@ -1151,7 +1154,7 @@ export function toolRoom(name, input, output, knownRoom = noRooms) {
   // than a room, so the row shows what it wrote.
   const detail = name === 'conversation_search' ? (typeof args?.query === 'string' ? args.query : '')
     : name === 'conversation_export' ? String(out?.path || '') : '';
-  return { verb, detail, names: roomSubjects(name, input, output).map((s) => roomName(s, knownRoom)).filter(named) };
+  return { verb, detail, names: roomSubjects(name, input, output, implicitId).map((s) => roomName(s, knownRoom)).filter(named) };
 }
 
 // noRooms is the room book of a caller that knows no rooms: no names, and a
@@ -1162,7 +1165,7 @@ const noRooms = (id) => ({ label: '', title: '', handle: shortHandle(id) });
 // hit. whole says the id comes from something complete, an answer or an input that
 // parsed. A call still streaming its input names nothing the client may register.
 const subject = (src, whole) => {
-  const t = src?.thread || src || {};
+  const t = src?.thread || src?.sidekick || src || {};
   return { id: String(t.id || t.threadId || '').trim(), label: String(t.label || '').trim(), title: String(t.title || '').trim(), whole };
 };
 
@@ -1176,7 +1179,7 @@ const subject = (src, whole) => {
 // correct it — so the transcript must not repeat the model's word as if the
 // room were really called that. The handle is the last six characters of what
 // it wrote, until the result says what the room is.
-export function roomSubjects(name, input, output) {
+export function roomSubjects(name, input, output, implicitId = '') {
   if (!ROOM_VERBS[name]) return [];
   let args = null;
   try { args = JSON.parse(input || '{}'); } catch { /* partial while streaming */ }
@@ -1187,7 +1190,9 @@ export function roomSubjects(name, input, output) {
   // A spawn answers an id until its thread object lands.
   if (out) return [subject(out, true)];
   const asked = typeof args?.conversationId === 'string' ? args.conversationId.trim() : partialId(input);
-  return [{ id: asked.replace(/^@/, ''), label: '', title: '', whole: !!args }];
+  const implicit = name.startsWith('sidekick') ? String(implicitId || '').trim() : '';
+  const id = asked.replace(/^@/, '') || implicit;
+  return [{ id, label: '', title: '', whole: !!args || (!asked && !!implicit) }];
 }
 
 // named drops a room the answer said nothing about, so an empty handle never

@@ -58,7 +58,7 @@ func TestReapOrphanLeavesAForeignProcess(t *testing.T) {
 
 // Two sequential Opens share one session and never lock each other out.
 func TestSequentialOpensShareTheSession(t *testing.T) {
-	if _, _, err := resolveExec("", ""); err != nil {
+	if _, _, err := resolveExec("", "browser.exec", ""); err != nil {
 		t.Skip("no Chrome or Chromium on this host")
 	}
 	m := New(Options{ProfileDir: t.TempDir()})
@@ -88,7 +88,7 @@ func TestSequentialOpensShareTheSession(t *testing.T) {
 // An Open whose context is already dead errors fast and registers no
 // session or profile lock the next call would trip over.
 func TestOpenHonoursADeadContext(t *testing.T) {
-	if _, _, err := resolveExec("", ""); err != nil {
+	if _, _, err := resolveExec("", "browser.exec", ""); err != nil {
 		t.Skip("no Chrome or Chromium on this host")
 	}
 	dir := t.TempDir()

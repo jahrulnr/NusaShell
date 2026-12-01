@@ -18,13 +18,24 @@ import (
 	"github.com/gin-gonic/gin"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // Service is the browser use case. *appbrowser.App satisfies it.
 type Service interface {
 	Start(ctx context.Context, convID, url string) error
 	Status(convID string) (dservice.BrowserState, bool)
-	Profiles() []string
+	Profile(ctx context.Context, convID, profile string) (appbrowser.Result, error)
+	Tabs(convID string) []dservice.BrowserTab
+	NewTab(ctx context.Context, convID, url string) (appbrowser.Result, error)
+	SelectTab(ctx context.Context, convID, id string) (appbrowser.Result, error)
+	CloseTab(convID, id string) error
+	Profiles() []dservice.BrowserProfile
+	SaveProfile(ctx context.Context, name string, s valueobject.BrowserProfileSettings) (dservice.BrowserProfile, error)
+	RestartProfile(name string) error
+	DeleteProfile(ctx context.Context, name string) error
+	ImportSources() []valueobject.BrowserImportSource
+	Import(ctx context.Context, req dservice.BrowserImportRequest) (dservice.BrowserImportResult, error)
 	Close(convID string)
 	PageLogins(ctx context.Context, convID string) ([]appbrowser.LoginView, error)
 	Logins(ctx context.Context, profile string) ([]appbrowser.LoginView, error)
@@ -50,6 +61,16 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.GET("/conversations/:id/browser", s.status)
 	api.POST("/conversations/:id/browser", s.start)
 	api.GET("/browser/profiles", s.profiles)
+	api.PUT("/browser/profiles/:name", s.saveProfile)
+	api.POST("/browser/profiles/:name/restart", s.restartProfile)
+	api.DELETE("/browser/profiles/:name", s.deleteProfile)
+	api.GET("/browser/import-sources", s.importSources)
+	api.POST("/browser/imports", s.importProfile)
+	api.PUT("/conversations/:id/browser/profile", s.switchProfile)
+	api.GET("/conversations/:id/browser/tabs", s.tabs)
+	api.POST("/conversations/:id/browser/tabs", s.newTab)
+	api.PUT("/conversations/:id/browser/tabs/:tab/active", s.selectTab)
+	api.DELETE("/conversations/:id/browser/tabs/:tab", s.closeTab)
 	api.GET("/browser/install", s.installOffer)
 	api.POST("/browser/install", s.install)
 	api.GET("/conversations/:id/browser/logins", s.pageLogins)
@@ -96,6 +117,119 @@ func (s *server) start(c *gin.Context) {
 
 func (s *server) profiles(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": s.svc.Profiles()})
+}
+
+// saveProfile replaces a profile's settings and answers the profile as listed.
+func (s *server) saveProfile(c *gin.Context) {
+	var body valueobject.BrowserProfileSettings
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	p, err := s.svc.SaveProfile(c.Request.Context(), c.Param("name"), body)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": p})
+}
+
+func (s *server) restartProfile(c *gin.Context) {
+	if err := s.svc.RestartProfile(c.Param("name")); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (s *server) deleteProfile(c *gin.Context) {
+	if err := s.svc.DeleteProfile(c.Request.Context(), c.Param("name")); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (s *server) importSources(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"data": s.svc.ImportSources()})
+}
+
+// importProfile creates or replaces a profile from a browser on this host.
+func (s *server) importProfile(c *gin.Context) {
+	var req dservice.BrowserImportRequest
+	if !transport.DecodeJSON(c, &req) {
+		return
+	}
+	res, err := s.svc.Import(c.Request.Context(), req)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": res})
+}
+
+// tabs lists the thread's tabs in open order.
+func (s *server) tabs(c *gin.Context) {
+	list := s.svc.Tabs(c.Param("id"))
+	if list == nil {
+		list = []dservice.BrowserTab{}
+	}
+	c.JSON(http.StatusOK, gin.H{"data": list})
+}
+
+// newTab opens a tab, on the address given if any, and answers the state with
+// it active. The body is optional.
+func (s *server) newTab(c *gin.Context) {
+	var body struct {
+		URL string `json:"url"`
+	}
+	if c.Request.ContentLength != 0 && !transport.DecodeJSON(c, &body) {
+		return
+	}
+	if _, err := s.svc.NewTab(c.Request.Context(), c.Param("id"), body.URL); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.stateData(c, http.StatusCreated)
+}
+
+// selectTab makes a tab active and answers the state.
+func (s *server) selectTab(c *gin.Context) {
+	if _, err := s.svc.SelectTab(c.Request.Context(), c.Param("id"), c.Param("tab")); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.stateData(c, http.StatusOK)
+}
+
+func (s *server) closeTab(c *gin.Context) {
+	if err := s.svc.CloseTab(c.Param("id"), c.Param("tab")); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// stateData answers the thread's browser state, as {data}.
+func (s *server) stateData(c *gin.Context, status int) {
+	st, _ := s.svc.Status(c.Param("id"))
+	c.JSON(status, gin.H{"data": st})
+}
+
+// switchProfile moves the thread's tab to another profile and answers the
+// thread's browser state.
+func (s *server) switchProfile(c *gin.Context) {
+	var body struct {
+		Profile string `json:"profile"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	if _, err := s.svc.Profile(c.Request.Context(), c.Param("id"), body.Profile); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	st, _ := s.svc.Status(c.Param("id"))
+	c.JSON(http.StatusOK, gin.H{"data": st})
 }
 
 // pageLogins lists the saved logins for the page the thread's tab is on.

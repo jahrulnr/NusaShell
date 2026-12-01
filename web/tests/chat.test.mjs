@@ -2091,6 +2091,7 @@ test('the sidekick row says what the sidekick room is doing', () => {
   assert.equal(chat.sidekickState(null).word, '');
   assert.deepEqual(chat.sidekickState({ turnActive: true, waiting: 2 }), { word: 'Working', tone: 'accent', busy: true });
   assert.deepEqual(chat.sidekickState({ activeTurnId: 't1' }), { word: 'Working', tone: 'accent', busy: true });
+  assert.deepEqual(chat.sidekickState({ lifecycle: 'approval', turnActive: true }), { word: 'Waiting on you', tone: 'warn' });
   assert.equal(chat.sidekickState({ waiting: 2, lifecycle: 'interrupted' }).word, '2 waiting');
   assert.equal(chat.sidekickState({ lifecycle: 'interrupted' }).word, 'Stopped');
   assert.equal(chat.sidekickState({ lifecycle: 'idle' }).word, 'Idle');

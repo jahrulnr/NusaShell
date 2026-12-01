@@ -152,6 +152,8 @@ func (r *liveRoom) Annotate(_ context.Context, _ string, a appconversation.Annot
 
 func (r *liveRoom) Delete(context.Context, string) error { return nil }
 
+func (r *liveRoom) ResetSidekick(context.Context, string) error { return nil }
+
 func (r *liveRoom) DeleteAll(context.Context) (int, error) { return 0, nil }
 
 // serveRoom sends one request through Register, with the room as the reads, the

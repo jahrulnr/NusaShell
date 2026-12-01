@@ -38,6 +38,16 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	if err != nil {
 		return err
 	}
+	// A room that runs a fusion side takes the side's session options; its own
+	// picks are not applied.
+	side, hasSide, err := d.RoomSide(ctx, conv)
+	if err != nil {
+		return err
+	}
+	picks := conv.AgentOptions()
+	if hasSide {
+		picks = side.Options()
+	}
 	// The runtime calls back from its own goroutines; subscribers expect
 	// one ordered stream. Usage rides the finished event onto the room, and
 	// the agent's report on its context window rides the context event.
@@ -209,7 +219,7 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 				return d.writeThreadTranscript(tctx, conv, inputID)
 			}
 		}
-		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ExtraFolders: extra, MCPServers: servers, Options: agentOptions(agent, conv), Elicit: elicit, OnStarted: started, Origin: origin}, emit, approve)
+		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ExtraFolders: extra, MCPServers: servers, Options: agentOptions(agent, picks), Elicit: elicit, OnStarted: started, Origin: origin}, emit, approve)
 		stopLive()
 		steering.Wait()
 		if err != nil && modelNotOffered(err) {
@@ -460,11 +470,12 @@ func joinedInput(entries []steeringEntry) (entity.Message, error) {
 }
 
 // agentOptions are the session options a turn applies, in order: the
-// agent's defaults first, each room pick replacing a default at its own
-// position or appending when the agent defaults do not name it.
-func agentOptions(agent *aggregate.Agent, conv *aggregate.Conversation) valueobject.ConfigSelections {
+// agent's defaults first, each pick (the room's, or a fusion side's) replacing
+// a default at its own position or appending when the agent defaults do not
+// name it.
+func agentOptions(agent *aggregate.Agent, picks valueobject.ConfigSelections) valueobject.ConfigSelections {
 	options := slices.Clone(agent.Defaults())
-	for _, pick := range conv.AgentOptions() {
+	for _, pick := range picks {
 		if i := slices.IndexFunc(options, func(s valueobject.ConfigSelection) bool { return s.ID == pick.ID }); i >= 0 {
 			options[i].Value = pick.Value
 		} else {

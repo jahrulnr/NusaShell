@@ -80,9 +80,11 @@ func setupFusionRooms(t *testing.T, steers Steers) (*App, *fakeRooms, *fakeTurns
 	if err != nil {
 		t.Fatal(err)
 	}
-	lead, _ := valueobject.NewHarnessBinding("prov", "m1")
-	side, _ := valueobject.NewAgentBinding("codex", "gpt-x")
-	if err := f.SetPair(lead, side, ""); err != nil {
+	leadRuntime, _ := valueobject.NewHarnessBinding("prov", "m1")
+	lead, _ := valueobject.NewFusionSide(leadRuntime, "", nil)
+	sideRuntime, _ := valueobject.NewAgentBinding("codex", "gpt-x")
+	side, _ := valueobject.NewFusionSide(sideRuntime, "", nil)
+	if err := f.SetPair(lead, side); err != nil {
 		t.Fatal(err)
 	}
 	rooms.mu.Lock()

@@ -24,6 +24,12 @@ func (r *ConversationRepository) Info(ctx context.Context, convID string) (drepo
 	if err != nil {
 		return drepo.ConversationInfo{}, err
 	}
+	return infoForMeta(meta), nil
+}
+
+// infoForMeta projects one metadata record. Info and the indexed sidekick
+// lookup share it so both read the same storage contract.
+func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 	return drepo.ConversationInfo{
 		ID:             meta.ID,
 		Title:          meta.Title,
@@ -53,5 +59,5 @@ func (r *ConversationRepository) Info(ctx context.Context, convID string) (drepo
 		Terminal:       meta.Terminal,
 		CreatedAt:      meta.CreatedAt,
 		UpdatedAt:      meta.UpdatedAt,
-	}, nil
+	}
 }

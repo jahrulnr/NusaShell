@@ -52,6 +52,7 @@ import (
 	repoboss "github.com/jahrulnr/nusashell/infrastructure/repository/boss"
 	repobrowserhistory "github.com/jahrulnr/nusashell/infrastructure/repository/browserhistory"
 	repobrowserlogin "github.com/jahrulnr/nusashell/infrastructure/repository/browserlogin"
+	repobrowserprofile "github.com/jahrulnr/nusashell/infrastructure/repository/browserprofile"
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
 	repochatindex "github.com/jahrulnr/nusashell/infrastructure/repository/chatindex"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
@@ -371,9 +372,10 @@ func serve(args []string, svc system.Service) (serveErr error) {
 				"dir", profileDir)
 		}
 	}
+	profileSettings := repobrowserprofile.New(profileDir)
 	browserMgr := servicebrowser.New(servicebrowser.Options{
 		ExecPath: b.Config().Browser.Exec, InstallDir: filepath.Join(eng.storageDir, "chrome"),
-		ProfileDir: profileDir, Idle: 30 * time.Minute, Log: slog.Default(),
+		ProfileDir: profileDir, Idle: 30 * time.Minute, Settings: profileSettings, Log: slog.Default(),
 	})
 	if offer := browserMgr.InstallOffer(); offer.Missing {
 		slog.Warn("no Chrome or Chromium found; threads cannot use a browser until one is installed",
@@ -398,7 +400,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			return nil, err
 		}
 		return a.Env(), nil
-	}, repobrowserlogin.New(eng.db, b.Secrets()), recordings)
+	}, repobrowserlogin.New(eng.db, b.Secrets()), recordings, profileSettings)
 	browsers.UseAnnotations(eng.uploads, eng.picks)
 	eng.conversations.UseRecordings(recordings)
 	browsers.UseInstaller(browserMgr)

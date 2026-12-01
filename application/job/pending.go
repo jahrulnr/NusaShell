@@ -90,7 +90,8 @@ func PendingOptionPicks(ctx context.Context, d Deps, conv *aggregate.Conversatio
 // the agent may have been upgraded, deleted, or narrowed between the pick and
 // this turn — and a part that no longer holds is dropped with a notice instead
 // of failing the turn. A room whose pick is stale must still answer its owner.
-func ApplyPendingSelection(ctx context.Context, d Deps, conv *aggregate.Conversation, sel repo.PendingSelection, onEvent event.TurnEventHandler) {
+func ApplyPendingSelection(ctx context.Context, d Deps, conv *aggregate.Conversation, sel repo.PendingSelection, onEvent event.TurnEventHandler) error {
+	beforeFusion := conv.FusionID()
 	notice := func(text string) {
 		slog.Warn("pending selection dropped", "conversation", conv.ID(), "why", text)
 		if onEvent != nil {
@@ -130,13 +131,15 @@ func ApplyPendingSelection(ctx context.Context, d Deps, conv *aggregate.Conversa
 	if sel.Fusion != nil {
 		if err := conv.SetFusion(*sel.Fusion); err != nil {
 			notice("the fusion you picked is not valid: " + err.Error())
+		} else if err := ResetSidekickForFusionChange(ctx, d, conv.ID(), beforeFusion, conv.FusionID()); err != nil {
+			return apperror.New(500, "the fusion changed but its old sidekick could not be reset", err)
 		}
 	}
 	if len(sel.Options) > 0 {
 		kept, dropped, err := PendingOptionPicks(ctx, d, conv, sel.Options)
 		if err != nil {
 			notice(userReason(err))
-			return
+			return nil
 		}
 		ids := make([]string, 0, len(kept))
 		for id := range kept {
@@ -157,6 +160,7 @@ func ApplyPendingSelection(ctx context.Context, d Deps, conv *aggregate.Conversa
 			notice(dropped[id])
 		}
 	}
+	return nil
 }
 
 // effortPick reports whether an effort names a pick. The unset markers ("" and
@@ -228,7 +232,9 @@ func applyPendingSelection(ctx context.Context, d Deps, conv *aggregate.Conversa
 	if err != nil || !ok {
 		return time.Time{}, false, err
 	}
-	ApplyPendingSelection(ctx, d, conv, sel, onEvent)
+	if err := ApplyPendingSelection(ctx, d, conv, sel, onEvent); err != nil {
+		return time.Time{}, false, err
+	}
 	if d.Turns != nil {
 		d.Turns.ConsumePending(conv.ID(), sel.AcceptedAt)
 	}

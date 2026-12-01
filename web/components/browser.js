@@ -4,10 +4,11 @@
 // the button, and the panel opens by itself when a running turn starts a
 // session.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { toast, emit } from '../lib/store.js';
+import { toast, emit, askConfirm } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { isBusy, annotate, nextMarker, annotationLabel } from '../lib/chat.js';
 import { wasStable } from '../lib/socket.js';
+import { tabLabel, tabsForStrip } from '../lib/browsertabs.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, IconButton, Marker, Select } from './ui.js';
 import { openPreview } from './preview.js';
@@ -200,7 +201,7 @@ function useLiveView(convID, on, onClosed) {
         }
         const m = JSON.parse(e.data);
         if (m.type === 'hello') setV((x) => ({ ...x, viewer: m.viewer }));
-        else if (m.type === 'state') setV((x) => ({ ...x, state: { page: m.page, device: m.device, lease: m.lease, profile: m.profile, loginOffer: m.loginOffer, recording: m.recording, agentPointer: m.agentPointer } }));
+        else if (m.type === 'state') setV((x) => ({ ...x, state: { page: m.page, device: m.device, lease: m.lease, profile: m.profile, tabs: m.tabs, loginOffer: m.loginOffer, recording: m.recording, agentPointer: m.agentPointer } }));
         else if (m.type === 'refused') toast(m.message, 'error');
         else if (m.type === 'keyboard') keyboard.current(m.editable);
         else if (m.type === 'closed') { onClosed(); sock.close(); }
@@ -252,6 +253,8 @@ export function BrowserPanel({ room: r, browser: b }) {
   const [url, setUrl] = useState('');
   const [editingUrl, setEditingUrl] = useState(false);
   const [consoleOpen, setConsoleOpen] = useState(false);
+  // The profiles the picker offers, fetched once the panel shows a session.
+  const [profiles, setProfiles] = useState(null);
   const img = useRef();
   const typing = useRef();
   const lastMove = useRef(0);
@@ -271,6 +274,10 @@ export function BrowserPanel({ room: r, browser: b }) {
     if (!b.open || !b.panel || !page.url) return;
     api.pageLogins(r.id).then((res) => setLogins(res.data || []), () => setLogins([]));
   }, [page.url, st?.profile, st?.loginOffer?.id, b.open, b.panel]);
+  useEffect(() => {
+    if (!b.open || !b.panel || profiles) return;
+    api.browserProfiles().then((res) => setProfiles((res.data || []).map((p) => p.name)), () => setProfiles([]));
+  }, [b.open, b.panel]);
   live.keyboard.current = (editable) => { if (editable) typing.current?.focus(); };
   const view = useRef();
   const mark = useAnnotate(r, live.conn === 'open' && !!b.open && !!b.panel);
@@ -328,6 +335,43 @@ export function BrowserPanel({ room: r, browser: b }) {
   const end = async () => {
     try { await api.closeBrowser(r.id); b.reload(); } catch (e) { toast(errorText(e), 'error'); }
   };
+  // Tabs: the strip lists the server's tabs, or the one page when there is a
+  // single session. Closing the only tab ends the session, as End session does.
+  const tabs = tabsForStrip(st?.tabs, page);
+  const single = !st?.tabs?.length;
+  const linked = live.conn === 'open';
+  const newTab = async () => {
+    try {
+      await api.newBrowserTab(r.id);
+      setTimeout(() => document.getElementById('browser-address')?.focus(), 0);
+    } catch (e) { toast(errorText(e), 'error'); }
+  };
+  const selectTab = async (t) => {
+    if (t.active || !t.id) return;
+    try { await api.selectBrowserTab(r.id, t.id); } catch (e) { toast(errorText(e), 'error'); }
+  };
+  const closeTab = async (t) => {
+    if (single) return end();
+    try { await api.closeBrowserTab(r.id, t.id); } catch (e) { toast(errorText(e), 'error'); }
+  };
+  // Arrow keys move between tabs, as they do in a tab list.
+  const tabKeys = (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const i = tabs.findIndex((t) => t.active);
+    const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+    if (next?.id) { e.preventDefault(); selectTab(next); document.getElementById('browser-tab-' + next.id)?.focus(); }
+  };
+  // Switching profile ends every tab in this one, so more than one asks first.
+  const switchProfile = async (name) => {
+    if (name === st?.profile) return;
+    if (tabs.length > 1) {
+      const others = tabs.length - 1;
+      const yes = await askConfirm({ title: `Switch to ${name}?`, body: `Switching to ${name} closes the other ${others} tab${others === 1 ? '' : 's'}.`, confirm: 'Switch profile', danger: true });
+      if (!yes) return;
+    }
+    try { await api.switchBrowserProfile(r.id, name); } catch (e) { toast(errorText(e), 'error'); }
+  };
+  const profileOptions = [...new Set([...(profiles || []), st?.profile].filter(Boolean))].map((n) => ({ value: n, text: n }));
   const pointer = mark.on ? mark.pointer(point) : {
     onPointerDown: (e) => { if (!driving) return; e.preventDefault(); img.current.setPointerCapture(e.pointerId); typing.current?.focus({ preventScroll: true }); live.send({ type: 'down', ...point(e), button: BUTTON[e.button] || 'left', clickCount: e.detail || 1 }); },
     onPointerUp: (e) => { if (!driving) return; live.send({ type: 'up', ...point(e), button: BUTTON[e.button] || 'left', clickCount: e.detail || 1 }); },
@@ -351,19 +395,36 @@ export function BrowserPanel({ room: r, browser: b }) {
   const onPaste = (e) => { if (!driving) return; e.preventDefault(); const t = e.clipboardData.getData('text'); if (t) live.send({ type: 'text', text: t }); };
 
   return html`<div class="browser-split-view flex-1 min-h-0 flex flex-col">
-    <div class="flex items-center gap-2 h-9 px-3 border-b border-line shrink-0">
-      <div class="flex-1 min-w-0 truncate text-[12px] text-muted">${page.title || page.url || 'Browser'}</div>
-      ${st?.profile && st.profile !== 'default' && html`<span class="text-[11px] text-faint border border-line rounded px-1.5 shrink-0" title="Browser profile">${st.profile}</span>`}
-      <button type="button" aria-pressed=${consoleOpen} onClick=${() => setConsoleOpen(!consoleOpen)} title="Page console: logs, errors, and scripts"
+    <div class="flex items-center justify-end gap-2 h-9 px-3 border-b border-line shrink-0 min-w-0">
+      ${st?.profile && html`<${Select} dense label="Browser profile" deferSelection disabled=${!linked} value=${st.profile} onChange=${switchProfile}
+        class="min-w-0! w-28 shrink-0" options=${profileOptions} />`}
+      <button type="button" aria-pressed=${consoleOpen} onClick=${() => setConsoleOpen(!consoleOpen)} title="Page console: logs, errors, and scripts" aria-label="Console"
         class=${cx('h-6 px-2 rounded-md text-[12px] inline-flex items-center gap-1 hover:bg-hover shrink-0', consoleOpen ? 'text-accent' : 'text-muted hover:text-fg')}>
-        <${Icon} name="terminal" size=${12} /> Console</button>
+        <${Icon} name="terminal" size=${12} /><span class="hidden sm:inline">Console</span></button>
       <button type="button" onClick=${end} class="h-6 px-2 rounded-md text-[12px] text-muted hover:text-bad hover:bg-hover shrink-0">End session</button>
+    </div>
+    <div role="tablist" aria-label="Browser tabs" onKeyDown=${tabKeys}
+      class="browser-tabs flex items-end gap-1 px-2 pt-1.5 border-b border-line shrink-0 overflow-x-auto min-w-0">
+      ${tabs.map((t) => {
+        const label = tabLabel(t);
+        return html`<div key=${t.id || 'page'} class=${cx('group flex items-center shrink-0 max-w-[180px] h-7 rounded-t-md border border-b-0 pl-2.5 pr-1 text-[12px]',
+          t.active ? 'bg-panel border-line text-fg' : 'border-transparent text-muted hover:bg-hover')}>
+          <button type="button" id=${t.id ? 'browser-tab-' + t.id : undefined} role="tab" aria-selected=${!!t.active} tabIndex=${t.active ? 0 : -1}
+            title=${label} disabled=${!linked} onClick=${() => selectTab(t)} class="min-w-0 truncate text-left disabled:opacity-60">${label}</button>
+          ${t.active && html`<button type="button" aria-label=${'Close ' + label} title="Close this tab" disabled=${!linked} onClick=${() => closeTab(t)}
+            class="ml-1 size-5 rounded hover:bg-hover inline-flex items-center justify-center disabled:opacity-50"><${Icon} name="x" size=${11} /></button>`}
+          ${!t.active && t.id && html`<button type="button" aria-label=${'Close ' + label} title="Close this tab" disabled=${!linked} onClick=${() => closeTab(t)}
+            class="ml-1 size-5 rounded hover:bg-hover inline-flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-50"><${Icon} name="x" size=${11} /></button>`}
+        </div>`;
+      })}
+      <button type="button" aria-label="New tab" title="New tab" disabled=${!linked} onClick=${newTab}
+        class="h-7 px-2 mb-0.5 rounded-md text-[13px] text-muted hover:text-fg hover:bg-hover shrink-0 disabled:opacity-50">+</button>
     </div>
     <div class="browser-toolbar flex items-center gap-1 px-2 h-10 border-b border-line shrink-0">
       <${IconButton} icon="arrowLeft" size=${15} label="Back" disabled=${!driving} onClick=${() => live.send({ type: 'back' })} />
       <${IconButton} icon="arrowLeft" size=${15} label="Forward" class="rotate-180" disabled=${!driving} onClick=${() => live.send({ type: 'forward' })} />
       <form noValidate class="flex-1 min-w-0 flex" onSubmit=${(e) => { e.preventDefault(); navigate(url); }}>
-        <${AddressInput} value=${url} readOnly=${!driving} aria-label="Address" profile=${st?.profile}
+        <${AddressInput} id="browser-address" value=${url} readOnly=${!driving} aria-label="Address" profile=${st?.profile}
           onFocus=${() => driving && setEditingUrl(true)} onBlur=${() => setEditingUrl(false)} onInput=${setUrl}
           onGo=${(u) => { setUrl(u); navigate(u); }}
           class=${cx('w-full h-7 rounded-md bg-raised border border-line px-2 text-[12px] font-mono outline-none focus:border-accent', !driving && 'text-faint')} />

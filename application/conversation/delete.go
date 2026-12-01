@@ -20,6 +20,12 @@ import (
 // The repository delete runs under a background context: a caller who
 // abandons Delete mid-flight must not half-delete a room.
 func (app *ConversationApp) Delete(ctx context.Context, convID string) error {
+	// A lead's sidekick works for that lead alone, so it goes first: when
+	// this delete later fails or is canceled, the lead can open a fresh
+	// sidekick; the reverse order would leave a hidden room no surface names.
+	if err := app.ResetSidekick(context.WithoutCancel(ctx), convID); err != nil {
+		return err
+	}
 	app.forgetCompletions(convID)
 	app.mu.Lock()
 	delete(app.arrivals, convID)
@@ -57,7 +63,7 @@ func (app *ConversationApp) Delete(ctx context.Context, convID string) error {
 		if descriptions != nil {
 			_ = descriptions.Purge(convID)
 		}
-		return app.deleteSidekick(context.WithoutCancel(ctx), convID)
+		return nil
 	case <-ctx.Done():
 		return apperror.New(408, "delete request canceled", ctx.Err())
 	}

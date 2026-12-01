@@ -15,6 +15,7 @@ import (
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -40,6 +41,81 @@ func TestDeleteIdle(t *testing.T) {
 		t.Fatalf("room must be gone: %v", err)
 	}
 	waitWorkers(t, app, 0)
+}
+
+// A lead delete takes its sidekick first. Even when the lead's own storage
+// delete then fails, no hidden sidekick keeps running behind it; the lead can
+// open a fresh one on retry or after recovery.
+func TestDeleteLeadRemovesSidekickBeforeItsOwnDeleteFails(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	lead, err := aggregate.NewConversation("lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(t.Context(), lead); err != nil {
+		t.Fatal(err)
+	}
+	side, err := aggregate.NewConversation("side")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := side.SetSidekickOf("lead"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(t.Context(), side); err != nil {
+		t.Fatal(err)
+	}
+	wrap := &failDeleteRepo{Conversation: app.deps.Convs}
+	app.deps.Convs = wrap
+	wrap.failOn("lead")
+	if err := app.Delete(t.Context(), "lead"); err == nil {
+		t.Fatal("the lead delete should report its storage failure")
+	}
+	if _, err := app.deps.Convs.Info(t.Context(), "side"); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("sidekick still exists after failed lead delete: %v", err)
+	}
+	if _, err := app.deps.Convs.Info(t.Context(), "lead"); err != nil {
+		t.Fatalf("lead should survive its failed delete: %v", err)
+	}
+}
+
+// A sidekick whose lead is already gone is not hidden as an implementation
+// detail: the list surfaces the orphan so the owner can delete it.
+func TestListShowsOrphanedSidekick(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	lead, err := aggregate.NewConversation("lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(t.Context(), lead); err != nil {
+		t.Fatal(err)
+	}
+	side, err := aggregate.NewConversation("side")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := side.SetSidekickOf("lead"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(t.Context(), side); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Delete(t.Context(), "lead"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := app.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range rows {
+		if row.ID == "side" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("orphaned sidekick hidden from list: %+v", rows)
+	}
 }
 
 // Delete on a nonexistent room is an honest 404 — and the worker spawned

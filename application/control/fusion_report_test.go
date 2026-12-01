@@ -1,0 +1,203 @@
+package appcontrol
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+)
+
+// sidekickRoom is the id of the sidekick room the lead's first handoff opened.
+func sidekickRoom(t *testing.T, rooms *fakeRooms) string {
+	t.Helper()
+	rooms.mu.Lock()
+	defer rooms.mu.Unlock()
+	for _, i := range rooms.infos {
+		if i.SidekickOf == "c_self" {
+			return i.ID
+		}
+	}
+	t.Fatal("no sidekick room")
+	return ""
+}
+
+// roomLen is how many messages a room holds.
+func roomLen(rooms *fakeRooms, convID string) int {
+	rooms.mu.Lock()
+	defer rooms.mu.Unlock()
+	return len(rooms.msgs[convID])
+}
+
+// injectReply appends a sidekick reply to its room, with the parts an ACP agent
+// records, or with none for an API reply.
+func injectReply(rooms *fakeRooms, convID, content string, parts ...entity.MessagePart) {
+	m, _ := entity.NewMessage(enum.RoleAssistant, content)
+	if len(parts) > 0 {
+		m.SetParts(parts)
+	}
+	rooms.mu.Lock()
+	rooms.msgs[convID] = append(rooms.msgs[convID], m)
+	rooms.mu.Unlock()
+}
+
+// The report of an ACP-style turn is its closing text, even when the turn's
+// progress narration alone is longer than the report limit.
+func TestHandoffReportIsTheClosingTextOfAnACPReply(t *testing.T) {
+	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	side := sidekickRoom(t, rooms)
+	progress := strings.Repeat("Now the next step of the work, in detail. ", 20)
+	var parts []entity.MessagePart
+	for i := 0; i < 20; i++ {
+		parts = append(parts, entity.MessagePart{Kind: entity.MessagePartText, Text: progress})
+		parts = append(parts, entity.MessagePart{Kind: entity.MessagePartToolCall, ToolCallID: "c" + string(rune('a'+i))})
+	}
+	parts = append(parts, entity.MessagePart{Kind: entity.MessagePartText, Text: "FINAL"})
+	injectReply(rooms, side, progress+"…", parts...)
+	if total := len(progress) * 20; total <= maxHandoffReport {
+		t.Fatalf("fixture too short: %d", total)
+	}
+	out, err := app.SidekickWait(t.Context(), "c_self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["report"] != "FINAL" || out["status"] != "completed" || out["reportCut"] != nil {
+		t.Fatalf("report = %q (status %v, reportCut %v), want FINAL", out["report"], out["status"], out["reportCut"])
+	}
+	if seq, ok := out["reportSeq"].(int); !ok || seq != roomLen(rooms, side)-1 {
+		t.Fatalf("reportSeq = %v, want the reply's seq %d", out["reportSeq"], roomLen(rooms, side)-1)
+	}
+}
+
+// An API-style turn is several replies, the last without tool calls: the report
+// is the last reply that has text.
+func TestHandoffReportIsTheLastAPIReply(t *testing.T) {
+	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	side := sidekickRoom(t, rooms)
+	injectReply(rooms, side, "Let me check the file.")
+	injectReply(rooms, side, "Checked: all tests pass.")
+	out, err := app.SidekickWait(t.Context(), "c_self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["report"] != "Checked: all tests pass." || out["reportSeq"] != roomLen(rooms, side)-1 {
+		t.Fatalf("report = %v seq %v", out["report"], out["reportSeq"])
+	}
+}
+
+// A report longer than the limit is cut, and the answer names the reply to read
+// whole.
+func TestLongHandoffReportIsCutAndNamesItsSeq(t *testing.T) {
+	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	side := sidekickRoom(t, rooms)
+	long := strings.Repeat("x", maxHandoffReport+500)
+	injectReply(rooms, side, long, entity.MessagePart{Kind: entity.MessagePartText, Text: long})
+	out, err := app.SidekickWait(t.Context(), "c_self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["reportCut"] != true || len([]rune(out["report"].(string))) > maxHandoffReport+1 {
+		t.Fatalf("reportCut %v, report %d runes", out["reportCut"], len([]rune(out["report"].(string))))
+	}
+	next, _ := out["next"].(string)
+	if !strings.Contains(next, "read it whole") || !strings.Contains(next, side) {
+		t.Fatalf("next = %q", next)
+	}
+}
+
+// wait false returns as soon as the brief is delivered; sidekick_wait then
+// returns the report of that handoff.
+func TestAsyncHandoffReturnsRunningThenWaitReturnsTheReport(t *testing.T) {
+	app, _, turns := setupFusion(t, &fakeSteers{})
+	wait := false
+	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "add the endpoint", Wait: &wait})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	if out["status"] != "running" || out["delivery"] != "opened" || out["runtime"] != "agent codex · model gpt-x" {
+		t.Fatalf("async answer = %v", out)
+	}
+	if out["report"] != nil {
+		t.Fatalf("an async answer carries no report: %v", out)
+	}
+	if !strings.Contains(out["next"].(string), "sidekick_wait") {
+		t.Fatalf("next = %v", out["next"])
+	}
+	waited, err := app.SidekickWait(t.Context(), "c_self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if waited["status"] != "completed" || !strings.Contains(waited["report"].(string), "add the endpoint") || waited["runtime"] != "agent codex · model gpt-x" {
+		t.Fatalf("waited = %v", waited)
+	}
+}
+
+// sidekick_wait while the sidekick still works blocks until it finishes.
+func TestSidekickWaitBlocksUntilTheSidekickFinishes(t *testing.T) {
+	app, _, turns := setupFusion(t, &fakeSteers{})
+	gate := make(chan struct{})
+	turns.mu.Lock()
+	turns.gate = gate
+	turns.mu.Unlock()
+	wait := false
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "slow brief", Wait: &wait}); err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	done := make(chan map[string]any, 1)
+	go func() {
+		out, err := app.SidekickWait(t.Context(), "c_self")
+		if err != nil {
+			t.Error(err)
+		}
+		done <- out
+	}()
+	select {
+	case out := <-done:
+		t.Fatalf("sidekick_wait returned while the sidekick works: %v", out)
+	case <-time.After(700 * time.Millisecond):
+	}
+	close(gate)
+	select {
+	case out := <-done:
+		if out["status"] != "completed" || !strings.Contains(out["report"].(string), "slow brief") {
+			t.Fatalf("waited = %v", out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("sidekick_wait did not return after the sidekick finished")
+	}
+}
+
+// Every sidekick answer names the runtime the fusion launched the sidekick with.
+func TestSidekickResultsNameTheRuntime(t *testing.T) {
+	app, _, turns := setupFusion(t, &fakeSteers{})
+	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	if out["runtime"] != "agent codex · model gpt-x" {
+		t.Fatalf("runtime = %v", out["runtime"])
+	}
+	stop, err := app.SidekickStop(t.Context(), "c_self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stop["runtime"] != "agent codex · model gpt-x" {
+		t.Fatalf("stop runtime = %v", stop["runtime"])
+	}
+}

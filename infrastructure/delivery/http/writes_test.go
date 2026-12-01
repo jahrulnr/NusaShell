@@ -33,6 +33,7 @@ type fakeConvWrites struct {
 	last    appconversation.Annotation // the latest Annotate call
 	renamed map[string]string
 	deleted []string
+	resets  []string
 	purged  bool  // DeleteAll ran
 	ctxErr  error // ctx state observed inside the job call
 	parked  bool  // the annotation parked a pick for the next turn
@@ -54,6 +55,12 @@ func (f *fakeConvWrites) Annotate(_ context.Context, id string, a appconversatio
 func (f *fakeConvWrites) Delete(ctx context.Context, id string) error {
 	f.ctxErr = ctx.Err()
 	f.deleted = append(f.deleted, id)
+	return f.err
+}
+
+func (f *fakeConvWrites) ResetSidekick(ctx context.Context, id string) error {
+	f.ctxErr = ctx.Err()
+	f.resets = append(f.resets, id)
 	return f.err
 }
 
@@ -296,6 +303,32 @@ func TestDeleteConversationIs204AndRunsUnderJobsCtx(t *testing.T) {
 	}
 	if rec.Body.Len() != 0 {
 		t.Fatalf("204 must have no body, got %q", rec.Body.String())
+	}
+}
+
+func TestResetConversationSidekickIs204AndRunsUnderJobsCtx(t *testing.T) {
+	fcw := &fakeConvWrites{}
+	h := newTestHandler(t, Deps{
+		Conversations:      &fakeConversations{},
+		ConversationWrites: fcw,
+		Jobs:               context.Background(),
+	})
+
+	req := httptest.NewRequest("DELETE", "http://"+testAuthority+"/api/conversations/c_1/sidekick", nil)
+	req.Header.Set("Origin", "http://"+testAuthority)
+	deadCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rec := httptest.NewRecorder()
+	(*h).ServeHTTP(rec, req.WithContext(deadCtx))
+
+	if rec.Code != 204 {
+		t.Fatalf("want 204, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(fcw.resets) != 1 || fcw.resets[0] != "c_1" {
+		t.Fatalf("reset did not reach use case: %v", fcw.resets)
+	}
+	if fcw.ctxErr != nil {
+		t.Fatalf("abandoned request canceled an accepted reset: %v", fcw.ctxErr)
 	}
 }
 

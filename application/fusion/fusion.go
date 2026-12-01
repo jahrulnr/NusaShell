@@ -27,50 +27,59 @@ type App struct {
 // New wires the use case.
 func New(store drepo.Fusion) *App { return &App{store: store, now: time.Now} }
 
-// Side is one runtime of a pair: an agent (agentId, with the model it
-// reports in modelId) or a provider route (providerId + modelId).
+// Side is one side of a pair: its runtime — an agent (agentId, with the model
+// it reports in modelId) or a provider route (providerId + modelId) — and how
+// it runs there: a reasoning effort on a provider side, session options on an
+// agent side. The fusion owns these settings; every turn of the side runs
+// with them.
 type Side struct {
-	AgentID    string `json:"agentId,omitempty"`
-	ProviderID string `json:"providerId,omitempty"`
-	ModelID    string `json:"modelId,omitempty"`
+	AgentID    string                        `json:"agentId,omitempty"`
+	ProviderID string                        `json:"providerId,omitempty"`
+	ModelID    string                        `json:"modelId,omitempty"`
+	Effort     string                        `json:"effort,omitempty"`
+	Options    []valueobject.ConfigSelection `json:"options,omitempty"`
 }
 
 // View is the fusion projection.
 type View struct {
-	ID             string    `json:"id"`
-	Name           string    `json:"name"`
-	Description    string    `json:"description"`
-	Lead           Side      `json:"lead"`
-	Sidekick       Side      `json:"sidekick"`
-	SidekickEffort string    `json:"sidekickEffort,omitempty"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Lead        Side      `json:"lead"`
+	Sidekick    Side      `json:"sidekick"`
+	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
-func side(b valueobject.RuntimeBinding) Side {
+func side(s valueobject.FusionSide) Side {
+	b := s.Binding()
+	out := Side{}
 	if b.Kind() == enum.RuntimeAgent {
-		return Side{AgentID: b.AgentID(), ModelID: b.AgentModel()}
+		out.AgentID, out.ModelID, out.Options = b.AgentID(), b.AgentModel(), s.Options()
+	} else {
+		out.ProviderID, out.ModelID, out.Effort = b.ProviderID(), b.ModelID(), string(s.Effort())
 	}
-	return Side{ProviderID: b.ProviderID(), ModelID: b.ModelID()}
+	return out
 }
 
 func view(f *aggregate.Fusion) View {
 	return View{ID: f.ID(), Name: f.Name(), Description: f.Description(), Lead: side(f.Lead()), Sidekick: side(f.Sidekick()),
-		SidekickEffort: string(f.SidekickEffort()), UpdatedAt: f.UpdatedAt()}
+		UpdatedAt: f.UpdatedAt()}
 }
 
 // Input is a whole fusion as the editor submits it.
 type Input struct {
-	Name           string `json:"name"`
-	Description    string `json:"description"`
-	Lead           Side   `json:"lead"`
-	Sidekick       Side   `json:"sidekick"`
-	SidekickEffort string `json:"sidekickEffort"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Lead        Side   `json:"lead"`
+	Sidekick    Side   `json:"sidekick"`
 	// UpdatedAt is the version the edit was based on; a stored fusion that
 	// moved since is refused with 409. Zero skips the check.
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-func (s Side) binding(which string) (valueobject.RuntimeBinding, error) {
+// runtime is the side's runtime from its fields; the zero binding when none is
+// named.
+func (s Side) runtime(which string) (valueobject.RuntimeBinding, error) {
 	agentID, providerID, modelID := strings.TrimSpace(s.AgentID), strings.TrimSpace(s.ProviderID), strings.TrimSpace(s.ModelID)
 	switch {
 	case agentID != "" && providerID != "":
@@ -83,22 +92,34 @@ func (s Side) binding(which string) (valueobject.RuntimeBinding, error) {
 	return valueobject.RuntimeBinding{}, nil
 }
 
+// fusionSide is the side as the fusion stores it, checked by the domain.
+func (s Side) fusionSide(which string) (valueobject.FusionSide, error) {
+	b, err := s.runtime(which)
+	if err != nil {
+		return valueobject.FusionSide{}, err
+	}
+	if b.IsZero() {
+		return valueobject.FusionSide{}, errors.New("a fusion needs a " + which + ": an agent or a provider model")
+	}
+	effort, ok := enum.ParseEffort(s.Effort)
+	if !ok && s.Effort != "" {
+		return valueobject.FusionSide{}, errors.New("the " + which + " effort is not a known reasoning effort")
+	}
+	return valueobject.NewFusionSide(b, effort, s.Options)
+}
+
 // apply writes every field of in onto f, refusing the whole edit on the
 // first invalid one.
 func apply(f *aggregate.Fusion, in Input) error {
-	lead, err := in.Lead.binding("lead")
+	lead, err := in.Lead.fusionSide("lead")
 	if err != nil {
 		return apperror.New(400, err.Error(), err)
 	}
-	sidekick, err := in.Sidekick.binding("sidekick")
+	sidekick, err := in.Sidekick.fusionSide("sidekick")
 	if err != nil {
 		return apperror.New(400, err.Error(), err)
 	}
-	effort, ok := enum.ParseEffort(in.SidekickEffort)
-	if !ok && in.SidekickEffort != "" {
-		return apperror.New(400, "sidekickEffort is not a known reasoning effort", nil)
-	}
-	if err := errors.Join(f.Rename(in.Name), f.SetDescription(in.Description), f.SetPair(lead, sidekick, effort)); err != nil {
+	if err := errors.Join(f.Rename(in.Name), f.SetDescription(in.Description), f.SetPair(lead, sidekick)); err != nil {
 		return apperror.New(400, err.Error(), err)
 	}
 	return nil

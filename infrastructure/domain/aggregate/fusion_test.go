@@ -16,28 +16,45 @@ func TestFusionNeedsBothSides(t *testing.T) {
 	}
 	agent, _ := valueobject.NewAgentBinding("claude", "")
 	model, _ := valueobject.NewHarnessBinding("prov", "m1")
-	if err := f.SetPair(valueobject.RuntimeBinding{}, model, ""); err == nil {
+	side := func(b valueobject.RuntimeBinding) valueobject.FusionSide {
+		s, err := valueobject.NewFusionSide(b, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if err := f.SetPair(valueobject.FusionSide{}, side(model)); err == nil {
 		t.Fatal("a fusion without a lead was accepted")
 	}
-	if err := f.SetPair(agent, valueobject.RuntimeBinding{}, ""); err == nil {
+	if err := f.SetPair(side(agent), valueobject.FusionSide{}); err == nil {
 		t.Fatal("a fusion without a sidekick was accepted")
 	}
 	for _, pair := range [][2]valueobject.RuntimeBinding{{agent, agent}, {agent, model}, {model, agent}, {model, model}} {
-		if err := f.SetPair(pair[0], pair[1], ""); err != nil {
+		if err := f.SetPair(side(pair[0]), side(pair[1])); err != nil {
 			t.Fatalf("%s lead with %s sidekick refused: %v", pair[0].Kind(), pair[1].Kind(), err)
 		}
 	}
 }
 
-func TestFusionEffortRidesAProviderSidekickOnly(t *testing.T) {
+// Each side keeps the settings the owner set on it: the fusion owns them.
+func TestFusionSidesKeepTheirOwnSettings(t *testing.T) {
 	f, _ := NewFusion("", "Pair", time.Now())
 	agent, _ := valueobject.NewAgentBinding("claude", "")
 	model, _ := valueobject.NewHarnessBinding("prov", "m1")
-	if err := f.SetPair(model, agent, enum.Effort("high")); err == nil {
-		t.Fatal("an agent sidekick took a reasoning effort")
+	lead, err := valueobject.NewFusionSide(model, enum.Effort("low"), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := f.SetPair(agent, model, enum.Effort("high")); err != nil || f.SidekickEffort() != "high" {
-		t.Fatalf("provider sidekick effort = %q, %v", f.SidekickEffort(), err)
+	options := valueobject.ConfigSelections{{ID: "mode", Value: "bypassPermissions"}}
+	sidekick, err := valueobject.NewFusionSide(agent, "", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetPair(lead, sidekick); err != nil {
+		t.Fatal(err)
+	}
+	if f.Lead().Effort() != "low" || f.Sidekick().Effort() != "" || len(f.Sidekick().Options()) != 1 {
+		t.Fatalf("lead %+v, sidekick %+v", f.Lead(), f.Sidekick())
 	}
 }
 

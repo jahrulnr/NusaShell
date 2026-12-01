@@ -42,6 +42,9 @@ type Writer interface {
 	// as "done".
 	Annotate(ctx context.Context, id string, a appconversation.Annotation) (parked bool, err error)
 	Delete(ctx context.Context, id string) error
+	// ResetSidekick deletes the sidekick of the lead id; the next handoff
+	// opens a fresh one. A lead without one is already reset.
+	ResetSidekick(ctx context.Context, leadID string) error
 	// DeleteAll removes every conversation and purges the artifacts only
 	// threads own (uploads, picks, recordings, views); it answers with
 	// the deleted count, or a partial count plus error.
@@ -173,6 +176,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	if d.Writes != nil {
 		api.DELETE("/conversations", s.deleteAll)
 		api.DELETE("/conversations/:id", s.delete)
+		api.DELETE("/conversations/:id/sidekick", s.resetSidekick)
 		// Rename answers with a fresh projection — a writes-only
 		// composition has no read surface to build it from, so the route
 		// stays unregistered rather than panic inside the handler.

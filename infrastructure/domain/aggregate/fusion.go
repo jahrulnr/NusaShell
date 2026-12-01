@@ -6,7 +6,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -29,13 +28,10 @@ type Fusion struct {
 	id          string
 	name        string
 	description string
-	lead        valueobject.RuntimeBinding
-	sidekick    valueobject.RuntimeBinding
-	// sidekickEffort rides a provider sidekick only; unset = the model's
-	// configured effort.
-	sidekickEffort enum.Effort
-	createdAt      time.Time
-	updatedAt      time.Time
+	lead        valueobject.FusionSide
+	sidekick    valueobject.FusionSide
+	createdAt   time.Time
+	updatedAt   time.Time
 }
 
 // NewFusion builds a fusion; an empty id mints one.
@@ -74,23 +70,18 @@ func (f *Fusion) SetDescription(d string) error {
 	return nil
 }
 
-// SetPair sets the lead and the sidekick. Both are required: a fusion with
-// one side is a plain thread. A reasoning effort rides a provider sidekick
-// only — an agent carries its own among its session options.
-func (f *Fusion) SetPair(lead, sidekick valueobject.RuntimeBinding, sidekickEffort enum.Effort) error {
-	if lead.IsZero() {
+// SetPair sets the lead and the sidekick, each with the runtime it runs on and
+// how it runs there. Both are required: a fusion with one side is a plain
+// thread. The sides' options are the fusion's: every turn of either side runs
+// with them, whatever its room picked.
+func (f *Fusion) SetPair(lead, sidekick valueobject.FusionSide) error {
+	if lead.Binding().IsZero() {
 		return errors.New("a fusion needs a lead: an agent or a provider model")
 	}
-	if sidekick.IsZero() {
+	if sidekick.Binding().IsZero() {
 		return errors.New("a fusion needs a sidekick: an agent or a provider model")
 	}
-	if sidekickEffort.IsUnset() {
-		sidekickEffort = ""
-	}
-	if sidekickEffort != "" && sidekick.Kind() == enum.RuntimeAgent {
-		return errors.New("an agent sidekick takes no reasoning effort; it keeps its own session options")
-	}
-	f.lead, f.sidekick, f.sidekickEffort = lead, sidekick, sidekickEffort
+	f.lead, f.sidekick = lead, sidekick
 	return nil
 }
 
@@ -100,11 +91,10 @@ func (f *Fusion) Touch(now time.Time) { f.updatedAt = now }
 // Restore sets the stored timestamps on hydration.
 func (f *Fusion) Restore(created, updated time.Time) { f.createdAt, f.updatedAt = created, updated }
 
-func (f Fusion) ID() string                           { return f.id }
-func (f Fusion) Name() string                         { return f.name }
-func (f Fusion) Description() string                  { return f.description }
-func (f Fusion) Lead() valueobject.RuntimeBinding     { return f.lead }
-func (f Fusion) Sidekick() valueobject.RuntimeBinding { return f.sidekick }
-func (f Fusion) SidekickEffort() enum.Effort          { return f.sidekickEffort }
-func (f Fusion) CreatedAt() time.Time                 { return f.createdAt }
-func (f Fusion) UpdatedAt() time.Time                 { return f.updatedAt }
+func (f Fusion) ID() string                       { return f.id }
+func (f Fusion) Name() string                     { return f.name }
+func (f Fusion) Description() string              { return f.description }
+func (f Fusion) Lead() valueobject.FusionSide     { return f.lead }
+func (f Fusion) Sidekick() valueobject.FusionSide { return f.sidekick }
+func (f Fusion) CreatedAt() time.Time             { return f.createdAt }
+func (f Fusion) UpdatedAt() time.Time             { return f.updatedAt }

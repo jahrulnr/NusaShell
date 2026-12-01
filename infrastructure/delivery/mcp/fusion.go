@@ -31,12 +31,15 @@ func Fusion(app *appcontrol.App) Catalog {
 				status completed, failed, or stopped with its report. While you wait you spend nothing and cannot act —
 				that is the point; do not check on the sidekick's work. The wait ends early with status "running" when new
 				input reaches you (answer it, then call sidekick_wait — or sidekick to redirect the work) or when the
-				sidekick needs the owner's permission (tell the owner, then call sidekick_wait). Calling this while the sidekick is still working folds your
+				sidekick needs the owner's permission (tell the owner, then call sidekick_wait). With wait false the call
+				returns status "running" as soon as the brief is delivered, so you can do independent work meanwhile; then
+				call sidekick_wait for the report. Calling this while the sidekick is still working folds your
 				message into that work as an update, never a second sidekick. The message is the brief: goal, settled plan
 				and exact interfaces, files not to touch, runtime state, verification commands with what counts as
 				passing, edge cases, and the evidence to return.`),
 				InputSchema: schema(map[string]any{
 					"message": str("The brief, or an update to the running one"),
+					"wait":    flag("false returns as soon as the brief is delivered, so you can do independent work meanwhile; then call sidekick_wait. Default true."),
 				}, "message")},
 			{Name: wait, Description: oneLine(`Wait again for the report of the sidekick's current handoff, after a wait
 				ended early for new input or a permission. Waits until the sidekick finishes, with no time limit, and

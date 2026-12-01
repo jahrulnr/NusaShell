@@ -119,7 +119,16 @@ func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo,
 	if err != nil {
 		return nil, err
 	}
-	rows = slices.DeleteFunc(rows, func(r drepo.ConversationInfo) bool { return r.SidekickOf != "" })
+	roomExists := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		roomExists[r.ID] = true
+	}
+	rows = slices.DeleteFunc(rows, func(r drepo.ConversationInfo) bool {
+		// A sidekick whose lead still exists is an implementation detail of
+		// that lead. One whose lead is gone is an orphan: hiding it would make
+		// a failed cascade invisible, so it surfaces as an ordinary row.
+		return r.SidekickOf != "" && roomExists[r.SidekickOf]
+	})
 	if err := app.decorateBindingHealth(ctx, deps, rows); err != nil {
 		return nil, err
 	}
@@ -350,7 +359,7 @@ func (app *ConversationApp) withFusion(ctx context.Context, a Annotation) (Annot
 	if err != nil {
 		return a, err
 	}
-	lead := f.Lead()
+	lead := f.Lead().Binding()
 	if err := appjob.BindRuntime(ctx, deps, scratch, lead); err != nil {
 		return a, err
 	}

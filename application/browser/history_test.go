@@ -16,15 +16,23 @@ type historyBrowser struct {
 }
 
 func (b *historyBrowser) OnLoad(fn func(dservice.BrowserLoaded)) { b.onLoad = fn }
-func (b *historyBrowser) Profiles() []string                     { return []string{"default", "work"} }
+func (b *historyBrowser) Profiles() []dservice.BrowserProfile {
+	return []dservice.BrowserProfile{{Name: "default"}, {Name: "work"}}
+}
 
 type memHistory struct {
 	recorded []string
 	searched []string
+	deleted  []string
 }
 
 func (h *memHistory) Record(_ context.Context, profile, url, title string, _ time.Time) error {
 	h.recorded = append(h.recorded, profile+" "+url+" "+title)
+	return nil
+}
+
+func (h *memHistory) DeleteProfile(_ context.Context, profile string) error {
+	h.deleted = append(h.deleted, profile)
 	return nil
 }
 

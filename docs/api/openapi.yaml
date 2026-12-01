@@ -531,6 +531,27 @@ paths:
         "500": { $ref: "#/components/responses/Internal" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
+  /api/conversations/{conversationId}/sidekick:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    delete:
+      operationId: resetConversationSidekick
+      tags: [conversations]
+      summary: Reset a fusion lead's sidekick
+      description: |
+        Deletes the lead's persistent sidekick thread and its context. The
+        next handoff opens a fresh sidekick on the fusion the lead runs then.
+        A lead whose first handoff has not opened one is already reset.
+        Requires a same-origin `Origin` header.
+      responses:
+        "204": { description: Sidekick reset. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
   /api/conversations/{conversationId}/messages:
     parameters:
       - $ref: "#/components/parameters/ConversationId"
@@ -3755,23 +3776,231 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
 
-  /api/browser/profiles:
+  /api/conversations/{conversationId}/browser/tabs:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, minLength: 1 } }
     get:
-      operationId: listBrowserProfiles
+      operationId: listConversationBrowserTabs
       tags: [browser]
-      summary: Named browser profiles
-      description: Profiles keep their own logins across threads and restarts, under `browser/` in the data folder.
+      summary: The thread's browser tabs
+      description: "The tabs in open order, the active one flagged. A thread holds at most 10 tabs in its profile; a page's popup is a tab too, attached after the browser opened it: its first request can leave before the opener's header rules, routes, and scripts reach it. Empty when no browser runs."
       responses:
         "200":
-          description: Profile names.
+          description: The tabs.
           content:
             application/json:
               schema:
                 type: object
                 required: [data]
                 properties:
-                  data: { type: array, items: { type: string } }
+                  data: { type: array, items: { $ref: "#/components/schemas/BrowserTab" } }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    post:
+      operationId: newConversationBrowserTab
+      tags: [browser]
+      summary: Open a tab
+      description: Opens a tab in the active tab's profile, carrying its device, routes, and scripts (the default profile when no browser runs). It becomes active and loads the address when one is given.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                url: { type: string, description: "An http or https address; a bare host gets https://." }
+      responses:
+        "201":
+          description: The thread's browser state, with the new tab active.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/BrowserState" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/conversations/{conversationId}/browser/tabs/{tab}/active:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: tab, in: path, required: true, schema: { type: string, minLength: 1 } }
+    put:
+      operationId: selectConversationBrowserTab
+      tags: [browser]
+      summary: Make a tab active
+      description: The live view and the browser tools move to the tab. A viewer that watched the previous tab follows this one.
+      responses:
+        "200":
+          description: The thread's browser state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/BrowserState" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/conversations/{conversationId}/browser/tabs/{tab}:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: tab, in: path, required: true, schema: { type: string, minLength: 1 } }
+    delete:
+      operationId: closeConversationBrowserTab
+      tags: [browser]
+      summary: Close a tab
+      description: The most recently active remaining tab becomes active. Closing the last tab ends the thread's browser. Closing the tab a recording runs on ends that recording's events.
+      responses:
+        "204": { description: Closed. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/browser/profiles:
+    get:
+      operationId: listBrowserProfiles
+      tags: [browser]
+      summary: Browser profiles with their settings
+      description: The default profile first, then every named profile folder (one with Chrome data or stored settings). Profiles keep their own cookies and logins across threads and restarts, under `browser/` in the data folder. `running` says the profile's browser is up; `tabs` counts the threads' tabs open in it.
+      responses:
+        "200":
+          description: The profiles.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/BrowserProfile" } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/browser/profiles/{name}:
+    parameters:
+      - { name: name, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 32, pattern: "^[a-z0-9][a-z0-9_-]{0,31}$" } }
+    put:
+      operationId: saveBrowserProfile
+      tags: [browser]
+      summary: Replace a profile's settings
+      description: The whole settings object is replaced. The import record (`source`) is kept from the stored settings and cannot be set here. The settings apply when the profile's browser next starts; a running browser keeps its launch flags until the profile is restarted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BrowserProfileSettings" }
+      responses:
+        "200":
+          description: The profile as listed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/BrowserProfile" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    delete:
+      operationId: deleteBrowserProfile
+      tags: [browser]
+      summary: Delete a profile
+      description: Stops its browser, removes its folder (cookies, storage, and settings), forgets its saved logins, and purges its address-bar history. The default profile cannot be deleted.
+      responses:
+        "204": { description: Deleted. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/browser/profiles/{name}/restart:
+    parameters:
+      - { name: name, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: restartBrowserProfile
+      tags: [browser]
+      summary: Restart a profile's browser
+      description: Closes the tabs open in the profile and stops its browser gracefully, so the next use starts it with the current settings. Nothing running is a no-op.
+      responses:
+        "204": { description: Restarted. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/browser/import-sources:
+    get:
+      operationId: listBrowserImportSources
+      tags: [browser]
+      summary: Browser profiles on this host that can be imported
+      description: The Chromium-family profiles (Chrome, Chrome Beta, Chromium, Brave, Edge, Vivaldi, Opera) and Firefox profiles with cookies, sorted by browser then label. The data folder of NusaShell itself is never listed.
+      responses:
+        "200":
+          description: The sources.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/BrowserImportSource" } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/browser/imports:
+    post:
+      operationId: importBrowserProfile
+      tags: [browser]
+      summary: Create or replace a profile from another browser's profile
+      description: A Chromium profile is copied as files (caches and sessions left out) and opens as the profile's Default. A Firefox profile contributes its cookies only, set into the profile by Chrome. Replacing clears the profile first, keeping its settings. The profile's browser is restarted before the copy. Import sources inside the NusaShell profile folder are refused.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BrowserImportRequest" }
+      responses:
+        "200":
+          description: The imported profile and what came across.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/BrowserImportResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/conversations/{conversationId}/browser/profile:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    put:
+      operationId: switchConversationBrowserProfile
+      tags: [browser]
+      summary: Move the thread's tab to another profile
+      description: The page reloads in the profile at the same address and device; the previous tab ends. Answers the browser state, as the status read does.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [profile]
+              properties:
+                profile: { type: string, description: A profile name, or empty for the default one. }
+      responses:
+        "200":
+          description: The thread's browser state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/BrowserState" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/browser/logins:
     get:
@@ -4985,11 +5214,16 @@ components:
       additionalProperties: false
     FusionSide:
       type: object
-      description: One side of a fusion — an ACP agent (`agentId`, with `modelId` the agent's model) or a provider model (`providerId` and `modelId`), never both.
+      description: One side of a fusion — an ACP agent (`agentId`, with `modelId` the agent's model) or a provider model (`providerId` and `modelId`), never both. The side runs every turn with its own settings — the fusion owns them, and the rooms that run it ignore their own picks — so a provider side takes an `effort` and an agent side takes its session `options`.
       properties:
         agentId: { type: string }
         providerId: { type: string }
         modelId: { type: string }
+        effort: { type: string, enum: ["", default, none, minimal, low, medium, high, xhigh, max], description: Provider-model sides only (`400` on an agent side). Empty is the model's configured effort. }
+        options:
+          type: array
+          description: Agent sides only (`400` on a provider side). The agent's session options as {id, value} in apply order, each replacing the agent's default at its position. Options the agent does not offer are refused by the agent when the turn starts.
+          items: { $ref: "#/components/schemas/ConfigSelection" }
       additionalProperties: false
     Fusion:
       type: object
@@ -5000,7 +5234,6 @@ components:
         description: { type: string, maxLength: 160 }
         lead: { $ref: "#/components/schemas/FusionSide" }
         sidekick: { $ref: "#/components/schemas/FusionSide" }
-        sidekickEffort: { type: string, description: The reasoning effort a provider-model sidekick runs; absent for its configured effort, and always absent for an agent sidekick. }
         updatedAt: { type: string, format: date-time, description: The version a rewrite is based on. }
       additionalProperties: false
     FusionInput:
@@ -5011,7 +5244,6 @@ components:
         description: { type: string, maxLength: 160 }
         lead: { $ref: "#/components/schemas/FusionSide" }
         sidekick: { $ref: "#/components/schemas/FusionSide" }
-        sidekickEffort: { type: string, enum: ["", default, none, minimal, low, medium, high, xhigh, max], description: Only with a provider-model sidekick (`400` on an agent sidekick). }
         updatedAt: { type: string, format: date-time, description: The version the edit was based on; a fusion that moved since is `409`. Omit to skip the check. }
       additionalProperties: false
     OwnerProfile:
@@ -6720,6 +6952,104 @@ components:
           properties:
             controller: { type: string, description: The viewer that took over. }
             agentLock: { type: boolean }
+        profile: { type: string }
+    BrowserHeaderOp:
+      type: object
+      description: One header change. `set` replaces every header of the name, `add` appends to it (Cookie joins with `; `, others with `, `, or creates it), `remove` drops it. Names match case-insensitively.
+      required: [op, name]
+      properties:
+        op: { type: string, enum: [set, add, remove] }
+        name: { type: string, description: An RFC 7230 token. }
+        value: { type: string, maxLength: 8192, description: Ignored by remove. No line breaks. }
+        response: { type: boolean, description: Changes the response headers instead of the request's. }
+    BrowserHeaderRule:
+      description: A profile's standing header change, applied to every request whose URL matches `pattern` (a URL glob, or every URL when empty).
+      allOf:
+        - { $ref: "#/components/schemas/BrowserHeaderOp" }
+        - type: object
+          properties:
+            pattern: { type: string, maxLength: 4096, description: "URL glob: ** spans /, * stops at /, ? is one character." }
+            disabled: { type: boolean }
+    BrowserProfileSource:
+      type: object
+      description: Where an imported profile came from. Set by an import only.
+      required: [kind, browser, userDataDir, importedAt]
+      properties:
+        kind: { type: string, enum: [chromium, firefox] }
+        browser: { type: string, description: "chrome, chrome-beta, chromium, brave, edge, vivaldi, opera, firefox, or custom" }
+        userDataDir: { type: string }
+        profile: { type: string, description: "The Chromium profile folder, such as Default or Profile 1." }
+        importedAt: { type: string, format: date-time }
+    BrowserProfileSettings:
+      type: object
+      description: How one browser profile launches and presents itself. Its browser is started with these on the next use.
+      properties:
+        exec: { type: string, description: The browser binary for this profile; empty uses browser.exec or the one found on the host. }
+        window: { type: boolean, description: A visible window instead of headless. Needs a display on Linux. }
+        userAgent: { type: string, maxLength: 1024, description: Empty keeps the browser's own user agent with HeadlessChrome replaced by Chrome. }
+        locale: { type: string, description: BCP 47, such as id-ID. }
+        timezone: { type: string, description: IANA, such as Asia/Jakarta. }
+        proxy: { type: string, maxLength: 1024, description: The proxy server, as --proxy-server takes it. }
+        extensions: { type: array, items: { type: string }, description: Absolute paths of unpacked extensions. }
+        args: { type: array, items: { type: string }, description: Extra Chrome switches, each --name or --name=value. The switches NusaShell owns (remote debugging, user data, profile, headless, extensions, proxy, lang) are refused. }
+        headers: { type: array, maxItems: 64, items: { $ref: "#/components/schemas/BrowserHeaderRule" } }
+        source: { $ref: "#/components/schemas/BrowserProfileSource" }
+    BrowserProfile:
+      type: object
+      required: [name, settings, running, tabs]
+      properties:
+        name: { type: string }
+        settings: { $ref: "#/components/schemas/BrowserProfileSettings" }
+        running: { type: boolean, description: The profile's browser process is up. }
+        tabs: { type: integer, minimum: 0, description: Threads' tabs open in the profile. }
+    BrowserImportSource:
+      type: object
+      required: [kind, browser, label, userDataDir, running]
+      properties:
+        kind: { type: string, enum: [chromium, firefox] }
+        browser: { type: string }
+        label: { type: string, description: "Human name, such as Brave — Work (a@b.c)." }
+        userDataDir: { type: string }
+        profile: { type: string }
+        exec: { type: string, description: That browser's binary when found on this host. }
+        running: { type: boolean, description: The source browser has the profile open; an import still takes a snapshot. }
+    BrowserImportRequest:
+      type: object
+      required: [name, kind, userDataDir]
+      properties:
+        name: { type: string, description: The NusaShell profile to create, or to replace with replace. }
+        kind: { type: string, enum: [chromium, firefox] }
+        browser: { type: string, description: The source browser's key; empty is a custom folder. }
+        userDataDir: { type: string, description: Absolute. The Chromium "User Data" folder, or the Firefox profile folder. }
+        profile: { type: string, description: "Chromium only: the profile folder, Default when empty." }
+        exec: { type: string, description: "Chromium only: the binary to pair with the copy; empty detects it from browser." }
+        replace: { type: boolean }
+    BrowserImportResult:
+      type: object
+      required: [profile]
+      properties:
+        profile: { $ref: "#/components/schemas/BrowserProfile" }
+        copiedBytes: { type: integer, description: "Chromium: bytes copied." }
+        cookies: { type: integer, description: "Firefox: cookies set." }
+        skipped: { type: integer, description: "Firefox: expired, container, partitioned, or rejected cookies." }
+        warnings: { type: array, items: { type: string } }
+    BrowserTab:
+      type: object
+      required: [id, url, title, active]
+      properties:
+        id: { type: string, description: "t1, t2, … — unique within the thread while its browser runs." }
+        url: { type: string }
+        title: { type: string }
+        active: { type: boolean, description: "The tab the browser tools and the live view act on." }
+    BrowserState:
+      type: object
+      description: The thread's open browser, as the status read reports it.
+      required: [page, device, lease, profile]
+      properties:
+        tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "The thread's tabs, on the active tab's state only, and only when there is more than one." }
+        page: { type: object, properties: { url: { type: string }, title: { type: string }, width: { type: integer }, height: { type: integer } } }
+        device: { type: object, description: preset, width, height, dpr, mobile, touch, and userAgent when set. }
+        lease: { type: object, properties: { controller: { type: string }, agentLock: { type: boolean } } }
         profile: { type: string }
     BrowserLogin:
       type: object

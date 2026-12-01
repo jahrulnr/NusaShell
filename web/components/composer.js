@@ -5,7 +5,7 @@
 // busy, queues — except an agent Yield path, whose words wait for tools
 // then the next prompt, not the ordinary queue. Stop is always its own control.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { useStore, emit, toast } from '../lib/store.js';
+import { useStore, emit, toast, askConfirm } from '../lib/store.js';
 import { submit, cancel, isBusy, roomBusy, canSteer, selection, retryCommand, dismissCommand, recallSteer, removeQueued, restoreQueued, resumeQueue, attachFiles, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, sidekickState } from '../lib/chat.js';
 import { api, errorText } from '../lib/api.js';
 import { ownNote } from '../lib/queued.js';
@@ -106,6 +106,26 @@ function SidekickRow({ room }) {
   const side = room.sidekick;
   const state = sidekickState(side);
   const name = side?.label ? '@' + side.label : '';
+  const [resetting, setResetting] = useState(false);
+  const reset = async () => {
+    if (resetting) return;
+    if (!await askConfirm({
+      title: 'Reset the sidekick?',
+      body: 'Its thread and context are deleted. The next handoff opens a fresh sidekick.',
+      confirm: 'Reset', danger: true,
+    })) return;
+    setResetting(true);
+    try {
+      await api.resetSidekick(room.id);
+      room.sidekick = null;
+      if (room.info) room.info.sidekickId = '';
+      emit();
+    } catch (err) {
+      toast('Could not reset the sidekick: ' + errorText(err), 'error');
+    } finally {
+      setResetting(false);
+    }
+  };
   return html`<div data-tray-row="sidekick" class="flex items-center gap-2 min-w-0">
     ${state.busy ? html`<${Spinner} size=${14} />` : html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`}
     <span class="shrink-0">Sidekick</span>
@@ -114,6 +134,8 @@ function SidekickRow({ room }) {
     ${state.word && html`<span class=${cx('text-xs shrink-0', TONE[state.tone])}>${state.word}</span>`}
     <a href=${'#/c/' + encodeURIComponent(id)} title="Open the sidekick's thread — what it was handed and what it did"
       class="text-xs text-muted hover:text-fg px-1.5 h-6 inline-flex items-center rounded hover:bg-hover shrink-0">Open</a>
+    <button type="button" disabled=${resetting} title="Delete this sidekick's context; the next handoff starts fresh" onClick=${reset}
+      class="text-xs text-muted hover:text-fg disabled:opacity-50 px-1.5 h-6 inline-flex items-center rounded hover:bg-hover shrink-0">${resetting ? 'Resetting…' : 'Reset'}</button>
   </div>`;
 }
 

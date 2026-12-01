@@ -21,13 +21,13 @@ const waiting = (id) => JSON.stringify({ conversationId: id });
 
 test('a loaded room reads by its label or its title, not by the tail of its id', () => {
   assert.deepEqual(toolRoom('conversation_wait', waiting(WAIT), '', book({ [WAIT]: { label: 'jackal', title: 'Builder' } })).names,
-    [{ label: 'jackal', title: 'Builder', short: '' }]);
+    [{ id: WAIT, label: 'jackal', title: 'Builder', short: '' }]);
   assert.deepEqual(toolRoom('conversation_wait', waiting(WAIT), '', book({ [WAIT]: { title: 'Planner' } })).names,
-    [{ label: '', title: 'Planner', short: '' }]);
+    [{ id: WAIT, label: '', title: 'Planner', short: '' }]);
 });
 
 test('a room the client has not loaded stays a handle: the last six characters of its id', () => {
-  assert.deepEqual(toolRoom('conversation_wait', waiting(WAIT), '', book({})).names, [{ label: '', title: '', short: '@MYZ3CO' }]);
+  assert.deepEqual(toolRoom('conversation_wait', waiting(WAIT), '', book({})).names, [{ id: WAIT, label: '', title: '', short: '@MYZ3CO' }]);
 });
 
 test('a loaded room reads the same while its call runs and after its answer lands', () => {
@@ -35,14 +35,14 @@ test('a loaded room reads the same while its call runs and after its answer land
   const running = toolRoom('conversation_wait', waiting(WAIT), '', known).names;
   // the answer names the room differently: the loaded name still reads
   const landed = toolRoom('conversation_wait', waiting(WAIT), JSON.stringify({ thread: { id: WAIT, label: 'jackal-old', title: 'Old' } }), known).names;
-  assert.deepEqual(running, [{ label: 'jackal', title: 'Builder', short: '' }]);
+  assert.deepEqual(running, [{ id: WAIT, label: 'jackal', title: 'Builder', short: '' }]);
   assert.deepEqual(landed, running, 'the name does not move when the answer arrives');
 });
 
 test('an answer names a room the client has not loaded, and only that row changes', () => {
   assert.equal(toolRoom('conversation_wait', waiting(WAIT), '', book({})).names[0].short, '@MYZ3CO');
   assert.deepEqual(toolRoom('conversation_wait', waiting(WAIT), JSON.stringify({ thread: { id: WAIT, label: 'otter', title: '' } }), book({})).names,
-    [{ label: 'otter', title: '', short: '' }]);
+    [{ id: WAIT, label: 'otter', title: '', short: '' }]);
 });
 
 test('two ids that share their last six characters read apart', () => {

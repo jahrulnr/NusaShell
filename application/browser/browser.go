@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -34,6 +35,7 @@ type App struct {
 	picks      drepo.Picks
 	installer  dservice.BrowserInstaller
 	history    drepo.BrowserHistory
+	profiles   drepo.BrowserProfiles
 
 	mu      sync.Mutex
 	live    map[string]drepo.RecordingWriter // thread → its live recording
@@ -42,9 +44,10 @@ type App struct {
 }
 
 // New wires the use case. secrets may be nil (references are refused);
-// logins and recordings may be nil (no vault, no recordings).
-func New(b dservice.Browser, secrets Secrets, logins drepo.BrowserLogin, recordings drepo.Recordings) *App {
-	a := &App{browser: b, secrets: secrets, logins: logins, recordings: recordings, masks: map[string]map[string]string{},
+// logins and recordings may be nil (no vault, no recordings); profiles may be
+// nil (no stored profile settings).
+func New(b dservice.Browser, secrets Secrets, logins drepo.BrowserLogin, recordings drepo.Recordings, profiles drepo.BrowserProfiles) *App {
+	a := &App{browser: b, secrets: secrets, logins: logins, recordings: recordings, profiles: profiles, masks: map[string]map[string]string{},
 		pending: map[string]*pendingLogin{}, live: map[string]drepo.RecordingWriter{}}
 	if b != nil {
 		b.OnLogin(a.CaptureLogin)
@@ -598,9 +601,6 @@ func (a *App) Profile(ctx context.Context, convID, profile string) (Result, erro
 	return done(s, "profile: "+s.Profile())
 }
 
-// Profiles lists the browser profiles.
-func (a *App) Profiles() []string { return a.browser.Profiles() }
-
 // Lock takes (on) or releases the input lease for the agent: while held,
 // viewers watch but cannot drive, until one takes over.
 func (a *App) Lock(ctx context.Context, convID string, on bool) (Result, error) {
@@ -751,17 +751,60 @@ func (a *App) Status(convID string) (dservice.BrowserState, bool) {
 	return s.State(), true
 }
 
-// Watch streams the thread's live browser view and hands back the drive
-// bound to that very session, so viewer input reaches the tab the watcher
-// sees. It needs a running session; watching never starts one.
+// Watch streams the thread's live browser view. The stream follows the active
+// tab: when the tab it watches stops being active, the stream moves to the
+// tab that is active now, and its first frame redraws the viewer. The drive
+// acts on the tab being watched at the time of the input. It needs a running
+// session; watching never starts one.
 func (a *App) Watch(ctx context.Context, convID string) (<-chan dservice.BrowserFrame, ViewerDrive, error) {
 	s, ok := a.browser.Session(convID)
 	if !ok {
 		return nil, nil, apperror.NewNotFoundError("browser session", nil)
 	}
-	return s.Watch(ctx), func(ctx context.Context, viewer string, in Input) (bool, error) {
-		return a.drive(ctx, convID, s, viewer, in)
+	cur := &atomic.Pointer[watchedTab]{}
+	cur.Store(&watchedTab{s})
+	out := make(chan dservice.BrowserFrame, watchBuffer)
+	go a.followTabs(ctx, convID, cur, out)
+	return out, func(ctx context.Context, viewer string, in Input) (bool, error) {
+		return a.drive(ctx, convID, cur.Load().s, viewer, in)
 	}, nil
+}
+
+// watchBuffer is how many frames a viewer's stream queues.
+const watchBuffer = 8
+
+// watchedTab is the session a viewer's stream follows, behind an atomic pointer.
+type watchedTab struct{ s dservice.BrowserSession }
+
+// followTabs forwards the frames of the tab being watched. When that tab's
+// stream ends while the viewer is still there, it asks for the thread's active
+// tab and continues with it; the stream ends when the viewer leaves or the
+// thread has no browser.
+func (a *App) followTabs(ctx context.Context, convID string, cur *atomic.Pointer[watchedTab], out chan<- dservice.BrowserFrame) {
+	defer close(out)
+	for {
+		for f := range cur.Load().s.Watch(ctx) {
+			select {
+			case out <- f:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		next, ok := a.browser.Session(convID)
+		if !ok {
+			return
+		}
+		// The viewer driving the tab keeps driving the next one: the switch is
+		// not a takeover they must repeat.
+		prev := cur.Load().s
+		if controller := prev.Lease().Controller; controller != "" {
+			next.Takeover(controller)
+		}
+		cur.Store(&watchedTab{next})
+	}
 }
 
 // Close ends the thread's browser session, finishing its recording, and

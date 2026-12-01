@@ -250,7 +250,42 @@ func (m Message) BindingFallback() (valueobject.BindingFallbackNotice, bool) {
 	}
 	return *m.bindingFallback, true
 }
-func (m Message) Parts() []MessagePart               { return m.parts }
+func (m Message) Parts() []MessagePart { return m.parts }
+
+// Closing is the text a message ends with: its text parts after the last part
+// that is not text or reasoning, joined with a blank line. Those boundary parts
+// are a tool call, a plan, an approval, an elicitation, a steer (input folded
+// into the turn), and a media file; reasoning is never a boundary and never
+// counts as closing text. A message with no parts closes with its whole
+// content. A message whose last boundary has no text after it closes with its
+// last non-empty text part, so a turn that ended on a tool call still answers
+// what it last said.
+func (m Message) Closing() string {
+	if len(m.parts) == 0 {
+		return m.content
+	}
+	start := 0
+	for i, p := range m.parts {
+		if p.Kind != MessagePartText && p.Kind != MessagePartReasoning {
+			start = i + 1
+		}
+	}
+	var tail []string
+	for _, p := range m.parts[start:] {
+		if p.Kind == MessagePartText && strings.TrimSpace(p.Text) != "" {
+			tail = append(tail, p.Text)
+		}
+	}
+	if len(tail) > 0 {
+		return strings.TrimSpace(strings.Join(tail, "\n\n"))
+	}
+	for i := len(m.parts) - 1; i >= 0; i-- {
+		if p := m.parts[i]; p.Kind == MessagePartText && strings.TrimSpace(p.Text) != "" {
+			return strings.TrimSpace(p.Text)
+		}
+	}
+	return ""
+}
 func (m Message) ToolCalls() []ToolCall              { return m.toolCalls }
 func (m Message) OptionalContent() map[string]string { return m.optionalContent }
 

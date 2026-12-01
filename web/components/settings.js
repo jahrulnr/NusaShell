@@ -19,6 +19,7 @@ import { Memory } from './memory.js';
 import { Skills } from './skills.js';
 import { WebSearch } from './websearch.js';
 import { McpServers, BrowserSetup, BrowserLogins } from './mcp.js';
+import { BrowserProfiles } from './browserprofiles.js';
 import { Models } from './models.js';
 import { Fusions } from './fusions.js';
 import { Personas } from './personas.js';
@@ -900,6 +901,7 @@ function Tools() {
     <${McpServers} onChanged=${() => setTimeout(load, 1500)} />
     <${ControlActivity} />
     <${BrowserSetup} />
+    <${BrowserProfiles} />
     <${BrowserLogins} />
     <${SectionTitle} title="Tools" desc="What the model can call in a new thread. Tool input and output show up in the transcript." />
     ${t.status === 'loading' && html`<div class="skeleton h-64 rounded-xl"></div>`}

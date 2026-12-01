@@ -63,14 +63,20 @@ func (d Deps) fusionRole(ctx context.Context, conv *aggregate.Conversation) (str
 	if conv.FusionID() == "" || d.Fusions == nil {
 		return "", nil
 	}
-	f, err := d.Fusions.Get(ctx, conv.FusionID())
-	if apperror.As(err).StatusCode() == apperror.StatusNotFound {
-		return "", conv.SetFusion("")
-	}
+	f, _, err := d.roomFusion(ctx, conv)
 	if err != nil {
 		return "", err
 	}
-	return strings.NewReplacer("{{FUSION}}", f.Name(), "{{SIDEKICK}}", bindingName(f.Sidekick())).Replace(prompt.SystemPrompt("fusion-lead")), nil
+	if f == nil {
+		// Leaving because the fusion itself is gone is still leaving it:
+		// the sidekick's context belongs to that fusion and must not keep
+		// running invisibly while the lead falls back to its own picks.
+		if err := ResetSidekickForFusionChange(ctx, d, conv.ID(), conv.FusionID(), ""); err != nil {
+			return "", err
+		}
+		return "", conv.SetFusion("")
+	}
+	return strings.NewReplacer("{{FUSION}}", f.Name(), "{{SIDEKICK}}", bindingName(f.Sidekick().Binding())).Replace(prompt.SystemPrompt("fusion-lead")), nil
 }
 
 // bindingName describes a runtime to the model on the other side of a pair.
