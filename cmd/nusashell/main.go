@@ -109,7 +109,7 @@ func main() {
 			return
 		case "serve":
 			if len(args) > 1 && admin.IsServeAdmin(args[1]) {
-				os.Exit(admin.ServeAdmin(args[1:], os.Stdout, os.Stderr, system.New()))
+				os.Exit(admin.ServeAdmin(args[1:], os.Stdin, os.Stdout, os.Stderr, system.New()))
 			}
 			if err := serve(args[1:], system.New()); err != nil {
 				fmt.Fprintln(os.Stderr, admin.CLIName+":", err)

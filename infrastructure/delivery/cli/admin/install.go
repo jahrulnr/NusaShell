@@ -15,10 +15,11 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
+	"golang.org/x/term"
 )
 
 const serveAdminUsage = `Usage: ` + CLIName + ` serve [--port N]
-       ` + CLIName + ` serve install [--no-service] [--linger]
+       ` + CLIName + ` serve install [--no-service] [--linger] [--no-migrate]
        ` + CLIName + ` serve start|stop|status
 
 The serve family owns the WebUI: run it in the foreground, install it
@@ -33,6 +34,7 @@ update are one command. ` + CLIName + ` uninstall reverses both.
 Flags (install):
   --no-service   copy the CLI only
   --linger       keep the service running after logout (where supported)
+  --no-migrate   skip the NusaMation migration offer
 `
 
 const uninstallUsage = `Usage: ` + CLIName + ` uninstall
@@ -56,11 +58,12 @@ func IsServeAdmin(arg string) bool {
 // and registers the WebUI service with the host manager. --no-service
 // stops after the copy. A missing or unsupported manager still leaves
 // the CLI installed.
-func serveInstall(args []string, stdout, stderr io.Writer, svc system.Service) int {
+func serveInstall(args []string, stdin *os.File, stdout, stderr io.Writer, svc system.Service) int {
 	fs := flag.NewFlagSet("serve install", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	noService := fs.Bool("no-service", false, "copy the CLI only")
 	linger := fs.Bool("linger", false, "keep the user service running after logout")
+	noMigrate := fs.Bool("no-migrate", false, "skip the NusaMation migration offer")
 	fs.Usage = func() { fmt.Fprint(stderr, serveAdminUsage) }
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -103,6 +106,17 @@ func serveInstall(args []string, stdout, stderr io.Writer, svc system.Service) i
 	}
 	if err := installShortcut(localWebURL(configPath)); err != nil {
 		fmt.Fprintf(stderr, "%s: %s\n", CLIName, err)
+	}
+	// The migration offer runs before any service registration: the
+	// migration needs the exclusive storage lease, and a running WebUI
+	// holds it.
+	if !*noMigrate {
+		interactive := stdin != nil && term.IsTerminal(int(stdin.Fd()))
+		var in io.Reader
+		if stdin != nil {
+			in = stdin
+		}
+		offerNusaMationMigration(in, interactive, stdout, stderr, configPath)
 	}
 	if *noService {
 		if *linger {
@@ -162,7 +176,7 @@ func Uninstall(args []string, stdout, stderr io.Writer, svc system.Service) int 
 }
 
 // ServeAdmin handles `nusashell serve install|start|stop|status`.
-func ServeAdmin(args []string, stdout, stderr io.Writer, svc system.Service) int {
+func ServeAdmin(args []string, stdin *os.File, stdout, stderr io.Writer, svc system.Service) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, serveAdminUsage)
 		return 2
@@ -172,7 +186,7 @@ func ServeAdmin(args []string, stdout, stderr io.Writer, svc system.Service) int
 		fmt.Fprint(stdout, serveAdminUsage)
 		return 0
 	case "install":
-		return serveInstall(args[1:], stdout, stderr, svc)
+		return serveInstall(args[1:], stdin, stdout, stderr, svc)
 	case "start", "stop", "status":
 		if len(args) != 1 {
 			fmt.Fprint(stderr, serveAdminUsage)

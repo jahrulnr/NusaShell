@@ -97,6 +97,12 @@ func ValidateBundle(receipt Receipt, idMap IDMap, ledger []LedgerEntry) error {
 		}
 	}
 	for _, surface := range AllSurfaces() {
+		// Derived surfaces have no ledger lines of their own: secrets live
+		// inside owner objects, messages inside room files, labels inside
+		// room metadata.
+		if surface == SurfaceSecrets || surface == SurfaceMessages || surface == SurfaceLabels {
+			continue
+		}
 		if committed[surface] != receipt.Surfaces[surface].Counts.Imported {
 			return fmt.Errorf("%w: receipt imported count for %s", ErrStateConflict, surface)
 		}

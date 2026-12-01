@@ -4,8 +4,10 @@ package migration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	domain "github.com/jahrulnr/nusashell/infrastructure/domain/migration"
 )
@@ -187,35 +189,353 @@ func (a *App) runWithLease(ctx context.Context, request Request, selection domai
 		if inspection.Receipt.Status != domain.ReceiptComplete && inspection.Receipt.Status != domain.ReceiptPartial {
 			return Report{}, fmt.Errorf("%w: verify requires complete or partial receipt", domain.ErrStateConflict)
 		}
-		for _, surface := range selection.Effective {
-			if inspection.Receipt.Surfaces[surface].Counts.Imported != 0 {
-				return Report{}, withMessage(domain.ErrMigrationIncomplete, "slice 1 validates receipt/source identity only; target-object verification arrives with the writer. No target data was changed.")
-			}
+		verify, err := a.targets.VerifyRun(ctx, lease.Path())
+		if err != nil {
+			return Report{}, err
 		}
-		status := domain.VerifyPass
-		result := "verified complete"
-		if inspection.Receipt.Status == domain.ReceiptPartial || report.ExitCode == 3 {
-			status = domain.VerifyPartial
-			result = "verified partial"
-		}
-		report.Verify = domain.VerifyResult{Status: status, Checks: []domain.VerifyCheck{
+		checks := []domain.VerifyCheck{
 			{Surface: "migration", Name: "target identity", Status: domain.CheckPass, Expected: inspection.Receipt.Target.Identity.Path + "|" + inspection.Receipt.Target.Identity.Volume + "|" + inspection.Receipt.Target.Identity.File, Actual: lease.Identity().Path + "|" + lease.Identity().Volume + "|" + lease.Identity().File},
 			{Surface: "source", Name: "fingerprint", Status: domain.CheckPass, Expected: inspection.Receipt.Source.Fingerprint.DBSHA256, Actual: snapshot.Fingerprint.DBSHA256},
 			{Surface: "migration", Name: "selection", Status: domain.CheckPass, Expected: domain.JoinSurfaces(inspection.Receipt.Selection.Effective), Actual: domain.JoinSurfaces(selection.Effective)},
 			{Surface: "migration", Name: "plan digest", Status: domain.CheckPass, Expected: inspection.Receipt.PlanDigest, Actual: snapshot.PlanDigest},
-		}}
-		report.Result = result
+		}
+		verify.Checks = append(checks, verify.Checks...)
+		report.Verify = verify
+		if verify.Status == domain.VerifyFail {
+			return Report{}, withMessage(domain.ErrVerifyFailed, "verification failed: target data does not match the migration receipt, ID map, and ledger. No repair was attempted and no target data was changed.")
+		}
+		report.Result = "verified complete"
+		if inspection.Receipt.Status == domain.ReceiptPartial || report.ExitCode == 3 {
+			report.Result = "verified partial"
+		}
 		report.ExitCode = 0
 		return report, nil
 	default:
-		if inspection.Receipt != nil && inspection.Receipt.Status == domain.ReceiptComplete && inspection.Receipt.ImportedTotal() == 0 && inspection.Marker == nil {
+		if inspection.Receipt != nil && inspection.Receipt.Status == domain.ReceiptComplete && inspection.Marker == nil {
+			verify, err := a.targets.VerifyRun(ctx, lease.Path())
+			if err != nil {
+				return Report{}, err
+			}
+			report.Verify = verify
+			if verify.Status == domain.VerifyFail {
+				return Report{}, withMessage(domain.ErrVerifyFailed, "verification failed: target data does not match the migration receipt, ID map, and ledger. No repair was attempted and no target data was changed.")
+			}
+			report.Surfaces = inspection.Receipt.Surfaces
 			report.Result = "idempotent no-op"
 			report.NoOp = true
 			report.ExitCode = 0
 			return report, nil
 		}
-		return Report{}, withMessage(domain.ErrMigrationIncomplete, "mutating NusaMation migration is disabled until BL-36 exposes validated marker closure; preflight passed and no marker, receipt, ID map, ledger, or target object was written.")
+		return a.runImport(ctx, selection, sourceRoot, lease, resolved, snapshot, report)
 	}
+}
+
+// runImport is the mutating lifecycle phase: every surface's source records
+// are read before the first target write (a source refusal leaves no marker),
+// then StartRun, per-surface import in contract order, and FinishRun compose
+// one durable receipt/marker lifecycle. It is separate from runWithLease
+// because the admission half and the mutating half have independent failure
+// contracts.
+func (a *App) runImport(ctx context.Context, selection domain.Selection, sourceRoot string, lease domain.MigrationLease, resolved domain.TargetConfig, snapshot domain.SourceSnapshot, report Report) (Report, error) {
+	type loadedSurface struct {
+		payload domain.SurfacePayload
+		issues  []domain.Issue
+	}
+	loaded := map[domain.SurfaceID]loadedSurface{}
+	for _, surface := range selection.Effective {
+		switch surface {
+		case domain.SurfaceProjects:
+			records, issues, err := a.sources.Projects(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{Projects: records}, issues: issues}
+		case domain.SurfaceAgents:
+			records, issues, err := a.sources.Agents(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{Agents: records}, issues: issues}
+		case domain.SurfaceMCP:
+			records, issues, err := a.sources.MCPServers(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{MCPServers: records}, issues: issues}
+		case domain.SurfaceWorkspace:
+			records, issues, err := a.sources.WorkspaceFiles(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{Workspace: records}, issues: issues}
+		case domain.SurfaceUploads:
+			records, issues, err := a.sources.Uploads(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{Uploads: records}, issues: issues}
+		case domain.SurfaceConversations:
+			records, issues, err := a.sources.Conversations(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			// Messages are read with their rooms before the first target
+			// write: a room and its tail are one atomic object, and a source
+			// refusal must still arrive before any marker exists.
+			for i := range records {
+				messages, messageIssues, err := a.sources.ConversationMessages(ctx, sourceRoot, records[i].Source)
+				if err != nil {
+					return Report{}, err
+				}
+				records[i].Messages = messages
+				issues = append(issues, messageIssues...)
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{Conversations: records}, issues: issues}
+		case domain.SurfaceSettings:
+			records, issues, err := a.sources.Settings(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{Settings: records}, issues: issues}
+		case domain.SurfaceAutomations:
+			records, issues, err := a.sources.Automations(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{Automations: records}, issues: issues}
+		case domain.SurfaceAutomationRuns:
+			records, issues, err := a.sources.AutomationRuns(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{AutomationRuns: records}, issues: issues}
+		case domain.SurfaceApprovalRules:
+			records, issues, err := a.sources.ApprovalRules(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{ApprovalRules: records}, issues: issues}
+		case domain.SurfaceChannelLinks:
+			records, issues, err := a.sources.ChannelLinks(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{ChannelLinks: records}, issues: issues}
+		case domain.SurfaceChannelHistory:
+			records, issues, err := a.sources.ChatHistory(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{ChannelHistory: records}, issues: issues}
+		case domain.SurfaceBrowserHistory:
+			records, issues, err := a.sources.BrowserHistory(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{BrowserHistory: records}, issues: issues}
+		case domain.SurfaceBrowserLogins:
+			records, issues, err := a.sources.BrowserLogins(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{BrowserLogins: records}, issues: issues}
+		case domain.SurfaceBrowserRecordings:
+			records, issues, err := a.sources.BrowserRecordings(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{BrowserRecordings: records}, issues: issues}
+		}
+	}
+	// Attachments join: uploads name their owning message by source id; the
+	// writer resolves target upload ids at build time.
+	if conversationsStep, ok := loaded[domain.SurfaceConversations]; ok {
+		if uploadsStep, ok := loaded[domain.SurfaceUploads]; ok {
+			byMessage := map[string][]domain.UploadRecord{}
+			for _, upload := range uploadsStep.payload.Uploads {
+				if upload.Message != nil && len(upload.Message.IDParts) > 1 {
+					byMessage[upload.Message.IDParts[1]] = append(byMessage[upload.Message.IDParts[1]], upload)
+				}
+			}
+			for i := range conversationsStep.payload.Conversations {
+				for j := range conversationsStep.payload.Conversations[i].Messages {
+					messageID := conversationsStep.payload.Conversations[i].Messages[j].Source.IDParts[len(conversationsStep.payload.Conversations[i].Messages[j].Source.IDParts)-1]
+					conversationsStep.payload.Conversations[i].Messages[j].Attachments = byMessage[messageID]
+				}
+			}
+			loaded[domain.SurfaceConversations] = conversationsStep
+		}
+	}
+	runStart := domain.RunStart{
+		Source: domain.SourceDescriptor{
+			Kind:          domain.SourceKind,
+			Root:          sourceRoot,
+			SchemaVersion: snapshot.SchemaVersion,
+			Fingerprint:   snapshot.Fingerprint,
+		},
+		Target: domain.TargetDescriptor{
+			Identity:       lease.Identity(),
+			StorageRoot:    lease.Path(),
+			WorkspaceRoot:  resolved.WorkspaceRoot,
+			WorkspaceChild: resolved.WorkspaceChild,
+		},
+		Selection:     selection,
+		PlanDigest:    snapshot.PlanDigest,
+		Fingerprint:   snapshot.Fingerprint,
+		SchemaVersion: snapshot.SchemaVersion,
+		Lease:         lease,
+	}
+	if _, err := a.targets.StartRun(ctx, runStart); err != nil {
+		return Report{}, err
+	}
+
+	outcomes := map[domain.SurfaceID]domain.SurfaceOutcome{}
+	unimplemented := map[domain.SurfaceID]bool{}
+	var importErr error
+	// Import order follows the selection with one dependency exception:
+	// uploads are imported ahead of conversations because message attachments
+	// reference committed upload ids. Derived surfaces never import.
+	importStep := func(surface domain.SurfaceID) bool {
+		if _, done := outcomes[surface]; done || unimplemented[surface] {
+			return true
+		}
+		step, ok := loaded[surface]
+		if !ok {
+			unimplemented[surface] = true
+			return true
+		}
+		outcome, err := a.targets.ImportSurface(ctx, domain.SurfaceInput{Surface: surface, Payload: step.payload})
+		if err != nil {
+			if errors.Is(err, domain.ErrMigrationIncomplete) {
+				unimplemented[surface] = true
+				return true
+			}
+			importErr = err
+			return false
+		}
+		outcomes[surface] = outcome
+		return true
+	}
+	for _, surface := range selection.Effective {
+		if surface == domain.SurfaceConversations {
+			if !importStep(domain.SurfaceUploads) {
+				break
+			}
+		}
+		if surface == domain.SurfaceSecrets || surface == domain.SurfaceMessages || surface == domain.SurfaceLabels {
+			continue
+		}
+		if !importStep(surface) {
+			break
+		}
+	}
+
+	results := domain.NewSurfaceResults()
+	for _, surface := range domain.ExcludedSurfaces() {
+		results[surface] = domain.SurfaceResult{State: domain.SurfaceExcluded, Counts: snapshot.Counts[surface], Issues: []domain.Issue{}}
+	}
+	var secretsImported int64
+	derivedCounts := map[domain.SurfaceID]domain.Counts{}
+	for _, outcome := range outcomes {
+		secretsImported += outcome.Secrets
+		for surface, counts := range outcome.Derived {
+			existing := derivedCounts[surface]
+			existing.Source += counts.Source
+			existing.Imported += counts.Imported
+			existing.Blocked += counts.Blocked
+			existing.Failed += counts.Failed
+			existing.Unsupported += counts.Unsupported
+			derivedCounts[surface] = existing
+		}
+	}
+	// Derived surfaces ride along with their owner: when conversations is
+	// imported, messages and labels are composed whether or not the selection
+	// names them, because they have no independent import step.
+	compose := append([]domain.SurfaceID(nil), selection.Effective...)
+	if slices.Contains(selection.Effective, domain.SurfaceConversations) {
+		for _, derived := range []domain.SurfaceID{domain.SurfaceMessages, domain.SurfaceLabels} {
+			if !slices.Contains(compose, derived) {
+				compose = append(compose, derived)
+			}
+		}
+	}
+	for _, surface := range compose {
+		counts := snapshot.Counts[surface]
+		issues := []domain.Issue{}
+		state := domain.SurfaceComplete
+		switch {
+		case surface == domain.SurfaceSecrets:
+			counts.Imported = secretsImported
+			counts.Skipped = 0
+			if counts.Imported != counts.Source {
+				state = domain.SurfacePartial
+			}
+		case surface == domain.SurfaceMessages || surface == domain.SurfaceLabels:
+			// Derived surfaces: counts come from the conversations outcome,
+			// with the snapshot keeping the source authority.
+			if derived, ok := derivedCounts[surface]; ok {
+				// The snapshot only counts surfaces in the effective
+				// selection, so a derived surface's authority is the owning
+				// import itself: the writer counts what the source rows
+				// actually carried.
+				counts.Source = derived.Source
+				counts.Imported = derived.Imported
+				counts.Blocked = derived.Blocked
+				counts.Failed = derived.Failed
+				if surface == domain.SurfaceLabels {
+					counts.Unsupported = derived.Unsupported
+				}
+			} else {
+				counts.Imported = 0
+				counts.Skipped = counts.Source
+			}
+			if counts.Imported != counts.Source || counts.Blocked > 0 || counts.Unsupported > 0 {
+				state = domain.SurfacePartial
+			}
+		case unimplemented[surface]:
+			counts.Imported = 0
+			counts.Skipped = counts.Source
+			state = domain.SurfacePartial
+			issues = []domain.Issue{{Code: "SURFACE_NOT_IMPLEMENTED", Message: "surface import is not implemented in this migration slice; the surface was skipped without target writes.", Retryable: false}}
+		default:
+			outcome := outcomes[surface]
+			counts.Imported = outcome.Counts.Imported
+			counts.Skipped = outcome.Counts.Skipped
+			counts.Failed = outcome.Counts.Failed
+			issues = append(issues, loaded[surface].issues...)
+			issues = append(issues, outcome.Issues...)
+		}
+		if counts.Unsupported > 0 || counts.Failed > 0 || counts.Blocked > 0 {
+			state = domain.SurfacePartial
+		}
+		results[surface] = domain.SurfaceResult{State: state, Counts: counts, Issues: issues}
+	}
+
+	if importErr != nil {
+		// Fatal failure: best-effort failed receipt, marker stays for resume.
+		_ = a.targets.FinishRun(ctx, domain.RunOutcome{Status: domain.ReceiptFailed, Surfaces: results, Warnings: []string{}})
+		return Report{}, importErr
+	}
+
+	status := domain.ReceiptComplete
+	for _, surface := range compose {
+		result := results[surface]
+		if result.State != domain.SurfaceComplete || result.Counts.Unsupported != 0 || result.Counts.Failed != 0 || result.Counts.Blocked != 0 {
+			status = domain.ReceiptPartial
+		}
+	}
+	if err := a.targets.FinishRun(ctx, domain.RunOutcome{Status: status, Surfaces: results, Warnings: []string{}}); err != nil {
+		return Report{}, err
+	}
+	report.Surfaces = results
+	if status == domain.ReceiptPartial {
+		report.Result = "partial"
+		report.ExitCode = 3
+	} else {
+		report.Result = "complete"
+		report.ExitCode = 0
+	}
+	return report, nil
 }
 
 func (a *App) canonicalSource(path string) (string, error) {
@@ -247,7 +567,15 @@ func receiptCountsMatchSnapshot(receipt *domain.Receipt, snapshot domain.SourceS
 		return false
 	}
 	for _, surface := range domain.AllSurfaces() {
-		if receipt.Surfaces[surface].Counts != snapshot.Counts[surface] {
+		// Derived surfaces are exempt like in ValidateBundle: their counts
+		// depend on target-side reconciliation (label uniqueness, fused
+		// message writes), so the receipt is their authority.
+		if surface == domain.SurfaceMessages || surface == domain.SurfaceLabels {
+			continue
+		}
+		receiptCounts := receipt.Surfaces[surface].Counts
+		snapshotCounts := snapshot.Counts[surface]
+		if receiptCounts.Source != snapshotCounts.Source || receiptCounts.Unsupported != snapshotCounts.Unsupported {
 			return false
 		}
 	}

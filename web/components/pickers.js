@@ -296,7 +296,8 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
   return html`<div class="relative min-w-0 flex items-center">
     <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-haspopup="dialog" aria-expanded=${open}
       data-binding=${broken ? 'broken' : 'ok'}
-      title=${broken && failed ? COULD_NOT_CHECK : undefined}
+      title=${broken && failed ? COULD_NOT_CHECK : label}
+      aria-label=${label}
       class=${cx('flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] hover:bg-hover max-w-[44vw] sm:max-w-64', chosen ? 'text-fg' : 'text-warn', broken && checked && 'text-warn')}>
       ${fusion ? html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`
         : sel.runtime === 'agent' && html`<${Icon} name="bot" size=${14} class="text-faint shrink-0" />`}
@@ -342,7 +343,7 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
               class=${cx('w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-hover', active && 'bg-hover')}>
               <${Icon} name="link" size=${14} class="text-accent shrink-0" />
               <span class="flex-1 min-w-0">
-                <span class="block truncate">${f.name}</span>
+                <span class="block truncate" title=${f.name}>${f.name}</span>
                 <span class="block truncate text-[11px] text-faint">${sideLabel(s, f.lead)} → ${sideLabel(s, f.sidekick)}</span>
               </span>
               ${active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
@@ -354,7 +355,8 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
       </div>
       ${fusion && html`<div class="shrink-0 border-t border-line bg-raised px-3 py-2 flex items-center gap-2 text-[12px]">
         <${Icon} name="link" size=${13} class="text-accent shrink-0" />
-        <span class="flex-1 min-w-0 text-muted truncate">Lead: ${sideLabel(s, fusion.lead)} · sidekick: ${sideLabel(s, fusion.sidekick)}</span>
+        <span class="flex-1 min-w-0 text-muted leading-snug sm:truncate"
+          title=${`Lead: ${sideLabel(s, fusion.lead)} · sidekick: ${sideLabel(s, fusion.sidekick)}`}>Lead: ${sideLabel(s, fusion.lead)} · sidekick: ${sideLabel(s, fusion.sidekick)}</span>
         ${room.info?.sidekickId
           ? html`<a href=${'#/c/' + encodeURIComponent(room.info.sidekickId)} onClick=${() => setOpen(false)} class="text-accent shrink-0 hover:underline">Sidekick thread</a>`
           : html`<span class="text-faint shrink-0">Sidekick opens on first handoff</span>`}

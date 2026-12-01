@@ -168,10 +168,18 @@ export function ChatView({ id }) {
 // the sidekick directly — the lead does not see it.
 function SidekickStrip({ room: r }) {
   const lead = r.info.sidekickOf;
-  return html`<div class="flex items-center gap-2 px-3 sm:px-4 h-9 border-b border-line bg-raised text-[12px] shrink-0">
-    <${Icon} name="link" size=${13} class="text-accent shrink-0" />
-    <span class="flex-1 min-w-0 truncate text-muted">Fusion sidekick. Its lead hands it work here; a message you type goes to the sidekick only.</span>
-    <a href=${'#/c/' + encodeURIComponent(lead)} class="shrink-0 text-accent hover:underline">Back to the lead</a>
+  const full = 'Fusion sidekick. Its lead hands it work here; a message you type goes to the sidekick only.';
+  // The long sentence clipped to "…a" on a phone and dropped the one fact
+  // that matters there: what you type does not reach the lead. Mobile gets a
+  // shorter line that says exactly that, and the strip grows to hold it
+  // instead of squeezing it into the desktop bar height.
+  return html`<div class="flex items-start sm:items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-0 sm:h-9 border-b border-line bg-raised text-[12px] shrink-0">
+    <${Icon} name="link" size=${13} class="text-accent shrink-0 mt-0.5 sm:mt-0" />
+    <span class="flex-1 min-w-0 text-muted leading-snug sm:truncate" title=${full}>
+      <span class="sm:hidden">Sidekick thread — what you type here goes to the sidekick, not the lead.</span>
+      <span class="hidden sm:inline">${full}</span>
+    </span>
+    <a href=${'#/c/' + encodeURIComponent(lead)} title="Back to the lead" class="shrink-0 text-accent hover:underline whitespace-nowrap">Back to the lead</a>
   </div>`;
 }
 

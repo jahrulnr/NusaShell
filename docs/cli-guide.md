@@ -101,6 +101,16 @@ registered, `serve install` replaces the binary and restarts it onto
 the new build — no `stop`/`start` round trip needed. A crashed or
 stopped service is started rather than restarted.
 
+On a fresh install, `serve install` looks for NusaMation data (in
+`$NUSAMATION_DATA_DIR`, then `~/.nusamation`) and, when it finds a
+`nusamation.db` and the storage dir is still empty, offers to migrate it:
+an interactive install asks once, a scripted install prints the exact
+`nusashell migrate nusamation` command instead. `--no-migrate` skips the
+offer. The offer runs before the service is registered, so it never fights
+the service for the storage lease; a NusaMation database with live WAL
+state is never touched — the offer tells you to stop NusaMation and run the
+CLI yourself. See [Migrating from NusaMation](#migrating-from-nusamation).
+
 ```sh
 make install                            # build, install CLI, start WebUI at login
 ./nusashell serve install                 # same, from a binary you already built
@@ -244,6 +254,85 @@ The provider files store credential *references* (`env:VAR` or
 database alone reveals nothing; whoever can read both files can read the
 keys, so protect the directory and back the two files up together.
 Losing `secrets.key` loses every vaulted value: set them again.
+
+## Migrating from NusaMation
+
+NusaMation keeps everything in one data directory (`~/.nusamation` unless
+`--data-dir`/`$NUSAMATION_DATA_DIR` says otherwise): `nusamation.db`, `secret.key`,
+`workspace/`, `uploads/`, `browser-recordings/`, and `whatsapp.db`. NusaShell
+imports that data into a storage directory that is still empty — it never
+merges, edits, or resumes anything that is already there.
+
+The install-time offer covers the common case. If you skipped it, forgot it,
+or moved the data elsewhere, run the command yourself against a **stopped,
+offline copy** of the directory:
+
+```sh
+nusashell migrate nusamation --from '/home/me/.nusamation' --into '/home/me/.local/share/nusashell'
+```
+
+Both paths must be absolute and must not overlap. `--into` must be the
+`storage.dir` from your config (`CONFIG_PATH`, default
+`~/.config/nusashell/config.json`); when the config does not exist yet, the
+given directory is authoritative and the default workspace
+(`~/nusashell/workspace`) is used.
+
+Modes:
+
+```sh
+nusashell migrate nusamation --from <dir> --into <storage> --dry-run   # report only, writes nothing
+nusashell migrate nusamation --from <dir> --into <storage>             # import, then verify
+nusashell migrate nusamation --from <dir> --into <storage> --verify    # re-check a finished import
+nusashell migrate nusamation --from <dir> --into <storage> --only agents,mcp,secrets
+```
+
+`--dry-run` prints per-surface counts and every item it would skip or cannot
+represent, and changes neither side. A real run writes the imported objects,
+then a receipt; running it a second time against the same source is an
+idempotent no-op. `--verify` re-reads the target and compares it with the
+receipt, ID map, and ledger — it never repairs anything, and you must pass the
+same `--only` list the import used. Exit code `0` means complete or verified,
+`3` means a durable partial result (see the per-surface issues), `1` an
+operational refusal, `2` a usage error.
+
+Surfaces (dependencies pull each other in automatically):
+
+| Surface | What is imported |
+|---|---|
+| `agents`, `mcp`, `secrets` | agent records, global MCP servers, and their env/header values into the secret store |
+| `settings` | channel settings documents, the Telegram bot token, per-agent defaults |
+| `projects`, `workspace` | project folders (paths under the old workspace are remapped) and the workspace tree into `<boss.workspace>/<source-directory-name>/` |
+| `conversations`, `messages`, `labels` | rooms with their full transcripts, message parts and tool calls, labels (duplicates renamed) |
+| `uploads` | upload files plus the attachments that reference them |
+| `automations`, `automation-runs` | definitions with the next run recalculated, terminal run history |
+| `approval-rules` | only rules that map exactly; anything broader is reported, never widened |
+| `channel-links`, `channel-history` | chat links and the searchable WhatsApp message index |
+| `browser-history`, `browser-logins`, `browser-recordings` | exact visit rows, saved logins (passwords re-sealed), recording directories |
+
+`whatsapp-device` is not migrated: transferring a linked-device identity is
+not supported yet (the surface stays refused by policy), so re-pair the device
+after migrating.
+Sessions, pending approvals, ACP session handles, browser profiles, and
+generated caches are excluded by design — log in again and re-approve.
+
+Control files land in `<storage>/migrations/nusamation/`: `receipt.json`,
+`id-map.json`, `ledger.jsonl`, and immutable `revisions/`. Keep them; a
+receipt plus its ledger is what a resumed run and `--verify` read. A failed
+run keeps its marker (`<storage>/migrations/in-progress.json`) and a `failed`
+receipt; re-running the same command resumes the unfinished objects with the
+same target ids. Never delete or hand-edit those files.
+
+Notes that matter in practice:
+
+- A source with `nusamation.db-wal` or `-shm` is refused (`SOURCE_SNAPSHOT_NOT_CLEAN`):
+  stop NusaMation, or copy a checkpointed snapshot.
+- Imported recordings keep their original timestamps, so NusaShell's normal
+  seven-day recording retention may sweep old ones at the next start.
+- Telegram and channel credentials are re-sealed into the target secret store;
+  nothing is printed, and the CLI and control files never contain a secret
+  value.
+- The full contract — schemas, exit codes, error identifiers — is in
+  [migrate-nusamation.md](migrate-nusamation.md).
 
 ## First run
 

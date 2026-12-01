@@ -144,6 +144,43 @@ func (l *Lease) WriteMarker(m Marker) error {
 	return nil
 }
 
+// CloseMarker atomically closes the validated in-progress marker for this
+// exact exclusive lease. The existing marker must already exist and identify
+// the same migration and target; a missing or mismatched marker is an error,
+// never a successful close.
+func (l *Lease) CloseMarker(m Marker) error {
+	if l.mode != Exclusive {
+		return errors.New("migration marker close requires the exclusive storage lease")
+	}
+	if err := m.Validate(); err != nil {
+		return err
+	}
+	if m.Target != l.identity {
+		return fmt.Errorf("migration marker target %+v does not match lease identity %+v", m.Target, l.identity)
+	}
+	existing, err := ReadMarker(l.path)
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		return errors.New("migration marker close requires an existing in-progress marker")
+	}
+	if existing.MigrationID != m.MigrationID || existing.Target.Volume != m.Target.Volume || existing.Target.File != m.Target.File {
+		return fmt.Errorf("migration marker %q does not match migration %q for this lease", existing.MigrationID, m.MigrationID)
+	}
+	dir := filepath.Join(l.path, "migrations")
+	if err := os.Remove(filepath.Join(dir, "in-progress.json")); err != nil {
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	return errors.Join(syncErr, closeErr)
+}
+
 // CheckNoMarker enforces the normal-storage-open invariant on the lease's
 // canonical target: any valid in-progress marker blocks the open.
 func (l *Lease) CheckNoMarker() error {

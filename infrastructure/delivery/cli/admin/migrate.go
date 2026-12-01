@@ -46,9 +46,10 @@ Selectable surfaces:
 secrets requires agents, mcp, browser-logins, or settings. whatsapp-device is
 Windows-only and remains unavailable until accepted win11 transfer evidence.
 
-This BL-34 slice performs admission only. Import/resume/marker/receipt mutation
-is disabled until BL-36 exposes validated marker closure. No server or port is
-probed, and no imported object is written.
+Import writes through durable control files (marker, receipt, ID map, ledger)
+under the target storage and resumes an interrupted run when the source,
+selection, and plan still match. A complete repeat run is an idempotent no-op.
+No server or port is probed.
 `
 
 type nusamationArgs struct {
@@ -213,6 +214,25 @@ func renderMigrationReport(out *strings.Builder, report appmigration.Report) {
 		fmt.Fprintf(out, "%-16s %6d %7d %5d %11d %7d %8d\n", surface, counts.Source, counts.Imported, counts.Skipped, counts.Unsupported, counts.Failed, counts.Blocked)
 	}
 	fmt.Fprintln(out)
+	for _, surface := range appmigration.SurfaceOrder() {
+		result := report.Surfaces[surface]
+		if result.State == domain.SurfaceNotSelected {
+			continue
+		}
+		codes := make([]string, 0, 3)
+		for i, issue := range result.Issues {
+			if i == 3 {
+				break
+			}
+			codes = append(codes, issue.Code)
+		}
+		issueText := "-"
+		if len(codes) > 0 {
+			issueText = strings.Join(codes, ",")
+		}
+		fmt.Fprintf(out, "%s: %s (imported %d, skipped %d, failed %d) issues: %s\n", surface, result.State, result.Counts.Imported, result.Counts.Skipped, result.Counts.Failed, issueText)
+	}
+	fmt.Fprintln(out)
 	fmt.Fprintf(out, "Result: %s\n", report.Result)
 	if report.Mode == appmigration.ModeDryRun {
 		fmt.Fprintln(out, "Receipt: not written (dry-run)")
@@ -275,4 +295,24 @@ var _ domain.MigrationLease = migratorLease{}
 func (l migratorLease) Identity() domain.StorageIdentity {
 	identity := l.Lease.Identity()
 	return domain.StorageIdentity{Path: identity.Path, Volume: identity.Volume, File: identity.File}
+}
+
+func (l migratorLease) WriteMarker(marker domain.MigrationMarker) error {
+	return l.Lease.WriteMarker(storagelease.Marker{
+		FormatVersion: marker.FormatVersion,
+		MigrationID:   marker.MigrationID,
+		Target:        storagelease.Identity{Path: marker.Target.Path, Volume: marker.Target.Volume, File: marker.Target.File},
+		StartedAt:     marker.StartedAt,
+		Status:        marker.Status,
+	})
+}
+
+func (l migratorLease) CloseMarker(marker domain.MigrationMarker) error {
+	return l.Lease.CloseMarker(storagelease.Marker{
+		FormatVersion: marker.FormatVersion,
+		MigrationID:   marker.MigrationID,
+		Target:        storagelease.Identity{Path: marker.Target.Path, Volume: marker.Target.Volume, File: marker.Target.File},
+		StartedAt:     marker.StartedAt,
+		Status:        marker.Status,
+	})
 }

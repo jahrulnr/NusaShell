@@ -92,6 +92,15 @@ func ResolveSelection(only string, onlySet bool) (domain.Selection, error) {
 		}
 		return domain.Selection{}, withMessage(domain.ErrWhatsAppTransferUnproven, "whatsapp-device transfer still requires accepted win11 evidence. No target data was changed.")
 	}
+	// Messages and labels have no import step of their own — they are written
+	// inside the conversation objects — so they ride along whenever rooms are
+	// imported, whether or not the requester names them. Their own dependency
+	// edges are deliberately not followed here: browser-recordings is not
+	// required to write a room's messages.
+	if selected[domain.SurfaceConversations] {
+		selected[domain.SurfaceMessages] = true
+		selected[domain.SurfaceLabels] = true
+	}
 	effective := make([]domain.SurfaceID, 0, len(selected))
 	for _, surface := range effectiveOrder {
 		if selected[surface] {

@@ -1,6 +1,36 @@
 # NusaMation migration contract
 
-Status: proposed BL-34 SA contract — 2026-11-30. **Revision 1:** slice-1 reviewer boundary amendment. NusaShell base `8ff10ab` / tree `b2240f78`; NusaMation `1cd5a24` / tree `c4f4746f`. Architecture decision: [ADR-0012](adr/0012-nusamation-migration.md). Slice 1 is admission-only; no import writer or target mutation is implemented.
+Status: implemented BL-34 contract — 2026-12-01. **Revision 2:** import writer, resume, marker closure, and the
+install-time offer. Base NusaShell `5b551ad`; NusaMation `1cd5a24` / tree `c4f4746f`. Architecture decision:
+[ADR-0012](adr/0012-nusamation-migration.md).
+
+What this revision implements:
+
+- `nusashell migrate nusamation` imports; `--dry-run`, `--verify`, `--only`, resume, and the idempotent no-op work as
+  specified below.
+- Every selectable surface is implemented except `whatsapp-device`, which stays refused by policy
+  (`WHATSAPP_TRANSFER_UNPROVEN`): a linked-device identity is not transferred yet, so the device is re-paired.
+- The lifecycle is real: generic marker (`migrations/in-progress.json`), receipt, ID map, append-only ledger, immutable
+  receipt revisions, validated marker closure, crash resume.
+- `nusashell serve install` offers the migration when NusaMation data is found in a pristine target, and prints the CLI
+  command when it cannot ask (see `cli-guide.md`).
+
+Deviations from the text below, chosen deliberately:
+
+- **Derived surfaces.** `secrets`, `messages`, and `labels` are counted from the objects that carry them (owner
+  records, room files, room metadata) instead of getting ledger lines of their own; a room and its messages are one
+  atomic object. `ValidateBundle` exempts those three surfaces, and `--verify` checks them against the target itself
+  (resolved secret values, message lines in `active.jsonl`, labelled rooms).
+- **Natural target ids** for `setting`, `channel-link`, `channel-message`, `browser-history`, and
+  `browser-recording` (their target identity is already the natural key); every other object gets a deterministic
+  `prefix_<hash>` id derived from its source identity, so a resume mints the same ids.
+- **Verify** compares receipt/ledger/ID-map consistency, re-reads each committed object through its owning repository
+  and compares the recorded digest, re-reads imported secret values in memory, and checks the derived-surface counts.
+  It is not the exhaustive per-field semantic comparison of §5; that remains the acceptance target for a later slice.
+- **ID map and receipt snapshots are batched** (every 250 objects, at surface boundaries, and before the terminal
+  receipt) while the ledger stays per-object and fsynced; a resume replays the ledger, which is authoritative.
+
+Still unproven: the Windows `win11` acceptance run of §5, and the full §5 A1–A17 evidence matrix.
 
 This document is the CLI, neutral-model, surface, lifecycle, schema, and acceptance contract BE must implement. It adds no HTTP/WebSocket/MCP endpoint.
 
@@ -554,11 +584,21 @@ One real NTFS migration is mandatory; cross-build is insufficient.
 
 Done requires real sample, A1–A17, `win11`, and QA verdict. Unproven Windows/WhatsApp claims remain unverified.
 
-## 6. First BE slice
+## 6. Delivered slices
 
-Implement CLI/orchestrator + source/target preflight + exclusive lease + receipt/ID-map/ledger schemas and serializers with **zero imported objects and zero target mutation**. Prove usage, dry-run, busy, populated-target, corrupt-marker, source-fingerprint, case-collision, and dependency refusals before any writer surface. Marker/receipt mutation lands only after validated BL-36 marker closure exists.
+**Slice 1 — admission (implemented).** CLI/orchestrator + source/target preflight + exclusive lease + receipt/ID-map/
+ledger schemas and serializers with zero imported objects and zero target mutation, plus the §0 boundary: domain
+semantic records and ports; infrastructure-only JSON DTOs/adapters; application-owned `Request`/`Report`/`Error`; no
+application imports of migration infrastructure.
 
-Slice 1 must also land the section-0 boundary: domain semantic records and ports; infrastructure-only JSON DTOs/adapters; application-owned `Request`/`Report`/`Error`; no application imports of migration infrastructure. BE @hyena owns that code fix. Findings 1–7 are contract clarifications, not CLI/schema-shape changes: reconcile control evidence, presence-check required fields, sanitize parse errors, strict browser secrets, propagate parent-query failures, confine control parents, and compare target identity by volume/file plus native path equality.
+**Slice 2 — import (implemented).** `storagelease.CloseMarker` (validated, exclusive-only), the control store that
+writes/reads receipt, ID map, ledger, and revisions atomically, the neutral import records and per-surface reader
+methods, per-owner `Import`/`ImportDigest` seams in the target repositories, the target writer (deterministic ids,
+reserve/commit ledger, per-object digest, batched snapshots, marker closure), the application orchestrator (import
+order, resume, idempotent no-op, internal verify), real `--verify`, and the install-time offer.
+
+**Next.** The §5 evidence matrix on Windows (`win11`), the exhaustive per-field semantic verification of §5, and
+`whatsapp-device` once a target device store exists and transfer is proven.
 
 ## 7. Control schemas
 

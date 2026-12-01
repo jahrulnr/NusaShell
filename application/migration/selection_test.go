@@ -17,7 +17,7 @@ func TestResolveSelectionExpandsTransitiveDependencies(t *testing.T) {
 	}
 	want := []domain.SurfaceID{
 		domain.SurfaceAgents, domain.SurfaceSecrets, domain.SurfaceProjects,
-		domain.SurfaceWorkspace, domain.SurfaceConversations, domain.SurfaceUploads,
+		domain.SurfaceWorkspace, domain.SurfaceConversations, domain.SurfaceLabels, domain.SurfaceUploads,
 		domain.SurfaceBrowserRecordings, domain.SurfaceMessages,
 	}
 	if !reflect.DeepEqual(selection.Effective, want) {

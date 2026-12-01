@@ -43,4 +43,8 @@ actual=$(sha256sum "$tmp/$asset" | awk '{ print $1 }')
 
 chmod +x "$tmp/$asset"
 # stdin belongs to the piped script; keep the binary away from it.
-"$tmp/$asset" serve install "$@" </dev/null
+if [ -r /dev/tty ]; then
+  "$tmp/$asset" serve install "$@" </dev/tty
+else
+  "$tmp/$asset" serve install "$@" </dev/null
+fi

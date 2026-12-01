@@ -211,7 +211,7 @@ var surfaceSpecs = []surfaceSpec{
 	{domain.SurfaceSettings, "settings", 1, []string{"key", "value", "updated_at"}, []string{"value"}, ""},
 	{domain.SurfaceAgents, "agents", 1, []string{"id", "env_enc", "approval_policy", "enabled"}, []string{"env_enc"}, ""},
 	{domain.SurfaceMCP, "mcp_servers", 1, []string{"id", "transport", "env_enc", "headers_enc"}, []string{"env_enc", "headers_enc"}, ""},
-	{domain.SurfaceProjects, "projects", 9, []string{"id", "name", "root_paths"}, nil, ""},
+	{domain.SurfaceProjects, "projects", 9, []string{"id", "name", "root_paths", "pinned", "created_at", "updated_at"}, nil, ""},
 	{domain.SurfaceConversations, "conversations", 1, []string{"id", "agent_id"}, nil, ""},
 	{domain.SurfaceMessages, "messages", 1, []string{"id", "conversation_id", "seq", "role", "kind"}, nil, ""},
 	{domain.SurfaceLabels, "conversations", 14, []string{"id", "label"}, nil, `WHERE label <> ''`},
@@ -383,7 +383,7 @@ func classifyRow(surface domain.SurfaceID, row map[string]any, key []byte, snaps
 			if value != "" {
 				addSecretCount(snapshot, 1)
 			}
-		case keyName == "channel.telegram.offset", keyName == "routing.defaults", keyName == "notify.enabled", keyName == "app.installed_at", keyName == "update.notified", strings.HasPrefix(keyName, "auth."):
+		case keyName == "channel.telegram.offset", keyName == "routing.defaults", keyName == "notify.enabled", keyName == "app.installed_at", keyName == "update.notified", keyName == "update.status", keyName == "orchestration.enabled", strings.HasPrefix(keyName, "auth."):
 			counts.Imported--
 			counts.Skipped++
 		default:
@@ -434,6 +434,13 @@ func classifyRow(surface domain.SurfaceID, row map[string]any, key []byte, snaps
 				unsupported = true
 				field, code, message = column, "UNSUPPORTED_FIELD", "secret entry contains an unknown field"
 			}
+		}
+	case domain.SurfaceProjects:
+		if _, ok := parseProjectRootPaths(stringValue(row["root_paths"])); !ok {
+			counts.Imported--
+			counts.Unsupported++
+			unsupported = true
+			field, code, message = "root_paths", "UNSUPPORTED_FIELD", "project root paths are not a JSON array of absolute paths"
 		}
 	case domain.SurfaceMessages:
 		role, _ := row["role"].(string)

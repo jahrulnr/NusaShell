@@ -21,7 +21,9 @@ import (
 
 type Store struct{ root string }
 
-func New(root string) (drepo.Uploads, error) {
+var _ drepo.Uploads = (*Store)(nil)
+
+func New(root string) (*Store, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err

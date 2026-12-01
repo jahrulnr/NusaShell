@@ -106,6 +106,12 @@ func publicErrorFor(err error) (code, message string, exit int) {
 		return "MIGRATION_SELECTION_CONFLICT", "requested/effective selection differs from the target receipt. No target data was changed.", 1
 	case errors.Is(err, domain.ErrWhatsAppTransferUnproven):
 		return "WHATSAPP_TRANSFER_UNPROVEN", "whatsapp-device transfer still requires accepted win11 evidence. No target data was changed.", 1
+	case errors.Is(err, domain.ErrVerifyFailed):
+		return "VERIFY_FAILED", "verification failed: target data does not match the migration receipt, ID map, and ledger. No repair was attempted and no target data was changed.", 1
+	case errors.Is(err, domain.ErrTargetObjectConflict):
+		return "TARGET_OBJECT_CONFLICT", "a target object already exists with different content than the imported source object. No further target data was changed.", 1
+	case errors.Is(err, domain.ErrMigrationWriteFailed):
+		return "MIGRATION_WRITE_FAILED", "the migration could not durably write target data or control files. The marker and ledger remain for a resume.", 1
 	case errors.Is(err, domain.ErrMigrationIncomplete):
 		return "MIGRATION_INCOMPLETE", "migration lifecycle is incomplete or unavailable in this slice. No target data was changed.", 1
 	default:

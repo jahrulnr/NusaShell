@@ -515,6 +515,68 @@ func TestWriteMarkerRequiresExclusiveAndMatchingTarget(t *testing.T) {
 	}
 }
 
+func TestCloseMarkerRequiresMatchingExclusiveMarker(t *testing.T) {
+	base := certifiedTempDir(t)
+	storage := filepath.Join(base, "data")
+	shared, err := Acquire(storage, Shared, testOptions(RoleStorageCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Marker{
+		FormatVersion: MarkerFormatVersion,
+		MigrationID:   strings.Repeat("c", 32),
+		Target:        shared.Identity(),
+		StartedAt:     time.Now().UTC(),
+		Status:        MarkerStatusInProgress,
+	}
+	if err := shared.CloseMarker(m); err == nil || !strings.Contains(err.Error(), "exclusive") {
+		t.Fatalf("shared CloseMarker error = %v, want exclusive-lease refusal", err)
+	}
+	if err := shared.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	exclusive, err := Acquire(storage, Exclusive, testOptions(RoleMigrator))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exclusive.Close()
+	m.Target = exclusive.Identity()
+	if err := exclusive.CloseMarker(m); err == nil || !strings.Contains(err.Error(), "existing") {
+		t.Fatalf("missing CloseMarker error = %v, want existing-marker refusal", err)
+	}
+	invalid := m
+	invalid.MigrationID = "not-a-migration-id"
+	if err := exclusive.CloseMarker(invalid); err == nil {
+		t.Fatal("invalid marker passed CloseMarker validation")
+	}
+	wrongTarget := m
+	wrongTarget.Target = Identity{Path: storage, Volume: "wrong", File: "wrong"}
+	if err := exclusive.CloseMarker(wrongTarget); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("lease mismatch CloseMarker error = %v, want target refusal", err)
+	}
+	if err := exclusive.WriteMarker(m); err != nil {
+		t.Fatal(err)
+	}
+	other := m
+	other.MigrationID = strings.Repeat("d", 32)
+	if err := exclusive.CloseMarker(other); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("migration mismatch CloseMarker error = %v, want mismatch refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(storage, "migrations", "in-progress.json")); err != nil {
+		t.Fatalf("mismatch removed marker: %v", err)
+	}
+	if err := exclusive.CloseMarker(m); err != nil {
+		t.Fatalf("CloseMarker: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(storage, "migrations", "in-progress.json")); !os.IsNotExist(err) {
+		t.Fatalf("marker still exists after close: %v", err)
+	}
+	if err := exclusive.CloseMarker(m); err == nil || !strings.Contains(err.Error(), "existing") {
+		t.Fatalf("second CloseMarker error = %v, want existing-marker refusal", err)
+	}
+}
+
 func TestCheckNoMarkerReportsIncompleteWithoutCommand(t *testing.T) {
 	base := certifiedTempDir(t)
 	storage := filepath.Join(base, "data")

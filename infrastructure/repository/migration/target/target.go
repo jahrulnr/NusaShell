@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,9 +20,15 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	domain "github.com/jahrulnr/nusashell/infrastructure/domain/migration"
+	repoagent "github.com/jahrulnr/nusashell/infrastructure/repository/agent"
+	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
+	repomcpserver "github.com/jahrulnr/nusashell/infrastructure/repository/mcpserver"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/migration/control"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/migration/pathutil"
+	repoproject "github.com/jahrulnr/nusashell/infrastructure/repository/project"
+	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
+	repoupload "github.com/jahrulnr/nusashell/infrastructure/repository/upload"
 )
 
 const maxControlFileBytes = 16 << 20
@@ -30,20 +37,30 @@ type ResolvedConfig = domain.TargetConfig
 
 type Inspection = domain.TargetInspection
 
-type Repository struct{}
+type Repository struct {
+	controlStore  *control.Store
+	db            *sql.DB
+	projects      *repoproject.Repository
+	agents        *repoagent.Repository
+	mcpservers    *repomcpserver.Repository
+	conversations *repoconversation.ConversationRepository
+	uploads       *repoupload.Store
+	secrets       *reposecret.Store
+	run           *activeRun
+}
 
-func NewRepository() Repository { return Repository{} }
+func NewRepository() *Repository { return &Repository{} }
 
-var _ domain.MigrationTargetRepository = Repository{}
+var _ domain.MigrationTargetRepository = (*Repository)(nil)
 
-func (Repository) PlanWorkspacePaths(ctx context.Context, workspaceChild string, relativePaths []string) ([]string, error) {
+func (*Repository) PlanWorkspacePaths(ctx context.Context, workspaceChild string, relativePaths []string) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %v", domain.ErrMigrationIncomplete, err)
 	}
 	return PlanWorkspacePaths(workspaceChild, relativePaths, nil)
 }
 
-func (Repository) ResolveConfig(ctx context.Context, storageRoot, configPath, sourceName string) (ResolvedConfig, error) {
+func (*Repository) ResolveConfig(ctx context.Context, storageRoot, configPath, sourceName string) (ResolvedConfig, error) {
 	if err := ctx.Err(); err != nil {
 		return ResolvedConfig{}, fmt.Errorf("%w: %v", domain.ErrMigrationIncomplete, err)
 	}
@@ -111,7 +128,7 @@ func (Repository) ResolveConfig(ctx context.Context, storageRoot, configPath, so
 	}, nil
 }
 
-func (Repository) Inspect(ctx context.Context, storageRoot string, identity domain.StorageIdentity) (Inspection, error) {
+func (*Repository) Inspect(ctx context.Context, storageRoot string, identity domain.StorageIdentity) (Inspection, error) {
 	if err := ctx.Err(); err != nil {
 		return Inspection{}, fmt.Errorf("%w: %v", domain.ErrMigrationIncomplete, err)
 	}

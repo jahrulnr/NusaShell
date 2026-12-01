@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	domain "github.com/jahrulnr/nusashell/infrastructure/domain/migration"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/migration/nusamation/nusamationtest"
 )
 
 func scratchDir(t *testing.T) string {
@@ -31,32 +32,7 @@ func scratchDir(t *testing.T) string {
 
 func fixtureDB(t *testing.T, root string) {
 	t.Helper()
-	db, err := sql.Open("sqlite", filepath.Join(root, "nusamation.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	script := `
-PRAGMA user_version=14;
-CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at INTEGER NOT NULL);
-CREATE TABLE agents(id TEXT PRIMARY KEY,env_enc TEXT NOT NULL DEFAULT '',approval_policy TEXT NOT NULL DEFAULT 'ask',enabled INTEGER NOT NULL DEFAULT 1);
-CREATE TABLE mcp_servers(id TEXT PRIMARY KEY,transport TEXT NOT NULL DEFAULT 'stdio',env_enc TEXT NOT NULL DEFAULT '',headers_enc TEXT NOT NULL DEFAULT '');
-CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT NOT NULL,root_paths TEXT NOT NULL);
-CREATE TABLE conversations(id TEXT PRIMARY KEY,agent_id TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',label TEXT NOT NULL DEFAULT '');
-CREATE TABLE messages(id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL,seq INTEGER NOT NULL,role TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'text');
-CREATE TABLE uploads(id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL DEFAULT '',message_id TEXT NOT NULL DEFAULT '',path TEXT NOT NULL,size INTEGER NOT NULL);
-CREATE TABLE automations(id TEXT PRIMARY KEY,agent_id TEXT NOT NULL,conversation_id TEXT NOT NULL DEFAULT '',schedule TEXT NOT NULL,timezone TEXT NOT NULL);
-CREATE TABLE automation_runs(id TEXT PRIMARY KEY,automation_id TEXT NOT NULL,conversation_id TEXT NOT NULL DEFAULT '',status TEXT NOT NULL);
-CREATE TABLE approval_rules(id TEXT PRIMARY KEY,scope TEXT NOT NULL,agent_id TEXT NOT NULL DEFAULT '',conversation_id TEXT NOT NULL DEFAULT '',tool_name TEXT NOT NULL DEFAULT '',tool_kind TEXT NOT NULL,action TEXT NOT NULL);
-CREATE TABLE channel_links(id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL,channel TEXT NOT NULL);
-CREATE TABLE whatsapp_messages(chat_jid TEXT NOT NULL,message_id TEXT NOT NULL);
-CREATE TABLE browser_history(profile TEXT NOT NULL,url TEXT NOT NULL,visits INTEGER NOT NULL);
-CREATE TABLE browser_credentials(id TEXT PRIMARY KEY,password_enc TEXT NOT NULL);
-CREATE TABLE sessions(id TEXT PRIMARY KEY);
-CREATE TABLE approvals(id TEXT PRIMARY KEY,status TEXT NOT NULL);
-CREATE TABLE turns(id TEXT PRIMARY KEY,status TEXT NOT NULL);
-`
-	if _, err := db.Exec(script); err != nil {
+	if err := nusamationtest.Write(root, nil); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -22,6 +22,7 @@ func isolateInstallHome(t *testing.T) string {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("CONFIG_PATH", "")
+	t.Setenv("NUSAMATION_DATA_DIR", "")
 	t.Setenv("PATH", "/usr/bin")
 	t.Chdir(t.TempDir())
 	return home
@@ -146,7 +147,7 @@ func TestServeStartRefusesHeldPort(t *testing.T) {
 	writeServeConfig(t, home, port)
 	svc := &fakeService{}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"start"}, &out, &errs, svc); code == 0 {
+	if code := ServeAdmin([]string{"start"}, nil, &out, &errs, svc); code == 0 {
 		t.Fatal("start on a held port succeeded")
 	}
 	if !strings.Contains(errs.String(), "already in use") {
@@ -162,7 +163,7 @@ func TestServeStartDelegates(t *testing.T) {
 	writeServeConfig(t, home, freePort(t))
 	svc := &fakeService{}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"start"}, &out, &errs, svc); code != 0 {
+	if code := ServeAdmin([]string{"start"}, nil, &out, &errs, svc); code != 0 {
 		t.Fatalf("start exit %d\n%s\n%s", code, out.String(), errs.String())
 	}
 	if svc.startCalls != 1 {
@@ -176,7 +177,7 @@ func TestServeStopDelegatesWithoutConfig(t *testing.T) {
 	// config cannot be allowed to block stopping the service.
 	svc := &fakeService{}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"stop"}, &out, &errs, svc); code != 0 {
+	if code := ServeAdmin([]string{"stop"}, nil, &out, &errs, svc); code != 0 {
 		t.Fatalf("stop exit %d\n%s", code, errs.String())
 	}
 	if svc.stopCalls != 1 {
@@ -188,7 +189,7 @@ func TestServeStopSurfacesImplError(t *testing.T) {
 	isolateInstallHome(t)
 	svc := &fakeService{stopErr: errors.New("systemctl --user stop: boom")}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"stop"}, &out, &errs, svc); code == 0 {
+	if code := ServeAdmin([]string{"stop"}, nil, &out, &errs, svc); code == 0 {
 		t.Fatal("stop succeeded against a failing manager")
 	}
 	if !strings.Contains(errs.String(), "boom") {
@@ -206,7 +207,7 @@ func TestServeStartFailureNamesHeldPort(t *testing.T) {
 	writeServeConfig(t, home, port)
 	svc := &fakeService{isActive: true, startErr: errors.New("systemctl --user start nusashell.service: boom")}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"start"}, &out, &errs, svc); code == 0 {
+	if code := ServeAdmin([]string{"start"}, nil, &out, &errs, svc); code == 0 {
 		t.Fatal("start succeeded against a failing manager")
 	}
 	if !strings.Contains(errs.String(), "already in use") {
@@ -224,7 +225,7 @@ func TestServeStartDelegatesWhenServiceActive(t *testing.T) {
 	writeServeConfig(t, home, port)
 	svc := &fakeService{isActive: true}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"start"}, &out, &errs, svc); code != 0 {
+	if code := ServeAdmin([]string{"start"}, nil, &out, &errs, svc); code != 0 {
 		t.Fatalf("start exit %d\n%s\n%s", code, out.String(), errs.String())
 	}
 	if svc.startCalls != 1 {
@@ -237,7 +238,7 @@ func TestServeStartFailureSurfacesImplError(t *testing.T) {
 	writeServeConfig(t, home, freePort(t))
 	svc := &fakeService{startErr: errors.New("start failed — see `journalctl -u x`")}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"start"}, &out, &errs, svc); code == 0 {
+	if code := ServeAdmin([]string{"start"}, nil, &out, &errs, svc); code == 0 {
 		t.Fatal("start succeeded against a failing manager")
 	}
 	if !strings.Contains(errs.String(), "journalctl") {
@@ -251,7 +252,7 @@ func TestServeInstallWarnsWhenManagerUnavailable(t *testing.T) {
 	// no manager exists, so the service gap degrades to a warning.
 	svc := &fakeService{availErr: errors.New("user systemd is unavailable (no bus)")}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"install"}, &out, &errs, svc); code != 0 {
+	if code := ServeAdmin([]string{"install"}, nil, &out, &errs, svc); code != 0 {
 		t.Fatalf("install exit %d\n%s\n%s", code, out.String(), errs.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "nusashell")); err != nil {
@@ -271,7 +272,7 @@ func TestInstallLingerUnsupportedIsNote(t *testing.T) {
 	isolateInstallHome(t)
 	svc := &fakeService{lingerErr: fmt.Errorf("%w: test service", system.ErrUnsupported)}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"install", "--linger"}, &out, &errs, svc); code != 0 {
+	if code := ServeAdmin([]string{"install", "--linger"}, nil, &out, &errs, svc); code != 0 {
 		t.Fatalf("install exit %d\n%s\n%s", code, out.String(), errs.String())
 	}
 	if !strings.Contains(errs.String(), "--linger skipped") {
@@ -295,7 +296,7 @@ func TestServeStatusMapsStateToExitCode(t *testing.T) {
 		t.Run(fmt.Sprint(tc.state), func(t *testing.T) {
 			svc := &fakeService{statusOut: "report", state: tc.state, statusErr: tc.statusEr}
 			var out, errs bytes.Buffer
-			if code := ServeAdmin([]string{"status"}, &out, &errs, svc); code != tc.wantCode {
+			if code := ServeAdmin([]string{"status"}, nil, &out, &errs, svc); code != tc.wantCode {
 				t.Fatalf("status exit %d, want %d", code, tc.wantCode)
 			}
 		})
@@ -404,7 +405,7 @@ func TestInstallRegistersWebService(t *testing.T) {
 	home := isolateInstallHome(t)
 	svc := &fakeService{}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"install"}, &out, &errs, svc); code != 0 {
+	if code := ServeAdmin([]string{"install"}, nil, &out, &errs, svc); code != 0 {
 		t.Fatalf("install exit %d\nstdout:\n%s\nstderr:\n%s", code, out.String(), errs.String())
 	}
 	bin := filepath.Join(home, ".local", "bin", "nusashell")
@@ -463,7 +464,7 @@ func TestInstallWritesDesktopEntryAndIcon(t *testing.T) {
 	home := isolateInstallHome(t)
 	svc := &fakeService{}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"install"}, &out, &errs, svc); code != 0 {
+	if code := ServeAdmin([]string{"install"}, nil, &out, &errs, svc); code != 0 {
 		t.Fatalf("install exit %d\n%s\n%s", code, out.String(), errs.String())
 	}
 	desktop := filepath.Join(home, ".local", "share", "applications", "nusashell.desktop")
@@ -554,7 +555,7 @@ func TestInstallReportsStartVsRestart(t *testing.T) {
 			isolateInstallHome(t)
 			svc := &fakeService{isActive: tc.active}
 			var out, errs bytes.Buffer
-			if code := ServeAdmin([]string{"install"}, &out, &errs, svc); code != 0 {
+			if code := ServeAdmin([]string{"install"}, nil, &out, &errs, svc); code != 0 {
 				t.Fatalf("install exit %d\n%s\n%s", code, out.String(), errs.String())
 			}
 			if !strings.Contains(out.String(), tc.wantOut) {
@@ -568,7 +569,7 @@ func TestInstallSkipsServiceWhenManagerUnavailable(t *testing.T) {
 	home := isolateInstallHome(t)
 	svc := &fakeService{availErr: errors.New("user systemd is unavailable (no bus)")}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"install"}, &out, &errs, svc); code != 0 {
+	if code := ServeAdmin([]string{"install"}, nil, &out, &errs, svc); code != 0 {
 		t.Fatalf("install exit %d\n%s\n%s", code, out.String(), errs.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "nusashell")); err != nil {
@@ -588,7 +589,7 @@ func TestInstallNoServiceSkipsManager(t *testing.T) {
 	home := isolateInstallHome(t)
 	svc := &fakeService{}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"install", "--no-service"}, &out, &errs, svc); code != 0 {
+	if code := ServeAdmin([]string{"install", "--no-service"}, nil, &out, &errs, svc); code != 0 {
 		t.Fatalf("install exit %d\n%s\n%s", code, out.String(), errs.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "nusashell")); err != nil {
@@ -611,7 +612,7 @@ func TestInstallLeavesExistingConfig(t *testing.T) {
 	}
 	svc := &fakeService{}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"install"}, &out, &errs, svc); code != 0 {
+	if code := ServeAdmin([]string{"install"}, nil, &out, &errs, svc); code != 0 {
 		t.Fatalf("install exit %d\n%s\n%s", code, out.String(), errs.String())
 	}
 	got, err := os.ReadFile(cfg)
@@ -630,7 +631,7 @@ func TestInstallLingerFailureStillSucceeds(t *testing.T) {
 	isolateInstallHome(t)
 	svc := &fakeService{lingerErr: errors.New("linger was not enabled: denied — sudo loginctl enable-linger $USER")}
 	var out, errs bytes.Buffer
-	if code := ServeAdmin([]string{"install", "--linger"}, &out, &errs, svc); code != 0 {
+	if code := ServeAdmin([]string{"install", "--linger"}, nil, &out, &errs, svc); code != 0 {
 		t.Fatalf("install exit %d\n%s\n%s", code, out.String(), errs.String())
 	}
 	if !strings.Contains(errs.String(), "sudo loginctl enable-linger") {
@@ -713,5 +714,51 @@ func TestUninstallWithoutManagerSucceeds(t *testing.T) {
 	}
 	if !strings.Contains(errs.String(), "no service registration removed") {
 		t.Fatalf("stderr = %q, want the no-manager note", errs.String())
+	}
+}
+
+func TestServeInstallNoMigrateIsSilent(t *testing.T) {
+	home := isolateInstallHome(t)
+	source := filepath.Join(home, "nm-source")
+	writeCandidate(t, source)
+	t.Setenv("NUSAMATION_DATA_DIR", source)
+	svc := &fakeService{availErr: errors.New("no manager")}
+	var out, errs bytes.Buffer
+	if code := ServeAdmin([]string{"install", "--no-migrate"}, nil, &out, &errs, svc); code != 0 {
+		t.Fatalf("install exit %d\n%s\n%s", code, out.String(), errs.String())
+	}
+	if strings.Contains(out.String()+errs.String(), "NusaMation") {
+		t.Fatalf("offer output despite --no-migrate:\n%s\n%s", out.String(), errs.String())
+	}
+}
+
+func TestServeInstallNoServicePrintsFallbackNonInteractive(t *testing.T) {
+	home := isolateInstallHome(t)
+	source := filepath.Join(home, "nm-source")
+	writeCandidate(t, source)
+	t.Setenv("NUSAMATION_DATA_DIR", source)
+	svc := &fakeService{}
+	var out, errs bytes.Buffer
+	// stdin nil means non-interactive: the hint line prints, no prompt,
+	// no migration attempt, and the install exit code is unchanged.
+	if code := ServeAdmin([]string{"install", "--no-service"}, nil, &out, &errs, svc); code != 0 {
+		t.Fatalf("install exit %d\n%s\n%s", code, out.String(), errs.String())
+	}
+	if !strings.Contains(out.String(), "installed CLI at") {
+		t.Fatalf("install message missing:\n%s", out.String())
+	}
+	if !strings.Contains(errs.String(), "NusaMation data found at "+source+"; migrate it with:") {
+		t.Fatalf("fallback missing:\n%s", errs.String())
+	}
+	if !strings.Contains(errs.String(), "nusashell migrate nusamation --from '"+source+"' --into '") {
+		t.Fatalf("CLI line missing:\n%s", errs.String())
+	}
+	if strings.Contains(errs.String(), "[Y/n]") {
+		t.Fatalf("non-interactive install must never prompt:\n%s", errs.String())
+	}
+	for _, c := range svc.calls {
+		if c == "register" {
+			t.Fatalf("--no-service registered: %v", svc.calls)
+		}
 	}
 }

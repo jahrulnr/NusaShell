@@ -73,6 +73,8 @@ irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.
 
 The installer downloads the latest release and verifies its SHA-256 checksum. Start NusaShell with `nusashell` and open the local address it prints (default: <http://127.0.0.1:10994>).
 
+Coming from NusaMation? On a fresh install, `nusashell serve install` finds its data directory and offers to migrate it. If you skipped the offer, run `nusashell migrate nusamation --from ~/.nusamation --into <storage.dir>` — see [Migrating from NusaMation](docs/cli-guide.md#migrating-from-nusamation).
+
 ### Build from source
 
 Requires the Go version declared in [`go.mod`](go.mod).

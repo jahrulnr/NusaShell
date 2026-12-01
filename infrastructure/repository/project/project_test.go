@@ -2,6 +2,7 @@ package repoproject
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -62,4 +63,61 @@ func ids(list []aggregate.Project) []string {
 		out[i] = p.ID()
 	}
 	return out
+}
+
+func TestImportRoundTripDigestIdempotencyAndConflict(t *testing.T) {
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo := New(db)
+	created := time.UnixMilli(1712345678901).UTC()
+	updated := created.Add(1234 * time.Millisecond)
+	project, err := aggregate.NewProject("prj_imported", "Imported", []string{"/var/tmp/project", "/var/tmp/project-extra"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project.SetPinned(true)
+	if err := repo.Import(t.Context(), project, created, updated); err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	got, err := repo.Get(t.Context(), project.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name() != "Imported" || !got.Pinned() || !got.CreatedAt().Equal(created) || !got.UpdatedAt().Equal(updated) {
+		t.Fatalf("imported project = %+v", got)
+	}
+	if got.CreatedAt().Nanosecond()%1_000_000 != 0 || got.UpdatedAt().Nanosecond()%1_000_000 != 0 {
+		t.Fatalf("timestamps lost millisecond precision: created=%s updated=%s", got.CreatedAt(), got.UpdatedAt())
+	}
+	list, err := repo.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].ID() != project.ID() || list[0].Primary() != "/var/tmp/project" || len(list[0].Extra()) != 1 {
+		t.Fatalf("project list = %+v", list)
+	}
+	digest, err := repo.ImportDigest(t.Context(), project.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := repo.ImportDigest(t.Context(), project.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest != again || len(digest) != 64 {
+		t.Fatalf("digest is not stable/hex64: %q vs %q", digest, again)
+	}
+	if err := repo.Import(t.Context(), project, created, updated); err != nil {
+		t.Fatalf("identical re-import must be a no-op: %v", err)
+	}
+	changed, err := aggregate.NewProject(project.ID(), "Changed", []string{"/var/tmp/project"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Import(t.Context(), changed, created, updated); !errors.Is(err, ErrProjectImportConflict) {
+		t.Fatalf("different re-import error = %v, want import conflict", err)
+	}
 }

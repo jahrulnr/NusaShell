@@ -147,3 +147,44 @@ func openGCM(encoded string, key []byte) ([]byte, bool) {
 	}
 	return plaintext, true
 }
+
+// decodeSecretList opens one env/headers payload with the source key and
+// returns the named values for migration. Legacy plaintext JSON is accepted
+// in memory only; values are never logged or written to control files.
+func decodeSecretList(encoded string, key []byte) (entries []secretNamed, unknownFields bool, err error) {
+	if encoded == "" {
+		return nil, false, nil
+	}
+	plaintext := []byte(encoded)
+	if key != nil {
+		if opened, ok := openGCM(encoded, key); ok {
+			clearBytes(plaintext)
+			plaintext = opened
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(plaintext))
+	dec.DisallowUnknownFields()
+	if decodeErr := dec.Decode(&entries); decodeErr != nil {
+		clearBytes(plaintext)
+		if json.Valid(plaintext) {
+			return nil, true, nil
+		}
+		return nil, false, fail("SOURCE_SECRET_UNREADABLE", "selected source secret data cannot be decoded. No target data was changed.")
+	}
+	var extra any
+	if dec.Decode(&extra) != io.EOF {
+		clearBytes(plaintext)
+		for i := range entries {
+			entries[i].Value = ""
+		}
+		return nil, false, fail("SOURCE_SECRET_UNREADABLE", "selected source secret data has trailing content. No target data was changed.")
+	}
+	clearBytes(plaintext)
+	return entries, false, nil
+}
+
+func clearSecretEntries(entries []secretNamed) {
+	for i := range entries {
+		entries[i].Value = ""
+	}
+}

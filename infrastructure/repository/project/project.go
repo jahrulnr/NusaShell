@@ -3,8 +3,12 @@
 package repoproject
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +21,10 @@ import (
 
 // Repository is the SQLite Project store.
 type Repository struct{ db *sql.DB }
+
+// ErrProjectImportConflict reports a deterministically imported project ID
+// whose stored row differs from the record being imported.
+var ErrProjectImportConflict = errors.New("project import conflict")
 
 // New wraps an opened application database.
 func New(db *sql.DB) *Repository { return &Repository{db: db} }
@@ -38,6 +46,75 @@ func (r *Repository) Create(ctx context.Context, p *aggregate.Project) error {
 		}
 	}
 	return err
+}
+
+// Import restores one project with its imported identity and timestamps. A
+// repeat of byte-identical values is a no-op; the same ID with different
+// values is a conflict, never an overwrite.
+func (r *Repository) Import(ctx context.Context, p *aggregate.Project, createdAt, updatedAt time.Time) error {
+	folders, err := json.Marshal(p.Folders())
+	if err != nil {
+		return err
+	}
+	foldersJSON := string(folders)
+	createdNS := createdAt.UnixNano()
+	updatedNS := updatedAt.UnixNano()
+	_, err = r.db.ExecContext(ctx, `INSERT INTO projects (id, name, folders, pinned, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		p.ID(), p.Name(), foldersJSON, p.Pinned(), createdNS, updatedNS)
+	if err == nil {
+		return nil
+	}
+	storedDigest, digestErr := r.ImportDigest(ctx, p.ID())
+	if digestErr != nil {
+		return err
+	}
+	if storedDigest == digestProjectValues(p.ID(), p.Name(), foldersJSON, p.Pinned(), createdNS, updatedNS) {
+		return nil
+	}
+	return fmt.Errorf("%w: project %q already exists with different content", ErrProjectImportConflict, p.ID())
+}
+
+// ImportDigest reads the stored project row back and hashes its canonical
+// column encoding in schema order. Verification compares only this stored
+// representation, never application-normalized values.
+func (r *Repository) ImportDigest(ctx context.Context, id string) (string, error) {
+	row := r.db.QueryRowContext(ctx, `SELECT id, name, folders, pinned, created_at, updated_at FROM projects WHERE id = ?`, id)
+	var storedID, name, foldersJSON string
+	var pinned bool
+	var created, updated int64
+	if err := row.Scan(&storedID, &name, &foldersJSON, &pinned, &created, &updated); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", apperror.NewNotFoundError("project "+id, err)
+		}
+		return "", err
+	}
+	return digestProjectValues(storedID, name, foldersJSON, pinned, created, updated), nil
+}
+
+func digestProjectValues(id, name, foldersJSON string, pinned bool, created, updated int64) string {
+	var out bytes.Buffer
+	writeDigestString(&out, id)
+	writeDigestString(&out, name)
+	writeDigestString(&out, foldersJSON)
+	if pinned {
+		out.WriteByte(1)
+	} else {
+		out.WriteByte(0)
+	}
+	var number [8]byte
+	binary.BigEndian.PutUint64(number[:], uint64(created))
+	out.Write(number[:])
+	binary.BigEndian.PutUint64(number[:], uint64(updated))
+	out.Write(number[:])
+	sum := sha256.Sum256(out.Bytes())
+	return hex.EncodeToString(sum[:])
+}
+
+func writeDigestString(out *bytes.Buffer, value string) {
+	var size [4]byte
+	binary.BigEndian.PutUint32(size[:], uint32(len(value)))
+	out.Write(size[:])
+	out.WriteString(value)
 }
 
 func (r *Repository) Update(ctx context.Context, p *aggregate.Project, readAt time.Time) error {
