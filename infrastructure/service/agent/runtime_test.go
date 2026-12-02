@@ -1,11 +1,14 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -87,6 +90,13 @@ func (r *recorder) kinds() map[enum.TurnEventKind]int {
 
 func setup(t *testing.T, text string) (*Runtime, dservice.AgentPrompt) {
 	t.Helper()
+	return setupWith(t, text, Options{ClientName: "nusashell-test", ClientVersion: "0"})
+}
+
+// setupWith is setup with the runtime's options given, for a test that reads
+// what the runtime logs.
+func setupWith(t *testing.T, text string, opts Options) (*Runtime, dservice.AgentPrompt) {
+	t.Helper()
 	a, err := aggregate.NewAgent("fake", "Fake", buildFake(t), nil, enum.ApprovalPolicyAsk)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +113,7 @@ func setup(t *testing.T, text string) (*Runtime, dservice.AgentPrompt) {
 		t.Fatal(err)
 	}
 	conv.Append(user)
-	rt := New(Options{ClientName: "nusashell-test", ClientVersion: "0"})
+	rt := New(opts)
 	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
 	return rt, dservice.AgentPrompt{Agent: &a, Conversation: conv, Workspace: t.TempDir(), Input: user}
 }
@@ -1224,6 +1234,89 @@ func TestUnofferedPickIsDeferredNotApplied(t *testing.T) {
 	in.Options = valueobject.ConfigSelections{{ID: "nosuch", Value: "x"}}
 	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
 		t.Fatalf("a turn carrying an unoffered pick failed: %v", err)
+	}
+}
+
+// syncBuffer keeps the journal a runtime writes from its own goroutines; the
+// test reads it once the turn has returned.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// journalPicks keeps the journal lines at one level that talk about option picks.
+func journalPicks(journal, level string) string {
+	var out []string
+	for _, line := range strings.Split(journal, "\n") {
+		if strings.Contains(line, "level="+level) && strings.Contains(line, "agent option picks") {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// The journal names the picks the session does not take, once per session per
+// option. An applied pick and an option already at its value are not reported
+// missing: the latter is a Debug line, because the owner asked for it and has it.
+func TestJournalNamesOnlyThePicksTheSessionDoesNotTake(t *testing.T) {
+	var journal syncBuffer
+	rt, in := setupWith(t, "hello", Options{ClientName: "nusashell-test", ClientVersion: "0",
+		Log: slog.New(slog.NewTextHandler(&journal, &slog.HandlerOptions{Level: slog.LevelDebug}))})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	in.Options = valueobject.ConfigSelections{
+		{ID: "strict", Value: "true"},  // offered, not yet true: applied
+		{ID: "mode", Value: "ask"},     // the session's mode already
+		{ID: "fast", Value: "true"},    // the session offers no such option
+		{ID: "model", Value: "nosuch"}, // offered, with other values
+	}
+	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	warn := journalPicks(journal.String(), "WARN")
+	// The id is matched as a word, so the check reads the picks in any layout.
+	for _, id := range []string{"strict", "mode"} {
+		if regexp.MustCompile(`\b` + id + `\b`).MatchString(warn) {
+			t.Fatalf("the journal calls %q missing, but the session already holds it:\n%s", id, warn)
+		}
+	}
+	for _, pick := range []string{"fast=true", "model=nosuch"} {
+		if !strings.Contains(warn, pick) {
+			t.Fatalf("the journal does not name %s, which the session does not take:\n%s", pick, warn)
+		}
+	}
+	if debug := journalPicks(journal.String(), "DEBUG"); !strings.Contains(debug, "mode=ask") {
+		t.Fatalf("the journal does not name mode=ask at debug, though the session holds it:\n%s", debug)
+	}
+
+	// The next turn sends the same stale picks again, and the journal does not
+	// say the same thing twice.
+	again, err := entity.NewMessage(enum.RoleUser, "again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Conversation.Append(again)
+	in.Input = again
+	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	warn = journalPicks(journal.String(), "WARN")
+	for _, pick := range []string{"fast=true", "model=nosuch"} {
+		if n := strings.Count(warn, pick); n != 1 {
+			t.Fatalf("after a second turn the journal names %s %d times, want once:\n%s", pick, n, warn)
+		}
 	}
 }
 

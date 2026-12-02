@@ -170,8 +170,11 @@
 .md .md-fnref button { color: var(--accent); background: none; border: 0; padding: 0 .1em; font: inherit; }
 /* A mention in the owner's own words: a light chip that reads on the dark
    bubble, darker on the light one. */
-.md .useref { border-radius: 5px; padding: .05em .3em; font-weight: 500; background: var(--mention-bg); color: var(--mention);
+.md .useref, .md .mention { border-radius: 5px; padding: .05em .3em; font-weight: 500; background: var(--mention-bg); color: var(--mention);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent); }
+/* A mention opens its thread: no underline at rest, a pointer, and one on hover. */
+.md .mention { text-decoration: none; cursor: pointer; }
+.md .mention:hover { text-decoration: underline; }
 .md .md-footnotes { font-size: .9em; color: var(--muted); }
 .md .md-footnotes ol { padding-left: 1.4em; }
 .md .md-footnotes li:target, .md .md-footnotes li { scroll-margin: 80px; }

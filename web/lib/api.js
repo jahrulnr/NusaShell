@@ -91,7 +91,8 @@ export const api = {
   conversation: (cid) => request('GET', `/api/conversations/${id(cid)}`),
   messages: (cid, start, limit = 60) => request('GET', `/api/conversations/${id(cid)}/messages` + q({ start, limit })),
   // annotate sets any of { title, projectId ('' leaves the project), pinned }.
-  annotate: (cid, patch) => request('PATCH', `/api/conversations/${id(cid)}`, { body: patch }),
+  // A room's metadata write is a job behind that room's turn: the answer takes as long as the turn.
+  annotate: (cid, patch) => request('PATCH', `/api/conversations/${id(cid)}`, { body: patch, timeout: LONG_TIMEOUT_MS }),
   // A delete waits for the room's running turn to stop, and an agent may take
   // a while to answer the stop, so it gets longer than a plain call.
   remove: (cid) => request('DELETE', `/api/conversations/${id(cid)}`, { timeout: 2 * 60_000 }),

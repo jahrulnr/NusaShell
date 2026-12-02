@@ -284,6 +284,9 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
   const sideRoom = !simple && !!sidekickOf;
   const fusionId = sideRoom ? leadInfo.fusionId : sel.fusionId;
   const fusion = fusionId ? s.fusions.items.find((f) => f.id === fusionId) : null;
+  // A simple picker is a form field with no room. The band below reads and writes room
+  // state, so it never mounts there: the form's own controls carry effort and session
+  // options, as SideRuns does in fusions.js.
   const owned = !simple && (!!fusion || sideRoom);
   const fusionRows = !simple && s.fusions.items.filter((f) => hit(f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick)));
 
@@ -374,7 +377,7 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
       </div>
       ${sideRoom && !fusion && html`<div class="shrink-0 border-t border-line bg-raised px-3 py-2.5 text-[12px] text-muted">Reading the fusion…</div>`}
       ${fusion && html`<${FusionSummary} s=${s} fusion=${fusion} room=${room} sideRoom=${sideRoom} close=${() => setOpen(false)} />`}
-      ${!owned && (cur || sel.runtime === 'agent') && html`<div data-scroll="controls" class="shrink-0 min-h-0 overflow-y-auto border-t border-line bg-raised" style=${{ maxHeight: 'calc(var(--panel-room) * 0.4)' }}>
+      ${!owned && !simple && (cur || sel.runtime === 'agent') && html`<div data-scroll="controls" class="shrink-0 min-h-0 overflow-y-auto border-t border-line bg-raised" style=${{ maxHeight: 'calc(var(--panel-room) * 0.4)' }}>
       ${cur && html`<div class="px-3 py-2.5 grid grid-cols-2 gap-x-3 gap-y-2">
         <label class="flex flex-col gap-1 min-w-0 only-of-type:col-span-full">
           <span class="text-xs text-muted truncate">Reasoning effort</span>

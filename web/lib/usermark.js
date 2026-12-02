@@ -111,8 +111,8 @@ export function withRefSentinels(source, refs) {
   return out + src.slice(at);
 }
 
-// applyRefHighlights turns each surviving sentinel pair into a .useref
-// span. A pair split across an element edge (the label held real markup)
+// applyRefHighlights turns each surviving sentinel pair into a .useref chip:
+// a link for a thread, a span for any other kind. A pair split across an element edge (the label held real markup)
 // falls back to stripping the sentinels — the label text stays where the
 // user typed it. Stray sentinels in attributes (a label inside a link
 // target) strip the same way, restoring the typed target.
@@ -134,10 +134,17 @@ export function applyRefHighlights(root, refs) {
     range.setStart(sn, sn.data.indexOf(s) + s.length);
     range.setEnd(en, en.data.indexOf(e));
     if (range.collapsed) return;
-    const span = document.createElement('span');
-    span.className = 'useref';
-    span.title = (KIND_LABEL[r.kind] || r.kind) + ': ' + r.id;
-    try { range.surroundContents(span); } catch { /* crosses an element edge — strip below */ }
+    // A thread mention is a link to that thread. The ref carries the id, so it
+    // opens the thread even when the list no longer holds the label.
+    const thread = r.kind === 'conversation';
+    const el = document.createElement(thread ? 'a' : 'span');
+    el.className = thread ? 'useref mention' : 'useref';
+    if (thread) {
+      el.setAttribute('data-thread', r.id);
+      el.setAttribute('href', '#/c/' + encodeURIComponent(r.id));
+    }
+    el.title = (KIND_LABEL[r.kind] || r.kind) + ': ' + r.id;
+    try { range.surroundContents(el); } catch { /* crosses an element edge — strip below */ }
   });
   for (const n of texts()) n.data = stripRefSentinels(n.data);
   for (const el of root.querySelectorAll('*')) {

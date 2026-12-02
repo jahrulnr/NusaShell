@@ -123,6 +123,16 @@ not-found view (`MissingView`).
   cannot use it, the server's reason (`/api/commands?conversationId=`), which
   the arrows step over. `/clear` asks with a danger dialog first; a fork opens
   the new thread. The header's *Compact history* calls the same endpoint.
+- **Drag and drop.** A thread or project row dragged from the sidebar onto the
+  composer becomes the mention the "@" menu writes, with the same label and
+  selection, so the turn carries it. A file or folder dragged from the side
+  pane's Files tab becomes the "/" selection (`./path` and its reference). A
+  thread dragged onto another project moves into it, and onto *Threads* leaves
+  its project: the same write as *Move to project…*, which stays for the
+  keyboard and touch. While that write is in flight the row shows *Saving…*,
+  because a room's metadata write is a job behind the room's turn. The payload
+  is `lib/dnd.js`, with one MIME type per kind (`application/x-nusashell-drag+<kind>`):
+  a `dragover` may read only `dataTransfer.types`, and the data is hidden until the drop.
 - **Drafts follow the thread.** A room's unsent draft — text, references,
   quotes, files that finished uploading, and an attached browser
   recording (the RecordingBar's *Attach* picker in the live view; it
@@ -156,9 +166,13 @@ not-found view (`MissingView`).
   the owner-typed profile (`lib/usermark.js`): same sanitizer and allowlist,
   but single newlines break, a typed `[^id]:` or ```` ```mermaid ```` stays
   literal, and reference selections ride the parse as private-use sentinels
-  that become `.useref` spans after sanitize (or strip out where the label
+  that become `.useref` chips after sanitize (or strip out where the label
   landed inside markup). Raw text stays the source of truth — copy, edit,
-  and send never read the rendered DOM.
+  and send never read the rendered DOM. An `@label` naming a thread the client
+  knows is a chip that opens it: a mention the owner selected opens by its id,
+  so it survives a label the list no longer holds, and typed or agent prose
+  opens by label. Code spans, existing links, and unknown labels stay text
+  (`lib/mentions.js`).
 - **Media.** What a tool showed the model (a `read_media` file, a browser
   screenshot) shows in its card and as thumbnails under a folded run of
   tools; message attachments use the same component (`components/media.js`).
@@ -229,5 +243,10 @@ browser: `location` with `hashchange`, `localStorage`, a scriptable
 `fetch` (`mockApi`), and a `WebSocket` the test opens and feeds frames by
 hand. `chat.test.mjs` drives the real controller that way;
 `turn.test.mjs`, `references.test.mjs`, and `api.test.mjs` cover the pure
-modules. What needs a DOM — components, `follow.js`, Markdown rendering —
-is checked in the browser.
+modules. `tests/dom.mjs` is the DOM shim: it parses the renderer's markup (tags,
+attributes, and entities; comments are dropped) and has the `createRange`,
+`createTreeWalker`, `dataset`, and `replaceWith` the passes use, so a test can
+assert what Markdown rendering and its passes produce in Node
+(`mentions.test.mjs`, `usermark.test.mjs`). What needs a DOM — components and
+`follow.js` — is checked in the browser, and so are geometry, CSS, and the click
+paths, which the shim cannot draw.

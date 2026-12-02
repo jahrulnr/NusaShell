@@ -87,6 +87,23 @@ export function referenceLabel(candidate, prefix) {
   return prefix + (c.name || '');
 }
 
+// insertReference is what a dropped selection becomes in the draft: the label a
+// picked row writes (referenceLabel), at `at`, with the spaces its neighbours
+// need, and the selections the draft then carries — the new one plus the older
+// ones moved past the edit (reconcileReferences).
+export function insertReference(text, at, candidate, refs = []) {
+  const from = Math.min(Math.max(0, at), text.length);
+  const prefix = candidate.kind === 'conversation' || candidate.kind === 'project' ? '@' : '/';
+  const label = referenceLabel(candidate, prefix);
+  const lead = from > 0 && !/\s/.test(text[from - 1]) ? ' ' : '';
+  const tail = from < text.length && !/^\s/.test(text.slice(from)) ? ' ' : '';
+  const next = text.slice(0, from) + lead + label + tail + text.slice(from);
+  const start = from + lead.length;
+  const kept = reconcileReferences(text, next, refs, from, from);
+  const ref = { kind: candidate.kind, id: candidate.id, label, start, end: start + label.length };
+  return { text: next, refs: [...kept, ref].sort((a, b) => a.start - b.start) };
+}
+
 // KIND_LABEL names a selection kind in menus and ref tooltips.
 export const KIND_LABEL = { file: 'file', folder: 'folder', skill: 'skill', mcp: 'MCP server', command: 'command', conversation: 'thread', project: 'project' };
 

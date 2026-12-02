@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   referenceTrigger, reconcileReferences, liveReferences, referencesForSend,
-  referencesFromStored, referencesToDraft, referenceLabel, slug,
+  referencesFromStored, referencesToDraft, referenceLabel, slug, insertReference,
 } from '../lib/references.js';
 
 test('the trigger is the @ or / word the caret sits in', () => {
@@ -54,4 +54,48 @@ test('file and folder labels spell their workspace path', () => {
   assert.equal(referenceLabel({ kind: 'folder', detail: '/abs/dir' }, '@'), '/abs/dir');
   assert.equal(referenceLabel({ kind: 'project', name: 'web' }, '@'), '@web');
   assert.equal(slug('  My Project  '), 'my-project');
+});
+
+test('a dropped selection gets the spaces its neighbours need, and no more', () => {
+  const thread = { kind: 'conversation', id: 'c_1', name: 'otter' };
+  // An empty draft: the label alone.
+  assert.deepEqual(insertReference('', 0, thread), { text: '@otter', refs: [{ kind: 'conversation', id: 'c_1', label: '@otter', start: 0, end: 6 }] });
+  // At the start, with text after: a space after only.
+  assert.equal(insertReference('hello', 0, thread).text, '@otter hello');
+  // Mid-word: a space on both sides.
+  assert.equal(insertReference('helloworld', 5, thread).text, 'hello @otter world');
+  // After a trailing space: no second space.
+  assert.equal(insertReference('hello ', 6, thread).text, 'hello @otter');
+  // At the end of a word: a space before only.
+  assert.equal(insertReference('hello', 5, thread).text, 'hello @otter');
+  // A point past the end lands at the end.
+  assert.equal(insertReference('hi', 99, thread).text, 'hi @otter');
+});
+
+test('the returned selection points at its label, for a thread and for a file', () => {
+  const t = insertReference('see it', 3, { kind: 'conversation', id: 'c_1', name: 'otter' });
+  const [thread] = t.refs;
+  assert.equal(t.text.slice(thread.start, thread.end), thread.label);
+  assert.equal(thread.label, '@otter');
+  const f = insertReference('see', 3, { kind: 'file', id: '/w/a/src/app.js', name: 'app.js', detail: 'src/app.js' });
+  assert.equal(f.text, 'see ./src/app.js');
+  const [file] = f.refs;
+  assert.equal(f.text.slice(file.start, file.end), './src/app.js');
+});
+
+test('an older selection after the drop moves by what was inserted; one the drop lands in is dropped', () => {
+  const older = [{ kind: 'file', id: '/w/a/notes.md', label: './notes.md', start: 5, end: 15 }];
+  const text = 'read ./notes.md now';
+  // Inserted before it: it moves by the whole inserted run, spaces included.
+  const before = insertReference(text, 0, { kind: 'conversation', id: 'c_1', name: 'otter' }, older);
+  assert.equal(before.text, '@otter read ./notes.md now');
+  assert.deepEqual(before.refs.map((r) => [r.label, r.start, r.end]), [['@otter', 0, 6], ['./notes.md', 12, 22]]);
+  assert.equal(before.text.slice(12, 22), './notes.md');
+  // Inserted after it: it keeps its place, and the new label follows it.
+  const after = insertReference(text, text.length, { kind: 'conversation', id: 'c_1', name: 'otter' }, older);
+  assert.deepEqual(after.refs.map((r) => [r.label, r.start]), [['./notes.md', 5], ['@otter', 20]]);
+  assert.equal(after.text.slice(20, 26), '@otter');
+  // Inserted inside it: the split selection no longer names anything, so it goes.
+  const inside = insertReference(text, 8, { kind: 'conversation', id: 'c_1', name: 'otter' }, older);
+  assert.deepEqual(inside.refs.map((r) => r.label), ['@otter']);
 });

@@ -13,6 +13,7 @@ export const state = {
   returnTo: '#/',              // where Settings' back link goes
   convs: { items: [], total: 0, hasMore: false, status: 'loading', error: null, more: false },
   deleting: [],                // ids of threads whose delete is in flight
+  writing: {},                 // thread id → metadata writes in flight (annotateRoom), a count
   providers: { items: [], status: 'loading', error: null },
   agents: { items: [], status: 'loading', error: null },
   personas: { items: [], status: 'loading', error: null },

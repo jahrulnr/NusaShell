@@ -11,8 +11,13 @@ import { Icon, Logo } from './icons.js';
 import { cx, Spinner, ErrorBlock, IconButton, Popover, Dialog, Button, relTime } from './ui.js';
 import { editProject } from './projects.js';
 import { bindingFact } from '../lib/binding.js';
+import { slug } from '../lib/references.js';
+import { setDrag, readDrag, dragKind } from '../lib/dnd.js';
 
 const DAY = 864e5;
+
+// The place a drag would land takes the composer's own accent tint.
+const DROP_TARGET = 'rounded-lg bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] ring-1 ring-accent';
 
 // byPinThenRecent is the one client order for threads: pinned first, then
 // newest updatedAt. Used when a project merges its pages and when the loose
@@ -53,6 +58,8 @@ export function Sidebar() {
   const [q, setQ] = useState('');
   const [searching, setSearching] = useState(false);
   const [confirm, setConfirm] = useState(null); // thread pending delete
+  // The drop target under a thread drag: a project id, '' for the loose list, or null.
+  const [over, setOver] = useState(null);
   const c = s.convs;
   const activeId = s.route.view === 'chat' ? s.route.id : null;
   const needle = q.trim().toLowerCase();
@@ -68,6 +75,28 @@ export function Sidebar() {
     const next = new Set(collapsed);
     if (next.has(id)) next.delete(id); else next.add(id);
     setPref('collapsedProjects', [...next]);
+  };
+  // A thread dropped on a project, or on the loose list, takes that place: the
+  // write "Move to project…" makes. Only a thread is accepted here, and a
+  // resident thread stays put, as the menu keeps it out of projects.
+  const aimThread = (e, target) => {
+    if (dragKind(e.dataTransfer) !== 'conversation') return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (over !== target) setOver(target);
+  };
+  const leaveTarget = (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(null); };
+  const dropThread = async (e, target) => {
+    setOver(null);
+    const moved = readDrag(e.dataTransfer);
+    if (moved?.kind !== 'conversation') return;
+    e.preventDefault();
+    // A project that took a thread opens, so the thread is seen where it went.
+    if (target && collapsed.has(target)) setPref('collapsedProjects', [...collapsed].filter((id) => id !== target));
+    const x = c.items.find((t) => t.id === moved.id) || Object.values(s.projectThreads).flat().find((t) => t.id === moved.id);
+    if (x?.resident || (x && (x.projectId || '') === target)) return;
+    await annotateRoom(moved.id, { projectId: target });
+    await loadProjects();
   };
   // A project's threads: the ones the main list paged in, plus its own
   // fetched list when it has more — pinned first, then newest.
@@ -130,9 +159,10 @@ export function Sidebar() {
       <ul class="flex flex-col gap-px">
         ${shownProjects.map(({ p, threads }) => {
           const open = needle ? true : !collapsed.has(p.id);
-          return html`<li key=${p.id}>
+          return html`<li key=${p.id} data-drop-project=${p.id} onDragEnter=${(e) => aimThread(e, p.id)} onDragOver=${(e) => aimThread(e, p.id)}
+            onDragLeave=${leaveTarget} onDrop=${(e) => dropThread(e, p.id)}>
             <${ProjectRow} project=${p} open=${open} count=${needle ? threads.length : Math.max(p.threads || 0, threads.length)} onToggle=${() => toggle(p.id)}
-              target=${s.route.view === 'home' && s.newProjectId === p.id} />
+              target=${s.route.view === 'home' && s.newProjectId === p.id} dropOver=${over === p.id} />
             ${open && html`<ul class="ml-3 pl-2 border-l border-line flex flex-col gap-px my-0.5">
               ${threads.map((x) => html`<li key=${x.id}>${thread(x, true)}</li>`)}
               ${!needle && (p.threads || 0) > threads.length && threads.length >= PROJECT_THREADS && html`<li class="px-2 py-1 text-[12px] text-faint">${p.threads - threads.length} older threads not shown.</li>`}
@@ -145,7 +175,9 @@ export function Sidebar() {
         })}
       </ul>
 
-      <div class="flex items-center justify-between px-2 pt-5 pb-1 text-xs text-faint">
+      <div data-drop-project="" onDragEnter=${(e) => aimThread(e, '')} onDragOver=${(e) => aimThread(e, '')}
+        onDragLeave=${leaveTarget} onDrop=${(e) => dropThread(e, '')}>
+      <div class=${cx('flex items-center justify-between px-2 pt-5 pb-1 text-xs text-faint', over === '' && DROP_TARGET)}>
         <span>Threads</span>
         ${c.total > 0 && html`<span title="Loaded threads of total">${c.items.length}/${c.total}</span>`}
       </div>
@@ -159,6 +191,7 @@ export function Sidebar() {
         <div class="px-2.5 pt-2 pb-0.5 text-[11px] text-faint">${label}</div>
         <ul class="flex flex-col gap-px">${list.map((x) => html`<li key=${x.id}>${thread(x, false)}</li>`)}</ul>
       </div>`)}
+      </div>
       ${c.hasMore && html`<button onClick=${() => loadConversations(true)} disabled=${c.more}
         class="mt-1 w-full flex items-center justify-center gap-2 h-8 rounded-lg text-[13px] text-muted hover:bg-hover hover:text-fg disabled:opacity-60">
         ${c.more && html`<${Spinner} />`} Load more
@@ -183,13 +216,14 @@ export function Sidebar() {
   </nav>`;
 }
 
-function ProjectRow({ project: p, open, count, onToggle, target }) {
+function ProjectRow({ project: p, open, count, onToggle, target, dropOver }) {
   const [menu, setMenu] = useState(false);
   const pin = async () => {
     setMenu(false);
     try { await api.pinProject(p.id, !p.pinned); await loadProjects(); } catch (err) { toast('Could not update the project: ' + errorText(err), 'error'); }
   };
-  return html`<div class=${cx('group relative flex items-center rounded-lg hover:bg-hover', target && 'bg-hover')}>
+  return html`<div class=${cx('group relative flex items-center rounded-lg hover:bg-hover', target && 'bg-hover', dropOver && DROP_TARGET)}
+    draggable=${true} onDragStart=${(e) => setDrag(e, { kind: 'project', id: p.id, name: slug(p.name), detail: p.name })} data-project-row=${p.id}>
     <button type="button" onClick=${onToggle} aria-expanded=${open} title=${p.folders.join('\n')}
       class="flex-1 min-w-0 flex items-center gap-1.5 h-8 pl-1.5 pr-1 text-[13px] text-left">
       <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${13} class="text-faint" />
@@ -252,6 +286,8 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
   const [moving, setMoving] = useState(false);
   const close = () => { setMenu(false); setMoving(false); };
   const deleting = s.deleting.includes(x.id);
+  // A metadata write in flight: the row keeps working and says so in its time's place.
+  const saving = !!s.writing[x.id];
   const work = rowWorkTitle(x);
   const status = rowStatus(x);
   // A row carries the server's binding fact; the badge says it, and the
@@ -259,8 +295,9 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
   // projection already carries bindingStatus.
   const bindFact = bindingFact(x);
   return html`<div class=${cx('group relative flex items-center rounded-lg', active ? 'bg-hover' : 'hover:bg-hover', deleting && 'opacity-50 pointer-events-none')}
-    aria-busy=${deleting || undefined}>
-    <a href=${'#/c/' + encodeURIComponent(x.id)} aria-current=${active ? 'page' : undefined}
+    aria-busy=${deleting || saving || undefined}>
+    <a href=${'#/c/' + encodeURIComponent(x.id)} aria-current=${active ? 'page' : undefined} data-thread-row=${x.id}
+      draggable=${true} onDragStart=${(e) => setDrag(e, { kind: 'conversation', id: x.id, name: x.label || '', detail: x.title || '' })}
       class=${cx('flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 text-[13px]', status ? 'min-h-8 py-1' : compact ? 'h-7' : 'h-8', active ? 'text-fg' : 'text-muted hover:text-fg')}>
       ${watching(x) ? html`<span class="orb live" title="Working"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : compact ? null : html`<span class="size-2 shrink-0"></span>`}
       ${x.agentId && html`<${Icon} name="bot" size=${13} class="text-faint" />`}
@@ -273,7 +310,9 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
       ${x.pinned && compact && html`<${Icon} name="pin" size=${12} class="text-faint" />`}
       ${deleting
         ? html`<span class="flex items-center gap-1 text-[11px] text-faint shrink-0"><${Spinner} size=${11} /> Deleting</span>`
-        : html`<span class=${cx('text-[11px] text-faint shrink-0 max-md:hidden', menu ? 'hidden' : 'group-hover:hidden group-focus-within:hidden')}>${relTime(x.updatedAt)}</span>`}
+        : saving
+          ? html`<span title="Saving: a busy thread takes the change when its turn ends" class="flex items-center gap-1 text-[11px] text-faint shrink-0"><${Spinner} size=${11} /> Saving…</span>`
+          : html`<span class=${cx('text-[11px] text-faint shrink-0 max-md:hidden', menu ? 'hidden' : 'group-hover:hidden group-focus-within:hidden')}>${relTime(x.updatedAt)}</span>`}
     </a>
     <span class=${cx(deleting ? 'hidden' : menu ? 'flex' : 'hidden max-md:flex group-hover:flex group-focus-within:flex')}>
       <${IconButton} icon="more" size=${14} label=${'Thread actions: ' + (x.title || 'Untitled thread')} class="size-7" onClick=${() => setMenu(!menu)} />

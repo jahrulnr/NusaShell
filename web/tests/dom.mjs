@@ -77,6 +77,15 @@ class Node {
     notifyChildren(this, [], [n]);
     return n;
   }
+  replaceChild(n, old) { this.insertBefore(n, old); this.removeChild(old); return old; }
+  // replaceWith and append take a node or, as a browser does, a string of text.
+  replaceWith(...nodes) {
+    const parent = this.parentNode;
+    if (!parent) return;
+    for (const n of nodes) parent.insertBefore(typeof n === 'string' ? doc.createTextNode(n) : n, this);
+    parent.removeChild(this);
+  }
+  append(...nodes) { for (const n of nodes) this.appendChild(typeof n === 'string' ? doc.createTextNode(n) : n); }
   remove() { this.parentNode?.removeChild(this); }
   contains(n) { while (n) { if (n === this) return true; n = n.parentNode; } return false; }
   addEventListener(type, fn) { (this._evreg[type.toLowerCase()] ||= new Set()).add(fn); }
@@ -153,6 +162,21 @@ export class Element extends Node {
   get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
   get firstElementChild() { return this.children[0] || null; }
   get childElementCount() { return this.children.length; }
+  // dataset reads and writes the data-* attributes under camel-cased keys.
+  get dataset() {
+    const el = this;
+    const attr = (key) => 'data-' + String(key).replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
+    return new Proxy({}, {
+      get: (_t, key) => el.getAttribute(attr(key)) ?? undefined,
+      set: (_t, key, value) => { el.setAttribute(attr(key), value); return true; },
+    });
+  }
+  // innerHTML takes the markup the renderer hands over (marked output and the
+  // sanitizer's kept tags) and builds the tree from it, as a browser would.
+  set innerHTML(html) {
+    while (this.childNodes.length) this.removeChild(this.childNodes[0]);
+    for (const n of [...parseFragment(String(html)).childNodes]) this.appendChild(n);
+  }
   _walk(out) { out.push(this); for (const c of this.childNodes) if (c._walk) c._walk(out); return out; }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   querySelectorAll(sel) {
@@ -212,9 +236,90 @@ class Doc extends Node {
   createElement(tag) { return new Element(tag); }
   createElementNS(ns, tag) { return new Element(tag, ns); }
   createTextNode(data) { return new TextNode(data); }
+  createRange() { return new ShimRange(); }
+  createTreeWalker(root, mask = 0xffffffff) { return new ShimTreeWalker(root, mask); }
   querySelector(sel) { return this.documentElement.querySelector(sel); }
   querySelectorAll(sel) { return this.documentElement.querySelectorAll(sel); }
 }
+// Ranges and tree walkers: the two pieces the renderer's pass over text nodes
+// uses (lib/usermark.js applyRefHighlights). Only what that pass needs: a range
+// inside one text node, and a walk over text and element nodes.
+const NODE_FILTER = { SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_ALL: 0xffffffff };
+class ShimRange {
+  constructor() { this.s = null; this.e = null; }
+  setStart(node, offset) { this.s = [node, offset]; }
+  setEnd(node, offset) { this.e = [node, offset]; }
+  get collapsed() { return !this.s || !this.e || (this.s[0] === this.e[0] && this.s[1] === this.e[1]); }
+  surroundContents(el) {
+    const [node, from] = this.s;
+    const [other, to] = this.e;
+    if (node !== other || node.nodeType !== 3) throw new Error('shim: a range is wrapped inside one text node only');
+    const parent = node.parentNode;
+    const text = node.data;
+    if (text.slice(0, from)) parent.insertBefore(doc.createTextNode(text.slice(0, from)), node);
+    el.appendChild(doc.createTextNode(text.slice(from, to)));
+    parent.insertBefore(el, node);
+    if (text.slice(to)) parent.insertBefore(doc.createTextNode(text.slice(to)), node);
+    parent.removeChild(node);
+  }
+}
+class ShimTreeWalker {
+  constructor(root, mask) {
+    this.queue = [];
+    const visit = (n) => {
+      for (const c of n.childNodes) {
+        if ((mask >> (c.nodeType - 1)) & 1) this.queue.push(c);
+        visit(c);
+      }
+    };
+    visit(root);
+  }
+  nextNode() { return this.queue.shift() ?? null; }
+}
+
+// The markup the renderer writes: tags with quoted or bare attributes, text with
+// the named and numeric entities, and comments dropped. A "<" that opens no tag
+// is text, as a browser reads it.
+const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+const ENTITY = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+const decodeEntities = (s) => s.replace(/&(#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (m, e) => {
+  if (e[0] === '#') return String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
+  return ENTITY[e] ?? m;
+});
+const TAG = /<(\/?)([a-zA-Z][\w-]*)((?:\s+[^\s"'<>\/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*(\/?)>/y;
+const ATTR = /([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+function parseFragment(src) {
+  const frag = new Element('div');
+  const stack = [frag];
+  let i = 0;
+  while (i < src.length) {
+    const top = stack[stack.length - 1];
+    if (src[i] === '<') {
+      if (src.startsWith('<!--', i)) { const end = src.indexOf('-->', i + 4); i = end < 0 ? src.length : end + 3; continue; }
+      TAG.lastIndex = i;
+      const m = TAG.exec(src);
+      if (m) {
+        i = TAG.lastIndex;
+        const name = m[2].toLowerCase();
+        if (m[1]) {
+          for (let k = stack.length - 1; k > 0; k--) if (stack[k].localName === name) { stack.length = k; break; }
+        } else {
+          const el = new Element(name);
+          for (const a of (m[3] || '').matchAll(ATTR)) el.setAttribute(a[1].toLowerCase(), decodeEntities(a[2] ?? a[3] ?? a[4] ?? ''));
+          top.appendChild(el);
+          if (!m[4] && !VOID.has(name)) stack.push(el);
+        }
+        continue;
+      }
+    }
+    let j = src.indexOf('<', i + 1);
+    if (j < 0) j = src.length;
+    top.appendChild(doc.createTextNode(decodeEntities(src.slice(i, j))));
+    i = j;
+  }
+  return frag;
+}
+
 export const doc = new Doc();
 // installDOM puts the document on globalThis for a component test and
 // returns a restore function. Import order matters: modules that read
@@ -226,6 +331,7 @@ export function installDOM() {
   globalThis.matchMedia = globalThis.matchMedia || (() => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   globalThis.requestAnimationFrame = globalThis.requestAnimationFrame || ((fn) => setTimeout(() => fn(Date.now()), 0));
   globalThis.cancelAnimationFrame = globalThis.cancelAnimationFrame || ((id) => clearTimeout(id));
+  globalThis.NodeFilter = globalThis.NodeFilter || NODE_FILTER;
   return () => {
     if (prev.document === undefined) delete globalThis.document; else globalThis.document = prev.document;
     if (prev.MutationObserver === undefined) delete globalThis.MutationObserver; else globalThis.MutationObserver = prev.MutationObserver;

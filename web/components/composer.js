@@ -16,11 +16,16 @@ import { ModelPicker, WorkspacePicker, ContextMeter } from './pickers.js';
 import { AgentOptions } from './agentbar.js';
 import { PersonaPicker } from './personas.js';
 import { useReferenceChoices, ReferenceMenu } from './references.js';
-import { referenceTrigger, reconcileReferences, liveReferences, referenceLabel } from '../lib/references.js';
+import { referenceTrigger, reconcileReferences, liveReferences, referenceLabel, insertReference } from '../lib/references.js';
+import { readDrag, dragKind, DRAG_KINDS } from '../lib/dnd.js';
 import { useCommands, parseCommand, isNativeCommand, commandBusyLabel, firstEnabled, stepRow } from '../lib/commands.js';
 import { bindingSentence, catalogChecked, isAgentGone, isBindingBroken } from '../lib/binding.js';
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+
+// What the overlay says a drop does. A drag's data is unreadable until the drop,
+// so the line names the kind of selection, not the thread or file it carries.
+const DROP_LINE = { files: 'Drop files to attach', conversation: 'Drop to mention', project: 'Drop to mention', file: 'Drop to reference', folder: 'Drop to reference' };
 
 // CommandReceipt is the command as it runs: what it is doing, and — after two
 // seconds — how long it has been doing it. The raw line is not echoed: the
@@ -309,7 +314,8 @@ export function Composer({ room, hero = false }) {
   const busy = roomBusy(r);
   const hasText = !!r.draft.trim();
   const fileInput = useRef();
-  const [dragging, setDragging] = useState(false);
+  // What a drag over the box would do: '' for none, 'files', or the kind it carries.
+  const [drop, setDrop] = useState('');
   // On a phone the row is the field, its buttons, and the context ring. The
   // pickers live in a tray that folds out above them. The ring stays in the
   // row at every width, so the tray never draws a second one.
@@ -413,10 +419,37 @@ export function Composer({ room, hero = false }) {
       emit();
     }
   };
+  // A selection dragged from the sidebar or the Files pane lands where a pick
+  // would: at the caret, with the label the "@" or "/" menu writes.
+  const dropReference = (c) => {
+    // A thread with no label has no name to mention, so the drop writes nothing.
+    if (c.kind === 'conversation' && !c.name) return;
+    const old = r.draft;
+    const at = Math.min(document.activeElement === ta.current ? ta.current.selectionStart : old.length, old.length);
+    const next = insertReference(old, at, c, refs);
+    const caret = at + next.text.length - old.length;
+    r.draft = next.text;
+    r.refs = next.refs;
+    // The new label is not a word being typed, so the reference menu stays shut.
+    const trig = referenceTrigger(next.text, caret);
+    setDismissed(trig ? trig.start + ':' + trig.prefix : '');
+    bump((n) => n + 1);
+    requestAnimationFrame(() => { ta.current?.focus(); ta.current?.setSelectionRange(caret, caret); setCaret(caret); });
+  };
+  const onDragOver = (e) => {
+    const kind = dragKind(e.dataTransfer);
+    const files = [...(e.dataTransfer?.types || [])].includes('Files');
+    if (!DRAG_KINDS.includes(kind) && !files) return;
+    e.preventDefault();
+    const next = DRAG_KINDS.includes(kind) ? kind : 'files';
+    if (next !== drop) setDrop(next);
+  };
   const onDrop = (e) => {
+    setDrop('');
+    const c = readDrag(e.dataTransfer);
+    if (c) { e.preventDefault(); dropReference(c); return; }
     if (!e.dataTransfer?.files?.length) return;
     e.preventDefault();
-    setDragging(false);
     attachFiles(r, [...e.dataTransfer.files]);
   };
   const onPaste = (e) => {
@@ -482,11 +515,11 @@ export function Composer({ room, hero = false }) {
     ${bindingLine && html`<p data-binding-line class="mb-1.5 px-1 text-[13px] text-muted break-words">${bindingLine}</p>`}
     <${Tray} room=${r} />
     ${open && html`<${ReferenceMenu} prefix=${open.prefix} items=${matches} message=${choices.message} loading=${choices.loading} active=${active} onPick=${pick} />`}
-    <div onDragOver=${(e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); setDragging(true); } }}
-      onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false); }}
+    <div onDragOver=${onDragOver}
+      onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDrop(''); }}
       onDrop=${onDrop}
-      class=${cx('relative rounded-2xl border border-line bg-raised shadow-sm focus-within:border-[color-mix(in_srgb,var(--accent)_45%,var(--line))] transition-colors', (r.steers.length || r.queue.length) && 'rounded-t-xl', dragging && 'border-accent')}>
-      ${dragging && html`<div class="absolute inset-0 z-10 rounded-[inherit] bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] border-2 border-dashed border-accent flex items-center justify-center text-sm text-accent pointer-events-none">Drop files to attach</div>`}
+      class=${cx('relative rounded-2xl border border-line bg-raised shadow-sm focus-within:border-[color-mix(in_srgb,var(--accent)_45%,var(--line))] transition-colors', (r.steers.length || r.queue.length) && 'rounded-t-xl', drop && 'border-accent')}>
+      ${drop && html`<div class="absolute inset-0 z-10 rounded-[inherit] bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] border-2 border-dashed border-accent flex items-center justify-center text-sm text-accent pointer-events-none">${DROP_LINE[drop]}</div>`}
       ${r.quotes.length > 0 && html`<div class="flex flex-col gap-1.5 px-3 pt-2.5">
         ${r.quotes.map((q) => html`<${QuoteChip} key=${q.key} room=${r} q=${q} />`)}
       </div>`}

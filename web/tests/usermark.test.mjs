@@ -4,6 +4,9 @@ import './env.mjs';
 import { Marked } from '/vendor/marked/marked.esm.js';
 import { lexUser, markedUser, userMarked, withRefSentinels, applyRefHighlights, stripRefSentinels, literalTags } from '../lib/usermark.js';
 import { referencesFromStored } from '../lib/references.js';
+import { installDOM } from './dom.mjs';
+
+installDOM();
 
 // markedUser is the owner-typed profile: GFM with single-newline breaks,
 // no footnote extraction, no diagram mounting. parse() yields the
@@ -169,6 +172,23 @@ test('sentinels inside a link target percent-encode into the href', () => {
 test('applyRefHighlights needs a document — exported for the DOM pass', () => {
   assert.equal(typeof applyRefHighlights, 'function');
   assert.doesNotThrow(() => applyRefHighlights({ querySelectorAll: () => [] }, []));
+});
+
+test('a thread reference is a link to its thread; a file reference stays a span', () => {
+  const text = 'hi @cat and ./f.go';
+  const refs = [ref('conversation', 'c_cat', '@cat', 3, 7), ref('file', '/w/f.go', './f.go', 12, 18)];
+  const root = document.createElement('div');
+  root.innerHTML = '<p>' + withRefSentinels(text, refs) + '</p>';
+  applyRefHighlights(root, refs);
+  // The ref carries the id, so the link resolves even when the list lost the label.
+  const link = root.querySelector('a.useref.mention');
+  assert.equal(link.getAttribute('href'), '#/c/c_cat');
+  assert.equal(link.getAttribute('data-thread'), 'c_cat');
+  assert.equal(link.textContent, '@cat');
+  const span = root.querySelector('span.useref');
+  assert.equal(span.textContent, './f.go');
+  assert.equal(span.getAttribute('data-thread'), null);
+  assert.equal(root.textContent, text, 'the typed text is what shows, sentinels stripped');
 });
 
 test('stripRefSentinels leaves the label as typed', () => {

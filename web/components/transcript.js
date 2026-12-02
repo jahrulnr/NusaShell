@@ -9,9 +9,10 @@ import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
 import { ElicitationCard } from './elicitation.js';
 import { referencesFromStored } from '../lib/references.js';
+import { mentionIndex } from '../lib/mentions.js';
 import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, workingBlind, isBossRoom } from '../lib/chat.js';
 import { BossIntro } from './boss.js';
-import { emit, state } from '../lib/store.js';
+import { emit, state, useStore } from '../lib/store.js';
 import { openPreview } from './preview.js';
 import { fileURL } from '../lib/api.js';
 import { Icon } from './icons.js';
@@ -63,7 +64,10 @@ const onMarkdownClick = (e) => { if (!openEmbed(e) && !openThreadLink(e) && !ope
 export function Markdown({ text, room, class: cls = '', quote = false }) {
   const ref = useRef();
   const conversationId = room?.id || '';
-  useLayoutEffect(() => { renderInto(ref.current, text, { conversationId }); }, [text, conversationId]);
+  // A mention links a thread the list names. The index is cached per list, and
+  // its key moves when a label does, which re-renders the blocks that link it.
+  const mention = mentionIndex(useStore().convs.items, room);
+  useLayoutEffect(() => { renderInto(ref.current, text, { conversationId, mention }); }, [text, conversationId, mention.key]);
   useEffect(() => () => ref.current && disposeTree(ref.current), []);
   return html`<div ref=${ref} class=${cx('md', cls)} data-quote=${quote ? '' : undefined} onClick=${onMarkdownClick}></div>`;
 }
@@ -76,7 +80,8 @@ function UserMarkdown({ text, refs, room }) {
   const ref = useRef();
   const conversationId = room?.id || '';
   const key = (refs || []).map((r) => r.start + ',' + r.end + ',' + r.kind + ',' + r.id).join(';');
-  useLayoutEffect(() => { renderUserInto(ref.current, text, refs, { conversationId }); }, [text, key, conversationId]);
+  const mention = mentionIndex(useStore().convs.items, room);
+  useLayoutEffect(() => { renderUserInto(ref.current, text, refs, { conversationId, mention }); }, [text, key, conversationId, mention.key]);
   useEffect(() => () => ref.current && disposeTree(ref.current), []);
   return html`<div ref=${ref} class="md" data-quote="" onClick=${onMarkdownClick}></div>`;
 }

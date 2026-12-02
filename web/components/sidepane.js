@@ -10,6 +10,7 @@ import { PaneSplitter } from './splitter.js';
 import { BrowserPanel } from './browser.js';
 import { TerminalPane } from './terminal.js';
 import { openPreview } from './preview.js';
+import { setDrag } from '../lib/dnd.js';
 
 const TABS = [
   { id: 'browser', icon: 'globe', label: 'Browser' },
@@ -62,12 +63,23 @@ export function SidePane({ room: r, browser, pane, setPane }) {
 
 const fmtSize = (n) => (n < 1024 ? n + ' B' : n < 1 << 20 ? (n / 1024).toFixed(1) + ' KB' : (n / (1 << 20)).toFixed(1) + ' MB');
 
+// rootOf is the thread folder a path sits in, or '' when none of them holds it.
+const rootOf = (list, path) => list.find((x) => path === x || path.startsWith(x + '/')) || '';
+
+// A Files row drags the selection a "/" pick would write: the path relative to
+// the folder it sits in, which referenceLabel makes ./path. Outside every folder
+// the thread works in, the absolute path is the only name the row has.
+const fileCandidate = (roots, kind, f) => {
+  const root = rootOf(roots.list || [], f.path);
+  return { kind, id: f.path, name: f.name, detail: root ? f.path.slice(root.length + 1) : f.path };
+};
+
 // RootPicker shows the folder in use and switches between the thread's
 // folders when it has more than one.
 export function RootPicker({ roots, path, onPick }) {
   const list = roots.list || [];
   if (list.length < 2) return html`<span class="flex items-center gap-1.5 min-w-0 text-[12px] text-muted" title=${path}><${Icon} name="folder" size=${13} class="shrink-0" /><bdi class="truncate">${path}</bdi></span>`;
-  const root = list.find((x) => path === x || path.startsWith(x + '/')) || '';
+  const root = rootOf(list, path);
   return html`<span class="flex items-center gap-1.5 min-w-0 text-[12px] text-muted">
     <${Icon} name="folder" size=${13} class="shrink-0" />
     <${Select} dense label="Folder" class="w-40" value=${root} onChange=${onPick}
@@ -105,8 +117,10 @@ function FilesPane({ room: r, roots }) {
       ${dir.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not open this folder" message=${dir.error} onRetry=${() => load()} /></div>`}
       ${dir.dirs && html`
         ${dir.dirs.filter(visible).map((d) => html`<button key=${d.path} type="button" onClick=${() => setPath(d.path)} title=${d.path}
+          draggable=${true} onDragStart=${(e) => setDrag(e, fileCandidate(roots, 'folder', d))} data-file-row=${d.path}
           class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left"><${Icon} name="folder" size=${14} class="text-muted shrink-0" /><span class="truncate">${d.name}</span></button>`)}
         ${dir.files.filter(visible).map((f) => html`<button key=${f.path} type="button" onClick=${() => preview(f)} title=${f.path}
+          draggable=${true} onDragStart=${(e) => setDrag(e, fileCandidate(roots, 'file', f))} data-file-row=${f.path}
           class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left"><${Icon} name="file" size=${14} class="text-faint shrink-0" /><span class="flex-1 truncate">${f.name}</span><span class="text-xs text-faint shrink-0">${fmtSize(f.size)}</span></button>`)}
         ${!dir.dirs.filter(visible).length && !dir.files.filter(visible).length && html`<p class="px-3 py-3 text-muted">This folder is empty.</p>`}
         ${dir.truncated && html`<p class="px-3 py-2 text-xs text-faint">Showing the first 1000 entries.</p>`}`}

@@ -1341,7 +1341,8 @@ export function applyRoomInfo(info) {
   if (state.rooms[info.id]) state.rooms[info.id].info = info;
   const row = (prev) => ({ ...info, activeTurnId: prev.activeTurnId, activeTurnKind: prev.activeTurnKind });
   const i = state.convs.items.findIndex((c) => c.id === info.id);
-  if (i >= 0) state.convs.items[i] = row(state.convs.items[i]);
+  // A new array, so the mention index (lib/mentions.js), keyed on the list, sees the row change.
+  if (i >= 0) state.convs.items = state.convs.items.map((c, k) => (k === i ? row(c) : c));
   let lists = null;
   for (const [pid, list] of Object.entries(state.projectThreads)) {
     const j = list.findIndex((x) => x.id === info.id);
@@ -2408,12 +2409,19 @@ export async function rename(r, title) {
 // (the sidebar works on threads that may not be open). It answers whether
 // the change landed; a failure was already told in a toast.
 export async function annotateRoom(id, patch) {
+  // A room's metadata write is a job behind that room's turn, so on a busy thread
+  // the answer can be minutes away. The row says Saving… meanwhile, not silence.
+  state.writing[id] = (state.writing[id] || 0) + 1;
+  emit();
   let ok = false;
   try {
     applyRoomInfo(await api.annotate(id, patch));
     ok = true;
   } catch (err) { toast('Could not update the thread: ' + errorText(err), 'error'); }
-  emit();
+  finally {
+    if (--state.writing[id] <= 0) delete state.writing[id];
+    emit();
+  }
   return ok;
 }
 

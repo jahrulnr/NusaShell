@@ -188,6 +188,9 @@ type session struct {
 	catalogModels      []dservice.AgentModel
 	catalogModelsKnown bool
 	catalogCurrent     string
+	// warned keys the option ids this session has already reported as the
+	// session not taking them, so the journal names each once per session.
+	warned map[string]bool
 	// modelSet records whether a model pick was set on this session since
 	// it opened — as opposed to the value it arrived with. It gates the
 	// one-time list refresh below: a session resumed onto a model it never
@@ -529,7 +532,7 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 	catalogModels, catalogCurrent, catalogModelsKnown := sessionCatalogModels(&state)
 	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, folders: folders, tools: tools, configs: state.ConfigOptions, modes: state.Modes,
 		configSeq: configSeq, modesSeq: modesSeq, catalogModels: catalogModels, catalogModelsKnown: catalogModelsKnown, catalogCurrent: catalogCurrent,
-		instructions: instructions, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced)}}
+		instructions: instructions, warned: map[string]bool{}, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced)}}
 	p.mu.Lock()
 	// Notifications and requests are routed by session id, so an agent that
 	// hands two threads the same id would mix them up: one thread would see
@@ -639,6 +642,9 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 	// a later set may have reset them. What stays unoffered is deferred,
 	// never counted as applied.
 	pending := picks
+	// verdict is the last thing the rounds did with each pick. The journal
+	// below reads it: a pick that applied in any round is named nowhere.
+	verdict := make(map[string]pickVerdict, len(picks))
 	for round := 0; round < applyOptionMaxRounds && len(pending) > 0; round++ {
 		next := make(valueobject.ConfigSelections, 0, len(pending))
 		progressed := false
@@ -652,6 +658,7 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 				// session's current value instead of failing on a record
 				// nothing here can fix.
 				if errors.Is(err, errOptionValueNotOffered) {
+					verdict[pick.ID] = pickValueNotOffered
 					continue
 				}
 				if errors.Is(err, errOptionRefused) {
@@ -669,10 +676,15 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 				return err
 			case outcome == optionApplied:
 				progressed = true
+				verdict[pick.ID] = pickApplied
+			case outcome == optionAlreadyCurrent:
+				// Rechecked in case a later set (a resetting parent) moved the
+				// value underneath it.
+				verdict[pick.ID] = pickAlreadyCurrent
+				next = append(next, pick)
 			default:
-				// optionDeferred waits for a set to publish it;
-				// optionAlreadyCurrent rechecks in case a later set
-				// (a resetting parent) moved the value underneath it.
+				// Waits for a set to publish the option it names.
+				verdict[pick.ID] = pickNotOffered
 				next = append(next, pick)
 			}
 		}
@@ -681,9 +693,44 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 			break
 		}
 	}
-	if len(pending) > 0 {
-		r.log.Warn("agent option picks deferred: the session does not offer them",
-			"conversation", in.Conversation.ID(), "picks", pending)
+	// The journal names what the session cannot take, once per session per
+	// option. An agent default the model does not offer (Fast mode on a model
+	// without it) is a fact to state once, not a failure to repeat every turn.
+	// An option already at its value is not a failure and must not read as one:
+	// it is a Debug line, and an applied pick is named nowhere. A refused pick
+	// has its own line above.
+	pairs := func(ps valueobject.ConfigSelections) string {
+		out := make([]string, 0, len(ps))
+		for _, p := range ps {
+			out = append(out, p.ID+"="+p.Value)
+		}
+		return strings.Join(out, " ")
+	}
+	var unoffered, current valueobject.ConfigSelections
+	for _, pick := range picks {
+		switch verdict[pick.ID] {
+		case pickNotOffered, pickValueNotOffered:
+			unoffered = append(unoffered, pick)
+		case pickAlreadyCurrent:
+			current = append(current, pick)
+		}
+	}
+	s.mu.Lock()
+	var fresh valueobject.ConfigSelections
+	for _, pick := range unoffered {
+		if !s.warned[pick.ID] {
+			s.warned[pick.ID] = true
+			fresh = append(fresh, pick)
+		}
+	}
+	s.mu.Unlock()
+	if len(fresh) > 0 {
+		r.log.Warn("agent option picks the session does not take: the turn runs on its current value for them",
+			"conversation", in.Conversation.ID(), "picks", pairs(fresh))
+	}
+	if len(current) > 0 {
+		r.log.Debug("agent option picks already at their value",
+			"conversation", in.Conversation.ID(), "picks", pairs(current))
 	}
 
 	sink := newTurnSink(ctx, onEvent, approve)
@@ -1964,6 +2011,20 @@ const (
 	// optionDeferred: no option by this id is offered now — kept for a
 	// later round or a later session, never reported as applied.
 	optionDeferred
+)
+
+// pickVerdict is the last word the apply rounds had on one pick. The journal
+// reads it; the turn already acted on the outcome itself.
+type pickVerdict int
+
+const (
+	pickApplied pickVerdict = iota
+	// pickAlreadyCurrent: the session held the pick's value.
+	pickAlreadyCurrent
+	// pickNotOffered: no option by this id is offered.
+	pickNotOffered
+	// pickValueNotOffered: the option is offered, with other values.
+	pickValueNotOffered
 )
 
 // applyOptionMaxRounds bounds the apply-retry fixpoint: three rounds apply a

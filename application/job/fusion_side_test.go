@@ -357,6 +357,58 @@ func TestAgentLeadRunsItsSideOptionsOverAgentDefaults(t *testing.T) {
 	}
 }
 
+// A sidekick room runs its fusion's sidekick side as a lead runs its own: the
+// side's options over the agent's defaults, and the room's own picks not applied.
+func TestSidekickRunsItsFusionsSideOptionsOverAgentDefaults(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	runtime := agentFusionSetup(t, &d)
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	d.Fusions = fusions
+	agentRuntime, _ := valueobject.NewAgentBinding("claude", "")
+	sidekick, err := valueobject.NewFusionSide(agentRuntime, "", valueobject.ConfigSelections{{ID: "mode", Value: "bypassPermissions"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fusionWith(t, fusions, providerSide(t, enum.EffortLow), sidekick)
+	lead := seedRoom(t, d.Convs, "lead", "plan")
+	if err := lead.SetFusion("fusion_t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Convs.Save(t.Context(), lead); err != nil {
+		t.Fatal(err)
+	}
+	side := seedRoom(t, d.Convs, "room", "do it")
+	if err := side.BindAgent("claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := side.SetAgentOption("mode", "plan"); err != nil {
+		t.Fatal(err)
+	}
+	if err := side.SetAgentOption("effort", "high"); err != nil {
+		t.Fatal(err)
+	}
+	if err := side.SetSidekickOf("lead"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Convs.Save(t.Context(), side); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendAgent(t, d, "room"); err != nil {
+		t.Fatal(err)
+	}
+	got := runtime.picks
+	if len(got) != 1 {
+		t.Fatalf("prompts = %d", len(got))
+	}
+	if v, _ := got[0].Value("mode"); v != "bypassPermissions" {
+		t.Fatalf("mode = %q, want the sidekick side's bypassPermissions (the room's plan is not applied)", v)
+	}
+	if v, _ := got[0].Value("effort"); v != "low" {
+		t.Fatalf("effort = %q, want the agent default kept (the room's high is not applied)", v)
+	}
+}
+
 // sendAgent runs one user turn on an agent room.
 func sendAgent(t *testing.T, d Deps, convID string) error {
 	t.Helper()

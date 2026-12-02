@@ -571,6 +571,38 @@ const freshRoomOptionsStay = async () => {
   }
 };
 
+// A simple picker is a form field with no room, so its panel is the model list and
+// nothing that reads room state. An agent value used to mount the room's band, and
+// AgentOptionsNotice read room.agentOptions of undefined on the owner's click. Opening
+// must find the list and no band, whatever the value.
+// On a tree with the gate reverted, the provider case run alone under node:test never
+// finishes: the band mounts and the file hangs until killed. Only a broken tree does
+// that; the fixed one never mounts the band for a simple picker, so do not chase it.
+const simplePickerHasNoRoomBand = async (value) => {
+  mockApi({
+    'GET /api/agents/devin/models': { data: [{ id: 'adaptive', name: 'Adaptive' }, { id: 'swe-2', name: 'SWE-2' }] },
+    'GET /api/agents/devin/options': { data: OPTS, status: 'empty' },
+    'GET /api/agents': { data: [{ id: 'devin', name: 'Devin' }] },
+    'GET /api/providers': { data: [{ id: 'or', name: 'OpenRouter', models: [{ id: 'alpha', name: 'Alpha', listed: true }] }] },
+    'GET /api/context': { estimate: 0, total: 0 },
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const panel = () => doc.querySelector('[role="dialog"]');
+  try {
+    render(html`<${ModelPicker} simple value=${value} onPick=${() => {}} />`, host);
+    await Promise.all([chat.loadAgents(), chat.loadProviders()]);
+    await sleep(20);
+    host.querySelector('button[aria-haspopup="dialog"]').click();
+    await until(() => panel(), 'the simple picker opens its panel');
+    await until(() => listScroller(panel()), 'the open panel lists its models');
+    assert.equal(controlBand(panel()), null, 'a simple picker has no room band: its form owns the controls');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+};
+
 // A store tick that leaves the model ids and their order alone must not rebuild
 // the rows and must not move the scroll. Search is the change that starts at the top.
 const catalogTickKeepsScroll = async () => {
@@ -606,6 +638,8 @@ const catalogTickKeepsScroll = async () => {
 test('an unchanged catalog keeps the model list and its scroll', { timeout: CASE_MS }, catalogTickKeepsScroll);
 test('reasoning effort stays put while the model list scrolls', { timeout: CASE_MS }, effortStaysWithTheList);
 test('a new room keeps the agent options out of the model list', { timeout: CASE_MS }, freshRoomOptionsStay);
+test('a simple picker on an agent value opens with no room band', { timeout: CASE_MS }, () => simplePickerHasNoRoomBand({ runtime: 'agent', agentId: 'devin', modelId: 'swe-2' }));
+test('a simple picker on a provider model opens with no room band', { timeout: CASE_MS }, () => simplePickerHasNoRoomBand({ runtime: 'harness', providerId: 'or', modelId: 'alpha' }));
 test('the panel says a pick applies next turn only while the record parks it', { timeout: CASE_MS }, agentHintFollowsRecord);
 test('the options panel answers a read, an empty answer, and a failure, and a failure offers Retry', { timeout: CASE_MS }, agentPanelAnswers);
 test('the model picker offers Retry for a failed options read, and the retry reads again', { timeout: CASE_MS }, pickerAgentFailure);

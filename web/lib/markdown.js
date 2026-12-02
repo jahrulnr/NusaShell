@@ -11,6 +11,7 @@ import { lexUser, userMarked, withRefSentinels, applyRefHighlights, literalTags 
 import { renderImage, localTarget, baseName } from './mdlinks.js';
 import { CHROME_ATTRS, CHROME_CLASSES, NONCE_ATTR, newNonce, stripForeignChrome, diagramParts } from './mdchrome.js';
 import { fileURL } from './api.js';
+import { mentionThread } from './mentions.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const DIAGRAM_LANGS = new Set(['mermaid', 'mmd']);
@@ -124,6 +125,12 @@ const SAFE_URI = /^(?:https?:|mailto:|\/(?!\/))/i;
 // render, like the footnotes.
 const globalFileHref = (path) => '/api/files?path=' + encodeURIComponent(path);
 let fileHref = globalFileHref;
+
+// The mention pass of the render in progress (lib/mentions.js), set per render
+// like fileHref. Prose is linked when its block is built; the owner's bubble is
+// linked after its reference highlights, so renderUserInto leaves this null while
+// its blocks build.
+let mentionHref = null;
 
 // A link to a local file (lib/mdlinks.js localTarget) opens the file
 // preview; its href serves the file for a middle click. The path is read
@@ -303,6 +310,9 @@ function decorate(wrap, reuse) {
       if (parts.details) parts.details.open = true;
     }
   }
+  // A finished block is where a mention in its prose becomes a link to the
+  // thread it names; the pass runs last, after the embeds and the highlight.
+  if (mentionHref) mentionThread(wrap, mentionHref);
 }
 
 function dispose(node) {
@@ -340,16 +350,19 @@ const fileHrefFor = (conversationId) => (conversationId ? (path) => fileURL(conv
 
 // renderInto reconciles `root` against `source`. Blocks keep their DOM when
 // their raw text is unchanged; the trailing block re-renders while streaming.
-// conversationId names the thread whose workspace local paths resolve in.
-export function renderInto(root, source, { conversationId = '' } = {}) {
+// conversationId names the thread whose workspace local paths resolve in;
+// mention is the index that links "@label" to the thread it names.
+export function renderInto(root, source, { conversationId = '', mention = null } = {}) {
   let tokens;
   nonce = newNonce();
   fileHref = fileHrefFor(conversationId);
+  mentionHref = mention?.href ?? null;
   const { src, notes } = extractFootnotes(cleanFences(source));
   footnotes = notes;
-  // Blocks re-render when the footnote set changes, since references in
-  // them resolve against it.
-  const sig = conversationId + '\u0003' + [...notes].map(([id, v]) => id + '\u0001' + v.n + '\u0001' + v.text).join('\u0002');
+  // Blocks re-render when the footnote set or the mention index changes, since
+  // references in them resolve against it.
+  const sig = conversationId + '\u0003' + (mention?.key ?? '') + '\u0003'
+    + [...notes].map(([id, v]) => id + '\u0001' + v.n + '\u0001' + v.text).join('\u0002');
   try { tokens = marked.lexer(src); } catch { tokens = [{ type: 'paragraph', raw: src, text: src, tokens: [{ type: 'text', raw: src, text: src }] }]; }
   const blocks = tokens.filter((t) => t.type !== 'space');
   if (notes.size) blocks.push({ type: 'footnotes', raw: '\u0000footnotes' });
@@ -360,9 +373,10 @@ export function renderInto(root, source, { conversationId = '' } = {}) {
 // newlines break, a typed "[^id]:" or ```mermaid fence stays literal,
 // and reference selections ride the parse as sentinels so the same
 // sanitized block cache can reconcile them before they become spans.
-export function renderUserInto(root, source, refs, { conversationId = '' } = {}) {
+export function renderUserInto(root, source, refs, { conversationId = '', mention = null } = {}) {
   nonce = newNonce();
   fileHref = fileHrefFor(conversationId);
+  mentionHref = null;
   const src = cleanFences(withRefSentinels(source, refs));
   const { tokens, fallback } = lexUser(src);
   // A message that fell back to plain text carries a marker, so the failure is visible in the DOM.
@@ -371,8 +385,11 @@ export function renderUserInto(root, source, refs, { conversationId = '' } = {})
   // The profile is built for this pass: its chrome must carry this pass's
   // nonce, the one renderBlock strips against.
   const profile = userMarked(nonce);
-  reconcile(root, blocks, conversationId, (t) => renderBlock(t, tokens.links, profile));
+  reconcile(root, blocks, conversationId + '\u0003' + (mention?.key ?? ''), (t) => renderBlock(t, tokens.links, profile));
   applyRefHighlights(root, refs);
+  // Typed "@label" links after the reference highlights, so a selection that
+  // already names a thread keeps its own chip.
+  if (mention) mentionThread(root, mention.href);
 }
 
 function renderFootnotes(notes, links) {
