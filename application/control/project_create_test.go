@@ -1,0 +1,90 @@
+package appcontrol
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	appproject "github.com/jahrulnr/nusashell/application/project"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+)
+
+type fakeProjectCreator struct {
+	name    string
+	folders []string
+	pinned  bool
+	view    appproject.View
+	err     error
+}
+
+func (f *fakeProjectCreator) Create(_ context.Context, name string, folders []string, pinned bool) (appproject.View, error) {
+	f.name, f.folders, f.pinned = name, append([]string(nil), folders...), pinned
+	return f.view, f.err
+}
+
+func newCreateProjectApp(t *testing.T, creator ProjectCreator) *App {
+	t.Helper()
+	_, rooms, turns := setup(t)
+	return New(context.Background(), rooms, turns, &fakeQueue{}, &fakeSteers{}, nil, fakeProjects{}, creator, nil, nil, nil, nil, nil)
+}
+
+// Creation is a delegate, not a second project validator: the arguments reach
+// the project use case exactly as the caller supplied them, and the created id
+// becomes both the answer's handle and the activity target.
+func TestCreateProjectDelegatesAndRecordsActivity(t *testing.T) {
+	at := time.Date(2026, 2, 20, 12, 0, 0, 0, time.UTC)
+	creator := &fakeProjectCreator{view: appproject.View{
+		ID: "p_new", Name: "Site", Folders: []string{"/tmp/site"}, Pinned: true,
+		CreatedAt: at, UpdatedAt: at,
+	}}
+	app := newCreateProjectApp(t, creator)
+
+	out, err := app.CreateProject(t.Context(), "c_self", CreateProjectInput{
+		Name: "Site", Folders: []string{"/tmp/site"}, Pinned: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.ID != "p_new" || out.Name != "Site" || len(out.Folders) != 1 || out.Folders[0] != "/tmp/site" || !out.Pinned {
+		t.Fatalf("project = %+v", out)
+	}
+	if creator.name != "Site" || len(creator.folders) != 1 || creator.folders[0] != "/tmp/site" || !creator.pinned {
+		t.Fatalf("delegated input = %q %v pinned %v", creator.name, creator.folders, creator.pinned)
+	}
+	entries := app.Activity(ActivityFilter{Caller: "c_self", Limit: 1})
+	if len(entries) != 1 || entries[0].Tool != "create_project" || entries[0].Target != "p_new" || entries[0].Outcome != "ok" {
+		t.Fatalf("activity = %+v", entries)
+	}
+}
+
+// A refusal is still one audited cross-thread mutation attempt, but it has no
+// project id yet, so the log's target stays empty rather than leaking folders.
+func TestCreateProjectPropagatesRefusalAndRecordsError(t *testing.T) {
+	creator := &fakeProjectCreator{err: apperror.New(400, "folder does not exist or is not a directory: /missing", nil)}
+	app := newCreateProjectApp(t, creator)
+
+	_, err := app.CreateProject(t.Context(), "c_self", CreateProjectInput{
+		Name: "Broken", Folders: []string{"/missing"},
+	})
+	if apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("create error = %v, want the project use case's 400", err)
+	}
+	entries := app.Activity(ActivityFilter{Caller: "c_self", Limit: 1})
+	if len(entries) != 1 || entries[0].Tool != "create_project" || entries[0].Target != "" || entries[0].Outcome != "error" {
+		t.Fatalf("activity = %+v", entries)
+	}
+}
+
+// A server without the project use case refuses explicitly instead of
+// panicking or pretending the write happened.
+func TestCreateProjectUnavailable(t *testing.T) {
+	app := newCreateProjectApp(t, nil)
+	_, err := app.CreateProject(t.Context(), "c_self", CreateProjectInput{Folders: []string{"/tmp/site"}})
+	if apperror.As(err).StatusCode() != 503 {
+		t.Fatalf("unavailable create = %v, want 503", err)
+	}
+	entries := app.Activity(ActivityFilter{Caller: "c_self", Limit: 1})
+	if len(entries) != 1 || entries[0].Tool != "create_project" || entries[0].Target != "" || entries[0].Outcome != "error" {
+		t.Fatalf("activity = %+v", entries)
+	}
+}

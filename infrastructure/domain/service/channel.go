@@ -111,10 +111,13 @@ type BlockedSender struct {
 
 // ChannelStatus is what the owner sees about a channel.
 type ChannelStatus struct {
-	Name      string `json:"name"`
-	Label     string `json:"label"`
-	Enabled   bool   `json:"enabled"`
-	Connected bool   `json:"connected"`
+	Name    string `json:"name"`
+	Label   string `json:"label"`
+	Enabled bool   `json:"enabled"`
+	// IngestOnly keeps inbound messages for search and never lets them
+	// become a turn.
+	IngestOnly bool `json:"ingestOnly,omitempty"`
+	Connected  bool `json:"connected"`
 	// State is the channel's own word: unpaired, pairing, connecting,
 	// connected, disconnected, error, …
 	State     string          `json:"state"`

@@ -32,6 +32,9 @@ export it. <id> is a thread id or its @label.
   list [--query Q] [--project P] [--limit N] [--offset N]
                             threads, most recent first
   projects [--query Q]      projects: id, name, folders
+  create-project <folder...> [--name N] [--pinned]
+                            create a project binding existing absolute folders;
+                            the first folder is primary
   personas [--query Q]      personas: id, name, what each is for, its model
   search <text> [--conversation ID | --project P] [--kinds K,K] [--limit N]
                             message snippets across threads; K: text, tool
@@ -65,7 +68,7 @@ func Conversations(args []string, stdout, stderr io.Writer) int {
 	}
 	op, rest := args[0], args[1:]
 	switch op {
-	case "list", "projects", "personas", "search", "export", "read", "wait", "send", "stop", "spawn", "report":
+	case "list", "projects", "create-project", "personas", "search", "export", "read", "wait", "send", "stop", "spawn", "report":
 	default:
 		fmt.Fprintf(stderr, "%s: unknown conversations command %q\n", CLIName, op)
 		fmt.Fprint(stderr, conversationsUsage)
@@ -80,10 +83,11 @@ func Conversations(args []string, stdout, stderr io.Writer) int {
 	var (
 		query, project, kinds, convID, text string
 		title, agentID, providerID, modelID string
-		persona                             string
+		persona, projectName                string
 		limit, offset, afterSeq, beforeSeq  int
 		timeout, seq                        int
 		includeToolData, includeToolOutput  bool
+		pinned                              bool
 	)
 	switch op {
 	case "list":
@@ -93,6 +97,9 @@ func Conversations(args []string, stdout, stderr io.Writer) int {
 		fs.IntVar(&offset, "offset", 0, "")
 	case "projects", "personas":
 		fs.StringVar(&query, "query", "", "")
+	case "create-project":
+		fs.StringVar(&projectName, "name", "", "")
+		fs.BoolVar(&pinned, "pinned", false, "")
 	case "search":
 		fs.StringVar(&convID, "conversation", "", "")
 		fs.StringVar(&project, "project", "", "")
@@ -160,6 +167,17 @@ func Conversations(args []string, stdout, stderr io.Writer) int {
 			return fail("unexpected arguments: %s", strings.Join(pos, " "))
 		}
 		toolArgs["query"] = query
+	case "create-project":
+		if len(pos) == 0 {
+			return fail("create-project needs at least one existing folder")
+		}
+		toolArgs["folders"] = append([]string(nil), pos...)
+		if projectName != "" {
+			toolArgs["name"] = projectName
+		}
+		if pinned {
+			toolArgs["pinned"] = true
+		}
 	case "search":
 		if len(pos) == 0 {
 			return fail("search needs the text to find")
@@ -295,7 +313,11 @@ func Conversations(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	raw, err := client.call(ctx, op, toolArgs)
+	toolName := op
+	if op == "create-project" {
+		toolName = "create_project"
+	}
+	raw, err := client.call(ctx, toolName, toolArgs)
 	if err != nil {
 		printErr(stderr, err)
 		return 1

@@ -14,6 +14,7 @@ nav = [
   { "Home" = "index.md" },
   { "Start here" = [
     { "Install and first run" = "tutorials/first-run.md" },
+    { "Move from NusaMation" = "tutorials/migrate-from-nusamation.md" },
     { "Connect a model" = "tutorials/connect-a-model.md" },
     { "Use an ACP agent" = "tutorials/use-an-agent.md" },
   ] },

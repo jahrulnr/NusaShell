@@ -164,7 +164,7 @@ The write repeats source fingerprint, lease, target, marker, collision, and work
 stdout is a human summary safe for capture:
 
 ```text
-BL-34 NusaMation migration
+NusaMation migration
 Mode: dry-run
 Source: /canonical/source
 Target: /canonical/target
@@ -340,7 +340,7 @@ MigrationPlan
 
 **Workspace.** Destination is `<effective boss.workspace>/<source-directory-name>/<relativePath>`. The source basename must be one safe component: no separators/control characters, not `.`/`..`, no Windows reserved device name, trailing dot, or trailing space. Invalid names fail `WORKSPACE_NAME_INVALID`; they are not silently renamed. The child is absent or receipt-owned; workspace root is never overwritten. Browser state, generated docs/logs, executable/install cache, and denied paths are excluded. Symlinks/junctions are not followed.
 
-**Conversation.** Mapped agent/project, title, label, pin, routing, supported usage, cwd/workspace, model/options, and exact timestamps use an import seam. `archived`, runtime status, ACP handle, plan, and unknown metadata lack exact target state: known fields skip with `FIELD_NOT_PORTABLE`; unknown fields are partial. ACP is never restored. Empty source label may receive a target label, recorded as transformed.
+**Conversation.** Mapped agent/project, title, label, pin, routing, supported usage, cwd/workspace, model/options, and exact timestamps use an import seam. `archived`, runtime status, ACP handle, plan, and unknown metadata lack exact target state: known fields skip with `FIELD_NOT_PORTABLE`; unknown fields are partial. ACP is never restored. An empty source label receives a generated `room-<last six characters of the target id>` label, recorded as `FIELD_NOT_PORTABLE`; the room stays complete. A source label already held by another room is renamed with a numeric suffix (`-2`, `-3`, …) and counted as unsupported, so the import is partial.
 
 **Message.** Rows order by `(conversation,seq)` and receive `m_…` IDs. `createdAtMs` is exact; unsupported updated/status/channel/external/ACP metadata remains in the ledger.
 

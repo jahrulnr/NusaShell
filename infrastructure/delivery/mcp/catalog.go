@@ -1,5 +1,5 @@
 // Package deliverymcp serves NusaShell's own use cases as MCP tool servers:
-// "conversation" (work with other threads), "browser" (drive this
+// "conversation" (work with threads and projects), "browser" (drive this
 // thread's browser), and "memory" (remember the owner and their work
 // across threads). A Catalog is a server's tools plus a call bound to the
 // thread it serves. The same catalogs reach ACP agents through a relay

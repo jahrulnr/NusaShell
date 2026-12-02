@@ -64,7 +64,7 @@ The agent CLI must be installed and signed in for the same user that runs NusaSh
 
 ## Projects and workspaces
 
-A project groups threads and supplies their workspace: the first folder is the working directory, additional folders are reachable by absolute path. A thread outside a project can bind its own workspace from the composer. The workspace binds file tools, terminal execution, and the `workspace` context record. Use `Settings → Projects` or the thread's project menu; project membership is metadata, not a copy of the files.
+A project groups threads and supplies their workspace: the first folder is the working directory, additional folders are reachable by absolute path. A thread outside a project can bind its own workspace from the composer. The workspace binds file tools, terminal execution, and the `workspace` context record. Use the sidebar's project controls or the thread's project menu; project membership is metadata, not a copy of the files. When the owner asks a thread to create one, `conversation_create_project` binds existing folders (the first primary) without creating directories or moving the calling thread; shell-only agents can use `nusashell conversations create-project <folder...>`.
 
 ## Chat channels
 

@@ -193,7 +193,7 @@ func runNusamationRequest(request appmigration.Request, stdout, stderr io.Writer
 }
 
 func renderMigrationReport(out *strings.Builder, report appmigration.Report) {
-	fmt.Fprintln(out, "BL-34 NusaMation migration")
+	fmt.Fprintln(out, "NusaMation migration")
 	fmt.Fprintf(out, "Mode: %s\n", report.Mode)
 	fmt.Fprintf(out, "Source: %s\n", report.Source)
 	fmt.Fprintf(out, "Target: %s\n", report.Target)

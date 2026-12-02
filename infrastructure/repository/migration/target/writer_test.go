@@ -737,9 +737,10 @@ func TestWriterConversationsLabelsAndMessageKinds(t *testing.T) {
 	if outcome.Counts.Imported != 3 {
 		t.Fatalf("imported = %+v", outcome.Counts)
 	}
-	// Label expectations.
+	// Label expectations: every room is a label object and ends with a label;
+	// only the renamed duplicate is unsupported. The minted room is complete.
 	derived := outcome.Derived[domain.SurfaceLabels]
-	if derived.Imported != 1 || derived.Unsupported != 2 {
+	if derived.Source != 3 || derived.Imported != 3 || derived.Unsupported != 1 {
 		t.Fatalf("labels derived = %+v", derived)
 	}
 	codes := map[string]bool{}

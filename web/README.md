@@ -217,9 +217,10 @@ not-found view (`MissingView`).
   failed purge keeps them all (`lib/chat.js:deleteAllRooms`).
 - **Cross-thread activity.** Settings → Tools lists what one thread asked
   of another (`GET /api/conversation-control/activity`, last ~50): time,
-  caller, tool, target — each id links to its room — outcome, and
-  duration. Message text and tool arguments are never logged, and the
-  ring empties with a delete-all.
+  caller, tool, target, outcome, and duration. Thread ids link to their
+  rooms; a `create_project` target is shown as the project it created.
+  Message text and tool arguments are never logged, and the ring empties
+  with a delete-all.
 
 ## Development
 

@@ -315,7 +315,7 @@ func (c *Channel) setState(state, detail string) {
 func (c *Channel) Status() dservice.ChannelStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	st := dservice.ChannelStatus{Name: name, Label: "WhatsApp", Enabled: c.cfg.Enabled, State: c.state, Detail: c.detail,
+	st := dservice.ChannelStatus{Name: name, Label: "WhatsApp", Enabled: c.cfg.Enabled, IngestOnly: c.cfg.IngestOnly, State: c.state, Detail: c.detail,
 		Connected: c.state == "connected", HasQR: c.qr != "",
 		Blocked: append([]dservice.BlockedSender{}, c.blocked...), UpdatedAt: c.updated}
 	if c.client != nil && c.client.Store.ID != nil {
@@ -340,6 +340,11 @@ func (c *Channel) handleEvent(evt any) {
 		}
 		if err := c.indexMessage(context.Background(), v, chatName, true, false); err != nil {
 			c.log.Warn("could not keep a WhatsApp message for search", "error", err)
+		}
+		// A read-only channel keeps the message for search and never turns it
+		// into a turn.
+		if !c.current().Routes() {
+			return
 		}
 		go c.handleMessage(v)
 	case *events.HistorySync:

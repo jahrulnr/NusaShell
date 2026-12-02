@@ -405,10 +405,16 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	eng.conversations.UseRecordings(recordings)
 	browsers.UseInstaller(browserMgr)
 	browsers.UseHistory(repobrowserhistory.New(eng.db))
-	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo)
+	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo)
 	control.UseFusions(eng.fusionRepo, eng.conversations)
 	hub.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, err error) { control.TurnEnded(convID, err) })
-	catalogs := []deliverymcp.Catalog{deliverymcp.Conversation(control), deliverymcp.Browser(browsers), deliverymcp.Memory(eng.memory), deliverymcp.Fusion(control)}
+	// A tool that quotes a time writes it in this machine's zone: the owner
+	// reads the report where the server runs, not in UTC.
+	chatLoc := time.Local
+	if l, lerr := time.LoadLocation(system.LocalTimezone()); lerr == nil {
+		chatLoc = l
+	}
+	catalogs := []deliverymcp.Catalog{deliverymcp.Conversation(control), deliverymcp.Browser(browsers), deliverymcp.Memory(eng.memory), deliverymcp.Chat(chats, chatLoc), deliverymcp.Fusion(control)}
 	mcpPool := toolmcp.NewPool()
 	closeMCPPool := sync.OnceFunc(func() { mcpPool.Close() })
 	defer closeMCPPool()
@@ -420,7 +426,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			serverNames = append(serverNames, cat.Name)
 		}
 		prefix := ""
-		if cat.Name == "conversation" || cat.Name == "memory" {
+		if cat.Name == "conversation" || cat.Name == "memory" || cat.Name == "chat" {
 			prefix = cat.Name + "_"
 		}
 		tools, err := toolmcp.Tools(ctx, toolmcp.Server{Name: cat.Name, Prefix: prefix,

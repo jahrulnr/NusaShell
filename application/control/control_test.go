@@ -327,7 +327,7 @@ func setupSteer(t *testing.T, queue Queue, uploads drepo.Uploads, steers Steers)
 		}
 		q.canStart = func(convID string) bool { return !turns.Busy(convID) }
 	}
-	return New(context.Background(), rooms, turns, queue, steers, uploads, fakeProjects{}, nil, nil, nil, nil, nil), rooms, turns
+	return New(context.Background(), rooms, turns, queue, steers, uploads, fakeProjects{}, nil, nil, nil, nil, nil, nil), rooms, turns
 }
 
 type fakeChats struct {
@@ -379,7 +379,7 @@ func TestSearchExportReport(t *testing.T) {
 	}
 	chat, _ := valueobject.NewChatRef("telegram", "42", "")
 	chats := &fakeChats{origin: map[string]valueobject.ChatRef{"c_self": chat}}
-	app := New(context.Background(), rooms, turns, &fakeQueue{}, &fakeSteers{}, nil, fakeProjects{}, chats, outputs, nil, nil, nil)
+	app := New(context.Background(), rooms, turns, &fakeQueue{}, &fakeSteers{}, nil, fakeProjects{}, nil, chats, outputs, nil, nil, nil)
 	ctx := context.Background()
 
 	out, err := app.Search(ctx, "c_self", SearchInput{Query: "BUILT"})

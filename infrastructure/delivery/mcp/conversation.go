@@ -10,12 +10,12 @@ import (
 )
 
 // Conversation is the "conversation" server: list, read, wait on, send to,
-// stop, and open threads.
+// stop, and open threads; inspect and create projects; and list personas.
 func Conversation(app *appcontrol.App) Catalog {
 	thread := str("Thread id, or its @label")
 	return Catalog{
 		Name:    "conversation",
-		Purpose: "Work with other NusaShell threads",
+		Purpose: "Work with NusaShell threads and projects",
 		Tools: []mcp.Tool{
 			{Name: "list", Description: oneLine(`List NusaShell threads, most recent first: id, @label, title, runtime, project,
 				whether a turn is running, pending approvals, and message count. The row with isSelf is the thread you are in.`),
@@ -23,6 +23,20 @@ func Conversation(app *appcontrol.App) Catalog {
 					"limit": num("At most this many (default 50)"), "offset": num("Skip this many")})},
 			{Name: "projects", Description: "List projects: id, name, and folders.",
 				InputSchema: schema(map[string]any{"query": str("Match project names")})},
+			{Name: "create_project", Description: oneLine(`Create a project that binds existing folders for future threads.
+				Every folder must be an absolute path to a directory that already exists; the first is the primary working directory.
+				This does not create directories and does not move your thread into the project. Threads in the project can read
+				and change those folders. Only create one when the owner asked. Returns the project id; pass it to spawn as project.`),
+				InputSchema: schema(map[string]any{
+					"name": str("Project name; empty uses the first folder's basename"),
+					"folders": map[string]any{
+						"type":        "array",
+						"minItems":    1,
+						"description": "Absolute paths of existing directories; the first is primary",
+						"items":       map[string]any{"type": "string"},
+					},
+					"pinned": flag("Pin the project to the top"),
+				}, "folders")},
 			{Name: "personas", Description: oneLine(`List the personas a spawned thread can run: id, name, what it is for, and
 				the model it brings (agent or provider, model, and the picks riding it), if any. Pass one to spawn as persona.`),
 				InputSchema: schema(map[string]any{"query": str("Match persona names and descriptions")})},
@@ -103,6 +117,12 @@ func Conversation(app *appcontrol.App) Catalog {
 					return mcp.Result{}, err
 				}
 				return jsonResult(app.Projects(ctx, self, in.Query))
+			case "create_project":
+				var in appcontrol.CreateProjectInput
+				if err := decode(args, &in); err != nil {
+					return mcp.Result{}, err
+				}
+				return jsonResult(app.CreateProject(ctx, self, in))
 			case "personas":
 				var in struct {
 					Query string `json:"query"`

@@ -129,8 +129,12 @@ func (r *Repository) Search(ctx context.Context, f drepo.ChatSearch) (drepo.Chat
 	if f.Limit < 1 || f.Limit > 500 {
 		return page, apperror.New(400, "limit must be between 1 and 500", nil)
 	}
-	where := []string{"channel = ?"}
-	args := []any{f.Channel}
+	where := []string{}
+	args := []any{}
+	if f.Channel != "" {
+		where = append(where, "channel = ?")
+		args = append(args, f.Channel)
+	}
 	q := strings.TrimSpace(f.Query)
 	if len(q) >= 2 && strings.HasPrefix(q, `"`) && strings.HasSuffix(q, `"`) {
 		q = strings.TrimSpace(q[1 : len(q)-1])
@@ -152,6 +156,14 @@ func (r *Repository) Search(ctx context.Context, f drepo.ChatSearch) (drepo.Chat
 		where = append(where, "sender_id = ?")
 		args = append(args, f.Sender)
 	}
+	if !f.Since.IsZero() {
+		where = append(where, "at_ms >= ?")
+		args = append(args, f.Since.UnixMilli())
+	}
+	if !f.Until.IsZero() {
+		where = append(where, "at_ms < ?")
+		args = append(args, f.Until.UnixMilli())
+	}
 	if f.Cursor != "" {
 		at, row, ok := strings.Cut(f.Cursor, ":")
 		atMs, e1 := strconv.ParseInt(at, 10, 64)
@@ -163,8 +175,12 @@ func (r *Repository) Search(ctx context.Context, f drepo.ChatSearch) (drepo.Chat
 		args = append(args, atMs, atMs, rowID)
 	}
 	args = append(args, f.Limit+1)
-	rows, err := r.db.QueryContext(ctx, `SELECT `+cols+` FROM chat_messages WHERE `+strings.Join(where, " AND ")+
-		` ORDER BY at_ms DESC, id DESC LIMIT ?`, args...)
+	query := `SELECT ` + cols + ` FROM chat_messages`
+	if len(where) > 0 {
+		query += ` WHERE ` + strings.Join(where, " AND ")
+	}
+	query += ` ORDER BY at_ms DESC, id DESC LIMIT ?`
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return page, err
 	}
@@ -184,4 +200,69 @@ func (r *Repository) Search(ctx context.Context, f drepo.ChatSearch) (drepo.Chat
 		lastID = id
 	}
 	return page, rows.Err()
+}
+
+// Chats groups the kept messages into chats by newest activity. A chat's
+// name is its newest non-empty chat_name, since an outgoing message carries
+// none; the group flag and the sender side come from the row that holds
+// MAX(at_ms) (SQLite picks them for the one min/max aggregate).
+func (r *Repository) Chats(ctx context.Context, channel string, limit int) ([]drepo.ChatSummary, error) {
+	if limit < 1 || limit > 500 {
+		return nil, apperror.New(400, "limit must be between 1 and 500", nil)
+	}
+	where := ""
+	args := []any{}
+	if channel != "" {
+		where = " WHERE c.channel = ?"
+		args = append(args, channel)
+	}
+	args = append(args, limit)
+	rows, err := r.db.QueryContext(ctx, `SELECT c.channel, c.chat_id,
+		COALESCE((SELECT n.chat_name FROM chat_messages n
+			WHERE n.channel = c.channel AND n.chat_id = c.chat_id AND n.chat_name <> ''
+			ORDER BY n.at_ms DESC LIMIT 1), ''),
+		c.is_group, c.from_me, MAX(c.at_ms), COUNT(*)
+		FROM chat_messages c`+where+` GROUP BY c.channel, c.chat_id ORDER BY MAX(c.at_ms) DESC LIMIT ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []drepo.ChatSummary{}
+	for rows.Next() {
+		var s drepo.ChatSummary
+		var at, n int64
+		if err := rows.Scan(&s.Channel, &s.Chat, &s.ChatName, &s.Group, &s.LastFromMe, &at, &n); err != nil {
+			return nil, err
+		}
+		s.LastAt, s.Messages = time.UnixMilli(at), int(n)
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// Coverage reports how much each channel's archive holds: its message count
+// and its oldest and newest message.
+func (r *Repository) Coverage(ctx context.Context, channel string) ([]drepo.ChatStats, error) {
+	where, args := "", []any{}
+	if channel != "" {
+		where = " WHERE channel = ?"
+		args = append(args, channel)
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT channel, COUNT(*), MIN(at_ms), MAX(at_ms) FROM chat_messages`+where+
+		` GROUP BY channel ORDER BY channel`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []drepo.ChatStats{}
+	for rows.Next() {
+		var s drepo.ChatStats
+		var oldest, newest, n int64
+		if err := rows.Scan(&s.Channel, &n, &oldest, &newest); err != nil {
+			return nil, err
+		}
+		s.Messages, s.OldestAt, s.NewestAt = int(n), time.UnixMilli(oldest), time.UnixMilli(newest)
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }

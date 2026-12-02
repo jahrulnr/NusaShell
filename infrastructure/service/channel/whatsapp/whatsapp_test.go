@@ -12,6 +12,7 @@ import (
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
@@ -348,5 +349,91 @@ func TestQuoteOf(t *testing.T) {
 		if got := quoteOf(c.msg); got != c.want {
 			t.Errorf("%s: quoteOf = %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestRoutesFollowsEnabledAndIngestOnly(t *testing.T) {
+	for _, tc := range []struct {
+		s    Settings
+		want bool
+	}{
+		{Settings{Enabled: true}, true},
+		{Settings{Enabled: true, IngestOnly: true}, false},
+		{Settings{Enabled: false}, false},
+		{Settings{Enabled: false, IngestOnly: true}, false},
+	} {
+		if got := tc.s.Routes(); got != tc.want {
+			t.Errorf("%+v: Routes() = %v, want %v", tc.s, got, tc.want)
+		}
+	}
+}
+
+// The read-only switch lives in the settings document: an unrelated update
+// keeps it, the status reports it, and a fresh channel loads it from the store.
+func TestIngestOnlyRoundTrip(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, err := store.Open(ctx, filepath.Join(dir, "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo := repochannel.New(db)
+	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", repo, repochatindex.New(db), nil)
+	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"ingestOnly":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if !ch.current().IngestOnly {
+		t.Fatal("ingestOnly was not applied")
+	}
+	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"queueCap":7}`)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := ch.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ch.current().IngestOnly || !ch.Status().IngestOnly || !strings.Contains(string(raw), `"ingestOnly":true`) {
+		t.Fatalf("after an unrelated update: settings %s, status %+v", raw, ch.Status())
+	}
+	fresh := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", repo, repochatindex.New(db), nil)
+	if loaded := fresh.load(ctx, failClosed()); !loaded.IngestOnly || loaded.QueueCap != 7 {
+		t.Fatalf("loaded from the store = %+v", loaded)
+	}
+	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"ingestOnly":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if ch.current().IngestOnly || ch.Status().IngestOnly {
+		t.Fatal("ingestOnly:false did not clear the switch")
+	}
+}
+
+// An ingest-only channel still keeps what it receives: the index is written
+// before the gate that stops the message from becoming a turn.
+func TestIngestOnlyStillIndexesTheMessage(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, err := store.Open(ctx, filepath.Join(dir, "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	index := repochatindex.New(db)
+	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", repochannel.New(db), index, nil)
+	// Enabled, so the gate alone stops the message from becoming a turn.
+	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"enabled":true,"ingestOnly":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	peer := types.NewJID("6281234567890", types.DefaultUserServer)
+	ch.handleEvent(&events.Message{
+		Info: types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: peer, Sender: peer},
+			ID:            "m1",
+		},
+		Message: &waE2E.Message{Conversation: new("halo arsip")},
+	})
+	got, err := index.Get(ctx, "whatsapp", "6281234567890@s.whatsapp.net", "m1")
+	if err != nil || got.Text != "halo arsip" {
+		t.Fatalf("kept message = %+v, %v", got, err)
 	}
 }

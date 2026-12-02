@@ -1,7 +1,8 @@
-// Package appcontrol lets one thread work with the others: list and read
-// them, wait for one to change, send it a prompt, stop it, or open a new
-// one. Every call is made on behalf of a caller thread (self), which can
-// read itself but not drive itself.
+// Package appcontrol lets one thread work with the others and their projects:
+// list and read threads, wait for one to change, send it a prompt, stop it,
+// open a new one, or create a project future threads can join. Every call is
+// made on behalf of a caller thread (self), which can read itself but not
+// drive itself.
 package appcontrol
 
 import (
@@ -16,6 +17,7 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	appproject "github.com/jahrulnr/nusashell/application/project"
 	"github.com/jahrulnr/nusashell/application/transcript"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -45,6 +47,13 @@ type Turns interface {
 	Run(ctx context.Context, convID, providerID, modelID, content string, attachments []valueobject.Attachment, opts appjob.SendOptions, observe event.TurnEventHandler) (string, appconversation.SendResult, error)
 	Cancel(convID string) bool
 	Busy(convID string) bool
+}
+
+// ProjectCreator creates a project through the project management use case.
+// The project aggregate and its application own folder validation; control
+// only coordinates the cross-thread call and its activity record.
+type ProjectCreator interface {
+	Create(ctx context.Context, name string, folders []string, pinned bool) (appproject.View, error)
 }
 
 // Steers carries a prompt into a room's running turn. It answers whether a live
@@ -94,11 +103,12 @@ type App struct {
 	steers Steers
 	// uploads stores a copy for a target whose filesystem this sender cannot
 	// address; nil refuses that form instead of half-sending it.
-	uploads  drepo.Uploads
-	projects drepo.Project
-	chats    Chats
-	outputs  drepo.ToolOutput
-	log      *slog.Logger
+	uploads        drepo.Uploads
+	projects       drepo.Project
+	projectCreator ProjectCreator
+	chats          Chats
+	outputs        drepo.ToolOutput
+	log            *slog.Logger
 	// models is the catalog the server negotiated with each agent. Spawn
 	// refuses a named model that is not on that list. Nil means the catalog
 	// is not wired, and a named model is refused rather than stored.
@@ -135,11 +145,11 @@ type ModelCatalog interface {
 	Catalog(ctx context.Context, agentID string) (drepo.AgentCatalog, error)
 }
 
-func New(ctx context.Context, rooms Rooms, turns Turns, queue Queue, steers Steers, uploads drepo.Uploads, projects drepo.Project, chats Chats, outputs drepo.ToolOutput, log *slog.Logger, models ModelCatalog, personas drepo.Persona) *App {
+func New(ctx context.Context, rooms Rooms, turns Turns, queue Queue, steers Steers, uploads drepo.Uploads, projects drepo.Project, projectCreator ProjectCreator, chats Chats, outputs drepo.ToolOutput, log *slog.Logger, models ModelCatalog, personas drepo.Persona) *App {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &App{rooms: rooms, turns: turns, queue: queue, steers: steers, uploads: uploads, projects: projects, chats: chats, outputs: outputs,
+	return &App{rooms: rooms, turns: turns, queue: queue, steers: steers, uploads: uploads, projects: projects, projectCreator: projectCreator, chats: chats, outputs: outputs,
 		log: log.With("component", "control"), ctx: ctx, reported: map[string]time.Time{}, models: models, personas: personas}
 }
 
@@ -288,6 +298,31 @@ func (a *App) Projects(ctx context.Context, self, query string) (result []map[st
 		}
 		out = append(out, map[string]any{"id": p.ID(), "name": p.Name(), "folders": p.Folders(), "pinned": p.Pinned()})
 	}
+	return out, nil
+}
+
+// CreateProjectInput is one project creation. Folders must already exist;
+// validation and canonicalization belong to the project use case.
+type CreateProjectInput struct {
+	Name    string   `json:"name"`
+	Folders []string `json:"folders"`
+	Pinned  bool     `json:"pinned"`
+}
+
+// CreateProject creates a project for future threads. It does not move the
+// calling room into that project. The activity entry names the project only
+// after creation, because a refused call has no project id to name.
+func (a *App) CreateProject(ctx context.Context, self string, in CreateProjectInput) (out appproject.View, err error) {
+	target := ""
+	defer func(start time.Time) { a.note(self, "create_project", target, start, err) }(time.Now())
+	if a.projectCreator == nil {
+		return appproject.View{}, apperror.New(503, "project creation is unavailable", nil)
+	}
+	out, err = a.projectCreator.Create(ctx, in.Name, in.Folders, in.Pinned)
+	if err != nil {
+		return appproject.View{}, err
+	}
+	target = out.ID
 	return out, nil
 }
 

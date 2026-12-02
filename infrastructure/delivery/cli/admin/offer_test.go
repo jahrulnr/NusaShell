@@ -206,7 +206,7 @@ func TestOfferInteractiveYesRunsMigration(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("offer code=%d stderr=%s", code, errs)
 	}
-	if !strings.Contains(out, "BL-34 NusaMation migration") {
+	if !strings.Contains(out, "NusaMation migration") {
 		t.Fatalf("migration report missing in stdout:\n%s", out)
 	}
 	// The target now holds the migration control bundle.

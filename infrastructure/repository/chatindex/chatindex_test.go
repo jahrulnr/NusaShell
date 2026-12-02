@@ -3,6 +3,7 @@ package repochatindex_test
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -64,6 +65,51 @@ func TestChatIndex(t *testing.T) {
 		t.Fatalf("limit 0 err = %v", err)
 	}
 
+	// Without a channel the search covers every channel, newest first; a
+	// channel keeps to its own rows.
+	page, err = ix.Search(ctx, drepo.ChatSearch{Query: "rapat", Limit: 5})
+	if err != nil || !slices.Equal(hitKeys(page), []string{"whatsapp/b", "whatsapp/a", "telegram/a"}) {
+		t.Fatalf("all channels = %v, %v", hitKeys(page), err)
+	}
+	page, err = ix.Search(ctx, drepo.ChatSearch{Channel: "whatsapp", Query: "rapat", Limit: 5})
+	if err != nil || !slices.Equal(hitKeys(page), []string{"whatsapp/b", "whatsapp/a"}) {
+		t.Fatalf("whatsapp only = %v, %v", hitKeys(page), err)
+	}
+	// Walking one-row pages without a channel visits every hit once.
+	var walked []string
+	cursor := ""
+	for range 5 {
+		page, err = ix.Search(ctx, drepo.ChatSearch{Query: "rapat", Cursor: cursor, Limit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		walked = append(walked, hitKeys(page)...)
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if !slices.Equal(walked, []string{"whatsapp/b", "whatsapp/a", "telegram/a"}) {
+		t.Fatalf("walked pages = %v", walked)
+	}
+	// Since is inclusive and Until exclusive: the message at b's time belongs
+	// to the window that starts there, not to the one that ends there.
+	bAt, aAt := base.Add(2*time.Second), base.Add(time.Second)
+	for _, w := range []struct {
+		filter drepo.ChatSearch
+		want   []string
+	}{
+		{drepo.ChatSearch{Until: bAt}, []string{"whatsapp/a", "telegram/a"}},
+		{drepo.ChatSearch{Since: bAt}, []string{"whatsapp/b"}},
+		{drepo.ChatSearch{Since: aAt, Until: bAt}, []string{"whatsapp/a"}},
+	} {
+		w.filter.Query, w.filter.Limit = "rapat", 5
+		page, err = ix.Search(ctx, w.filter)
+		if err != nil || !slices.Equal(hitKeys(page), w.want) {
+			t.Fatalf("window %+v = %v, %v; want %v", w.filter, hitKeys(page), err, w.want)
+		}
+	}
+
 	// Edit, receipts that only move forward, revoke.
 	if err := ix.UpdateText(ctx, "whatsapp", "1@s.whatsapp.net", "c", "makan malam?"); err != nil {
 		t.Fatal(err)
@@ -114,5 +160,141 @@ func TestChatIndex(t *testing.T) {
 	}
 	if page, _ = ix.Search(ctx, drepo.ChatSearch{Channel: "telegram", Limit: 5}); len(page.Messages) != 1 {
 		t.Fatalf("telegram purged too: %+v", page)
+	}
+}
+
+// hitKeys names each message of a page as channel/id, in order.
+func hitKeys(page drepo.ChatSearchPage) []string {
+	out := []string{}
+	for _, m := range page.Messages {
+		out = append(out, m.Channel+"/"+m.ID)
+	}
+	return out
+}
+
+// chatKeys names each chat as channel/chat, in order.
+func chatKeys(chats []drepo.ChatSummary) []string {
+	out := []string{}
+	for _, c := range chats {
+		out = append(out, c.Channel+"/"+c.Chat)
+	}
+	return out
+}
+
+// openChatIndex opens an empty application database with its chat index.
+func openChatIndex(t *testing.T) *repochatindex.Repository {
+	t.Helper()
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return repochatindex.New(db)
+}
+
+// A chat lists by its newest message: the name, group flag, and sender side
+// come from that message, and the count covers every row kept for the chat.
+func TestChatsGroupByChannelAndChat(t *testing.T) {
+	ctx := context.Background()
+	ix := openChatIndex(t)
+	base := time.UnixMilli(1_700_000_000_000)
+	at := func(sec int) time.Time { return base.Add(time.Duration(sec) * time.Second) }
+	for _, m := range []drepo.ChatMessage{
+		// A direct chat whose newest message is incoming. It was saved first
+		// but lists last: the list follows activity, not the order of saves.
+		{Channel: "whatsapp", Chat: "1@s.whatsapp.net", ID: "a", Sender: "1@s.whatsapp.net", ChatName: "Lama", At: at(100), Text: "halo", Live: true},
+		{Channel: "whatsapp", Chat: "1@s.whatsapp.net", ID: "b", Sender: "1@s.whatsapp.net", ChatName: "Ibu", At: at(150), Text: "sudah makan?", Live: true},
+		// A group whose newest message is incoming.
+		{Channel: "whatsapp", Chat: "120363@g.us", ID: "g1", Sender: "62812@s.whatsapp.net", ChatName: "Keluarga", Group: true, At: at(120), Text: "rapat", Live: true},
+		{Channel: "whatsapp", Chat: "120363@g.us", ID: "g2", Sender: "62812@s.whatsapp.net", ChatName: "Keluarga", Group: true, At: at(200), Text: "oke", Live: true},
+		// A direct chat whose newest message is the owner's.
+		{Channel: "whatsapp", Chat: "2@s.whatsapp.net", ID: "c", Sender: "2@s.whatsapp.net", ChatName: "Budi", At: at(180), Text: "nanti ya", Live: true},
+		{Channel: "whatsapp", Chat: "2@s.whatsapp.net", ID: "d", Sender: "628111@s.whatsapp.net", FromMe: true, ChatName: "Budi", At: at(190), Text: "siap", Live: true},
+		// A direct chat whose newest message is the owner's, sent without a name:
+		// the chat's name is the newest one it carries.
+		{Channel: "whatsapp", Chat: "3@s.whatsapp.net", ID: "e", Sender: "3@s.whatsapp.net", ChatName: "Sari", At: at(170), Text: "besok ya", Live: true},
+		{Channel: "whatsapp", Chat: "3@s.whatsapp.net", ID: "f", Sender: "628111@s.whatsapp.net", FromMe: true, At: at(185), Text: "oke", Live: true},
+		{Channel: "telegram", Chat: "9", ID: "a", Sender: "9", ChatName: "Tele", At: at(250), Text: "ping", Live: true},
+	} {
+		if err := ix.Save(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	whatsapp, err := ix.Chats(ctx, "whatsapp", 10)
+	if err != nil || !slices.Equal(chatKeys(whatsapp), []string{"whatsapp/120363@g.us", "whatsapp/2@s.whatsapp.net", "whatsapp/3@s.whatsapp.net", "whatsapp/1@s.whatsapp.net"}) {
+		t.Fatalf("whatsapp chats = %v, %v", chatKeys(whatsapp), err)
+	}
+	group, owned, unnamed, incoming := whatsapp[0], whatsapp[1], whatsapp[2], whatsapp[3]
+	if !group.Group || group.Messages != 2 || !group.LastAt.Equal(at(200)) || group.LastFromMe || group.ChatName != "Keluarga" {
+		t.Fatalf("group = %+v", group)
+	}
+	if owned.Group || owned.Messages != 2 || !owned.LastAt.Equal(at(190)) || !owned.LastFromMe || owned.ChatName != "Budi" {
+		t.Fatalf("chat ending in the owner's message = %+v", owned)
+	}
+	// The owner's newest message carries no name, so the chat keeps the name
+	// of its newest message that has one.
+	if unnamed.Group || unnamed.Messages != 2 || !unnamed.LastAt.Equal(at(185)) || !unnamed.LastFromMe || unnamed.ChatName != "Sari" {
+		t.Fatalf("chat whose newest message carries no name = %+v", unnamed)
+	}
+	if incoming.Group || incoming.Messages != 2 || !incoming.LastAt.Equal(at(150)) || incoming.LastFromMe || incoming.ChatName != "Ibu" {
+		t.Fatalf("chat ending in an incoming message = %+v", incoming)
+	}
+	all, err := ix.Chats(ctx, "", 10)
+	if err != nil || !slices.Equal(chatKeys(all), []string{"telegram/9", "whatsapp/120363@g.us", "whatsapp/2@s.whatsapp.net", "whatsapp/3@s.whatsapp.net", "whatsapp/1@s.whatsapp.net"}) {
+		t.Fatalf("all channels = %v, %v", chatKeys(all), err)
+	}
+	if tg := all[0]; tg.Messages != 1 || !tg.LastAt.Equal(at(250)) || tg.ChatName != "Tele" {
+		t.Fatalf("telegram chat = %+v", tg)
+	}
+	if one, err := ix.Chats(ctx, "whatsapp", 1); err != nil || !slices.Equal(chatKeys(one), []string{"whatsapp/120363@g.us"}) {
+		t.Fatalf("limit 1 = %v, %v", chatKeys(one), err)
+	}
+	for _, limit := range []int{0, 501} {
+		if _, err := ix.Chats(ctx, "", limit); apperror.As(err).StatusCode() != 400 {
+			t.Fatalf("limit %d err = %v", limit, err)
+		}
+	}
+}
+
+// Coverage gives each channel's count and its oldest and newest message; a
+// channel with nothing reports nothing.
+func TestCoverageReportsEachChannel(t *testing.T) {
+	ctx := context.Background()
+	ix := openChatIndex(t)
+	base := time.UnixMilli(1_700_000_000_000)
+	at := func(sec int) time.Time { return base.Add(time.Duration(sec) * time.Second) }
+	for _, m := range []drepo.ChatMessage{
+		{Channel: "whatsapp", Chat: "1@s.whatsapp.net", ID: "a", At: at(100), Text: "halo", Live: true},
+		{Channel: "whatsapp", Chat: "1@s.whatsapp.net", ID: "b", At: at(150), Text: "sudah makan?", Live: true},
+		{Channel: "whatsapp", Chat: "2@s.whatsapp.net", ID: "c", At: at(200), Text: "oke", Live: true},
+		{Channel: "telegram", Chat: "9", ID: "a", At: at(250), Text: "ping", Live: true},
+	} {
+		if err := ix.Save(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := ix.Coverage(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Channels in name order: telegram holds one message at 250s, whatsapp
+	// three from 100s to 200s.
+	want := []drepo.ChatStats{
+		{Channel: "telegram", Messages: 1, OldestAt: at(250), NewestAt: at(250)},
+		{Channel: "whatsapp", Messages: 3, OldestAt: at(100), NewestAt: at(200)},
+	}
+	if len(all) != len(want) {
+		t.Fatalf("coverage = %+v, want %d channels", all, len(want))
+	}
+	for i, w := range want {
+		if g := all[i]; g.Channel != w.Channel || g.Messages != w.Messages || !g.OldestAt.Equal(w.OldestAt) || !g.NewestAt.Equal(w.NewestAt) {
+			t.Fatalf("coverage[%d] = %+v, want %+v", i, g, w)
+		}
+	}
+	if one, err := ix.Coverage(ctx, "whatsapp"); err != nil || len(one) != 1 || one[0].Messages != 3 {
+		t.Fatalf("whatsapp coverage = %+v, %v", one, err)
+	}
+	if none, err := ix.Coverage(ctx, "signal"); err != nil || len(none) != 0 {
+		t.Fatalf("channel with nothing = %+v, %v", none, err)
 	}
 }

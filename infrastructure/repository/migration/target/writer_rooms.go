@@ -253,9 +253,11 @@ func (r *Repository) importConversation(ctx context.Context, record domain.Conve
 			Message: "archived state has no target equivalent; the room imports unarchived", Retryable: false})
 	}
 
-	// Labels are unique across the target. First occurrence keeps the label;
-	// a duplicate gains a deterministic numeric suffix; an empty label is
-	// minted from the target id.
+	// Labels are unique across the target. An empty source label is minted
+	// from the target id; a label already held by another room gains a
+	// deterministic numeric suffix. Every room ends with exactly one label, so
+	// every room counts as imported on the labels surface. A renamed label
+	// changed the handle the source used, so it also counts as unsupported.
 	label := strings.TrimSpace(record.Label)
 	if label == "" {
 		short := targetID
@@ -265,8 +267,8 @@ func (r *Repository) importConversation(ctx context.Context, record domain.Conve
 		label = "room-" + short
 		issues = append(issues, domain.Issue{Code: "FIELD_NOT_PORTABLE", Source: &record.Source, Field: "label",
 			Message: "empty source label was replaced by a deterministic minted label", Retryable: false})
-		derived.labelsUnsupported++
-	} else if owner, taken := labelsUsed[label]; taken && owner != record.Source.IDParts[0] {
+	}
+	if owner, taken := labelsUsed[label]; taken && owner != record.Source.IDParts[0] {
 		base := label
 		for i := 2; ; i++ {
 			candidate := fmt.Sprintf("%s-%d", base, i)
@@ -276,11 +278,10 @@ func (r *Repository) importConversation(ctx context.Context, record domain.Conve
 			}
 		}
 		issues = append(issues, domain.Issue{Code: "LABEL_RENAMED", Source: &record.Source, Field: "label",
-			Message: "duplicate source label was renamed deterministically", Retryable: false})
+			Message: "label already held by another room was renamed deterministically", Retryable: false})
 		derived.labelsUnsupported++
-	} else {
-		derived.labelsImported++
 	}
+	derived.labelsImported++
 	labelsUsed[label] = record.Source.IDParts[0]
 
 	// cwd inside the source workspace tree moves under the workspace child;

@@ -34,12 +34,17 @@ type ChatMessage struct {
 	Receipt valueobject.Receipt
 }
 
-// ChatSearch filters ChatIndex.Search. Query is matched as one phrase
+// ChatSearch filters ChatIndex.Search. Channel scopes the search, and an
+// empty Channel searches every channel. Query is matched as one phrase
 // (case-insensitive); empty matches every message. Cursor continues a
 // previous page.
 type ChatSearch struct {
 	Channel, Query, Chat, Sender, Cursor string
 	Limit                                int
+	// Since and Until bound the messages' time; the zero value is open.
+	// Since is inclusive and Until exclusive, so two windows that meet do
+	// not overlap.
+	Since, Until time.Time
 	// Raw includes each message's channel payload.
 	Raw bool
 }
@@ -48,6 +53,29 @@ type ChatSearch struct {
 type ChatSearchPage struct {
 	Messages   []ChatMessage
 	NextCursor string
+}
+
+// ChatSummary is one chat the index has messages from. LastAt is its
+// newest message's time, and Group and LastFromMe come from that message.
+// ChatName is the chat's newest known name; an outgoing message carries
+// none, so the name can come from an older message.
+type ChatSummary struct {
+	Channel    string
+	Chat       string
+	ChatName   string
+	Group      bool
+	LastFromMe bool
+	LastAt     time.Time
+	Messages   int
+}
+
+// ChatStats is how much of the archive one channel holds: its message
+// count and the oldest and newest message.
+type ChatStats struct {
+	Channel  string
+	Messages int
+	OldestAt time.Time
+	NewestAt time.Time
 }
 
 // ChatIndex keeps the messages of the channels' accounts for search.
@@ -71,4 +99,10 @@ type ChatIndex interface {
 	Purge(ctx context.Context, channel string, before time.Time) (int64, error)
 	// Search pages through matching messages, newest first.
 	Search(ctx context.Context, f ChatSearch) (ChatSearchPage, error)
+	// Chats lists a channel's chats by their newest message, newest first.
+	// An empty channel lists every channel's chats.
+	Chats(ctx context.Context, channel string, limit int) ([]ChatSummary, error)
+	// Coverage reports what each channel's archive holds. An empty channel
+	// reports every channel that has messages.
+	Coverage(ctx context.Context, channel string) ([]ChatStats, error)
 }

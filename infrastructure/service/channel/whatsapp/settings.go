@@ -14,6 +14,9 @@ import (
 // Settings is the channel's stored document.
 type Settings struct {
 	Enabled bool `json:"enabled"`
+	// IngestOnly keeps every inbound message for search and never turns
+	// one into a turn: the device archives, it does not answer.
+	IngestOnly bool `json:"ingestOnly"`
 	// AllowedNumbers are phone numbers (digits only once normalized); a
 	// lone "*" allows everyone.
 	AllowedNumbers []string `json:"allowedNumbers"`
@@ -43,6 +46,7 @@ type Settings struct {
 // The add/remove lists change the allowlists without replacing them.
 type update struct {
 	Enabled        *bool     `json:"enabled"`
+	IngestOnly     *bool     `json:"ingestOnly"`
 	AllowedNumbers *[]string `json:"allowedNumbers"`
 	AllowedGroups  *[]string `json:"allowedGroups"`
 	OwnerNumber    *string   `json:"ownerNumber"`
@@ -121,6 +125,10 @@ func (s Settings) validate() error {
 	}
 	return nil
 }
+
+// Routes reports whether an inbound message may become a turn. A
+// read-only channel keeps the message and never answers.
+func (s Settings) Routes() bool { return s.Enabled && !s.IngestOnly }
 
 // allowEntry is the canonical form of one number allowlist entry: "*" or
 // the digits; "" when it is neither.
@@ -280,6 +288,9 @@ func (c *Channel) UpdateSettings(ctx context.Context, raw json.RawMessage) error
 	c.mu.Unlock()
 	if u.Enabled != nil {
 		next.Enabled = *u.Enabled
+	}
+	if u.IngestOnly != nil {
+		next.IngestOnly = *u.IngestOnly
 	}
 	if u.AllowedNumbers != nil {
 		next.AllowedNumbers = *u.AllowedNumbers

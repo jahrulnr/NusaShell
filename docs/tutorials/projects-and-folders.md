@@ -11,7 +11,7 @@ A project groups related conversations and the folders they should work in. Use 
 3. Add one or more existing folders. The first folder is the project's primary working folder.
 4. Save the project.
 
-Create a conversation from the project in the sidebar, or move an existing conversation into it from that conversation's menu.
+Create a conversation from the project in the sidebar, or move an existing conversation into it from that conversation's menu. You can also ask an agent to create a project for existing folders; the agent can then start a new conversation in that project.
 
 ## Work across folders
 

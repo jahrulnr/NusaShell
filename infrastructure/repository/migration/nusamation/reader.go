@@ -204,25 +204,26 @@ type surfaceSpec struct {
 	minVersion    int
 	columns       []string
 	secretColumns []string
-	where         string
 }
 
 var surfaceSpecs = []surfaceSpec{
-	{domain.SurfaceSettings, "settings", 1, []string{"key", "value", "updated_at"}, []string{"value"}, ""},
-	{domain.SurfaceAgents, "agents", 1, []string{"id", "env_enc", "approval_policy", "enabled"}, []string{"env_enc"}, ""},
-	{domain.SurfaceMCP, "mcp_servers", 1, []string{"id", "transport", "env_enc", "headers_enc"}, []string{"env_enc", "headers_enc"}, ""},
-	{domain.SurfaceProjects, "projects", 9, []string{"id", "name", "root_paths", "pinned", "created_at", "updated_at"}, nil, ""},
-	{domain.SurfaceConversations, "conversations", 1, []string{"id", "agent_id"}, nil, ""},
-	{domain.SurfaceMessages, "messages", 1, []string{"id", "conversation_id", "seq", "role", "kind"}, nil, ""},
-	{domain.SurfaceLabels, "conversations", 14, []string{"id", "label"}, nil, `WHERE label <> ''`},
-	{domain.SurfaceUploads, "uploads", 1, []string{"id", "conversation_id", "message_id", "path", "size"}, nil, ""},
-	{domain.SurfaceAutomations, "automations", 4, []string{"id", "agent_id", "conversation_id", "schedule", "timezone"}, nil, ""},
-	{domain.SurfaceAutomationRuns, "automation_runs", 4, []string{"id", "automation_id", "conversation_id", "status"}, nil, ""},
-	{domain.SurfaceApprovalRules, "approval_rules", 1, []string{"id", "scope", "agent_id", "conversation_id", "tool_name", "tool_kind", "action"}, nil, ""},
-	{domain.SurfaceChannelLinks, "channel_links", 1, []string{"id", "conversation_id", "channel"}, nil, ""},
-	{domain.SurfaceChannelHistory, "whatsapp_messages", 6, []string{"chat_jid", "message_id"}, nil, ""},
-	{domain.SurfaceBrowserHistory, "browser_history", 11, []string{"profile", "url", "visits"}, nil, ""},
-	{domain.SurfaceBrowserLogins, "browser_credentials", 11, []string{"id", "password_enc"}, []string{"password_enc"}, ""},
+	{domain.SurfaceSettings, "settings", 1, []string{"key", "value", "updated_at"}, []string{"value"}},
+	{domain.SurfaceAgents, "agents", 1, []string{"id", "env_enc", "approval_policy", "enabled"}, []string{"env_enc"}},
+	{domain.SurfaceMCP, "mcp_servers", 1, []string{"id", "transport", "env_enc", "headers_enc"}, []string{"env_enc", "headers_enc"}},
+	{domain.SurfaceProjects, "projects", 9, []string{"id", "name", "root_paths", "pinned", "created_at", "updated_at"}, nil},
+	{domain.SurfaceConversations, "conversations", 1, []string{"id", "agent_id"}, nil},
+	{domain.SurfaceMessages, "messages", 1, []string{"id", "conversation_id", "seq", "role", "kind"}, nil},
+	// Each conversation carries one target label: an empty source label is
+	// minted by the writer, so every row is a labels-surface object.
+	{domain.SurfaceLabels, "conversations", 1, []string{"id"}, nil},
+	{domain.SurfaceUploads, "uploads", 1, []string{"id", "conversation_id", "message_id", "path", "size"}, nil},
+	{domain.SurfaceAutomations, "automations", 4, []string{"id", "agent_id", "conversation_id", "schedule", "timezone"}, nil},
+	{domain.SurfaceAutomationRuns, "automation_runs", 4, []string{"id", "automation_id", "conversation_id", "status"}, nil},
+	{domain.SurfaceApprovalRules, "approval_rules", 1, []string{"id", "scope", "agent_id", "conversation_id", "tool_name", "tool_kind", "action"}, nil},
+	{domain.SurfaceChannelLinks, "channel_links", 1, []string{"id", "conversation_id", "channel"}, nil},
+	{domain.SurfaceChannelHistory, "whatsapp_messages", 6, []string{"chat_jid", "message_id"}, nil},
+	{domain.SurfaceBrowserHistory, "browser_history", 11, []string{"profile", "url", "visits"}, nil},
+	{domain.SurfaceBrowserLogins, "browser_credentials", 11, []string{"id", "password_enc"}, []string{"password_enc"}},
 }
 
 func validateSchema(ctx context.Context, db *sql.DB, tables map[string]bool, version int, effective []domain.SurfaceID) error {
@@ -283,7 +284,7 @@ func scanSelected(ctx context.Context, db *sql.DB, tables map[string]bool, versi
 		if !selected[spec.surface] || version < spec.minVersion || !tables[spec.table] {
 			continue
 		}
-		err := scanTable(ctx, db, spec.table, spec.where, spec.secretColumns, planHash, func(columns map[string]any) error {
+		err := scanTable(ctx, db, spec.table, spec.secretColumns, planHash, func(columns map[string]any) error {
 			return classifyRow(spec.surface, columns, key, snapshot)
 		})
 		if err != nil {
@@ -313,8 +314,8 @@ func scanSelected(ctx context.Context, db *sql.DB, tables map[string]bool, versi
 	return nil
 }
 
-func scanTable(ctx context.Context, db *sql.DB, table, where string, secretColumns []string, planHash hash.Hash, classify func(map[string]any) error) error {
-	query := `SELECT * FROM "` + table + `" ` + where + ` ORDER BY rowid`
+func scanTable(ctx context.Context, db *sql.DB, table string, secretColumns []string, planHash hash.Hash, classify func(map[string]any) error) error {
+	query := `SELECT * FROM "` + table + `" ORDER BY rowid`
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		return err

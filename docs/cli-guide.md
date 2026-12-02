@@ -263,9 +263,12 @@ NusaMation keeps everything in one data directory (`~/.nusamation` unless
 imports that data into a storage directory that is still empty — it never
 merges, edits, or resumes anything that is already there.
 
-The install-time offer covers the common case. If you skipped it, forgot it,
-or moved the data elsewhere, run the command yourself against a **stopped,
-offline copy** of the directory:
+The install-time offer covers the common case. If you skipped it or forgot it,
+run the command yourself against the **stopped** data directory. Do not copy
+the directory first: NusaMation stores absolute upload paths inside it, so a
+copy makes them point outside the source root and the import refuses with
+`SOURCE_PATH_ESCAPE`. The [migration tutorial](tutorials/migrate-from-nusamation.md)
+walks through the steps.
 
 ```sh
 nusashell migrate nusamation --from '/home/me/.nusamation' --into '/home/me/.local/share/nusashell'
@@ -302,7 +305,7 @@ Surfaces (dependencies pull each other in automatically):
 | `agents`, `mcp`, `secrets` | agent records, global MCP servers, and their env/header values into the secret store |
 | `settings` | channel settings documents, the Telegram bot token, per-agent defaults |
 | `projects`, `workspace` | project folders (paths under the old workspace are remapped) and the workspace tree into `<boss.workspace>/<source-directory-name>/` |
-| `conversations`, `messages`, `labels` | rooms with their full transcripts, message parts and tool calls, labels (duplicates renamed) |
+| `conversations`, `messages`, `labels` | rooms with their full transcripts, message parts and tool calls, labels (an empty label becomes a generated `room-…` label; a duplicate label is renamed, and the import is partial) |
 | `uploads` | upload files plus the attachments that reference them |
 | `automations`, `automation-runs` | definitions with the next run recalculated, terminal run history |
 | `approval-rules` | only rules that map exactly; anything broader is reported, never widened |
@@ -325,7 +328,7 @@ same target ids. Never delete or hand-edit those files.
 Notes that matter in practice:
 
 - A source with `nusamation.db-wal` or `-shm` is refused (`SOURCE_SNAPSHOT_NOT_CLEAN`):
-  stop NusaMation, or copy a checkpointed snapshot.
+  stop NusaMation first.
 - Imported recordings keep their original timestamps, so NusaShell's normal
   seven-day recording retention may sweep old ones at the next start.
 - Telegram and channel credentials are re-sealed into the target secret store;
@@ -780,15 +783,18 @@ nusashell conversations wait c_abc123 --timeout 30
 nusashell conversations send c_abc123 "check the failing test"
 nusashell conversations spawn "summarize today's changes" --title "Daily summary"
 nusashell conversations spawn "compare the three vendors" --persona researcher
+nusashell conversations create-project /absolute/path/to/site --name "Site"
 nusashell conversations export --project nusashell
 ```
 
-The commands mirror the tools: `list`, `projects`, `personas`, `search`,
-`export`, `read`, `wait`, `send`, `stop`, `spawn`, and `report`. `spawn
---persona` runs the new thread on that persona, and on the model it brings
-when you name no `--agent` or `--provider`. `send` does not wait
-for the reply; follow it with `wait`. `export` writes JSONL into the calling
-thread's tool-output folder and prints the path. `read` cuts long text;
+The commands mirror the tools: `list`, `projects`, `create-project`,
+`personas`, `search`, `export`, `read`, `wait`, `send`, `stop`, `spawn`, and
+`report`. `create-project` calls `create_project`: its positional folders must
+be absolute paths of existing directories, the first is primary, and the
+command does not move the calling thread into the project. `spawn --persona` runs the new thread on that persona,
+and on the model it brings when you name no `--agent` or `--provider`. `send`
+does not wait for the reply; follow it with `wait`. `export` writes JSONL into
+the calling thread's tool-output folder and prints the path. `read` cuts long text;
 `read --seq N` answers that one message whole, with each tool call's input
 and output.
 

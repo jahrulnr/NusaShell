@@ -4,12 +4,12 @@ import "slices"
 
 import "time"
 
-// activityCap bounds the cross-thread activity log — enough history to
-// answer "who poked my threads" without growing memory.
+// activityCap bounds the conversation-tool activity log — enough history to
+// answer "who poked my threads or projects" without growing memory.
 const activityCap = 500
 
-// ActivityEntry is one recorded cross-thread tool call. It carries
-// metadata only — never message text or tool arguments.
+// ActivityEntry is one recorded conversation tool call. It carries metadata
+// only — never message text or tool arguments.
 type ActivityEntry struct {
 	At         time.Time `json:"at"`
 	Caller     string    `json:"caller"`
@@ -45,8 +45,8 @@ func (a *App) note(caller, tool, target string, start time.Time, err error) {
 	a.mu.Unlock()
 }
 
-// Activity returns entries newest-first, filtered by caller and/or
-// target thread id.
+// Activity returns entries newest-first, filtered by caller and/or target id.
+// A target is usually a thread; create_project names the project it created.
 func (a *App) Activity(f ActivityFilter) []ActivityEntry {
 	a.mu.Lock()
 	defer a.mu.Unlock()

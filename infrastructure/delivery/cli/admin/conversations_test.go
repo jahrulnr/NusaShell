@@ -100,6 +100,14 @@ func TestConversationsTools(t *testing.T) {
 	if code != 0 || f.tool != "projects" || f.args["query"] != "web" {
 		t.Fatalf("projects: %d %s %v", code, f.tool, f.args)
 	}
+	code, _, _ = runConversations(t, srv, "create-project", "/tmp/site", "/tmp/docs", "--name", "Site", "--pinned")
+	if code != 0 || f.tool != "create_project" || f.args["name"] != "Site" || f.args["pinned"] != true {
+		t.Fatalf("create-project: %d %s %v", code, f.tool, f.args)
+	}
+	folders, _ := f.args["folders"].([]any)
+	if len(folders) != 2 || folders[0] != "/tmp/site" || folders[1] != "/tmp/docs" {
+		t.Fatalf("create-project folders = %v", f.args["folders"])
+	}
 	code, _, _ = runConversations(t, srv, "personas", "--query", "code")
 	if code != 0 || f.tool != "personas" || f.args["query"] != "code" {
 		t.Fatalf("personas: %d %s %v", code, f.tool, f.args)
@@ -246,6 +254,7 @@ func TestConversationsUsageErrors(t *testing.T) {
 		{"list", "--offset", "-1"},                                // negative offset
 		{"wait", "c1", "--timeout", "-5"},                         // negative timeout
 		{"export"},                                                // nothing to export
+		{"create-project"},                                        // no folder
 		{"export", "--conversation", "c1", "--project", "p"},      // both
 		{"spawn"}, // no prompt
 		{"spawn", "p", "--agent", "a", "--provider", "g"}, // both runtimes

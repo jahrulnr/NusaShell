@@ -25,6 +25,16 @@ The installer downloads the latest release, checks its SHA-256 checksum, and ins
 
 Open <http://127.0.0.1:10994> in a browser. The first page guides you through adding a model provider or detecting an agent CLI.
 
+## If you used NusaMation
+
+On a fresh install, the installer looks for NusaMation data in `$NUSAMATION_DATA_DIR` or `~/.nusamation`. If it finds a database and the storage directory is still empty, it asks once whether to import the data before the service starts. The default answer is yes. To skip the question, pass `--no-migrate` to the installer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh | bash -s -- --no-migrate
+```
+
+A non-interactive install prints the exact import command instead. To run the import yourself, or to go through each check, follow [Move your NusaMation data to NusaShell](migrate-from-nusamation.md).
+
 ## Build from source
 
 If you prefer to build the application yourself, install the Go version listed in `go.mod`, then run:

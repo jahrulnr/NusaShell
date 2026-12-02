@@ -52,7 +52,10 @@ function Card({ title, icon, status, children, actions }) {
     <header class="flex items-center gap-3 px-4 py-3 border-b border-line">
       <${Icon} name=${icon} class="text-muted" />
       <div class="flex-1 min-w-0">
-        <div class="font-medium">${title}</div>
+        <div class="flex items-center gap-2">
+          <span class="font-medium">${title}</span>
+          ${status?.ingestOnly && html`<span class="text-[11px] px-1.5 py-0.5 rounded border border-line text-muted">read-only</span>`}
+        </div>
         <${StatePill} status=${status} />
       </div>
       <div class="flex items-center gap-2">${actions}</div>
@@ -147,6 +150,10 @@ function WhatsAppCard({ status, refresh }) {
       <div class="flex items-center justify-between text-[13px]">
         <div><div>Enabled</div><div class="text-xs text-muted">Turning this off disconnects the device.</div></div>
         <${Toggle} checked=${doc.enabled} label="Enable WhatsApp" onChange=${(v) => s.save({ enabled: v })} />
+      </div>
+      <div class="flex items-center justify-between text-[13px]">
+        <div><div>Read-only archive <span class="text-faint">· keep messages for search, never answer</span></div><div class="text-xs text-muted">Every message is kept and none becomes a turn — no replies, no slash commands, no poll votes; the allowlist, the group policy, and the owner's own number do not open it.</div></div>
+        <${Toggle} checked=${doc.ingestOnly} label="Read-only archive" onChange=${(v) => s.save({ ingestOnly: v })} />
       </div>
       <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Your number <span class="text-faint">· with country code; your messages reach the thread marked as the owner's and are always allowed</span></span>
         <div class="flex items-center gap-2">
