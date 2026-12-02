@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-03
+
 ### Added
 
 - **Studio rooms over the WebUI contract.** `turn.send` can open an image, video, or speech room with `studio`, replace its capability-checked `studioOptions` in the Settings → Models media-options shape, and replace call-owned `studioParams` (`aspectRatio`, `size`, `resolution`, `count`, `duration`, `generateAudio`); `turn.edit` accepts replacement options and parameters. Conversation projections expose `runtime: "studio"` plus the kind, options, and parameters, and `PATCH /api/conversations/{id}` accepts a studio runtime binding `{providerId, modelId, studio}`. The WebUI gains the mode control on the new-thread screen, a type-filtered model picker, and a generation chip for parameters and capability-checked options; the [studio tutorial](https://jahrulnr.github.io/NusaShell/tutorials/studio/) describes the flow.

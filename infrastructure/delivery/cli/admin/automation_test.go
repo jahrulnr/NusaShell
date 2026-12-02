@@ -340,7 +340,7 @@ func TestAutomationWebhookSecretCommand(t *testing.T) {
 		t.Fatalf("out = %q", out)
 	}
 
-	code, out, errOut = runAutomation(t, srv, "webhook", "au_1", "--rotate")
+	code, _, errOut = runAutomation(t, srv, "webhook", "au_1", "--rotate")
 	if code != 0 {
 		t.Fatalf("rotate: %d %q", code, errOut)
 	}
