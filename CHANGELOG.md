@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-02
+
 ### Added
 
 - **Anything can be dragged where it belongs.** A thread or project row dragged from the sidebar onto the composer becomes the mention the "@" menu writes — the same label and the same selection, so the turn carries it; a file or folder dragged from the side pane's Files tab becomes the "/" selection (`./path` and its reference). A thread dragged onto another project moves into it, and dragged onto *Threads* leaves its project: the same write as *Move to project…*, which stays for the keyboard and touch. A move shows *Saving…* on the row until it lands, because a room's metadata write is a job behind that room's turn.
