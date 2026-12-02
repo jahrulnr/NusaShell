@@ -22,6 +22,7 @@ Follow these short tutorials in order. You will install NusaShell, connect one r
 
 - Keep related conversations and working folders together with [projects](tutorials/projects-and-folders.md).
 - Let a lead model plan and review while a sidekick does the work, in a [fusion](tutorials/fusions.md).
+- Generate media directly in a [studio room](tutorials/studio.md).
 - Continue work from [WhatsApp or Telegram](tutorials/chat-channels.md).
 - Let a conversation use the [built-in browser](tutorials/browser.md).
 - Start recurring work with [automations](tutorials/automations.md).
@@ -34,9 +35,9 @@ A conversation is the shared workspace. Choose a provider and model, or an ACP a
 
 A new conversation can run as **Agent**, **Image**, **Video**, or **Speech**. Agent is the ordinary conversation runtime. Image, video, and speech are studio rooms: they call the selected media model directly, without an LLM step, tools, a persona, memory, or workspace-context assembly.
 
-The model picker filters media models by their declared type. A studio room keeps two separate sets of choices: model options (the endpoint and capability-checked values also edited in Settings → Models) and request parameters such as aspect ratio, size, count, video duration, and generated audio. Changing the model refreshes its saved options unless you explicitly send options with the change; request parameters stay unchanged.
+The model picker filters media models by their declared type. Beside it, the generation chip carries everything else the request needs: request parameters (aspect ratio, size, count, video duration and audio) and the model's capability-checked options, which start from the model's saved options in Settings → Models. Changing the model resets the options to the new model's saved ones; parameters stay unchanged.
 
-Generated files are written under the boss workspace in `image/`, `video/`, or `audio/` when the room has no workspace of its own. The assistant answer links the generated media in the transcript.
+Generated files are written under the boss workspace in `image/`, `video/`, or `audio/` when the room has no workspace of its own. The assistant answer embeds the generated media in the transcript. The [studio tutorial](tutorials/studio.md) walks through a room from the first prompt to regeneration.
 
 The [reference guides](cli-guide.md) explain setup and the command line. If you want to understand or extend the implementation, start with [architecture](architecture.md).
 

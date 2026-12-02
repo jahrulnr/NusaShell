@@ -1,0 +1,54 @@
+# Create images, video, and speech in a studio room
+
+A studio room calls a media model directly: you describe what you want, and the answer is the generated image, video, or audio — no LLM step in between, no tools, memory, or persona. The room's kind is chosen when the thread starts and stays fixed.
+
+## Start a studio room
+
+On the new-thread screen, pick **Image**, **Video**, or **Speech** in the control above the composer. **Agent** is the ordinary conversation runtime. The question over the composer changes with the mode: *What should we draw?*, *What should we film?*, or *What should it say?*
+
+![A new image thread: the mode control, the model chip, the generation chip, and the output folder](../assets/webui/studio-image-home.png)
+
+The persona chips show in Agent mode only; a studio room has no persona to apply. Once the first message is sent, the room keeps its kind — an image room stays an image room.
+
+## Pick a model
+
+The model chip lists only models of the room's kind — image models in an image room, and so on — including media models that are not listed for chat. If the list is empty, add one first: see [connect a model](connect-a-model.md) and **Settings → Models**, where a model's type decides which rooms it appears in.
+
+## Set the generation
+
+Beside the model chip, the **generation chip** summarizes what the next request carries; select it to open the panel. The summary reads *Default* until something is set.
+
+![The generation panel for an image model: request parameters above, capability-checked model options below](../assets/webui/studio-generation.png)
+
+The panel has two parts:
+
+- **Parameters** are the request's own fields. Image: aspect ratio, size (such as `1024x1024` or `2K`), and count up to four. Video: aspect ratio, resolution, duration in seconds, and whether to generate audio. Speech has no parameters.
+- **Model options** are the values the model reports it takes — quality, background, output format, a voice for speech, and the like — checked against the model's capabilities, with an optional endpoint pin on providers that route between upstreams. They start from the model's saved options in **Settings → Models**, but editing them here changes only this room; nothing is written back to the catalog.
+
+Changing the model resets the model options to the new model's saved ones — one model's options mean nothing on another. Parameters stay as you set them. Everything in the panel rides with every send, so regenerating uses the same values.
+
+## Attach references
+
+What the paperclip accepts depends on the kind and the model:
+
+- **Image:** reference images, and only when the selected model takes image input.
+- **Video:** a first frame, a last frame, or an audio track. The first image becomes the first frame, the second the last frame.
+- **Speech:** no attachments — the input is the text itself.
+
+## Choose the output folder
+
+Generated files land in the room's working folder. A room without one uses `<NusaBoss workspace>/image`, `video`, or `audio` after its kind. The **Output** chip beside the generation chip picks another folder; its tooltip names the default while none is chosen.
+
+## Read the result
+
+The answer embeds the generated media at message size: images inline, video and audio playable in place. While a video generates, its progress arrives as notices in the thread. **Regenerate** on the latest answer runs the same prompt again through the edit path, with the parameters and options the room carries then — so adjust the generation panel first if you want a different outcome.
+
+## On a phone
+
+The generation chip does not crowd the composer's row: open the options tray (the sliders icon at the right of the composer) and it sits beside the Output chip. The panel itself is the same.
+
+## Related guides
+
+- [Connect a model](connect-a-model.md)
+- [Work in a persona](personas.md)
+- [Organize work with projects](projects-and-folders.md)

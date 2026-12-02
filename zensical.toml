@@ -22,6 +22,7 @@ nav = [
     { "Projects and folders" = "tutorials/projects-and-folders.md" },
     { "Work in a persona" = "tutorials/personas.md" },
     { "Pair runtimes in a fusion" = "tutorials/fusions.md" },
+    { "Create images, video, and speech" = "tutorials/studio.md" },
     { "WhatsApp and Telegram" = "tutorials/chat-channels.md" },
     { "Use the browser" = "tutorials/browser.md" },
     { "Schedule automations" = "tutorials/automations.md" },
