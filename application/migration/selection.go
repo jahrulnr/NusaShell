@@ -8,6 +8,8 @@ import (
 	domain "github.com/jahrulnr/nusashell/infrastructure/domain/migration"
 )
 
+var runtimeIsWindows = runtime.GOOS == "windows"
+
 var effectiveOrder = []domain.SurfaceID{
 	domain.SurfaceAgents, domain.SurfaceMCP, domain.SurfaceSecrets, domain.SurfaceSettings,
 	domain.SurfaceProjects, domain.SurfaceWorkspace, domain.SurfaceConversations,
@@ -86,11 +88,8 @@ func ResolveSelection(only string, onlySet bool) (domain.Selection, error) {
 			return domain.Selection{}, Usage("--only secrets requires an owner surface: agents, mcp, browser-logins, or settings.")
 		}
 	}
-	if selected[domain.SurfaceWhatsAppDevice] {
-		if runtime.GOOS != "windows" {
-			return domain.Selection{}, withMessage(domain.ErrWhatsAppTransferUnproven, "whatsapp-device transfer is Windows-only and still requires accepted win11 evidence. No target data was changed.")
-		}
-		return domain.Selection{}, withMessage(domain.ErrWhatsAppTransferUnproven, "whatsapp-device transfer still requires accepted win11 evidence. No target data was changed.")
+	if selected[domain.SurfaceWhatsAppDevice] && !runtimeIsWindows {
+		return domain.Selection{}, withMessage(domain.ErrWhatsAppTransferUnproven, "whatsapp-device transfer is Windows-only. No target data was changed.")
 	}
 	// Messages and labels have no import step of their own — they are written
 	// inside the conversation objects — so they ride along whenever rooms are

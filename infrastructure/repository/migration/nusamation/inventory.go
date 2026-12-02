@@ -124,7 +124,7 @@ func collectInventory(ctx context.Context, db *sql.DB, root string, effective []
 			lexicalRelative, relErr := filepath.Rel(root, lexical)
 			if relErr != nil || !pathutil.IsWithin(root, lexical) {
 				rows.Close()
-				return nil, fail("SOURCE_PATH_ESCAPE", "upload path leaves the declared source root. No target data was changed.")
+				return nil, outsideRootUploadError()
 			}
 			if err := rejectSymlinkComponents(root, lexicalRelative); err != nil {
 				rows.Close()
@@ -133,7 +133,7 @@ func collectInventory(ctx context.Context, db *sql.DB, root string, effective []
 			canonical, err := pathutil.Canonical(sourcePath)
 			if err != nil || !pathutil.IsWithin(root, canonical) {
 				rows.Close()
-				return nil, fail("SOURCE_PATH_ESCAPE", "upload path leaves the declared source root. No target data was changed.")
+				return nil, outsideRootUploadError()
 			}
 			relative, _ := filepath.Rel(root, canonical)
 			if err := rejectSymlinkComponents(root, relative); err != nil {
@@ -243,6 +243,11 @@ func collectInventory(ctx context.Context, db *sql.DB, root string, effective []
 		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+func outsideRootUploadError() error {
+	message := "upload path leaves the declared source root; import from the original NusaMation data directory instead of a copy. No target data was changed."
+	return &publicMessageError{err: fail("SOURCE_PATH_ESCAPE", message), message: message}
 }
 
 func excludedWorkspaceDir(name string) bool {

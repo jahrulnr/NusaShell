@@ -2,6 +2,7 @@ package migration
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	domain "github.com/jahrulnr/nusashell/infrastructure/domain/migration"
@@ -37,7 +38,6 @@ func TestResolveSelectionRejectsInvalidOnlyLists(t *testing.T) {
 		{"agents,,mcp", "MIGRATION_USAGE"},
 		{"web-sessions", "MIGRATION_USAGE"},
 		{"unknown", "MIGRATION_USAGE"},
-		{"whatsapp-device", "WHATSAPP_TRANSFER_UNPROVEN"},
 	}
 	for _, tc := range cases {
 		_, err := ResolveSelection(tc.only, true)
@@ -59,5 +59,23 @@ func TestDefaultSelectionExcludesWhatsAppDevice(t *testing.T) {
 	}
 	if len(selection.Effective) != len(domain.SelectableSurfaces())-1 {
 		t.Fatalf("default effective = %v", selection.Effective)
+	}
+}
+
+func TestWhatsAppDeviceSelectionWindowsOnly(t *testing.T) {
+	old := runtimeIsWindows
+	t.Cleanup(func() { runtimeIsWindows = old })
+	runtimeIsWindows = false
+	_, err := ResolveSelection("whatsapp-device", true)
+	if ErrorCode(err) != "WHATSAPP_TRANSFER_UNPROVEN" || !strings.Contains(err.Error(), "Windows-only") {
+		t.Fatalf("linux refusal = %v", err)
+	}
+	runtimeIsWindows = true
+	selection, err := ResolveSelection("whatsapp-device", true)
+	if err != nil {
+		t.Fatalf("windows selection: %v", err)
+	}
+	if len(selection.Requested) != 1 || len(selection.Effective) != 1 || selection.Effective[0] != domain.SurfaceWhatsAppDevice {
+		t.Fatalf("selection = %+v", selection)
 	}
 }

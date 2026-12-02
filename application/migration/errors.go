@@ -13,6 +13,11 @@ type Error struct {
 	Cause    error
 }
 
+type publicMessager interface {
+	error
+	PublicMessage() string
+}
+
 func (e *Error) Error() string {
 	if e == nil {
 		return ""
@@ -71,6 +76,9 @@ func publicErrorFor(err error) (code, message string, exit int) {
 	case errors.Is(err, domain.ErrSourceTargetOverlap):
 		return "SOURCE_TARGET_OVERLAP", "source, target, and workspace must be canonically disjoint. No target data was changed.", 1
 	case errors.Is(err, domain.ErrSourceSchemaUnsupported):
+		if detailed, ok := errors.AsType[publicMessager](err); ok {
+			return "SOURCE_SCHEMA_UNSUPPORTED", detailed.PublicMessage(), 1
+		}
 		return "SOURCE_SCHEMA_UNSUPPORTED", "source schema is unsupported or required parent schema cannot be queried safely. No target data was changed.", 1
 	case errors.Is(err, domain.ErrSourceSnapshotNotClean):
 		return "SOURCE_SNAPSHOT_NOT_CLEAN", "source has unresolved WAL/SHM state; supply a clean checkpointed offline copy. No target data was changed.", 1
@@ -79,6 +87,9 @@ func publicErrorFor(err error) (code, message string, exit int) {
 	case errors.Is(err, domain.ErrSourceSecretUnreadable):
 		return "SOURCE_SECRET_UNREADABLE", "selected source secret data cannot be opened with the supplied key. No secret value or target data was changed.", 1
 	case errors.Is(err, domain.ErrSourcePathEscape):
+		if detailed, ok := errors.AsType[publicMessager](err); ok {
+			return "SOURCE_PATH_ESCAPE", detailed.PublicMessage(), 1
+		}
 		return "SOURCE_PATH_ESCAPE", "a selected source or planned target path escapes its declared root. No target data was changed.", 1
 	case errors.Is(err, domain.ErrLeaseBusy):
 		return "STORAGE_LEASE_BUSY", "storage is in use by a lock-aware NusaShell holder; stop it normally and retry. Do not delete the lock sidecar. No target data was changed.", 1
@@ -105,7 +116,12 @@ func publicErrorFor(err error) (code, message string, exit int) {
 	case errors.Is(err, domain.ErrSelectionConflict):
 		return "MIGRATION_SELECTION_CONFLICT", "requested/effective selection differs from the target receipt. No target data was changed.", 1
 	case errors.Is(err, domain.ErrWhatsAppTransferUnproven):
-		return "WHATSAPP_TRANSFER_UNPROVEN", "whatsapp-device transfer still requires accepted win11 evidence. No target data was changed.", 1
+		if detailed, ok := errors.AsType[publicMessager](err); ok {
+			return "WHATSAPP_TRANSFER_UNPROVEN", detailed.PublicMessage(), 1
+		}
+		return "WHATSAPP_TRANSFER_UNPROVEN", "whatsapp-device transfer is Windows-only. No target data was changed.", 1
+	case errors.Is(err, domain.ErrWhatsAppSnapshotRequired):
+		return "WHATSAPP_SNAPSHOT_REQUIRED", "whatsapp.db has unresolved WAL/SHM state; stop NusaMation and copy a clean offline snapshot. No target data was changed.", 1
 	case errors.Is(err, domain.ErrVerifyFailed):
 		return "VERIFY_FAILED", "verification failed: target data does not match the migration receipt, ID map, and ledger. No repair was attempted and no target data was changed.", 1
 	case errors.Is(err, domain.ErrTargetObjectConflict):

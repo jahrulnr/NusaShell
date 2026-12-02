@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,6 +119,37 @@ func TestReadRefusesUncleanSnapshotAndUnsupportedSchema(t *testing.T) {
 	}
 }
 
+func TestReadRefusesUnsupportedSchemaVersion(t *testing.T) {
+	for _, version := range []int{13, 11} {
+		t.Run(fmt.Sprintf("schema_%d", version), func(t *testing.T) {
+			root := scratchDir(t)
+			fixtureDB(t, root)
+			db, err := sql.Open("sqlite", filepath.Join(root, "nusamation.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version=%d", version)); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = NewReader().Read(context.Background(), root, portableSelection())
+			if !errors.Is(err, domain.ErrSourceSchemaUnsupported) {
+				t.Fatalf("schema error = %v", err)
+			}
+			message := err.Error()
+			if !strings.Contains(message, fmt.Sprintf("schema %d", version)) || !strings.Contains(message, "schema 14") {
+				t.Fatalf("schema error message = %q", message)
+			}
+			if _, _, err := NewReader().ChatHistory(context.Background(), root); !errors.Is(err, domain.ErrSourceSchemaUnsupported) {
+				t.Fatalf("openSource schema error = %v", err)
+			}
+		})
+	}
+}
+
 func TestReadValidatesEncryptedEnvWithoutExposingCanary(t *testing.T) {
 	root := scratchDir(t)
 	fixtureDB(t, root)
@@ -207,6 +239,77 @@ func TestReadReportsMissingRequiredParentAsBlockedItem(t *testing.T) {
 	if len(snapshot.Issues[domain.SurfaceConversations]) != 1 || snapshot.Issues[domain.SurfaceConversations][0].Code != "DEPENDENCY_MISSING" {
 		t.Fatalf("conversation issues = %+v", snapshot.Issues[domain.SurfaceConversations])
 	}
+}
+
+func TestReadRefusesOutsideRootUploadPath(t *testing.T) {
+	writeUploadFixture := func(t *testing.T, path string, size int) string {
+		t.Helper()
+		root := scratchDir(t)
+		fixtureDB(t, root)
+		db, err := sql.Open("sqlite", filepath.Join(root, "nusamation.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO conversations(id,agent_id) VALUES('cv1','ag1')`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO messages(id,conversation_id,seq,role,kind) VALUES('mm1','cv1',1,'user','text')`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO uploads(id,conversation_id,message_id,name,mime,size,path,created_at) VALUES('up1','cv1','mm1','upload.bin','application/octet-stream',?,?,1)`, size, path); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+
+	t.Run("outside root is refused", func(t *testing.T) {
+		outside := filepath.Join(t.TempDir(), "outside.png")
+		if err := os.WriteFile(outside, []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		root := writeUploadFixture(t, outside, 4)
+
+		_, err := NewReader().Read(context.Background(), root, []domain.SurfaceID{domain.SurfaceUploads})
+		if !errors.Is(err, domain.ErrSourcePathEscape) {
+			t.Fatalf("outside-root error = %v, want ErrSourcePathEscape", err)
+		}
+		if !strings.Contains(err.Error(), "original NusaMation data directory") {
+			t.Fatalf("outside-root error message = %q", err.Error())
+		}
+	})
+
+	t.Run("inside root remains readable", func(t *testing.T) {
+		root := writeUploadFixture(t, "uploads/present.bin", 4)
+		if err := os.MkdirAll(filepath.Join(root, "uploads"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "uploads", "present.bin"), []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		snapshot, err := NewReader().Read(context.Background(), root, []domain.SurfaceID{domain.SurfaceUploads})
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts := snapshot.Counts[domain.SurfaceUploads]
+		if counts.Source != 1 || counts.Imported != 1 || counts.Blocked != 0 {
+			t.Fatalf("inside-root counts = %+v, want Source=1 Imported=1 Blocked=0", counts)
+		}
+		if len(snapshot.Issues[domain.SurfaceUploads]) != 0 {
+			t.Fatalf("inside-root snapshot issues = %+v", snapshot.Issues[domain.SurfaceUploads])
+		}
+
+		records, readerIssues, err := NewReader().Uploads(context.Background(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(records) != 1 || len(readerIssues) != 0 {
+			t.Fatalf("inside-root records = %+v issues = %+v", records, readerIssues)
+		}
+	})
 }
 
 func TestReadRejectsCorruptBrowserLoginCiphertext(t *testing.T) {

@@ -4,20 +4,21 @@ This tutorial imports an existing NusaMation installation into NusaShell: agents
 
 The import only reads NusaMation's data directory and never changes it, so the original stays in place as your fallback. The full flag list and exit codes are in the [CLI guide](../cli-guide.md#migrating-from-nusamation).
 
-Some things do not come over. Pair your WhatsApp device again, because the linked device is not transferred. Sessions, live browser profiles, pending approvals, and generated caches are excluded by design, so log in and approve again when asked.
+Some things do not come over. WhatsApp's message history always comes over, but the linked device itself is left alone by default: pair it again after the import. On Windows you can copy the device store instead (see *Keep the WhatsApp device paired* below). Sessions, live browser profiles, pending approvals, and generated caches are excluded by design, so log in and approve again when asked.
 
 If you are installing NusaShell on this machine right now, the installer can run this import for you. See [Install and open NusaShell](first-run.md#if-you-used-nusamation).
 
 ## Before you start
 
-1. **Stop NusaMation after its agents go idle.** The import reads what NusaMation has saved, so a turn that is still running would come over half-finished. While NusaMation runs, `nusamation.db-wal` and `nusamation.db-shm` sit next to its database, and the import refuses that state (`SOURCE_SNAPSHOT_NOT_CLEAN`).
-2. **Stop NusaShell.** The import takes an exclusive lock on the storage directory. A running server holds a shared lock, so the import fails with `STORAGE_LEASE_BUSY` until you stop it. For the installed service, run `nusashell serve stop`. If you run NusaShell in a terminal, press Ctrl+C there.
-3. **Find both directories.**
+1. **Update NusaMation to 0.3.1 or newer first.** The import accepts only the database schema that release writes (`user_version` 14). NusaMation upgrades its own database when it starts, so install the update, start NusaMation once, then continue here. An older database is refused with `SOURCE_SCHEMA_UNSUPPORTED`, and the message names both versions.
+2. **Stop NusaMation after its agents go idle.** The import reads what NusaMation has saved, so a turn that is still running would come over half-finished. While NusaMation runs, `nusamation.db-wal` and `nusamation.db-shm` sit next to its database, and the import refuses that state (`SOURCE_SNAPSHOT_NOT_CLEAN`).
+3. **Stop NusaShell.** The import takes an exclusive lock on the storage directory. A running server holds a shared lock, so the import fails with `STORAGE_LEASE_BUSY` until you stop it. For the installed service, run `nusashell serve stop`. If you run NusaShell in a terminal, press Ctrl+C there.
+4. **Find both directories.**
    - NusaMation's data directory is `~/.nusamation` by default, or the path in `$NUSAMATION_DATA_DIR`. It holds `nusamation.db`, `secret.key`, `workspace/`, `uploads/`, `browser-recordings/`, and `whatsapp.db`.
    - NusaShell's storage directory is the `storage.dir` in your config file. Run `nusashell config path` to see the file. An installed binary uses `~/.local/share/nusashell` by default. The directory must be empty or not exist yet.
-4. **Do not copy NusaMation's data first.** NusaMation records each upload path as an absolute path inside its data directory. The import requires those paths to resolve inside the directory you pass to `--from`. In a copy or a moved directory they point outside it, and the import stops with `SOURCE_PATH_ESCAPE`. Import from the original directory, and make a separate backup if you want one.
+5. **Import from wherever the data directory really is.** Since NusaMation 0.3.x, each upload path is stored relative to the data directory, so a copy or a moved directory imports fine. A database written by an older NusaMation keeps the absolute path of every upload it recorded at the time; those still point inside the original data directory. If any of them points outside the directory you pass to `--from`, the import stops with `SOURCE_PATH_ESCAPE` and tells you to import from the original directory. That is a refusal, not a partial import: nothing is written. Import from the original directory in that case, and keep a separate backup if you want one.
 
-Pass both paths as absolute paths, quoted, with `$HOME` in place of `~`, because `~` is not expanded inside quotes. On Windows PowerShell, use `$env:USERPROFILE` in place of `$HOME`, and take the storage directory from the `storage.dir` setting in the config file. The Windows import has not had its full acceptance run yet, so keep the NusaMation directory until you have checked the result.
+Pass both paths as absolute paths, quoted, with `$HOME` in place of `~`, because `~` is not expanded inside quotes. On Windows PowerShell, use `$env:USERPROFILE` in place of `$HOME`, and take the storage directory from the `storage.dir` setting in the config file. Projects whose folders were recorded with paths from another operating system cannot be represented on Windows: they are reported as unsupported items and the rest of the import continues, so check the projects surface in the dry run. Keep the NusaMation directory until you have checked the result.
 
 ## 1. Dry run
 
@@ -64,6 +65,26 @@ The import writes each surface, then a receipt. It ends with `Result: complete` 
 The receipt and its control files live in `<storage>/migrations/nusamation/`. Keep them. Verify and any resumed run read them, so never edit or delete them by hand.
 
 If the run is interrupted, by Ctrl+C, a crash, or a power cut, run the same command again. NusaShell resumes the unfinished objects with the same IDs.
+
+## Optional: keep the WhatsApp device paired (Windows)
+
+By default the import leaves `whatsapp.db` alone and NusaShell asks for a QR code. On Windows you can copy the store
+instead, so NusaShell connects as the same linked device:
+
+```powershell
+nusashell migrate nusamation --from "$env:USERPROFILE\.nusamation" --into "C:\Users\me\AppData\Local\nusashell" --only whatsapp-device
+```
+
+Requirements and expectations:
+
+- NusaMation must be stopped, and `whatsapp.db-wal` / `whatsapp.db-shm` must not exist next to the store; otherwise the
+  import refuses with `WHATSAPP_SNAPSHOT_REQUIRED`.
+- The store must contain a paired device. A store with no paired row is reported as `WHATSAPP_DEVICE_UNPAIRED` and
+  nothing is copied.
+- Do not run NusaMation and NusaShell with the same device at the same time: WhatsApp sees two clients with one identity
+  and disconnects one of them.
+- This transfer is new and not yet proven end to end. If WhatsApp rejects the copied device, open Settings → Channels
+  and pair it again — the import is not rerun.
 
 ## 3. Verify
 

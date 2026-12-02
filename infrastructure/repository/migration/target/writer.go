@@ -279,6 +279,8 @@ func (r *Repository) ImportSurface(ctx context.Context, input domain.SurfaceInpu
 		return r.importBrowserLoginsSurface(ctx, input.Payload.BrowserLogins)
 	case domain.SurfaceBrowserRecordings:
 		return r.importBrowserRecordingsSurface(ctx, input.Payload.BrowserRecordings)
+	case domain.SurfaceWhatsAppDevice:
+		return r.importWhatsAppDeviceSurface(ctx, input.Payload.WhatsAppDevice)
 	}
 	return domain.SurfaceOutcome{}, fmt.Errorf("%w: surface %s is not implemented by the target writer", domain.ErrMigrationIncomplete, input.Surface)
 }
@@ -757,6 +759,10 @@ func (r *Repository) digestFn(kind string) (string, func(context.Context, string
 		return string(domain.SurfaceBrowserRecordings), func(ctx context.Context, id string) (string, error) {
 			return recordingManifestDigest(filepath.Join(r.run.input.Target.StorageRoot, "recordings", id))
 		}
+	case "whatsapp-device":
+		return string(domain.SurfaceWhatsAppDevice), func(_ context.Context, id string) (string, error) {
+			return whatsappDeviceStructuralDigest(filepath.Join(r.run.input.Target.StorageRoot, "whatsapp.db"))
+		}
 	case "workspace":
 		return string(domain.SurfaceWorkspace), func(_ context.Context, id string) (string, error) {
 			path, err := r.workspacePathForID(id)
@@ -938,6 +944,12 @@ func (r *Repository) VerifyRun(ctx context.Context, storageRoot string) (domain.
 			surface = string(domain.SurfaceBrowserRecordings)
 			digestOf = func(ctx context.Context, id string) (string, error) {
 				return recordingManifestDigest(filepath.Join(storageRoot, "recordings", id))
+			}
+		case "whatsapp-device":
+			surface = string(domain.SurfaceWhatsAppDevice)
+			path := filepath.Join(storageRoot, "whatsapp.db")
+			digestOf = func(context.Context, string) (string, error) {
+				return whatsappDeviceStructuralDigest(path)
 			}
 		case "setting":
 			surface = string(domain.SurfaceSettings)

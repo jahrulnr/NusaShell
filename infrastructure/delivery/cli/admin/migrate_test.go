@@ -244,6 +244,36 @@ func TestMigrateDryRunAndDefaultLeaveSourceAndTargetUnchanged(t *testing.T) {
 	// end-to-end import test.
 }
 
+func TestMigrateDryRunRejectsUnsupportedSchemaWithVersions(t *testing.T) {
+	fixture := newMigrationFixture(t)
+	db, err := sql.Open("sqlite", filepath.Join(fixture.source, "nusamation.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA user_version=11`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	beforeSource := treeManifest(t, fixture.source)
+
+	code, stdout, stderr := runMigrationCLI(t, dryRunRequest(fixture))
+	if code != 1 {
+		t.Fatalf("unsupported schema code=%d stdout=%s stderr=%s", code, stdout, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("unsupported schema stdout = %q", stdout)
+	}
+	for _, want := range []string{"SOURCE_SCHEMA_UNSUPPORTED:", "schema 11", "schema 14"} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("unsupported schema stderr missing %q: %s", want, stderr)
+		}
+	}
+	assertManifestEqual(t, beforeSource, treeManifest(t, fixture.source))
+	assertTargetAbsent(t, fixture.target)
+}
+
 func TestMigrateBusyLeaseRefusesWithoutOpeningTarget(t *testing.T) {
 	fixture := newMigrationFixture(t)
 	beforeSource := treeManifest(t, fixture.source)
@@ -1853,5 +1883,31 @@ func TestMigrateImportArchivedAndRoomUploadIssues(t *testing.T) {
 	// Both issues are exit-neutral warnings: the run still completes.
 	if !strings.Contains(stdout, "Result: complete") {
 		t.Fatalf("archived/room-upload issues must not flip the run partial:\n%s", stdout)
+	}
+}
+
+func TestMigrationReportPrintsWhatsAppDeviceNote(t *testing.T) {
+	report := appmigration.Report{
+		Mode:        appmigration.ModeImport,
+		Result:      "complete",
+		ReceiptPath: "/target/migrations/receipt.json",
+		Selection: domain.Selection{
+			Requested: []domain.SurfaceID{domain.SurfaceWhatsAppDevice},
+			Effective: []domain.SurfaceID{domain.SurfaceWhatsAppDevice},
+		},
+		Surfaces: domain.NewSurfaceResults(),
+	}
+	report.Surfaces[domain.SurfaceWhatsAppDevice] = domain.SurfaceResult{State: domain.SurfaceComplete, Counts: domain.Counts{Source: 1, Imported: 1}}
+	var out strings.Builder
+	renderMigrationReport(&out, report)
+	if !strings.Contains(out.String(), "Note: the WhatsApp device store was copied. Stop NusaMation before starting NusaShell; if WhatsApp rejects the copied device, re-pair it from the web UI.") {
+		t.Fatalf("note missing from report:\n%s", out.String())
+	}
+
+	report.Mode = appmigration.ModeDryRun
+	out.Reset()
+	renderMigrationReport(&out, report)
+	if strings.Contains(out.String(), "Note: the WhatsApp device store was copied.") {
+		t.Fatalf("dry-run unexpectedly printed copy note:\n%s", out.String())
 	}
 }

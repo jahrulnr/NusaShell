@@ -12,6 +12,13 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/repository/migration/pathutil"
 )
 
+const supportedNusamationSchema = 14
+
+func unsupportedSchemaError(schemaVersion int) error {
+	message := fmt.Sprintf("source NusaMation schema %d is not supported; this build migrates schema %d (NusaMation 0.3.x). Update NusaMation to the current release and re-export the offline snapshot. No target data was changed.", schemaVersion, supportedNusamationSchema)
+	return &publicMessageError{err: fail("SOURCE_SCHEMA_UNSUPPORTED", message), message: message}
+}
+
 // openSource validates an offline NusaMation root and opens its database
 // read-only/immutable for one surface reader. The caller owns closing the DB.
 func openSource(ctx context.Context, root string, surfaces []domain.SurfaceID) (*sql.DB, int, error) {
@@ -55,8 +62,8 @@ func openSource(ctx context.Context, root string, surfaces []domain.SurfaceID) (
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&schemaVersion); err != nil {
 		return closeOnError(fail("SOURCE_SCHEMA_UNSUPPORTED", "source user_version cannot be read. No target data was changed."))
 	}
-	if schemaVersion < 1 || schemaVersion > 14 {
-		return closeOnError(fail("SOURCE_SCHEMA_UNSUPPORTED", fmt.Sprintf("source schema version %d is outside 1..14; use a supported offline snapshot. No target data was changed.", schemaVersion)))
+	if schemaVersion != supportedNusamationSchema {
+		return closeOnError(unsupportedSchemaError(schemaVersion))
 	}
 	tables, err := readTables(ctx, db)
 	if err != nil {

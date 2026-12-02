@@ -172,13 +172,12 @@ func (l *Lease) CloseMarker(m Marker) error {
 	if err := os.Remove(filepath.Join(dir, "in-progress.json")); err != nil {
 		return err
 	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
+	if d, err := os.Open(dir); err == nil {
+		// Windows cannot flush a directory handle (FlushFileBuffers → Access denied); NTFS journals the rename, and file contents are already fsynced.
+		_ = d.Sync()
+		_ = d.Close()
 	}
-	syncErr := d.Sync()
-	closeErr := d.Close()
-	return errors.Join(syncErr, closeErr)
+	return nil
 }
 
 // CheckNoMarker enforces the normal-storage-open invariant on the lease's

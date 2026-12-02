@@ -6,6 +6,17 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/migration"
 )
 
+type publicMessageError struct {
+	err     error
+	message string
+}
+
+func (e *publicMessageError) Error() string { return e.err.Error() }
+func (e *publicMessageError) Unwrap() error { return e.err }
+func (e *publicMessageError) PublicMessage() string {
+	return e.message
+}
+
 func fail(code, message string) error {
 	var sentinel error
 	switch code {
@@ -23,6 +34,8 @@ func fail(code, message string) error {
 		sentinel = migration.ErrSourceSecretUnreadable
 	case "SOURCE_PATH_ESCAPE":
 		sentinel = migration.ErrSourcePathEscape
+	case "WHATSAPP_SNAPSHOT_REQUIRED":
+		sentinel = migration.ErrWhatsAppSnapshotRequired
 	case "MIGRATION_INCOMPLETE":
 		sentinel = migration.ErrMigrationIncomplete
 	default:

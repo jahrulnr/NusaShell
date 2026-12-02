@@ -8,8 +8,9 @@ What this revision implements:
 
 - `nusashell migrate nusamation` imports; `--dry-run`, `--verify`, `--only`, resume, and the idempotent no-op work as
   specified below.
-- Every selectable surface is implemented except `whatsapp-device`, which stays refused by policy
-  (`WHATSAPP_TRANSFER_UNPROVEN`): a linked-device identity is not transferred yet, so the device is re-paired.
+- Every selectable surface is implemented. `whatsapp-device` is an explicit Windows-only opt-in: it copies the
+  whatsmeow device store so the same linked device can be recognised without a QR code. That transfer is not proven
+  end to end yet, so a rejected device is re-paired and the default selection leaves the device alone.
 - The lifecycle is real: generic marker (`migrations/in-progress.json`), receipt, ID map, append-only ledger, immutable
   receipt revisions, validated marker closure, crash resume.
 - `nusashell serve install` offers the migration when NusaMation data is found in a pristine target, and prints the CLI
@@ -30,7 +31,16 @@ Deviations from the text below, chosen deliberately:
 - **ID map and receipt snapshots are batched** (every 250 objects, at surface boundaries, and before the terminal
   receipt) while the ledger stays per-object and fsynced; a resume replays the ledger, which is authoritative.
 
-Still unproven: the Windows `win11` acceptance run of §5, and the full §5 A1–A17 evidence matrix.
+Supported source schema: `user_version` 14, the schema NusaMation 0.3.x writes. Older databases are refused at admission with
+`SOURCE_SCHEMA_UNSUPPORTED` and a message that names the found and the supported version; NusaMation upgrades its own database
+when it starts, so the fix is to update NusaMation before exporting the snapshot.
+
+Windows `win11` status (2026-12-03): a real schema-14 snapshot imported through the CLI on Windows 11 (14,545 messages,
+34,014 channel-history rows, 551 workspace files, 24 uploads, 5 agents, 1 MCP server, 12 rooms, 4 browser logins, 312
+browser-history rows), `--verify` passed, and a second run was an idempotent no-op. Lease refusal, target-not-empty,
+schema refusal, case-alias identity, case collision, and the usage errors were exercised on the same guest. Still open:
+A7 (canary scan), A9 (non-equivalent approval), A11 (crash/resume), the end-to-end WhatsApp device proof, the full A1–A17 matrix,
+and a restricted Windows DACL for the secret store (§5 item 10 measured inherited, broad rights).
 
 This document is the CLI, neutral-model, surface, lifecycle, schema, and acceptance contract BE must implement. It adds no HTTP/WebSocket/MCP endpoint.
 
@@ -140,14 +150,19 @@ nusashell migrate nusamation --from '/home/me/NusaMation snapshot' --into '/home
 
 `--verify` without a matching terminal receipt fails with `MIGRATION_RECEIPT_MISSING`. A second default run against a matching complete receipt is an idempotent no-op. A matching in-progress, partial, or failed receipt enters validated resume.
 
-`--only whatsapp-device` is the explicit WhatsApp identity opt-in. It is valid only on Windows, from a clean offline snapshot, and remains unavailable with `WHATSAPP_TRANSFER_UNPROVEN` until the required `win11` proof is accepted. Default selection excludes it and requires re-pairing.
+`--only whatsapp-device` is the explicit WhatsApp identity opt-in: it is valid only on Windows, from a clean offline
+snapshot, and copies `whatsapp.db` (the whatsmeow device store) into the target storage so NusaShell can connect as the
+same linked device. The default selection excludes it, and a target without a copied store asks for a QR code. A
+snapshot whose store holds no paired device is reported as a `WHATSAPP_DEVICE_UNPAIRED` item and nothing is copied. The
+same-device/no-QR behaviour is not proven end to end yet: if WhatsApp rejects the copied device, re-pair it.
 
 ### Preconditions and admission
 
 Before any target data write, the orchestrator proves:
 
 1. Source exists, is a directory, is not a filesystem root, and is canonically disjoint from target/workspace.
-2. `nusamation.db` is regular SQLite with `user_version` 1–14 and no unresolved WAL/SHM snapshot state.
+2. `nusamation.db` is regular SQLite with `user_version` 14 (NusaMation 0.3.x) and no unresolved WAL/SHM snapshot state. An
+   older schema is refused here, before any target write, with a message naming both versions.
 3. Every selected source file is confined to its declared root; no traversal, symlink, or junction escape.
 4. Source key exists when any selected encrypted value exists, decodes as exactly 32 Base64 bytes, and opens successfully. Plaintext legacy values may migrate without a key but are still sealed by the target.
 5. Target lease is exclusive and nonblocking on a certified local filesystem.
@@ -216,7 +231,7 @@ SIGINT/SIGTERM stop at a durable object boundary, close target handles, release 
 | `MIGRATION_USAGE` | 2 | CLI grammar/selection error |
 | `SOURCE_PATH_INVALID` | 1 | Source missing/root/non-directory/canonicalization failure |
 | `SOURCE_TARGET_OVERLAP` | 1 | Source, target, or workspace overlap dangerously |
-| `SOURCE_SCHEMA_UNSUPPORTED` | 1 | `user_version` outside 1–14 or required schema absent |
+| `SOURCE_SCHEMA_UNSUPPORTED` | 1 | `user_version` is not 14 (NusaMation 0.3.x) or a required schema object is absent |
 | `SOURCE_SNAPSHOT_NOT_CLEAN` | 1 | WAL/SHM or unstable source requires a clean offline copy |
 | `SOURCE_FINGERPRINT_MISMATCH` | 1 | Source changed or differs from receipt |
 | `SOURCE_SECRET_UNREADABLE` | 1 | Key/ciphertext invalid; generic message only |
@@ -240,7 +255,7 @@ SIGINT/SIGTERM stop at a durable object boundary, close target handles, release 
 | `UNSUPPORTED_FIELD` | 3 | Unknown selected field; per-item partial |
 | `FIELD_NOT_PORTABLE` | — | Known field skipped explicitly; no exit change by itself |
 | `NON_EQUIVALENT_APPROVAL` | 3 | Approval rule cannot map without broadening |
-| `WHATSAPP_TRANSFER_UNPROVEN` | 1 | Device opt-in lacks accepted `win11` proof |
+| `WHATSAPP_TRANSFER_UNPROVEN` | 1 | Device opt-in outside Windows |
 | `WHATSAPP_SNAPSHOT_REQUIRED` | 1 | Device DB is not a clean offline snapshot |
 | `SECRET_VERIFY_FAILED` | 1 | Target secret does not round-trip; no value output |
 | `VERIFY_FAILED` | 1 | A read-only verification check differs |
@@ -291,7 +306,7 @@ The NusaMation reader emits this model. The NusaShell writer alone knows target 
 MigrationPlan
   formatVersion: 1
   sourceKind: "nusamation"
-  sourceSchemaVersion: 1..14
+  sourceSchemaVersion: 14
   sourceFingerprint: SourceFingerprint
   requestedSurfaces: SurfaceID[]
   effectiveSurfaces: SurfaceID[]
@@ -326,7 +341,7 @@ MigrationPlan
 | `BrowserHistory` | `{source:{kind:"browser-history",idParts:[profile,url]},profile,url,title,visits,visitedAtMs}` |
 | `BrowserLogin` | `{source,profile,origin,username,password SecretPayload,createdAtMs,updatedAtMs}` |
 | `BrowserRecording` | `{source,sessionID,conversation,profile,status,env,createdAtMs,startedAtMs,endedAtMs?,lastSeq,counts,interruptedReason?,truncated,events,network?,summary?,artifacts[]}` |
-| `WhatsAppDevice` | `{source:{kind:"whatsapp-device",idParts:["whatsapp.db"]},asset,whatsmeowVersion,cleanSnapshot:true}` |
+| `WhatsAppDevice` | `{source:{kind:"whatsapp-device",idParts:["whatsapp.db"]},asset,whatsmeowVersion,cleanSnapshot:true}`; a store with no `whatsmeow_device` row is a `WHATSAPP_DEVICE_UNPAIRED` issue, not a record |
 
 `SecretNamed = {name,payload SecretPayload,hasValue}`.
 
@@ -373,7 +388,10 @@ Legacy fallback is field-specific: agent/MCP secret-list JSON and Telegram `seal
 
 **Browser recording.** Files/hashes and room IDs preserve through historical import. `recording`/`paused` becomes `interrupted`; no recorder starts. Unknown event schema is explicit partial.
 
-**WhatsApp device.** Excluded by default. Explicit selection is Windows-only, clean-offline-snapshot-only, and gated by accepted `win11` proof. Verify opens structurally without network and does not claim pairing.
+**WhatsApp device.** Excluded by default. Explicit selection is Windows-only and clean-offline-snapshot-only: the
+store is copied byte for byte, must contain the `whatsmeow_device` table, and a store without a paired row is skipped
+with `WHATSAPP_DEVICE_UNPAIRED`. Verify re-reads the target file digest and opens it structurally without network; it
+does not claim that WhatsApp still accepts the device.
 
 ### Secret ownership
 
@@ -467,7 +485,7 @@ Read-only, matching terminal receipt required. Compare fingerprint/identity/sche
 | `browser-history` | `browser_history` | exact visit snapshot | conditional 1:1 | — |
 | `browser-logins` | `browser_credentials` | login + sealed password | transform | `secrets` |
 | `browser-recordings` | `browser-recordings/` | historical recording | transform | `conversations` |
-| `whatsapp-device` | `whatsapp.db` | device store | opt-in conditional 1:1 | Windows + clean snapshot + `win11` proof |
+| `whatsapp-device` | `whatsapp.db` | device store | opt-in conditional 1:1 | Windows + clean snapshot |
 
 `secrets` requires an owner surface (`agents`, `mcp`, `browser-logins`, or `settings`); `--only secrets` is a usage error. Dependencies are transitive and reported in `selection.effective`. Zero-record dependencies still appear complete.
 
@@ -555,6 +573,8 @@ Real sample includes: two agents with encrypted env; MCP with encrypted env/head
 
 One real NTFS migration is mandatory; cross-build is insufficient.
 
+0. Source is NusaMation 0.3.1 or newer (schema 14). Update NusaMation, start it once so its own migrations run, stop it, and
+   export from there; an older database is refused with `SOURCE_SCHEMA_UNSUPPORTED` before any target write.
 1. Explicit `CONFIG_PATH`; prove config and migrator canonical `storage.dir` match.
 2. Source/target paths with spaces, quoted as single argv values.
 3. Dry-run source/target hashes unchanged; only BL-36 sibling coordination allowed outside target.
@@ -565,7 +585,9 @@ One real NTFS migration is mandatory; cross-build is insufficient.
 8. Second default run creates no duplicates.
 9. Console/stderr/log/temp/receipt/map/ledger canary scan is clean.
 10. Measure effective DACL for `secrets.db`, `secrets.key`, and parent via Windows security APIs or `Get-Acl`/`icacls` plus effective-access check. Record owner SID, inheritance, allow entries. `0600` is not evidence. Broad non-system principals have no read/write; Administrator/SYSTEM exceptions are recorded.
-11. Default excludes `whatsapp.db` and reports re-pair. Opt-in only after proof may show same device recognized without QR. Migration/verify sends nothing.
+11. Default excludes `whatsapp.db`; the opt-in copies the store. Migration/verify sends nothing, and verify never
+    claims pairing: run NusaShell and confirm the same device connects without a QR, or re-pair it. That confirmation is
+    still outstanding (`WHATSAPP_TRANSFER_UNPROVEN` covers the non-Windows refusal only).
 
 ### Surface verification
 
@@ -580,9 +602,15 @@ One real NTFS migration is mandatory; cross-build is insufficient.
 | channel links/history | chat refs, composite rows, FTS corpus, zero outbound |
 | browser history/logins | exact visits/timestamp; metadata/password round-trip |
 | recordings | mapped room, interrupted status, file hashes |
-| WhatsApp device | structural read-only open; pairing separately proven |
+| WhatsApp device | file digest plus a structural read-only open; pairing not claimed |
 
 Done requires real sample, A1–A17, `win11`, and QA verdict. Unproven Windows/WhatsApp claims remain unverified.
+
+Known Windows gap (2026-12-03): item 10 is measured but not met. The secret store creates `secrets.db` and `secrets.key`
+with mode `0600`, which Windows does not translate into a restricting DACL: both files inherit the parent directory's
+entries, so `BUILTIN\Users` can read and `NT AUTHORITY\Authenticated Users` can modify them (owner `WIN11\jahrulnr`,
+inheritance on, no explicit entries). Restricting the DACL is a target-storage task, not a migration task, and it is not
+done yet.
 
 ## 6. Delivered slices
 
@@ -598,7 +626,7 @@ reserve/commit ledger, per-object digest, batched snapshots, marker closure), th
 order, resume, idempotent no-op, internal verify), real `--verify`, and the install-time offer.
 
 **Next.** The §5 evidence matrix on Windows (`win11`), the exhaustive per-field semantic verification of §5, and
-`whatsapp-device` once a target device store exists and transfer is proven.
+the end-to-end WhatsApp device transfer proof (the code exists as an opt-in).
 
 ## 7. Control schemas
 

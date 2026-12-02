@@ -345,6 +345,12 @@ func (a *App) runImport(ctx context.Context, selection domain.Selection, sourceR
 				return Report{}, err
 			}
 			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{BrowserRecordings: records}, issues: issues}
+		case domain.SurfaceWhatsAppDevice:
+			records, issues, err := a.sources.WhatsAppDevice(ctx, sourceRoot)
+			if err != nil {
+				return Report{}, err
+			}
+			loaded[surface] = loadedSurface{payload: domain.SurfacePayload{WhatsAppDevice: records}, issues: issues}
 		}
 	}
 	// Attachments join: uploads name their owning message by source id; the

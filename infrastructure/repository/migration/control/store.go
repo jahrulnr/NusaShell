@@ -190,13 +190,12 @@ func (s *Store) writeAtomic(dir, name string, raw []byte, refuseExisting bool) e
 	if err := os.Rename(tmpName, final); err != nil {
 		return err
 	}
-	directory, err := os.Open(dir)
-	if err != nil {
-		return err
+	if directory, err := os.Open(dir); err == nil {
+		// Windows cannot flush a directory handle (FlushFileBuffers → Access denied); NTFS journals the rename, and file contents are already fsynced.
+		_ = directory.Sync()
+		_ = directory.Close()
 	}
-	syncErr := directory.Sync()
-	closeErr := directory.Close()
-	return errors.Join(syncErr, closeErr)
+	return nil
 }
 
 func readFile(path string) ([]byte, bool, error) {

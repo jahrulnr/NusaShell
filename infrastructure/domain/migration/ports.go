@@ -32,6 +32,7 @@ type MigrationSourceReader interface {
 	BrowserHistory(ctx context.Context, root string) ([]BrowserHistoryRecord, []Issue, error)
 	BrowserLogins(ctx context.Context, root string) ([]BrowserLoginRecord, []Issue, error)
 	BrowserRecordings(ctx context.Context, root string) ([]BrowserRecordingRecord, []Issue, error)
+	WhatsAppDevice(ctx context.Context, root string) ([]WhatsAppDeviceRecord, []Issue, error)
 }
 
 type MigrationTargetRepository interface {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	appmigration "github.com/jahrulnr/nusashell/application/migration"
@@ -44,7 +45,7 @@ Selectable surfaces:
   browser-recordings, whatsapp-device
 
 secrets requires agents, mcp, browser-logins, or settings. whatsapp-device is
-Windows-only and remains unavailable until accepted win11 transfer evidence.
+Windows-only and is never selected by default.
 
 Import writes through durable control files (marker, receipt, ID map, ledger)
 under the target storage and resumes an interrupted run when the source,
@@ -240,6 +241,9 @@ func renderMigrationReport(out *strings.Builder, report appmigration.Report) {
 		fmt.Fprintf(out, "Receipt: %s (unchanged; idempotent no-op)\n", report.ReceiptPath)
 	} else {
 		fmt.Fprintf(out, "Receipt: %s\n", report.ReceiptPath)
+	}
+	if report.Mode == appmigration.ModeImport && slices.Contains(report.Selection.Effective, domain.SurfaceWhatsAppDevice) && report.Surfaces[domain.SurfaceWhatsAppDevice].Counts.Imported > 0 {
+		fmt.Fprintln(out, "Note: the WhatsApp device store was copied. Stop NusaMation before starting NusaShell; if WhatsApp rejects the copied device, re-pair it from the web UI.")
 	}
 }
 

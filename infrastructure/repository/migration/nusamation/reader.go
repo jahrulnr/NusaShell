@@ -105,8 +105,8 @@ func (Reader) Read(ctx context.Context, root string, effective []domain.SurfaceI
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&schemaVersion); err != nil {
 		return Snapshot{}, fail("SOURCE_SCHEMA_UNSUPPORTED", "source user_version cannot be read. No target data was changed.")
 	}
-	if schemaVersion < 1 || schemaVersion > 14 {
-		return Snapshot{}, fail("SOURCE_SCHEMA_UNSUPPORTED", fmt.Sprintf("source schema version %d is outside 1..14; use a supported offline snapshot. No target data was changed.", schemaVersion))
+	if schemaVersion != supportedNusamationSchema {
+		return Snapshot{}, unsupportedSchemaError(schemaVersion)
 	}
 	tables, err := readTables(ctx, db)
 	if err != nil {
