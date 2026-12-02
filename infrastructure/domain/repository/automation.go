@@ -17,10 +17,11 @@ import (
 // method. updated_at moves only on owner edits, never on claims or kept
 // threads, so an open edit form is not invalidated by a run firing.
 //
-// At most one run of an automation is running at a time — a scheduled
-// firing or a manual one. A firing that finds a run still going is not
-// consumed: it fires once after that run ends, the same collapse a missed
-// firing gets after downtime.
+// At most Automation.MaxRunsGoing() runs of an automation are running at a
+// time — one for a clock schedule, whether the run is a scheduled firing or
+// a manual one. A firing that finds a run still going is not consumed: it
+// fires once after that run ends, the same collapse a missed firing gets
+// after downtime.
 type Automation interface {
 	// Create inserts a new automation; a conflict when the id exists.
 	Create(ctx context.Context, a *aggregate.Automation) error
@@ -50,9 +51,9 @@ type Automation interface {
 	// touching nothing else. It reports false when the stored version is
 	// not version — an edit won, and the next run opens its own thread.
 	KeepConversation(ctx context.Context, id, conversationID string, version int64) (bool, error)
-	// StartRun inserts run only when the automation has no run still
-	// going; it reports false otherwise.
-	StartRun(ctx context.Context, run *entity.AutomationRun) (bool, error)
+	// StartRun inserts run only when fewer than limit runs of the automation
+	// are still going; it reports false otherwise.
+	StartRun(ctx context.Context, run *entity.AutomationRun, limit int) (bool, error)
 	// SaveRun inserts or updates a run.
 	SaveRun(ctx context.Context, run *entity.AutomationRun) error
 	// Runs lists an automation's runs, newest first, at most limit.

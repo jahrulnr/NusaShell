@@ -31,7 +31,7 @@ func (app *ConversationApp) Info(ctx context.Context, id string) (drepo.Conversa
 	if err != nil {
 		return info, err
 	}
-	info.Runtime = enum.RuntimeOfBinding(info.AgentID)
+	info.Runtime = enum.RuntimeOfBinding(info.AgentID, info.Studio)
 	// Binding health is a fact about the stored owner intent. A running
 	// fallback turn may answer with another model, but it never makes that
 	// model the room's binding.

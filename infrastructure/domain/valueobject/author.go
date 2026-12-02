@@ -17,7 +17,7 @@ func (a Author) IsZero() bool { return a == Author{} }
 
 // Runtime is the kind that wrote the reply; the zero value reads as the
 // harness, so ask IsZero first when "not recorded" matters.
-func (a Author) Runtime() enum.Runtime { return enum.RuntimeOfBinding(a.AgentID) }
+func (a Author) Runtime() enum.Runtime { return enum.RuntimeOfBinding(a.AgentID, "") }
 
 // Label names the author for a reader of the thread: the agent or
 // provider, then the model; "" for the zero value.

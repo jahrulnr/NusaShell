@@ -3,6 +3,7 @@ package conversation
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -33,6 +34,7 @@ func (s *server) annotate(c *gin.Context) {
 		AgentID    *string `json:"agentId"`
 		ProviderID *string `json:"providerId"`
 		ModelID    *string `json:"modelId"`
+		Studio     *string `json:"studio"`
 		// The picker's reasoning effort and aggregator pin; "default" and
 		// "" return them to the model's and the provider's own.
 		Effort   *string `json:"effort"`
@@ -48,8 +50,8 @@ func (s *server) annotate(c *gin.Context) {
 		return
 	}
 	a := appconversation.Annotation{Title: body.Title, ProjectID: body.ProjectID, Pinned: body.Pinned, MemoryOff: body.MemoryOff, Label: body.Label}
-	if body.AgentID != nil || body.ProviderID != nil || body.ModelID != nil {
-		agentID, providerID, modelID := "", "", ""
+	if body.AgentID != nil || body.ProviderID != nil || body.ModelID != nil || body.Studio != nil {
+		agentID, providerID, modelID, studio := "", "", "", ""
 		if body.AgentID != nil {
 			agentID = *body.AgentID
 		}
@@ -59,14 +61,19 @@ func (s *server) annotate(c *gin.Context) {
 		if body.ModelID != nil {
 			modelID = *body.ModelID
 		}
+		if body.Studio != nil {
+			studio = strings.TrimSpace(*body.Studio)
+		}
 		var b valueobject.RuntimeBinding
 		var err error
 		switch {
-		case agentID != "" && providerID != "":
+		case agentID != "" && (providerID != "" || studio != ""):
 			transport.WriteProblem(c, 400, "invalid_argument", "a room runs on an agent or a provider, not both")
 			return
 		case agentID != "":
 			b, err = valueobject.NewAgentBinding(agentID, modelID)
+		case studio != "":
+			b, err = valueobject.NewStudioBinding(providerID, modelID, enum.ModelType(studio))
 		default:
 			b, err = valueobject.NewHarnessBinding(providerID, modelID)
 		}

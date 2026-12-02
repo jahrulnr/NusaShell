@@ -146,6 +146,21 @@ Common envelope fields:
   project (`400` for an unknown id). A room in a project works in the
   project's primary folder; agents also get its other folders. Existing
   rooms move between projects with `PATCH /api/conversations/{id}`.
+- `payload.studio` — optional, new rooms only: `image`, `video`, or
+  `speech` opens a studio room — direct media generation without an LLM,
+  tools, persona, or memory. Existing rooms ignore it; another word is
+  rejected at command validation. A studio turn combines with neither an
+  agent/fusion/persona nor effort/upstream picks; the use case refuses
+  those combinations as `turn.failed` `400`.
+- `payload.studioOptions` — optional replacement for the studio room's
+  capability-checked generation options, in exactly the Settings → Models
+  `mediaOptions` shape `{endpoint, options, providerOptions}`. Absent keeps
+  the room's options; shape violations are rejected at command validation.
+- `payload.studioParams` — optional replacement for the call-owned request
+  fields `{aspectRatio, size, resolution, count, duration, generateAudio}`.
+  Absent keeps the room's fields. Strings are bounded, `count` is 0–4,
+  `duration` 0–600 seconds, and `generateAudio` may be `null`; constructor
+  violations are rejected at command validation.
 - `payload.content` — the text. It may be empty only when the message
   carries uploads, annotations, or a recording. No `file://` or `data:`
   URIs cross the socket: files arrive through `POST /api/uploads` first.
@@ -216,6 +231,9 @@ Common envelope fields:
   turn re-binds `providerId`/`modelId`/`workspace`/`effort`/`upstream` to
   the room). `environment` is not accepted — an edit never re-homes the
   room.
+- `payload.studioOptions`, `payload.studioParams` — optional replacements
+  in the same shapes as `turn.send`; absent keeps the studio room's values.
+  `studio` itself is immutable and is not carried on an edit.
 - A room bound to an external agent takes the edit too, with a payload of
   `messageId` and `content` (plus `workspace`): the payload names no agent,
   because the edit runs on the room's own, and a field the payload does not

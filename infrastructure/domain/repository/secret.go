@@ -14,6 +14,12 @@ func WebSearchSecretKey(source string) string {
 	return "websearch/" + source + "/api_key"
 }
 
+// AutomationWebhookSecretKey names the vault entry of a webhook automation's
+// secret, the one its senders sign or present.
+func AutomationWebhookSecretKey(automationID string) string {
+	return "automation/" + automationID + "/webhook_secret"
+}
+
 // SecretStore is a key-value port for credential material — api keys,
 // passwords, tokens. Records elsewhere carry a "secret:<key>" reference
 // instead of plaintext; the value resolves through this port at load.

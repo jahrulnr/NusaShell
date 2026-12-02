@@ -537,6 +537,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithProjects(projectRepo),
 		appconversation.WithPersonas(personaRepo),
 		appconversation.WithFusions(fusionRepo),
+		appconversation.WithMedia(mediaModels, cfg.Boss.WorkspaceDir),
 		appconversation.WithToolOutputs(toolOutputs),
 		appconversation.WithChannelLinks(repochannel.New(db)),
 		appconversation.WithUploads(uploads, picks))

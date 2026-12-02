@@ -2,7 +2,7 @@
 // status, connects or pairs, and edits who may write in. Allowlists fail
 // closed: an empty list lets nobody in.
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
-import { askConfirm, toast } from '../lib/store.js';
+import { askConfirm, toast, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Button, Select, Toggle, ErrorBlock, Spinner, relTime } from './ui.js';
@@ -20,8 +20,8 @@ const lines = (text) => text.split(/[\n,]/).map((x) => x.trim()).filter(Boolean)
 export function Channels() {
   const [list, setList] = useState({ status: 'loading', items: [], error: '' });
   const load = async () => {
-    try { const r = await api.channels(); setList({ status: 'ready', items: r.data, error: '' }); }
-    catch (e) { setList((l) => ({ ...l, status: l.items.length ? 'ready' : 'error', error: errorText(e) })); }
+    try { const r = await api.channels(); setList((l) => (l.status === 'ready' && l.error === '' && same(l.items, r.data) ? l : { status: 'ready', items: r.data, error: '' })); }
+    catch (e) { setList((l) => { const error = errorText(e); const status = l.items.length ? 'ready' : 'error'; return l.status === status && l.error === error ? l : { ...l, status, error }; }); }
   };
   // Pairing and connecting change state on their own; poll while open.
   useEffect(() => { load(); const t = setInterval(load, 2500); return () => clearInterval(t); }, []);

@@ -30,6 +30,14 @@ func guard(authorities []string) gin.HandlerFunc {
 		}
 	}
 	return func(c *gin.Context) {
+		// A hook is called by outside services, often through a tunnel or proxy
+		// whose Host is not a configured authority; it carries no cookie, and
+		// every request is authenticated by the automation's secret, so neither
+		// DNS rebinding nor CSRF gains anything.
+		if strings.HasPrefix(c.Request.URL.Path, "/api/hooks/") {
+			c.Next()
+			return
+		}
 		if _, ok := allowedHosts[strings.ToLower(c.Request.Host)]; !ok {
 			transport.WriteProblem(c, http.StatusForbidden, "forbidden_origin",
 				"Host header does not match a configured server host")

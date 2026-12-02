@@ -31,6 +31,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/control"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/conversation"
 	fsboundary "github.com/jahrulnr/nusashell/infrastructure/delivery/http/fs"
+	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/hook"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	httpmcp "github.com/jahrulnr/nusashell/infrastructure/delivery/http/mcp"
 	httpmcpserver "github.com/jahrulnr/nusashell/infrastructure/delivery/http/mcpserver"
@@ -85,6 +86,8 @@ type Deps struct {
 	// Automations manages scheduled prompts; nil leaves the routes
 	// unregistered.
 	Automations automation.Service
+	// Hooks takes webhook deliveries; nil leaves the route unregistered.
+	Hooks hook.Service
 	// Notifications reports and tests desktop notifications; nil leaves
 	// the routes unregistered.
 	Notifications notify.Service
@@ -199,6 +202,7 @@ func NewHandler(d Deps) *gin.Engine {
 	httpmedia.Register(api, d.Media)
 	channel.Register(api, d.Channels)
 	automation.Register(api, d.Automations)
+	hook.Register(api, d.Hooks)
 	notify.Register(api, d.Notifications)
 	if d.Boss != nil {
 		httpboss.Register(api, d.Boss)

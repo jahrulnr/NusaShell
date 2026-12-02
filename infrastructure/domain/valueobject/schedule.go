@@ -17,11 +17,14 @@ const (
 	ScheduleOnce ScheduleKind = "once"
 	// ScheduleCron fires on a five-field cron expression.
 	ScheduleCron ScheduleKind = "cron"
+	// ScheduleWebhook fires when an outside service posts to the automation's
+	// hook, never on a clock.
+	ScheduleWebhook ScheduleKind = "webhook"
 )
 
 // Schedule is when something fires, read in an IANA time zone: once at a
-// moment, or on a standard five-field cron expression (minute, hour, day
-// of month, month, day of week).
+// moment, on a standard five-field cron expression (minute, hour, day
+// of month, month, day of week), or when an outside service posts to its hook.
 type Schedule struct {
 	kind ScheduleKind
 	at   time.Time
@@ -61,6 +64,16 @@ func NewCronSchedule(expr, zone string) (Schedule, error) {
 		return Schedule{}, errors.New("the cron expression never fires")
 	}
 	return Schedule{kind: ScheduleCron, cron: expr, zone: loc.String(), spec: spec}, nil
+}
+
+// NewWebhookSchedule fires when an outside service posts to the automation's
+// hook. The zone only reads run times; nothing fires on a clock.
+func NewWebhookSchedule(zone string) (Schedule, error) {
+	loc, err := loadZone(zone)
+	if err != nil {
+		return Schedule{}, err
+	}
+	return Schedule{kind: ScheduleWebhook, zone: loc.String()}, nil
 }
 
 func loadZone(zone string) (*time.Location, error) {

@@ -6,7 +6,7 @@ import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs
 import { useStore, toast, askConfirm } from '../lib/store.js';
 import { ApiError, api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
-import { Button, Dialog, ErrorBlock, Spinner, cx, relTime } from './ui.js';
+import { Button, Dialog, ErrorBlock, Select, Spinner, cx, relTime } from './ui.js';
 import {
   ACCEPT_BODY, ACCEPT_BUDGET, ACCEPT_UNRECORDED, ACCEPT_WHO, ACCEPT_WRITES,
   DECIDED_EMPTY, DECIDED_FAILED, DECIDED_HEADING, DECIDED_READING, DECIDED_SUB,
@@ -22,8 +22,6 @@ import {
   proposalCount, proposalFileOnDisk, proposalNoLongerApplies, proposalReadLine, queuePaused, queueReadPhase, savedImprovement, setDismissDraft,
   skillDeletable, skillFileByteLabel, skillLabel, skillMovable, skillMoveFailure, skillMoveUnknown, skillRouteMissing, sourceLabel, utilityAssigned, workspaceChoices,
 } from '../lib/skills.js';
-
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
 export function Skills() {
   const s = useStore();
@@ -151,10 +149,8 @@ export function Skills() {
     <${ModeStrip} />
 
     <search class="mb-4 max-w-sm">
-      <label for="skills-workspace" class="block text-xs text-muted mb-1">Workspace</label>
-      <select id="skills-workspace" class=${inputCls} value=${workspace} onChange=${(e) => pickWorkspace(e.target.value)}>
-        ${choices.map((opt) => html`<option key=${opt.value} value=${opt.value}>${opt.text}</option>`)}
-      </select>
+      <span class="block text-xs text-muted mb-1">Workspace</span>
+      <${Select} label="Workspace" value=${workspace} options=${choices} onChange=${pickWorkspace} />
       <p class="text-xs text-faint mt-1">A project adds the skills in its folder. The other roots stay in the list.</p>
     </search>
 

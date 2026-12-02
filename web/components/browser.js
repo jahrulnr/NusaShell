@@ -4,7 +4,7 @@
 // the button, and the panel opens by itself when a running turn starts a
 // session.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { toast, emit, askConfirm } from '../lib/store.js';
+import { toast, emit, askConfirm, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { isBusy, annotate, nextMarker, annotationLabel } from '../lib/chat.js';
 import { wasStable } from '../lib/socket.js';
@@ -30,7 +30,7 @@ export function useBrowser(r, pane, setPane) {
     if (!r.id) return;
     try {
       const res = await api.browser(r.id);
-      setSt({ open: !!res.open, page: res.page || null });
+      setSt((x) => (x.open === !!res.open && same(x.page, res.page || null) ? x : { open: !!res.open, page: res.page || null }));
       if (res.open && !seen.current && fromTurn) setPane('browser');
       // A session that ended leaves the panel on its start form.
       seen.current = !!res.open;
@@ -518,7 +518,7 @@ function ConsolePanel({ room: r, page, onClose }) {
   useEffect(() => {
     let live = true;
     const read = () => api.browserConsole(r.id).then(
-      (res) => { if (live) { setLogged(res.data || []); setError(''); } },
+      (res) => { if (live) { setLogged((x) => (same(x, res.data || []) ? x : res.data || [])); setError(''); } },
       (e) => { if (live) setError(errorText(e)); });
     read();
     const t = setInterval(read, 2000);

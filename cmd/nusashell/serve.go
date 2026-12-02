@@ -567,7 +567,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}()
 	// Automations run through the hub like chats do; on shutdown they stop
 	// before it (the explicit Stop below — this defer covers early exits).
-	automations := appautomation.New(repoautomation.New(eng.db), eng.projectRepo, hub, eng.conversations, chats, runWatchers,
+	automations := appautomation.New(repoautomation.New(eng.db), eng.projectRepo, b.Secrets(), hub, eng.conversations, chats, runWatchers,
 		system.LocalTimezone(), slog.Default())
 	automations.Start(context.WithoutCancel(ctx))
 	stopAutomations := sync.OnceFunc(func() { automations.Stop() })
@@ -653,6 +653,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Media:              eng.media,
 		Channels:           chats,
 		Automations:        automations,
+		Hooks:              automations,
 		Notifications:      alerts,
 		Boss:               boss,
 		Profile:            eng.profile,

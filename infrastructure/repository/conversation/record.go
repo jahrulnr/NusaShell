@@ -26,6 +26,9 @@ type metaRecord struct {
 	Workspace      string                       `json:"workspace,omitempty"`
 	Environment    string                       `json:"environment"`
 	AgentID        string                       `json:"agentId,omitempty"`
+	Studio         string                       `json:"studio,omitempty"`
+	StudioOptions  *mediaOptionsRecord          `json:"studioOptions,omitempty"`
+	StudioParams   *studioParamsRecord          `json:"studioParams,omitempty"`
 	ProjectID      string                       `json:"projectId,omitempty"`
 	Pinned         bool                         `json:"pinned,omitempty"`
 	Resident       bool                         `json:"resident,omitempty"`
@@ -49,6 +52,25 @@ type metaRecord struct {
 	// Terminal is the last turn's outcome. Absent on rooms written before
 	// the field existed, which is "nothing stored", not a completed turn.
 	Terminal string `json:"terminal,omitempty"`
+}
+
+// mediaOptionsRecord stores a studio room's generation options in the same
+// shape a model's saved options use.
+type mediaOptionsRecord struct {
+	Endpoint        string                    `json:"endpoint,omitempty"`
+	Options         map[string]any            `json:"options,omitempty"`
+	ProviderOptions map[string]map[string]any `json:"providerOptions,omitempty"`
+}
+
+// studioParamsRecord stores the call-owned generation fields separately
+// from capability-checked media options.
+type studioParamsRecord struct {
+	AspectRatio   string `json:"aspectRatio,omitempty"`
+	Size          string `json:"size,omitempty"`
+	Resolution    string `json:"resolution,omitempty"`
+	Count         int    `json:"count,omitempty"`
+	Duration      int    `json:"duration,omitempty"`
+	GenerateAudio *bool  `json:"generateAudio,omitempty"`
 }
 
 type routingRecord struct {
@@ -75,6 +97,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		Workspace:    conv.Workspace(),
 		Environment:  conv.Environment().String(),
 		AgentID:      conv.AgentID(),
+		Studio:       conv.Studio().String(),
 		ProjectID:    conv.ProjectID(),
 		Pinned:       conv.Pinned(),
 		Resident:     conv.Resident(),
@@ -90,6 +113,15 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		Terminal:           conv.Terminal(),
 		// SystemPrompt is deliberately absent: the prompt ships embedded in
 		// the binary, so it is applied in memory, never persisted.
+	}
+	if o := conv.StudioOptions(); !o.IsZero() {
+		m.StudioOptions = &mediaOptionsRecord{Endpoint: o.Endpoint(), Options: o.Values(), ProviderOptions: o.ProviderOptions()}
+	}
+	if p := conv.StudioParams(); !p.IsZero() {
+		m.StudioParams = &studioParamsRecord{
+			AspectRatio: p.AspectRatio(), Size: p.Size(), Resolution: p.Resolution(),
+			Count: p.Count(), Duration: p.Duration(), GenerateAudio: p.GenerateAudio(),
+		}
 	}
 	if a := conv.AgentContext(); !a.IsZero() {
 		amount, currency, _ := a.Cost()

@@ -1,6 +1,6 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, state, emit, toast } from '../lib/store.js';
-import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navigate, annotateRoom, watching, rowWorkTitle, rowStatus, isBossRoom, personaOf } from '../lib/chat.js';
+import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navigate, annotateRoom, watching, rowWorkTitle, rowStatus, isBossRoom, personaOf, setStudioMode, studioKind } from '../lib/chat.js';
 import { BossStrip } from './boss.js';
 import { useCommands } from '../lib/commands.js';
 import { Icon, Logo } from './icons.js';
@@ -211,6 +211,12 @@ export function HomeView() {
   // fresh install does not flash it before the wizard.
   const waiting = !setup && !s.providers.items.length && !s.agents.items.length
     && (s.providers.status === 'loading' || s.agents.status === 'loading');
+  const kind = studioKind(r);
+  const headings = { image: 'What should we draw?', video: 'What should we film?', speech: 'What should it say?' };
+  const modes = [
+    { id: '', label: 'Agent' }, { id: 'image', label: 'Image' },
+    { id: 'video', label: 'Video' }, { id: 'speech', label: 'Speech' },
+  ];
   return html`<div class="flex flex-col h-full">
     <header class="flex items-center h-12 px-2 md:hidden"><${MenuButton} /></header>
     <div class="flex-1 min-h-0 overflow-y-auto">
@@ -218,11 +224,18 @@ export function HomeView() {
         ${setup ? html`<${SetupWizard} onHold=${() => setHeld(true)} onDone=${() => setHeld(false)} />`
         : waiting ? html`<div class="flex items-center justify-center gap-2 text-muted"><${Spinner} /> Loading…</div>`
         : html`<div>
+        ${!r.sideOf && html`<div class="flex justify-center mb-5">
+          <div role="radiogroup" aria-label="Thread type" class="inline-flex items-center rounded-full border border-line bg-raised p-0.5 shadow-sm">
+            ${modes.map((m) => html`<button key=${m.id || 'agent'} type="button" role="radio" aria-checked=${kind === m.id}
+              onClick=${() => setStudioMode(r, m.id)}
+              class=${'h-7 px-3.5 rounded-full text-[13px] transition-colors ' + (kind === m.id ? 'bg-accent text-accent-fg font-medium' : 'text-muted hover:text-fg')}>${m.label}</button>`)}
+          </div>
+        </div>`}
         <div class="flex items-center gap-2.5 mb-5 px-1">
           <${Logo} size=${28} />
-          <h1 class="text-xl font-semibold tracking-tight">${r.sideOf ? 'Side chat' : personaHeading(personaOf(r))}</h1>
+          <h1 class="text-xl font-semibold tracking-tight">${r.sideOf ? 'Side chat' : headings[kind] || personaHeading(personaOf(r))}</h1>
         </div>
-        ${!r.sideOf && html`<${PersonaChips} room=${r} />`}
+        ${!r.sideOf && !kind && html`<${PersonaChips} room=${r} />`}
         ${r.sideOf && html`<div class="flex items-center gap-2 mb-2 pl-3 pr-1 h-9 rounded-xl border border-line bg-panel text-[13px] text-muted min-w-0">
           <${Icon} name="sideChat" size=${15} class="text-accent" />
           <span class="shrink-0">From</span>
@@ -242,6 +255,7 @@ export function HomeView() {
               return html`<a key=${c.id} href=${'#/c/' + encodeURIComponent(c.id)}
               class="flex items-center gap-2 rounded-xl border border-line px-3 py-2.5 text-[13px] hover:bg-hover min-w-0">
               ${watching(c) ? html`<span class="orb live" title="Working"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : html`<${Icon} name="chevronRight" size=${14} class="text-faint" />`}
+              ${c.runtime === 'studio' && html`<${Icon} name=${c.studio === 'speech' ? 'volume' : c.studio} size=${14} class="text-accent shrink-0" />`}
               <span class="min-w-0 flex-1">
                 <span class="block truncate">${c.title || 'Untitled thread'}</span>
                 ${status && html`<span class="block truncate text-[11px] text-faint">${status}</span>`}

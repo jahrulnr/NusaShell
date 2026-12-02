@@ -1,6 +1,7 @@
 package aggregate
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -141,5 +142,121 @@ func TestAutomationResumePlansFromNow(t *testing.T) {
 	a.SetEnabled(true, later)
 	if want := time.Date(2026, 11, 22, 14, 0, 0, 0, time.UTC); !a.NextRunAt().Equal(want) {
 		t.Fatalf("resumed next = %v, want %v", a.NextRunAt(), want)
+	}
+}
+
+func webhookTestAutomation(t *testing.T, now time.Time) *Automation {
+	t.Helper()
+	a, err := NewAutomation("", "Hook", "Handle the event", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := valueobject.NewWebhookSchedule("UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetSchedule(s, now); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func TestWebhookAccepts(t *testing.T) {
+	now := time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC)
+	a := webhookTestAutomation(t, now)
+	if !a.Accepts("anything", "") {
+		t.Fatal("an empty filter takes every event")
+	}
+	if err := a.SetEvents([]string{"pull_request.opened", "payment_intent.succeeded", "Push"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name          string
+		event, action string
+		want          bool
+	}{
+		{"exact event", "push", "", true},
+		{"event and action", "pull_request", "opened", true},
+		{"stripe dotted event", "payment_intent.succeeded", "", true},
+		{"case insensitive", "PULL_REQUEST", "OPENED", true},
+		{"wrong action", "pull_request", "closed", false},
+		{"unknown event", "issues", "opened", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := a.Accepts(c.event, c.action); got != c.want {
+				t.Fatalf("Accepts(%q, %q) = %v, want %v", c.event, c.action, got, c.want)
+			}
+		})
+	}
+}
+
+func TestAutomationSetEventsValidation(t *testing.T) {
+	now := time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC)
+	a := webhookTestAutomation(t, now)
+	if err := a.SetEvents([]string{" Pull_Request ", "pull_request", "", "push"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.Events(); len(got) != 2 || got[0] != "Pull_Request" || got[1] != "push" {
+		t.Fatalf("deduped events = %v", got)
+	}
+	got := a.Events()
+	got[0] = "mutated"
+	if a.Events()[0] != "Pull_Request" {
+		t.Fatal("Events must return a copy")
+	}
+
+	plain, err := NewAutomation("", "Clock", "Ping", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plain.SetEvents([]string{"push"}); err == nil || err.Error() != "only a webhook automation filters events" {
+		t.Fatalf("a non-webhook filter must be refused: %v", err)
+	}
+	if err := plain.SetEvents(nil); err != nil {
+		t.Fatalf("an empty filter is valid everywhere: %v", err)
+	}
+
+	tooMany := make([]string, MaxWebhookEvents+1)
+	for i := range tooMany {
+		tooMany[i] = "event" + string(rune('a'+i))
+	}
+	if err := a.SetEvents(tooMany); err == nil {
+		t.Fatal("more than MaxWebhookEvents must be refused")
+	}
+	for _, bad := range []string{"bad event", ".leading", "trailing.", "double..dot", "ümlaut", strings.Repeat("x", 101)} {
+		if err := a.SetEvents([]string{bad}); err == nil || !strings.Contains(err.Error(), bad) {
+			t.Fatalf("bad entry %q must be named in the error: %v", bad, err)
+		}
+	}
+}
+
+func TestWebhookAutomationMaxRunsGoingAndNeverDue(t *testing.T) {
+	now := time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC)
+	a := webhookTestAutomation(t, now)
+	if got := a.MaxRunsGoing(); got != MaxWebhookRunsGoing {
+		t.Fatalf("webhook MaxRunsGoing = %d", got)
+	}
+	if !a.NextRunAt().IsZero() {
+		t.Fatalf("a webhook must not plan a clock run, got %v", a.NextRunAt())
+	}
+	for _, at := range []time.Time{now, now.Add(time.Hour), now.Add(24 * time.Hour)} {
+		if a.Due(at) {
+			t.Fatalf("a webhook automation must never be due at %v", at)
+		}
+	}
+
+	clock, err := NewAutomation("", "Clock", "Ping", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := valueobject.NewCronSchedule("* * * * *", "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clock.SetSchedule(s, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := clock.MaxRunsGoing(); got != 1 {
+		t.Fatalf("clock MaxRunsGoing = %d", got)
 	}
 }

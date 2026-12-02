@@ -56,6 +56,8 @@ func executorFor(kind enum.Runtime) (turnExecutor, error) {
 		return harnessExec{}, nil
 	case enum.RuntimeAgent:
 		return agentExec{}, nil
+	case enum.RuntimeStudio:
+		return studioExec{}, nil
 	default:
 		return nil, apperror.New(500, "unknown runtime", fmt.Errorf("%s", kind))
 	}

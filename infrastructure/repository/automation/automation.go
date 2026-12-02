@@ -5,6 +5,7 @@ package repoautomation
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -25,7 +26,7 @@ func New(db *sql.DB) *Repository { return &Repository{db: db} }
 
 var _ drepo.Automation = (*Repository)(nil)
 
-const columns = `id, name, prompt, agent_id, provider_id, model_id, schedule_kind, cron, run_at, timezone, thread,
+const columns = `id, name, prompt, agent_id, provider_id, model_id, schedule_kind, cron, run_at, timezone, events, thread,
 	conversation_id, project_id, notify_channel, notify_chat, notify_thread, expires_at, enabled, next_run_at, created_at, updated_at, version`
 
 // nanos stores a time as Unix nanoseconds; zero stays 0.
@@ -49,13 +50,18 @@ func values(a *aggregate.Automation) []any {
 	if n := a.Notify(); n != nil {
 		ch, chat, thread = n.Channel(), n.ChatID(), n.Thread()
 	}
-	return []any{a.ID(), a.Name(), a.Prompt(), a.AgentID(), a.ProviderID(), a.ModelID(), string(s.Kind()), s.Cron(), nanos(s.At()), s.Zone(),
+	eventsJSON := ""
+	if events := a.Events(); len(events) > 0 {
+		raw, _ := json.Marshal(events)
+		eventsJSON = string(raw)
+	}
+	return []any{a.ID(), a.Name(), a.Prompt(), a.AgentID(), a.ProviderID(), a.ModelID(), string(s.Kind()), s.Cron(), nanos(s.At()), s.Zone(), eventsJSON,
 		a.Thread().String(), a.ConversationID(), a.ProjectID(), ch, chat, thread, nanos(a.ExpiresAt()), a.Enabled(), nanos(a.NextRunAt()),
 		nanos(a.CreatedAt()), nanos(a.UpdatedAt()), a.Version()}
 }
 
 func (r *Repository) Create(ctx context.Context, a *aggregate.Automation) error {
-	_, err := r.db.ExecContext(ctx, `INSERT INTO automations (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, values(a)...)
+	_, err := r.db.ExecContext(ctx, `INSERT INTO automations (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, values(a)...)
 	if err != nil {
 		if _, getErr := r.Get(ctx, a.ID()); getErr == nil {
 			return apperror.New(409, "automation already exists", err)
@@ -70,7 +76,7 @@ func (r *Repository) Update(ctx context.Context, a *aggregate.Automation, readAt
 	v := values(a)
 	args := append(v[1:len(v)-1], a.ID(), nanos(readAt), a.Version())
 	res, err := r.db.ExecContext(ctx, `UPDATE automations SET name = ?, prompt = ?, agent_id = ?, provider_id = ?, model_id = ?, schedule_kind = ?, cron = ?,
-		run_at = ?, timezone = ?, thread = ?, conversation_id = ?, project_id = ?, notify_channel = ?, notify_chat = ?, notify_thread = ?,
+		run_at = ?, timezone = ?, events = ?, thread = ?, conversation_id = ?, project_id = ?, notify_channel = ?, notify_chat = ?, notify_thread = ?,
 		expires_at = ?, enabled = ?, next_run_at = ?, created_at = ?, updated_at = ?, version = version + 1
 		WHERE id = ? AND updated_at = ? AND version = ?`, args...)
 	if err != nil {
@@ -176,14 +182,14 @@ func (r *Repository) KeepConversation(ctx context.Context, id, conversationID st
 	return n == 1, nil
 }
 
-// StartRun inserts run only when the automation has no running run —
-// "one run at a time" enforced in the insert itself.
-func (r *Repository) StartRun(ctx context.Context, run *entity.AutomationRun) (bool, error) {
-	res, err := r.db.ExecContext(ctx, `INSERT INTO automation_runs (id, automation_id, scheduled_at, started_at, ended_at, conversation_id, status, note)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ?
-		WHERE NOT EXISTS (SELECT 1 FROM automation_runs WHERE automation_id = ? AND status = ?)`,
-		run.ID(), run.AutomationID(), nanos(run.ScheduledAt()), nanos(run.StartedAt()), nanos(run.EndedAt()), run.ConversationID(),
-		run.Status().String(), run.Note(), run.AutomationID(), enum.RunRunning.String())
+// StartRun inserts run only when fewer than limit runs of the automation are
+// still going — the concurrency bound enforced in the insert itself.
+func (r *Repository) StartRun(ctx context.Context, run *entity.AutomationRun, limit int) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `INSERT INTO automation_runs (id, automation_id, scheduled_at, started_at, ended_at, conversation_id, event, status, note)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+		WHERE (SELECT COUNT(*) FROM automation_runs WHERE automation_id = ? AND status = ?) < ?`,
+		run.ID(), run.AutomationID(), nanos(run.ScheduledAt()), nanos(run.StartedAt()), nanos(run.EndedAt()), run.ConversationID(), run.Event(),
+		run.Status().String(), run.Note(), run.AutomationID(), enum.RunRunning.String(), limit)
 	if err != nil {
 		return false, err
 	}
@@ -194,10 +200,10 @@ func (r *Repository) StartRun(ctx context.Context, run *entity.AutomationRun) (b
 func saveRun(ctx context.Context, ex interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, run *entity.AutomationRun) error {
-	_, err := ex.ExecContext(ctx, `INSERT INTO automation_runs (id, automation_id, scheduled_at, started_at, ended_at, conversation_id, status, note)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET ended_at = excluded.ended_at, conversation_id = excluded.conversation_id, status = excluded.status, note = excluded.note`,
-		run.ID(), run.AutomationID(), nanos(run.ScheduledAt()), nanos(run.StartedAt()), nanos(run.EndedAt()), run.ConversationID(), run.Status().String(), run.Note())
+	_, err := ex.ExecContext(ctx, `INSERT INTO automation_runs (id, automation_id, scheduled_at, started_at, ended_at, conversation_id, event, status, note)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET ended_at = excluded.ended_at, conversation_id = excluded.conversation_id, event = excluded.event, status = excluded.status, note = excluded.note`,
+		run.ID(), run.AutomationID(), nanos(run.ScheduledAt()), nanos(run.StartedAt()), nanos(run.EndedAt()), run.ConversationID(), run.Event(), run.Status().String(), run.Note())
 	return err
 }
 
@@ -206,7 +212,7 @@ func (r *Repository) SaveRun(ctx context.Context, run *entity.AutomationRun) err
 }
 
 func (r *Repository) Runs(ctx context.Context, automationID string, limit int) ([]entity.AutomationRun, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, automation_id, scheduled_at, started_at, ended_at, conversation_id, status, note
+	rows, err := r.db.QueryContext(ctx, `SELECT id, automation_id, scheduled_at, started_at, ended_at, conversation_id, event, status, note
 		FROM automation_runs WHERE automation_id = ? ORDER BY started_at DESC, id LIMIT ?`, automationID, limit)
 	if err != nil {
 		return nil, err
@@ -214,16 +220,16 @@ func (r *Repository) Runs(ctx context.Context, automationID string, limit int) (
 	defer rows.Close()
 	var out []entity.AutomationRun
 	for rows.Next() {
-		var id, aid, conv, status, note string
+		var id, aid, conv, event, status, note string
 		var sched, start, end int64
-		if err := rows.Scan(&id, &aid, &sched, &start, &end, &conv, &status, &note); err != nil {
+		if err := rows.Scan(&id, &aid, &sched, &start, &end, &conv, &event, &status, &note); err != nil {
 			return nil, err
 		}
 		st, ok := enum.ParseRunStatus(status)
 		if !ok {
 			return nil, fmt.Errorf("run %q has unknown status %q", id, status)
 		}
-		out = append(out, *entity.RestoreAutomationRun(id, aid, fromNanos(sched), fromNanos(start), fromNanos(end), conv, st, note))
+		out = append(out, *entity.RestoreAutomationRun(id, aid, fromNanos(sched), fromNanos(start), fromNanos(end), conv, event, st, note))
 	}
 	return out, rows.Err()
 }
@@ -243,10 +249,10 @@ func (r *Repository) InterruptRuns(ctx context.Context, at time.Time) error {
 type scanner interface{ Scan(dest ...any) error }
 
 func scan(s scanner) (*aggregate.Automation, error) {
-	var id, name, prompt, agent, provider, model, kind, cronExpr, zone, thread, conv, project, nch, nchat, nthread string
+	var id, name, prompt, agent, provider, model, kind, cronExpr, zone, eventsJSON, thread, conv, project, nch, nchat, nthread string
 	var runAt, expires, next, created, updated, version int64
 	var enabled bool
-	if err := s.Scan(&id, &name, &prompt, &agent, &provider, &model, &kind, &cronExpr, &runAt, &zone, &thread,
+	if err := s.Scan(&id, &name, &prompt, &agent, &provider, &model, &kind, &cronExpr, &runAt, &zone, &eventsJSON, &thread,
 		&conv, &project, &nch, &nchat, &nthread, &expires, &enabled, &next, &created, &updated, &version); err != nil {
 		return nil, err
 	}
@@ -264,6 +270,8 @@ func scan(s scanner) (*aggregate.Automation, error) {
 		sched, err = valueobject.NewOnceSchedule(fromNanos(runAt), zone)
 	case valueobject.ScheduleCron:
 		sched, err = valueobject.NewCronSchedule(cronExpr, zone)
+	case valueobject.ScheduleWebhook:
+		sched, err = valueobject.NewWebhookSchedule(zone)
 	default:
 		err = fmt.Errorf("unknown schedule kind %q", kind)
 	}
@@ -283,8 +291,14 @@ func scan(s scanner) (*aggregate.Automation, error) {
 		}
 		a.SetNotify(&chat)
 	}
+	var events []string
+	if eventsJSON != "" {
+		if err := json.Unmarshal([]byte(eventsJSON), &events); err != nil {
+			return nil, corrupt(err)
+		}
+	}
 	// Stored state is trusted as-is — an expiry already passed must
 	// hydrate, not re-validate.
-	a.Restore(sched, enabled, fromNanos(next), conv, fromNanos(expires), fromNanos(created), fromNanos(updated), version)
+	a.Restore(sched, enabled, fromNanos(next), conv, events, fromNanos(expires), fromNanos(created), fromNanos(updated), version)
 	return a, nil
 }

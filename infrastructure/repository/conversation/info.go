@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 )
@@ -43,7 +44,10 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		Workspace:      meta.Workspace,
 		Environment:    enum.Environment(meta.Environment),
 		AgentID:        meta.AgentID,
-		Runtime:        enum.RuntimeOfBinding(meta.AgentID),
+		Studio:         enum.ModelType(meta.Studio),
+		StudioOptions:  decodeMediaOptions(meta.StudioOptions),
+		StudioParams:   decodeStudioParams(meta.StudioParams),
+		Runtime:        enum.RuntimeOfBinding(meta.AgentID, enum.ModelType(meta.Studio)),
 		ProjectID:      meta.ProjectID,
 		Pinned:         meta.Pinned,
 		Resident:       meta.Resident,
@@ -60,4 +64,26 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		CreatedAt:      meta.CreatedAt,
 		UpdatedAt:      meta.UpdatedAt,
 	}
+}
+
+func decodeStudioParams(r *studioParamsRecord) valueobject.StudioParams {
+	if r == nil {
+		return valueobject.StudioParams{}
+	}
+	p, err := valueobject.NewStudioParams(r.AspectRatio, r.Size, r.Resolution, r.Count, r.Duration, r.GenerateAudio)
+	if err != nil {
+		return valueobject.StudioParams{}
+	}
+	return p
+}
+
+func decodeMediaOptions(r *mediaOptionsRecord) valueobject.MediaOptions {
+	if r == nil {
+		return valueobject.MediaOptions{}
+	}
+	o, err := valueobject.NewMediaOptions(r.Endpoint, r.Options, r.ProviderOptions)
+	if err != nil {
+		return valueobject.MediaOptions{}
+	}
+	return o
 }

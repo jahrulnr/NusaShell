@@ -90,7 +90,13 @@ type Deps struct {
 	Convs        drepo.Conversation
 	Providers    drepo.Provider
 	Environments map[enum.Environment]EnvironmentDriver
-	Config       config.ConversationConfig
+	// Media is the explicit-model generation surface studio rooms use; nil
+	// means studio rooms are unavailable in this build.
+	Media StudioMedia
+	// StudioRoot names the boss workspace root studio media folders are
+	// created under. Nil means no default studio workspace can be made.
+	StudioRoot func() (string, error)
+	Config     config.ConversationConfig
 	// Models carries the configured role assignments fallback resolution reads.
 	// It is refreshed with the rest of the live config on each use.
 	Models config.ModelsConfig

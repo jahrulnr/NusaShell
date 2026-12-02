@@ -24,25 +24,28 @@ var (
 // Slice and map getters share internal storage by design — this is an
 // internal domain, not a defensive boundary.
 type Conversation struct {
-	id           string
-	providerID   string      // bound provider/account id for resume — strict DDD: aggregate roots reference by id, resolved via Provider repository
-	modelID      string      // bound model id on that providerID — Send may still override per request
-	effort       enum.Effort // reasoning effort the owner picked for the room; unset = the model's configured effort
-	upstream     string      // aggregator backend the owner pinned for the room; "" = the provider decides
-	personaID    string      // the persona the owner picked for the room; "" = DefaultPersonaID
-	fusionID     string      // the fusion the room leads; "" = the room runs alone
-	sidekickOf   string      // the lead room this room is the sidekick of; "" = an owner's room
-	systemPrompt string
-	title        string // optional display title for conversation lists
-	workspace    string // absolute directory the room's tools work in; empty = the delivery's default
-	environment  enum.Environment
-	agentID      string                       // bound external agent; empty = the model runtime
-	agentSession string                       // the agent's own session handle, opaque to the domain
-	agentOptions valueobject.ConfigSelections // the owner's picks of the agent's session options (mode, …), in apply order
-	agentContext valueobject.AgentContext     // what the agent last reported about its session's context; belongs to agentSession
-	agentTitle   string                       // the title an agent last gave the room; a title that differs is the owner's
-	projectID    string                       // owning project; empty = none
-	pinned       bool                         // kept at the top of the owner's list
+	id            string
+	providerID    string      // bound provider/account id for resume — strict DDD: aggregate roots reference by id, resolved via Provider repository
+	modelID       string      // bound model id on that providerID — Send may still override per request
+	effort        enum.Effort // reasoning effort the owner picked for the room; unset = the model's configured effort
+	upstream      string      // aggregator backend the owner pinned for the room; "" = the provider decides
+	personaID     string      // the persona the owner picked for the room; "" = DefaultPersonaID
+	fusionID      string      // the fusion the room leads; "" = the room runs alone
+	sidekickOf    string      // the lead room this room is the sidekick of; "" = an owner's room
+	systemPrompt  string
+	title         string // optional display title for conversation lists
+	workspace     string // absolute directory the room's tools work in; empty = the delivery's default
+	environment   enum.Environment
+	agentID       string                       // bound external agent; empty = the model runtime
+	studio        enum.ModelType               // media kind a studio room generates; empty = a chat room
+	studioOptions valueobject.MediaOptions     // the studio room's generation options
+	studioParams  valueobject.StudioParams     // call-owned generation fields for a studio room
+	agentSession  string                       // the agent's own session handle, opaque to the domain
+	agentOptions  valueobject.ConfigSelections // the owner's picks of the agent's session options (mode, …), in apply order
+	agentContext  valueobject.AgentContext     // what the agent last reported about its session's context; belongs to agentSession
+	agentTitle    string                       // the title an agent last gave the room; a title that differs is the owner's
+	projectID     string                       // owning project; empty = none
+	pinned        bool                         // kept at the top of the owner's list
 	// resident marks the one permanent owner-facing assistant room
 	// (NusaBoss). It is never deleted, never joins a project, and a fork of
 	// it is an ordinary room.
@@ -116,6 +119,8 @@ func (c Conversation) Fork() (*Conversation, error) {
 	if err := fork.copyBinding(c); err != nil {
 		return nil, err
 	}
+	fork.studioOptions = c.studioOptions
+	fork.studioParams = c.studioParams
 	fork.effort = c.effort
 	fork.upstream = c.upstream
 	fork.personaID = c.personaID
@@ -148,16 +153,26 @@ func forkTitle(source string) string {
 // copyBinding copies one binding onto a fresh room. The kind decides which
 // constructor runs. Callers do not.
 func (c *Conversation) copyBinding(src Conversation) error {
-	if src.Runtime().UsesProviderRoute() {
+	switch src.Runtime() {
+	case enum.RuntimeHarness:
 		c.SetProviderID(src.providerID)
 		c.SetModelID(src.modelID)
 		return nil
+	case enum.RuntimeStudio:
+		if err := c.SetStudio(src.studio); err != nil {
+			return err
+		}
+		c.SetProviderID(src.providerID)
+		c.SetModelID(src.modelID)
+		return nil
+	case enum.RuntimeAgent:
+		if err := c.BindAgent(src.agentID); err != nil {
+			return err
+		}
+		c.agentOptions = slices.Clone(src.agentOptions)
+		return nil
 	}
-	if err := c.BindAgent(src.agentID); err != nil {
-		return err
-	}
-	c.agentOptions = slices.Clone(src.agentOptions)
-	return nil
+	return fmt.Errorf("unknown runtime %q", src.Runtime())
 }
 
 // Append adds a message to the conversation history.
@@ -418,6 +433,9 @@ func (c *Conversation) SetPersona(id string) error {
 	if id == DefaultPersonaID {
 		id = ""
 	}
+	if id != "" && c.studio != "" {
+		return ErrStudioRoom
+	}
 	if id != "" {
 		if err := valueobject.ValidID(id); err != nil {
 			return err
@@ -434,6 +452,9 @@ func (c *Conversation) SetPersona(id string) error {
 func (c *Conversation) SetFusion(id string) error {
 	id = strings.TrimSpace(id)
 	if id != "" {
+		if c.studio != "" {
+			return ErrStudioRoom
+		}
 		if c.sidekickOf != "" {
 			return ErrSidekickLeads
 		}
@@ -455,6 +476,9 @@ var ErrSidekickLeads = errors.New("a sidekick thread cannot lead a fusion")
 // leadID. It is set once, when the lead's first handoff opens the room, and
 // never changes: a sidekick belongs to exactly one lead.
 func (c *Conversation) SetSidekickOf(leadID string) error {
+	if c.studio != "" {
+		return ErrStudioRoom
+	}
 	leadID = strings.TrimSpace(leadID)
 	if leadID == "" || leadID == c.id {
 		return errors.New("a sidekick needs a lead thread other than itself")
@@ -545,6 +569,9 @@ func (c *Conversation) SetEnvironment(environment enum.Environment) error {
 // opens a fresh agent-side session. The provider binding no longer applies;
 // modelID is reused for the agent's own model choice.
 func (c *Conversation) BindAgent(agentID string) error {
+	if c.studio != "" {
+		return ErrStudioRoom
+	}
 	if err := valueobject.ValidID(agentID); err != nil {
 		return fmt.Errorf("agent id: %w", err)
 	}
@@ -750,8 +777,60 @@ func (c Conversation) quietHeartbeatEnd(i int) int {
 // Runtime reports who runs this room's turns. The kind is derived in one
 // place; callers read the matrix instead of the identifier.
 func (c Conversation) Runtime() enum.Runtime {
-	return enum.RuntimeOfBinding(c.agentID)
+	return enum.RuntimeOfBinding(c.agentID, c.studio)
 }
+
+// ErrStudioRoom refuses chat-room bindings and personas on a studio room:
+// its turns call one media model directly, so no agent, fusion, sidekick
+// role, or non-default persona can own them.
+var ErrStudioRoom = errors.New("a studio room generates media directly and cannot use chat-room bindings")
+
+// SetStudio marks the room as a media studio of kind. The choice is made
+// before the first message, while the room has no generated history whose
+// meaning would change. Only image, video, and speech are studios.
+func (c *Conversation) SetStudio(kind enum.ModelType) error {
+	switch kind {
+	case enum.ModelTypeImage, enum.ModelTypeVideo, enum.ModelTypeSpeech:
+	default:
+		return fmt.Errorf("studio kind must be image, video, or speech, got %q", kind)
+	}
+	if len(c.messages) > 0 {
+		return errors.New("a studio can only be chosen before the room's first message")
+	}
+	if c.agentID != "" || c.fusionID != "" || c.sidekickOf != "" || c.personaID != "" {
+		return ErrStudioRoom
+	}
+	c.studio = kind
+	return nil
+}
+
+// Studio is the media kind this room generates; empty means a chat room.
+func (c Conversation) Studio() enum.ModelType { return c.studio }
+
+// SetStudioOptions replaces the generation options this studio room sends.
+func (c *Conversation) SetStudioOptions(o valueobject.MediaOptions) error {
+	if c.studio == "" {
+		return errors.New("studio options need a studio room")
+	}
+	c.studioOptions = o
+	return nil
+}
+
+// StudioOptions are the generation options this studio room sends.
+func (c Conversation) StudioOptions() valueobject.MediaOptions { return c.studioOptions }
+
+// SetStudioParams replaces the call-owned generation fields this studio room
+// sends. They stay apart from capability-checked MediaOptions.
+func (c *Conversation) SetStudioParams(p valueobject.StudioParams) error {
+	if c.studio == "" {
+		return errors.New("studio params need a studio room")
+	}
+	c.studioParams = p
+	return nil
+}
+
+// StudioParams are the call-owned generation fields this studio room sends.
+func (c Conversation) StudioParams() valueobject.StudioParams { return c.studioParams }
 
 // AddUsage accumulates the token accounting reported for one request —
 // providers report per call, the conversation tracks the running total.

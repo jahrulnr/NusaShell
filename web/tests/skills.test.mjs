@@ -299,11 +299,10 @@ test('a move uses the workspace the list was read with', async () => {
     'POST /api/skills/': [204, null],
   });
   mount();
-  await until(() => doc.querySelector('select'), 'no workspace choice');
-  const select = doc.querySelector('select');
-  assert.equal(select.getAttribute('id'), 'skills-workspace');
-  select.value = '/w/proj';
-  select.dispatchEvent(new Ev('change', { bubbles: true }));
+  await until(() => doc.querySelector('select[aria-label="Workspace"]')?._slim, 'no workspace choice');
+  await until(() => doc.querySelector('select[aria-label="Workspace"]')?._slim, 'no workspace choice');
+  const select = doc.querySelector('select[aria-label="Workspace"]');
+  select._slim.events.afterChange([{ value: '/w/proj' }]);
   await until(() => calls.some((call) => call.url.includes('workspace=%2Fw%2Fproj')), 'the list was not read for the project');
   await until(() => button(doc.body, 'Change'), 'the project list did not render');
   button(doc.body, 'Change').click();
@@ -375,9 +374,8 @@ test('a slow list must not replace the workspace the owner picked', async () => 
   });
   mount();
   await until(() => calls.some((call) => call.method === 'GET' && !call.url.includes('workspace=')), 'the first read did not start');
-  const select = doc.querySelector('select');
-  select.value = '/w/proj';
-  select.dispatchEvent(new Ev('change', { bubbles: true }));
+  const select = doc.querySelector('select[aria-label="Workspace"]');
+  select._slim.events.afterChange([{ value: '/w/proj' }]);
   await until(() => doc.body.textContent.includes('ws-skill'), 'the project list did not win');
   release();
   await sleep(30);

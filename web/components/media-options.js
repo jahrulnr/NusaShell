@@ -7,7 +7,7 @@ import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Button, Select, Spinner } from './ui.js';
 
-const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
+const inputCls = 'h-8 min-w-0 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
 // optionCount is how many values a model's saved options hold, across the
 // top level and every upstream's provider options.
@@ -190,7 +190,7 @@ export function MediaOptions({ media, providerId, modelId, value, onSaved }) {
 // OptionControl renders one typed option. Empty is the provider default:
 // the key is left out, which is not the same as sending a value such as
 // "auto" or false. Text and numbers save when the field is left.
-function OptionControl({ d, value, onSet }) {
+export function OptionControl({ d, value, onSet }) {
   const [text, setText] = useState(value === undefined ? '' : String(value));
   const [bad, setBad] = useState('');
   useEffect(() => { setText(value === undefined ? '' : String(value)); setBad(''); }, [value]);
@@ -202,7 +202,7 @@ function OptionControl({ d, value, onSet }) {
       ? [{ value: '', text: 'Provider default (omit)' }, ...d.values.map((v) => ({ value: v, text: v === 'auto' ? 'Auto (send auto)' : v }))]
       : [{ value: '', text: 'Provider default (omit)' }, { value: 'true', text: 'On (send true)' }, { value: 'false', text: 'Off (send false)' }];
     const cur = value === undefined ? '' : String(value);
-    return html`<label class="flex flex-col gap-1">
+    return html`<label class="flex min-w-0 flex-col gap-1">
       <span class="text-xs text-muted">${label}</span>
       <${Select} label=${label} value=${cur} options=${opts}
         onChange=${(v) => onSet(v === '' ? undefined : d.type === 'boolean' ? v === 'true' : v)} />
@@ -226,7 +226,7 @@ function OptionControl({ d, value, onSet }) {
     setBad(''); onSet(n);
   };
   const range = numeric && (d.min != null || d.max != null) ? ` (${d.min ?? '−∞'}–${d.max ?? '∞'})` : '';
-  return html`<label class="flex flex-col gap-1">
+  return html`<label class="flex min-w-0 flex-col gap-1">
     <span class="text-xs text-muted">${label}${range}</span>
     <input class=${cx(inputCls, bad && 'border-bad')} value=${text} placeholder="Provider default" inputmode=${numeric ? (d.type === 'integer' ? 'numeric' : 'decimal') : 'text'}
       aria-invalid=${!!bad} onInput=${(e) => setText(e.target.value)} onChange=${commit} />

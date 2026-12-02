@@ -30,6 +30,14 @@ Follow these short tutorials in order. You will install NusaShell, connect one r
 
 A conversation is the shared workspace. Choose a provider and model, or an ACP agent, for each turn. NusaShell keeps the transcript and project context while the selected runtime produces the answer and uses its available tools.
 
+## Studio rooms
+
+A new conversation can run as **Agent**, **Image**, **Video**, or **Speech**. Agent is the ordinary conversation runtime. Image, video, and speech are studio rooms: they call the selected media model directly, without an LLM step, tools, a persona, memory, or workspace-context assembly.
+
+The model picker filters media models by their declared type. A studio room keeps two separate sets of choices: model options (the endpoint and capability-checked values also edited in Settings → Models) and request parameters such as aspect ratio, size, count, video duration, and generated audio. Changing the model refreshes its saved options unless you explicitly send options with the change; request parameters stay unchanged.
+
+Generated files are written under the boss workspace in `image/`, `video/`, or `audio/` when the room has no workspace of its own. The assistant answer links the generated media in the transcript.
+
 The [reference guides](cli-guide.md) explain setup and the command line. If you want to understand or extend the implementation, start with [architecture](architecture.md).
 
 ## About this guide

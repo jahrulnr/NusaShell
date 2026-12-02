@@ -4,6 +4,7 @@
     "app.js",
     "tests/**/*.test.mjs",
     "tests/register.mjs",
+    "tests/preact-counted.mjs",
     "tests/loader.mjs",
     "tests/slimselect-double.mjs",
     "tests/dompurify-double.mjs"
@@ -14,7 +15,9 @@
     "tests/**/*.{js,mjs}"
   ],
   "paths": {
-    "/vendor/*": ["./vendor/*"]
+    "/vendor/*": [
+      "./vendor/*"
+    ]
   },
   "ignoreExportsUsedInFile": true,
   "includeEntryExports": false

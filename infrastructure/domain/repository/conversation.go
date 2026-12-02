@@ -35,8 +35,14 @@ type ConversationInfo struct {
 	SidekickID  string
 	Workspace   string
 	Environment enum.Environment
-	// AgentID names the bound external agent; empty = the harness.
+	// AgentID names the bound external agent; empty = no agent.
 	AgentID string
+	// Studio is the media kind a studio room generates; empty = a chat room.
+	Studio enum.ModelType
+	// StudioOptions are the generation options a studio room sends.
+	StudioOptions valueobject.MediaOptions
+	// StudioParams are the call-owned generation fields a studio room sends.
+	StudioParams valueobject.StudioParams
 	// Runtime is the kind of that binding. Readers use its matrix methods.
 	// Empty means the caller has not projected it yet; Kind derives it.
 	Runtime enum.Runtime
@@ -84,7 +90,7 @@ func (i ConversationInfo) Kind() enum.Runtime {
 	if i.Runtime != "" {
 		return i.Runtime
 	}
-	return enum.RuntimeOfBinding(i.AgentID)
+	return enum.RuntimeOfBinding(i.AgentID, i.Studio)
 }
 
 // PendingSelection is a room's runtime pick and session-option picks waiting for
@@ -152,6 +158,7 @@ type pendingWire struct {
 	AgentModel string            `json:"agentModel,omitempty"`
 	ProviderID string            `json:"providerId,omitempty"`
 	ModelID    string            `json:"modelId,omitempty"`
+	Studio     string            `json:"studio,omitempty"`
 	Effort     *enum.Effort      `json:"effort,omitempty"`
 	Upstream   *string           `json:"upstream,omitempty"`
 	Persona    *string           `json:"persona,omitempty"`
@@ -167,6 +174,7 @@ func (s PendingSelection) MarshalJSON() ([]byte, error) {
 		w.AgentModel = s.Binding.AgentModel()
 		w.ProviderID = s.Binding.ProviderID()
 		w.ModelID = s.Binding.ModelID()
+		w.Studio = s.Binding.Studio().String()
 	}
 	return json.Marshal(w)
 }
@@ -179,10 +187,16 @@ func (s *PendingSelection) UnmarshalJSON(raw []byte) error {
 	s.Effort, s.Upstream, s.Persona, s.Fusion, s.Options, s.AcceptedAt = w.Effort, w.Upstream, w.Persona, w.Fusion, w.Options, w.AcceptedAt
 	s.Binding = nil
 	switch {
-	case w.AgentID != "" && (w.ProviderID != "" || w.ModelID != ""): // binding-constructor
+	case w.AgentID != "" && (w.ProviderID != "" || w.ModelID != "" || w.Studio != ""): // binding-constructor
 		return errors.New("a parked pick names an agent and a provider")
 	case w.AgentID != "": // binding-constructor
 		b, err := valueobject.NewAgentBinding(w.AgentID, w.AgentModel)
+		if err != nil {
+			return err
+		}
+		s.Binding = &b
+	case w.Studio != "":
+		b, err := valueobject.NewStudioBinding(w.ProviderID, w.ModelID, enum.ModelType(w.Studio))
 		if err != nil {
 			return err
 		}

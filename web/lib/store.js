@@ -26,6 +26,7 @@ export const state = {
   projectEdit: null,           // project in the editor, { isNew: true }, or null
   agentModels: {},             // agentId -> { status, list, error }
   threadDefault: null,         // models.threads: { agent, provider, model } a new thread starts on
+  modelRoles: null,              // settings models document: role assignments such as image/video/speech
   rooms: {},                   // conversationId (or fresh key) -> Room
   update: null,
   // boss: NusaBoss's status from /api/boss — its room id, heartbeat, open
@@ -59,6 +60,15 @@ export function emit() {
   };
   requestAnimationFrame(flush);
   setTimeout(flush, 100);
+}
+
+// same answers whether two pulled values carry the same data. A pull that
+// answers what is already shown writes nothing and emits nothing: a fresh
+// object for the same values re-renders every reader, and DOM the renderer
+// rewrites on a re-render (a native <option>'s value, a list's rows) resets
+// what the owner is doing with it.
+export function same(a, b) {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
 
 // subscribe hears every flush; it returns the unsubscribe.

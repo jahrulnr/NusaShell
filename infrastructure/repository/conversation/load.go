@@ -55,6 +55,30 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 			c.ReportAgentContext(a)
 		}
 	}
+	if meta.Studio != "" {
+		if err := c.SetStudio(enum.ModelType(meta.Studio)); err != nil {
+			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+		}
+		if meta.StudioOptions != nil {
+			o, err := valueobject.NewMediaOptions(meta.StudioOptions.Endpoint, meta.StudioOptions.Options, meta.StudioOptions.ProviderOptions)
+			if err != nil {
+				return nil, fmt.Errorf("conversation %s: studioOptions: %w", meta.ID, err)
+			}
+			if err := c.SetStudioOptions(o); err != nil {
+				return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+			}
+		}
+		if meta.StudioParams != nil {
+			p, err := valueobject.NewStudioParams(meta.StudioParams.AspectRatio, meta.StudioParams.Size, meta.StudioParams.Resolution,
+				meta.StudioParams.Count, meta.StudioParams.Duration, meta.StudioParams.GenerateAudio)
+			if err != nil {
+				return nil, fmt.Errorf("conversation %s: studioParams: %w", meta.ID, err)
+			}
+			if err := c.SetStudioParams(p); err != nil {
+				return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+			}
+		}
+	}
 	c.SetProviderID(meta.ProviderID)
 	c.SetModelID(meta.ModelID)
 	effort, ok := enum.ParseEffort(meta.Effort)
@@ -71,8 +95,10 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
 		}
 	}
-	if err := c.SetFusion(meta.FusionID); err != nil {
-		return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+	if meta.FusionID != "" {
+		if err := c.SetFusion(meta.FusionID); err != nil {
+			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+		}
 	}
 	c.SetWorkspace(meta.Workspace)
 	if err := c.SetEnvironment(enum.Environment(meta.Environment)); err != nil {

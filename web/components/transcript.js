@@ -725,6 +725,13 @@ export function Transcript({ room, scroller }) {
   // it must explain. That code alone bypasses the gate; every other failure
   // keeps it.
   const empty = !hist.length && !r.live && !r.pendingOpen;
+  // A studio room's edit path is its regeneration: the same prompt runs the
+  // generation again with the room's current params/options. The action is
+  // offered only once the latest answer has settled.
+  const lastUser = [...r.messages].reverse().find((m) => m.role === 'user');
+  const lastAnswer = lastUser && [...r.messages].reverse().find((m) => m.role === 'assistant' && new Date(m.at || 0) >= new Date(lastUser.at || 0));
+  const canRegenerate = r.info?.runtime === 'studio' && !!lastUser && !!lastAnswer && !isBusy(r) && !r.live && !r.pendingOpen;
+  const regenerate = () => editMessage(r, lastUser, lastUser.content);
   return html`<div class="flex flex-col gap-4 py-6">
     ${r.hist.more && html`<div ref=${sentinel} aria-busy=${r.hist.loadingEarlier ? 'true' : 'false'} aria-label="Earlier messages">
       ${r.hist.earlierError
@@ -746,6 +753,11 @@ export function Transcript({ room, scroller }) {
     ${!!(r.live?.userText || r.live?.userFiles?.length || r.live?.userAnnotations?.length || r.live?.userRecording) && html`<${UserMessage} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} annotations=${r.live.userAnnotations} recording=${r.live.userRecording} pending=${!r.live.terminal} />`}
     ${liveGroups.map((it, i) => withCopy(liveEnds)(it, i, !r.live.terminal && i === liveGroups.length - 1))}
     ${(r.live && !r.live.terminal) || r.pendingOpen || r.settling ? html`<${Status} room=${r} />` : null}
+    ${canRegenerate && html`<div class="flex justify-center pt-1">
+      <${Button} kind="ghost" onClick=${regenerate} title="Run the last prompt again with the current generation settings">
+        <${Icon} name="refresh" size=${14} /> Regenerate
+      </${Button}>
+    </div>`}
     ${typeof r.agentTime === 'number' && !r.live && r.info?.runtime === 'agent' && html`<p class="text-xs text-faint">Agent time ${r.agentTime}s</p>`}
     ${honestyCard(r) ? html`<${HonestyCard} room=${r} />` : r.failed && !r.failed.agentClass && !isBusy(r) && (r.failed.code === 'agent_unavailable' || waitingPrompt(r) || !r.messages.length) && html`<${FailedCard} room=${r} />`}
   </div>`;

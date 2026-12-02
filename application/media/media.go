@@ -82,10 +82,29 @@ func (a *App) GenerateImage(ctx context.Context, req dservice.ImageRequest) ([]d
 	if err != nil {
 		return nil, err
 	}
+	return a.generateImage(ctx, prov, model, model.MediaOptions(), req)
+}
+
+// GenerateImageWith runs one image request on an explicitly bound model —
+// a studio room's binding. The room's options replace the model's saved
+// options for this request; empty options send none.
+func (a *App) GenerateImageWith(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions, req dservice.ImageRequest) ([]dservice.Media, error) {
+	prov, model, err := a.resolveExplicit(ctx, providerID, modelID, enum.ModelTypeImage)
+	if err != nil {
+		return nil, err
+	}
+	return a.generateImage(ctx, prov, model, opts, req)
+}
+
+func (a *App) generateImage(ctx context.Context, prov *aggregate.Provider, model entity.Model, saved valueobject.MediaOptions, req dservice.ImageRequest) ([]dservice.Media, error) {
+	if a.adapters.Image == nil {
+		return nil, apperror.New(501, "image generation is not available in this build", nil)
+	}
 	if len(req.References) > 0 && !model.AcceptsInput(enum.ModalityImage) {
 		return nil, apperror.New(400, fmt.Sprintf("the image model %s makes images from text only; it takes no reference images", model.ID()), nil)
 	}
-	if req.Options, err = a.options(ctx, prov, model, enum.ModelTypeImage); err != nil {
+	var err error
+	if req.Options, err = a.options(ctx, prov, model, enum.ModelTypeImage, saved); err != nil {
 		return nil, err
 	}
 	if req.Size != "" {
@@ -104,9 +123,25 @@ func (a *App) Speak(ctx context.Context, req dservice.SpeechRequest) (dservice.M
 	if err != nil {
 		return dservice.Media{}, err
 	}
+	return a.speak(ctx, prov, model, model.MediaOptions(), req)
+}
+
+// SpeakWith runs one speech request on an explicitly bound model.
+func (a *App) SpeakWith(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions, req dservice.SpeechRequest) (dservice.Media, error) {
+	prov, model, err := a.resolveExplicit(ctx, providerID, modelID, enum.ModelTypeSpeech)
+	if err != nil {
+		return dservice.Media{}, err
+	}
+	return a.speak(ctx, prov, model, opts, req)
+}
+
+func (a *App) speak(ctx context.Context, prov *aggregate.Provider, model entity.Model, saved valueobject.MediaOptions, req dservice.SpeechRequest) (dservice.Media, error) {
+	if a.adapters.Speech == nil {
+		return dservice.Media{}, apperror.New(501, "speech is not available in this build", nil)
+	}
 	// The owner's saved defaults fill what the caller left empty; a
 	// caller's own voice, delivery, or speed wins.
-	o, err := a.options(ctx, prov, model, enum.ModelTypeSpeech)
+	o, err := a.options(ctx, prov, model, enum.ModelTypeSpeech, saved)
 	if err != nil {
 		return dservice.Media{}, err
 	}
@@ -131,7 +166,7 @@ func (a *App) Transcribe(ctx context.Context, req dservice.TranscriptionRequest)
 		return "", err
 	}
 	// As for speech: a saved default fills only what the caller left empty.
-	o, err := a.options(ctx, prov, model, enum.ModelTypeTranscription)
+	o, err := a.options(ctx, prov, model, enum.ModelTypeTranscription, model.MediaOptions())
 	if err != nil {
 		return "", err
 	}
@@ -152,6 +187,22 @@ func (a *App) GenerateVideo(ctx context.Context, req dservice.VideoRequest, prog
 	if err != nil {
 		return dservice.Media{}, err
 	}
+	return a.generateVideo(ctx, prov, model, model.MediaOptions(), req, progress)
+}
+
+// GenerateVideoWith runs one video request on an explicitly bound model.
+func (a *App) GenerateVideoWith(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions, req dservice.VideoRequest, progress dservice.VideoProgress) (dservice.Media, error) {
+	prov, model, err := a.resolveExplicit(ctx, providerID, modelID, enum.ModelTypeVideo)
+	if err != nil {
+		return dservice.Media{}, err
+	}
+	return a.generateVideo(ctx, prov, model, opts, req, progress)
+}
+
+func (a *App) generateVideo(ctx context.Context, prov *aggregate.Provider, model entity.Model, saved valueobject.MediaOptions, req dservice.VideoRequest, progress dservice.VideoProgress) (dservice.Media, error) {
+	if a.adapters.Video == nil {
+		return dservice.Media{}, apperror.New(501, "video generation is not available in this build", nil)
+	}
 	inputs := append([]dservice.Media{}, req.References...)
 	for _, f := range []*dservice.Media{req.FirstFrame, req.LastFrame} {
 		if f != nil {
@@ -164,7 +215,8 @@ func (a *App) GenerateVideo(ctx context.Context, req dservice.VideoRequest, prog
 			return dservice.Media{}, apperror.New(400, fmt.Sprintf("the video model %s takes no %s input", model.ID(), mod), nil)
 		}
 	}
-	if req.Options, err = a.options(ctx, prov, model, enum.ModelTypeVideo); err != nil {
+	var err error
+	if req.Options, err = a.options(ctx, prov, model, enum.ModelTypeVideo, saved); err != nil {
 		return dservice.Media{}, err
 	}
 	return a.adapters.Video.GenerateVideo(ctx, prov, model, req, progress)
@@ -222,8 +274,7 @@ func (a *App) Roster(ctx context.Context) ([]dservice.MediaRole, error) {
 // before any paid call and fails closed: an option that cannot be
 // checked, or that the endpoint no longer takes, stops the request
 // rather than being dropped. A model with no options reads nothing.
-func (a *App) options(ctx context.Context, prov *aggregate.Provider, model entity.Model, media enum.ModelType) (valueobject.MediaRequestOptions, error) {
-	saved := model.MediaOptions()
+func (a *App) options(ctx context.Context, prov *aggregate.Provider, model entity.Model, media enum.ModelType, saved valueobject.MediaOptions) (valueobject.MediaRequestOptions, error) {
 	if saved.IsZero() {
 		return valueobject.MediaRequestOptions{}, nil
 	}
@@ -333,6 +384,27 @@ func (a *App) resolve(ctx context.Context, role string, kind enum.ModelType, pic
 	}
 	if !model.ServesType(kind) {
 		return nil, entity.Model{}, apperror.New(400, fmt.Sprintf("the %s role names %s, which is not a %s model — choose another in Settings → Models", role, as.ModelID, kind), nil)
+	}
+	return prov, model, nil
+}
+
+// resolveExplicit loads the provider and catalog model a studio room is
+// bound to. There is no role fallback: the binding is the whole route, and
+// it must serve the room's media kind.
+func (a *App) resolveExplicit(ctx context.Context, providerID, modelID string, kind enum.ModelType) (*aggregate.Provider, entity.Model, error) {
+	if providerID == "" || modelID == "" {
+		return nil, entity.Model{}, apperror.New(409, fmt.Sprintf("the studio room has no %s model bound", kind), nil)
+	}
+	prov, err := a.providers.Load(ctx, providerID)
+	if err != nil {
+		return nil, entity.Model{}, err
+	}
+	model, ok := prov.Model(modelID)
+	if !ok {
+		return nil, entity.Model{}, apperror.New(404, fmt.Sprintf("the studio model %s is no longer in provider %s's catalog", modelID, providerID), nil)
+	}
+	if !model.ServesType(kind) {
+		return nil, entity.Model{}, apperror.New(400, fmt.Sprintf("the studio binding names %s, which is not a %s model", modelID, kind), nil)
 	}
 	return prov, model, nil
 }

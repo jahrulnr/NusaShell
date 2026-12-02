@@ -1,0 +1,316 @@
+package job
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	appmedia "github.com/jahrulnr/nusashell/application/media"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
+)
+
+type studioImageAdapter struct{ reqs []dservice.ImageRequest }
+
+func (a *studioImageAdapter) GenerateImage(_ context.Context, _ *aggregate.Provider, _ entity.Model, req dservice.ImageRequest) ([]dservice.Media, error) {
+	a.reqs = append(a.reqs, req)
+	return []dservice.Media{{MediaType: "image/png", Data: []byte("png")}}, nil
+}
+
+type studioVideoAdapter struct{ reqs []dservice.VideoRequest }
+
+func (a *studioVideoAdapter) GenerateVideo(_ context.Context, _ *aggregate.Provider, _ entity.Model, req dservice.VideoRequest, _ dservice.VideoProgress) (dservice.Media, error) {
+	a.reqs = append(a.reqs, req)
+	return dservice.Media{MediaType: "video/mp4", Data: []byte("mp4")}, nil
+}
+
+type studioSpeechAdapter struct{ reqs []dservice.SpeechRequest }
+
+func (a *studioSpeechAdapter) Speak(_ context.Context, _ *aggregate.Provider, _ entity.Model, req dservice.SpeechRequest) (dservice.Media, error) {
+	a.reqs = append(a.reqs, req)
+	return dservice.Media{MediaType: "audio/mpeg", Data: []byte("mp3")}, nil
+}
+
+type studioCaps struct{}
+
+func (studioCaps) MediaCapabilities(context.Context, *aggregate.Provider, entity.Model, enum.ModelType, bool) (valueobject.MediaCapabilities, error) {
+	return valueobject.MediaCapabilities{Aggregated: true, Endpoints: []valueobject.MediaEndpoint{{
+		Slug: "openai", Tag: "openai",
+		Options: []valueobject.MediaOptionDescriptor{{Key: "quality", Kind: valueobject.MediaOptionEnum, Values: []string{"auto", "high", "low"}}},
+	}}}, nil
+}
+
+type studioFixture struct {
+	deps   Deps
+	images *studioImageAdapter
+	videos *studioVideoAdapter
+	speech *studioSpeechAdapter
+	root   string
+}
+
+func mediaModel(t *testing.T, id string, kind enum.ModelType, quality string) entity.Model {
+	t.Helper()
+	m, err := entity.NewModel(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetModelType(kind)
+	if quality != "" {
+		opts, err := valueobject.NewMediaOptions("openai", map[string]any{"quality": quality}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.SetMediaOptions(opts)
+	}
+	return m
+}
+
+func newStudioFixture(t *testing.T) studioFixture {
+	t.Helper()
+	text := &selectionSpy{}
+	d := hydrationDeps(t, text)
+	workspaceRoot := t.TempDir()
+	d.Environments[enum.EnvironmentLocal] = EnvironmentBundle{
+		WorkspaceStore: repoworkspace.NewLocal(),
+		DefaultRoot:    workspaceRoot,
+		Services:       map[enum.Style]dservice.TextModelService{enum.StyleCompletion: text},
+	}
+	prov, err := d.Providers.Load(t.Context(), "gw1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := prov.Models()
+	for i := range models {
+		if models[i].ID() == "m1" {
+			models[i].SetModelType(enum.ModelTypeText)
+		}
+	}
+	models = append(models,
+		mediaModel(t, "img", enum.ModelTypeImage, "high"),
+		mediaModel(t, "img2", enum.ModelTypeImage, "auto"),
+		mediaModel(t, "vid", enum.ModelTypeVideo, ""),
+		mediaModel(t, "tts", enum.ModelTypeSpeech, ""),
+	)
+	prov.SetModels(models)
+	if err := d.Providers.Save(t.Context(), prov); err != nil {
+		t.Fatal(err)
+	}
+	images := &studioImageAdapter{}
+	videos := &studioVideoAdapter{}
+	speechAdapter := &studioSpeechAdapter{}
+	d.Media = appmedia.New(d.Providers, func() (appmedia.Roles, error) { return appmedia.Roles{}, nil }, appmedia.Adapters{
+		Image: images, Video: videos, Speech: speechAdapter, Options: studioCaps{},
+	})
+	root := t.TempDir()
+	d.StudioRoot = func() (string, error) { return root, nil }
+	return studioFixture{deps: d, images: images, videos: videos, speech: speechAdapter, root: root}
+}
+
+func sendStudioModel(t *testing.T, d Deps, convID, modelID, message string, attachments []valueobject.Attachment, opts SendOptions) error {
+	t.Helper()
+	j := &Send{Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(), ProviderID: "gw1", ModelID: modelID, Message: message, Attachments: attachments, Opts: opts}
+	j.Result = make(chan error, 1)
+	j.Bind(convID, nil)
+	if err := j.Execute(t.Context()); err != nil {
+		return err
+	}
+	return <-j.Result
+}
+
+func sendStudio(t *testing.T, d Deps, message string, attachments []valueobject.Attachment, opts SendOptions) error {
+	t.Helper()
+	return sendStudioModel(t, d, "studio", "img", message, attachments, opts)
+}
+
+func studioParams(t *testing.T) valueobject.StudioParams {
+	t.Helper()
+	p, err := valueobject.NewStudioParams("16:9", "1024x1024", "", 2, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestStudioImageSendWritesOutputParamsAndSeededOptions(t *testing.T) {
+	f := newStudioFixture(t)
+	params := studioParams(t)
+	if err := sendStudio(t, f.deps, "draw a house", nil, SendOptions{Studio: enum.ModelTypeImage, StudioParams: &params}); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := f.deps.Convs.Load(t.Context(), "studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conv.Runtime() != enum.RuntimeStudio || conv.Studio() != enum.ModelTypeImage || conv.ProviderID() != "gw1" || conv.ModelID() != "img" {
+		t.Fatalf("stored studio binding = runtime %s kind %s provider %s model %s", conv.Runtime(), conv.Studio(), conv.ProviderID(), conv.ModelID())
+	}
+	if conv.Workspace() != filepath.Join(f.root, "image") {
+		t.Fatalf("workspace = %q, want the default image root", conv.Workspace())
+	}
+	if got := conv.StudioOptions().Values()["quality"]; got != "high" {
+		t.Fatalf("seeded options = %#v", conv.StudioOptions().Values())
+	}
+	if conv.StudioParams().AspectRatio() != "16:9" || conv.StudioParams().Count() != 2 {
+		t.Fatalf("stored params = %#v", conv.StudioParams())
+	}
+	if len(f.images.reqs) != 1 {
+		t.Fatalf("image calls = %d", len(f.images.reqs))
+	}
+	req := f.images.reqs[0]
+	if req.Prompt != "draw a house" || req.AspectRatio != "16:9" || req.Size != "1024x1024" || req.Count != 2 {
+		t.Fatalf("request typed fields = %+v", req)
+	}
+	if got := req.Options.Values["quality"]; got != "high" {
+		t.Fatalf("capability-checked options = %#v", req.Options.Values)
+	}
+	if _, ok := req.Options.Values["aspect_ratio"]; ok {
+		t.Fatalf("call-owned aspect ratio leaked into provider options: %#v", req.Options.Values)
+	}
+	files, err := os.ReadDir(conv.Workspace())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || !strings.HasSuffix(files[0].Name(), ".png") {
+		t.Fatalf("workspace files = %+v", files)
+	}
+	msgs := conv.Messages()
+	if len(msgs) != 2 || msgs[1].Role() != enum.RoleAssistant || len(msgs[1].Media()) != 1 {
+		t.Fatalf("history = %+v", msgs)
+	}
+	if media := msgs[1].Media()[0]; media.MediaType() != "image/png" || !strings.HasPrefix(media.URI(), "file://") {
+		t.Fatalf("assistant media = %+v", media)
+	}
+}
+
+func TestStudioModelChangeReseedsOptionsAndKeepsParams(t *testing.T) {
+	f := newStudioFixture(t)
+	params := studioParams(t)
+	if err := sendStudio(t, f.deps, "first", nil, SendOptions{Studio: enum.ModelTypeImage, StudioParams: &params}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendStudioModel(t, f.deps, "studio", "img2", "second", nil, SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := f.deps.Convs.Load(t.Context(), "studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := conv.StudioOptions().Values()["quality"]; got != "auto" {
+		t.Fatalf("model change left options %#v, want img2's auto seed", conv.StudioOptions().Values())
+	}
+	if conv.StudioParams().AspectRatio() != "16:9" || conv.StudioParams().Count() != 2 {
+		t.Fatalf("model change changed params: %#v", conv.StudioParams())
+	}
+	last := f.images.reqs[len(f.images.reqs)-1]
+	if last.AspectRatio != "16:9" || last.Count != 2 {
+		t.Fatalf("params did not reach the changed model's request: %+v", last)
+	}
+
+	explicit, err := valueobject.NewMediaOptions("openai", map[string]any{"quality": "low"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sendStudioModel(t, f.deps, "studio", "img", "third", nil, SendOptions{StudioOptions: &explicit}); err != nil {
+		t.Fatal(err)
+	}
+	conv, err = f.deps.Convs.Load(t.Context(), "studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := conv.StudioOptions().Values()["quality"]; got != "low" {
+		t.Fatalf("send-carried options = %#v, want low", conv.StudioOptions().Values())
+	}
+}
+
+func TestStudioVideoParamsFillTypedRequestFields(t *testing.T) {
+	f := newStudioFixture(t)
+	audio := true
+	params, err := valueobject.NewStudioParams("9:16", "", "1080p", 0, 8, &audio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sendStudioModel(t, f.deps, "video", "vid", "animate", nil, SendOptions{Studio: enum.ModelTypeVideo, StudioParams: &params}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.videos.reqs) != 1 {
+		t.Fatalf("video calls = %d", len(f.videos.reqs))
+	}
+	req := f.videos.reqs[0]
+	if req.AspectRatio != "9:16" || req.Resolution != "1080p" || req.Duration != 8 || req.GenerateAudio == nil || !*req.GenerateAudio {
+		t.Fatalf("video typed fields = %+v", req)
+	}
+}
+
+func TestStudioRefusals(t *testing.T) {
+	if _, err := valueobject.NewStudioParams("", "", "", 5, 0, nil); err == nil {
+		t.Fatal("count 5 was accepted")
+	}
+	f := newStudioFixture(t)
+	if err := sendStudio(t, f.deps, "chat", nil, SendOptions{Studio: enum.ModelTypeImage, Agent: "claude"}); err == nil {
+		t.Fatal("an agent bound on a studio room")
+	}
+	if err := sendStudio(t, f.deps, "chat", nil, SendOptions{Studio: enum.ModelTypeImage}); err != nil {
+		t.Fatal(err)
+	}
+	j := &Send{Deps: f.deps, Ctx: t.Context(), Receipt: NewPersistenceReceipt(), ProviderID: "gw1", ModelID: "m1", Message: "chat", Opts: SendOptions{}}
+	j.Result = make(chan error, 1)
+	j.Bind("studio", nil)
+	if err := j.Execute(t.Context()); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("wrong model type = %v, want 400", err)
+	}
+	att, err := valueobject.NewAttachment("data:image/png;base64,cG5n", "image/png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j = &Send{Deps: f.deps, Ctx: t.Context(), Receipt: NewPersistenceReceipt(), ProviderID: "gw1", ModelID: "tts", Message: "say it", Attachments: []valueobject.Attachment{att}, Opts: SendOptions{Studio: enum.ModelTypeSpeech}}
+	j.Result = make(chan error, 1)
+	j.Bind("speech", nil)
+	if err := j.Execute(t.Context()); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("speech attachment = %v, want 400", err)
+	}
+}
+
+func TestStudioEditRegeneratesAndResumeRefuses(t *testing.T) {
+	f := newStudioFixture(t)
+	if err := sendStudio(t, f.deps, "first", nil, SendOptions{Studio: enum.ModelTypeImage}); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := f.deps.Convs.Load(t.Context(), "studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	params, err := valueobject.NewStudioParams("1:1", "512x512", "", 1, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := &Edit{Deps: f.deps, Ctx: t.Context(), MsgID: conv.Messages()[0].ID(), Content: "second", ProviderID: "gw1", ModelID: "img", Opts: SendOptions{StudioParams: &params}}
+	edit.Result = make(chan error, 1)
+	edit.Bind("studio", nil)
+	if err := edit.Execute(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.images.reqs) != 2 || f.images.reqs[1].Prompt != "second" || f.images.reqs[1].AspectRatio != "1:1" || f.images.reqs[1].Size != "512x512" {
+		t.Fatalf("edit regeneration requests = %+v", f.images.reqs)
+	}
+	conv, err = f.deps.Convs.Load(t.Context(), "studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conv.Messages()) != 2 || conv.Messages()[0].Content() != "second" {
+		t.Fatalf("edited history = %+v", conv.Messages())
+	}
+	resume := &Resume{Deps: f.deps, Ctx: t.Context(), ProviderID: "gw1", ModelID: "img"}
+	resume.Result = make(chan error, 1)
+	resume.Bind("studio", nil)
+	err = resume.Execute(t.Context())
+	if apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "nothing to resume") {
+		t.Fatalf("resume = %v, want the 409 studio refusal", err)
+	}
+}

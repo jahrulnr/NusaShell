@@ -246,3 +246,105 @@ func TestAutomationCommandErrors(t *testing.T) {
 		t.Fatal("unexpected positional must be a usage error")
 	}
 }
+
+func TestAutomationAddWebhook(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &fakeServer{reply: `{"id":"au_1"}`}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	code, _, errOut := runAutomation(t, srv, "add", "--name", "hook", "--prompt", "handle", "--agent", "a1",
+		"--webhook", "--events", "pull_request.opened, push")
+	if code != 0 {
+		t.Fatalf("add webhook: %d %q", code, errOut)
+	}
+	if f.body["schedule"] != "webhook" {
+		t.Fatalf("body = %v", f.body)
+	}
+	events, _ := f.body["events"].([]any)
+	if len(events) != 2 || events[0] != "pull_request.opened" || events[1] != "push" {
+		t.Fatalf("events = %v body=%v", f.body["events"], f.body)
+	}
+}
+
+func TestAutomationWebhookFlagUsageErrors(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &fakeServer{reply: `{}`}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	for _, args := range [][]string{
+		{"add", "--name", "x", "--prompt", "p", "--agent", "a1", "--cron", "* * * * *", "--webhook"},
+		{"add", "--name", "x", "--prompt", "p", "--agent", "a1", "--cron", "* * * * *", "--events", "push"},
+	} {
+		if code, _, _ := runAutomation(t, srv, args...); code != 2 {
+			t.Fatalf("%v code = %d", args, code)
+		}
+	}
+}
+
+func TestAutomationSetCarriesAndChangesEvents(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &fakeServer{reply: `{"schedule":"webhook","events":["push"],"timezone":"UTC","enabled":true}`}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	code, _, errOut := runAutomation(t, srv, "set", "au_1", "--events", "pull_request.opened")
+	if code != 0 {
+		t.Fatalf("set events: %d %q", code, errOut)
+	}
+	events, _ := f.body["events"].([]any)
+	if len(events) != 1 || events[0] != "pull_request.opened" {
+		t.Fatalf("set body = %v", f.body)
+	}
+
+	// Switching to a clock schedule clears the webhook-only filter.
+	code, _, errOut = runAutomation(t, srv, "set", "au_1", "--cron", "0 9 * * *")
+	if code != 0 {
+		t.Fatalf("set cron: %d %q", code, errOut)
+	}
+	events, _ = f.body["events"].([]any)
+	if len(events) != 0 {
+		t.Fatalf("set cron body = %v", f.body)
+	}
+}
+
+func TestAutomationListShowsWebhookEvents(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &fakeServer{reply: `{"data":[{"id":"au_1","name":"hook","schedule":"webhook","events":["push","pull_request.opened"],"enabled":true}]}`}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	code, out, errOut := runAutomation(t, srv, "list")
+	if code != 0 {
+		t.Fatalf("list: %d %q", code, errOut)
+	}
+	if !strings.Contains(out, "webhook [push,pull_request.opened]") {
+		t.Fatalf("out = %s", out)
+	}
+}
+
+func TestAutomationWebhookSecretCommand(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &fakeServer{reply: `{"secret":"abc123"}`}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	code, out, errOut := runAutomation(t, srv, "webhook", "au_1")
+	if code != 0 {
+		t.Fatalf("webhook: %d %q", code, errOut)
+	}
+	if f.method != "GET" || f.path != "/api/automations/au_1/webhook-secret" {
+		t.Fatalf("%s %s", f.method, f.path)
+	}
+	if out != "hook: /api/hooks/au_1\nsecret: abc123\n" {
+		t.Fatalf("out = %q", out)
+	}
+
+	code, out, errOut = runAutomation(t, srv, "webhook", "au_1", "--rotate")
+	if code != 0 {
+		t.Fatalf("rotate: %d %q", code, errOut)
+	}
+	if f.method != "POST" {
+		t.Fatalf("rotate method = %s", f.method)
+	}
+}

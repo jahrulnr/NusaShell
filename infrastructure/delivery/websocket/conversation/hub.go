@@ -14,6 +14,7 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
@@ -467,6 +468,9 @@ func (h *Hub) turnSend(c *conn, cmd command) {
 		}
 		opts.Environment = environment
 	}
+	if !studioSelection(c, cmd, payload.Studio, payload.StudioOptions, payload.StudioParams, &opts) {
+		return
+	}
 	opts.Agent = strings.TrimSpace(payload.AgentID)
 	opts.Persona = strings.TrimSpace(payload.PersonaID)
 	opts.Fusion = strings.TrimSpace(payload.FusionID)
@@ -572,6 +576,9 @@ func (h *Hub) turnEdit(c *conn, cmd command) {
 	if !ok {
 		return
 	}
+	if !studioSelection(c, cmd, "", payload.StudioOptions, payload.StudioParams, &opts) {
+		return
+	}
 	h.admitAndRun(c, cmd.RequestID, convID, turn{
 		kind: turnEdit, providerID: payload.ProviderID, modelID: payload.ModelID,
 		msgID: payload.MessageID, content: payload.Content, opts: opts,
@@ -602,6 +609,38 @@ func (h *Hub) turnResume(c *conn, cmd command) {
 	h.admitAndRun(c, cmd.RequestID, convID, turn{
 		kind: turnResume, providerID: payload.ProviderID, modelID: payload.ModelID, opts: opts,
 	})
+}
+
+// studioSelection parses the direct-generation fields turn.send and
+// turn.edit carry. The media-options and params shapes are shared with the
+// HTTP contract; constructor errors are syntax the caller can fix, so they
+// are invalid_argument rather than turn failures.
+func studioSelection(c *conn, cmd command, studio string, options *mediacodec.Options, params *mediacodec.Params, opts *appjob.SendOptions) bool {
+	switch enum.ModelType(strings.TrimSpace(studio)) {
+	case "":
+	case enum.ModelTypeImage, enum.ModelTypeVideo, enum.ModelTypeSpeech:
+		opts.Studio = enum.ModelType(strings.TrimSpace(studio))
+	default:
+		c.push(errorFrame(cmd.RequestID, "invalid_argument", cmd.Type+" payload.studio must be image, video, or speech"))
+		return false
+	}
+	if options != nil {
+		o, err := options.Value()
+		if err != nil {
+			c.push(errorFrame(cmd.RequestID, "invalid_argument", cmd.Type+" payload.studioOptions: "+err.Error()))
+			return false
+		}
+		opts.StudioOptions = &o
+	}
+	if params != nil {
+		p, err := params.Value()
+		if err != nil {
+			c.push(errorFrame(cmd.RequestID, "invalid_argument", cmd.Type+" payload.studioParams: "+err.Error()))
+			return false
+		}
+		opts.StudioParams = &p
+	}
+	return true
 }
 
 // turnSelection parses the optional per-turn overrides turn.send,

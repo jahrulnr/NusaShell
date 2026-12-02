@@ -208,7 +208,7 @@ func TestDueExcludesDisabledExpiredAndRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	running := seed("Running")
-	if ok, err := repo.StartRun(ctx, run(t, running.ID(), t0)); err != nil || !ok {
+	if ok, err := repo.StartRun(ctx, run(t, running.ID(), t0), 1); err != nil || !ok {
 		t.Fatalf("startrun: %v %v", ok, err)
 	}
 
@@ -243,11 +243,11 @@ func TestStartRunRefusesWhileRunning(t *testing.T) {
 	if err := repo.Create(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	ok, err := repo.StartRun(ctx, run(t, a.ID(), t0))
+	ok, err := repo.StartRun(ctx, run(t, a.ID(), t0), 1)
 	if err != nil || !ok {
 		t.Fatalf("first run must start: %v %v", ok, err)
 	}
-	ok, err = repo.StartRun(ctx, run(t, a.ID(), t0.Add(time.Second)))
+	ok, err = repo.StartRun(ctx, run(t, a.ID(), t0.Add(time.Second)), 1)
 	if err != nil || ok {
 		t.Fatalf("a second run while one is going must be refused: %v %v", ok, err)
 	}
@@ -260,7 +260,7 @@ func TestStartRunRefusesWhileRunning(t *testing.T) {
 	if err := repo.SaveRun(ctx, &stored[0]); err != nil {
 		t.Fatal(err)
 	}
-	ok, err = repo.StartRun(ctx, run(t, a.ID(), t0.Add(2*time.Minute)))
+	ok, err = repo.StartRun(ctx, run(t, a.ID(), t0.Add(2*time.Minute)), 1)
 	if err != nil || !ok {
 		t.Fatalf("after the run ends a new one must start: %v %v", ok, err)
 	}
@@ -404,5 +404,74 @@ func TestInterruptRuns(t *testing.T) {
 	}
 	if interrupted != 1 || completed != 1 {
 		t.Fatalf("runs = %+v", runs)
+	}
+}
+
+func TestWebhookEventsAndRunEventRoundTrip(t *testing.T) {
+	repo, ctx := setup(t)
+	a, err := aggregate.NewAutomation("", "Hook", "Handle it", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetRuntime("agent", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	s, err := valueobject.NewWebhookSchedule("Asia/Jakarta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetSchedule(s, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetEvents([]string{"pull_request.opened", "Push"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Get(ctx, a.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Schedule().Kind() != valueobject.ScheduleWebhook || got.Schedule().Zone() != "Asia/Jakarta" {
+		t.Fatalf("schedule = %+v", got.Schedule())
+	}
+	if events := got.Events(); len(events) != 2 || events[0] != "pull_request.opened" || events[1] != "Push" {
+		t.Fatalf("events = %v", events)
+	}
+	if !got.NextRunAt().IsZero() || got.Due(t0.Add(24*time.Hour)) {
+		t.Fatalf("a stored webhook must stay off the clock: next=%v", got.NextRunAt())
+	}
+
+	r := run(t, a.ID(), t0)
+	r.SetEvent("pull_request.opened")
+	if err := repo.SaveRun(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := repo.Runs(ctx, a.ID(), 1)
+	if err != nil || len(runs) != 1 || runs[0].Event() != "pull_request.opened" {
+		t.Fatalf("runs = %+v, %v", runs, err)
+	}
+}
+
+func TestStartRunHonorsTheGivenLimit(t *testing.T) {
+	repo, ctx := setup(t)
+	a := auto(t, "Hourly", t0)
+	if err := repo.Create(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		ok, err := repo.StartRun(ctx, run(t, a.ID(), t0.Add(time.Duration(i)*time.Second)), 3)
+		if err != nil || !ok {
+			t.Fatalf("run %d within limit 3 must start: ok=%v err=%v", i+1, ok, err)
+		}
+	}
+	ok, err := repo.StartRun(ctx, run(t, a.ID(), t0.Add(4*time.Second)), 3)
+	if err != nil || ok {
+		t.Fatalf("the fourth concurrent run must be refused: ok=%v err=%v", ok, err)
+	}
+	runs, _ := repo.Runs(ctx, a.ID(), 10)
+	if len(runs) != 3 {
+		t.Fatalf("runs = %d", len(runs))
 	}
 }

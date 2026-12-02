@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
+	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
@@ -56,27 +57,11 @@ type modelDTO struct {
 	MediaOptions *mediaOptionsDTO `json:"mediaOptions,omitempty"`
 }
 
-// mediaOptionsDTO is a media model's generation defaults on the wire:
-// the upstream pin, top-level values, and provider options per exact
-// upstream slug. Every value is a string, number, or boolean.
-type mediaOptionsDTO struct {
-	Endpoint        string                    `json:"endpoint"`
-	Options         map[string]any            `json:"options"`
-	ProviderOptions map[string]map[string]any `json:"providerOptions"`
-}
+// mediaOptionsDTO is the shared Settings → Models media-options wire shape.
+type mediaOptionsDTO = mediacodec.Options
 
 func toMediaOptions(o valueobject.MediaOptions) *mediaOptionsDTO {
-	if o.IsZero() {
-		return nil
-	}
-	d := &mediaOptionsDTO{Endpoint: o.Endpoint(), Options: o.Values(), ProviderOptions: o.ProviderOptions()}
-	if d.Options == nil {
-		d.Options = map[string]any{}
-	}
-	if d.ProviderOptions == nil {
-		d.ProviderOptions = map[string]map[string]any{}
-	}
-	return d
+	return mediacodec.EncodeOptions(o)
 }
 
 func toModel(m entity.Model) modelDTO {

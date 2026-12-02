@@ -206,6 +206,15 @@ func WithPersonas(personas drepo.Persona) Option {
 	return func(app *ConversationApp) { app.deps.Personas = personas }
 }
 
+// WithMedia lets studio rooms generate through explicitly bound media
+// models and gives their default workspace the boss workspace root.
+func WithMedia(media appjob.StudioMedia, studioRoot func() (string, error)) Option {
+	return func(app *ConversationApp) {
+		app.deps.Media = media
+		app.deps.StudioRoot = studioRoot
+	}
+}
+
 // WithChannelLinks lets binding-health previews choose the same role a
 // channel-born room's interactive send would use.
 func WithChannelLinks(links drepo.ChannelLink) Option {

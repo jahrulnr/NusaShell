@@ -1,6 +1,10 @@
 package valueobject
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+)
 
 func TestRuntimeBindingRefusesEmptyPartialAndMixed(t *testing.T) {
 	if _, err := NewAgentBinding("", "opus"); err == nil {
@@ -42,5 +46,29 @@ func TestRuntimeBindingRefusesEmptyPartialAndMixed(t *testing.T) {
 	var zero RuntimeBinding
 	if !zero.IsZero() || zero.Kind().UsesProviderRoute() || zero.Kind().MirrorsAgentCommands() {
 		t.Fatal("the zero binding must be absence, not a kind")
+	}
+}
+
+func TestStudioBinding(t *testing.T) {
+	b, err := NewStudioBinding("gw1", "image-1", enum.ModelTypeImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Kind() != enum.RuntimeStudio || b.ProviderID() != "gw1" || b.ModelID() != "image-1" || b.Studio() != enum.ModelTypeImage || b.AgentID() != "" {
+		t.Fatalf("studio binding = %+v", b)
+	}
+	for _, tc := range []struct {
+		provider, model string
+		kind            enum.ModelType
+	}{
+		{"", "image-1", enum.ModelTypeImage},
+		{"gw1", "", enum.ModelTypeImage},
+		{"gw1", "image-1", ""},
+		{"gw1", "image-1", enum.ModelTypeText},
+		{"gw1", "image-1", enum.ModelTypeTranscription},
+	} {
+		if _, err := NewStudioBinding(tc.provider, tc.model, tc.kind); err == nil {
+			t.Errorf("NewStudioBinding(%q, %q, %q) succeeded, want refusal", tc.provider, tc.model, tc.kind)
+		}
 	}
 }

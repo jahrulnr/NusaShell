@@ -17,7 +17,10 @@ type AutomationRun struct {
 	startedAt      time.Time
 	endedAt        time.Time
 	conversationID string
-	status         enum.RunStatus
+	// event is the event that fired a webhook run; empty for a scheduled or
+	// manual run.
+	event  string
+	status enum.RunStatus
 	// note says why a run failed, or what went wrong after it finished
 	// (the reply could not reach its chat).
 	note string
@@ -33,12 +36,15 @@ func NewAutomationRun(automationID string, scheduledAt, startedAt time.Time) (*A
 }
 
 // RestoreAutomationRun hydrates a stored run.
-func RestoreAutomationRun(id, automationID string, scheduledAt, startedAt, endedAt time.Time, conversationID string, status enum.RunStatus, note string) *AutomationRun {
-	return &AutomationRun{id: id, automationID: automationID, scheduledAt: scheduledAt, startedAt: startedAt, endedAt: endedAt, conversationID: conversationID, status: status, note: note}
+func RestoreAutomationRun(id, automationID string, scheduledAt, startedAt, endedAt time.Time, conversationID, event string, status enum.RunStatus, note string) *AutomationRun {
+	return &AutomationRun{id: id, automationID: automationID, scheduledAt: scheduledAt, startedAt: startedAt, endedAt: endedAt, conversationID: conversationID, event: event, status: status, note: note}
 }
 
 // Bind records the thread the run's turn runs in.
 func (r *AutomationRun) Bind(convID string) { r.conversationID = convID }
+
+// SetEvent records the event that fired a webhook run.
+func (r *AutomationRun) SetEvent(event string) { r.event = strings.TrimSpace(event) }
 
 // Finish ends the run. A run already ended keeps its outcome.
 func (r *AutomationRun) Finish(status enum.RunStatus, note string, at time.Time) {
@@ -67,5 +73,6 @@ func (r AutomationRun) ScheduledAt() time.Time { return r.scheduledAt }
 func (r AutomationRun) StartedAt() time.Time   { return r.startedAt }
 func (r AutomationRun) EndedAt() time.Time     { return r.endedAt }
 func (r AutomationRun) ConversationID() string { return r.conversationID }
+func (r AutomationRun) Event() string          { return r.event }
 func (r AutomationRun) Status() enum.RunStatus { return r.status }
 func (r AutomationRun) Note() string           { return r.note }

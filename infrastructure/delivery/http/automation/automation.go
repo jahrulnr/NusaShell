@@ -26,6 +26,8 @@ type Service interface {
 	Delete(ctx context.Context, id string) error
 	RunNow(ctx context.Context, id string) (appautomation.RunView, error)
 	TestNotify(ctx context.Context, id string) error
+	WebhookSecret(ctx context.Context, id string) (string, error)
+	RotateWebhookSecret(ctx context.Context, id string) (string, error)
 }
 
 // Register mounts the routes under /api. A nil service registers nothing.
@@ -43,6 +45,8 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.GET("/automations/:id/runs", s.runs)
 	api.POST("/automations/:id/runs", s.runNow)
 	api.POST("/automations/:id/test", s.test)
+	api.GET("/automations/:id/webhook-secret", s.webhookSecret)
+	api.POST("/automations/:id/webhook-secret", s.rotateWebhookSecret)
 }
 
 type server struct{ svc Service }
@@ -80,6 +84,7 @@ type body struct {
 	RunAt      *time.Time          `json:"runAt"`
 	Cron       string              `json:"cron"`
 	Timezone   string              `json:"timezone"`
+	Events     []string            `json:"events"`
 	Thread     string              `json:"thread"`
 	ProjectID  string              `json:"projectId"`
 	Notify     *appautomation.Chat `json:"notify"`
@@ -90,7 +95,7 @@ type body struct {
 
 func (b body) input() appautomation.Input {
 	in := appautomation.Input{Name: b.Name, Prompt: b.Prompt, AgentID: b.AgentID, ProviderID: b.ProviderID, ModelID: b.ModelID,
-		Schedule: b.Schedule, Cron: b.Cron, Timezone: b.Timezone, Thread: b.Thread, ProjectID: b.ProjectID, Notify: b.Notify, Enabled: b.Enabled}
+		Schedule: b.Schedule, Cron: b.Cron, Timezone: b.Timezone, Events: b.Events, Thread: b.Thread, ProjectID: b.ProjectID, Notify: b.Notify, Enabled: b.Enabled}
 	if b.RunAt != nil {
 		in.RunAt = *b.RunAt
 	}
@@ -207,4 +212,30 @@ func (s *server) test(c *gin.Context) {
 		return
 	}
 	c.Status(204)
+}
+
+func (s *server) webhookSecret(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	secret, err := s.svc.WebhookSecret(c.Request.Context(), id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"secret": secret})
+}
+
+func (s *server) rotateWebhookSecret(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	secret, err := s.svc.RotateWebhookSecret(c.Request.Context(), id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"secret": secret})
 }

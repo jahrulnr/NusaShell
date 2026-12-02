@@ -2,7 +2,7 @@
 // schedule and wake it only when their condition holds. The list sits on the
 // NusaBoss settings page; supported checks are edited in a dialog.
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
-import { toast } from '../lib/store.js';
+import { toast, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Button, Dialog, ErrorBlock, Select, Toggle, relTime } from './ui.js';
@@ -44,7 +44,7 @@ export function Watchers() {
   // can open or close it either way.
   const [shown, setShown] = useState({});
   const load = async (quiet) => {
-    try { const r = await api.watchers(); setList({ status: 'ready', items: r.data }); }
+    try { const r = await api.watchers(); setList((l) => (l.status === 'ready' && same(l.items, r.data) ? l : { status: 'ready', items: r.data })); }
     catch (e) { if (!quiet) setList((l) => ({ ...l, status: 'error', error: errorText(e) })); }
   };
   // A check runs on the server's clock; keep the verdicts fresh while the

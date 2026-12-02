@@ -692,18 +692,23 @@ response where the command supports it.
 
 ### `nusashell automation`
 
-Scheduled prompts: `list`, `get <id>`, `add`, `set <id>`, `pause <id>`,
-`resume <id>`, `remove <id>`, `history <id>`, and `run <id>`.
+Scheduled and webhook prompts: `list`, `get <id>`, `add`, `set <id>`,
+`pause <id>`, `resume <id>`, `remove <id>`, `history <id>`, `run <id>`, and
+`webhook <id>`.
 
-`add` requires `--name`, `--prompt`, exactly one of `--cron`/`--at`, and a
-runtime (`--agent A`, or `--provider P --model M`). Optional flags:
-`--tz ZONE` (IANA zone; default the server's), `--thread new|same`,
-`--project P`, `--expires TIME`, `--notify-channel C --notify-target T`, and
-`--enabled=false`. `TIME` is RFC 3339 or `YYYY-MM-DDTHH:MM` in `--tz`.
+`add` requires `--name`, `--prompt`, exactly one of `--cron`/`--at`/`--webhook`,
+and a runtime (`--agent A`, or `--provider P --model M`). Optional flags:
+`--events LIST` (webhook-only, comma-separated `event` or `event.action`
+entries; empty takes every event), `--tz ZONE` (IANA zone; default the
+server's), `--thread new|same`, `--project P`, `--expires TIME`,
+`--notify-channel C --notify-target T`, and `--enabled=false`. `TIME` is RFC
+3339 or `YYYY-MM-DDTHH:MM` in `--tz`.
 
 `set` reads the automation first, changes only the flags given, and writes it
 back with its `updatedAt`; it never clears an unmentioned field. `pause` and
 `resume` change only `enabled`; `run` fires immediately and prints the run id.
+`webhook <id>` prints the hook path and current secret; `webhook <id> --rotate`
+replaces the secret, after which senders using the old one are refused.
 
 ### `nusashell watcher`
 

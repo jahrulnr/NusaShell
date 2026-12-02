@@ -32,6 +32,7 @@ response.
   remove <id>           delete it and its run history
   history <id>          its recent runs, newest first
   run <id>              fire one run now; the schedule does not move
+  webhook <id>          print its hook path and secret; --rotate replaces the secret
 
 add/set flags:
   --name N         display name
@@ -40,7 +41,9 @@ add/set flags:
   --provider P     run on this provider, with
   --model M        this model
   --cron EXPR      a five-field cron expression — or:
-  --at TIME        run once at TIME
+  --at TIME        run once at TIME — or:
+  --webhook        fire when an outside service posts to its hook
+  --events LIST    webhook event filter, comma-separated (empty takes all)
   --tz ZONE        IANA zone of the schedule and of local times below
                    (default: the server's zone, or the automation's own on set)
   --thread M       new | same — a fresh thread per run, or one kept thread
@@ -70,7 +73,7 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 	var id string
 	switch op {
 	case "list", "add":
-	case "get", "set", "pause", "resume", "remove", "history", "run":
+	case "get", "set", "pause", "resume", "remove", "history", "run", "webhook":
 		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
 			fmt.Fprintf(stderr, "%s: automation %s needs an id\n", CLIName, op)
 			fmt.Fprint(stderr, automationUsage)
@@ -91,8 +94,13 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 		name, prompt, agentID, providerID, modelID string
 		cron, at, tz, thread, project, expires     string
 		notifyChannel, notifyTarget                string
-		enabled                                    bool
+		events                                     string
+		enabled, webhook                           bool
 	)
+	rotate := false
+	if op == "webhook" {
+		fs.BoolVar(&rotate, "rotate", false, "")
+	}
 	if op == "add" || op == "set" {
 		fs.StringVar(&name, "name", "", "")
 		fs.StringVar(&prompt, "prompt", "", "")
@@ -101,6 +109,8 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&modelID, "model", "", "")
 		fs.StringVar(&cron, "cron", "", "")
 		fs.StringVar(&at, "at", "", "")
+		fs.BoolVar(&webhook, "webhook", false, "")
+		fs.StringVar(&events, "events", "", "")
 		fs.StringVar(&tz, "tz", "", "")
 		fs.StringVar(&thread, "thread", "", "")
 		fs.StringVar(&project, "project", "", "")
@@ -133,9 +143,17 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 				return fail("--%s needs a value", f.flag)
 			}
 		}
+		schedules := 0
+		for _, on := range []bool{given["cron"], given["at"], webhook} {
+			if on {
+				schedules++
+			}
+		}
 		switch {
-		case given["cron"] && given["at"]:
-			return fail("one schedule only: --cron or --at")
+		case schedules > 1:
+			return fail("one schedule only: --cron, --at, or --webhook")
+		case given["events"] && (given["cron"] || given["at"]):
+			return fail("--events needs --webhook")
 		case (given["at"] && at == "") || (given["cron"] && cron == ""):
 			return fail("an empty schedule flag is not a schedule")
 		case given["tz"] && tz == "":
@@ -160,15 +178,17 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 				return fail("--model needs --provider")
 			case agentID == "" && modelID == "":
 				return fail("a provider run needs --model")
-			case cron == "" && at == "":
-				return fail("add needs a schedule: --cron EXPR or --at TIME")
+			case cron == "" && at == "" && !webhook:
+				return fail("add needs a schedule: --cron EXPR, --at TIME, or --webhook")
+			case given["events"] && !webhook:
+				return fail("--events needs --webhook")
 			case (notifyChannel == "") != (notifyTarget == ""):
 				return fail("a result chat needs --notify-channel and --notify-target")
 			}
 		}
 		if op == "set" {
 			edits := false
-			for _, f := range []string{"name", "prompt", "agent", "provider", "model", "cron", "at", "tz",
+			for _, f := range []string{"name", "prompt", "agent", "provider", "model", "cron", "at", "webhook", "events", "tz",
 				"thread", "project", "expires", "notify-channel", "notify-target", "enabled"} {
 				edits = edits || given[f]
 			}
@@ -209,6 +229,7 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 				RunAt     *time.Time `json:"runAt"`
 				Timezone  string     `json:"timezone"`
 				NextRunAt *time.Time `json:"nextRunAt"`
+				Events    []string   `json:"events"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(out, &list); err != nil {
@@ -226,6 +247,8 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 			switch {
 			case a.Schedule == "cron":
 				sched += " " + a.Cron
+			case a.Schedule == "webhook" && len(a.Events) > 0:
+				sched += " [" + strings.Join(a.Events, ",") + "]"
 			case a.RunAt != nil:
 				sched += " " + a.RunAt.Format(time.RFC3339)
 			}
@@ -251,7 +274,7 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 			// PUT is a full edit guarded by updatedAt; carry every field
 			// the wire body knows so unset flags keep their value.
 			for _, k := range []string{"name", "prompt", "agentId", "providerId", "modelId", "schedule",
-				"runAt", "cron", "timezone", "thread", "projectId", "notify", "expiresAt", "enabled", "updatedAt"} {
+				"runAt", "cron", "timezone", "events", "thread", "projectId", "notify", "expiresAt", "enabled", "updatedAt"} {
 				if v, ok := current[k]; ok {
 					doc[k] = v
 				}
@@ -343,6 +366,20 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 				return code
 			}
 			doc["schedule"], doc["runAt"] = "once", runAt
+		case webhook:
+			doc["schedule"] = "webhook"
+		}
+		if op == "set" && (given["cron"] || given["at"]) && !given["events"] {
+			doc["events"] = []string{}
+		}
+		if given["events"] {
+			list := []string{}
+			for _, event := range strings.Split(events, ",") {
+				if event = strings.TrimSpace(event); event != "" {
+					list = append(list, event)
+				}
+			}
+			doc["events"] = list
 		}
 		if given["tz"] {
 			doc["timezone"] = tz
@@ -404,12 +441,28 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 		err = srv.call(ctx, http.MethodGet, base+"/"+url.PathEscape(id)+"/runs", nil, nil, &out)
 	case "run":
 		err = srv.call(ctx, http.MethodPost, base+"/"+url.PathEscape(id)+"/runs", nil, nil, &out)
+	case "webhook":
+		method := http.MethodGet
+		if rotate {
+			method = http.MethodPost
+		}
+		err = srv.call(ctx, method, base+"/"+url.PathEscape(id)+"/webhook-secret", nil, nil, &out)
 	}
 	if err != nil {
 		printErr(stderr, err)
 		return 1
 	}
 	switch op {
+	case "webhook":
+		if !*rawOut {
+			var secret struct {
+				Secret string `json:"secret"`
+			}
+			if json.Unmarshal(out, &secret) == nil && secret.Secret != "" {
+				fmt.Fprintf(stdout, "hook: /api/hooks/%s\nsecret: %s\n", id, secret.Secret)
+				return 0
+			}
+		}
 	case "remove":
 		fmt.Fprintf(stdout, "removed automation %s\n", id)
 		return 0

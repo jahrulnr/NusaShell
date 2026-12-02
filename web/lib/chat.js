@@ -1,7 +1,7 @@
 // Chat controller: owns the socket, the per-room state, and every command.
 // Components read `state` and call these functions; nothing else talks to
 // the socket.
-import { state, emit, toast, dismissToast, askConfirm, setPref } from './store.js';
+import { state, emit, toast, dismissToast, askConfirm, setPref, same } from './store.js';
 import { api, errorText, ApiError } from './api.js';
 import { TurnSocket, newRequestId } from './socket.js';
 import { newTurn, applyFrame, snapshotSegments, isPrompt, roomSubjects, shortHandle, STEER_INPUT } from './turn.js';
@@ -64,6 +64,10 @@ function blankRoom(key, id) {
     // input there; sideOf is the thread a side chat on the fresh room was
     // started from.
     caret: null, dictate: false, sideOf: null,
+    // studio is the fresh room's direct-generation mode: '' is an agent
+    // room, image/video/speech a studio room. Existing rooms read theirs
+    // from info.runtime/info.studio instead.
+    studio: '',
     // pane is the side pane tab left open (undefined until the owner or
     // the kept view decides; paneKept is a kept one a narrow screen did
     // not open), browserUrl the last page its browser showed, and view the
@@ -480,17 +484,25 @@ export function start() {
 // is an honest error so Settings / the strip can offer Retry instead of a
 // permanent skeleton.
 export async function loadBoss() {
-  if (!state.boss) {
+  if (!state.boss && !same(state.bossLoad, { status: 'loading', error: null })) {
     state.bossLoad = { status: 'loading', error: null };
     emit();
   }
   try {
-    state.boss = await api.boss();
+    const boss = await api.boss();
+    if (same(state.boss, boss) && same(state.bossLoad, { status: 'ready', error: null })) return;
+    state.boss = boss;
     state.bossLoad = { status: 'ready', error: null };
+    emit();
   } catch (err) {
-    if (!state.boss) state.bossLoad = { status: 'error', error: errorText(err) };
+    // A failure with a good answer in hand writes nothing (keep-last-good);
+    // only the first, answerless failure is a visible error state.
+    if (state.boss) return;
+    const failed = { status: 'error', error: errorText(err) };
+    if (same(state.bossLoad, failed)) return;
+    state.bossLoad = failed;
+    emit();
   }
-  emit();
 }
 
 // bossHeartbeat runs one heartbeat now and answers how it went: "turn" when
@@ -514,8 +526,16 @@ export async function loadConversations(more = false) {
   // or a reconnect must not fire the same list request twice. Every
   // accepted call really refreshes: callers are already debounced.
   if (!more && c.flight) return c.flight;
-  if (more) c.more = true; else if (!c.items.length) c.status = 'loading';
-  emit();
+  let leadChange = false;
+  if (more) {
+    if (!c.more) leadChange = true;
+    c.more = true;
+  } else if (!c.items.length) {
+    if (c.status !== 'loading') leadChange = true;
+    c.status = 'loading';
+  }
+  if (leadChange) emit();
+  const before = { status: c.status, total: c.total, hasMore: c.hasMore, items: c.items, error: c.error };
   const flight = (async () => {
   try {
     // A refresh asks for as much as the reader has paged in (the server caps
@@ -568,7 +588,11 @@ export async function loadConversations(more = false) {
     else toast('Could not refresh threads: ' + errorText(err), 'error');
   } finally {
     c.more = false;
-    emit();
+    // The answer that changes nothing costs no render: a refresh caused by
+    // background activity fires often, and each needless emit re-renders
+    // every subscriber in the app.
+    if (leadChange || c.status !== before.status || c.total !== before.total
+      || c.hasMore !== before.hasMore || c.items !== before.items || c.error !== before.error) emit();
   }
   })();
   if (!more) c.flight = flight;
@@ -596,7 +620,11 @@ export const PROJECT_THREADS = 100;
 // loadProjectThreads fetches one project's threads, whatever the main
 // list has paged in.
 export async function loadProjectThreads(pid) {
-  state.projectThreads = { ...state.projectThreads, [pid]: state.projectThreads[pid] || [] };
+  let changed = false;
+  if (!state.projectThreads[pid]) {
+    state.projectThreads = { ...state.projectThreads, [pid]: [] };
+    changed = true;
+  }
   try {
     let page;
     for (let attempt = 0; ; attempt++) {
@@ -606,10 +634,13 @@ export async function loadProjectThreads(pid) {
     }
     noteRooms(page.data.map((x) => x.id));
     const cur = state.projectThreads[pid] || [];
-    const same = page.data.length === cur.length && page.data.every((x, i) => sameRecords(x, cur[i]));
-    if (!same) state.projectThreads = { ...state.projectThreads, [pid]: page.data };
+    const unchanged = page.data.length === cur.length && page.data.every((x, i) => sameRecords(x, cur[i]));
+    if (!unchanged) {
+      state.projectThreads = { ...state.projectThreads, [pid]: page.data };
+      changed = true;
+    }
   } catch { /* the main list still shows what it has */ }
-  emit();
+  if (changed) emit();
 }
 
 // loadThreadDefault reads what a new thread starts on (Settings → Models →
@@ -617,20 +648,28 @@ export async function loadProjectThreads(pid) {
 async function loadThreadDefault() {
   try {
     const d = await api.settings();
-    state.threadDefault = d.models?.threads || null;
+    const next = d.models?.threads || null;
+    const roles = d.models || null;
+    if (same(state.threadDefault, next) && same(state.modelRoles, roles)) return;
+    state.threadDefault = next;
+    state.modelRoles = roles;
     emit();
   } catch { /* the last pick in this browser still applies */ }
 }
 
 export async function loadProviders() {
   const g = state.providers;
+  const before = g.status;
   g.status = g.items.length ? 'ready' : 'loading';
-  emit();
+  if (g.status !== before) emit();
   try {
     const page = await api.providers();
+    if (g.status === 'ready' && g.error === null && same(g.items, page.data)) return;
     Object.assign(g, { items: page.data, status: 'ready', error: null });
   } catch (err) {
-    Object.assign(g, { status: 'error', error: errorText(err) });
+    const msg = errorText(err);
+    if (g.status === 'error' && g.error === msg) return;
+    Object.assign(g, { status: 'error', error: msg });
   }
   emit();
 }
@@ -647,14 +686,18 @@ export function setProviderModelOptions(providerId, modelId, mediaOptions) {
 
 export async function loadProjects() {
   const p = state.projects;
+  const before = p.status;
   p.status = p.items.length ? 'ready' : 'loading';
-  emit();
+  if (p.status !== before) emit();
   try {
     const page = await api.projects();
+    if (p.status === 'ready' && p.error === null && same(p.items, page.data)) return;
     Object.assign(p, { items: page.data, status: 'ready', error: null });
     if (state.newProjectId && !p.items.some((x) => x.id === state.newProjectId)) state.newProjectId = '';
   } catch (err) {
-    Object.assign(p, { status: 'error', error: errorText(err) });
+    const msg = errorText(err);
+    if (p.status === 'error' && p.error === msg) return;
+    Object.assign(p, { status: 'error', error: msg });
   }
   emit();
 }
@@ -667,13 +710,18 @@ export function newThreadIn(projectId) {
 
 export async function loadPersonas() {
   const p = state.personas;
+  const before = p.status;
   p.status = p.items.length ? 'ready' : 'loading';
-  emit();
+  if (p.status !== before) emit();
   try {
     const page = await api.personas();
-    Object.assign(p, { items: page.items || [], status: 'ready', error: null });
+    const items = page.items || [];
+    if (p.status === 'ready' && p.error === null && same(p.items, items)) return;
+    Object.assign(p, { items, status: 'ready', error: null });
   } catch (err) {
-    Object.assign(p, { status: 'error', error: errorText(err) });
+    const msg = errorText(err);
+    if (p.status === 'error' && p.error === msg) return;
+    Object.assign(p, { status: 'error', error: msg });
   }
   emit();
 }
@@ -743,13 +791,18 @@ export async function setPersona(r, id) {
 
 export async function loadFusions() {
   const f = state.fusions;
+  const before = f.status;
   f.status = f.items.length ? 'ready' : 'loading';
-  emit();
+  if (f.status !== before) emit();
   try {
     const page = await api.fusions();
-    Object.assign(f, { items: page.items || [], status: 'ready', error: null });
+    const items = page.items || [];
+    if (f.status === 'ready' && f.error === null && same(f.items, items)) return;
+    Object.assign(f, { items, status: 'ready', error: null });
   } catch (err) {
-    Object.assign(f, { status: 'error', error: errorText(err) });
+    const msg = errorText(err);
+    if (f.status === 'error' && f.error === msg) return;
+    Object.assign(f, { status: 'error', error: msg });
   }
   emit();
 }
@@ -792,13 +845,17 @@ export async function setFusion(r, id) {
 
 export async function loadAgents() {
   const a = state.agents;
+  const before = a.status;
   a.status = a.items.length ? 'ready' : 'loading';
-  emit();
+  if (a.status !== before) emit();
   try {
     const page = await api.agents();
+    if (a.status === 'ready' && a.error === null && same(a.items, page.data)) return;
     Object.assign(a, { items: page.data, status: 'ready', error: null });
   } catch (err) {
-    Object.assign(a, { status: 'error', error: errorText(err) });
+    const msg = errorText(err);
+    if (a.status === 'error' && a.error === msg) return;
+    Object.assign(a, { status: 'error', error: msg });
   }
   emit();
 }
@@ -843,15 +900,24 @@ export async function loadAgentModels(agentId, force = false) {
   emit();
   try {
     const r = await api.agentModels(agentId);
-    state.agentModels[agentId] = agentCatalog(r);
+    const next = agentCatalog(r);
+    // An unchanged catalog keeps its object: a fresh one for the same rows
+    // re-renders every picker reading it.
+    state.agentModels[agentId] = cur && same(cur, next) ? cur : next;
   } catch (err) {
-    state.agentModels[agentId] = { status: 'error', list: [], error: errorText(err) };
+    const failed = { status: 'error', list: [], error: errorText(err) };
+    state.agentModels[agentId] = cur && same(cur, failed) ? cur : failed;
   }
   emit();
 }
 
 async function checkUpdate() {
-  try { state.update = await api.update(); emit(); } catch { /* the About page surfaces errors */ }
+  try {
+    const u = await api.update();
+    if (same(state.update, u)) return;
+    state.update = u;
+    emit();
+  } catch { /* the About page surfaces errors */ }
 }
 
 // ---------- room loading ----------
@@ -1015,15 +1081,20 @@ export async function fetchContext(r, { keepLive = false, force = false } = {}) 
   const flight = (async () => {
     do {
       r.ctxAgain = false;
+      let changed = false;
       try {
         const next = await api.context(agentRoom ? { conversationId: r.id }
           : { conversationId: r.id, providerId: sel.providerId, modelId: sel.modelId });
         next.live = next.live ?? (keepLive ? r.ctx?.live ?? null : null);
-        r.ctx = next;
+        // The answer that matches what is shown keeps its object: replacing
+        // it would re-render every reader for nothing.
+        if (!same(r.ctx, next)) { r.ctx = next; changed = true; }
         r.ctxAt = Date.now();
         r.ctxStale = false;
-      } catch { r.ctx = null; }
-      emit();
+      } catch {
+        if (r.ctx !== null) { r.ctx = null; changed = true; }
+      }
+      if (changed) emit();
     } while (r.ctxAgain);
   })();
   r.ctxFlight = flight;
@@ -1037,7 +1108,7 @@ export async function fetchContext(r, { keepLive = false, force = false } = {}) 
 // owner's default for new threads, else the last model the user picked.
 // A choice is either an API provider or an agent; both carry a
 // modelId. upstream pins the backend behind an aggregator provider.
-const knownKind = (x) => (x?.runtime === 'agent' || x?.runtime === 'harness' ? x.runtime : '');
+const knownKind = (x) => (x?.runtime === 'agent' || x?.runtime === 'harness' || x?.runtime === 'studio' ? x.runtime : '');
 
 export function selection(r) {
   const p = state.prefs.lastModel || {};
@@ -1050,14 +1121,18 @@ export function selection(r) {
   const info = r.info;
   const bound = knownKind(info) === 'agent'
     ? { runtime: 'agent', agentId: info.agentId, modelId: info.modelId }
-    : knownKind(info) === 'harness'
-      ? { runtime: 'harness', providerId: info.providerId, modelId: info.modelId, effort: info.effort, upstream: info.upstream }
-      : null;
+    : knownKind(info) === 'studio'
+      ? { runtime: 'studio', providerId: info.providerId, modelId: info.modelId }
+      : knownKind(info) === 'harness'
+        ? { runtime: 'harness', providerId: info.providerId, modelId: info.modelId, effort: info.effort, upstream: info.upstream }
+        : null;
   const parked = knownKind(pend) === 'agent'
     ? { runtime: 'agent', agentId: pend.agentId, modelId: pend.modelId }
-    : knownKind(pend) === 'harness'
-      ? { runtime: 'harness', providerId: pend.providerId, modelId: pend.modelId }
-      : null;
+    : knownKind(pend) === 'studio'
+      ? { runtime: 'studio', providerId: pend.providerId, modelId: pend.modelId }
+      : knownKind(pend) === 'harness'
+        ? { runtime: 'harness', providerId: pend.providerId, modelId: pend.modelId }
+        : null;
   const stored = (parked || bound) && {
     ...(parked || bound),
     effort: pend?.effort ?? (parked || bound).effort,
@@ -1072,7 +1147,7 @@ export function selection(r) {
   const base = picked || stored || fallback || (knownKind(p) ? p : {});
   const agent = base.runtime === 'agent';
   return {
-    runtime: agent ? 'agent' : base.runtime === 'harness' ? 'harness' : '',
+    runtime: agent ? 'agent' : base.runtime === 'harness' ? 'harness' : base.runtime === 'studio' ? 'studio' : '',
     agentId: agent ? (base.agentId || '') : '',
     providerId: agent ? '' : (base.providerId || ''),
     modelId: base.modelId || '',
@@ -1089,6 +1164,83 @@ export function selection(r) {
   };
 }
 
+// studioKind names a room's direct-generation medium. A fresh room carries
+// the composer's mode; an existing one carries the server's immutable kind.
+export function studioKind(r) {
+  if (!r) return '';
+  if (r.id) return r.info?.runtime === 'studio' ? r.info?.studio || '' : '';
+  return r.studio || '';
+}
+
+export const studioOutputDir = (kind) => kind === 'speech' ? 'audio' : kind || '';
+
+// studioModel resolves the provider catalog entry the studio selection names.
+export function studioModel(r) {
+  const sel = selection(r);
+  return state.providers.items.find((p) => p.id === sel.providerId)?.models.find((m) => m.id === sel.modelId) || null;
+}
+
+const cloneMediaOptions = (mo) => JSON.parse(JSON.stringify({
+  endpoint: mo?.endpoint || '',
+  options: mo?.options || {},
+  providerOptions: mo?.providerOptions || {},
+}));
+
+// studioOptions is the room's current capability-checked options. A model
+// change starts from that model's saved options; only while the selected
+// model is still the room's own do the room options win.
+export function studioOptions(r) {
+  if (r.sel.studioOptions !== undefined) return cloneMediaOptions(r.sel.studioOptions);
+  const sel = selection(r);
+  const info = r.info;
+  if (info?.runtime === 'studio' && info.providerId === sel.providerId && info.modelId === sel.modelId) return cloneMediaOptions(info.studioOptions);
+  return cloneMediaOptions(studioModel(r)?.mediaOptions);
+}
+
+// studioParams is the room's current call-owned request fields. They are not
+// reseeded by a model change; zero/absent values mean the model's defaults.
+export function studioParams(r) {
+  const p = r.sel.studioParams !== undefined ? r.sel.studioParams : r.info?.studioParams || {};
+  return {
+    aspectRatio: p.aspectRatio || '', size: p.size || '', resolution: p.resolution || '',
+    count: Number.isInteger(p.count) ? p.count : 0,
+    duration: Number.isInteger(p.duration) ? p.duration : 0,
+    generateAudio: typeof p.generateAudio === 'boolean' ? p.generateAudio : null,
+  };
+}
+
+// setStudioMode switches the fresh room's medium and seeds its model. The
+// current model survives when it already serves the medium; otherwise the
+// role assigned in Settings → Models wins, then the first catalog model of
+// the type. Params survive a mode switch; options follow the chosen model.
+export function setStudioMode(r, kind) {
+  kind = ['image', 'video', 'speech'].includes(kind) ? kind : '';
+  r.studio = kind;
+  if (!kind) {
+    r.sel = { ...r.sel, runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, studioOptions: undefined };
+    emit();
+    return;
+  }
+  const cur = selection(r);
+  const curModel = state.providers.items.find((p) => p.id === cur.providerId)?.models.find((m) => m.id === cur.modelId);
+  let providerId = '', modelId = '', model = null;
+  if (curModel?.modelType === kind) {
+    providerId = cur.providerId; modelId = cur.modelId; model = curModel;
+  } else {
+    const role = state.modelRoles?.[kind];
+    for (const p of state.providers.items) {
+      const wanted = role?.provider === p.id && role?.model ? p.models.find((m) => m.id === role.model && m.modelType === kind) : null;
+      const found = wanted || p.models.find((m) => m.modelType === kind);
+      if (found) { providerId = p.id; modelId = found.id; model = found; break; }
+    }
+  }
+  setSelection(r, {
+    runtime: providerId && modelId ? 'studio' : '', agentId: '', providerId, modelId,
+    effort: 'default', upstream: '', fusionId: '', personaId: 'default',
+    studioOptions: model ? cloneMediaOptions(model.mediaOptions) : undefined,
+  });
+}
+
 export function setSelection(r, patch) {
   // A pick that touches the binding supersedes a missing-agent card: the
   // owner has just chosen the agent the room will run (B-144). Any other
@@ -1100,12 +1252,21 @@ export function setSelection(r, patch) {
   // not r.sel.agentId: persistSelection clears r.sel once the server echoes
   // the pick back, so reading it here would reset the options on every
   // pick, even inside the agent the room is already bound to.
-  const prevAgent = selection(r).agentId;
+  const before = selection(r);
+  const prevAgent = before.agentId;
   r.sel = { ...r.sel, ...patch };
   // A plain model pick leaves the fusion; the server drops it with the same
   // write, so the staged value only keeps the picker honest meanwhile.
   if (patch.fusionId === undefined && (patch.runtime !== undefined || patch.agentId !== undefined || patch.providerId !== undefined || patch.modelId !== undefined)) {
     r.sel = { ...r.sel, fusionId: '' };
+  }
+  // A studio model owns another endpoint and another set of capability
+  // options: a model change reseeds them unless this same pick carried an
+  // explicit replacement. Params deliberately survive.
+  if (studioKind(r) && patch.studioOptions === undefined
+    && (patch.providerId !== undefined || patch.modelId !== undefined)
+    && (before.providerId !== selection(r).providerId || before.modelId !== selection(r).modelId)) {
+    r.sel = { ...r.sel, studioOptions: cloneMediaOptions(studioModel(r)?.mediaOptions) };
   }
   // A different agent has different options; a choice staged for the last
   // one must not follow it.
@@ -1118,8 +1279,10 @@ export function setSelection(r, patch) {
   }
   if (patch.runtime !== undefined || patch.providerId !== undefined || patch.agentId !== undefined || patch.modelId !== undefined || patch.effort !== undefined || patch.upstream !== undefined) {
     const s = selection(r);
-    state.prefs = { ...state.prefs, lastModel: { runtime: s.runtime, agentId: s.agentId, providerId: s.providerId, modelId: s.modelId, effort: s.effort, upstream: s.upstream } };
-    try { localStorage.setItem('nusashell.prefs', JSON.stringify(state.prefs)); } catch { /* ignore */ }
+    if (!studioKind(r)) {
+      state.prefs = { ...state.prefs, lastModel: { runtime: s.runtime, agentId: s.agentId, providerId: s.providerId, modelId: s.modelId, effort: s.effort, upstream: s.upstream } };
+      try { localStorage.setItem('nusashell.prefs', JSON.stringify(state.prefs)); } catch { /* ignore */ }
+    }
     // A turn that is running is not changed by this, and the meter still
     // describes the model that is actually running — it refreshes when the
     // turn settles. The bind itself is sent now: the room stores the pick
@@ -1322,7 +1485,7 @@ let writes = 0;
 // what a stream of refreshes does all day. A different key is a change, and
 // the record is applied.
 const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'label', 'runtime', 'providerId', 'modelId',
-  'agentId', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive',
+  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive',
   'lifecycle', 'agentClass', 'retry', 'retryAt', 'agentMessage',
   // Binding health is a fact about the room a pull can change (a provider or
   // agent deleted elsewhere): without these two, sameRecords() would call the
@@ -1363,12 +1526,15 @@ async function persistSelection(r, s, bindModel = true) {
   // runs; there is nothing to bind.
   if (!r.id) return;
   const agent = s.runtime === 'agent';
+  const studio = s.runtime === 'studio';
   if (s.runtime === 'agent' ? !bindModel || !s.agentId : !s.providerId || !s.modelId) return;
   // The effort and the upstream pin are the room's too, and go with the
-  // model; an agent takes only its model.
+  // model; an agent takes only its model, and a studio takes its kind.
   const body = agent
     ? { agentId: s.agentId, ...(s.modelId ? { modelId: s.modelId } : {}) }
-    : { ...(bindModel ? { providerId: s.providerId, modelId: s.modelId } : {}), effort: s.effort, upstream: s.upstream };
+    : studio
+      ? { ...(bindModel ? { providerId: s.providerId, modelId: s.modelId } : {}), studio: studioKind(r) }
+      : { ...(bindModel ? { providerId: s.providerId, modelId: s.modelId } : {}), effort: s.effort, upstream: s.upstream };
   try {
     applyRoomInfo(await api.annotate(r.id, body));
     // The room carries the choice now, so the local override is spent:
@@ -1380,12 +1546,15 @@ async function persistSelection(r, s, bindModel = true) {
     // not say: keep showing it rather than snap back to the old binding.
     const names = (x) => agent
       ? x?.runtime === 'agent' && x?.agentId === s.agentId && (s.modelId ? x?.modelId === s.modelId : true)
-      : x?.runtime === 'harness' && x?.providerId === s.providerId && x?.modelId === s.modelId;
-    if (names(r.info) || names(r.info?.pending)) r.sel = { runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, effort: undefined, upstream: undefined, fusionId: undefined };
+      : studio
+        ? x?.runtime === 'studio' && x?.providerId === s.providerId && x?.modelId === s.modelId
+        : x?.runtime === 'harness' && x?.providerId === s.providerId && x?.modelId === s.modelId;
+    if (names(r.info) || names(r.info?.pending)) r.sel = { ...r.sel, runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, effort: undefined, upstream: undefined, fusionId: undefined };
   } catch (err) {
     // The picker had already shown the choice; put it back to the room's
-    // binding rather than leave a selection the server never took.
-    r.sel = { runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, effort: undefined, upstream: undefined, fusionId: undefined };
+    // binding rather than leave a selection the server never took. Studio
+    // params/options are not part of that bind and stay staged.
+    r.sel = { ...r.sel, runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, effort: undefined, upstream: undefined, fusionId: undefined };
     toast('Could not save this thread\'s model: ' + errorText(err), 'error');
   }
   emit();
@@ -1398,7 +1567,18 @@ async function persistSelection(r, s, bindModel = true) {
 function turnPayload(r, extra, resend = false) {
   const s = selection(r);
   const p = { ...extra };
-  if (s.runtime === 'agent') {
+  const studio = studioKind(r);
+  if (studio) {
+    if (s.providerId && s.modelId) { p.providerId = s.providerId; p.modelId = s.modelId; }
+    if (!r.id && !resend) p.studio = studio;
+    const params = studioParams(r);
+    p.studioParams = {
+      aspectRatio: params.aspectRatio, size: params.size, resolution: params.resolution,
+      count: params.count, duration: params.duration, generateAudio: params.generateAudio,
+    };
+    const options = studioOptions(r);
+    p.studioOptions = { endpoint: options.endpoint || '', options: options.options || {}, providerOptions: options.providerOptions || {} };
+  } else if (s.runtime === 'agent') {
     if (!resend) {
       // Reasoning effort and upstream pins are provider settings; an agent
       // takes only its model.

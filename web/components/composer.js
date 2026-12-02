@@ -6,13 +6,14 @@
 // then the next prompt, not the ordinary queue. Stop is always its own control.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, emit, toast } from '../lib/store.js';
-import { submit, cancel, isBusy, roomBusy, canSteer, selection, retryCommand, dismissCommand, recallSteer, removeQueued, restoreQueued, resumeQueue, attachFiles, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, sidekickState } from '../lib/chat.js';
+import { submit, cancel, isBusy, roomBusy, canSteer, selection, retryCommand, dismissCommand, recallSteer, removeQueued, restoreQueued, resumeQueue, attachFiles, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, sidekickState, studioKind, studioModel } from '../lib/chat.js';
 import { openPreview } from './preview.js';
 import { api, errorText } from '../lib/api.js';
 import { ownNote } from '../lib/queued.js';
 import { Icon } from './icons.js';
 import { cx, Popover, Kbd, Spinner, Marker, usePopoverOpen } from './ui.js';
 import { ModelPicker, WorkspacePicker, ContextMeter } from './pickers.js';
+import { GenerationPicker } from './studio.js';
 import { AgentOptions } from './agentbar.js';
 import { PersonaPicker } from './personas.js';
 import { useReferenceChoices, ReferenceMenu } from './references.js';
@@ -144,7 +145,7 @@ function Tray({ room }) {
     pending: agentRoom ? 'Waits for tools — then the next turn' : 'Steered',
     unknown: 'Delivery unknown — check the thread',
   };
-  const sideRows = sideId ? [html`<${SidekickRow} key="sidekick" room=${r} />`] : [];
+  const sideRows = sideId && !studioKind(r) ? [html`<${SidekickRow} key="sidekick" room=${r} />`] : [];
   const steerRows = r.steers.map((s) => html`<div key=${'s:' + s.inputId} data-tray-row="steer" class="flex items-center gap-2 min-w-0">
       <${Icon} name="steer" size=${14} class="text-accent shrink-0" />
       <span class="flex-1 truncate">${inputLabel(s)}</span>
@@ -275,6 +276,8 @@ export function useDictation(onText, key) {
 export function Composer({ room, hero = false }) {
   const s = useStore();
   const r = room;
+  const studio = studioKind(r);
+  const mediaModel = studio ? studioModel(r) : null;
   const ta = useRef();
   const [, bump] = useState(0);
   const live = r.live && !r.live.terminal;
@@ -507,7 +510,8 @@ export function Composer({ room, hero = false }) {
   // Words follow the path Enter takes: steer when declared, ordinary queue
   // when the turn is busy and not steerable. Queue copy never covers a
   // steerable turn — that path is Cmd/Ctrl+Enter only (menu below).
-  const placeholder = steering ? 'Steer this turn…' : busy ? 'Queue a follow-up…' : hero ? 'What should we work on?' : 'Reply…';
+  const studioPlaceholder = studio === 'image' ? 'Describe the image…' : studio === 'video' ? 'Describe the video…' : studio === 'speech' ? 'Text to read aloud…' : '';
+  const placeholder = steering ? 'Steer this turn…' : busy ? 'Queue a follow-up…' : studioPlaceholder || (hero ? 'What should we work on?' : 'Reply…');
   const primaryLabel = native ? `Run /${native}` : steering ? 'Steer' : busy ? 'Add to queue' : 'Send';
   const primaryTitle = primaryLabel + ' (Enter)';
 
@@ -583,20 +587,24 @@ export function Composer({ room, hero = false }) {
         class="composer-input"></textarea>
       ${options && html`<div class="sm:hidden flex flex-wrap items-center gap-1.5 px-2 pt-2">
         <${WorkspacePicker} room=${r} />
-        <${AgentOptions} room=${r} />
+        <${GenerationPicker} room=${r} />
+        ${!studio && html`<${AgentOptions} room=${r} />`}
       </div>`}
       <div class="flex items-center gap-1 px-2 pb-2 pt-1">
-        <input ref=${fileInput} type="file" multiple class="hidden" onChange=${(e) => { attachFiles(r, [...e.target.files]); e.target.value = ''; }} />
-        <button type="button" onClick=${() => fileInput.current?.click()} title="Attach files" aria-label="Attach files"
-          class="size-8 shrink-0 inline-flex items-center justify-center rounded-lg text-muted hover:text-fg hover:bg-hover"><${Icon} name="paperclip" size=${16} /></button>
-        ${!hero && html`<${PersonaPicker} room=${r} />`}
+        <input ref=${fileInput} type="file" multiple class="hidden" accept=${studio === 'image' ? 'image/*' : studio === 'video' ? 'image/*,audio/*' : undefined}
+          onChange=${(e) => { attachFiles(r, [...e.target.files]); e.target.value = ''; }} />
+        ${(!studio || (studio === 'image' && (mediaModel?.inputModalities || []).includes('image')) || studio === 'video') && html`
+        <button type="button" onClick=${() => fileInput.current?.click()}
+          title=${studio === 'image' ? 'Reference images' : studio === 'video' ? 'First frame, last frame, or soundtrack' : 'Attach files'} aria-label="Attach files"
+          class="size-8 shrink-0 inline-flex items-center justify-center rounded-lg text-muted hover:text-fg hover:bg-hover"><${Icon} name="paperclip" size=${16} /></button>`}
+        ${!hero && !studio && html`<${PersonaPicker} room=${r} />`}
         <${ModelPicker} room=${r} />
-        <div class="hidden sm:flex items-center gap-1 min-w-0 shrink-[3]"><${WorkspacePicker} room=${r} /></div>
+        <div class="hidden sm:flex items-center gap-1 min-w-0 shrink-[3]"><${GenerationPicker} room=${r} /><${WorkspacePicker} room=${r} /></div>
         <div class="flex-1"></div>
-        <div class="hidden sm:flex items-center gap-1 min-w-0">
+        ${!studio && html`<div class="hidden sm:flex items-center gap-1 min-w-0">
           <${AgentOptions} room=${r} />
-        </div>
-        <${ContextMeter} room=${r} />
+        </div>`}
+        ${!studio && html`<${ContextMeter} room=${r} />`}
         <button type="button" onClick=${() => setOptions(!options)} aria-expanded=${options} aria-label="Composer options"
           title="Model, workspace, context" class="sm:hidden size-8 shrink-0 inline-flex items-center justify-center rounded-lg hover:bg-hover ${options ? 'text-fg bg-hover' : 'text-muted'}">
           <${Icon} name="sliders" size=${16} />

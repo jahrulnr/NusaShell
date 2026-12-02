@@ -9,6 +9,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const doubles = {
   '/vendor/slim-select/slimselect.es.js': 'tests/slimselect-double.mjs',
   '/vendor/dompurify/purify.es.mjs': 'tests/dompurify-double.mjs',
+  '/vendor/preact/htm-preact.mjs': 'tests/preact-counted.mjs',
 };
 
 // A specifier like /vendor/preact/htm-preact.mjs is a path under web/, as

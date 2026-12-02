@@ -305,7 +305,7 @@ func (r *Repository) importAutomation(ctx context.Context, record domain.Automat
 				issues = append(issues, issueOf("FIELD_NOT_PORTABLE", record.Source, "notify", "notify pair invalid; imported without notify"))
 			}
 		}
-		a.Restore(sched, enabled, nextRun, convTarget, msTime(record.ExpiresAtMs), msTime(record.CreatedAtMs), msTime(record.UpdatedAtMs), 0)
+		a.Restore(sched, enabled, nextRun, convTarget, nil, msTime(record.ExpiresAtMs), msTime(record.CreatedAtMs), msTime(record.UpdatedAtMs), 0)
 		return repoautomation.New(r.db).Import(ctx, a)
 	}
 	object, err := r.importObject(ctx, domain.SurfaceAutomations, record.Source, target, write, func(ctx context.Context, id string) (string, error) {
@@ -344,7 +344,7 @@ func (r *Repository) importAutomationRunsSurface(ctx context.Context, records []
 				convTarget = r.mappedTargetID("conversation", *record.Conversation)
 			}
 			run := entity.RestoreAutomationRun(targetID, automationTarget, msTime(record.ScheduledAtMs), msTime(record.StartedAtMs),
-				msTime(record.EndedAtMs), convTarget, status, note)
+				msTime(record.EndedAtMs), convTarget, "", status, note)
 			return repoautomation.New(r.db).ImportRun(ctx, run)
 		}
 		object, err := r.importObject(ctx, domain.SurfaceAutomationRuns, record.Source, target, write, func(ctx context.Context, id string) (string, error) {

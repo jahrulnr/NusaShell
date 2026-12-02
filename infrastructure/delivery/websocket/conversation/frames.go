@@ -15,6 +15,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -85,6 +86,15 @@ type sendPayload struct {
 	// ProjectID opens a new room inside a project; ignored for an
 	// existing room.
 	ProjectID string `json:"projectId,omitempty"`
+	// Studio opens a new room as a direct image, video, or speech generation
+	// room. Existing rooms ignore it.
+	Studio string `json:"studio,omitempty"`
+	// StudioOptions replaces the room's capability-checked generation options;
+	// absent keeps the room's. It uses the Settings → Models mediaOptions shape.
+	StudioOptions *mediacodec.Options `json:"studioOptions,omitempty"`
+	// StudioParams replaces the room's call-owned generation fields; absent
+	// keeps the room's.
+	StudioParams *mediacodec.Params `json:"studioParams,omitempty"`
 	// The user input body is shared with turn.steer — send, queue and
 	// steer carry the same payload and differ only in timing.
 	messageInputPayload
@@ -126,13 +136,15 @@ type referencePayload struct {
 // choice, not necessarily the binding the prior turn used. "" keeps
 // the stored binding; environment never crosses on an edit.
 type editPayload struct {
-	MessageID  string `json:"messageId"`
-	Content    string `json:"content"`
-	ProviderID string `json:"providerId,omitempty"`
-	ModelID    string `json:"modelId,omitempty"`
-	Effort     string `json:"effort,omitempty"`
-	Upstream   string `json:"upstream,omitempty"`
-	Workspace  string `json:"workspace,omitempty"`
+	MessageID     string              `json:"messageId"`
+	Content       string              `json:"content"`
+	ProviderID    string              `json:"providerId,omitempty"`
+	ModelID       string              `json:"modelId,omitempty"`
+	Effort        string              `json:"effort,omitempty"`
+	Upstream      string              `json:"upstream,omitempty"`
+	Workspace     string              `json:"workspace,omitempty"`
+	StudioOptions *mediacodec.Options `json:"studioOptions,omitempty"`
+	StudioParams  *mediacodec.Params  `json:"studioParams,omitempty"`
 }
 
 // resumePayload carries the same optional per-turn selections as

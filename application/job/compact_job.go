@@ -125,7 +125,8 @@ func BindRuntime(ctx context.Context, d Deps, conv *aggregate.Conversation, b Ru
 	if b.IsZero() {
 		return apperror.New(400, "a runtime binding needs an agentId, or a providerId and modelId", nil)
 	}
-	if b.Kind().RequiresLocalExecution() {
+	switch b.Kind() {
+	case enum.RuntimeAgent:
 		if d.Agents == nil {
 			return apperror.New(503, "agents unavailable", nil)
 		}
@@ -151,8 +152,10 @@ func BindRuntime(ctx context.Context, d Deps, conv *aggregate.Conversation, b Ru
 			conv.SetModelID(base)
 		}
 		return nil
-	}
-	if b.Kind().UsesProviderRoute() {
+	case enum.RuntimeHarness:
+		if conv.Studio() != "" {
+			return apperror.New(400, "a studio room cannot switch to a provider chat route", nil)
+		}
 		if d.Providers == nil {
 			return apperror.New(503, "providers unavailable", nil)
 		}
@@ -168,6 +171,41 @@ func BindRuntime(ctx context.Context, d Deps, conv *aggregate.Conversation, b Ru
 				fmt.Errorf("provider %s catalog has no model %s", b.ProviderID(), b.ModelID()))
 		}
 		conv.UnbindAgent()
+		conv.SetProviderID(b.ProviderID())
+		conv.SetModelID(b.ModelID())
+		return nil
+	case enum.RuntimeStudio:
+		if d.Providers == nil {
+			return apperror.New(503, "providers unavailable", nil)
+		}
+		if conv.Environment() != enum.EnvironmentLocal {
+			return apperror.New(400, "studio rooms run only in the local environment", nil)
+		}
+		if conv.Studio() == "" {
+			if err := conv.SetStudio(b.Studio()); err != nil {
+				return apperror.New(400, "invalid studio binding", err)
+			}
+		} else if conv.Studio() != b.Studio() {
+			return apperror.New(400, fmt.Sprintf("this studio room makes %s, not %s", conv.Studio(), b.Studio()), nil)
+		}
+		prov, err := d.Providers.Load(ctx, b.ProviderID())
+		if err != nil {
+			if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+				return apperror.New(400, "unknown provider", err)
+			}
+			return err
+		}
+		model, ok := prov.Model(b.ModelID())
+		if !ok {
+			return apperror.New(400, "unknown model",
+				fmt.Errorf("provider %s catalog has no model %s", b.ProviderID(), b.ModelID()))
+		}
+		if !model.ServesType(b.Studio()) {
+			return apperror.New(400, fmt.Sprintf("the studio binding names %s, which is not a %s model", b.ModelID(), b.Studio()), nil)
+		}
+		if err := seedStudioOptions(conv, b.ProviderID(), b.ModelID(), model, false); err != nil {
+			return err
+		}
 		conv.SetProviderID(b.ProviderID())
 		conv.SetModelID(b.ModelID())
 		return nil

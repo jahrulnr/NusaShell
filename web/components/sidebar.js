@@ -300,6 +300,7 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
       draggable=${true} onDragStart=${(e) => setDrag(e, { kind: 'conversation', id: x.id, name: x.label || '', detail: x.title || '' })}
       class=${cx('flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 text-[13px]', status ? 'min-h-8 py-1' : compact ? 'h-7' : 'h-8', active ? 'text-fg' : 'text-muted hover:text-fg')}>
       ${watching(x) ? html`<span class="orb live" title="Working"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : compact ? null : html`<span class="size-2 shrink-0"></span>`}
+      ${x.runtime === 'studio' && html`<${Icon} name=${x.studio === 'speech' ? 'volume' : x.studio} size=${13} class="text-accent shrink-0" />`}
       ${x.agentId && html`<${Icon} name="bot" size=${13} class="text-faint" />`}
       <span class="min-w-0 flex-1 flex flex-col">
         <span class="truncate">${x.title || 'Untitled thread'}</span>

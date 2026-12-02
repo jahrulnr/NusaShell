@@ -3,7 +3,7 @@
 // a time. Launch environment values are write-only: a stored value comes
 // back as its reference and is kept unless the user replaces or removes it.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { useStore, toast, state, emit } from '../lib/store.js';
+import { useStore, toast, state, emit, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadAgents, loadAgentModels, navigate, agentOptionList } from '../lib/chat.js';
 import { Icon } from './icons.js';
@@ -403,10 +403,10 @@ function AgentRuntime({ id }) {
     try {
       const data = await api.agentStatus(id);
       if (mine !== loadSeq.current) return;
-      setSt({ status: 'ready', data, error: '' });
+      setSt((x) => (x.status === 'ready' && x.error === '' && same(x.data, data) ? x : { status: 'ready', data, error: '' }));
     } catch (e) {
       if (mine !== loadSeq.current) return;
-      setSt((x) => ({ ...x, status: x.data ? 'ready' : 'error', error: errorText(e) }));
+      setSt((x) => { const error = errorText(e); const status = x.data ? 'ready' : 'error'; return x.status === status && x.error === error ? x : { ...x, status, error }; });
     }
   };
   useEffect(() => {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -37,9 +38,10 @@ func automationDigest(a *aggregate.Automation) string {
 	if n := a.Notify(); n != nil {
 		ch, chat, thread = n.Channel(), n.ChatID(), n.Thread()
 	}
+	eventsJSON, _ := json.Marshal(a.Events())
 	parts := []string{
 		a.ID(), a.Name(), a.Prompt(), a.AgentID(), a.ProviderID(), a.ModelID(), string(s.Kind()), s.Cron(),
-		fmt.Sprint(nanos(s.At())), s.Zone(), a.Thread().String(), a.ConversationID(), a.ProjectID(), ch, chat, thread,
+		fmt.Sprint(nanos(s.At())), s.Zone(), string(eventsJSON), a.Thread().String(), a.ConversationID(), a.ProjectID(), ch, chat, thread,
 		fmt.Sprint(nanos(a.ExpiresAt())), fmt.Sprint(a.Enabled()), fmt.Sprint(nanos(a.NextRunAt())),
 		fmt.Sprint(nanos(a.CreatedAt())), fmt.Sprint(nanos(a.UpdatedAt())),
 	}
@@ -74,17 +76,17 @@ func (r *Repository) ImportRun(ctx context.Context, run *entity.AutomationRun) e
 		}
 		return apperror.New(409, "migration target object conflict: automation run "+run.ID(), fmt.Errorf("existing row differs"))
 	}
-	_, err = r.db.ExecContext(ctx, `INSERT INTO automation_runs (id, automation_id, scheduled_at, started_at, ended_at, conversation_id, status, note)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err = r.db.ExecContext(ctx, `INSERT INTO automation_runs (id, automation_id, scheduled_at, started_at, ended_at, conversation_id, event, status, note)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID(), run.AutomationID(), nanos(run.ScheduledAt()), nanos(run.StartedAt()), nanos(run.EndedAt()),
-		run.ConversationID(), string(run.Status()), run.Note())
+		run.ConversationID(), run.Event(), string(run.Status()), run.Note())
 	return err
 }
 
 func runDigest(run *entity.AutomationRun) string {
 	parts := []string{
 		run.ID(), run.AutomationID(), fmt.Sprint(nanos(run.ScheduledAt())), fmt.Sprint(nanos(run.StartedAt())),
-		fmt.Sprint(nanos(run.EndedAt())), run.ConversationID(), string(run.Status()), run.Note(),
+		fmt.Sprint(nanos(run.EndedAt())), run.ConversationID(), run.Event(), string(run.Status()), run.Note(),
 	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:])
@@ -93,17 +95,17 @@ func runDigest(run *entity.AutomationRun) string {
 // RunDigest hashes the stored run row's canonical column values.
 func (r *Repository) RunDigest(ctx context.Context, id string) (string, error) {
 	var run struct {
-		automationID, convID, status, note string
-		scheduledAt, startedAt, endedAt    int64
+		automationID, convID, event, status, note string
+		scheduledAt, startedAt, endedAt           int64
 	}
-	err := r.db.QueryRowContext(ctx, `SELECT automation_id, scheduled_at, started_at, ended_at, conversation_id, status, note
+	err := r.db.QueryRowContext(ctx, `SELECT automation_id, scheduled_at, started_at, ended_at, conversation_id, event, status, note
 		FROM automation_runs WHERE id = ?`, id).Scan(&run.automationID, &run.scheduledAt, &run.startedAt, &run.endedAt,
-		&run.convID, &run.status, &run.note)
+		&run.convID, &run.event, &run.status, &run.note)
 	if err != nil {
 		return "", err
 	}
 	parts := []string{id, run.automationID, fmt.Sprint(run.scheduledAt), fmt.Sprint(run.startedAt), fmt.Sprint(run.endedAt),
-		run.convID, run.status, run.note}
+		run.convID, run.event, run.status, run.note}
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:]), nil
 }

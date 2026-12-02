@@ -7,7 +7,7 @@
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { state, useStore } from '../lib/store.js';
 import { api } from '../lib/api.js';
-import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap } from '../lib/chat.js';
+import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, studioKind, studioOutputDir } from '../lib/chat.js';
 import { groupCatalogModels, modelRowId, shortModelName } from '../lib/models.js';
 import { Icon } from './icons.js';
 import { AgentOptionsNotice } from './agentbar.js';
@@ -79,6 +79,17 @@ export function sideLabel(s, side) {
   return m?.name || side?.modelId || '—';
 }
 
+// studioCatalogGroups is the studio picker's catalog read: exactly the
+// models of the room's medium, including entries hidden from chat pickers.
+export function studioCatalogGroups(providers, kind, needle = '') {
+  const hit = (...xs) => !needle || xs.some((x) => String(x || '').toLowerCase().includes(needle));
+  return (providers || []).map((g) => {
+    const models = groupCatalogModels((g.models || []).filter((m) => m.modelType === kind), { source: 'provider' })
+      .filter((m) => hit(m.name, m.id, g.id, g.name));
+    return { kind: 'provider', id: g.id, name: g.name || g.id, broken: g.broken, models };
+  }).filter((x) => x.models.length);
+}
+
 export function ModelPicker({ room, value, onPick, simple = false, placement = 'top-end' }) {
   const s = useStore();
   const [open, setOpen] = useState(false);
@@ -123,6 +134,7 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
   const sel = controlled
     ? { runtime: '', agentId: '', providerId: '', modelId: '', effort: 'default', upstream: '', ...(value || {}) }
     : selection(room);
+  const studio = !simple && studioKind(room);
   // In controlled use the owner of the dialog stores the pick; in a room the
   // room binding store owns it. The rows themselves are one implementation.
   // A simple picker is a form field with no controls under its list, so a
@@ -139,9 +151,9 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
   // Agents report their models from a live session; ask each once the
   // picker opens.
   useEffect(() => {
-    if (!open) return;
+    if (!open || studio) return;
     for (const a of agents.items) loadAgentModels(a.id);
-  }, [open, agents.items.length]);
+  }, [open, agents.items.length, studio]);
   // An agent room names its model in the button; fetch the names for it.
   useEffect(() => { if (sel.runtime === 'agent' && sel.agentId) loadAgentModels(sel.agentId); }, [sel.runtime, sel.agentId]);
   // Provider effort list: the model's declared set, else the shared scale.
@@ -175,7 +187,7 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
   }, [open, sel.runtime, room?.id]);
 
   useEffect(() => {
-    if (simple || !open || sel.runtime === 'agent' || !sel.providerId || !sel.modelId) return;
+    if (simple || studio || !open || sel.runtime === 'agent' || !sel.providerId || !sel.modelId) return;
     const key = sel.providerId + '|' + sel.modelId;
     if (upstreamCache.has(key)) {
       const list = upstreamCache.get(key);
@@ -196,12 +208,12 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
   const hit = (...xs) => !needle || xs.some((x) => String(x || '').toLowerCase().includes(needle));
   // One row per short model id: composite catalog entries (effort in the
   // id) collapse here so the session panel keeps effort, not five Luna rows.
-  const groups = provs.items.map((g) => {
+  const groups = studio ? studioCatalogGroups(provs.items, studio, needle) : provs.items.map((g) => {
     const listed = g.models.filter((m) => m.listed !== false);
     const models = groupCatalogModels(listed, { source: 'provider' }).filter((m) => hit(m.name, m.id, g.id, g.name));
     return { kind: 'provider', id: g.id, name: g.name || g.id, broken: g.broken, models };
   }).filter((x) => x.models.length);
-  for (const a of agents.items) {
+  for (const a of studio ? [] : agents.items) {
     const st = s.agentModels[a.id] || { status: 'idle', list: [] };
     // unknown is an answer with no rows. A data array on that body is not
     // the catalog, and it must not become the empty-list row.
@@ -221,8 +233,8 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
       });
     }
   }
-  const loading = provs.status === 'loading' || agents.status === 'loading';
-  const nothing = !loading && provs.status === 'ready' && !provs.items.length && agents.status === 'ready' && !agents.items.length;
+  const loading = provs.status === 'loading' || (!studio && agents.status === 'loading');
+  const nothing = !loading && provs.status === 'ready' && !provs.items.length && (studio || (agents.status === 'ready' && !agents.items.length));
   // The open list is rebuilt only when the model ids or their order change,
   // or the checked row does. A store tick that leaves those alone keeps the
   // same row nodes, so the scroll is not thrown back to the top.
@@ -250,10 +262,10 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
             const selShort = modelRowId(sel.modelId || '');
             const active = !sel.fusionId && (grp.kind === 'agent'
               ? sel.runtime === 'agent' && sel.agentId === grp.id && (sel.modelId ? selShort === m.id : !!m.current)
-              : sel.runtime === 'harness' && grp.id === sel.providerId && selShort === m.id);
+              : (sel.runtime === (studio ? 'studio' : 'harness')) && grp.id === sel.providerId && selShort === m.id);
             const pick = grp.kind === 'agent'
               ? () => choose({ runtime: 'agent', agentId: grp.id, providerId: '', modelId: m.id, effort: 'default', upstream: '' })
-              : () => choose({ runtime: 'harness', agentId: '', providerId: grp.id, modelId: m.id, effort: 'default', upstream: '' });
+              : () => choose({ runtime: studio ? 'studio' : 'harness', agentId: '', providerId: grp.id, modelId: m.id, effort: 'default', upstream: '' });
             return html`<button key=${m.id || 'default'} type="button" onClick=${pick}
               class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover', active && 'bg-hover')}>
               <span class="flex-1 truncate">${m.name || m.id}</span>
@@ -288,7 +300,7 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
   // state, so it never mounts there: the form's own controls carry effort and session
   // options, as SideRuns does in fusions.js.
   const owned = !simple && (!!fusion || sideRoom);
-  const fusionRows = !simple && s.fusions.items.filter((f) => hit(f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick)));
+  const fusionRows = !simple && !studio ? s.fusions.items.filter((f) => hit(f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick))) : [];
 
   const press = usePopoverTrigger(open, setOpen);
   const info = simple ? {} : room.info || {};
@@ -307,10 +319,10 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
     if (!pv) return;
     choose(pv.agentId
       ? { runtime: 'agent', agentId: pv.agentId, providerId: '', modelId: '', effort: 'default', upstream: '' }
-      : { runtime: 'harness', agentId: '', providerId: pv.providerId, modelId: pv.modelId, effort: 'default', upstream: '' });
+      : { runtime: studio ? 'studio' : 'harness', agentId: '', providerId: pv.providerId, modelId: pv.modelId, effort: 'default', upstream: '' });
     setOpen(false);
   };
-  const chosen = sel.runtime === 'agent' || !!(sel.runtime === 'harness' && sel.modelId);
+  const chosen = sel.runtime === 'agent' || !!((sel.runtime === 'harness' || sel.runtime === 'studio') && sel.modelId);
   // The record's pending is the pick that applies to the next turn — the
   // chip names it already, and this small marker says it is not running yet.
   const pending = simple ? null : room.info?.pending;
@@ -322,7 +334,8 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
       aria-label=${label}
       class=${cx('flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] hover:bg-hover max-w-[44vw] sm:max-w-64', chosen ? 'text-fg' : 'text-warn', broken && checked && 'text-warn')}>
       ${fusion ? html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`
-        : sel.runtime === 'agent' && html`<${Icon} name="bot" size=${14} class="text-faint shrink-0" />`}
+        : studio ? html`<${Icon} name=${studio === 'speech' ? 'volume' : studio} size=${14} class="text-accent shrink-0" />`
+          : sel.runtime === 'agent' && html`<${Icon} name="bot" size=${14} class="text-faint shrink-0" />`}
       <span class="truncate">${label}</span>
       ${!owned && sel.runtime === 'harness' && sel.effort && sel.effort !== 'default' && html`<span class="text-faint shrink-0">${sel.effort}</span>`}
       ${!owned && (pending?.runtime === 'agent' || pending?.runtime === 'harness') && html`<span class="text-faint shrink-0 text-[11px]">next turn</span>`}
@@ -349,7 +362,7 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
         </div>`}
         ${loading && !groups.length && html`<div class="flex items-center gap-2 px-3 py-3 text-muted"><${Spinner} /> Loading providers…</div>`}
         ${provs.status === 'error' && html`<div class="p-2"><${ErrorBlock} title="Providers unavailable" message=${provs.error} onRetry=${loadProviders} /></div>`}
-        ${agents.status === 'error' && html`<div class="p-2"><${ErrorBlock} title="Agents unavailable" message=${agents.error} onRetry=${loadAgents} /></div>`}
+        ${!studio && agents.status === 'error' && html`<div class="p-2"><${ErrorBlock} title="Agents unavailable" message=${agents.error} onRetry=${loadAgents} /></div>`}
         ${nothing && html`<div class="px-3 py-4 text-muted">
           Nothing to chat with yet. <a class="text-accent underline" href="#/" onClick=${() => setOpen(false)}>Set one up</a>.
         </div>`}
@@ -377,7 +390,7 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
       </div>
       ${sideRoom && !fusion && html`<div class="shrink-0 border-t border-line bg-raised px-3 py-2.5 text-[12px] text-muted">Reading the fusion…</div>`}
       ${fusion && html`<${FusionSummary} s=${s} fusion=${fusion} room=${room} sideRoom=${sideRoom} close=${() => setOpen(false)} />`}
-      ${!owned && !simple && (cur || sel.runtime === 'agent') && html`<div data-scroll="controls" class="shrink-0 min-h-0 overflow-y-auto border-t border-line bg-raised" style=${{ maxHeight: 'calc(var(--panel-room) * 0.4)' }}>
+      ${!studio && !owned && !simple && (cur || sel.runtime === 'agent') && html`<div data-scroll="controls" class="shrink-0 min-h-0 overflow-y-auto border-t border-line bg-raised" style=${{ maxHeight: 'calc(var(--panel-room) * 0.4)' }}>
       ${cur && html`<div class="px-3 py-2.5 grid grid-cols-2 gap-x-3 gap-y-2">
         <label class="flex flex-col gap-1 min-w-0 only-of-type:col-span-full">
           <span class="text-xs text-muted truncate">Reasoning effort</span>
@@ -453,11 +466,11 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
           class="flex-1 flex items-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover">
           <${Icon} name="server" size=${14} /> Providers
         </a>
-        <a href="#/settings/agents" onClick=${() => setOpen(false)}
+        ${!studio && html`<a href="#/settings/agents" onClick=${() => setOpen(false)}
           class="flex-1 flex items-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
           <${Icon} name="bot" size=${14} /> Agents
-        </a>
-        ${!simple && html`<a href="#/settings/fusions" onClick=${() => setOpen(false)}
+        </a>`}
+        ${!simple && !studio && html`<a href="#/settings/fusions" onClick=${() => setOpen(false)}
           class="flex-1 flex items-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
           <${Icon} name="link" size=${14} /> Fusions
         </a>`}
@@ -492,6 +505,10 @@ const base = (p) => (p ? p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p : ''
 export function WorkspacePicker({ room }) {
   const s = useStore();
   const sel = selection(room);
+  const studio = studioKind(room);
+  const outDir = studioOutputDir(studio);
+  const fallbackBase = s.boss?.workspace || '';
+  const defaultTitle = fallbackBase ? `Default: ${fallbackBase}/${outDir}` : `Default: NusaBoss workspace/${outDir}`;
   // A room in a project works in the project's folders; the chip names the
   // project and opens its editor instead of a folder browser.
   const projectId = room.id ? room.info?.projectId : s.newProjectId;
@@ -505,13 +522,13 @@ export function WorkspacePicker({ room }) {
     </button>`;
   }
   return html`<div class="relative min-w-0">
-    <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-haspopup="dialog" aria-expanded=${open} title=${sel.workspace || 'Choose a working directory'}
+    <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-haspopup="dialog" aria-expanded=${open} title=${sel.workspace || (studio ? defaultTitle : 'Choose a working directory')}
       class="flex w-full min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover max-w-[40vw] sm:max-w-56">
       <${Icon} name="folder" size=${15} />
-      <span class="truncate">${base(sel.workspace) || 'Workspace'}</span>
+      <span class="truncate">${base(sel.workspace) || (studio ? 'Output' : 'Workspace')}</span>
     </button>
-    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="top-start" label="Working directory" class="sm:w-[420px] flex flex-col">
-      ${open && html`<${FolderBrowser} scroll="panel" start=${sel.workspace || ''} title="Working directory"
+    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="top-start" label=${studio ? 'Output directory' : 'Working directory'} class="sm:w-[420px] flex flex-col">
+      ${open && html`<${FolderBrowser} scroll="panel" start=${sel.workspace || ''} title=${studio ? 'Output directory' : 'Working directory'}
         onPick=${(path) => { setSelection(room, { workspace: path }); setOpen(false); }} onCancel=${() => setOpen(false)} />`}
     </${Popover}>
   </div>`;

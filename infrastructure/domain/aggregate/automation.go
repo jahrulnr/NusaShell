@@ -2,6 +2,8 @@ package aggregate
 
 import (
 	"errors"
+	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -16,6 +18,14 @@ var ErrAutomationChanged = errors.New("automation was changed elsewhere")
 // MaxAutomationPrompt bounds the prompt an automation sends each run.
 const MaxAutomationPrompt = 100_000
 
+// MaxWebhookEvents bounds one webhook automation's event filter.
+const MaxWebhookEvents = 20
+
+// MaxWebhookRunsGoing bounds concurrent runs one webhook automation takes.
+const MaxWebhookRunsGoing = 3
+
+var webhookEventPattern = regexp.MustCompile(`^[A-Za-z0-9_:/-]+(\.[A-Za-z0-9_:/-]+)*$`)
+
 // Automation sends a prompt to a runtime on a schedule. Each firing is one
 // run: a turn in a thread, either a new thread per run or one thread the
 // automation keeps. A run's final reply can also go to a chat.
@@ -29,7 +39,9 @@ type Automation struct {
 	providerID string
 	modelID    string
 	schedule   valueobject.Schedule
-	thread     enum.AutomationThread
+	// events is a webhook automation's event filter; empty takes every event.
+	events []string
+	thread enum.AutomationThread
 	// conversationID is the thread a "same" automation keeps; empty until
 	// its first run opens one.
 	conversationID string
@@ -113,6 +125,67 @@ func (a *Automation) SetSchedule(s valueobject.Schedule, now time.Time) error {
 	a.schedule = s
 	a.plan(now)
 	return nil
+}
+
+// SetEvents replaces the webhook event filter. Entries are trimmed, empty
+// ones dropped, and duplicates compare case-insensitively while the first
+// spelling stays. An empty filter takes every event.
+func (a *Automation) SetEvents(events []string) error {
+	clean := make([]string, 0, len(events))
+	seen := map[string]bool{}
+	for _, event := range events {
+		event = strings.TrimSpace(event)
+		if event == "" {
+			continue
+		}
+		if key := strings.ToLower(event); !seen[key] {
+			seen[key] = true
+			clean = append(clean, event)
+		}
+	}
+	if len(clean) > 0 && a.schedule.Kind() != valueobject.ScheduleWebhook {
+		return errors.New("only a webhook automation filters events")
+	}
+	if len(clean) > MaxWebhookEvents {
+		return fmt.Errorf("a webhook automation filters at most %d events", MaxWebhookEvents)
+	}
+	for _, event := range clean {
+		if len(event) > 100 || !webhookEventPattern.MatchString(event) {
+			return fmt.Errorf("invalid webhook event %q", event)
+		}
+	}
+	if len(clean) == 0 {
+		a.events = nil
+	} else {
+		a.events = clean
+	}
+	return nil
+}
+
+// Accepts reports whether a webhook delivery passes the automation's filter.
+// An "event.action" entry matches a sender that names the two separately;
+// a dotted event name also matches itself.
+func (a Automation) Accepts(event, action string) bool {
+	if len(a.events) == 0 {
+		return true
+	}
+	for _, entry := range a.events {
+		if strings.EqualFold(entry, event) || (action != "" && strings.EqualFold(entry, event+"."+action)) {
+			return true
+		}
+	}
+	return false
+}
+
+// MaxRunsGoing is how many runs of the automation may be going at once:
+// one for a clock schedule, so a manual run cannot overlap a firing. A
+// webhook takes a few concurrent deliveries so a burst of events is not
+// dropped, bounded so a flood cannot start unbounded turns.
+func (a Automation) MaxRunsGoing() int {
+	if a.schedule.Kind() == valueobject.ScheduleWebhook {
+		return MaxWebhookRunsGoing
+	}
+	return 1
 }
 
 func (a *Automation) plan(now time.Time) {
@@ -204,8 +277,9 @@ func (a *Automation) BumpVersion() { a.version++ }
 
 // Restore hydrates stored state without re-planning or re-validating it.
 func (a *Automation) Restore(s valueobject.Schedule, enabled bool, nextRunAt time.Time, conversationID string,
-	expiresAt, createdAt, updatedAt time.Time, version int64) {
+	events []string, expiresAt, createdAt, updatedAt time.Time, version int64) {
 	a.schedule, a.enabled, a.nextRunAt, a.conversationID = s, enabled, nextRunAt, conversationID
+	a.events = events
 	a.expiresAt, a.createdAt, a.updatedAt, a.version = expiresAt, createdAt, updatedAt, version
 }
 
@@ -216,6 +290,7 @@ func (a Automation) AgentID() string                { return a.agentID }
 func (a Automation) ProviderID() string             { return a.providerID }
 func (a Automation) ModelID() string                { return a.modelID }
 func (a Automation) Schedule() valueobject.Schedule { return a.schedule }
+func (a Automation) Events() []string               { return append([]string(nil), a.events...) }
 func (a Automation) Thread() enum.AutomationThread  { return a.thread }
 func (a Automation) ConversationID() string         { return a.conversationID }
 func (a Automation) ProjectID() string              { return a.projectID }

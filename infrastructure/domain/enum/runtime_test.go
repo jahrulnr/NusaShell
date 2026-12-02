@@ -2,24 +2,26 @@ package enum
 
 import "testing"
 
-// The matrix is exhaustive for the two kinds. A value that is neither does
-// not inherit the harness: a new kind is a change to these methods.
+// The matrix is exhaustive for the three kinds. A value that is none of
+// them does not inherit the harness: a new kind is a change to these
+// methods.
 func TestRuntimeMatrix(t *testing.T) {
 	type rule struct {
 		name string
 		fn   func(Runtime) bool
-		want [2]bool // harness, agent
+		want [3]bool // harness, agent, studio
 	}
 	rules := []rule{
-		{"UsesProviderRoute", Runtime.UsesProviderRoute, [2]bool{true, false}},
-		{"AcceptsProviderPicks", Runtime.AcceptsProviderPicks, [2]bool{true, false}},
-		{"HarnessOwnsContext", Runtime.HarnessOwnsContext, [2]bool{true, false}},
-		{"MirrorsAgentCommands", Runtime.MirrorsAgentCommands, [2]bool{false, true}},
-		{"QueriesAgentSessionOptions", Runtime.QueriesAgentSessionOptions, [2]bool{false, true}},
-		{"ReadsAgentLaunchEnvironment", Runtime.ReadsAgentLaunchEnvironment, [2]bool{false, true}},
-		{"RequiresLocalExecution", Runtime.RequiresLocalExecution, [2]bool{false, true}},
+		{"UsesProviderRoute", Runtime.UsesProviderRoute, [3]bool{true, false, false}},
+		{"AcceptsProviderPicks", Runtime.AcceptsProviderPicks, [3]bool{true, false, false}},
+		{"HarnessOwnsContext", Runtime.HarnessOwnsContext, [3]bool{true, false, false}},
+		{"MirrorsAgentCommands", Runtime.MirrorsAgentCommands, [3]bool{false, true, false}},
+		{"QueriesAgentSessionOptions", Runtime.QueriesAgentSessionOptions, [3]bool{false, true, false}},
+		{"ReadsAgentLaunchEnvironment", Runtime.ReadsAgentLaunchEnvironment, [3]bool{false, true, false}},
+		{"ReplaysAsAnothersWork", Runtime.ReplaysAsAnothersWork, [3]bool{false, true, false}},
+		{"RequiresLocalExecution", Runtime.RequiresLocalExecution, [3]bool{false, true, true}},
 	}
-	kinds := [2]Runtime{RuntimeHarness, RuntimeAgent}
+	kinds := [3]Runtime{RuntimeHarness, RuntimeAgent, RuntimeStudio}
 	for _, rule := range rules {
 		for i, kind := range kinds {
 			if got := rule.fn(kind); got != rule.want[i] {
@@ -29,5 +31,20 @@ func TestRuntimeMatrix(t *testing.T) {
 		if rule.fn(Runtime("other")) {
 			t.Errorf("%s(other) = true, want false — an unknown kind inherits nothing", rule.name)
 		}
+	}
+}
+
+func TestRuntimeOfBinding(t *testing.T) {
+	if got := RuntimeOfBinding("", ""); got != RuntimeHarness {
+		t.Fatalf("empty binding = %s, want harness", got)
+	}
+	if got := RuntimeOfBinding("claude", ""); got != RuntimeAgent {
+		t.Fatalf("agent binding = %s, want agent", got)
+	}
+	if got := RuntimeOfBinding("", ModelTypeImage); got != RuntimeStudio {
+		t.Fatalf("studio binding = %s, want studio", got)
+	}
+	if got := RuntimeOfBinding("claude", ModelTypeImage); got != RuntimeStudio {
+		t.Fatalf("mixed corrupt binding = %s, want studio rather than silent agent", got)
 	}
 }

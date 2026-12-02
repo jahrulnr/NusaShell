@@ -1,8 +1,9 @@
-// Automations: a prompt sent to an agent or a model on a schedule. Each run
+// Automations: a prompt sent to an agent or a model on a schedule, or when
+// an outside service calls its webhook. Each run
 // is a turn in a thread — a new one per run, or one the automation keeps —
 // and its reply can also go to a WhatsApp or Telegram chat.
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
-import { useStore, toast } from '../lib/store.js';
+import { useStore, toast, askConfirm, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { navigate } from '../lib/chat.js';
 import { Icon } from './icons.js';
@@ -81,6 +82,7 @@ function buildCron(c) {
 }
 
 function describe(a) {
+  if (a.schedule === 'webhook') return 'Webhook · ' + (a.events?.length ? a.events.join(', ') : 'every event');
   if (a.schedule === 'once') return 'Once · ' + showTime(a.runAt, a.timezone);
   const c = parseCron(a.cron);
   switch (c.preset) {
@@ -117,11 +119,17 @@ const chatKey = (c) => (c ? `${c.channel}:${c.chatId}:${c.thread || ''}` : '');
 function state(a) {
   if (!a.enabled) return ['Paused', 'text-faint'];
   if (a.expired) return ['Expired', 'text-faint'];
-  if (!a.nextRunAt) return ['Done', 'text-faint'];
+  if (!a.nextRunAt) return [a.schedule === 'webhook' ? 'Active' : 'Done', a.schedule === 'webhook' ? 'text-ok' : 'text-faint'];
   return ['Active', 'text-ok'];
 }
 
 const RUN_STYLE = { running: 'text-accent', completed: 'text-ok', failed: 'text-bad', cancelled: 'text-faint', interrupted: 'text-warn' };
+
+function CopyButton({ text, label = 'Copy' }) {
+  const [done, setDone] = useState(false);
+  return html`<${Button} kind="ghost" onClick=${() => navigator.clipboard?.writeText(text).then(() => { setDone(true); toast('Copied.'); setTimeout(() => setDone(false), 1200); })}>
+    <${Icon} name=${done ? 'check' : 'copy'} size=${13} /> ${done ? 'Copied' : label}</${Button}>`;
+}
 
 // ---- list ----
 
@@ -132,7 +140,7 @@ export function Automations({ arg }) {
   const [busy, setBusy] = useState('');
   const load = async (quiet) => {
     if (!quiet) setList((l) => ({ ...l, status: l.items.length ? 'ready' : 'loading' }));
-    try { const r = await api.automations(); setList({ status: 'ready', items: r.data, zone: r.timezone }); }
+    try { const r = await api.automations(); setList((l) => (l.status === 'ready' && same(l.items, r.data) && l.zone === r.timezone ? l : { status: 'ready', items: r.data, zone: r.timezone })); }
     catch (e) { if (!quiet) setList((l) => ({ ...l, status: 'error', error: errorText(e) })); }
   };
   // Runs start and end on the server's clock; keep the list's next/last run
@@ -152,7 +160,7 @@ export function Automations({ arg }) {
     <div class="flex items-end justify-between gap-4 mb-4">
       <div>
         <h2 class="text-[17px] font-semibold">Automations</h2>
-        <p class="text-muted text-[13px] mt-0.5">Send a prompt to an agent or model on a schedule. Times follow each automation’s time zone.</p>
+        <p class="text-muted text-[13px] mt-0.5">Send a prompt to an agent or model on a schedule, or when an outside service calls its webhook. Times follow each automation’s time zone.</p>
       </div>
       <${Button} kind="primary" onClick=${() => navigate('#/settings/automations/new')}><${Icon} name="plus" size=${14} /> New automation</${Button}>
     </div>
@@ -174,31 +182,78 @@ export function Automations({ arg }) {
               <div class="flex items-center gap-2"><span class="font-medium truncate">${a.name}</span><span class=${cx('text-xs', tone)}>${label}</span></div>
               <div class="text-xs text-muted truncate mt-0.5">${describe(a)} · ${runtimeName(s, a)}</div>
               <div class="text-xs text-faint truncate mt-0.5">
-                ${a.enabled && a.nextRunAt && !a.expired ? `Next ${showTime(a.nextRunAt, a.timezone)}` : ''}
-                ${last && html`${a.enabled && a.nextRunAt && !a.expired ? ' · ' : ''}Last run <span class=${RUN_STYLE[last.status]}>${last.status}</span> ${relTime(last.startedAt)}`}
+                ${a.schedule === 'webhook' && a.enabled && !a.expired ? 'Waits for events' : ''}
+                ${a.schedule !== 'webhook' && a.enabled && a.nextRunAt && !a.expired ? `Next ${showTime(a.nextRunAt, a.timezone)}` : ''}
+                ${last && html`${(a.enabled && (a.nextRunAt || a.schedule === 'webhook') && !a.expired) ? ' · ' : ''}Last run <span class=${RUN_STYLE[last.status]}>${last.status}</span> ${relTime(last.startedAt)}`}
                 ${a.notify && ' · reply goes to a chat'}
               </div>
             </button>
             <div class="flex items-center gap-1.5 shrink-0">
               <${Button} busy=${busy === 'run:' + a.id} onClick=${() => act('run:' + a.id, () => api.runAutomation(a.id), `Started ${a.name}.`)}><${Icon} name="play" size=${13} /> Run now</${Button}>
+              ${a.schedule === 'webhook' && html`<${Button} kind="ghost" aria-expanded=${open === 'connect:' + a.id} onClick=${() => setOpen(open === 'connect:' + a.id ? null : 'connect:' + a.id)}>Connect</${Button}>`}
               <${Button} kind="ghost" busy=${busy === 'pause:' + a.id} onClick=${() => act('pause:' + a.id, () => api.enableAutomation(a.id, !a.enabled))}>
                 <${Icon} name=${a.enabled ? 'pause' : 'play'} size=${13} /> ${a.enabled ? 'Pause' : 'Resume'}</${Button}>
-              <${Button} kind="ghost" aria-expanded=${open === a.id} onClick=${() => setOpen(open === a.id ? null : a.id)}>History</${Button}>
+              <${Button} kind="ghost" aria-expanded=${open === 'history:' + a.id} onClick=${() => setOpen(open === 'history:' + a.id ? null : 'history:' + a.id)}>History</${Button}>
             </div>
           </div>
-          ${open === a.id && html`<${History} auto=${a} />`}
+          ${open === 'history:' + a.id && html`<${History} auto=${a} />`}
+          ${open === 'connect:' + a.id && html`<${Connect} auto=${a} />`}
         </div>`;
       })}
     </div>
     ${arg && list.status === 'ready' && !editing && html`<${ErrorBlock} class="mt-4" title="Automation not found" message=${`No automation with id “${arg}”.`} />`}
-    <${AutomationDialog} key=${(arg || '') + (editing ? ':1' : ':0')} auto=${editing} zone=${list.zone} onClose=${close} onSaved=${() => load(true)} />
+    <${AutomationDialog} key=${(arg || '') + (editing ? ':1' : ':0')} auto=${editing} zone=${list.zone} onClose=${close} onSaved=${(savedId, connect) => { if (connect) setOpen('connect:' + savedId); load(true); }} />
+  </div>`;
+}
+
+function Connect({ auto: a }) {
+  const url = location.origin + a.webhookPath;
+  const curl = `curl -X POST ${url} -H 'Authorization: Bearer $SECRET' -H 'Content-Type: application/json' -H 'X-Event-Type: deploy.finished' -d '{"status":"ok"}'`;
+  const [secret, setSecret] = useState({ status: 'loading', value: '', error: '', revealed: false, rotating: false });
+  const load = async () => {
+    setSecret((x) => ({ ...x, status: 'loading', error: '' }));
+    try { const r = await api.automationWebhookSecret(a.id); setSecret((x) => ({ ...x, status: 'ready', value: r.secret })); }
+    catch (e) { setSecret((x) => ({ ...x, status: 'error', error: errorText(e) })); }
+  };
+  useEffect(() => { load(); }, [a.id]);
+  const rotate = async () => {
+    if (!await askConfirm({ title: 'Rotate the webhook secret?', body: 'Senders using the current secret will be refused until you update them.', confirm: 'Rotate', danger: true })) return;
+    setSecret((x) => ({ ...x, rotating: true }));
+    try {
+      const r = await api.rotateAutomationWebhookSecret(a.id);
+      setSecret((x) => ({ ...x, status: 'ready', value: r.secret, revealed: true, rotating: false }));
+      toast('Secret rotated.');
+    } catch (e) { toast(errorText(e), 'error'); setSecret((x) => ({ ...x, rotating: false })); }
+  };
+  return html`<div class="border-t border-line px-4 py-3 flex flex-col gap-4 text-[13px]">
+    <div class="grid gap-3 lg:grid-cols-2">
+      <div>
+        <div class="text-muted mb-1">Webhook URL</div>
+        <div class="flex gap-2"><input readonly class=${cx(inputCls, 'font-mono text-xs')} value=${url} onFocus=${(e) => e.target.select()} /><${CopyButton} text=${url} label="Copy" /></div>
+      </div>
+      <div>
+        <div class="text-muted mb-1">Secret</div>
+        ${secret.status === 'loading' && html`<div class="flex items-center gap-2 h-8 text-muted"><${Spinner} size=${12} /> Loading secret…</div>`}
+        ${secret.status === 'error' && html`<div class="flex items-center gap-2 flex-wrap"><span class="text-bad text-xs">${secret.error}</span><${Button} kind="ghost" onClick=${load}>Retry</${Button}></div>`}
+        ${secret.status === 'ready' && html`<div class="flex gap-2 flex-wrap items-center">
+          <input readonly class=${cx(inputCls, 'font-mono text-xs w-64 max-w-full')} type=${secret.revealed ? 'text' : 'password'} value=${secret.revealed ? secret.value : '••••••••'} />
+          <${Button} kind="ghost" onClick=${() => setSecret((x) => ({ ...x, revealed: !x.revealed }))}>${secret.revealed ? 'Hide' : 'Reveal'}</${Button}>
+          <${CopyButton} text=${secret.value} label="Copy" />
+          <${Button} kind="ghost" busy=${secret.rotating} onClick=${rotate}>Rotate</${Button}>
+        </div>`}
+      </div>
+    </div>
+    <div class="grid gap-3 lg:grid-cols-2 text-xs text-muted">
+      <div class="rounded-lg bg-raised border border-line p-3"><div class="font-medium text-fg mb-1">GitHub</div>Repository Settings → Webhooks → Add webhook: Payload URL = the URL above, Content type = application/json, Secret = the secret above, then pick events.</div>
+      <div class="rounded-lg bg-raised border border-line p-3"><div class="font-medium text-fg mb-1">Other services</div><pre class="whitespace-pre-wrap break-all font-mono text-[11px]">${curl}</pre><div class="mt-2"><${CopyButton} text=${curl} label="Copy curl" /></div></div>
+    </div>
   </div>`;
 }
 
 function History({ auto: a }) {
   const [runs, setRuns] = useState({ status: 'loading', items: [] });
   const load = async () => {
-    try { const r = await api.automationRuns(a.id); setRuns({ status: 'ready', items: r.data }); }
+    try { const r = await api.automationRuns(a.id); setRuns((x) => (x.status === 'ready' && same(x.items, r.data) ? x : { status: 'ready', items: r.data })); }
     catch (e) { setRuns({ status: 'error', items: [], error: errorText(e) }); }
   };
   // The list refreshes every few seconds; follow its last run.
@@ -206,11 +261,11 @@ function History({ auto: a }) {
   return html`<div class="border-t border-line px-4 py-2">
     ${runs.status === 'loading' && html`<div class="flex items-center gap-2 py-2 text-muted text-[13px]"><${Spinner} size=${12} /> Loading runs…</div>`}
     ${runs.status === 'error' && html`<p class="py-2 text-bad text-xs">${runs.error}</p>`}
-    ${runs.status === 'ready' && !runs.items.length && html`<p class="py-2 text-muted text-[13px]">No runs yet. Run now to try it.</p>`}
+    ${runs.status === 'ready' && !runs.items.length && html`<p class="py-2 text-muted text-[13px]">${a.schedule === 'webhook' ? 'No runs yet. Send a test event, or Run now to try the prompt without a payload.' : 'No runs yet. Run now to try it.'}</p>`}
     ${runs.items.map((r) => html`<div key=${r.id} class="flex items-start gap-3 py-2 text-[13px] border-b border-line last:border-0">
       <span class=${cx('w-20 shrink-0 flex items-center gap-1.5', RUN_STYLE[r.status])}>${r.status === 'running' && html`<${Spinner} size=${11} />`}${r.status}</span>
       <div class="flex-1 min-w-0">
-        <div>${showTime(r.startedAt, a.timezone)}${r.endedAt ? html` <span class="text-faint">· ${Math.max(1, Math.round((new Date(r.endedAt) - new Date(r.startedAt)) / 1000))}s</span>` : ''}</div>
+        <div>${showTime(r.startedAt, a.timezone)}${r.event && html` <span class="text-faint font-mono text-xs">${r.event}</span>`}${r.endedAt ? html` <span class="text-faint">· ${Math.max(1, Math.round((new Date(r.endedAt) - new Date(r.startedAt)) / 1000))}s</span>` : ''}</div>
         ${r.note && html`<div class="text-xs text-muted mt-0.5 break-words">${r.note}</div>`}
       </div>
       ${r.conversationId && html`<a class="text-xs text-accent hover:underline shrink-0" href=${'#/c/' + encodeURIComponent(r.conversationId)}>Open thread</a>`}
@@ -231,7 +286,7 @@ function AutomationDialog({ auto: a, zone: serverZone, onClose, onSaved }) {
     schedule: a?.schedule || 'cron', zone: tz,
     runAt: a?.runAt ? zoned(Date.parse(a.runAt), tz) : zoned(Date.now() + 3600_000, tz),
     preset: parsed.preset, every: parsed.every || 15, minute: parsed.minute ?? 0, time: parsed.time || '09:00',
-    day: parsed.day ?? 1, date: parsed.date || 1, cron: a?.cron || '0 9 * * *',
+    day: parsed.day ?? 1, date: parsed.date || 1, cron: a?.cron || '0 9 * * *', events: (a?.events || []).join(', '),
     thread: a?.thread || 'new', projectId: a?.projectId || '', notify: chatKey(a?.notify),
     expires: a?.expiresAt ? zoned(Date.parse(a.expiresAt), tz) : '', enabled: a ? a.enabled !== false : true,
   }));
@@ -272,13 +327,14 @@ function AutomationDialog({ auto: a, zone: serverZone, onClose, onSaved }) {
         enabled: f.enabled, expiresAt: f.expires ? fromZoned(f.expires, f.zone.trim()) : null,
         runAt: f.schedule === 'once' ? fromZoned(f.runAt, f.zone.trim()) : null,
         cron: f.schedule === 'cron' ? cron : '',
+        events: f.schedule === 'webhook' ? f.events.split(',').map((x) => x.trim()).filter(Boolean) : [],
       };
     } catch (e) { setErr(e.message); return; }
     setBusy('save');
     try {
       const saved = isNew ? await api.createAutomation(doc) : await api.updateAutomation(a.id, { ...doc, updatedAt: a.updatedAt });
       toast(saved.nextRunAt && saved.enabled ? `Saved. Next run ${showTime(saved.nextRunAt, saved.timezone)}.` : 'Saved.');
-      onSaved(); onClose();
+      onSaved(saved.id, isNew && saved.schedule === 'webhook'); onClose();
     } catch (e) { setErr(errorText(e)); }
     setBusy('');
   };
@@ -319,10 +375,16 @@ function AutomationDialog({ auto: a, zone: serverZone, onClose, onSaved }) {
       <div class="flex flex-col gap-2 text-[13px]">
         <span class="text-muted">When</span>
         <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit" role="radiogroup" aria-label="Schedule">
-          ${[['cron', 'Repeat'], ['once', 'Once']].map(([v, t]) => html`<button key=${v} type="button" role="radio" aria-checked=${f.schedule === v}
+          ${[['cron', 'Repeat'], ['once', 'Once'], ['webhook', 'Webhook']].map(([v, t]) => html`<button key=${v} type="button" role="radio" aria-checked=${f.schedule === v}
             class=${cx('px-3 h-7 rounded-md', f.schedule === v ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')} onClick=${() => set('schedule')(v)}>${t}</button>`)}
         </div>
-        ${f.schedule === 'once'
+        ${f.schedule === 'webhook' && html`<div class="flex flex-col gap-1.5">
+          <span class="text-xs text-muted">Events</span>
+          <input class=${inputCls} aria-label="Events" value=${f.events} onInput=${(e) => set('events')(e.target.value)} placeholder="pull_request.opened, workflow_run.completed" />
+          <span class="text-xs text-faint">Leave empty to take every event. Use event or event.action — for example pull_request.opened, workflow_run.completed, payment_intent.succeeded.</span>
+          <span class="text-xs text-faint">NusaShell listens on this machine. A service on the internet reaches the webhook through a tunnel or reverse proxy pointed at this server.</span>
+        </div>`}
+        ${f.schedule !== 'webhook' && (f.schedule === 'once'
           ? html`<${DateTimeField} class="w-56" label="Run at" value=${f.runAt} onChange=${set('runAt')} />`
           : html`<div class="flex flex-wrap items-center gap-2">
               <${Select} label="Repeat" class="w-44" value=${f.preset} onChange=${set('preset')} options=${[
@@ -336,7 +398,7 @@ function AutomationDialog({ auto: a, zone: serverZone, onClose, onSaved }) {
               ${['daily', 'weekdays', 'weekly', 'monthly'].includes(f.preset) && html`<span class="flex items-center gap-2 whitespace-nowrap">at <${TimeField} label="Time" value=${f.time} onChange=${set('time')} /></span>`}
               ${f.preset === 'custom' && html`<input class=${cx(inputCls, 'w-44 font-mono')} aria-label="Cron expression" value=${f.cron} onInput=${(e) => set('cron')(e.target.value)} placeholder="0 9 * * 1-5" />`}
             </div>
-            <span class="text-xs text-faint">${f.preset === 'custom' ? 'minute · hour · day of month · month · day of week' : html`Cron <code class="font-mono">${cron}</code>`}. A run missed while the server was off happens once when it is back.</span>`}
+            <span class="text-xs text-faint">${f.preset === 'custom' ? 'minute · hour · day of month · month · day of week' : html`Cron <code class="font-mono">${cron}</code>`}. A run missed while the server was off happens once when it is back.</span>`)}
         <label class="flex items-center gap-2 text-xs text-muted whitespace-nowrap">Time zone
           <input class=${cx(inputCls, 'max-w-56 h-7 text-xs')} value=${f.zone} onInput=${(e) => set('zone')(e.target.value)} placeholder="Asia/Jakarta" /></label>
       </div>

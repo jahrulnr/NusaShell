@@ -1,6 +1,9 @@
 package valueobject
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestCronScheduleRefusesBadInput(t *testing.T) {
 	for _, c := range []struct{ expr, zone string }{
@@ -19,3 +22,28 @@ func TestCronScheduleRefusesBadInput(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWebhookScheduleNeverFiresOnAClock(t *testing.T) {
+	if _, err := NewWebhookSchedule(""); err == nil {
+		t.Fatal("an empty zone must be refused")
+	}
+	if _, err := NewWebhookSchedule("Mars/Olympus"); err == nil {
+		t.Fatal("an unknown zone must be refused")
+	}
+	s, err := NewWebhookSchedule("Asia/Jakarta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Kind() != ScheduleWebhook || s.Zone() != "Asia/Jakarta" {
+		t.Fatalf("schedule = %+v", s)
+	}
+	if next := s.Next(timeNow()); !next.IsZero() {
+		t.Fatalf("a webhook has no clock firing, got %v", next)
+	}
+	again, err := NewWebhookSchedule("Asia/Jakarta")
+	if err != nil || !s.Same(again) {
+		t.Fatalf("same webhook schedule: %v %v", again, err)
+	}
+}
+
+func timeNow() time.Time { return time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC) }

@@ -7,6 +7,7 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
+	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -44,6 +45,12 @@ type conversationDTO struct {
 	// not infer a kind from agentId. AgentID is that kind's identifier.
 	Runtime enum.Runtime `json:"runtime"`
 	AgentID string       `json:"agentId,omitempty"`
+	// Studio is the media kind a studio room generates. Options are the
+	// capability-checked generation options and params the call-owned request
+	// fields; both use the same wire shapes the send contract accepts.
+	Studio        string              `json:"studio,omitempty"`
+	StudioOptions *mediacodec.Options `json:"studioOptions,omitempty"`
+	StudioParams  *mediacodec.Params  `json:"studioParams,omitempty"`
 	// BindingStatus is always the server's verdict on the stored binding.
 	// BindingFallback is the optional same-kind role preview, never a rebinding.
 	BindingStatus   enum.BindingStatus                  `json:"bindingStatus"`
@@ -159,6 +166,7 @@ type pendingDTO struct {
 	AgentID    string `json:"agentId,omitempty"`
 	ModelID    string `json:"modelId,omitempty"`
 	ProviderID string `json:"providerId,omitempty"`
+	Studio     string `json:"studio,omitempty"`
 	Effort     string `json:"effort,omitempty"`
 	Upstream   string `json:"upstream,omitempty"`
 	PersonaID  string `json:"personaId,omitempty"`
@@ -187,10 +195,15 @@ func toPending(sel drepo.PendingSelection) *pendingDTO {
 	}
 	if sel.Binding != nil {
 		out.Runtime = sel.Binding.Kind().String()
-		if sel.Binding.Kind().UsesProviderRoute() {
+		switch sel.Binding.Kind() {
+		case enum.RuntimeHarness:
 			out.ProviderID = sel.Binding.ProviderID()
 			out.ModelID = sel.Binding.ModelID()
-		} else {
+		case enum.RuntimeStudio:
+			out.ProviderID = sel.Binding.ProviderID()
+			out.ModelID = sel.Binding.ModelID()
+			out.Studio = sel.Binding.Studio().String()
+		case enum.RuntimeAgent:
 			out.AgentID = sel.Binding.AgentID()
 			out.ModelID = sel.Binding.AgentModel()
 		}
@@ -235,6 +248,9 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		SidekickID:      i.SidekickID,
 		Runtime:         i.Kind(),
 		AgentID:         i.AgentID,
+		Studio:          i.Studio.String(),
+		StudioOptions:   mediacodec.EncodeOptions(i.StudioOptions),
+		StudioParams:    mediacodec.EncodeParams(i.StudioParams),
 		BindingStatus:   i.BindingStatus,
 		BindingFallback: i.BindingFallback,
 		ProjectID:       i.ProjectID,

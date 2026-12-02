@@ -106,6 +106,15 @@ type SendOptions struct {
 	// Agent binds a new room to a configured external agent instead of a
 	// provider. "" keeps the room's runtime.
 	Agent string
+	// Studio opens a new room as a direct image, video, or speech generation
+	// room. An existing room ignores it.
+	Studio enum.ModelType
+	// StudioOptions replaces the room's capability-checked generation options
+	// for this send; nil keeps the room's current set.
+	StudioOptions *valueobject.MediaOptions
+	// StudioParams replaces the room's call-owned generation fields for this
+	// send; nil keeps the room's current set.
+	StudioParams *valueobject.StudioParams
 	// Persona is the persona a new room starts on; "" = the default one. An
 	// existing room switches through its own metadata.
 	Persona string
@@ -331,6 +340,21 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		driver, err := d.environment(conv)
 		if err != nil {
 			return err
+		}
+		if fresh && j.Opts.Studio != "" {
+			if err := conv.SetStudio(j.Opts.Studio); err != nil {
+				return apperror.New(400, "invalid studio room", err)
+			}
+		}
+		if j.Opts.StudioOptions != nil && conv.Studio() != "" {
+			if err := conv.SetStudioOptions(*j.Opts.StudioOptions); err != nil {
+				return apperror.New(400, "invalid studio options", err)
+			}
+		}
+		if j.Opts.StudioParams != nil && conv.Studio() != "" {
+			if err := conv.SetStudioParams(*j.Opts.StudioParams); err != nil {
+				return apperror.New(400, "invalid studio params", err)
+			}
 		}
 		// The picker names either an agent or a provider; naming one
 		// moves the room onto that runtime, naming neither keeps it.
