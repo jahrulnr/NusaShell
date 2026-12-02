@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The playrole skill reaches beyond engineering teams.** Five new role files: *researcher* (when to research, what to check per kind of question, source tiers, stated confidence), *business analyst* (market, pricing, financial model, go-to-market, proposals; every figure labeled given, sourced, or assumed), *content operations* (content model, editorial workflow, calendar, audit, SEO for a CMS or content team), *demo and tutorial* (run the product first, then script it, per platform: web, desktop, mobile, CLI, API), and *general purpose* (a map from request kind to the role checklist worth borrowing, for work that fits no role). The content creator file now says who it works for — writer only, inside a content team, or ghostwriting for the owner.
+- **The playrole references are split by domain.** Role files live under `references/engineering/`, `project/`, `content/`, `research/`, and `business/`. `SKILL.md` shrinks to what every role shares — taking a role, spending tokens, asking and defaults, initiative, severity — and the team protocol (board, decision rights, messaging, handoffs) moves to `references/team.md`, read only when other threads are involved. Rules that only one domain needs (engineering's ready gates, routing paths, and sources of truth; content's publish rule) sit in that domain's `README.md`, so a new domain is a folder and one index row.
+- **A role can be played alone.** The skill states that without teammates there is no board or messaging: read the role file, deliver a file, and ask the owner where a role file says to ask a teammate. The session prompts now point to the skill for a specialist's checklist, not only for an assigned team role.
+
 ## [0.1.6] - 2026-12-02
 
 ### Added

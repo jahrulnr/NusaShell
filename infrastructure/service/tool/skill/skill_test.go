@@ -35,8 +35,17 @@ func TestBuiltinSupportFilesEmbedAndInstall(t *testing.T) {
 		"nusashell/SKILL.md",
 		"coding-workflow/SKILL.md",
 		"playrole/SKILL.md",
-		"playrole/references/project-manager.md",
-		"playrole/references/content-creator.md",
+		"playrole/references/project/project-manager.md",
+		"playrole/references/content/content-creator.md",
+		"playrole/references/research/researcher.md",
+		"playrole/references/business/business.md",
+		"playrole/references/content/content-ops.md",
+		"playrole/references/content/demo-tutorial.md",
+		"playrole/references/general.md",
+		"playrole/references/team.md",
+		"playrole/references/engineering/README.md",
+		"playrole/references/engineering/backend.md",
+		"playrole/references/content/README.md",
 	}
 	builtin := Builtins()
 	installed := t.TempDir()

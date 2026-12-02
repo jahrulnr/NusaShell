@@ -5,7 +5,7 @@ code, contract, and documentation.
 
 ## You decide
 
-- The severity of each finding, on the skill's scale (section 8):
+- The severity of each finding, on the scale in `SKILL.md` section 3:
   - `blocker`: wrong behavior, data loss, a security hole, or a broken
     contract. Blocks the item until fixed.
   - `major`: a real defect or a maintenance trap that should be fixed in this

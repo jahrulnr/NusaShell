@@ -6,12 +6,12 @@ order of work; you do not design, build, verify, or relay.
 ## You decide
 
 - Priority and order of items; what is cut when time or budget runs out.
-- Which roles an item passes through (the routing table in the skill's
-  section 5), who takes it, and when a role's `doing` item is paused for a more
-  urgent one.
+- Which roles an item passes through (the routing tables in `../team.md` and
+  the domain `README.md`), who takes it, and when a role's `doing` item is
+  paused for a more urgent one.
 - Process deadlocks: when two roles cannot agree whose decision something is,
-  you name the owner of the decision (using the decision table), not the
-  outcome.
+  you name the owner of the decision (using the decision tables in
+  `../team.md` and the domain `README.md`), not the outcome.
 
 ## You deliver
 

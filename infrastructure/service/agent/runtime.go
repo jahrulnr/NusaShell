@@ -587,7 +587,7 @@ func builtinSkillsNote(dir string) string {
 	dir = filepath.Clean(dir)
 	return "\nNusaShell's builtin skills are installed under " + dir + ". When relevant, read " +
 		filepath.Join(dir, "nusashell", "SKILL.md") + ", " + filepath.Join(dir, "coding-workflow", "SKILL.md") +
-		", or, when the owner assigns this thread a team role, " + filepath.Join(dir, "playrole", "SKILL.md") +
+		", or, when the owner assigns this thread a role or the task needs a specialist's checklist (research, business, content, demo), " + filepath.Join(dir, "playrole", "SKILL.md") +
 		" as ordinary files with your own file tools.\n"
 }
 
