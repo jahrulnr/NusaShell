@@ -95,6 +95,9 @@ func TestFetchGitDefaultRefSHAAndSubdir(t *testing.T) {
 	if revision != first {
 		t.Fatalf("sha revision = %q want %q", revision, first)
 	}
+	if body, _ := os.ReadFile(filepath.Join(dir, "root.txt")); string(body) != "root" {
+		t.Fatalf("sha root = %q", body)
+	}
 
 	dir, revision, cleanup, err = f.Fetch(context.Background(), valueobject.PluginSource{Kind: enum.PluginSourceGit, URL: url, Subdir: "plug"})
 	if err != nil {
