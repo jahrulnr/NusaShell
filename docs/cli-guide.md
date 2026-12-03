@@ -482,8 +482,10 @@ The config file holds tunables — never credentials — under these sections:
 | `skills.improvement` | `"off"`/`"observe"`/`"suggest"` | `"suggest"` | Mode for the finished-turn loop only (D-37): `off` neither observes nor proposes; `observe` logs one `skill_observe` line per eligible finished turn that shows a signal; `suggest` (the default) may propose. Skills admin routes and the Skills page stay up in every mode — choosing `off` does not hide them. Projected and writable through `GET`/`PATCH /api/settings`; an illegal value is `400` naming the key. Read at startup, so a PATCH or `config set` needs a restart before the hooks change. See [Skill improvement](skills.md) |
 | `skills.catalog_max_bytes` | int | `32768` | the skill catalog's byte budget; read at startup and used only in `suggest`. A draft or an accept that would take the catalog over it is refused. Must be positive |
 | `websearch.enabled` | `"on"`/`"off"` | `"on"` | offer `web_search` and `web_fetch` to models; read live |
-| `websearch.backend` | string | `"auto"` | who serves searches: `auto` (the thread's provider when it has web search, else the metasearch), `searchwire` (always the metasearch), `provider` (the provider in `websearch.provider`) |
+| `websearch.backend` | string | `"auto"` | who serves searches: `auto` (the thread's provider when it has web search, else the metasearch), `searchwire` (always the metasearch), `provider` (the provider in `websearch.provider`), `acp` (the agent in `websearch.agent`; fetch stays on the metasearch) |
 | `websearch.provider` / `websearch.model` | string | `""` | the provider for `backend: provider`, and the model it searches through (OpenCode needs one) |
+| `websearch.agent` | string | `""` | configured agent for `backend: acp` |
+| `websearch.agent_options` | array | `[]` | ordered session picks over the agent defaults, for example `[{"id":"model","value":"…"},{"id":"reasoning_effort","value":"high"}]` |
 | `websearch.limit` | int | `0` | results per search, at most 50; `0` is the library's 10 |
 | `websearch.timeout` | duration | `"0s"` | per-source timeout, `1s`–`2m`; `0s` is the library's 10 s |
 | `websearch.max_response_bytes` | int | `0` | page text a fetch keeps; `0` is 20000 |
@@ -599,6 +601,77 @@ nusashell skill proposal dismiss <id> --reason TEXT [--workspace PATH]
 skill. `proposal show` prints the whole file accept would write; `accept`
 sends that digest (a create may pass `--level user|agent`; a patch omits
 it). See [Skill improvement](skills.md).
+
+## Managing plugins: `nusashell plugin`
+
+NusaShell installs plugin packages written for Claude Code, Codex, Cursor,
+or the vendor-neutral Agent Plugins layout. The reader checks
+`.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`,
+`.cursor-plugin/plugin.json`, then a root `plugin.json`; a package with no
+manifest is read as a bare default layout. Enabled plugins contribute their
+skills and MCP servers. Their command files are folded into the skill
+catalog too, so a command appears as `<plugin>:<command>` in the `/` menu
+and through the skill tools without a separate dispatch path.
+
+```sh
+nusashell plugin marketplace add <dir|git-url> [--ref R] [--path subdir]
+nusashell plugin marketplace list
+nusashell plugin marketplace show <name>
+nusashell plugin marketplace refresh <name>
+nusashell plugin marketplace remove <name>
+nusashell plugin install <dir|git-url> [--ref R] [--sha S] [--path subdir]
+nusashell plugin install <name>@<marketplace>
+nusashell plugin list
+nusashell plugin show <name@direct>
+nusashell plugin config <name@direct>
+nusashell plugin config <name@direct> KEY=VALUE … [--unset KEY]…
+nusashell plugin enable <name@direct> [--yes]
+nusashell plugin disable <name@direct>
+nusashell plugin update <name@direct>
+nusashell plugin uninstall <name@direct> [--keep-data]
+```
+
+An existing directory is installed as a path source; anything else is
+treated as a git URL (`https://`, `ssh://`, `git@…`, or `file://`). Direct
+installs use the marketplace `direct`, so a plugin named `demo` is addressed
+as `demo@direct`. New installs are disabled. `enable` prints each stdio MCP
+command the plugin declares and asks before enabling on a terminal; use
+`--yes` in scripts. Installed files are cached under
+`<storage.dir>/plugins/cache`; persistent plugin data lives under
+`<storage.dir>/plugins/data` and survives `uninstall --keep-data`.
+
+
+Marketplaces are fetched catalogs in the Claude, Codex, or Cursor marketplace
+formats. `marketplace add` accepts a local directory or a git URL, caches the
+catalog under `<storage.dir>/plugins/marketplaces/<name>`, and refreshes it
+when the same source is added again. `show` lists each entry and whether it is
+installable; npm, archive, command, unknown, escaping, and marketplace-blocked
+entries stay visible with their reason. `remove` is refused while any plugin
+installed from that marketplace remains installed.
+
+`plugin install <name>@<marketplace>` resolves an entry from a known
+marketplace. Relative plugin paths in a git marketplace install from the
+marketplace repository at the marketplace's revision/ref and subdirectory. A
+git URL that is not a marketplace-qualified id still follows the direct-install
+behavior. `plugin update` uses the plugin's stored source; if a marketplace
+moves a plugin to another source, refresh the marketplace, uninstall the plugin,
+and install the entry again to pick up the move.
+
+Claude `userConfig` declarations are configured with `plugin config`.
+Non-sensitive values are stored in the plugin row; sensitive values are
+stored only in the secret store and are never printed in the table or JSON
+value field. For a sensitive key, `KEY=-` reads the value from stdin —
+without echo when stdin is a terminal — so the secret need not sit in shell
+history. A required key with no value or default refuses `enable` until it
+is set.
+
+Plugin text and launches can use `${CLAUDE_PLUGIN_ROOT}`,
+`${PLUGIN_ROOT}`, `${CURSOR_PLUGIN_ROOT}`, `${CLAUDE_PLUGIN_DATA}`,
+`${PLUGIN_DATA}`, and `${user_config.KEY}`. Stdio plugin processes also
+receive those root/data variables plus `CLAUDE_PLUGIN_OPTION_<KEY>` for
+each effective user-config value. Sensitive `${user_config.KEY}` values
+expand for MCP launches but never expand into skill or command text — the
+text sees an empty value there.
 
 ## The threads' browser: `nusashell browser`
 
@@ -916,9 +989,14 @@ delete or shutdown reaps them); `tty:true` upgrades the backend to a real
 pseudo-terminal (Linux) for programs that probe `isatty` — password
 prompts reading `/dev/tty`, REPLs. One-shot `exec` stays the right tool
 for commands that just run to completion.
-`serve install` pins the installer's login `PATH` (plus `~/.local/bin`,
-`~/bin`, `~/go/bin`) into the service unit, so the daemon — and every
-command `exec` spawns — sees the same toolchain your shell does.
+On Linux, `serve install` deliberately does not copy the installer's shell
+`PATH` into the service unit; the daemon receives the service manager's normal
+environment instead of a frozen snapshot. Agent detection, agent launch, and
+ACP `terminal/create` reconstruct the login `PATH` when they need it from
+`environment.d`, standard user/system bin directories, the active nvm Node,
+and the service environment as one additional source. On Windows the service
+registration still carries a PATH because the Task Scheduler environment is
+the process-only input to the registry merge.
 `/help` says it plainly: *exec is
 unsandboxed — review command activity.* Watch the `exec <tool>` phase in
 the status line.

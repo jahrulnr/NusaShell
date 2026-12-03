@@ -2309,6 +2309,275 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /api/plugins:
+    get:
+      operationId: listPlugins
+      tags: [plugins]
+      summary: List installed plugins
+      responses:
+        "200":
+          description: Every installed plugin.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Plugin" } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "500": { $ref: "#/components/responses/Internal" }
+    post:
+      operationId: installPlugin
+      tags: [plugins]
+      summary: Install a plugin directly or from a marketplace entry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PluginInstallBody" }
+      responses:
+        "201":
+          description: The installed plugin.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Plugin" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugins/{pluginId}:
+    parameters:
+      - { name: pluginId, in: path, required: true, schema: { type: string, minLength: 1 }, description: "URL-escaped name@marketplace." }
+    get:
+      operationId: getPlugin
+      tags: [plugins]
+      summary: Get one installed plugin
+      responses:
+        "200":
+          description: The plugin.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Plugin" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+    delete:
+      operationId: uninstallPlugin
+      tags: [plugins]
+      summary: Uninstall a plugin
+      parameters:
+        - { name: keepData, in: query, schema: { type: boolean, default: false }, description: Keep the plugin's persistent data directory when true. }
+      responses:
+        "204": { description: Uninstalled. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugins/{pluginId}/enable:
+    parameters:
+      - { name: pluginId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: enablePlugin
+      tags: [plugins]
+      summary: Enable a plugin
+      responses:
+        "200":
+          description: The enabled plugin and the stdio MCP commands it may run.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PluginEnableResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugins/{pluginId}/disable:
+    parameters:
+      - { name: pluginId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: disablePlugin
+      tags: [plugins]
+      summary: Disable a plugin
+      responses:
+        "200":
+          description: The disabled plugin.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Plugin" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugins/{pluginId}/update:
+    parameters:
+      - { name: pluginId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: updatePlugin
+      tags: [plugins]
+      summary: Re-fetch and update a plugin from its stored source
+      responses:
+        "200":
+          description: The updated plugin and whether no change was needed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [view, upToDate]
+                properties:
+                  view: { $ref: "#/components/schemas/Plugin" }
+                  upToDate: { type: boolean }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugins/{pluginId}/config:
+    parameters:
+      - { name: pluginId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    patch:
+      operationId: configurePlugin
+      tags: [plugins]
+      summary: Set or unset plugin user configuration
+      description: Sensitive values are accepted for storage in the secret store but are never returned; their config rows carry only `set`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PluginConfigBody" }
+      responses:
+        "200":
+          description: The plugin after configuration.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Plugin" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugin-marketplaces:
+    get:
+      operationId: listPluginMarketplaces
+      tags: [plugins]
+      summary: List plugin marketplaces
+      responses:
+        "200":
+          description: Every marketplace.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/PluginMarketplace" } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "500": { $ref: "#/components/responses/Internal" }
+    post:
+      operationId: addPluginMarketplace
+      tags: [plugins]
+      summary: Add or refresh a plugin marketplace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source]
+              properties:
+                source: { $ref: "#/components/schemas/PluginSource" }
+      responses:
+        "201":
+          description: The added or refreshed marketplace.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PluginMarketplace" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugin-marketplaces/{marketplaceName}:
+    parameters:
+      - { name: marketplaceName, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: getPluginMarketplace
+      tags: [plugins]
+      summary: Get one plugin marketplace and its entries
+      responses:
+        "200":
+          description: The marketplace.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PluginMarketplace" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+    delete:
+      operationId: removePluginMarketplace
+      tags: [plugins]
+      summary: Remove a plugin marketplace
+      responses:
+        "204": { description: Removed. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugin-marketplaces/{marketplaceName}/refresh:
+    parameters:
+      - { name: marketplaceName, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: refreshPluginMarketplace
+      tags: [plugins]
+      summary: Refresh a plugin marketplace from its source
+      responses:
+        "200":
+          description: The refreshed marketplace.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PluginMarketplace" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/mcp-runtime:
+    get:
+      operationId: getMcpRuntime
+      tags: [mcp]
+      summary: Get live MCP runtime connection state
+      description: Covers every server loaded into the model runtime, including plugin-contributed servers. Management routes under `/api/mcp-servers` remain limited to the owner's own servers.
+      responses:
+        "200":
+          description: Connection state by server name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      required: [connected, tools]
+                      properties:
+                        connected: { type: boolean }
+                        tools: { type: integer, minimum: 0 }
+                        error: { type: string }
+              example:
+                data:
+                  playwright_playwright: { connected: true, tools: 25 }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "500": { $ref: "#/components/responses/Internal" }
+
   /api/mcp-servers:
     get:
       operationId: listMcpServers
@@ -4296,6 +4565,33 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
+  /api/skills/{skillName}:
+    parameters:
+      - { name: skillName, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: readSkill
+      tags: [skills]
+      summary: Read one skill or plugin command body
+      description: Returns the expanded catalog body. Plugin command and skill text is read-only, and sensitive plugin user-config values expand to empty in this body.
+      responses:
+        "200":
+          description: The expanded body.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [name, body]
+                    properties:
+                      name: { type: string }
+                      body: { type: string }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+
   /api/skills/{name}/level:
     post:
       operationId: moveSkillLevel
@@ -4631,7 +4927,7 @@ paths:
       operationId: getWebSearch
       tags: [websearch]
       summary: Web search settings
-      description: Effective settings. Key values never leave; a keyed source reports where its key lives. Reading starts no agent and no paid probe.
+      description: Effective settings. Key values never leave; a keyed source reports where its key lives. Reading starts no agent.
       responses:
         "200":
           description: The settings.
@@ -4646,13 +4942,12 @@ paths:
       description: |
         One change of keys relative to `websearch.`. Values are JSON. All
         land or none do. A key is `enabled`, `backend`, `provider`,
-        `model`, `agent`, `agent_model`, `limit`, `timeout`,
+        `model`, `agent`, `agent_options`, `limit`, `timeout`,
         `max_response_bytes`, `max_raw_bytes`, `user_agent`, `brave.enabled`,
         `serper.enabled`, `tavily.enabled`, `github.enabled`, or
         `github.search_issues`. `backend=acp` requires a non-empty `agent`
         in the resulting configuration. Setting `agent` to an unknown
-        configured id is `400`; changing `agent` or `agent_model` invalidates
-        the probe gate for the new selection.
+        configured id is `400` before anything is written.
       requestBody:
         required: true
         content:
@@ -4722,13 +5017,10 @@ paths:
       summary: Run one search or fetch
       description: |
         Runs the real tool. A failed call is an answer (`error` in the
-        body), not an HTTP error. When `backend=acp` and `tool=search`, this
-        is the only probe trigger: it is owner-triggered, synchronous, and may
-        incur one real agent turn. Every such test is a fresh probe, even after
-        an earlier pass, and tests the worker directly without substituting the
-        Searchwire fallback. An empty query or URL, or an unknown tool,
-        is `400`. A tool that is not available, a hard-ineligible ACP worker,
-        or an already-running probe is `409`.
+        body), not an HTTP error. With `backend=acp` and `tool=search`, the
+        test runs the configured agent path like a production search,
+        including its Searchwire fallback. An empty query or URL, or an
+        unknown tool, is `400`. A tool that is not available is `409`.
       requestBody:
         required: true
         content:
@@ -4757,9 +5049,6 @@ paths:
                   text: { type: string }
                   error: { type: string }
                   durationMs: { type: integer, format: int64 }
-                  probe:
-                    $ref: "#/components/schemas/WebSearchAgentProbe"
-                    description: Present after an ACP search probe attempt.
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "409": { $ref: "#/components/responses/Conflict" }
@@ -4858,12 +5147,131 @@ components:
       description: Place the call in this folder, before any thread exists.
 
   schemas:
+    PluginSource:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [path, git] }
+        path: { type: string, description: Absolute package or marketplace directory for a path source. }
+        url: { type: string, description: Git URL for a git source. }
+        ref: { type: string }
+        sha: { type: string }
+        subdir: { type: string, description: Repository-relative package subdirectory. }
+    PluginInstallBody:
+      type: object
+      description: Either `{source}` for a direct install or `{marketplace, name}` for a marketplace entry.
+      properties:
+        source: { $ref: "#/components/schemas/PluginSource" }
+        marketplace: { type: string }
+        name: { type: string }
+    PluginConfigBody:
+      type: object
+      properties:
+        set:
+          type: object
+          additionalProperties: { type: string }
+        unset:
+          type: array
+          items: { type: string }
+    PluginConfigRow:
+      type: object
+      required: [key, type, sensitive, required, set]
+      properties:
+        key: { type: string }
+        title: { type: string }
+        description: { type: string }
+        type: { type: string, enum: [string, number, boolean, directory, file] }
+        sensitive: { type: boolean }
+        required: { type: boolean }
+        set: { type: boolean }
+        value: { type: string, description: Present only for non-sensitive stored values. }
+        default: { type: string, description: Manifest default for non-sensitive keys. }
+        missing: { type: boolean, description: Required and neither stored nor defaulted, as decided by the server. }
+    PluginMcpServer:
+      type: object
+      required: [name, runtimeName, type]
+      properties:
+        name: { type: string, description: Manifest server name. }
+        runtimeName: { type: string, description: Sanitized runtime name to join with `/api/mcp-runtime`. }
+        type: { type: string }
+        command: { type: string }
+        args: { type: array, items: { type: string } }
+        url: { type: string }
+    PluginComponents:
+      type: object
+      properties:
+        skills: { type: array, items: { type: string } }
+        commands: { type: array, items: { type: string } }
+        agents: { type: array, items: { type: string } }
+        hooks: { type: array, items: { type: string } }
+        userConfig: { type: array, items: { type: string } }
+        unsupported: { type: array, items: { type: string } }
+        mcpServers: { type: array, items: { $ref: "#/components/schemas/PluginMcpServer" } }
+    Plugin:
+      type: object
+      required: [id, name, marketplace, version, format, source, enabled, components, installedAt, updatedAt]
+      properties:
+        id: { type: string, description: "name@marketplace" }
+        name: { type: string }
+        marketplace: { type: string }
+        version: { type: string }
+        format: { type: string, enum: [claude, codex, cursor, agent-plugins, bare] }
+        description: { type: string }
+        source: { $ref: "#/components/schemas/PluginSource" }
+        enabled: { type: boolean }
+        problem: { type: string }
+        components: { $ref: "#/components/schemas/PluginComponents" }
+        config: { type: array, items: { $ref: "#/components/schemas/PluginConfigRow" } }
+        installedAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    PluginEnableResult:
+      type: object
+      required: [view, mcpCommands]
+      properties:
+        view: { $ref: "#/components/schemas/Plugin" }
+        mcpCommands:
+          type: array
+          items:
+            type: object
+            required: [name, command]
+            properties:
+              name: { type: string }
+              command: { type: string }
+              args: { type: array, items: { type: string } }
+    PluginMarketplaceEntry:
+      type: object
+      required: [name, source, installable, installed, enabled]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        version: { type: string }
+        category: { type: string }
+        source: { $ref: "#/components/schemas/PluginSource" }
+        installable: { type: boolean }
+        reason: { type: string }
+        installed: { type: boolean }
+        installedVersion: { type: string }
+        enabled: { type: boolean }
+    PluginMarketplace:
+      type: object
+      required: [name, source, entries, addedAt, updatedAt]
+      properties:
+        name: { type: string }
+        source: { $ref: "#/components/schemas/PluginSource" }
+        revision: { type: string }
+        problem: { type: string }
+        entries: { type: array, items: { $ref: "#/components/schemas/PluginMarketplaceEntry" } }
+        addedAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
     SkillRow:
       type: object
       required: [name, description, source, path, digest, level, tracked, changed, changedCause, pending, pendingStale]
       properties:
         name:
           type: string
+        command:
+          type: boolean
+          description: True when this catalog row is a plugin command folded into the skill catalog.
         description:
           type: string
         source:
@@ -7271,48 +7679,12 @@ components:
         recalledAt: { type: string, format: date-time }
         recalls: { type: integer }
         archivedAt: { type: string, format: date-time }
-    WebSearchAgentProbe:
-      type: object
-      required: [state, agent, agentModel]
-      properties:
-        state:
-          type: string
-          enum: [unknown, running, passed, failed]
-          description: Process-local gate state for the current worker selection. Restart, a changed selection or launch definition, or a worker process restart returns it to `unknown`.
-        agent:
-          type: string
-          description: Selected dedicated worker agent id; empty when unconfigured.
-        agentModel:
-          type: string
-          description: Selected agent model id; empty means the agent default.
-        checkedAt:
-          type: string
-          format: date-time
-          description: When the latest completed probe finished.
-        reason:
-          type: string
-          description: Bounded display-safe failure or unavailability reason.
-        durationMs:
-          type: integer
-          format: int64
-          minimum: 0
-        cleanup:
-          type: string
-          enum: [verified, failed]
-          description: Session cleanup result for the latest completed probe. A production-call cleanup failure also moves the gate to `failed`.
     WebSearchAgentOption:
       type: object
-      required: [id, name, eligibility]
+      required: [id, name]
       properties:
         id: { type: string }
         name: { type: string }
-        eligibility:
-          type: string
-          enum: [eligible, unknown, ineligible]
-          description: Catalog-evidence preflight only. `eligible` means session close or delete plus a `mode` option offering `read-only`, `readonly`, `ask`, or `plan` is visible; `unknown` means evidence is absent; `ineligible` means current evidence misses a hard gate. The probe remains the deciding check.
-        reason:
-          type: string
-          description: Bounded display-safe explanation when eligibility is not `eligible`.
     WebSearchACPBackendAgent:
       type: object
       required: [id]
@@ -7321,34 +7693,17 @@ components:
         model: { type: string }
     WebSearchACPResult:
       type: object
-      required: [title, url, snippet, sources]
+      required: [title, url, sources]
       properties:
         title: { type: string }
         url:
           type: string
           pattern: "^https?://"
-        snippet: { type: string }
         sources:
           type: array
           minItems: 1
           items: { type: string }
           description: Includes `acp:<agent-id>` for the worker that produced the citation.
-        score:
-          type: number
-          description: Present only when the worker supplied a numeric ordering score; the harness does not invent one.
-    WebSearchACPUsage:
-      type: object
-      minProperties: 1
-      properties:
-        used: { type: integer, format: int64 }
-        size: { type: integer, format: int64 }
-        cost:
-          type: object
-          required: [amount, currency]
-          properties:
-            amount: { type: number }
-            currency: { type: string }
-      description: Usage fields copied only when reported by the agent; absent usage is unknown, never zero.
     WebSearchACPGroundedOutput:
       type: object
       required: [query, resultType, answer, results, backend, backendAgent]
@@ -7368,10 +7723,9 @@ components:
           type: string
           enum: [acp]
         backendAgent: { $ref: "#/components/schemas/WebSearchACPBackendAgent" }
-        agentUsage: { $ref: "#/components/schemas/WebSearchACPUsage" }
     WebSearchStatus:
       type: object
-      required: [enabled, backend, provider, model, agent, agentModel, agentProbe, limit, timeout, maxResponseBytes, maxRawBytes, userAgent, searchIssues, sources, defaults, providers, agents]
+      required: [enabled, backend, provider, model, agent, agentOptions, limit, timeout, maxResponseBytes, maxRawBytes, userAgent, searchIssues, sources, defaults, providers, agents]
       properties:
         enabled: { type: boolean }
         backend: { type: string, enum: [auto, searchwire, provider, acp] }
@@ -7381,14 +7735,18 @@ components:
         agent:
           type: string
           description: Dedicated ACP search worker agent id; empty when unconfigured.
-        agentModel:
-          type: string
-          description: Optional agent model id; empty means the agent default.
+        agentOptions:
+          type: array
+          description: Ordered session-option picks applied over the agent defaults; the model is the pick with id `model`.
+          items:
+            type: object
+            required: [id, value]
+            properties:
+              id: { type: string }
+              value: { type: string }
         agentProblem:
           type: string
           description: Bounded display-safe reason the selected ACP worker cannot currently serve.
-        agentProbe:
-          $ref: "#/components/schemas/WebSearchAgentProbe"
         limit: { type: integer }
         timeout: { type: string }
         maxResponseBytes: { type: integer, format: int64 }

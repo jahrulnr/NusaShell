@@ -319,6 +319,16 @@ Full schemas, typed errors, and examples live in
 | `GET /api/conversations/{id}/recordings/{rec}/summary` · `…/events?after=&limit=&types=` | A recording's summary (plain text, written when it stops) and its timeline page `{ events, next, done }`. |
 | `DELETE /api/browser/logins/{id}` | Removes a saved login and its password. `204`. |
 | `DELETE /api/conversations/{id}/browser` | Ends the thread's browser session. `204`, also when none ran. |
+| `GET /api/mcp-runtime` | The model runtime's live MCP connection state for every loaded server, owner-configured and plugin-contributed: `{ "data": { "<serverName>": { "connected": bool, "tools": number, "error"?: string } } }`. This is runtime status only; management remains owner-only under `/api/mcp-servers`. |
+| `GET /api/plugins` · `GET /api/plugins/{id}` | Installed plugins. List answers `{ "data": [plugin…] }`; one plugin answers the plugin projection: identity `name@marketplace`, manifest inventory, source, state, config rows, and MCP declarations with `runtimeName` for joining `/api/mcp-runtime`. Sensitive config values never appear — sensitive rows carry only `set`. Non-sensitive rows may carry `default`; `missing` is the server-owned required-key verdict. |
+| `POST /api/plugins` | Body either `{source}` for a direct install or `{marketplace, name}` for a marketplace entry. `201` with the plugin. |
+| `POST /api/plugins/{id}/enable` · `POST /api/plugins/{id}/disable` | Enable or disable. Enable answers `{view, mcpCommands}`; missing required config or a hydration problem is `409`. |
+| `POST /api/plugins/{id}/update` | Re-fetch the stored source and answer `{view, upToDate}`. A source that now names another plugin is `409`. |
+| `PATCH /api/plugins/{id}/config` | Body `{set:{key:value}, unset:[key]}`; answers the plugin. Values are validated against the manifest. Sensitive values enter only the secret store and never response bodies. |
+| `DELETE /api/plugins/{id}?keepData=` | Uninstall (`204`); `keepData=true` preserves the persistent data directory. |
+| `GET /api/plugin-marketplaces` · `GET /api/plugin-marketplaces/{name}` | Marketplace catalogs. List answers `{data:[marketplace…]}`; one marketplace answers its entries with resolved sources, installability/reason, and installed/enabled join state. |
+| `POST /api/plugin-marketplaces` | Body `{source}`; add a marketplace, or refresh it when the same name is added from the same source. `201`. A same-named marketplace from another source is `409`. |
+| `POST /api/plugin-marketplaces/{name}/refresh` · `DELETE /api/plugin-marketplaces/{name}` | Refresh the catalog or remove it (`204`). Removal is `409` while plugins installed from it remain installed. |
 | `GET /api/mcp-servers` · `GET /api/mcp-servers/{id}` | The owner's MCP servers — `{ "data": [server…] }`: `id`, `name`, `transport` (`stdio`, `http`, `sse`), `command`, `args`, `env` (names only), `url`, `headers` (names only), `enabled`, `status` (`{connected, tools, error?}`, the model runtime's connection, enabled servers only), `createdAt`, `updatedAt`. Values of variables and headers never cross. |
 | `POST /api/mcp-servers` | Body `{name, transport, command, args, env, url, headers, enabled}`; `env` and `headers` are `[{name, value}]`. A name is 1-32 of `a-z0-9_-` and not `conversation` or `browser`; stdio needs a command, http and sse an http(s) URL (`400`); a taken name is `409`. `201`. |
 | `PUT /api/mcp-servers/{id}` | Full edit with the same body plus `updatedAt` (required); a server saved since is `409`. A variable or header sent with an empty value keeps its stored value; one left out is removed. |
@@ -346,11 +356,11 @@ Full schemas, typed errors, and examples live in
 | `PATCH /api/settings` | One write of one or more leaves — body `{values: {key: value}}`. |
 | `GET /api/memories?scope=&type=&status=&q=&offset=&limit=` | One page of memories, newest first, or most relevant first with `q`. `scope` is `global`, `project:<id>`, or `room:<id>` (empty is every scope). `type` is `user`, `feedback`, `project`, or `reference`. `status` is `active`, `stale`, or `archived`; empty is the live ones (`active` and `stale`). `offset` ≥ 0, `limit` 1–200 (50). `{ data: [memory…], page: { offset, limit, total, hasMore } }`. A memory is `id`, `scope`, `type`, `name`, `description`, `body`, `source` (`owner`, `agent`, or `consolidation`), `origin`, `status`, `reason`, `freshness` (`fresh`, `aging`, or `stale`), `createdAt`, `updatedAt`, `verifiedAt`, `recalledAt`, `recalls`, `archivedAt`. An unknown scope, type, or status is `400`. |
 | `PUT /api/memories/{id}` | Rewrites `type`, `description`, and `body`. Name and scope stay; a body `name` or `scope` is not applied. `200` with the memory. An unknown type, or text that looks like a credential, is `400`; a missing id is `404`. |
-| `GET /api/websearch` | Web search settings, effective values included. Key values never leave. `{ enabled, backend, provider, model, providerProblem?, agent, agentModel, agentProblem?, agentProbe, limit, timeout, maxResponseBytes, maxRawBytes, userAgent, searchIssues, sources, defaults, providers, agents }`. A keyed source (`brave`, `serper`, `tavily`, `github`) reports `keyState` (`unset`, `env`, `vaulted`, or `missing`); `startpage` and `wikipedia` are always on. Reading starts no agent and no paid probe. |
-| `PATCH /api/websearch` | One change of behavior keys relative to `websearch.` — `enabled`, `backend`, `provider`, `model`, `agent`, `agent_model`, `limit`, `timeout`, `max_response_bytes`, `max_raw_bytes`, `user_agent`, `brave.enabled`, `serper.enabled`, `tavily.enabled`, `github.enabled`, `github.search_issues` — values as JSON. All land or none do. Answers the same status. An empty body, or a key that cannot be set here, is `400`. Changing `agent` or `agent_model` invalidates the probe gate for the new worker selection. |
+| `GET /api/websearch` | Web search settings, effective values included. Key values never leave. `{ enabled, backend, provider, model, providerProblem?, agent, agentOptions, agentProblem?, limit, timeout, maxResponseBytes, maxRawBytes, userAgent, searchIssues, sources, defaults, providers, agents }`. `agentOptions` is the ordered `[{id,value}]` pick list over the search agent's defaults; `agents` is `[{id,name}]`. A keyed source (`brave`, `serper`, `tavily`, `github`) reports `keyState` (`unset`, `env`, `vaulted`, or `missing`); `startpage` and `wikipedia` are always on. Reading starts no agent. |
+| `PATCH /api/websearch` | One change of behavior keys relative to `websearch.` — `enabled`, `backend`, `provider`, `model`, `agent`, `agent_options`, `limit`, `timeout`, `max_response_bytes`, `max_raw_bytes`, `user_agent`, `brave.enabled`, `serper.enabled`, `tavily.enabled`, `github.enabled`, `github.search_issues` — values as JSON. All land or none do. Answers the same status. An empty body, or a key that cannot be set here, is `400`. A non-empty unknown `agent` is `400` before anything is written. |
 | `PUT /api/websearch/keys/{source}` | Stores a keyed source's key: body `{value}`. An `env:NAME` reference is kept as given; any other value goes in the vault and the config points at it. A source that does nothing without a key is turned on. Answers the status. An unknown source is `404`; an empty value, or a `secret:` reference, is `400`; no vault and a raw key is `409`. |
 | `DELETE /api/websearch/keys/{source}` | Forgets a keyed source's key: the reference leaves the config and a vaulted value leaves the vault. Answers the status. An unknown source is `404`. |
-| `POST /api/websearch/test` | Runs one real search or fetch: body `{tool, query, limit, url, maxBytes}` — `tool` is `search` or `fetch`. `200 { output?, text?, error?, durationMs, probe? }`; a failed call is an answer, not an error. When `backend=acp` and `tool=search`, this is the only probe trigger and may start one paid agent turn; `probe` reports the resulting gate. An empty query or URL, or an unknown tool, is `400`; a tool that is not available, a hard-ineligible ACP worker, or an already-running probe is `409`. |
+| `POST /api/websearch/test` | Runs one real search or fetch: body `{tool, query, limit, url, maxBytes}` — `tool` is `search` or `fetch`. `200 { output?, text?, error?, durationMs }`; a failed call is an answer, not an error. With `backend=acp` and `tool=search` the test runs the configured agent path like a production search, including its Searchwire fallback. An empty query or URL, or an unknown tool, is `400`; a tool that is not available is `409`. |
 | `GET /api/tools?conversationId=<id>` | Registered tool catalog for that room: `name`, `description`, `parameters`, `enabled`, `permission`. Without `conversationId`, uses the local starting catalog. Returns `404` when no tool catalog is wired. |
 | `GET /api/fs/browse?path=` | Directory-only listing for the workspace picker — `{ "path", "parent", "roots": [{"name","path"}], "entries": [{"name","path","hidden"}], "truncated"?: true }`. Empty `path` defaults to the owner's home; `parent` ascends toward the filesystem root and `roots` jumps to `/` (or present drive letters on Windows). `path` must be absolute (`400`); missing directories are `404`, unreadable `403`. Listings cap at 1000 directories (`truncated: true` when more remain). |
 | `GET /api/fs/list?path=` | One directory's folders and files for the Files pane — `{ path, parent, dirs: [{name, path}], files: [{name, path, size}], truncated? }`, sorted by name without case. Same path rules as `/api/fs/browse`. |
@@ -359,7 +369,8 @@ Full schemas, typed errors, and examples live in
 | `POST /api/update/check` | Forces a fresh release lookup and answers the same picture. |
 | `POST /api/update/install` | Starts the in-app install of the latest release as one background job: download, verify against `SHA256SUMS`, stage beside the binary, replace it, restart. Answers `202` with the first progress state. Only one install runs at a time; refusals are `409` (see the error model). |
 | `GET /api/update/install` | Progress of the current or most recent install: `{ state, phase, version, bytesDone, bytesTotal, restart, error }`. `state` is `idle`, `running`, `succeeded`, or `failed`; `succeeded` means the restart is queued, and the new version answers once it is up. |
-| `GET /api/skills?workspace=` | The Skills page — `{ data: [row…], diagnostics, pending, pendingStale }`. Each row carries `level` (who may change the skill now: `user` unless the row describes the file on disk), `changed`, `changedCause`, and `digest`, the whole file to send back on a move or a delete. Reading writes nothing. Always mounted (D-37); mode does not hide this route. |
+| `GET /api/skills?workspace=` | The Skills page — `{ data: [row…], diagnostics, pending, pendingStale }`. Each row carries `command` when it is a plugin command, `level` (who may change the skill now: `user` unless the row describes the file on disk), `changed`, `changedCause`, and `digest`, the whole file to send back on a move or a delete. Reading writes nothing. Always mounted (D-37); mode does not hide this route. |
+| `GET /api/skills/{name}?workspace=` | One skill or plugin command's expanded body — `{ "data": { name, body } }`. Plugin entries are read-only; sensitive user-config values expand to empty in this text. |
 | `POST /api/skills/{name}/level?workspace=` | Body `{level, digest}`: the owner hands a learned skill to the loop (`agent`) or takes it back (`user`); `digest` is the file the page showed. `204`; `400` for a builtin or an owner file; `404` when the skill is no longer live or has no ownership row; `409` when the file or the row moved since. The skill file is never written. |
 | `DELETE /api/skills/{name}?workspace=` | Body `{digest}`: removes one **learned** skill. Deletes `<storage.dir>/skills/<name>/SKILL.md` (and its empty parent dir), removes the ownership row, and retires every still-pending proposal for that name with a `superseded:` cause so they leave the waiting queue. Decided history rows stay. `digest` is the live file bytes the page showed — it must match the file on disk now. An ownership row that moved (for example a level change) does **not** block delete; that row's digest is only the CAS token for level moves. `204`; `400` when the name is a builtin or an owner-authored file (detail names which); `404` when the name is unknown or has no ownership row; `409` only when the file bytes changed since the page read them (before any write). A hand-edited learned skill stays deletable after the page re-reads (new digest). |
 | `GET /api/skill-proposals?workspace=` | Pending proposals — `{ data: [proposal…] }`, each with `open` and `staleCause` (empty while open). The list does not carry the file body. Reading writes nothing. |
@@ -494,7 +505,7 @@ process starts, so a PATCH stores the value and the running hooks keep
 the previous mode until restart. The response to `PATCH` does not imply
 the running process has already applied the value.
 
-### Web search ACP probe backend
+### Web search ACP agent backend
 
 `websearch.backend` admits `auto`, `searchwire`, `provider`, and `acp`.
 `acp` is explicit only: `auto` never resolves to it, and no model, agent,
@@ -505,129 +516,56 @@ slash command, or tool name can select it implicitly.
 | `auto` | Existing provider-native resolution, otherwise Searchwire. Never ACP. | Existing provider-native resolution, otherwise Searchwire. Never ACP. |
 | `searchwire` | Searchwire. | Searchwire. |
 | `provider` | The configured provider when native search is available; otherwise Searchwire fallback with `backendFallback`. | The configured provider only when it has a native fetch surface; otherwise Searchwire. |
-| `acp` | The probe-gated dedicated ACP worker; failure or an unpassed gate uses Searchwire with `backendFallback`. | Always Searchwire. This is the designed split, not a fallback, so no `backendFallback` is added merely because `backend` is `acp`. |
+| `acp` | The configured ACP agent; failure or zero citations uses Searchwire with `backendFallback` beginning `acp failed: `. | Always Searchwire. This is the designed split, not a fallback, so no `backendFallback` is added merely because `backend` is `acp`. |
 
-#### Worker selection and probe gate
+#### Agent selection and session constraint
 
-`websearch.agent` names the dedicated configured agent that may act as the
-search worker. `websearch.agent_model` is an optional agent model id; empty
-uses the agent's current/default model. Both keys are dormant unless
-`backend` is `acp`. `backend=acp` requires a non-empty `agent` after the
-same all-or-none config validation as the other keys. `agent` may be empty
-only while the backend is not `acp`; setting it to an unknown configured id
-is `400`.
+`websearch.agent` names the configured agent. `websearch.agent_options` is an
+ordered `[{id,value}]` list over that agent's defaults; the model is the pick
+with id `model`, and effort, mode, and other agent-specific options are
+ordinary picks. `backend=acp` requires a non-empty `agent`. Setting `agent` to
+an unknown configured id is `400` before any part of the settings write lands.
 
-`GET /api/websearch` adds:
-
-- `agent` and `agentModel` — the stored worker selection;
-- `agentProblem` — a bounded display-safe reason the selected worker cannot
-  currently serve, omitted when there is none;
-- `agentProbe` — `{ state, agent, agentModel, checkedAt?, reason?,
-  durationMs?, cleanup? }`;
-- `agents` — configured agents projected as `{ id, name, eligibility,
-  reason? }`.
-
-`agentProbe.state` is `unknown`, `running`, `passed`, or `failed`. Probe
-state is process-local evidence, not persisted configuration: restart,
-a changed worker selection, a changed agent launch definition, or a worker
-process restart makes the current selection `unknown` again. `checkedAt` and
-`durationMs` describe the latest completed probe. `reason` is bounded and
-display-safe. `cleanup` is `verified` or `failed` on a completed probe;
-a normal search whose cleanup fails also moves the gate to `failed` until
-the owner probes again.
-
-`agents[].eligibility` is a read-only preflight hint, not a capability
-claim: `eligible` means current catalog evidence shows either a session
-close or delete capability and a harness-recognized read-only-like mode;
-`unknown` means the evidence is absent; `ineligible` means current evidence
-positively misses one of those gates. In this slice a recognized mode is a
-session option with id `mode` whose offered values include one of
-`read-only`, `readonly`, `ask`, or `plan` (case-insensitive). When several
-are offered, the worker prefers them in that order. The probe remains the
-deciding check. The status read never initializes an agent to compute this
-projection.
-
-#### Probe trigger and pass criteria
-
-`POST /api/websearch/test` with `tool=search` while `backend=acp` is the
-only probe trigger. It is owner-triggered, synchronous, and may incur one
-real agent turn. Every such test is a fresh probe, including after an earlier
-pass. The probe tests the worker directly and never substitutes the Searchwire
-fallback: a worker failure is the probe result. A hard misconfiguration
-(no/unknown agent, a worker already running, or evidence that the worker
-cannot close or delete sessions) is `409` and starts no model. Once the
-worker starts, probe failure is the existing `200` test answer with `error`,
-because the tool ran and failed; the response
-also carries the updated `probe` object.
-
-A probe passes only when all of these hold:
-
-1. the worker opens a fresh ACP session in an empty scratch working directory
-   with zero MCP servers and no extra folders;
-2. the dedicated ACP client offers no filesystem or terminal capability to
-   the agent;
-3. a harness-recognized read-only-like session mode is applied;
-4. every permission and elicitation request is declined;
-5. every reported tool call has ACP kind `search`, `fetch`, or `think`;
-   a missing kind, `other`, `read`, `edit`, `delete`, `move`, `execute`, or
-   `switch_mode` fails the probe because tool names are opaque metadata;
-6. the final answer is exactly one JSON object shaped as
-   `{ "answer": string, "results": [{ "title": string, "url": string,
-   "snippet": string, "score"?: number }] }` — no Markdown fence or prose —
-   with 1..requested-limit results; unknown JSON keys are ignored and never
-   reach the normalized document;
-7. the session is cancelled when needed and then discarded through
-   `session/delete` when available, otherwise `session/close`.
-
-There is no automatic paid retry. One probe or production search runs at a
-time for the configured worker. A concurrent production call does not queue
-hidden paid work; it uses Searchwire with a worker-busy fallback note. A
-concurrent probe request is `409`.
+Each search opens a fresh session in the empty dedicated
+`<storage>/websearch` directory, with zero MCP servers, no extra folders, the
+websearch-agent instructions instead of normal session guidance, and no owner
+profile. Without an owner `mode` pick, the runtime offered mode is changed to
+the first case-insensitive match of `read-only`, `readonly`, `ask`, then
+`plan`; the owner's mode pick wins. Approvals allow only read/search/fetch/
+think regardless of the agent's stored policy, elicitations are declined, and
+the session is always discarded afterwards.
 
 #### Grounded output and fallback
 
-An ACP success is explicitly not raw metasearch output. The search document
-is:
+An ACP success is explicitly not raw metasearch output:
 
 ```json
 {
   "query": "owner query",
   "resultType": "grounded_answer",
-  "answer": "synthesized answer from the agent",
+  "answer": "Markdown answer from the agent",
   "results": [
     {
-      "title": "result title",
+      "title": "citation title",
       "url": "https://example.test/",
-      "snippet": "evidence excerpt",
       "sources": ["acp:<agent-id>"]
     }
   ],
   "backend": "acp",
-  "backendAgent": { "id": "<agent-id>", "model": "<resolved model when known>" }
+  "backendAgent": { "id": "<agent-id>", "model": "<model when reported>" }
 }
 ```
 
-`resultType` is required and must be `grounded_answer`. `backend` is `acp`;
-`backendAgent.id` names the actual worker; `backendAgent.model` is omitted
-when the resolved model is unknown. `results` contains only absolute
-`http`/`https` citations that survived validation. `score` is omitted unless
-the worker supplies a numeric ordering score — the harness does not invent
-one. Optional `agentUsage` may carry only usage fields the agent reported
-(`used`, `size`, `cost`); absent usage is unknown, never zero.
+Citations are Markdown links extracted from the answer in order, deduplicated
+by URL, restricted to parseable absolute `http`/`https` URLs with a host, and
+capped at the requested limit. `backendAgent.model` is omitted when the agent
+reports none. The harness invents no snippet, score, usage, or probe state.
 
-Invalid JSON, zero usable citations, a non-HTTP(S) citation, missing session
-cleanup, timeout/cancellation, an approval request, or tool activity outside
-the allowed `search`/`fetch`/`think` kinds fails the ACP attempt. Production
-`web_search` then returns the
-Searchwire document with `backend: "searchwire"` and a bounded
-`backendFallback` string that distinguishes `acp skipped` (gate unavailable)
-from `acp failed` (the worker was attempted). Normal Searchwire output,
-budgeting, middle truncation, and conversation-owned spill behavior are
-unchanged.
-
-`web_fetch` has no ACP contract in this slice. It keeps the Searchwire page
-fields (`statusCode`, headers, extracted text, links, `llmsTxt`, truncation,
-and spill metadata) and never reports `backend: "acp"`.
+Agent startup/turn failure or zero usable citations returns the Searchwire
+document with `backend: "searchwire"` and bounded `backendFallback` beginning
+`acp failed: `. Cancellation returns the cancellation instead of falling
+back. `web_fetch` keeps the Searchwire page fields and never reports
+`backend: "acp"`.
 
 ### Prompt cache
 
