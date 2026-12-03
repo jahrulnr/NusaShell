@@ -62,6 +62,10 @@ type AgentPrompt struct {
 	// Persona is the room's persona as the model reads it; "" adds nothing.
 	// The runtime tells the session again only when it changes.
 	Persona string
+	// Instructions, when set, replace NusaShell's standing session guidance
+	// for a one-off task outside any thread (a web search): the session reads
+	// these instead, and is sent no owner profile.
+	Instructions string
 	// MCPServers are the tool servers the agent gets in this room's
 	// session.
 	MCPServers []MCPServer
