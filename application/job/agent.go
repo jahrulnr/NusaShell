@@ -219,7 +219,7 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 				return d.writeThreadTranscript(tctx, conv, inputID)
 			}
 		}
-		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ExtraFolders: extra, MCPServers: servers, Options: agentOptions(agent, picks), Elicit: elicit, OnStarted: started, Origin: origin}, emit, approve)
+		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin}, emit, approve)
 		stopLive()
 		steering.Wait()
 		if err != nil && modelNotOffered(err) {
@@ -467,22 +467,6 @@ func joinedInput(entries []steeringEntry) (entity.Message, error) {
 		nextIn.Chat = entries[0].input.Chat
 	}
 	return entity.NewUserMessage(nextIn)
-}
-
-// agentOptions are the session options a turn applies, in order: the
-// agent's defaults first, each pick (the room's, or a fusion side's) replacing
-// a default at its own position or appending when the agent defaults do not
-// name it.
-func agentOptions(agent *aggregate.Agent, picks valueobject.ConfigSelections) valueobject.ConfigSelections {
-	options := slices.Clone(agent.Defaults())
-	for _, pick := range picks {
-		if i := slices.IndexFunc(options, func(s valueobject.ConfigSelection) bool { return s.ID == pick.ID }); i >= 0 {
-			options[i].Value = pick.Value
-		} else {
-			options = append(options, pick)
-		}
-	}
-	return options
 }
 
 // retireAgentSession removes the agent-side session a room no longer uses:
