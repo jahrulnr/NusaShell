@@ -8,6 +8,7 @@ import { toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, Select, Spinner, Toggle } from './ui.js';
+import { DefaultOptions } from './agent-options.js';
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full disabled:opacity-60';
 const card = 'rounded-xl border border-line bg-panel';
@@ -16,6 +17,7 @@ const BACKENDS = [
   { value: 'auto', text: 'Automatic', hint: 'A thread on a provider with its own web search uses it; every other thread uses the built-in metasearch.' },
   { value: 'searchwire', text: 'Built-in metasearch', hint: 'Every thread searches through the sources below, whatever provider it runs on.' },
   { value: 'provider', text: 'One provider', hint: 'Every thread searches through the provider you pick, if it has web search; otherwise the metasearch.' },
+  { value: 'acp', text: 'An agent', hint: 'Every thread asks the agent you pick to search with its own web tools and answer with a cited summary. Reading pages stays on the built-in metasearch, which also answers when the agent fails.' },
 ];
 
 const KEY_STATE = {
@@ -118,6 +120,12 @@ function Backend({ d, busy, change }) {
       change('backend', { backend: 'provider', provider: first });
       return;
     }
+    if (v === 'acp') {
+      const first = d.agent || d.agents[0]?.id;
+      if (!first) { toast('Add an agent first — Settings → Agents.', 'error'); return; }
+      change('backend', { backend: 'acp', agent: first });
+      return;
+    }
     change('backend', { backend: v });
   };
 
@@ -145,7 +153,23 @@ function Backend({ d, busy, change }) {
       </label>
       ${d.providerProblem && html`<p class="sm:col-span-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="shrink-0 mt-px" />${d.providerProblem}</p>`}
     </div>`}
-    ${d.backend !== 'provider' && html`<p class="text-xs text-faint">
+    ${d.backend === 'acp' && html`<div class=${cx(card, 'p-4 flex flex-col gap-3')}>
+      ${d.agents.length === 0 ? html`<p class="text-xs text-faint">No agents yet — add one in Settings → Agents.</p>` : html`
+        <label class="block max-w-sm">
+          <span class="block text-xs text-muted mb-1">Agent</span>
+          <${Select} label="Agent" value=${d.agent} search=${d.agents.length > 8}
+            onChange=${(v) => change('backend', { agent: v, agent_options: [] })}
+            options=${d.agents.map((a) => ({ value: a.id, text: a.name || a.id }))} />
+        </label>
+        <div>
+          <span class="block text-xs text-muted mb-1">Model and options</span>
+          <${DefaultOptions} key=${d.agent} id=${d.agent} value=${d.agentOptions} action="Choose model and options"
+            onChange=${(list) => change('agentOptions', { agent_options: list })} />
+        </div>`}
+      ${d.agentProblem && html`<p class="text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="shrink-0 mt-px" />${d.agentProblem}</p>`}
+      <p class="text-xs text-faint">Unset options use the agent's own defaults. Without a mode pick, searches run in the agent's read-only mode when it offers one (read-only, ask, or plan). Each search opens a fresh session that is deleted afterwards, and the agent may only read, search, and fetch.</p>
+    </div>`}
+    ${d.backend !== 'provider' && d.backend !== 'acp' && html`<p class="text-xs text-faint">
       ${native.length
         ? html`With web search of their own: ${native.map((p, i) => html`${i ? ', ' : ''}<span class="text-muted">${p.id}</span>`)}.`
         : 'None of your providers has web search of its own (OpenCode does, and so does a provider set to OmniRoute or 9router in Settings → Providers).'}

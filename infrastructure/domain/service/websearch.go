@@ -16,6 +16,9 @@ const (
 	WebBackendSearchwire WebBackend = "searchwire"
 	// WebBackendProvider uses one chosen provider for every thread.
 	WebBackendProvider WebBackend = "provider"
+	// WebBackendACP asks the agent Settings → Web search names to search with
+	// its own web tools; web_fetch stays on the metasearch.
+	WebBackendACP WebBackend = "acp"
 )
 
 // WebSearchSettings are the live web tool settings with credentials
@@ -52,4 +55,17 @@ type WebSearchGitHub struct {
 // every call, so a change in Settings applies at once.
 type WebSearchConfigurer interface {
 	WebSearchSettings(ctx context.Context) (WebSearchSettings, error)
+}
+
+// WebAgentSearcher runs one web search on the agent the acp backend names,
+// in a session opened for that search and discarded after it.
+type WebAgentSearcher interface {
+	AgentWebSearch(ctx context.Context, query string, limit int) (WebAgentAnswer, error)
+}
+
+// WebAgentAnswer is the agent's final answer to one search.
+type WebAgentAnswer struct {
+	AgentID string
+	Model   string // the model that answered; "" when the agent reports none
+	Text    string // Markdown, ending in a Sources list
 }

@@ -53,7 +53,8 @@ type Tool struct {
 	off        valueobject.ToolSchema // the same schema, disabled
 	outputs    drepo.ToolOutput       // conversation-owned spill store; may be nil
 	settings   service.WebSearchConfigurer
-	httpClient *http.Client // test seam; nil uses the default client
+	agents     service.WebAgentSearcher
+	httpClient *http.Client // injected transport; nil uses the default client
 
 	// fixed runs a given definition instead of one built from settings —
 	// New's tools, which wrap a definition the caller made.
@@ -80,7 +81,13 @@ type Tool struct {
 // settings source runs on the library's defaults. Names advertised to
 // models are prefixed "web_" (web_search, web_fetch, …) so they read as
 // web capabilities rather than generic verbs.
-func Tools(outputs drepo.ToolOutput, settings service.WebSearchConfigurer, names ...string) ([]service.Tool, error) {
+func Tools(outputs drepo.ToolOutput, settings service.WebSearchConfigurer, agents service.WebAgentSearcher, names ...string) ([]service.Tool, error) {
+	return toolsWithHTTPClient(outputs, settings, agents, nil, names...)
+}
+
+// toolsWithHTTPClient is the constructor's transport-injection seam: unit
+// tests keep searchwire off the network while production passes nil.
+func toolsWithHTTPClient(outputs drepo.ToolOutput, settings service.WebSearchConfigurer, agents service.WebAgentSearcher, client *http.Client, names ...string) ([]service.Tool, error) {
 	want := make(map[string]bool, len(names))
 	for _, name := range names {
 		want[strings.ToLower(strings.TrimSpace(name))] = true
@@ -95,6 +102,8 @@ func Tools(outputs drepo.ToolOutput, settings service.WebSearchConfigurer, names
 			return nil, err
 		}
 		tool.settings = settings
+		tool.agents = agents
+		tool.httpClient = client
 		tools = append(tools, tool)
 	}
 	return tools, nil
@@ -161,11 +170,15 @@ func (t *Tool) run(ctx context.Context, st service.WebSearchSettings, args json.
 	}
 	// Backend and provider do not shape the searcher; leave them out of
 	// the comparison so switching backends keeps the connections.
+	cfg := searcherConfig(st)
+	if t.httpClient != nil {
+		cfg.HTTPClient = t.httpClient
+	}
 	key := st
 	key.Enabled, key.Backend, key.Provider = false, "", service.WebProvider{}
 	t.searcherMu.Lock()
 	if t.searcher == nil || t.searcherFor != key {
-		t.searcher = searchwire.New(searcherConfig(st))
+		t.searcher = searchwire.New(cfg)
 		t.searcherFor = key
 	}
 	searcher := t.searcher
@@ -220,10 +233,37 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 	case service.WebBackendSearchwire:
 	case service.WebBackendProvider:
 		p, ok = st.Provider, st.Provider.Endpoint != ""
+	case service.WebBackendACP:
+		// acp searches through the configured agent alone; it never borrows
+		// the thread's provider, and fetch stays on the metasearch.
 	default:
 		p, ok = service.WebProviderFrom(ctx)
 	}
 	var fallbackNote string
+	if st.Backend == service.WebBackendACP && t.name == searchwire.ToolSearch && t.agents != nil && t.fixed == nil {
+		var input struct {
+			Query string `json:"query"`
+			Limit int    `json:"limit"`
+		}
+		if err := json.Unmarshal(args, &input); err != nil {
+			return service.ToolResult{}, err
+		}
+		answer, agentErr := t.agents.AgentWebSearch(ctx, input.Query, input.Limit)
+		if err := ctx.Err(); err != nil {
+			return service.ToolResult{}, err
+		}
+		var citations []acpCitation
+		if agentErr == nil {
+			citations = acpCitations(answer.Text, input.Limit)
+			if len(citations) == 0 {
+				agentErr = errors.New("the agent cited no web page")
+			}
+		}
+		if agentErr == nil {
+			return t.result(ctx, call, acpSearchDoc(input.Query, answer, citations), "acp", "")
+		}
+		fallbackNote = "acp failed: " + boundedErrorText(agentErr)
+	}
 	if ok && p.Endpoint != "" {
 		var (
 			out     json.RawMessage

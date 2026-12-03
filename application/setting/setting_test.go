@@ -43,6 +43,18 @@ func TestSetCustomToolPaths(t *testing.T) {
 	}
 }
 
+func TestSetWebSearchAgentOptionsArray(t *testing.T) {
+	app, _ := newApp(t)
+	raw, err := app.Set("websearch.agent_options", `[{"id":"model","value":"x"}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Validate(raw)
+	if err != nil || len(cfg.WebSearch.AgentOptions) != 1 || cfg.WebSearch.AgentOptions[0].ID != "model" || cfg.WebSearch.AgentOptions[0].Value != "x" {
+		t.Fatalf("agent_options=%+v err=%v", cfg.WebSearch.AgentOptions, err)
+	}
+}
+
 func TestUnsetExplainsNonSectionValue(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, []byte(`{"storage":123}`), 0o644); err != nil {

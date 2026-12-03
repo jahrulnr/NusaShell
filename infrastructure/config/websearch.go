@@ -19,10 +19,16 @@ type WebSearchConfig struct {
 	// provider when it has a native web surface (OmniRoute, OpenCode) and
 	// the built-in metasearch otherwise; "searchwire" always uses the
 	// metasearch; "provider" uses Provider (and Model) for every thread,
-	// falling back to the metasearch when it fails.
+	// falling back to the metasearch when it fails; "acp" asks the agent
+	// Agent names to search with its own web tools while web_fetch stays
+	// on the metasearch.
 	Backend  string `json:"backend" default:"auto"`
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
+	// Agent names the agent the acp backend asks; AgentOptions are its session
+	// picks for searches (model, effort, mode, …), over the agent's defaults.
+	Agent        string                 `json:"agent"`
+	AgentOptions []WebSearchAgentOption `json:"agent_options"`
 	// Limit is the default result count; a call may ask for another.
 	Limit            int      `json:"limit"`
 	Timeout          Duration `json:"timeout"`
@@ -34,6 +40,12 @@ type WebSearchConfig struct {
 	Serper WebSearchSource `json:"serper"`
 	Tavily WebSearchSource `json:"tavily"`
 	GitHub WebSearchGitHub `json:"github"`
+}
+
+// WebSearchAgentOption is one session-option pick for the search agent.
+type WebSearchAgentOption struct {
+	ID    string `json:"id"`
+	Value string `json:"value"`
 }
 
 // WebSearchSource is one search source: on or off, and where its key lives.
@@ -81,6 +93,7 @@ func (c *WebSearchConfig) Normalize() {
 	}
 	c.Provider = strings.TrimSpace(c.Provider)
 	c.Model = strings.TrimSpace(c.Model)
+	c.Agent = strings.TrimSpace(c.Agent)
 	c.UserAgent = strings.TrimSpace(c.UserAgent)
 }
 
@@ -101,8 +114,22 @@ func (c WebSearchConfig) validate() error {
 		if c.Provider == "" {
 			return fmt.Errorf("websearch.backend provider needs websearch.provider")
 		}
+	case "acp":
+		if c.Agent == "" {
+			return fmt.Errorf("websearch.backend acp needs websearch.agent")
+		}
 	default:
-		return fmt.Errorf("websearch.backend must be auto, searchwire, or provider, got %q", c.Backend)
+		return fmt.Errorf("websearch.backend must be auto, searchwire, provider, or acp, got %q", c.Backend)
+	}
+	seenOptions := map[string]bool{}
+	for _, opt := range c.AgentOptions {
+		if strings.TrimSpace(opt.ID) == "" || len(opt.ID) > 128 || opt.Value == "" || len(opt.Value) > 256 {
+			return fmt.Errorf("websearch.agent_options has an invalid option %q", opt.ID)
+		}
+		if seenOptions[opt.ID] {
+			return fmt.Errorf("websearch.agent_options option %q is picked twice", opt.ID)
+		}
+		seenOptions[opt.ID] = true
 	}
 	if c.Limit < 0 || c.Limit > WebSearchLimitMax {
 		return fmt.Errorf("websearch.limit must be 0 (default) to %d, got %d", WebSearchLimitMax, c.Limit)

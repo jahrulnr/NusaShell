@@ -88,7 +88,7 @@ func TestExecuteSurfacesRunErrorAsToolError(t *testing.T) {
 }
 
 func TestToolsFiltersNamedCapabilities(t *testing.T) {
-	tools, err := Tools(nil, nil, searchwire.ToolSearch, searchwire.ToolFetch)
+	tools, err := Tools(nil, nil, nil, searchwire.ToolSearch, searchwire.ToolFetch)
 	if err != nil {
 		t.Fatal(err)
 	}

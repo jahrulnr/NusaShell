@@ -16,6 +16,21 @@ This document covers what each adapter does on the wire and on disk, verified
 against the current tree. For the port contracts and the domain model they
 normalize into, see [./domain-model.md](./domain-model.md).
 
+## Plugins
+
+Plugin support follows the same adapter direction. Domain value objects and
+aggregates define package ids, sources, manifests, user configuration, and
+marketplace entries. `infrastructure/repository/plugin` owns manifest and
+marketplace-file reading, atomic cache copies, SQL rows, and hydration health.
+`infrastructure/service/plugin` is the outbound fetcher: it materializes path
+and git sources without owning install policy. `application/plugin` sequences
+fetch → read → store → save, marketplace lifecycle, enable/config/uninstall,
+and projects enabled plugins into two sibling ports: skill scan roots for the
+skill repository and contributed MCP servers for `application/mcp`. Delivery
+is thin: the CLI and `infrastructure/delivery/http/plugin` parse owner input
+and render application projections; secrets stay in the secret store and never
+enter plugin, marketplace, skill, or MCP-management responses.
+
 ## Wire styles
 
 `enum.Style` (`infrastructure/domain/enum/style.go`) names four API paradigms:
@@ -696,7 +711,13 @@ ungrounded answer off as a search. OpenCode has no fetch API, so
 `web_fetch` always stays on searchwire — as does `web_search` when the
 bound `Model` is absent.
 
-Every document carries a `backend` field (`omniroute`/`opencode`/
+With `backend=acp`, `web_search` instead asks the configured agent for one
+fresh constrained session and normalizes its cited Markdown answer as
+`resultType: "grounded_answer"` with `backend: "acp"`; failure or zero
+citations falls back to searchwire with an `acp failed:` note, while
+`web_fetch` always remains searchwire.
+
+Every document carries a `backend` field (`omniroute`/`opencode`/`acp`/
 `searchwire`) plus a bounded `backendFallback` note when the preferred
 backend failed. Provider kinds with only model-mediated *answer* surfaces
 (OpenRouter/OpenAI) resolve to searchwire directly: no intermediary model

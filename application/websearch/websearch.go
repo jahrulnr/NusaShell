@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +25,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
 // cacheFor bounds how stale resolved settings may be after an edit made
@@ -70,6 +73,11 @@ type App struct {
 	// search and fetch are the real tools, for Test. They read their
 	// settings from this app, so they arrive after it is built.
 	search, fetch dservice.Tool
+	// agents, agentRuntime, and agentWorkspace serve the acp backend. They
+	// bind late because the runtime is composed after the web tools.
+	agents         drepo.Agent
+	agentRuntime   dservice.AgentRuntime
+	agentWorkspace string
 
 	mu       sync.Mutex
 	cached   dservice.WebSearchSettings
@@ -85,10 +93,135 @@ func New(d Deps) *App {
 }
 
 var _ dservice.WebSearchConfigurer = (*App)(nil)
+var _ dservice.WebAgentSearcher = (*App)(nil)
 
 // UseTools hands over the web tools Test runs. Call it once, before
 // serving.
 func (a *App) UseTools(search, fetch dservice.Tool) { a.search, a.fetch = search, fetch }
+
+// UseAgents hands over the agent store and runtime the acp backend searches
+// through, plus the throwaway workspace their sessions open in. Call it once,
+// before serving.
+func (a *App) UseAgents(agents drepo.Agent, runtime dservice.AgentRuntime, workspace string) {
+	a.agents, a.agentRuntime, a.agentWorkspace = agents, runtime, workspace
+}
+
+// AgentWebSearch runs one search on the configured agent in a session opened
+// for it and discarded before the call returns. The session is outside every
+// thread: it carries only the web-research instructions, never the owner
+// profile, thread history, MCP servers, or edit/execute permission.
+func (a *App) AgentWebSearch(ctx context.Context, query string, limit int) (dservice.WebAgentAnswer, error) {
+	c, err := a.d.Config()
+	if err != nil {
+		return dservice.WebAgentAnswer{}, err
+	}
+	if c.Agent == "" {
+		return dservice.WebAgentAnswer{}, apperror.New(409, "no search agent is chosen — Settings → Web search", nil)
+	}
+	if a.agents == nil || a.agentRuntime == nil {
+		return dservice.WebAgentAnswer{}, apperror.New(503, "agent runtime unavailable", nil)
+	}
+	agent, err := a.agents.Load(ctx, c.Agent)
+	if err != nil {
+		return dservice.WebAgentAnswer{}, err
+	}
+	if limit <= 0 {
+		if c.Limit > 0 {
+			limit = c.Limit
+		} else {
+			limit = a.d.Defaults.Limit
+		}
+	}
+	limit = min(limit, config.WebSearchLimitMax)
+
+	conv, err := aggregate.NewConversation("")
+	if err != nil {
+		return dservice.WebAgentAnswer{}, err
+	}
+	defer func() {
+		if conv.AgentSession() != "" {
+			a.agentRuntime.Discard(context.WithoutCancel(ctx), agent, conv.ID(), conv.AgentSession())
+		}
+		// The runtime keeps each session's slash-command report on disk,
+		// keyed by conversation; a search's report would outlive it.
+		a.agentRuntime.DeleteCommands(context.WithoutCancel(ctx), conv.ID())
+	}()
+
+	picks := make(valueobject.ConfigSelections, 0, len(c.AgentOptions))
+	for _, opt := range c.AgentOptions {
+		picks = append(picks, valueobject.ConfigSelection{ID: opt.ID, Value: opt.Value})
+	}
+	options := agent.SessionOptions(picks)
+	if _, picked := picks.Value("mode"); !picked {
+		offered, _, _, err := a.agentRuntime.Options(ctx, agent, conv.ID())
+		if err != nil {
+			a.d.Log.Debug("websearch: the agent's session options could not be read; using its configured mode", "agent", agent.ID(), "err", err)
+		} else {
+			for _, opt := range offered {
+				if opt.ID != "mode" {
+					continue
+				}
+				for _, want := range []string{"read-only", "readonly", "ask", "plan"} {
+					matched := ""
+					for _, choice := range opt.Choices {
+						if strings.EqualFold(choice.Value, want) {
+							matched = choice.Value
+							break
+						}
+					}
+					if matched == "" {
+						continue
+					}
+					if i := slices.IndexFunc(options, func(pick valueobject.ConfigSelection) bool { return pick.ID == "mode" }); i >= 0 {
+						options[i].Value = matched
+					} else {
+						options = append(options, valueobject.ConfigSelection{ID: "mode", Value: matched})
+					}
+					break
+				}
+				break
+			}
+		}
+	}
+
+	text := strings.NewReplacer("{{query}}", query, "{{limit}}", strconv.Itoa(limit)).Replace(prompt.UserPrompt("websearch-agent"))
+	input, err := entity.NewMessage(enum.RoleUser, text)
+	if err != nil {
+		return dservice.WebAgentAnswer{}, err
+	}
+	conv.Append(input)
+	approve := func(_ context.Context, req valueobject.ApprovalRequest) (string, error) {
+		var (
+			answer valueobject.ApprovalOption
+			ok     bool
+		)
+		switch req.Action() {
+		case enum.ToolActionRead, enum.ToolActionSearch, enum.ToolActionFetch, enum.ToolActionThink:
+			answer, ok = req.AllowAnswer()
+			if !ok {
+				return "", fmt.Errorf("the agent offered no allowing answer")
+			}
+		default:
+			answer, ok = req.RejectAnswer()
+			if !ok {
+				return "", fmt.Errorf("the agent offered no rejecting answer")
+			}
+		}
+		return answer.ID, nil
+	}
+	err = a.agentRuntime.Prompt(ctx, dservice.AgentPrompt{
+		Agent: agent, Conversation: conv, Workspace: a.agentWorkspace, Input: input,
+		Options: options, Instructions: prompt.SystemPrompt("websearch-agent"),
+	}, nil, approve)
+	if err != nil {
+		return dservice.WebAgentAnswer{}, err
+	}
+	last := conv.Last()
+	if last == nil || last.Role() != enum.RoleAssistant || strings.TrimSpace(last.Content()) == "" {
+		return dservice.WebAgentAnswer{}, apperror.New(502, "the agent gave no answer", nil)
+	}
+	return dservice.WebAgentAnswer{AgentID: agent.ID(), Model: last.Author().ModelID, Text: strings.TrimSpace(last.Content())}, nil
+}
 
 // source is one keyed search source as the config and the vault know it.
 type source struct {
@@ -227,21 +360,32 @@ type SourceView struct {
 
 // Status is the web tools' settings, effective values included.
 type Status struct {
-	Enabled          bool         `json:"enabled"`
-	Backend          string       `json:"backend"`
-	Provider         string       `json:"provider"`
-	Model            string       `json:"model"`
-	ProviderProblem  string       `json:"providerProblem,omitempty"`
-	Limit            int          `json:"limit"`
-	Timeout          string       `json:"timeout"`
-	MaxResponseBytes int64        `json:"maxResponseBytes"`
-	MaxRawBytes      int64        `json:"maxRawBytes"`
-	UserAgent        string       `json:"userAgent"`
-	SearchIssues     bool         `json:"searchIssues"`
-	Sources          []SourceView `json:"sources"`
-	Defaults         DefaultsView `json:"defaults"`
+	Enabled          bool                          `json:"enabled"`
+	Backend          string                        `json:"backend"`
+	Provider         string                        `json:"provider"`
+	Model            string                        `json:"model"`
+	ProviderProblem  string                        `json:"providerProblem,omitempty"`
+	Agent            string                        `json:"agent"`
+	AgentOptions     []config.WebSearchAgentOption `json:"agentOptions"`
+	AgentProblem     string                        `json:"agentProblem,omitempty"`
+	Limit            int                           `json:"limit"`
+	Timeout          string                        `json:"timeout"`
+	MaxResponseBytes int64                         `json:"maxResponseBytes"`
+	MaxRawBytes      int64                         `json:"maxRawBytes"`
+	UserAgent        string                        `json:"userAgent"`
+	SearchIssues     bool                          `json:"searchIssues"`
+	Sources          []SourceView                  `json:"sources"`
+	Defaults         DefaultsView                  `json:"defaults"`
 	// Providers are the configured providers, for the backend picker.
 	Providers []ProviderOption `json:"providers"`
+	// Agents are the configured agents the acp backend can name.
+	Agents []AgentChoice `json:"agents"`
+}
+
+// AgentChoice is one configured agent in the backend picker.
+type AgentChoice struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // ProviderOption is a provider the "provider" backend could name.
@@ -272,6 +416,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	}
 	out := Status{
 		Enabled: c.On(), Backend: c.Backend, Provider: c.Provider, Model: c.Model,
+		Agent: c.Agent, AgentOptions: append([]config.WebSearchAgentOption{}, c.AgentOptions...), Agents: []AgentChoice{},
 		Limit: c.Limit, Timeout: timeout, MaxResponseBytes: c.MaxResponseBytes, MaxRawBytes: c.MaxRawBytes,
 		UserAgent: c.UserAgent, SearchIssues: c.GitHub.SearchIssues == "on",
 		Defaults: DefaultsView{
@@ -315,6 +460,29 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 			out.Providers = append(out.Providers, opt)
 		}
 	}
+	if a.agents != nil {
+		list, err := a.agents.List(ctx)
+		if err != nil {
+			return Status{}, err
+		}
+		for _, agent := range list {
+			out.Agents = append(out.Agents, AgentChoice{ID: agent.ID(), Name: agent.Name()})
+		}
+	}
+	if c.Backend == string(dservice.WebBackendACP) {
+		switch {
+		case a.agents == nil:
+			out.AgentProblem = "Agents are unavailable."
+		default:
+			found := false
+			for _, agent := range out.Agents {
+				found = found || agent.ID == c.Agent
+			}
+			if !found {
+				out.AgentProblem = "This agent no longer exists — choose another, or searches use the built-in metasearch."
+			}
+		}
+	}
 	if c.Backend == string(dservice.WebBackendProvider) {
 		// Whether the provider searches itself is read off the provider —
 		// its declared aggregator or its host — so it must load first.
@@ -343,7 +511,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 // editable are the behavior keys the owner may set here, relative to
 // "websearch.". Keys go through SetKey.
 var editable = map[string]bool{
-	"enabled": true, "backend": true, "provider": true, "model": true, "limit": true, "timeout": true,
+	"enabled": true, "backend": true, "provider": true, "model": true, "agent": true, "agent_options": true, "limit": true, "timeout": true,
 	"max_response_bytes": true, "max_raw_bytes": true, "user_agent": true,
 	"brave.enabled": true, "serper.enabled": true, "tavily.enabled": true,
 	"github.enabled": true, "github.search_issues": true,
@@ -360,6 +528,17 @@ func (a *App) Update(ctx context.Context, values map[string]json.RawMessage) (St
 			return Status{}, apperror.New(400, fmt.Sprintf("websearch.%s cannot be set here", k), nil)
 		}
 		set["websearch."+k] = string(v)
+	}
+	if raw, ok := values["agent"]; ok {
+		var id string
+		if err := json.Unmarshal(raw, &id); err == nil && strings.TrimSpace(id) != "" && a.agents != nil {
+			if _, err := a.agents.Inspect(ctx, strings.TrimSpace(id)); err != nil {
+				if apperror.As(err).StatusCode() == 404 {
+					return Status{}, apperror.New(400, "unknown agent", err)
+				}
+				return Status{}, err
+			}
+		}
 	}
 	if _, err := a.d.Settings.SetMany(set); err != nil {
 		return Status{}, err
