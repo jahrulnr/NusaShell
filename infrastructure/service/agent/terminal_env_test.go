@@ -30,10 +30,10 @@ func TestFilterEnv(t *testing.T) {
 		"AWS_SECRET_ACCESS_KEY=secret", "NUSASHELL_SECRETS_KEY=k",
 	}
 
-	env := filterEnv(environ, nil)
+	env := filterEnv(environ, nil, `C:\fresh\login`)
 
 	kept := []string{
-		"PATH", "HOME", "SHELL", "LANG", "LC_ALL", "TMPDIR", "TZ",
+		"HOME", "SHELL", "LANG", "LC_ALL", "TMPDIR", "TZ",
 		"PATHEXT", "USERPROFILE", "TEMP",
 	}
 	for _, key := range kept {
@@ -41,12 +41,15 @@ func TestFilterEnv(t *testing.T) {
 			t.Errorf("want %s inherited, got %v", key, env)
 		}
 	}
-	// The Windows entries keep the case they arrived in — rewriting them
-	// would hand the child a variable the platform did not create.
-	for _, want := range []string{"Path=C:\\Windows\\system32", "SystemRoot=C:\\Windows", "ComSpec=C:\\Windows\\system32\\cmd.exe"} {
+	// PATH is the exception to preserving case: both inherited spellings are
+	// removed and the current login PATH is emitted once under one name.
+	for _, want := range []string{"SystemRoot=C:\\Windows", "ComSpec=C:\\Windows\\system32\\cmd.exe"} {
 		if !slicesContain(env, want) {
 			t.Errorf("want %q preserved verbatim, got %v", want, env)
 		}
+	}
+	if got := envValues(env, "PATH"); len(got) != 1 || got[0] != `C:\fresh\login` {
+		t.Errorf("PATH entries = %v, want only the login path; env=%v", got, env)
 	}
 	for _, leaked := range []string{"OPENAI_API_KEY", "TELEGRAM_BOT_TOKEN", "AWS_SECRET_ACCESS_KEY", "NUSASHELL_SECRETS_KEY"} {
 		if envHas(env, leaked) {
@@ -62,7 +65,7 @@ func TestFilterEnvAppendsAgentVariables(t *testing.T) {
 	env := filterEnv([]string{"PATH=/usr/bin"}, []acp.EnvVar{
 		{Name: "AGENT_TOKEN", Value: "abc"},
 		{Name: "", Value: "orphan"},
-	})
+	}, `/usr/bin`)
 
 	if !slicesContain(env, "AGENT_TOKEN=abc") {
 		t.Fatalf("want AGENT_TOKEN appended, got %v", env)
@@ -72,6 +75,24 @@ func TestFilterEnvAppendsAgentVariables(t *testing.T) {
 			t.Fatalf("unnamed variable emitted as %q", e)
 		}
 	}
+}
+
+func TestFilterEnvExtraPathOverridesLoginPathOnce(t *testing.T) {
+	env := filterEnv([]string{"Path=C:\\stale", "PATH=/stale-too"}, []acp.EnvVar{{Name: "Path", Value: `/custom`}}, `/login`)
+	got := envValues(env, "PATH")
+	if len(got) != 1 || got[0] != `/custom` {
+		t.Fatalf("PATH entries = %v, want one explicit terminal value; env=%v", got, env)
+	}
+}
+
+func envValues(env []string, key string) []string {
+	var out []string
+	for _, e := range env {
+		if k, v, _ := strings.Cut(e, "="); strings.EqualFold(k, key) {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // envHas reports a variable by case-insensitive name, matching how the

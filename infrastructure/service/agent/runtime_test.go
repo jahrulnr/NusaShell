@@ -565,6 +565,26 @@ func TestClientTerminal(t *testing.T) {
 	}
 }
 
+// terminal/create receives the same login PATH seam as the agent process,
+// and the child sees exactly one PATH spelling even when the harness process
+// itself uses another case.
+func TestClientTerminalUsesLoginPath(t *testing.T) {
+	base := `C:\Program Files\nodejs;C:\Users\Test User\AppData\Roaming\npm`
+	rt, in := setupWith(t, "terminal-env-test", Options{ClientName: "nusashell-test", ClientVersion: "0", LoginPath: func() string { return base }})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	calls := in.Conversation.Last().ToolCalls()
+	if len(calls) != 1 {
+		t.Fatalf("tool calls = %+v", calls)
+	}
+	if !strings.Contains(calls[0].Output(), "PATH="+base) || !strings.Contains(calls[0].Output(), "PATH_KEYS=1") {
+		t.Fatalf("terminal output = %q, want login PATH and exactly one PATH key", calls[0].Output())
+	}
+}
+
 // Options, legacy modes, and commands the agent announces at session start
 // are known after the first turn; a picked option applies to the session.
 func TestOptionsAndCommands(t *testing.T) {

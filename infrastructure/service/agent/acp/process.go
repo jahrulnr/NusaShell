@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -155,10 +156,7 @@ func (p *Process) Start(ctx context.Context) error {
 	}
 	cmd := exec.Command(p.cfg.Command, p.cfg.Args...)
 	cmd.Dir = p.cfg.Dir
-	env := os.Environ()
-	for k, v := range p.cfg.Env {
-		env = append(env, k+"="+v)
-	}
+	env := mergeChildEnv(os.Environ(), p.cfg.Env)
 	if !hasEnv(env, "TERM") {
 		env = append(env, "TERM=dumb")
 	}
@@ -223,6 +221,44 @@ func (p *Process) Start(ctx context.Context) error {
 	go p.notificationLoop()
 	go p.wait()
 	return nil
+}
+
+// mergeChildEnv overlays configured variables on the process environment.
+// Windows environment names are case-insensitive while os.Environ commonly
+// contains "Path" rather than "PATH"; without canonicalization a configured
+// PATH would reach the child beside the inherited Path and the winner would
+// depend on platform dedup order. Configured PATH variants are overlaid in sorted
+// order, so duplicate spellings at least resolve deterministically.
+func mergeChildEnv(environ []string, extra map[string]string) []string {
+	env := make([]string, 0, len(environ)+len(extra))
+	path := ""
+	hasPath := false
+	for _, e := range environ {
+		name, value, _ := strings.Cut(e, "=")
+		if strings.EqualFold(name, "PATH") {
+			if !hasPath {
+				path, hasPath = value, true
+			}
+			continue
+		}
+		env = append(env, e)
+	}
+	keys := make([]string, 0, len(extra))
+	for key := range extra {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if strings.EqualFold(key, "PATH") {
+			path, hasPath = extra[key], true
+			continue
+		}
+		env = append(env, key+"="+extra[key])
+	}
+	if hasPath {
+		env = append(env, "PATH="+path)
+	}
+	return env
 }
 
 func hasEnv(env []string, key string) bool {

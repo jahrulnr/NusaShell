@@ -636,15 +636,49 @@ func TestLaunchEnvReachesNode(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 
 	a, _ := aggregate.NewAgent("claude", "Claude", "claude-agent-acp", nil, enum.ApprovalPolicyAsk)
-	got := launchEnv(&a)["PATH"]
-	if !strings.HasPrefix(got, bin+string(os.PathListSeparator)) {
-		t.Fatalf("PATH = %q, want it to start with %q", got, bin)
+	base := `C:\Program Files\nodejs;C:\Users\Test User\AppData\Roaming\npm`
+	rt := New(Options{ClientName: "nusashell-test", ClientVersion: "0", LoginPath: func() string { return base }})
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+	got := rt.launchEnv(&a)["PATH"]
+	want := bin + string(os.PathListSeparator) + base
+	if got != want {
+		t.Fatalf("PATH = %q, want %q", got, want)
 	}
 
-	// An agent that sets its own PATH keeps it.
-	_ = a.SetEnv(map[string]string{"PATH": "/custom"})
-	if got := launchEnv(&a)["PATH"]; got != "/custom" {
+	// An agent that sets its own PATH keeps it, whatever the key's case.
+	_ = a.SetEnv(map[string]string{"Path": "/custom"})
+	if got := rt.launchEnv(&a)["Path"]; got != "/custom" {
 		t.Fatalf("PATH = %q", got)
+	}
+}
+
+// A real fake-agent process reports the PATH it inherited. This proves the
+// constructor seam reaches process creation, not just launchEnv's return.
+func TestAgentProcessLaunchUsesLoginPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("HOME-based nvm layout")
+	}
+	// Compile the fixture before PATH is deliberately emptied for the nvm case.
+	buildFake(t)
+	home := t.TempDir()
+	bin := filepath.Join(home, ".nvm", "versions", "node", "v22.1.0", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "node"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	base := `C:\Program Files\nodejs;C:\Users\Test User\AppData\Roaming\npm`
+	rt, in := setupWith(t, "hello", Options{ClientName: "nusashell-test", ClientVersion: "0", LoginPath: func() string { return base }})
+	trace := traceTo(t, in.Agent, map[string]string{"FAKE_ACP_REPORT_PATH": "1"})
+	if err := rt.Prompt(timeout(t), in, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	want := "path " + bin + string(os.PathListSeparator) + base
+	if !strings.Contains(readTrace(t, trace), want) {
+		t.Fatalf("trace missing %q:\n%s", want, readTrace(t, trace))
 	}
 }
 

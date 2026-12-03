@@ -88,16 +88,20 @@ func (t *terminal) output() (string, bool, *acp.TerminalExitStatus) {
 }
 
 type TerminalManager struct {
-	mu    sync.Mutex
-	terms map[string]*terminal
-	log   *slog.Logger
+	mu        sync.Mutex
+	terms     map[string]*terminal
+	log       *slog.Logger
+	loginPath func() string
 }
 
-func NewTerminalManager(log *slog.Logger) *TerminalManager {
+func NewTerminalManager(log *slog.Logger, loginPath func() string) *TerminalManager {
 	if log == nil {
 		log = slog.Default()
 	}
-	tm := &TerminalManager{terms: map[string]*terminal{}, log: log.With("component", "terminals")}
+	if loginPath == nil {
+		loginPath = func() string { return os.Getenv("PATH") }
+	}
+	tm := &TerminalManager{terms: map[string]*terminal{}, log: log.With("component", "terminals"), loginPath: loginPath}
 	go tm.cleanupLoop()
 	return tm
 }
@@ -135,9 +139,9 @@ func (tm *TerminalManager) create(_ context.Context, raw json.RawMessage, roots 
 	if req.OutputByteLimit != nil && *req.OutputByteLimit > 0 {
 		limit = min(int(*req.OutputByteLimit), 16<<20)
 	}
-	cmd := terminalCommand(req.Command, req.Args)
+	cmd := terminalCommand(req.Command, req.Args, tm.loginPath())
 	cmd.Dir = cwd
-	cmd.Env = terminalEnv(req.Env)
+	cmd.Env = terminalEnv(req.Env, tm.loginPath())
 	// On Unix the child gets its own process group so a kill reaches the
 	// whole tree; on Windows this is a no-op.
 	acp.StartInOwnGroup(cmd)
@@ -267,20 +271,22 @@ func TerminalCwd(roots []string, cwd string) (string, error) {
 // (e.g. Devin) send a whole shell line as command with no args, so when no
 // args are given and the command does not resolve to a program, run it
 // through the platform shell.
-func terminalCommand(command string, args []string) *exec.Cmd {
-	if len(args) == 0 {
-		if _, err := exec.LookPath(command); err != nil {
-			if runtime.GOOS == "windows" {
-				return exec.Command("cmd.exe", "/c", command)
-			}
-			return exec.Command("/bin/sh", "-c", command)
+func terminalCommand(command string, args []string, loginPath string) *exec.Cmd {
+	resolved, err := lookPathInLogin(command, loginPath)
+	if len(args) == 0 && err != nil {
+		if runtime.GOOS == "windows" {
+			return exec.Command("cmd.exe", "/c", command)
 		}
+		return exec.Command("/bin/sh", "-c", command)
+	}
+	if err == nil {
+		command = resolved
 	}
 	return exec.Command(command, args...)
 }
 
-func terminalEnv(extra []acp.EnvVar) []string {
-	return filterEnv(os.Environ(), extra)
+func terminalEnv(extra []acp.EnvVar, loginPath string) []string {
+	return filterEnv(os.Environ(), extra, loginPath)
 }
 
 // terminalAllowed is the environment an agent's terminal child inherits. It
@@ -308,23 +314,35 @@ var terminalAllowed = map[string]bool{
 // filterEnv keeps the allowlisted variables from environ and appends extra.
 // Names match case-insensitively: Windows stores them in whatever case they
 // were first created — commonly `Path` and `SystemRoot` — so an exact-case
-// lookup would drop PATH on the platform the list is meant to support.
-func filterEnv(environ []string, extra []acp.EnvVar) []string {
-	env := make([]string, 0, len(environ)+len(extra))
+// lookup would drop PATH on the platform the list is meant to support. PATH
+// is the one variable replaced rather than inherited: the runtime passes the
+// current login PATH, every inherited case-variant is removed, and exactly
+// one canonical PATH entry reaches the child. An explicit PATH in extra still
+// wins because the agent asked for that terminal's own value.
+func filterEnv(environ []string, extra []acp.EnvVar, loginPath string) []string {
+	env := make([]string, 0, len(environ)+len(extra)+1)
 	for _, e := range environ {
 		k, _, _ := strings.Cut(e, "=")
+		if strings.EqualFold(k, "PATH") {
+			continue
+		}
 		upper := strings.ToUpper(k)
 		if terminalAllowed[upper] || strings.HasPrefix(upper, "LC_") {
 			env = append(env, e)
 		}
 	}
+	path := loginPath
 	for _, e := range extra {
 		if e.Name == "" {
 			continue
 		}
+		if strings.EqualFold(e.Name, "PATH") {
+			path = e.Value
+			continue
+		}
 		env = append(env, e.Name+"="+e.Value)
 	}
-	return env
+	return append(env, "PATH="+path)
 }
 
 func exitStatus(cmd *exec.Cmd, err error) *acp.TerminalExitStatus {

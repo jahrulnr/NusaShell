@@ -469,15 +469,7 @@ func webServiceSpec() (system.Spec, string, error) {
 		Exec:        bin,
 		Args:        []string{"serve"},
 		WorkingDir:  serviceWorkingDir(home, configPath),
-		Env: map[string]string{
-			"CONFIG_PATH": configPath,
-			// The manager launches the daemon under a minimal PATH and
-			// agent exec inherits whatever it bakes in — pin the
-			// installer's own login PATH (version managers included),
-			// led by the stable user bin dirs so they survive even a
-			// bare installer environment.
-			"PATH": servicePath(home),
-		},
+		Env:         serviceEnv(home, configPath),
 	}, configPath, nil
 }
 

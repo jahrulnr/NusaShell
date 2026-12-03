@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"os/exec"
 	"slices"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -44,10 +43,11 @@ var _ dservice.AgentDetector = Detector{}
 
 // Detect returns each known CLI found on PATH, in catalog order.
 func (Detector) Detect() []dservice.AgentCandidate {
+	lookup := detectLookup()
 	var out []dservice.AgentCandidate
 	for _, k := range knownCLIs {
 		for _, argv := range k.candidates {
-			path, err := exec.LookPath(argv[0])
+			path, err := lookup(argv[0])
 			if err != nil {
 				continue
 			}

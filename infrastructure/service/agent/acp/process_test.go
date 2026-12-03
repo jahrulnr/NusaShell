@@ -289,3 +289,32 @@ func requirePosixShell(t *testing.T) {
 		t.Skip("spawns a POSIX shell script")
 	}
 }
+
+func TestMergeChildEnvCanonicalizesPathCaseVariants(t *testing.T) {
+	env := mergeChildEnv(
+		[]string{"Path=C:\\inherited", "PATH=/inherited-too", "HOME=/home/test"},
+		map[string]string{"PATH": `C:\Users\Test User\AppData\Roaming\npm`, "A": "1"},
+	)
+	var paths []string
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		if strings.EqualFold(name, "PATH") {
+			paths = append(paths, value)
+		}
+	}
+	if len(paths) != 1 || paths[0] != `C:\Users\Test User\AppData\Roaming\npm` {
+		t.Fatalf("PATH entries = %v, env=%v", paths, env)
+	}
+
+	env = mergeChildEnv([]string{"Path=C:\\inherited"}, nil)
+	paths = paths[:0]
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		if strings.EqualFold(name, "PATH") {
+			paths = append(paths, value)
+		}
+	}
+	if len(paths) != 1 || paths[0] != `C:\inherited` {
+		t.Fatalf("inherited PATH entries = %v, env=%v", paths, env)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -423,19 +424,13 @@ func TestInstallRegistersWebService(t *testing.T) {
 	if spec.Env["CONFIG_PATH"] != cfg {
 		t.Fatalf("spec.Env = %v, want CONFIG_PATH=%s", spec.Env, cfg)
 	}
-	// The daemon bakes a PATH into the unit so agent exec sees the
-	// user's toolchain — the installer's PATH led by stable user bins.
-	path := spec.Env["PATH"]
-	for _, want := range []string{
-		filepath.Join(home, ".local", "bin"),
-		filepath.Join(home, "go", "bin"),
-	} {
-		if !strings.Contains(path, want) {
-			t.Fatalf("spec.Env PATH %q missing %s", path, want)
+	if runtime.GOOS == "windows" {
+		path := spec.Env["PATH"]
+		if !strings.Contains(path, filepath.Join(home, "go", "bin")) {
+			t.Fatalf("spec.Env PATH %q missing user Go bin", path)
 		}
-	}
-	if host := os.Getenv("PATH"); host != "" && !strings.Contains(path, host) {
-		t.Fatalf("spec.Env PATH %q lost the installer PATH %q", path, host)
+	} else if _, ok := spec.Env["PATH"]; ok {
+		t.Fatalf("spec.Env froze a PATH outside Windows: %v", spec.Env)
 	}
 	data := filepath.Join(home, ".local", "share", "nusashell")
 	if spec.WorkingDir != data {

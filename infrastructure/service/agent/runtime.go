@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -71,6 +72,11 @@ type Options struct {
 	// Timezone names the owner's zone in it.
 	Profile  drepo.OwnerProfile
 	Timezone func() string
+	// LoginPath is the PATH a fresh login shell would use. Agent processes
+	// and the terminals they create inherit it so a service does not keep an
+	// installer-time snapshot after the user installs another runtime. Nil
+	// uses this process's PATH.
+	LoginPath func() string
 }
 
 // Runtime is the ACP-backed AgentRuntime.
@@ -112,8 +118,11 @@ func New(opts Options) *Runtime {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
+	if opts.LoginPath == nil {
+		opts.LoginPath = func() string { return os.Getenv("PATH") }
+	}
 	return &Runtime{opts: opts, log: opts.Log, procs: map[string]*proc{}, sessions: map[string]*session{}, models: map[string]modelCache{},
-		terms: NewTerminalManager(opts.Log), status: map[string]*agentStatus{}}
+		terms: NewTerminalManager(opts.Log, opts.LoginPath), status: map[string]*agentStatus{}}
 }
 
 var _ dservice.AgentRuntime = (*Runtime)(nil)
@@ -300,10 +309,14 @@ func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, er
 	// advertise a terminal method at all, so the surface we do serve was
 	// invisible to it.
 	caps.Auth.Terminal = true
+	command := a.Command()
+	if resolved, err := lookPathInLogin(command, r.opts.LoginPath()); err == nil {
+		command = resolved
+	}
 	client, err := acp.Start(ctx, acp.ClientConfig{
-		Command:      a.Command(),
+		Command:      command,
 		Args:         a.Args(),
-		Env:          launchEnv(a),
+		Env:          r.launchEnv(a),
 		Log:          r.log.With("agent", a.ID()),
 		ClientInfo:   acp.Implementation{Name: r.opts.ClientName, Title: r.opts.ClientTitle, Version: r.opts.ClientVersion},
 		Capabilities: &caps,
@@ -344,21 +357,29 @@ func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, er
 // launchEnv is the environment an agent starts with: its own, plus a PATH
 // that reaches a Node binary when the server's does not. Many adapters are
 // "#!/usr/bin/env node" scripts, and a server started by a service manager
-// has not been through the shell setup that puts nvm's Node on PATH.
-func launchEnv(a *aggregate.Agent) map[string]string {
+// has not been through the shell setup that puts nvm's Node on PATH. The
+// base is the current login PATH rather than the service's start-time
+// snapshot; Windows always receives it explicitly because the process's own
+// PATH key may use a different case and because Task Scheduler cannot refresh
+// a running service's environment.
+func (r *Runtime) launchEnv(a *aggregate.Agent) map[string]string {
 	env := a.Env()
-	if _, set := env["PATH"]; set {
-		return env
+	for name := range env {
+		if strings.EqualFold(name, "PATH") {
+			return env
+		}
 	}
 	dir := system.NodeDir()
-	path := os.Getenv("PATH")
-	if dir == "" || slices.Contains(filepath.SplitList(path), dir) {
+	path := r.opts.LoginPath()
+	if dir != "" && !slices.Contains(filepath.SplitList(path), dir) {
+		path = dir + string(os.PathListSeparator) + path
+	} else if runtime.GOOS != "windows" {
 		return env
 	}
 	if env == nil {
 		env = map[string]string{}
 	}
-	env["PATH"] = dir + string(os.PathListSeparator) + path
+	env["PATH"] = path
 	return env
 }
 
@@ -401,7 +422,7 @@ type opened struct{ fresh, recovered bool }
 
 // ensureSession returns the conversation's session inside p, restoring the
 // stored one when the agent can, else opening a fresh one.
-func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Conversation, cwd string, extra []string, servers []dservice.MCPServer) (s *session, how opened, err error) {
+func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Conversation, cwd string, extra []string, servers []dservice.MCPServer, instructionOverride string) (s *session, how opened, err error) {
 	client := p.client
 	// The project's other folders go to every agent that takes them; an
 	// agent that does not is told about them in the session's instructions.
@@ -438,24 +459,6 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 		names = append(names, string(key))
 	}
 	tools := strings.Join(names, "\n")
-	replaced := false
-	r.mu.Lock()
-	if s := r.sessions[conv.ID()]; s != nil {
-		if s.proc == p && s.acpID == conv.AgentSession() && slices.Equal(s.folders, folders) && s.tools == tools {
-			r.mu.Unlock()
-			return s, opened{}, nil
-		}
-		// The room's folders changed (its project was edited or it moved
-		// project), or its tool servers did: restore the same session
-		// under the new setup below. A room that forgot its session (a
-		// history rewrite) opens a new one.
-		replaced = true
-		delete(r.sessions, conv.ID())
-		s.proc.mu.Lock()
-		delete(s.proc.sessions, s.acpID)
-		s.proc.mu.Unlock()
-	}
-	r.mu.Unlock()
 
 	// Agents that take a system prompt get NusaShell's guidance appended
 	// to their own once per session, with the folders the room works in;
@@ -467,6 +470,29 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 		// session already carries it.
 		instructions += "\n\n" + prompt.SystemPrompt("resident")
 	}
+	if instructionOverride != "" {
+		instructions = instructionOverride
+	}
+	replaced := false
+	r.mu.Lock()
+	if s := r.sessions[conv.ID()]; s != nil {
+		if s.proc == p && s.acpID == conv.AgentSession() && slices.Equal(s.folders, folders) && s.tools == tools && s.instructions == instructions {
+			r.mu.Unlock()
+			return s, opened{}, nil
+		}
+		// The room's folders changed (its project was edited or it moved
+		// project), its tool servers did, or a one-off task replaced the
+		// standing instructions: restore the same session under the new
+		// setup below. A room that forgot its session (a history rewrite)
+		// opens a new one.
+		replaced = true
+		delete(r.sessions, conv.ID())
+		s.proc.mu.Lock()
+		delete(s.proc.sessions, s.acpID)
+		s.proc.mu.Unlock()
+	}
+	r.mu.Unlock()
+
 	var system *acp.SystemPrompt
 	takesSystemPrompt := client.Capabilities().SupportsSystemPrompt()
 	if takesSystemPrompt {
@@ -603,7 +629,7 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 	}
 	end := p.begin()
 	defer end()
-	s, how, err := r.ensureSession(ctx, p, in.Conversation, in.Workspace, in.ExtraFolders, in.MCPServers)
+	s, how, err := r.ensureSession(ctx, p, in.Conversation, in.Workspace, in.ExtraFolders, in.MCPServers, in.Instructions)
 	if err != nil {
 		return err
 	}
@@ -1060,7 +1086,7 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: recap})
 		}
 	}
-	if record, ok := r.profileRecord(ctx, s); ok && !command {
+	if record, ok := r.profileRecord(ctx, s); ok && !command && in.Instructions == "" {
 		taken.profile = record
 		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Owner profile from NusaShell — soul.md and user.md, written by the owner. " +
 			"Standing context, not part of the owner's message; it is sent again only when the owner changes it.\n\n" + record})
@@ -1319,7 +1345,7 @@ func (r *Runtime) SignInCommand(ctx context.Context, a *aggregate.Agent, methodI
 		if m.Type != "terminal" {
 			return dservice.ShellCommand{}, apperror.New(400, "that sign-in method does not run in a terminal", nil)
 		}
-		env := launchEnv(a)
+		env := r.launchEnv(a)
 		if env == nil {
 			env = map[string]string{}
 		}

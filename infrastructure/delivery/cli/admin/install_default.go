@@ -3,7 +3,6 @@
 package admin
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -71,11 +70,14 @@ func prepareBinaryInstall(system.Service, string, io.Writer) error {
 	return nil
 }
 
-// servicePath is the PATH the unit bakes in for the daemon and its
-// children: stable user bin dirs first, then the installer's own PATH.
-func servicePath(home string) string {
-	return home + "/.local/bin:" + home + "/bin:" + home + "/go/bin:" +
-		cmp.Or(os.Getenv("PATH"), "/usr/local/bin:/usr/bin:/bin")
+// serviceEnv is the environment the unit bakes in. PATH is deliberately
+// absent outside Windows: freezing the installer's shell PATH also freezes
+// dead tilde entries and pre-install version-manager state, while agent
+// launch and detection reconstruct the login PATH at call time. systemd's
+// own default PATH remains available for service children that are not
+// agent processes.
+func serviceEnv(home, configPath string) map[string]string {
+	return map[string]string{"CONFIG_PATH": configPath}
 }
 
 func removeInstalledBinary(path string) (bool, error) {
