@@ -155,6 +155,7 @@ func TestKindRuleRefusesAnUnknownKind(t *testing.T) {
 
 func TestOpTargetNeedsALearnedSkillToPatch(t *testing.T) {
 	global := LiveSkill{Root: enum.SkillRootGlobal, Name: "parse-go-modules", Description: "Parse go module graphs", Level: enum.SkillLevelAgent}
+	plugin := LiveSkill{Root: enum.SkillRootPlugin, Name: "demo:helper", Description: "Use plugin help", Level: enum.SkillLevelAgent}
 	for _, c := range []struct {
 		name   string
 		target string
@@ -163,6 +164,7 @@ func TestOpTargetNeedsALearnedSkillToPatch(t *testing.T) {
 	}{
 		{"a learned skill", "release-notes-old", []LiveSkill{validateLearned}, true},
 		{"a global skill", "parse-go-modules", []LiveSkill{global}, false},
+		{"a plugin skill", "demo:helper", []LiveSkill{plugin}, false},
 		{"an unknown name", "missing", []LiveSkill{validateLearned}, false},
 		{"no target", "", []LiveSkill{validateLearned}, false},
 	} {

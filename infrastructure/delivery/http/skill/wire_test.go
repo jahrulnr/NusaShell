@@ -41,7 +41,7 @@ func TestChangedCauseNamesTheLoopsUnrecordedWrite(t *testing.T) {
 		Name: "release-notes", Description: "Use when writing the notes",
 		Body: "## Steps\n1. read the log\n2. group by area",
 	}
-	catalog := reposkill.NewLocal(home, nusashell, builtin)
+	catalog := reposkill.NewLocal(home, nusashell, builtin, nil)
 	if _, err := catalog.Write(ctx, enum.SkillRootNusashell, doc, oldDigest); err != nil {
 		t.Fatal(err)
 	}

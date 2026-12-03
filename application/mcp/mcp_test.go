@@ -2,7 +2,9 @@ package appmcp
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -56,7 +58,7 @@ func setup(t *testing.T) (*App, *fakeRuntime, *repomcpserver.Repository) {
 	t.Cleanup(func() { secrets.Close() })
 	rt := &fakeRuntime{}
 	repo := repomcpserver.New(db, secrets)
-	return New(repo, rt, nil), rt, repo
+	return New(repo, rt, nil, nil), rt, repo
 }
 
 func TestServers(t *testing.T) {
@@ -149,5 +151,89 @@ func TestWatch(t *testing.T) {
 			t.Fatal("watch did not reload")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func contributedServer(t *testing.T, id, name, command string, updated time.Time) aggregate.MCPServer {
+	t.Helper()
+	s, err := aggregate.NewMCPServer(id, name, updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetStdio(command, []string{"--expanded"}, map[string]string{"ROOT": "/expanded/root"}); err != nil {
+		t.Fatal(err)
+	}
+	return *s
+}
+
+func TestContributedServersJoinRuntimeAndAgentsButOwnerNameWins(t *testing.T) {
+	app, rt, _ := setup(t)
+	ctx := context.Background()
+	_, err := app.Create(ctx, Input{Name: "shared", Command: "owner-command"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Unix(2000, 0)
+	app.contributed = func(context.Context) ([]aggregate.MCPServer, error) {
+		return []aggregate.MCPServer{
+			contributedServer(t, "mcp_plgshared", "shared", "plugin-command", stamp),
+			contributedServer(t, "mcp_plgother", "plugin_only", "/expanded/plugin", stamp),
+		}, nil
+	}
+	app.Reload(ctx)
+	got := rt.last()
+	if len(got) != 2 || got[0] != "shared" || got[1] != "plugin_only" {
+		t.Fatalf("runtime names = %+v", got)
+	}
+	agents := app.ForAgents(ctx)
+	if len(agents) != 2 || agents[0].Name != "shared" || agents[0].Command != "owner-command" {
+		t.Fatalf("agent servers = %+v", agents)
+	}
+	if agents[1].Name != "plugin_only" || agents[1].Command != "/expanded/plugin" || agents[1].Args[0] != "--expanded" || agents[1].Env["ROOT"] != "/expanded/root" {
+		t.Fatalf("plugin agent server = %+v", agents[1])
+	}
+	if list, err := app.List(ctx); err != nil || len(list) != 1 || list[0].Name != "shared" {
+		t.Fatalf("management list includes contributed servers: %+v, %v", list, err)
+	}
+}
+
+func TestContributedFailureStillLoadsOwnerServers(t *testing.T) {
+	app, rt, _ := setup(t)
+	ctx := context.Background()
+	if _, err := app.Create(ctx, Input{Name: "owner", Command: "owner-command"}); err != nil {
+		t.Fatal(err)
+	}
+	app.contributed = func(context.Context) ([]aggregate.MCPServer, error) {
+		return nil, errors.New("plugin store glitch")
+	}
+	app.Reload(ctx)
+	if got := rt.last(); len(got) != 1 || got[0] != "owner" {
+		t.Fatalf("runtime names after contributed failure = %+v", got)
+	}
+	agents := app.ForAgents(ctx)
+	if len(agents) != 1 || agents[0].Name != "owner" || agents[0].Command != "owner-command" {
+		t.Fatalf("agent servers after contributed failure = %+v", agents)
+	}
+}
+
+func TestSignatureIncludesContributedProjection(t *testing.T) {
+	app, _, _ := setup(t)
+	ctx := context.Background()
+	enabled := false
+	stamp := time.Unix(2000, 0)
+	app.contributed = func(context.Context) ([]aggregate.MCPServer, error) {
+		if !enabled {
+			return nil, nil
+		}
+		return []aggregate.MCPServer{contributedServer(t, "mcp_plgone", "plugin_one", "run", stamp)}, nil
+	}
+	before := app.signature(ctx)
+	enabled = true
+	after := app.signature(ctx)
+	if before == after {
+		t.Fatalf("signature did not change when contributed server appeared: %q", before)
+	}
+	if !strings.Contains(after, "mcp_plgone") || !strings.Contains(after, "plugin_one") {
+		t.Fatalf("signature misses contributed identity/name: %q", after)
 	}
 }

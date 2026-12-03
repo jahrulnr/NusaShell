@@ -188,7 +188,7 @@ func TestAnUnreadableProposalNamesTheCauseAndOmitsTheFile(t *testing.T) {
 	ctx := context.Background()
 	home, nusashell, builtin := t.TempDir(), t.TempDir(), t.TempDir()
 	db := skillsDB(t)
-	catalog := reposkill.NewLocal(home, nusashell, builtin)
+	catalog := reposkill.NewLocal(home, nusashell, builtin, nil)
 	r := gin.New()
 	Register(r.Group("/api"), Deps{
 		Catalog:   catalog,

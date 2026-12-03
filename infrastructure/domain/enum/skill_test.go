@@ -67,8 +67,8 @@ func TestSkillLevelParsesUserAndAgentOnly(t *testing.T) {
 	}
 }
 
-func TestSkillRootParsesTheFourRootsOnly(t *testing.T) {
-	for _, v := range []string{"builtin", "nusashell", "global", "workspace"} {
+func TestSkillRootParsesTheFiveRootsOnly(t *testing.T) {
+	for _, v := range []string{"builtin", "plugin", "nusashell", "global", "workspace"} {
 		if _, ok := ParseSkillRoot(v); !ok {
 			t.Errorf("root %q rejected", v)
 		}

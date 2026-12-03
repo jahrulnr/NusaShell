@@ -58,14 +58,17 @@ func readSkillFile(path string) ([]byte, error) {
 	return raw, nil
 }
 
-type Local struct{ home, nusashell, builtin string }
+type Local struct {
+	home, nusashell, builtin string
+	plugins                  func(context.Context) ([]drepo.PluginSkillDir, error)
+}
 
 // NewLocal discovers skills across the roots in precedence order: builtin,
 // nusashell — the learned skills, empty while the feature is unwired — global,
 // workspace. It also implements the writer port for the nusashell root: the
 // same type reads and writes the format so the two cannot drift apart.
-func NewLocal(home, nusashell, builtin string) *Local {
-	return &Local{home: home, nusashell: nusashell, builtin: builtin}
+func NewLocal(home, nusashell, builtin string, plugins func(context.Context) ([]drepo.PluginSkillDir, error)) *Local {
+	return &Local{home: home, nusashell: nusashell, builtin: builtin, plugins: plugins}
 }
 
 func (s *Local) List(ctx context.Context, workspace string) (drepo.SkillCatalog, error) {
@@ -84,8 +87,7 @@ func (s *Local) ListAcross(ctx context.Context, focus string, others []string) (
 	// the enum values themselves: decide compares catalog rows against
 	// enum.SkillRoot, and a literal drifting from it would fail closed
 	// forever with no compile-time signal.
-	apply := func(path, source string, intoCatalog bool) error {
-		found, diags, err := scanSkillRoot(ctx, path, source)
+	applyFound := func(found []drepo.Skill, diags []string, source string, intoCatalog bool) {
 		catalog.Diagnostics = append(catalog.Diagnostics, diags...)
 		for _, skill := range found {
 			if intoCatalog {
@@ -108,6 +110,10 @@ func (s *Local) ListAcross(ctx context.Context, focus string, others []string) (
 				taken[skill.Name] = source
 			}
 		}
+	}
+	apply := func(path, source string, intoCatalog bool) error {
+		found, diags, err := scanSkillRoot(ctx, path, source)
+		applyFound(found, diags, source, intoCatalog)
 		return err
 	}
 	roots := []struct{ path, source string }{{s.builtin, string(enum.SkillRootBuiltin)}}
@@ -117,7 +123,26 @@ func (s *Local) ListAcross(ctx context.Context, focus string, others []string) (
 	if s.home != "" {
 		roots = append(roots, struct{ path, source string }{filepath.Join(s.home, ".agents", "skills"), string(enum.SkillRootGlobal)})
 	}
-	for _, root := range roots {
+	for _, root := range roots[:1] {
+		if err := apply(root.path, root.source, true); err != nil {
+			return catalog, nil, err
+		}
+	}
+	if s.plugins != nil {
+		pluginRoots, err := s.plugins(ctx)
+		if err != nil {
+			catalog.Diagnostics = append(catalog.Diagnostics, fmt.Sprintf("plugin skills: %v", err))
+		} else {
+			for _, root := range pluginRoots {
+				found, diags, scanErr := scanPluginSkillRoot(ctx, root)
+				applyFound(found, diags, string(enum.SkillRootPlugin), true)
+				if scanErr != nil {
+					return catalog, nil, scanErr
+				}
+			}
+		}
+	}
+	for _, root := range roots[1:] {
 		if err := apply(root.path, root.source, true); err != nil {
 			return catalog, nil, err
 		}
@@ -187,17 +212,147 @@ func scanSkillRoot(ctx context.Context, path, source string) ([]drepo.Skill, []s
 	if err != nil {
 		return nil, []string{fmt.Sprintf("%s: %v", abs, err)}, nil
 	}
-	var skills []drepo.Skill
-	var diags []string
-	seen := map[string]bool{}
+	var rels []string
 	for _, dir := range dirs {
-		if err := ctx.Err(); err != nil {
-			return skills, diags, err
-		}
 		if !dir.IsDir() && dir.Type()&os.ModeSymlink == 0 {
 			continue
 		}
-		skillPath := filepath.Join(abs, dir.Name(), "SKILL.md")
+		rels = append(rels, dir.Name())
+	}
+	return scanSkillEntries(ctx, abs, rels, source, "", valueobject.PluginVars{})
+}
+
+// scanPluginSkillRoot reads one plugin scan root. Ordinary roots contain skill
+// subdirectories; a Single root is itself the one skill directory. Skill names
+// are namespaced by plugin so a plugin cannot silently replace a built-in or
+// owner skill by frontmatter name alone.
+func scanPluginSkillRoot(ctx context.Context, root drepo.PluginSkillDir) ([]drepo.Skill, []string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	abs, err := filepath.Abs(root.Dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	rels := []string{"."}
+	if !root.Single {
+		dirs, err := readSkillDir(abs)
+		if os.IsNotExist(err) {
+			return nil, nil, nil
+		}
+		if err != nil {
+			return nil, []string{fmt.Sprintf("%s: %v", abs, err)}, nil
+		}
+		rels = nil
+		for _, dir := range dirs {
+			if !dir.IsDir() && dir.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			rels = append(rels, dir.Name())
+		}
+	}
+	skills, diags, err := scanSkillEntries(ctx, abs, rels, string(enum.SkillRootPlugin), root.Plugin+":", root.Vars)
+	if err != nil {
+		return skills, diags, err
+	}
+	skillNames := map[string]bool{}
+	for _, skill := range skills {
+		skillNames[skill.Name] = true
+	}
+	commandSeen := map[string]bool{}
+	for _, commandPath := range root.Commands {
+		if err := ctx.Err(); err != nil {
+			return skills, diags, err
+		}
+		raw, err := readSkillFile(commandPath)
+		if err != nil {
+			diags = append(diags, fmt.Sprintf("%s: %v", commandPath, err))
+			continue
+		}
+		name, description, _, err := pluginCommandFile(raw, commandBaseName(commandPath))
+		if err != nil {
+			diags = append(diags, fmt.Sprintf("%s: %v", commandPath, err))
+			continue
+		}
+		name = root.Plugin + ":" + name
+		if skillNames[name] {
+			diags = append(diags, fmt.Sprintf("%s: command %q hidden by plugin skill of the same name", commandPath, name))
+			continue
+		}
+		if commandSeen[name] {
+			diags = append(diags, fmt.Sprintf("%s: duplicate command name %q", commandPath, name))
+			continue
+		}
+		commandSeen[name] = true
+		skills = append(skills, drepo.Skill{Name: name, Description: description, Path: commandPath, Source: string(enum.SkillRootPlugin), Digest: valueobject.SkillDigest(string(raw)), Vars: root.Vars, Command: true})
+	}
+	return skills, diags, nil
+}
+
+func commandBaseName(path string) string {
+	base := filepath.Base(path)
+	return strings.TrimSuffix(base, filepath.Ext(base))
+}
+
+// pluginCommandFile reads a harness command. Unlike SKILL.md, frontmatter is
+// optional: Claude commands are often plain Markdown, while Cursor may name
+// and describe the command in YAML. The returned body excludes frontmatter.
+func pluginCommandFile(raw []byte, fallbackName string) (string, string, string, error) {
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	if len(lines) == 0 || lines[0] != "---" {
+		return fallbackName, commandDescription(text), text, nil
+	}
+	for i := 1; i < len(lines); i++ {
+		if lines[i] != "---" {
+			continue
+		}
+		var meta struct {
+			Name        string `yaml:"name"`
+			Description string `yaml:"description"`
+		}
+		if err := yaml.Unmarshal([]byte(strings.Join(lines[1:i], "\n")), &meta); err != nil {
+			return "", "", "", fmt.Errorf("invalid frontmatter: %w", err)
+		}
+		body := strings.Join(lines[i+1:], "\n")
+		body = strings.TrimPrefix(body, "\n")
+		name := strings.TrimSpace(meta.Name)
+		if name == "" {
+			name = fallbackName
+		}
+		description := strings.TrimSpace(meta.Description)
+		if description == "" {
+			description = commandDescription(body)
+		}
+		return name, description, body, nil
+	}
+	return "", "", "", fmt.Errorf("unclosed YAML frontmatter")
+}
+
+func commandDescription(body string) string {
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		runes := []rune(line)
+		if len(runes) > 200 {
+			line = string(runes[:200])
+		}
+		return line
+	}
+	return ""
+}
+
+func scanSkillEntries(ctx context.Context, abs string, rels []string, source, prefix string, vars valueobject.PluginVars) ([]drepo.Skill, []string, error) {
+	var skills []drepo.Skill
+	var diags []string
+	seen := map[string]bool{}
+	for _, rel := range rels {
+		if err := ctx.Err(); err != nil {
+			return skills, diags, err
+		}
+		skillPath := filepath.Join(abs, rel, "SKILL.md")
 		raw, err := readSkillFile(skillPath)
 		if os.IsNotExist(err) {
 			continue
@@ -211,12 +366,13 @@ func scanSkillRoot(ctx context.Context, path, source string) ([]drepo.Skill, []s
 			diags = append(diags, fmt.Sprintf("%s: %v", skillPath, err))
 			continue
 		}
+		name = prefix + name
 		if seen[name] {
 			diags = append(diags, fmt.Sprintf("%s: duplicate skill name %q in %s", skillPath, name, abs))
 			continue
 		}
 		seen[name] = true
-		skills = append(skills, drepo.Skill{Name: name, Description: description, Path: skillPath, Source: source, Digest: valueobject.SkillDigest(string(raw))})
+		skills = append(skills, drepo.Skill{Name: name, Description: description, Path: skillPath, Source: source, Digest: valueobject.SkillDigest(string(raw)), Vars: vars})
 	}
 	return skills, diags, nil
 }
@@ -272,9 +428,34 @@ func (s *Local) Read(ctx context.Context, workspace, name string) (drepo.Skill, 
 			return drepo.Skill{}, "", err
 		}
 		raw, err := readSkillFile(skill.Path)
+		if err == nil && skill.Source == string(enum.SkillRootPlugin) {
+			if skill.Command {
+				_, _, body, parseErr := pluginCommandFile(raw, commandBaseName(skill.Path))
+				if parseErr != nil {
+					return skill, "", parseErr
+				}
+				header := "This is the plugin command /" + skill.Name + ". $ARGUMENTS stands for the text the user wrote with it; $1, $2, … for its words in order."
+				return skill, header + "\n\n" + skill.Vars.Expand(body), nil
+			}
+			return skill, expandPluginSkillBody(string(raw), skill.Vars), nil
+		}
 		return skill, string(raw), err
 	}
 	return drepo.Skill{}, "", fmt.Errorf("unknown skill %q", name)
+}
+
+func expandPluginSkillBody(raw string, vars valueobject.PluginVars) string {
+	lines := strings.SplitAfter(raw, "\n")
+	if len(lines) == 0 || strings.TrimRight(lines[0], "\r\n") != "---" {
+		return vars.Expand(raw)
+	}
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimRight(lines[i], "\r\n") != "---" {
+			continue
+		}
+		return strings.Join(lines[:i+1], "") + vars.Expand(strings.Join(lines[i+1:], ""))
+	}
+	return vars.Expand(raw)
 }
 
 // InstallBuiltins materializes embedded assets in the application's own skill

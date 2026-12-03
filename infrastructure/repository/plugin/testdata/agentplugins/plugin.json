@@ -1,0 +1,1 @@
+{"name": "agent-demo", "version": "2", "description": "neutral", "hooks": {"event": "x"}, "mcpServers": {"plain": {"command": "plain-cmd"}}}

@@ -107,6 +107,18 @@ func main() {
 		fmt.Print("second")
 		os.Exit(3)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--emit-terminal-env" {
+		count := 0
+		for _, entry := range os.Environ() {
+			name, value, _ := strings.Cut(entry, "=")
+			if strings.EqualFold(name, "PATH") {
+				count++
+				fmt.Printf("PATH=%s\n", value)
+			}
+		}
+		fmt.Printf("PATH_KEYS=%d\n", count)
+		return
+	}
 	// --login is the "Terminal login" method's command: an interactive
 	// sign-in that asks for a name on the terminal and exits.
 	if len(os.Args) > 1 && os.Args[len(os.Args)-1] == "--login" {
@@ -126,6 +138,14 @@ func main() {
 		s.values["cap_bool"] = false
 	}
 	fmt.Fprintln(os.Stderr, "fake-acp: started, pid", os.Getpid())
+	if os.Getenv("FAKE_ACP_REPORT_PATH") == "1" {
+		for _, entry := range os.Environ() {
+			name, value, _ := strings.Cut(entry, "=")
+			if strings.EqualFold(name, "PATH") {
+				trace("path " + value)
+			}
+		}
+	}
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 64*1024), 32*1024*1024)
 	for sc.Scan() {
@@ -609,6 +629,10 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 		s.hangDemo(id, sessionID)
 		return
 	}
+	if strings.Contains(text.String(), "terminal-env-test") {
+		s.terminalEnvDemo(id, sessionID)
+		return
+	}
 	if strings.Contains(text.String(), "timeline-terminal-test") || strings.Contains(text.String(), "timeline-background-test") {
 		s.terminalDemo(id, sessionID, strings.Contains(text.String(), "timeline-background-test"))
 		return
@@ -908,6 +932,32 @@ func promptText(prompt []struct {
 		b.WriteString(p.Text)
 	}
 	return strings.ReplaceAll(b.String(), "\n", " ")
+}
+
+// terminalEnvDemo runs a child that reports the exact PATH environment the
+// runtime gave terminal/create. The count is part of the output because
+// Windows treats PATH spellings case-insensitively and a duplicate is a bug
+// even when one copy happens to win.
+func (s *server) terminalEnvDemo(id json.RawMessage, sessionID string) {
+	exe, err := os.Executable()
+	if err != nil {
+		s.respond(id, map[string]any{"stopReason": "end_turn"})
+		return
+	}
+	result := s.callClient("terminal/create", map[string]any{"sessionId": sessionID, "command": exe, "args": []string{"--emit-terminal-env"}})
+	var terminal struct {
+		TerminalID string `json:"terminalId"`
+	}
+	if json.Unmarshal(result, &terminal) != nil || terminal.TerminalID == "" {
+		s.respond(id, map[string]any{"stopReason": "end_turn"})
+		return
+	}
+	s.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "terminal-env", "title": "Inspect terminal PATH", "kind": "execute", "status": "in_progress", "content": []any{map[string]any{"type": "terminal", "terminalId": terminal.TerminalID}}})
+	s.callClient("terminal/wait_for_exit", map[string]any{"sessionId": sessionID, "terminalId": terminal.TerminalID})
+	s.callClient("terminal/release", map[string]any{"sessionId": sessionID, "terminalId": terminal.TerminalID})
+	s.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "terminal-env", "status": "completed"})
+	s.chunk("Terminal PATH inspected.")
+	s.respond(id, map[string]any{"stopReason": "end_turn"})
 }
 
 // terminalDemo exercises the ACP terminal lifecycle for integration tests.

@@ -688,7 +688,7 @@ func TestSQLDeleteLearnedCommitsFileRowAndRetirementsTogether(t *testing.T) {
 	db := openSQL(t)
 	ctx := context.Background()
 	root := t.TempDir()
-	catalog := NewLocal("", root, "")
+	catalog := NewLocal("", root, "", nil)
 	written, err := catalog.Write(ctx, enum.SkillRootNusashell, drepo.SkillDocument{
 		Name: "release-notes", Description: "Use when writing release notes", Body: "## Steps\n1. read\n2. write",
 	}, "")
@@ -749,7 +749,7 @@ func TestSQLDeleteLearnedRowCompareAndSwapRefusesBeforeAnyWrite(t *testing.T) {
 	db := openSQL(t)
 	ctx := context.Background()
 	root := t.TempDir()
-	catalog := NewLocal("", root, "")
+	catalog := NewLocal("", root, "", nil)
 	written, err := catalog.Write(ctx, enum.SkillRootNusashell, drepo.SkillDocument{
 		Name: "row-moved", Description: "Use when testing row movement", Body: "## Steps\n1. read\n2. write",
 	}, "")
@@ -792,7 +792,7 @@ func TestRecoverDeletesRestoresRolledBackRowsAndFinishesCommittedDeletes(t *test
 	db := openSQL(t)
 	ctx := context.Background()
 	root := t.TempDir()
-	catalog := NewLocal("", root, "")
+	catalog := NewLocal("", root, "", nil)
 	write := func(name string) drepo.SkillWritten {
 		t.Helper()
 		written, err := catalog.Write(ctx, enum.SkillRootNusashell, drepo.SkillDocument{
@@ -848,7 +848,7 @@ func TestSQLDeleteLearnedWritePhaseSurvivesCallerCancellation(t *testing.T) {
 	db := openSQL(t)
 	ctx := context.Background()
 	root := t.TempDir()
-	catalog := NewLocal("", root, "")
+	catalog := NewLocal("", root, "", nil)
 	written, err := catalog.Write(ctx, enum.SkillRootNusashell, drepo.SkillDocument{
 		Name: "cancel-delete", Description: "Use when testing cancellation", Body: "## Steps\n1. read\n2. write",
 	}, "")

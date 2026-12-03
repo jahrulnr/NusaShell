@@ -1,0 +1,1 @@
+{"name": "codex-demo", "version": "0.1", "extensions": {"com.openai": {"hooks": "./codex-hooks.json"}}, "mcpServers": "./servers.json", "monitors": []}

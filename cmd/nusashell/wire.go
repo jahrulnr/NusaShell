@@ -18,6 +18,7 @@ import (
 	appmedia "github.com/jahrulnr/nusashell/application/media"
 	appmemory "github.com/jahrulnr/nusashell/application/memory"
 	apppersona "github.com/jahrulnr/nusashell/application/persona"
+	appplugin "github.com/jahrulnr/nusashell/application/plugin"
 	appprofile "github.com/jahrulnr/nusashell/application/profile"
 	appproject "github.com/jahrulnr/nusashell/application/project"
 	"github.com/jahrulnr/nusashell/application/setting"
@@ -40,6 +41,7 @@ import (
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
 	repopersona "github.com/jahrulnr/nusashell/infrastructure/repository/persona"
 	repopick "github.com/jahrulnr/nusashell/infrastructure/repository/pick"
+	repoplugin "github.com/jahrulnr/nusashell/infrastructure/repository/plugin"
 	repoprofile "github.com/jahrulnr/nusashell/infrastructure/repository/profile"
 	repoproject "github.com/jahrulnr/nusashell/infrastructure/repository/project"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
@@ -63,6 +65,7 @@ import (
 	coretranscription "github.com/jahrulnr/nusashell/infrastructure/service/core/transcription"
 	corevideo "github.com/jahrulnr/nusashell/infrastructure/service/core/video"
 	"github.com/jahrulnr/nusashell/infrastructure/service/password"
+	serviceplugin "github.com/jahrulnr/nusashell/infrastructure/service/plugin"
 	toolcustom "github.com/jahrulnr/nusashell/infrastructure/service/tool/custom"
 	toolfile "github.com/jahrulnr/nusashell/infrastructure/service/tool/file"
 	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
@@ -142,6 +145,8 @@ type engine struct {
 	memory *appmemory.App
 	// webSearch edits the web tools' settings.
 	webSearch *appwebsearch.App
+	// plugins projects enabled plugin skills and MCP servers into the runtime.
+	plugins *appplugin.App
 	// media runs the media roles; the WebUI transcribes voice input on it.
 	media *appmedia.App
 }
@@ -192,21 +197,9 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	if err != nil {
 		return nil, err
 	}
-	skillStore := reposkill.NewLocal(home, nusaRoot, builtinDir)
-	// accepts and deletes go through this writer in every mode, so a catalog
-	// that cannot write refuses compose here, before the database opens.
-	skillWriter, err := learnedWriter(skillStore)
-	if err != nil {
-		return nil, err
-	}
-	skills, err := toolskill.NewSkillsTool(skillStore)
-	if err != nil {
-		return nil, err
-	}
-	readSkill, err := toolskill.NewReadSkillTool(skillStore)
-	if err != nil {
-		return nil, err
-	}
+	var skillStore *reposkill.Local
+	var skillWriter drepo.SkillWriter
+	var skills, readSkill dservice.Tool
 	writeFile, err := toolfile.NewFileWriteTool(workspaceStore, workspaceRoot)
 	if err != nil {
 		return nil, err
@@ -273,9 +266,6 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	if err != nil {
 		return nil, err
 	}
-	for _, tool := range []dservice.Tool{searchFiles, writeFile, patchFile, execTool, execSession, writeStdin, workspaceRecord, projectContext, skills, readSkill, customTools, updatePlan} {
-		tools[tool.Schema().Name()] = tool
-	}
 	// Web search/fetch run locally through searchwire so the bound model
 	// reasons over raw results itself — the answer tool is deliberately
 	// skipped: it delegates answering to a provider-side model. The
@@ -302,7 +292,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		},
 		Log: slog.Default(),
 	})
-	webTools, err := toolweb.Tools(toolOutputs, webSearch, searchwire.ToolSearch, searchwire.ToolFetch)
+	webTools, err := toolweb.Tools(toolOutputs, webSearch, webSearch, searchwire.ToolSearch, searchwire.ToolFetch)
 	if err != nil {
 		return nil, err
 	}
@@ -320,6 +310,29 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	db, err := store.Open(context.Background(), filepath.Join(dir, "nusashell.db"), migration.Files)
 	if err != nil {
 		return nil, err
+	}
+	pluginFiles := repoplugin.New(db, filepath.Join(dir, "plugins"))
+	pluginApp := appplugin.New(appplugin.Deps{Plugins: pluginFiles, Marketplaces: repoplugin.NewMarketplaceRepository(pluginFiles), Files: pluginFiles, Fetcher: serviceplugin.NewFetcher(), Secrets: secrets})
+	skillStore = reposkill.NewLocal(home, nusaRoot, builtinDir, pluginApp.SkillDirs)
+	// accepts and deletes go through this writer in every mode, so a catalog
+	// that cannot write refuses compose here.
+	skillWriter, err = learnedWriter(skillStore)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	skills, err = toolskill.NewSkillsTool(skillStore)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	readSkill, err = toolskill.NewReadSkillTool(skillStore)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	for _, tool := range []dservice.Tool{searchFiles, writeFile, patchFile, execTool, execSession, writeStdin, workspaceRecord, projectContext, skills, readSkill, customTools, updatePlan} {
+		tools[tool.Schema().Name()] = tool
 	}
 	// Finish or restore any learned-skill delete a crash interrupted before
 	// traffic can read the catalog. The ownership row is the committed truth.
@@ -527,7 +540,13 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		Catalog:          agentRepo,
 		Profile:          profiles,
 		Timezone:         system.LocalTimezone,
+		LoginPath:        system.LoginPath,
 	})
+	wsDir := filepath.Join(dir, "websearch")
+	if err := os.MkdirAll(wsDir, 0o700); err != nil {
+		return nil, err
+	}
+	webSearch.UseAgents(agentRepo, agentRuntime, wsDir)
 
 	projectRepo := repoproject.New(db)
 	personaRepo := repopersona.New(db)
@@ -577,6 +596,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		skillWriter:   skillWriter,
 		memory:        memory,
 		webSearch:     webSearch,
+		plugins:       pluginApp,
 		media:         mediaModels,
 	}, nil
 }

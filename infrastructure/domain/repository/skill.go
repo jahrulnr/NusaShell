@@ -6,17 +6,35 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
+
+// PluginSkillDir is one enabled plugin's skill scan root. Dir is absolute.
+// Single marks the root-SKILL.md package whose Dir itself is the skill;
+// otherwise Dir contains skill subdirectories. Commands are absolute command
+// files projected with this scan unit; the application attaches each plugin's
+// commands once, so several skill roots never duplicate them. Vars expand
+// plugin references in the skill and command text at read time.
+type PluginSkillDir struct {
+	Plugin   string
+	Dir      string
+	Single   bool
+	Commands []string
+	Vars     valueobject.PluginVars
+}
 
 // Skill is the discovery projection of a SKILL.md frontmatter and its location.
 // Digest covers the whole file, frontmatter included — it is what a patch is
 // read against and what the writer's compare-and-swap compares.
 type Skill struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Path        string `json:"path"`
-	Source      string `json:"source"`
-	Digest      string `json:"digest"`
+	Name        string                 `json:"name"`
+	Description string                 `json:"description"`
+	Path        string                 `json:"path"`
+	Source      string                 `json:"source"`
+	Digest      string                 `json:"digest"`
+	Vars        valueobject.PluginVars `json:"-"`
+	// Command marks a plugin command file folded into the skill catalog.
+	Command bool `json:"-"`
 }
 
 type SkillCatalog struct {

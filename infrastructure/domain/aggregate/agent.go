@@ -82,9 +82,25 @@ func (a *Agent) SetDefaults(defaults valueobject.ConfigSelections) error {
 
 func (a Agent) AutoStart() bool                        { return a.autoStart }
 func (a Agent) Defaults() valueobject.ConfigSelections { return slices.Clone(a.defaults) }
-func (a Agent) ID() string                             { return a.id }
-func (a Agent) Name() string                           { return a.name }
-func (a Agent) Command() string                        { return a.command }
-func (a Agent) Args() []string                         { return slices.Clone(a.args) }
-func (a Agent) Env() map[string]string                 { return maps.Clone(a.env) }
-func (a Agent) Policy() enum.ApprovalPolicy            { return a.policy }
+
+// SessionOptions are the picks a session of this agent starts with: the
+// agent's defaults, each overridden by a pick of the same id, then the
+// picks it has no default for.
+func (a *Agent) SessionOptions(picks valueobject.ConfigSelections) valueobject.ConfigSelections {
+	options := slices.Clone(a.Defaults())
+	for _, pick := range picks {
+		if i := slices.IndexFunc(options, func(s valueobject.ConfigSelection) bool { return s.ID == pick.ID }); i >= 0 {
+			options[i].Value = pick.Value
+		} else {
+			options = append(options, pick)
+		}
+	}
+	return options
+}
+
+func (a Agent) ID() string                  { return a.id }
+func (a Agent) Name() string                { return a.name }
+func (a Agent) Command() string             { return a.command }
+func (a Agent) Args() []string              { return slices.Clone(a.args) }
+func (a Agent) Env() map[string]string      { return maps.Clone(a.env) }
+func (a Agent) Policy() enum.ApprovalPolicy { return a.policy }

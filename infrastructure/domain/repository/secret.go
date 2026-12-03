@@ -1,6 +1,10 @@
 package repository
 
-import "context"
+import (
+	"context"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+)
 
 // ProviderSecretKey names the vault entry shared by provider management and
 // persistence. Both use this contract when writing a "secret:" reference.
@@ -12,6 +16,11 @@ func ProviderSecretKey(providerID string) string {
 // (brave, serper, tavily, github).
 func WebSearchSecretKey(source string) string {
 	return "websearch/" + source + "/api_key"
+}
+
+// PluginSecretKey names the vault entry of one sensitive plugin user-config value.
+func PluginSecretKey(id valueobject.PluginID, key string) string {
+	return "plugin/" + id.String() + "/" + key
 }
 
 // AutomationWebhookSecretKey names the vault entry of a webhook automation's

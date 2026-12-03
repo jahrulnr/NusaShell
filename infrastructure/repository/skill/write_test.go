@@ -38,7 +38,7 @@ func writeStatus(err error) int {
 
 func TestWriteRendersAReadableSkill(t *testing.T) {
 	root := t.TempDir()
-	store := NewLocal("", root, "")
+	store := NewLocal("", root, "", nil)
 	written, err := store.Write(context.Background(), enum.SkillRootNusashell, writeTestDoc(), "")
 	if err != nil {
 		t.Fatalf("write: %v", err)
@@ -74,7 +74,7 @@ func TestWriteRendersAReadableSkill(t *testing.T) {
 
 func TestWriteDescriptionWithSpecialCharactersRoundTrips(t *testing.T) {
 	root := t.TempDir()
-	store := NewLocal("", root, "")
+	store := NewLocal("", root, "", nil)
 	doc := writeTestDoc()
 	doc.Description = "Use when writing release notes: the owner said \"yes, exactly\""
 	written, err := store.Write(context.Background(), enum.SkillRootNusashell, doc, "")
@@ -93,7 +93,7 @@ func TestWriteDescriptionWithSpecialCharactersRoundTrips(t *testing.T) {
 
 func TestWriteCompareAndSwapAndIdempotency(t *testing.T) {
 	root := t.TempDir()
-	store := NewLocal("", root, "")
+	store := NewLocal("", root, "", nil)
 	ctx := context.Background()
 	first, err := store.Write(ctx, enum.SkillRootNusashell, writeTestDoc(), "")
 	if err != nil {
@@ -133,7 +133,7 @@ func TestWriteCompareAndSwapAndIdempotency(t *testing.T) {
 
 func TestWriteRefusesBadInput(t *testing.T) {
 	root := t.TempDir()
-	store := NewLocal("", root, "")
+	store := NewLocal("", root, "", nil)
 	ctx := context.Background()
 	if _, err := store.Write(ctx, enum.SkillRootGlobal, writeTestDoc(), ""); writeStatus(err) != 400 {
 		t.Errorf("write into global: %v; want 400", err)
@@ -146,7 +146,7 @@ func TestWriteRefusesBadInput(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "..", "escape")); !os.IsNotExist(err) {
 		t.Error("a traversal name reached the filesystem")
 	}
-	unwired := NewLocal("", "", "")
+	unwired := NewLocal("", "", "", nil)
 	if _, err := unwired.Write(ctx, enum.SkillRootNusashell, writeTestDoc(), ""); writeStatus(err) != 400 {
 		t.Errorf("a write with no configured root: %v; want 400", err)
 	}
@@ -154,7 +154,7 @@ func TestWriteRefusesBadInput(t *testing.T) {
 
 func TestDigestIsTheDigestWriteRecordsAndListReports(t *testing.T) {
 	root := t.TempDir()
-	store := NewLocal("", root, "")
+	store := NewLocal("", root, "", nil)
 	ctx := context.Background()
 	written, err := store.Write(ctx, enum.SkillRootNusashell, writeTestDoc(), "")
 	if err != nil {
@@ -175,7 +175,7 @@ func TestDigestIsTheDigestWriteRecordsAndListReports(t *testing.T) {
 
 func TestArchiveRefusesAFileEditedSinceItWasRead(t *testing.T) {
 	root := t.TempDir()
-	store := NewLocal("", root, "")
+	store := NewLocal("", root, "", nil)
 	ctx := context.Background()
 	written, err := store.Write(ctx, enum.SkillRootNusashell, writeTestDoc(), "")
 	if err != nil {
@@ -198,7 +198,7 @@ func TestArchiveRefusesAFileEditedSinceItWasRead(t *testing.T) {
 
 func TestArchiveHidesTheSkillFromList(t *testing.T) {
 	root := t.TempDir()
-	store := NewLocal("", root, "")
+	store := NewLocal("", root, "", nil)
 	ctx := context.Background()
 	written, err := store.Write(ctx, enum.SkillRootNusashell, writeTestDoc(), "")
 	if err != nil {
@@ -242,7 +242,7 @@ func TestListPrecedenceAcrossFourRoots(t *testing.T) {
 	writeTestSkill(t, nusashell, "learned-only", "only in nusashell", "body three")
 	writeTestSkill(t, filepath.Join(home, ".agents", "skills"), "shared", "from global", "body four")
 	writeTestSkill(t, filepath.Join(workspace, ".agents", "skills"), "shared", "from workspace", "body five")
-	store := NewLocal(home, nusashell, builtin)
+	store := NewLocal(home, nusashell, builtin, nil)
 	catalog, err := store.List(context.Background(), workspace)
 	if err != nil {
 		t.Fatalf("list: %v", err)
@@ -263,7 +263,7 @@ func TestListNusashellOverridesBuiltin(t *testing.T) {
 	builtin, nusashell := t.TempDir(), t.TempDir()
 	writeTestSkill(t, builtin, "shared", "from builtin", "body one")
 	writeTestSkill(t, nusashell, "shared", "from nusashell", "body two")
-	store := NewLocal("", nusashell, builtin)
+	store := NewLocal("", nusashell, builtin, nil)
 	catalog, err := store.List(context.Background(), "")
 	if err != nil {
 		t.Fatalf("list: %v", err)
@@ -275,7 +275,7 @@ func TestListNusashellOverridesBuiltin(t *testing.T) {
 
 func TestWriteRefusesAnUnreadableTargetInsteadOfClobbering(t *testing.T) {
 	root := t.TempDir()
-	store := NewLocal("", root, "")
+	store := NewLocal("", root, "", nil)
 	ctx := context.Background()
 	// a directory where the file should be is readable-as-nothing: readFile
 	// fails, but not with not-exist — and a create must not rename over it
@@ -301,7 +301,7 @@ func TestWriteRefusesAnUnreadableTargetInsteadOfClobbering(t *testing.T) {
 
 func TestDeleteRemovesTheFileAndEmptyDirectoryOnlyAtTheReadDigest(t *testing.T) {
 	root := t.TempDir()
-	store := NewLocal("", root, "")
+	store := NewLocal("", root, "", nil)
 	ctx := context.Background()
 	written, err := store.Write(ctx, enum.SkillRootNusashell, writeTestDoc(), "")
 	if err != nil {
@@ -334,7 +334,7 @@ func TestDeleteRemovesTheFileAndEmptyDirectoryOnlyAtTheReadDigest(t *testing.T) 
 
 func TestDeleteKeepsADirectoryWithSupportingFiles(t *testing.T) {
 	root := t.TempDir()
-	store := NewLocal("", root, "")
+	store := NewLocal("", root, "", nil)
 	written, err := store.Write(context.Background(), enum.SkillRootNusashell, writeTestDoc(), "")
 	if err != nil {
 		t.Fatal(err)

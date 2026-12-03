@@ -60,7 +60,7 @@ func skillsRouterBudget(t *testing.T, home, nusashell, builtin string, budget in
 	}
 	t.Cleanup(func() { db.Close() })
 	r := gin.New()
-	catalog := reposkill.NewLocal(home, nusashell, builtin)
+	catalog := reposkill.NewLocal(home, nusashell, builtin, nil)
 	Register(r.Group("/api"), Deps{
 		Catalog:   catalog,
 		Ownership: reposkill.NewOwnership(db),
@@ -358,7 +358,7 @@ func TestRegisterNeedsEveryPort(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() })
 	r := gin.New()
-	Register(r.Group("/api"), Deps{Catalog: reposkill.NewLocal(t.TempDir(), t.TempDir(), t.TempDir())})
+	Register(r.Group("/api"), Deps{Catalog: reposkill.NewLocal(t.TempDir(), t.TempDir(), t.TempDir(), nil)})
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/skills", nil))
 	if w.Code != 404 {
@@ -368,7 +368,7 @@ func TestRegisterNeedsEveryPort(t *testing.T) {
 	// workspace without saying so, so it registers nothing either.
 	r = gin.New()
 	Register(r.Group("/api"), Deps{
-		Catalog:   reposkill.NewLocal(t.TempDir(), t.TempDir(), t.TempDir()),
+		Catalog:   reposkill.NewLocal(t.TempDir(), t.TempDir(), t.TempDir(), nil),
 		Ownership: reposkill.NewOwnership(db),
 		Proposals: reposkill.NewProposals(db),
 	})
@@ -379,7 +379,7 @@ func TestRegisterNeedsEveryPort(t *testing.T) {
 	}
 	// Decisions and Writer are what an accept writes through. Without either
 	// neither the page nor the queue is mounted.
-	catalog := reposkill.NewLocal(t.TempDir(), t.TempDir(), t.TempDir())
+	catalog := reposkill.NewLocal(t.TempDir(), t.TempDir(), t.TempDir(), nil)
 	whole := Deps{
 		Catalog:   catalog,
 		Ownership: reposkill.NewOwnership(db),

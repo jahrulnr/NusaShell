@@ -92,6 +92,8 @@ func main() {
 			}
 			fmt.Fprintln(os.Stderr, "usage: nusashell conversation repair <id> --discard-duplicate|--commit|--finish-rewrite")
 			os.Exit(2)
+		case "plugin":
+			os.Exit(admin.Plugin(args[1:], os.Stdin, os.Stdout, os.Stderr))
 		case "mcp":
 			// `mcp run` is what an agent starts to reach the server's
 			// built-in tool servers; it speaks MCP on stdio.
@@ -146,6 +148,7 @@ Usage:
   ` + admin.CLIName + ` serve install|start|stop|status
                                install the WebUI for the current user; manage the host service
   ` + admin.CLIName + ` mcp <...>        manage MCP servers — list/show/add/set/remove
+  ` + admin.CLIName + ` plugin <...>     install plugins packaged for other agent harnesses
   ` + admin.CLIName + ` browser <...>    find or install the Chrome the threads' browser runs — status/install
   ` + admin.CLIName + ` channel <...>    WhatsApp/Telegram through the running server — list/show/set/send/search/contacts/groups/user
   ` + admin.CLIName + ` automation <...> scheduled prompts through the running server — list/get/add/set/pause/resume/remove/history/run

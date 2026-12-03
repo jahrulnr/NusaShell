@@ -35,18 +35,21 @@ type Status struct {
 
 // App is the use case.
 type App struct {
-	repo    drepo.MCPServer
-	runtime Runtime
-	log     *slog.Logger
-	now     func() time.Time
+	repo        drepo.MCPServer
+	runtime     Runtime
+	log         *slog.Logger
+	now         func() time.Time
+	contributed func(context.Context) ([]aggregate.MCPServer, error)
 }
 
-// New wires the use case. runtime may be nil (the CLI).
-func New(repo drepo.MCPServer, runtime Runtime, log *slog.Logger) *App {
+// New wires the use case. runtime may be nil (the CLI). contributed supplies
+// plugin-owned servers; they join runtime launch and agent launch but never
+// the owner's management list.
+func New(repo drepo.MCPServer, runtime Runtime, log *slog.Logger, contributed func(context.Context) ([]aggregate.MCPServer, error)) *App {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &App{repo: repo, runtime: runtime, log: log.With("component", "mcp"), now: time.Now}
+	return &App{repo: repo, runtime: runtime, log: log.With("component", "mcp"), now: time.Now, contributed: contributed}
 }
 
 // Pair is one environment variable or header. An empty Value on an edit
@@ -108,6 +111,12 @@ func (a *App) status() map[string]Status {
 		return nil
 	}
 	return a.runtime.Status()
+}
+
+// RuntimeStatus is the model runtime's connection projection. Unlike the
+// management list, it covers every loaded server, including plugin-owned ones.
+func (a *App) RuntimeStatus() map[string]Status {
+	return a.status()
 }
 
 // List returns every server by name.
@@ -233,7 +242,30 @@ func (a *App) enabled(ctx context.Context) ([]aggregate.MCPServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(list, func(s aggregate.MCPServer) bool { return !s.Enabled() }), nil
+	list = slices.DeleteFunc(list, func(s aggregate.MCPServer) bool { return !s.Enabled() })
+	if a.contributed == nil {
+		return list, nil
+	}
+	contributed, err := a.contributed(ctx)
+	if err != nil {
+		a.log.Warn("plugin MCP servers unavailable; using owner servers alone", "error", err)
+		contributed = nil
+	}
+	ownerNames := map[string]aggregate.MCPServer{}
+	for _, owner := range list {
+		ownerNames[owner.Name()] = owner
+	}
+	for _, plugin := range contributed {
+		if !plugin.Enabled() {
+			continue
+		}
+		if owner, ok := ownerNames[plugin.Name()]; ok {
+			a.log.Warn("plugin MCP server hidden by owner server", "owner", owner.ID(), "plugin", plugin.ID(), "name", plugin.Name())
+			continue
+		}
+		list = append(list, plugin)
+	}
+	return list, nil
 }
 
 // ForAgents lists the enabled servers as an agent launches them.
@@ -325,6 +357,15 @@ func (a *App) signature(ctx context.Context) string {
 	var b strings.Builder
 	for _, s := range list {
 		fmt.Fprintf(&b, "%s/%d/%t;", s.ID(), s.UpdatedAt().UnixNano(), s.Enabled())
+	}
+	if a.contributed != nil {
+		contributed, err := a.contributed(ctx)
+		if err != nil {
+			return b.String() + "contributed-error"
+		}
+		for _, s := range contributed {
+			fmt.Fprintf(&b, "plugin:%s/%d/%s;", s.ID(), s.UpdatedAt().UnixNano(), s.Name())
+		}
 	}
 	return b.String()
 }

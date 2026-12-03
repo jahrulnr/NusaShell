@@ -38,6 +38,7 @@ import (
 	httpmedia "github.com/jahrulnr/nusashell/infrastructure/delivery/http/media"
 	httpmemory "github.com/jahrulnr/nusashell/infrastructure/delivery/http/memory"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/notify"
+	httpplugin "github.com/jahrulnr/nusashell/infrastructure/delivery/http/plugin"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/project"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/setting"
@@ -115,6 +116,8 @@ type Deps struct {
 	// MCPServers manages the owner's MCP servers; nil leaves the routes
 	// unregistered.
 	MCPServers httpmcpserver.Service
+	// Plugins manages plugins and marketplaces; nil leaves the routes unregistered.
+	Plugins httpplugin.Service
 	// Auth admits requests when the server requires a login and serves
 	// the login routes. Nil admits every request.
 	Auth      authboundary.Service
@@ -229,6 +232,7 @@ func NewHandler(d Deps) *gin.Engine {
 		api.GET("/conversations/:id/browser/ws", d.BrowserWS)
 	}
 	httpmcpserver.Register(api, d.MCPServers)
+	httpplugin.Register(api, d.Plugins)
 	if d.FileTree != nil {
 		fsboundary.Register(api, d.FileTree)
 	}

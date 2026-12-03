@@ -29,6 +29,7 @@ type ListDeps struct {
 // SkillRow is one line of the Skills page.
 type SkillRow struct {
 	Name        string
+	Command     bool
 	Description string
 	Source      string
 	Path        string
@@ -111,6 +112,7 @@ func List(ctx context.Context, deps ListDeps, workspace string) (SkillPage, erro
 		}
 		page.Rows = append(page.Rows, SkillRow{
 			Name:         s.Name,
+			Command:      s.Command,
 			Description:  s.Description,
 			Source:       s.Source,
 			Path:         s.Path,

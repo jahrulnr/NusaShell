@@ -108,7 +108,7 @@ func MCP(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer db.Close()
-	app := appmcp.New(repomcpserver.New(db, b.secrets), nil, nil)
+	app := appmcp.New(repomcpserver.New(db, b.secrets), nil, nil, nil)
 
 	show := func(v appmcp.View) {
 		if *asJSON {

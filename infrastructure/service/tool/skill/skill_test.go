@@ -13,6 +13,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 )
 
@@ -87,7 +88,7 @@ func TestBuiltinCatalogAndReadThroughTools(t *testing.T) {
 	if err := reposkill.InstallBuiltins(builtin, Builtins()); err != nil {
 		t.Fatal(err)
 	}
-	store := reposkill.NewLocal(t.TempDir(), "", builtin)
+	store := reposkill.NewLocal(t.TempDir(), "", builtin, nil)
 	catalogTool, err := NewSkillsTool(store)
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +139,7 @@ func TestReadSkillBindsWorkspaceAndValidatesInput(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "SKILL.md"), []byte("---\nname: local\ndescription: Local only\n---\nworkspace body"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	tool, _ := NewReadSkillTool(reposkill.NewLocal(home, "", ""))
+	tool, _ := NewReadSkillTool(reposkill.NewLocal(home, "", "", nil))
 	ctx := dservice.WithWorkspaceDir(t.Context(), workspace)
 	call, _ := entity.NewToolCall("read_1", "read_skill", `{"name":"local"}`, enum.TooltypeOrigin)
 	res, err := tool.Execute(ctx, call, nil)
@@ -164,5 +165,58 @@ func TestReadSkillBindsWorkspaceAndValidatesInput(t *testing.T) {
 	}
 	if _, err := NewReadSkillTool(nil); err == nil {
 		t.Fatal("nil read repository accepted")
+	}
+}
+
+func TestPluginSkillColonNameWorksThroughTools(t *testing.T) {
+	pluginRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(pluginRoot, "skills", "helper"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	body := "---\nname: helper\ndescription: Plugin helper\n---\n\nUse ${CLAUDE_PLUGIN_ROOT}/bin/help.\n"
+	if err := os.WriteFile(filepath.Join(pluginRoot, "skills", "helper", "SKILL.md"), []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	store := reposkill.NewLocal(t.TempDir(), "", "", func(context.Context) ([]drepo.PluginSkillDir, error) {
+		return []drepo.PluginSkillDir{{Plugin: "demo", Dir: filepath.Join(pluginRoot, "skills"), Vars: valueobject.PluginVars{Root: pluginRoot, Data: "/data"}}}, nil
+	})
+	catalogTool, _ := NewSkillsTool(store)
+	catalogResult, err := catalogTool.Execute(t.Context(), entity.ToolCall{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(catalogResult.Text, `"name": "demo:helper"`) || !strings.Contains(catalogResult.Text, `"source": "plugin"`) {
+		t.Fatalf("plugin catalog rendering = %s", catalogResult.Text)
+	}
+	readTool, _ := NewReadSkillTool(store)
+	call, _ := entity.NewToolCall("read_plugin", "read_skill", `{"name":"demo:helper"}`, enum.TooltypeOrigin)
+	result, err := readTool.Execute(t.Context(), call, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Text, "Skill: demo:helper") || !strings.Contains(result.Text, "Use "+pluginRoot+"/bin/help.") {
+		t.Fatalf("plugin read result = %q", result.Text)
+	}
+}
+
+func TestPluginCommandReadsThroughSkillTool(t *testing.T) {
+	command := filepath.Join(t.TempDir(), "deploy.md")
+	if err := os.WriteFile(command, []byte("Deploy with ${CLAUDE_PLUGIN_ROOT}.\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	store := reposkill.NewLocal(t.TempDir(), "", "", func(context.Context) ([]drepo.PluginSkillDir, error) {
+		return []drepo.PluginSkillDir{{Plugin: "demo", Commands: []string{command}, Vars: valueobject.PluginVars{Root: "/expanded/root"}}}, nil
+	})
+	tool, err := NewReadSkillTool(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, _ := entity.NewToolCall("read_cmd", "read_skill", `{"name":"demo:deploy"}`, enum.TooltypeOrigin)
+	result, err := tool.Execute(t.Context(), call, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Text, "This is the plugin command /demo:deploy.") || !strings.Contains(result.Text, "Deploy with /expanded/root.") {
+		t.Fatalf("command through skill tool = %q", result.Text)
 	}
 }

@@ -302,7 +302,7 @@ func TestLearnedWriterRefusesACatalogThatCannotWrite(t *testing.T) {
 	if w, err := learnedWriter(read); err == nil || !strings.Contains(err.Error(), "cannot write") || w != nil {
 		t.Fatalf("read-only catalog: writer %v, err %v; want a refusal that names the cause", w, err)
 	}
-	local := reposkill.NewLocal(t.TempDir(), t.TempDir(), t.TempDir())
+	local := reposkill.NewLocal(t.TempDir(), t.TempDir(), t.TempDir(), nil)
 	if w, err := learnedWriter(local); err != nil || w == nil {
 		t.Fatalf("real catalog: writer %v, err %v", w, err)
 	}

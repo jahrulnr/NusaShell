@@ -23,6 +23,7 @@ Learned and authored skills, through the running server. Every command takes
 
   list                                  every catalog skill: name, level, pending
   show <name>                           one skill's detail and digest (JSON)
+  read <name>                           the expanded skill or plugin command body
   level <name> <user|agent> --digest D  move who may change the skill
   delete <name> --digest D              delete a learned skill
   proposal list                         pending proposals
@@ -86,7 +87,7 @@ func Skill(args []string, stdout, stderr io.Writer) int {
 	}
 	op, rest := args[0], args[1:]
 	switch op {
-	case "list", "show", "level", "delete":
+	case "list", "show", "read", "level", "delete":
 	default:
 		fmt.Fprintf(stderr, "%s: unknown skill command %q\n", CLIName, op)
 		fmt.Fprint(stderr, skillUsage)
@@ -102,7 +103,7 @@ func Skill(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return 2
 	}
-	need := map[string]int{"list": 0, "show": 1, "level": 2, "delete": 1}[op]
+	need := map[string]int{"list": 0, "show": 1, "read": 1, "level": 2, "delete": 1}[op]
 	if len(pos) != need {
 		fmt.Fprintf(stderr, "%s: skill %s takes %d positional argument(s)\n", CLIName, op, need)
 		fmt.Fprint(stderr, skillUsage)
@@ -170,6 +171,22 @@ func Skill(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stderr, "%s: no such skill %q\n", CLIName, pos[0])
 		return 1
+	case "read":
+		var out struct {
+			Data struct {
+				Name string `json:"name"`
+				Body string `json:"body"`
+			} `json:"data"`
+		}
+		if err := srv.call(ctx, http.MethodGet, "/api/skills/"+url.PathEscape(pos[0]), q, nil, &out); err != nil {
+			printErr(stderr, err)
+			return 1
+		}
+		fmt.Fprint(stdout, out.Data.Body)
+		if !strings.HasSuffix(out.Data.Body, "\n") {
+			fmt.Fprintln(stdout)
+		}
+		return 0
 	case "level":
 		body, _ := json.Marshal(map[string]string{"level": pos[1], "digest": *digest})
 		if err := srv.call(ctx, http.MethodPost, "/api/skills/"+url.PathEscape(pos[0])+"/level", q, body, nil); err != nil {

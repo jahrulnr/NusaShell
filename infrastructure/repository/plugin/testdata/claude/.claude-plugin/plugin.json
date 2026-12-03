@@ -1,0 +1,50 @@
+{
+  "name": "claude-demo",
+  "version": "1.2.3",
+  "description": "Claude demo",
+  "author": {
+    "name": "Ada",
+    "email": "ada@example.test",
+    "url": "https://example.test"
+  },
+  "homepage": "https://example.test",
+  "repository": "https://repo.test",
+  "license": "MIT",
+  "keywords": [
+    "demo"
+  ],
+  "skills": "./extra-skill",
+  "commands": "./custom-commands",
+  "agents": [
+    "./custom-agents"
+  ],
+  "hooks": "./extra-hooks.json",
+  "mcpServers": {
+    "fileserver": {
+      "command": "/bin/inline",
+      "args": [
+        "--inline"
+      ]
+    },
+    "inlineonly": {
+      "url": "https://mcp.example.test",
+      "headers": {
+        "X-A": "1"
+      }
+    }
+  },
+  "userConfig": {
+    "api_mode": {
+      "type": "string",
+      "title": "API mode",
+      "description": "Mode",
+      "sensitive": false,
+      "required": true,
+      "default": "fast"
+    }
+  },
+  "lspServers": {
+    "x": {}
+  },
+  "experimental": true
+}

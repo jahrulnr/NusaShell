@@ -522,3 +522,25 @@ func TestModelReplaySkipsQuietHeartbeats(t *testing.T) {
 		t.Fatalf("EstimatedTokens = %d, want %d", got, chars/4)
 	}
 }
+
+// Session options start from the agent's defaults in their stored order: a
+// pick of the same id replaces that default in place, and a new pick appends.
+func TestAgentSessionOptionsMergePicksInApplyOrder(t *testing.T) {
+	a, err := NewAgent("claude", "Claude", "claude-agent-acp", nil, enum.ApprovalPolicyAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetDefaults(valueobject.ConfigSelections{{ID: "mode", Value: "accept-edits"}, {ID: "effort", Value: "low"}}); err != nil {
+		t.Fatal(err)
+	}
+	got := a.SessionOptions(valueobject.ConfigSelections{{ID: "effort", Value: "high"}, {ID: "model", Value: "fake-smart"}})
+	want := valueobject.ConfigSelections{{ID: "mode", Value: "accept-edits"}, {ID: "effort", Value: "high"}, {ID: "model", Value: "fake-smart"}}
+	if len(got) != len(want) {
+		t.Fatalf("options = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("options = %v, want %v", got, want)
+		}
+	}
+}

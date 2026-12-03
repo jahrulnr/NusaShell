@@ -2,12 +2,17 @@ package reposkill
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 func writeSkill(t *testing.T, root, dir, text string) string {
@@ -31,7 +36,7 @@ func TestDiscoveryPrecedenceRefreshAndRead(t *testing.T) {
 	writeSkill(t, global, "shared", "---\nname: shared\ndescription: Global\n---\nglobal body")
 	text := "---\r\nname: shared\r\ndescription: >-\r\n  Workspace skill\r\n  with folded YAML.\r\nmetadata:\r\n  short-description: useful\r\n---\r\nraw body\r\n"
 	path := writeSkill(t, local, "shared", text)
-	store := NewLocal(home, "", builtin)
+	store := NewLocal(home, "", builtin, nil)
 	catalog, err := store.List(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +65,7 @@ func TestDiscoveryPrecedenceRefreshAndRead(t *testing.T) {
 
 func TestMissingRootsMalformedMetadataAndCancellation(t *testing.T) {
 	home, workspace := t.TempDir(), t.TempDir()
-	store := NewLocal(home, "", filepath.Join(t.TempDir(), "missing"))
+	store := NewLocal(home, "", filepath.Join(t.TempDir(), "missing"), nil)
 	catalog, err := store.List(t.Context(), workspace)
 	if err != nil || len(catalog.Skills) != 0 || len(catalog.Diagnostics) != 0 {
 		t.Fatalf("missing roots = %+v %v", catalog, err)
@@ -100,7 +105,7 @@ func TestDiscoveryRejectsOversizedSkill(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	catalog, err := NewLocal("", "", "").List(t.Context(), workspace)
+	catalog, err := NewLocal("", "", "", nil).List(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +152,7 @@ func TestInstallBuiltinsAndSymlinkDiscovery(t *testing.T) {
 	if err := os.Symlink(filepath.Join(builtin, "creator"), filepath.Join(root, "linked")); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
 	}
-	catalog, err := NewLocal(home, "", builtin).List(t.Context(), "")
+	catalog, err := NewLocal(home, "", builtin, nil).List(t.Context(), "")
 	if err != nil || len(catalog.Skills) != 1 || catalog.Skills[0].Source != "global" {
 		t.Fatalf("symlink = %+v %v", catalog, err)
 	}
@@ -166,7 +171,7 @@ func TestListAcrossTakenNamesTheHolderOutsideNusashell(t *testing.T) {
 	writeSkill(t, filepath.Join(other, ".agents", "skills"), "pulled", "---\nname: pulled\ndescription: Other folder\n---\n")
 	focus := t.TempDir()
 
-	store := NewLocal(home, nusashell, builtin)
+	store := NewLocal(home, nusashell, builtin, nil)
 	catalog, taken, err := store.ListAcross(t.Context(), focus, []string{other})
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +231,7 @@ func TestListAcrossReadsFixedRootsOnce(t *testing.T) {
 	}
 	t.Cleanup(func() { readSkillDir = orig })
 
-	store := NewLocal(home, nusashell, builtin)
+	store := NewLocal(home, nusashell, builtin, nil)
 	catalog, taken, err := store.ListAcross(t.Context(), focus, others)
 	if err != nil {
 		t.Fatal(err)
@@ -276,4 +281,165 @@ func TestListAcrossReadsFixedRootsOnce(t *testing.T) {
 		}
 	}
 	t.Logf("stacked List x %d: %d directory reads, fixed roots repeated %d times", len(workspaces), len(reads), len(workspaces))
+}
+
+func TestPluginSkillsAreNamespacedExpandedAndReadOnly(t *testing.T) {
+	pluginRoot := t.TempDir()
+	skillDir := filepath.Join(pluginRoot, "skills", "helper")
+	if err := os.MkdirAll(skillDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	raw := "---\nname: helper\ndescription: Use when testing plugins\n---\n\nRun ${CLAUDE_PLUGIN_ROOT}/bin/help and keep ${PLUGIN_DATA}/state.\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(raw), 0644); err != nil {
+		t.Fatal(err)
+	}
+	vars := valueobject.PluginVars{Root: pluginRoot, Data: filepath.Join(t.TempDir(), "data")}
+	store := NewLocal("", "", "", func(context.Context) ([]drepo.PluginSkillDir, error) {
+		return []drepo.PluginSkillDir{{Plugin: "demo", Dir: filepath.Join(pluginRoot, "skills"), Vars: vars}}, nil
+	})
+	catalog, err := store.List(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Skills) != 1 || catalog.Skills[0].Name != "demo:helper" || catalog.Skills[0].Source != string(enum.SkillRootPlugin) {
+		t.Fatalf("plugin catalog = %+v", catalog.Skills)
+	}
+	skill, text, err := store.Read(t.Context(), "", "demo:helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skill.Name != "demo:helper" || !strings.Contains(text, "Run "+pluginRoot+"/bin/help") || !strings.Contains(text, "keep "+vars.Data+"/state") {
+		t.Fatalf("expanded plugin skill = %+v %q", skill, text)
+	}
+	if strings.Contains(text, "${CLAUDE_PLUGIN_ROOT}") || !strings.HasPrefix(text, "---\nname: helper") {
+		t.Fatalf("expansion changed frontmatter or missed body: %q", text)
+	}
+	if _, err := store.Write(t.Context(), enum.SkillRootPlugin, drepo.SkillDocument{Name: "helper", Description: "x", Body: "x"}, ""); err == nil {
+		t.Fatal("plugin root accepted a write")
+	}
+	if err := store.Archive(t.Context(), enum.SkillRootPlugin, "demo:helper", skill.Digest); err == nil {
+		t.Fatal("plugin root accepted an archive")
+	}
+}
+
+func TestPluginSingleSkillAndProviderFailure(t *testing.T) {
+	pluginRoot := t.TempDir()
+	raw := "---\nname: alone\ndescription: Use when alone\n---\n\nBody ${PLUGIN_ROOT}\n"
+	if err := os.WriteFile(filepath.Join(pluginRoot, "SKILL.md"), []byte(raw), 0644); err != nil {
+		t.Fatal(err)
+	}
+	vars := valueobject.PluginVars{Root: pluginRoot, Data: "/data"}
+	store := NewLocal("", "", "", func(context.Context) ([]drepo.PluginSkillDir, error) {
+		return []drepo.PluginSkillDir{{Plugin: "solo", Dir: pluginRoot, Single: true, Vars: vars}}, nil
+	})
+	catalog, err := store.List(t.Context(), "")
+	if err != nil || len(catalog.Skills) != 1 || catalog.Skills[0].Name != "solo:alone" {
+		t.Fatalf("single skill catalog = %+v, %v", catalog, err)
+	}
+	_, text, err := store.Read(t.Context(), "", "solo:alone")
+	if err != nil || !strings.Contains(text, "Body "+pluginRoot) {
+		t.Fatalf("single skill read = %q, %v", text, err)
+	}
+
+	broken := NewLocal("", "", "", func(context.Context) ([]drepo.PluginSkillDir, error) {
+		return nil, errors.New("plugins unavailable")
+	})
+	catalog, err = broken.List(t.Context(), "")
+	if err != nil {
+		t.Fatalf("plugin provider failure failed catalog: %v", err)
+	}
+	if len(catalog.Diagnostics) == 0 || !strings.Contains(catalog.Diagnostics[0], "plugins unavailable") {
+		t.Fatalf("diagnostics = %+v", catalog.Diagnostics)
+	}
+}
+
+func TestPluginCommandsAreCatalogSkillsWithExpansionAndCollisionDiagnostics(t *testing.T) {
+	pluginRoot := t.TempDir()
+	skillsDir := filepath.Join(pluginRoot, "skills")
+	writeSkill(t, skillsDir, "collide", "---\nname: collide\ndescription: Skill wins\n---\nskill body")
+	commandsDir := filepath.Join(pluginRoot, "commands")
+	if err := os.MkdirAll(commandsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(commandsDir, "plain.md")
+	plainBody := "Do the plain thing with ${CLAUDE_PLUGIN_ROOT}.\n\nsecond line\n"
+	if err := os.WriteFile(plain, []byte(plainBody), 0644); err != nil {
+		t.Fatal(err)
+	}
+	front := filepath.Join(commandsDir, "cursor-command.txt")
+	frontBody := "---\nname: custom\ndescription: Custom command\n---\nUse ${PLUGIN_DATA} now.\n"
+	if err := os.WriteFile(front, []byte(frontBody), 0644); err != nil {
+		t.Fatal(err)
+	}
+	collide := filepath.Join(commandsDir, "collide.md")
+	if err := os.WriteFile(collide, []byte("command loses\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	vars := valueobject.PluginVars{Root: "/plugin/root", Data: "/plugin/data"}
+	root := drepo.PluginSkillDir{Plugin: "demo", Dir: skillsDir, Commands: []string{plain, front, collide}, Vars: vars}
+	store := NewLocal("", "", "", func(context.Context) ([]drepo.PluginSkillDir, error) {
+		return []drepo.PluginSkillDir{root}, nil
+	})
+	catalog, err := store.List(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]drepo.Skill{}
+	for _, skill := range catalog.Skills {
+		byName[skill.Name] = skill
+	}
+	if !byName["demo:plain"].Command || byName["demo:plain"].Description != "Do the plain thing with ${CLAUDE_PLUGIN_ROOT}." {
+		t.Fatalf("plain command entry = %+v", byName["demo:plain"])
+	}
+	if !byName["demo:custom"].Command || byName["demo:custom"].Description != "Custom command" {
+		t.Fatalf("frontmatter command entry = %+v", byName["demo:custom"])
+	}
+	if skill := byName["demo:collide"]; skill.Command || skill.Description != "Skill wins" {
+		t.Fatalf("skill did not win command collision: %+v", skill)
+	}
+	joined := strings.Join(catalog.Diagnostics, "\n")
+	if !strings.Contains(joined, collide) || !strings.Contains(joined, "demo:collide") {
+		t.Fatalf("collision diagnostic = %q", joined)
+	}
+
+	_, body, err := store.Read(t.Context(), "", "demo:plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := "This is the plugin command /demo:plain. $ARGUMENTS stands for the text the user wrote with it; $1, $2, … for its words in order."
+	want := header + "\n\n" + strings.ReplaceAll(plainBody, "${CLAUDE_PLUGIN_ROOT}", "/plugin/root")
+	if body != want {
+		t.Fatalf("plain command body = %q, want %q", body, want)
+	}
+	_, body, err = store.Read(t.Context(), "", "demo:custom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	customHeader := "This is the plugin command /demo:custom. $ARGUMENTS stands for the text the user wrote with it; $1, $2, … for its words in order."
+	if body != customHeader+"\n\nUse /plugin/data now.\n" {
+		t.Fatalf("frontmatter command body = %q", body)
+	}
+}
+
+func TestPluginCommandWithoutFrontmatterIsValidAndDescriptionIsBounded(t *testing.T) {
+	command := filepath.Join(t.TempDir(), "long.md")
+	longLine := strings.Repeat("x", 230)
+	if err := os.WriteFile(command, []byte("\n\n"+longLine+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	root := drepo.PluginSkillDir{Plugin: "demo", Commands: []string{command}}
+	store := NewLocal("", "", "", func(context.Context) ([]drepo.PluginSkillDir, error) {
+		return []drepo.PluginSkillDir{root}, nil
+	})
+	catalog, err := store.List(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Skills) != 1 || len(catalog.Diagnostics) != 0 {
+		t.Fatalf("catalog = %+v", catalog)
+	}
+	got := catalog.Skills[0]
+	if got.Name != "demo:long" || len([]rune(got.Description)) != 200 {
+		t.Fatalf("no-frontmatter command = %+v", got)
+	}
 }

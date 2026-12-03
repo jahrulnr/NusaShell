@@ -15,6 +15,7 @@ import (
 
 // Service is the use case. *appmcp.App satisfies it.
 type Service interface {
+	RuntimeStatus() map[string]appmcp.Status
 	List(ctx context.Context) ([]appmcp.View, error)
 	Get(ctx context.Context, id string) (appmcp.View, error)
 	Create(ctx context.Context, in appmcp.Input) (appmcp.View, error)
@@ -29,6 +30,7 @@ func Register(api *gin.RouterGroup, svc Service) {
 		return
 	}
 	s := &server{svc: svc}
+	api.GET("/mcp-runtime", s.runtimeStatus)
 	api.GET("/mcp-servers", s.list)
 	api.POST("/mcp-servers", s.create)
 	api.GET("/mcp-servers/:id", s.get)
@@ -38,6 +40,14 @@ func Register(api *gin.RouterGroup, svc Service) {
 }
 
 type server struct{ svc Service }
+
+func (s *server) runtimeStatus(c *gin.Context) {
+	data := s.svc.RuntimeStatus()
+	if data == nil {
+		data = map[string]appmcp.Status{}
+	}
+	c.JSON(http.StatusOK, gin.H{"data": data})
+}
 
 func (s *server) list(c *gin.Context) {
 	list, err := s.svc.List(c.Request.Context())

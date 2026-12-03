@@ -442,7 +442,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}
 	// The owner's MCP servers: the model runtime connects to them in the
 	// background, agents get them with the built-in ones in each session.
-	mcpServers := appmcp.New(repomcpserver.New(eng.db, b.Secrets()), mcpRuntime{eng.mcpTools}, slog.Default())
+	mcpServers := appmcp.New(repomcpserver.New(eng.db, b.Secrets()), mcpRuntime{eng.mcpTools}, slog.Default(), eng.plugins.MCPServers)
 	closeMCPTools := sync.OnceFunc(func() { eng.mcpTools.Close() })
 	defer closeMCPTools()
 	go mcpServers.Reload(context.WithoutCancel(ctx))
@@ -666,6 +666,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		MCP:                httpmcp.Deps{Grants: grants, Catalogs: catalogs},
 		Control:            control,
 		MCPServers:         mcpServers,
+		Plugins:            eng.plugins,
 		Approvals:          eng.conversations,
 		Elicitations:       eng.conversations,
 		AgentSurface:       eng.conversations,

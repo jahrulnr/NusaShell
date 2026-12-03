@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -234,5 +235,23 @@ func TestMoveLevelSaveSurvivesClientCancellation(t *testing.T) {
 	}
 	if row := storedRow(t, w, "release-notes"); row.Level() != enum.SkillLevelUser {
 		t.Fatalf("level = %s after the client disconnected; the move must still commit", row.Level())
+	}
+}
+
+func TestPluginSkillsAreReadOnlyToMoveAndDelete(t *testing.T) {
+	w, deps := moveSetup()
+	w.catalog = []repository.Skill{moveEntry("demo:helper", string(enum.SkillRootPlugin), "disk-1"), {Name: "demo:run", Source: string(enum.SkillRootPlugin), Digest: "disk-2", Command: true}}
+	if err := MoveLevel(context.Background(), deps, moveIn("demo:helper", "user", "disk-1")); err == nil {
+		t.Fatal("move accepted a plugin skill")
+	}
+	deleteDeps := DeleteDeps{Catalog: decideCatalog{w}, Ownership: decideOwnership{w}, Deletions: decideDeletions{w}}
+	if err := DeleteLearned(context.Background(), deleteDeps, DeleteInput{Name: "demo:helper", Digest: "disk-1", Now: time.Unix(200, 0)}); err == nil {
+		t.Fatal("delete accepted a plugin skill")
+	}
+	if err := MoveLevel(context.Background(), deps, moveIn("demo:run", "user", "disk-2")); err == nil {
+		t.Fatal("move accepted a plugin command")
+	}
+	if len(w.files) != 0 || len(w.rows) != 0 {
+		t.Fatalf("read-only checks wrote state: %+v %+v", w.files, w.rows)
 	}
 }

@@ -100,6 +100,7 @@ type SkillRoot string
 
 const (
 	SkillRootBuiltin   SkillRoot = "builtin"
+	SkillRootPlugin    SkillRoot = "plugin"
 	SkillRootNusashell SkillRoot = "nusashell"
 	SkillRootGlobal    SkillRoot = "global"
 	SkillRootWorkspace SkillRoot = "workspace"
@@ -109,7 +110,7 @@ func (r SkillRoot) String() string { return string(r) }
 
 func ParseSkillRoot(v string) (SkillRoot, bool) {
 	switch r := SkillRoot(v); r {
-	case SkillRootBuiltin, SkillRootNusashell, SkillRootGlobal, SkillRootWorkspace:
+	case SkillRootBuiltin, SkillRootPlugin, SkillRootNusashell, SkillRootGlobal, SkillRootWorkspace:
 		return r, true
 	}
 	return "", false

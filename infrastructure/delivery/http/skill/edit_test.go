@@ -51,7 +51,7 @@ func TestEditBeforeAcceptUsesTheExactEditedFile(t *testing.T) {
 	nusashell := t.TempDir()
 	r, db := skillsRouter(t, t.TempDir(), nusashell, t.TempDir())
 	props := reposkill.NewProposals(db)
-	writer := reposkill.NewLocal(t.TempDir(), nusashell, t.TempDir())
+	writer := reposkill.NewLocal(t.TempDir(), nusashell, t.TempDir(), nil)
 
 	one := editProposal(t, "sprop_edit_one", "fresh-idea")
 	two := editProposal(t, "sprop_edit_two", "second-idea")

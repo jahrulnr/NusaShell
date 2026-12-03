@@ -62,6 +62,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	// a learned skill named proposals could not be moved by level. Its own
 	// prefix keeps the level route whole for every name.
 	api.GET("/skills", s.list)
+	api.GET("/skills/:name", s.readSkill)
 	api.POST("/skills/:name/level", s.move)
 	api.DELETE("/skills/:name", s.delete)
 	api.GET("/skill-decisions", s.decisions)
@@ -85,6 +86,7 @@ type server struct {
 // back unchanged for the move to count.
 type row struct {
 	Name        string `json:"name"`
+	Command     bool   `json:"command,omitempty"`
 	Description string `json:"description"`
 	Source      string `json:"source"`
 	Path        string `json:"path"`
@@ -123,6 +125,7 @@ func (s *server) list(c *gin.Context) {
 	for i, r := range page.Rows {
 		rows[i] = row{
 			Name:         r.Name,
+			Command:      r.Command,
 			Description:  r.Description,
 			Source:       r.Source,
 			Path:         r.Path,
@@ -140,6 +143,17 @@ func (s *server) list(c *gin.Context) {
 		diagnostics = []string{}
 	}
 	c.JSON(200, gin.H{"data": rows, "diagnostics": diagnostics, "pending": page.Pending, "pendingStale": page.PendingStale})
+}
+
+// readSkill returns one catalog entry's expanded body for CLI inspection.
+func (s *server) readSkill(c *gin.Context) {
+	name := c.Param("name")
+	_, body, err := s.listDeps.Catalog.Read(c.Request.Context(), c.Query("workspace"), name)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"data": gin.H{"name": name, "body": string(body)}})
 }
 
 // move records one owner decision: user takes the skill back, agent hands
