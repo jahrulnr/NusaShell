@@ -30,7 +30,7 @@ func TestLoginPathReconstructsEnvironmentDStandardNvmAndProcessEntries(t *testin
 		"HOME=" + home,
 		"PATH=/process/bin:~/tilde/bin:/process/bin:/opt/process",
 	}
-	got := loginPath(home, xdg, environ)
+	got := loginPathIn(home, xdg, environ, nil)
 	entries := strings.Split(got, ":")
 	for _, want := range []string{
 		"/opt/custom/bin",
@@ -57,7 +57,7 @@ func TestLoginPathRescansNvmAfterServiceStart(t *testing.T) {
 	home := t.TempDir()
 	xdg := t.TempDir()
 	environ := []string{"HOME=" + home, "PATH=/process/bin"}
-	before := loginPath(home, xdg, environ)
+	before := loginPathIn(home, xdg, environ, nil)
 	if strings.Contains(before, filepath.Join(home, ".nvm")) {
 		t.Fatalf("nvm path present before install: %q", before)
 	}
@@ -68,7 +68,7 @@ func TestLoginPathRescansNvmAfterServiceStart(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".nvm", "alias", "default"), []byte("v22.4.0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	after := loginPath(home, xdg, environ)
+	after := loginPathIn(home, xdg, environ, nil)
 	if !strings.Contains(after, bin(home, "v22.4.0")) {
 		t.Fatalf("loginPath() did not rescan nvm: %q", after)
 	}
@@ -83,7 +83,7 @@ func TestLoginPathDropsCurrentDirectoryEntries(t *testing.T) {
 		"HOME=" + home,
 		"PATH=.:./:sub/..:" + cwd + ":/process/bin",
 	}
-	got := loginPath(home, xdg, environ)
+	got := loginPathIn(home, xdg, environ, nil)
 	entries := strings.Split(got, ":")
 	for _, forbidden := range []string{".", cwd} {
 		if hasPathEntry(entries, forbidden) {

@@ -24,11 +24,26 @@ func LoginPath() string {
 }
 
 func loginPath(home, xdgConfig string, environ []string) string {
+	return loginPathIn(home, xdgConfig, environ, unixEnvironmentDDirs)
+}
+
+// unixEnvironmentDDirs are the system directories an environment.d file is
+// read from, least to most privileged. The user directory is appended per call.
+var unixEnvironmentDDirs = []string{
+	"/usr/lib/environment.d",
+	"/usr/local/lib/environment.d",
+	"/run/environment.d",
+	"/etc/environment.d",
+}
+
+// loginPathIn is loginPath with the system environment.d directories given, so
+// a test can state them instead of reading whatever this host has.
+func loginPathIn(home, xdgConfig string, environ []string, envDirs []string) string {
 	vars := unixEnvironmentMap(environ)
 	if home != "" && vars["HOME"] == "" {
 		vars["HOME"] = home
 	}
-	envd := unixEnvironmentDValues(home, xdgConfig, vars)
+	envd := unixEnvironmentDValues(envDirs, home, xdgConfig, vars)
 	lists := []string{envd["PATH"]}
 	if home != "" {
 		lists = append(lists, strings.Join([]string{
@@ -50,13 +65,8 @@ func loginPath(home, xdgConfig string, environ []string) string {
 // unixEnvironmentDValues evaluates environment.d assignments in filename
 // order. Directory precedence follows systemd: /etc beats /run, which beats
 // /usr/local/lib, which beats /usr/lib; the user directory beats them all.
-func unixEnvironmentDValues(home, xdgConfig string, vars map[string]string) map[string]string {
-	dirs := []string{
-		"/usr/lib/environment.d",
-		"/usr/local/lib/environment.d",
-		"/run/environment.d",
-		"/etc/environment.d",
-	}
+func unixEnvironmentDValues(systemDirs []string, home, xdgConfig string, vars map[string]string) map[string]string {
+	dirs := append([]string{}, systemDirs...)
 	userDir := xdgConfig
 	if userDir == "" && home != "" {
 		userDir = filepath.Join(home, ".config")
