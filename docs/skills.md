@@ -136,7 +136,7 @@ In `suggest`, each candidate pass logs `skill_candidate conv=<id> outcome=<outco
 
 ## Which turns are taken
 
-The server reports every finished turn to the hook, whether the hub admitted it or a room job ran it, so the hook runs for any room runtime. A turn is eligible when it finished, its reply was not interrupted, it ended without an error, and it started from the web or from a chat channel. Turns that started from an automation, from another conversation, or from a completion are skipped.
+The server reports every finished turn to the hook, whether the hub admitted it or a room job ran it. Only a conversation is eligible: a harness room or an ACP agent room. A studio room (image, video, or speech) makes one direct generation, so its turns skip `observe` and `suggest`, and its edits capture no edit evidence. A conversational turn is eligible when it finished, its reply was not interrupted, it ended without an error, and it started from the web or from a chat channel. Turns that started from an automation, from another conversation, or from a completion are skipped.
 
 `observe` logs a line only when at least one signal fires; a plain send that rewrites nothing writes no line. `suggest` runs the candidate pass on every eligible finish, including one with no signal. The pass may still store nothing: a turn that ends in an unanswered tool failure is skipped before any model call, and a draft the validator refuses is not stored.
 

@@ -40,6 +40,9 @@ const (
 	// similarFloor is the blended score a saved memory's neighbour needs
 	// to be reported as overlapping.
 	similarFloor = 0.45
+	// rerankTimeout bounds the one rerank call a recall makes; past it the
+	// search order stands.
+	rerankTimeout = 3 * time.Second
 )
 
 // Embedder makes vectors on the embedding role's model. model names it so
@@ -47,6 +50,13 @@ const (
 // error means no embedding model is set.
 type Embedder interface {
 	Embed(ctx context.Context, texts []string, purpose dservice.EmbedPurpose) (vectors [][]float32, model string, err error)
+}
+
+// Reranker scores documents against a query, one score per document in
+// order; a higher score ranks first. Nil scores with no error mean reranking
+// is off, and the caller keeps its order.
+type Reranker interface {
+	Rerank(ctx context.Context, query string, documents []string) (scores []float64, err error)
 }
 
 // Rooms answers which project a thread belongs to.
@@ -63,8 +73,10 @@ type Deps struct {
 	Memories  drepo.Memories
 	Proposals drepo.MemoryProposals
 	Rooms     Rooms
-	// Embed may be nil: search is full text alone.
+	// Embed may be nil: search is full text alone. Rerank may be nil: a
+	// recall keeps the search order.
 	Embed  Embedder
+	Rerank Reranker
 	Redact Redactor
 	// Enabled and Consolidation are read on every call, so a change in
 	// Settings applies at once. Nil Enabled is always on; nil
@@ -79,6 +91,7 @@ type App struct {
 	proposals     drepo.MemoryProposals
 	rooms         Rooms
 	embed         Embedder
+	rerank        Reranker
 	redact        Redactor
 	enabled       func() bool
 	consolidation func() string
@@ -99,7 +112,7 @@ func New(d Deps) *App {
 	if d.Consolidation == nil {
 		d.Consolidation = func() string { return "off" }
 	}
-	return &App{repo: d.Memories, proposals: d.Proposals, rooms: d.Rooms, embed: d.Embed, redact: d.Redact,
+	return &App{repo: d.Memories, proposals: d.Proposals, rooms: d.Rooms, embed: d.Embed, rerank: d.Rerank, redact: d.Redact,
 		enabled: d.Enabled, consolidation: d.Consolidation, now: time.Now, log: d.Log}
 }
 
@@ -397,6 +410,7 @@ func (a *App) Recall(ctx context.Context, convID string, in RecallInput) (Recall
 		if err != nil {
 			return RecallResult{}, err
 		}
+		var eligible []hit
 		for _, h := range hits {
 			if in.Type != "" && string(h.memory.Type()) != in.Type {
 				continue
@@ -406,7 +420,38 @@ func (a *App) Recall(ctx context.Context, convID string, in RecallInput) (Recall
 			if !in.IncludeStale && h.memory.Status() == enum.MemoryStatusStale {
 				continue
 			}
-			res.Memories = append(res.Memories, Recalled{View: a.recalled(ctx, h.memory), Score: math.Round(h.score*100) / 100})
+			eligible = append(eligible, h)
+		}
+		if len(eligible) > 1 && a.rerank != nil {
+			docs := make([]string, len(eligible))
+			for i, h := range eligible {
+				docs[i] = document(h.memory)
+			}
+			rctx, cancel := context.WithTimeout(ctx, rerankTimeout)
+			scores, err := a.rerank.Rerank(rctx, in.Query, docs)
+			cancel()
+			switch {
+			case err != nil:
+				a.log.Warn("memory: could not rerank recall, keeping the search order", "err", err)
+			case scores == nil:
+				// Reranking is off: the search order stands.
+			case len(scores) != len(eligible):
+				a.log.Warn("memory: rerank answered a different number of scores, keeping the search order", "memories", len(eligible), "scores", len(scores))
+			default:
+				for i := range eligible {
+					eligible[i].score = scores[i]
+				}
+				slices.SortStableFunc(eligible, func(x, y hit) int { return cmp.Compare(y.score, x.score) })
+			}
+		}
+		for _, h := range eligible {
+			// Two places for the answer; a score so large that scaling overflows
+			// stays as given, since an infinity cannot be encoded.
+			score := h.score
+			if scaled := score * 100; !math.IsInf(scaled, 0) {
+				score = math.Round(scaled) / 100
+			}
+			res.Memories = append(res.Memories, Recalled{View: a.recalled(ctx, h.memory), Score: score})
 			if len(res.Memories) == searchLimit {
 				break
 			}

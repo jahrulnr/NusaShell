@@ -82,6 +82,37 @@ func TestEditHandsTheReplacedTailOverBeforeTheRewrite(t *testing.T) {
 	}
 }
 
+// A studio's rewrite is not a conversation's edit: the evidence port hears
+// nothing, and the regenerated studio turn is still made.
+func TestStudioEditRecordsNoSkillEvidence(t *testing.T) {
+	f := newStudioFixture(t)
+	if err := sendStudio(t, f.deps, "first", nil, SendOptions{Studio: enum.ModelTypeImage}); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := f.deps.Convs.Load(t.Context(), "studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	params, err := valueobject.NewStudioParams("1:1", "512x512", "", 1, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &editLog{store: f.deps.Convs}
+	f.deps.EditEvidence = rec
+	edit := &Edit{Deps: f.deps, Ctx: t.Context(), MsgID: conv.Messages()[0].ID(), Content: "second", ProviderID: "gw1", ModelID: "img", Opts: SendOptions{StudioParams: &params}}
+	edit.Result = make(chan error, 1)
+	edit.Bind("studio", nil)
+	if err := edit.Execute(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if rec.calls != 0 || rec.discards != 0 {
+		t.Fatalf("studio edit reached the evidence port %d times and discarded %d", rec.calls, rec.discards)
+	}
+	if len(f.images.reqs) != 2 {
+		t.Fatalf("regeneration requests = %d, want 2", len(f.images.reqs))
+	}
+}
+
 func TestEditDiscardsItsRewriteWhenTheEditFails(t *testing.T) {
 	svc := doneSvc{}
 	d := hydrationDeps(t, svc)

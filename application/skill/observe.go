@@ -56,6 +56,10 @@ func (o *Observer) Observe(convID, kind string, origin valueobject.TurnOrigin, e
 		o.log.Warn("skill_observe_failed", "conv", convID, "err", o.redact(loadErr.Error()))
 		return
 	}
+	// A studio's one direct generation is not a conversation to observe.
+	if !conv.Runtime().IsConversational() {
+		return
+	}
 	w, ok := TurnWindow(conv.Messages())
 	if !ok {
 		return

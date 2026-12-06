@@ -341,7 +341,8 @@ func (m Model) ServesChat() bool {
 // that type. A declared type must match; a text type delegates to
 // ServesChat. A model whose type is undeclared stays eligible when its
 // declared modalities agree with the job (fail open, like ServesChat):
-// the provider is the final validator.
+// the provider is the final validator. Rerank is the exception: it has no
+// modality to agree with, so an undeclared model never serves it.
 func (m Model) ServesType(t enum.ModelType) bool {
 	if t == enum.ModelTypeText {
 		return m.ServesChat()
@@ -358,6 +359,10 @@ func (m Model) ServesType(t enum.ModelType) bool {
 		return m.AcceptsInput(enum.ModalityText) && m.AcceptsOutput(enum.ModalityAudio)
 	case enum.ModelTypeTranscription:
 		return m.AcceptsInput(enum.ModalityAudio) && m.AcceptsOutput(enum.ModalityText)
+	case enum.ModelTypeRerank:
+		// No modality declares rerank, so nothing undeclared can be judged a
+		// rerank model: the role must name one whose type says so.
+		return false
 	}
 	return true
 }

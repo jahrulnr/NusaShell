@@ -284,6 +284,8 @@
     inline-size: clamp(var(--pane-min), var(--pane-width, 20%), min(var(--pane-max), calc(100% - var(--pane-reserve))));
   }
 }
+/* The rail: a collapsed threads sidebar keeps its icons at a fixed width. */
+.thread-sidebar[data-collapsed] { inline-size: 56px; }
 .pane-splitter {
   position: absolute;
   inset-block: 0;

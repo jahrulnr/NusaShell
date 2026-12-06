@@ -1,6 +1,6 @@
 // NusaShell WebUI entry: theme, layout shell, and boot.
 import { html, render, useEffect, useRef } from '/vendor/preact/htm-preact.mjs';
-import { useStore, state, emit } from './lib/store.js';
+import { useStore, state, emit, setPref } from './lib/store.js';
 import { start } from './lib/chat.js';
 import { api, setCsrf, onUnauthenticated, errorText } from './lib/api.js';
 import { LoginView } from './components/login.js';
@@ -49,18 +49,24 @@ function App() {
       : s.route.view === 'missing' ? html`<${MissingView} path=${s.route.path} />`
         : html`<${HomeView} />`;
   const close = () => { state.sidebarOpen = false; emit(); };
-  // Settings takes over the sidebar: its pages instead of the threads.
-  const nav = s.route.view === 'settings' ? html`<${SettingsNav} />` : html`<${Sidebar} />`;
+  // Settings takes over the sidebar: its pages instead of the threads. The rail is a
+  // desktop mode of the threads only; the drawer always shows the full list.
+  const settings = s.route.view === 'settings';
+  const compact = !settings && s.prefs.threadSidebarCollapsed === true;
+  const desktopNav = settings ? html`<${SettingsNav} />`
+    : html`<${Sidebar} compact=${compact} onToggleCompact=${() => setPref('threadSidebarCollapsed', !compact)} />`;
+  const drawerNav = settings ? html`<${SettingsNav} />` : html`<${Sidebar} />`;
   const widthPref = tablet.matches ? 'threadSidebarWidthTablet' : 'threadSidebarWidth';
   return html`<div class="flex h-full">
     <aside ref=${sidebar} id="thread-sidebar"
-      style=${{ '--pane-width': s.prefs[widthPref] ? `${s.prefs[widthPref]}px` : undefined }}
+      style=${{ '--pane-width': s.prefs[widthPref] ? `${s.prefs[widthPref]}px` : '' }}
+      data-collapsed=${compact ? '' : undefined}
       class="thread-sidebar relative hidden md:flex shrink-0 border-r border-line">
-      ${nav}
-      <${PaneSplitter} key=${widthPref} edge="left" label="Resize threads sidebar" panelRef=${sidebar} pref=${widthPref} />
+      ${desktopNav}
+      ${!compact && html`<${PaneSplitter} key=${widthPref} edge="left" label="Resize threads sidebar" panelRef=${sidebar} pref=${widthPref} />`}
     </aside>
     ${s.sidebarOpen && html`<div class="md:hidden fixed inset-0 z-40 flex" onKeyDown=${(e) => e.key === 'Escape' && close()}>
-      <div class="w-[min(300px,86vw)] h-full border-r border-line shadow-pop">${nav}</div>
+      <div class="w-[min(300px,86vw)] h-full border-r border-line shadow-pop">${drawerNav}</div>
       <button class="flex-1 bg-black/50" aria-label="Close sidebar" onClick=${close}></button>
     </div>`}
     <main class="flex-1 min-w-0 h-full">${view}</main>

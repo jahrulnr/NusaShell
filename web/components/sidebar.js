@@ -2,7 +2,7 @@
 // open onto its threads (pinned threads first, then newest), then loose
 // threads grouped by recency with the same pin-before-recency rule.
 // Search filters both by name.
-import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, setPref } from '../lib/store.js';
 import { loadConversations, loadProjects, loadProjectThreads, PROJECT_THREADS, newThreadIn, annotateRoom, removeRoomById, watching, rowWorkTitle, rowStatus, isBossRoom } from '../lib/chat.js';
 import { api, errorText } from '../lib/api.js';
@@ -12,6 +12,7 @@ import { cx, Spinner, ErrorBlock, IconButton, Popover, Dialog, Button, relTime }
 import { editProject } from './projects.js';
 import { bindingFact } from '../lib/binding.js';
 import { slug } from '../lib/references.js';
+import { roomAvatar } from '../lib/thread-avatar.js';
 import { setDrag, readDrag, dragKind } from '../lib/dnd.js';
 
 const DAY = 864e5;
@@ -53,11 +54,17 @@ export function mergeProjectThreads(lists) {
   return [...byId.values()].sort(byPinThenRecent);
 }
 
-export function Sidebar() {
+// compact is the desktop rail: the lists fold away and the fixed actions show as
+// icons. onToggleCompact is passed on the desktop only, and its presence marks one.
+export function Sidebar({ compact = false, onToggleCompact } = {}) {
   const s = useStore();
   const [q, setQ] = useState('');
   const [searching, setSearching] = useState(false);
   const [confirm, setConfirm] = useState(null); // thread pending delete
+  const searchInput = useRef(null);
+  // A search opened from the rail expands the sidebar first; its input takes focus once shown.
+  const reveal = useRef(false);
+  const desktop = !!onToggleCompact;
   // The drop target under a thread drag: a project id, '' for the loose list, or null.
   const [over, setOver] = useState(null);
   const c = s.convs;
@@ -114,40 +121,62 @@ export function Sidebar() {
   // An open project with threads the main list has not paged in fetches
   // its own list once; refreshes keep it current.
   useEffect(() => {
+    if (compact) return; // the lists are folded away: nothing reads them
     for (const p of projects) {
       const open = needle || !collapsed.has(p.id);
       if (open && !s.projectThreads[p.id] && (p.threads || 0) > c.items.filter((x) => x.projectId === p.id).length) loadProjectThreads(p.id);
     }
   });
 
-  const thread = (x, compact) => html`<${ThreadRow} key=${x.id} thread=${x} active=${x.id === activeId} compact=${compact}
+  // A search opened from the rail takes focus once its input is on screen.
+  useEffect(() => {
+    if (reveal.current && searchInput.current) {
+      reveal.current = false;
+      searchInput.current.focus();
+    }
+  });
+
+  const thread = (x, nested) => html`<${ThreadRow} key=${x.id} thread=${x} active=${x.id === activeId} compact=${nested}
     projects=${projects} onDelete=${() => setConfirm(x)} />`;
 
+  // From the rail, search expands the sidebar and keeps any query it had; expanded,
+  // it toggles and clears the query as it always has.
+  const openSearch = () => {
+    if (!compact) { setSearching(!searching); setQ(''); return; }
+    reveal.current = true;
+    onToggleCompact();
+    setSearching(true);
+  };
+
   return html`<nav aria-label="Threads" class="flex flex-col h-full w-full bg-panel">
-    <div class="flex items-center gap-2 px-3 h-12 shrink-0">
+    <div class=${cx('flex shrink-0 items-center gap-2 px-3', compact ? 'flex-col py-2' : 'h-12', desktop && !compact && 'md:max-lg:gap-1 md:max-lg:px-2')}>
       <${Logo} size=${22} />
-      <span class="font-semibold tracking-tight">NusaShell</span>
-      <span class=${cx('ml-1 size-1.5 rounded-full', s.conn === 'open' ? 'bg-ok' : s.conn === 'connecting' ? 'bg-warn' : 'bg-bad')}
+      <span class=${cx('min-w-0 truncate font-semibold tracking-tight', compact && 'hidden')}>NusaShell</span>
+      <span class=${cx('size-1.5 shrink-0 rounded-full', !compact && 'ml-1', desktop && !compact && 'md:max-lg:ml-0', s.conn === 'open' ? 'bg-ok' : s.conn === 'connecting' ? 'bg-warn' : 'bg-bad')}
         title=${s.conn === 'open' ? 'Connected' : s.conn === 'connecting' ? 'Connecting…' : 'Disconnected — retrying'}></span>
-      <div class="ml-auto flex">
-        <${IconButton} icon="search" label="Search threads and projects" active=${searching} onClick=${() => { setSearching(!searching); setQ(''); }} />
+      <div class=${cx('flex shrink-0', compact ? 'flex-col items-center gap-1' : 'ml-auto')}>
+        <${IconButton} icon="search" label="Search threads and projects" active=${searching} onClick=${openSearch}
+          class=${desktop && !compact ? 'md:max-lg:w-7' : ''} />
+        ${desktop && html`<${IconButton} icon="sidebar" label=${compact ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded=${!compact}
+          aria-controls="thread-list" onClick=${onToggleCompact} class=${!compact ? 'md:max-lg:w-7' : ''} />`}
       </div>
     </div>
 
     <div class="px-2 flex flex-col gap-0.5">
-      <${BossEntry} row=${c.items.find(isBossRoom)} boss=${s.boss} active=${!!activeId && (activeId === s.boss?.conversationId || isBossRoom(c.items.find((x) => x.id === activeId)))} />
+      <${BossEntry} row=${c.items.find(isBossRoom)} boss=${s.boss} active=${!!activeId && (activeId === s.boss?.conversationId || isBossRoom(c.items.find((x) => x.id === activeId)))} compact=${compact} />
       <button type="button" onClick=${() => newThreadIn('')}
-        class=${cx('flex items-center gap-2.5 h-8 px-2.5 rounded-lg hover:bg-hover text-left', s.route.view === 'home' && !s.newProjectId && 'bg-hover')}>
-        <${Icon} name="plus" /> New thread
+        aria-label=${compact ? 'New thread' : undefined} data-tip=${compact ? 'New thread' : undefined}
+        class=${cx('flex items-center rounded-lg hover:bg-hover text-left', compact ? 'mx-auto size-8 justify-center' : 'gap-2.5 h-8 px-2.5', s.route.view === 'home' && !s.newProjectId && 'bg-hover')}>
+        <${Icon} name="plus" /><span class=${compact ? 'hidden' : undefined}>New thread</span>
       </button>
     </div>
 
-    ${searching && html`<div class="px-3 pt-3">
-      <input autofocus value=${q} onInput=${(e) => setQ(e.target.value)} placeholder="Search threads and projects…" aria-label="Search threads and projects"
+    ${searching && !compact && html`<div class="px-3 pt-3">
+      <input ref=${searchInput} autofocus value=${q} onInput=${(e) => setQ(e.target.value)} placeholder="Search threads and projects…" aria-label="Search threads and projects"
         class="w-full h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent" />
     </div>`}
 
-    <div class="flex-1 min-h-0 overflow-y-auto px-2 pb-2">
+    <div id=${desktop ? 'thread-list' : undefined} class=${cx('flex-1 min-h-0 overflow-y-auto px-2 pb-2', compact && 'hidden')}>
       <div class="flex items-center justify-between pl-2 pr-1 pt-5 pb-1 text-xs text-faint">
         <span>Projects</span>
         <${IconButton} icon="plus" size=${14} label="New project" class="size-6" onClick=${() => editProject({ isNew: true })} />
@@ -198,13 +227,16 @@ export function Sidebar() {
       </button>`}
     </div>
 
-    ${s.update?.available && html`<a href="#/settings/about" class="flex items-center gap-2 mx-2 mt-1 px-3 h-9 rounded-lg text-[13px] text-accent hover:bg-hover shrink-0">
-      <${Icon} name="download" /> Update available · ${s.update.latest}
+    ${s.update?.available && html`<a href="#/settings/about" aria-label=${compact ? `Update available · ${s.update.latest}` : undefined}
+      data-tip=${compact ? `Update available · ${s.update.latest}` : undefined}
+      class=${cx('flex items-center rounded-lg text-[13px] text-accent hover:bg-hover shrink-0', compact ? 'mx-auto mt-1 size-8 justify-center' : 'gap-2 mx-2 mt-1 px-3 h-9')}>
+      <${Icon} name="download" /><span class=${compact ? 'hidden' : undefined}>Update available · ${s.update.latest}</span>
     </a>`}
 
-    <div class="shrink-0 border-t border-line px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-      <a href="#/settings" class=${cx('flex items-center gap-2.5 h-8 px-2.5 rounded-lg hover:bg-hover text-muted hover:text-fg', s.route.view === 'settings' && 'bg-hover text-fg')}>
-        <${Icon} name="settings" /> Settings
+    <div class=${cx('shrink-0 border-t border-line px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]', compact && 'mt-auto')}>
+      <a href="#/settings" aria-label=${compact ? 'Settings' : undefined} data-tip=${compact ? 'Settings' : undefined}
+        class=${cx('flex items-center rounded-lg hover:bg-hover text-muted hover:text-fg', compact ? 'mx-auto size-8 justify-center' : 'gap-2.5 h-8 px-2.5', s.route.view === 'settings' && 'bg-hover text-fg')}>
+        <${Icon} name="settings" /><span class=${compact ? 'hidden' : undefined}>Settings</span>
       </a>
     </div>
 
@@ -259,24 +291,26 @@ export function bossLine(boss, row, now = Date.now()) {
 
 // BossEntry is NusaBoss's permanent place in the sidebar: always there, never
 // in a project, never deleted. Its line says what needs the owner.
-function BossEntry({ row, boss, active }) {
+function BossEntry({ row, boss, active, compact }) {
   const id = row?.id || boss?.conversationId;
   if (!id) return null;
   const line = bossLine(boss, row);
   const live = row && watching(row);
   // Padding and icon slot match New thread / Settings (10 + 16 + 10 → text at 36px).
   // A 16px relative wrap anchors the incident dot without a tinted 24px badge.
+  // In the rail the name and its line move to the tooltip; the urgent dot stays on the icon.
   return html`<a href=${'#/c/' + encodeURIComponent(id)} data-boss-entry aria-current=${active ? 'page' : undefined}
-    class=${cx('flex items-center gap-2.5 min-h-10 py-1 px-2.5 rounded-lg hover:bg-hover', active ? 'bg-hover text-fg' : 'text-muted hover:text-fg')}>
+    aria-label=${compact ? 'NusaBoss' : undefined} data-tip=${compact ? 'NusaBoss · ' + line.text : undefined}
+    class=${cx('flex items-center rounded-lg hover:bg-hover', compact ? 'mx-auto size-8 justify-center' : 'gap-2.5 min-h-10 py-1 px-2.5', active ? 'bg-hover text-fg' : 'text-muted hover:text-fg')}>
     <span class="relative size-4 shrink-0">
       <${Icon} name="shield" />
       ${line.tone === 'bad' && html`<span class="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-bad ring-2 ring-panel" aria-hidden="true"></span>`}
     </span>
-    <span class="min-w-0 flex-1 leading-tight">
+    <span class=${cx('min-w-0 flex-1 leading-tight', compact && 'hidden')}>
       <span class="block text-[13px] font-medium text-fg">NusaBoss</span>
       <span class=${cx('block truncate text-[11px]', line.tone === 'bad' ? 'text-bad' : line.tone === 'muted' ? 'text-muted' : 'text-faint')}>${line.text}</span>
     </span>
-    ${live && html`<span class="orb live" title="Working"></span>`}
+    ${live && !compact && html`<span class="orb live" title="Working"></span>`}
   </a>`;
 }
 
@@ -300,8 +334,7 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
       draggable=${true} onDragStart=${(e) => setDrag(e, { kind: 'conversation', id: x.id, name: x.label || '', detail: x.title || '' })}
       class=${cx('flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 text-[13px]', status ? 'min-h-8 py-1' : compact ? 'h-7' : 'h-8', active ? 'text-fg' : 'text-muted hover:text-fg')}>
       ${watching(x) ? html`<span class="orb live" title="Working"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : compact ? null : html`<span class="size-2 shrink-0"></span>`}
-      ${x.runtime === 'studio' && html`<${Icon} name=${x.studio === 'speech' ? 'volume' : x.studio} size=${13} class="text-accent shrink-0" />`}
-      ${x.agentId && html`<${Icon} name="bot" size=${13} class="text-faint" />`}
+      <span aria-hidden="true" class="flex size-5 shrink-0 items-center justify-center rounded-md bg-raised text-[12px] leading-none text-muted">${roomAvatar(x)}</span>
       <span class="min-w-0 flex-1 flex flex-col">
         <span class="truncate">${x.title || 'Untitled thread'}</span>
         ${status && html`<span class="truncate text-[11px] text-faint">${status}</span>`}

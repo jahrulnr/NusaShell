@@ -223,7 +223,9 @@ export function GenerationPicker({ room }) {
   const model = studioModel(room);
   const sel = selection(room);
   const mo = studioOptions(room);
-  const capsState = useStudioCaps(sel.providerId, sel.modelId, mo.endpoint || '');
+  // Only a studio room reads its model's media capabilities. Every composer
+  // mounts this chip, and a chat room's text model has none to read.
+  const capsState = useStudioCaps(kind ? sel.providerId : '', kind ? sel.modelId : '', mo.endpoint || '');
   const [open, setOpen] = usePopoverOpen(!!model);
   const press = usePopoverTrigger(open, setOpen);
   if (!kind || !model) return null;

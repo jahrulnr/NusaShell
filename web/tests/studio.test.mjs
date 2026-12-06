@@ -1,7 +1,7 @@
 // Studio rooms: a fresh send carries the medium, model, call-owned params,
 // and capability options; the picker catalog keeps media models hidden from
 // chat visible here; the composer drops agent-only controls.
-import { mockApi, sleep, sockets } from './env.mjs';
+import { calls, mockApi, sleep, sockets } from './env.mjs';
 import { doc, installDOM, Ev } from './dom.mjs';
 import { before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -155,6 +155,28 @@ test('the generation chip carries the summary and hides for optionless speech', 
     render(html`<${GenerationPicker} room=${room} />`, host);
     await sleep(60);
     assert.equal(host.querySelector('button[aria-haspopup="dialog"]'), null, 'a speech model with no editable options has no chip');
+  } finally {
+    render(null, host);
+    host.remove();
+    mockApi();
+  }
+});
+
+// Every composer mounts the generation chip, so the media read it makes must be
+// a studio room's own: a chat room reads no capabilities for its text model.
+test('a chat composer reads no media capabilities', async () => {
+  mockApi({
+    'GET /api/providers/p/media-capabilities': { media: 'image', status: 'unsupported', aggregated: false, endpoint: '', endpoints: [], options: [], providerOptions: [], unavailable: [], fetchedAt: '' },
+  });
+  const room = chat.freshRoom();
+  chat.setSelection(room, { runtime: 'harness', providerId: 'p', modelId: 'chat-1' });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  try {
+    render(html`<${GenerationPicker} room=${room} />`, host);
+    await sleep(30);
+    assert.equal(calls.filter((c) => c.url.includes('/media-capabilities')).length, 0, 'a chat room asked for media options');
+    assert.equal(host.querySelector('button[aria-haspopup="dialog"]'), null, 'a chat room shows no generation chip');
   } finally {
     render(null, host);
     host.remove();

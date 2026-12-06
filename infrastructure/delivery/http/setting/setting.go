@@ -76,6 +76,7 @@ var leaves = map[string]bool{
 	"skills.improvement":            true,
 	"memory.enabled":                true,
 	"memory.consolidation":          true,
+	"memory.rerank":                 true,
 	"models.threads.agent":          true,
 	"models.threads.provider":       true,
 	"models.threads.model":          true,
@@ -88,6 +89,10 @@ var leaves = map[string]bool{
 	"models.utility.model":          true,
 	"models.embedding.provider":     true,
 	"models.embedding.model":        true,
+	// The rerank role orders memory recall; memory.rerank is the owner's switch
+	// for it. Like the other non-agent roles, it is a provider and a model.
+	"models.rerank.provider":        true,
+	"models.rerank.model":           true,
 	"models.transcription.provider": true,
 	"models.transcription.model":    true,
 	"models.image.provider":         true,

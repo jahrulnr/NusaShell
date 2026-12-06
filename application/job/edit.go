@@ -106,8 +106,9 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		sealed := false
 		// The evidence is read before the rewrite drops the tail and handed
 		// over before the rewrite runs: RewriteFrom applies the same refusals
-		// as EditCapture, so a recorded edit always applies.
-		if d.EditEvidence != nil {
+		// as EditCapture, so a recorded edit always applies. Only a
+		// conversation's rewrite is evidence; a studio's is not.
+		if d.EditEvidence != nil && conv.Runtime().IsConversational() {
 			if previous, tail, ok := conv.EditCapture(j.MsgID); ok {
 				d.EditEvidence.RecordEdit(convID, j.MsgID, previous, tail)
 				recorded = true

@@ -30,12 +30,17 @@ type Roles struct {
 	Video         Assignment
 	Speech        Assignment
 	Transcription Assignment
+	// Rerank orders memory recall. RerankEnabled is the owner's memory.rerank
+	// switch: a set role runs nothing while the switch is off.
+	Rerank        Assignment
+	RerankEnabled bool
 }
 
 // Adapters are the generation families; a nil one means the build
 // cannot do that job.
 type Adapters struct {
 	Embedding     dservice.EmbeddingModelService
+	Rerank        dservice.RerankModelService
 	Image         dservice.ImageModelService
 	Speech        dservice.SpeechModelService
 	Transcription dservice.TranscriptionModelService
@@ -362,6 +367,27 @@ func (a *App) Embed(ctx context.Context, texts []string, purpose dservice.EmbedP
 	return vectors, prov.ID() + "/" + m.ID(), nil
 }
 
+// Rerank scores documents against query on the rerank role's model, one
+// score per document in input order. It answers nil scores and no error when
+// reranking is off — the memory switch is off, no model is set, or this
+// build has no adapter — so nothing is sent and the caller keeps its order.
+// The roles are read once: the switch and the assignment are checked and
+// resolved from the same read.
+func (a *App) Rerank(ctx context.Context, query string, documents []string) ([]float64, error) {
+	roles, err := a.roles()
+	if err != nil {
+		return nil, apperror.New(500, "could not read the model settings", err)
+	}
+	if a.adapters.Rerank == nil || !roles.RerankEnabled || roles.Rerank.ProviderID == "" || roles.Rerank.ModelID == "" {
+		return nil, nil
+	}
+	prov, m, err := a.resolveAssignment(ctx, "rerank", enum.ModelTypeRerank, roles.Rerank)
+	if err != nil {
+		return nil, err
+	}
+	return a.adapters.Rerank.Rerank(ctx, prov, m, query, documents)
+}
+
 // resolve reads the role's assignment and loads what it names: the
 // provider with its credentials, and the catalog entry, which must be a
 // model of the role's type (entity.Model.ServesType decides).
@@ -370,7 +396,13 @@ func (a *App) resolve(ctx context.Context, role string, kind enum.ModelType, pic
 	if err != nil {
 		return nil, entity.Model{}, apperror.New(500, "could not read the model settings", err)
 	}
-	as := pick(roles)
+	return a.resolveAssignment(ctx, role, kind, pick(roles))
+}
+
+// resolveAssignment loads what one assignment names, under the same rules
+// for every role: the provider with its credentials, and the catalog entry,
+// which must be a model of the role's type.
+func (a *App) resolveAssignment(ctx context.Context, role string, kind enum.ModelType, as Assignment) (*aggregate.Provider, entity.Model, error) {
 	if as.ProviderID == "" || as.ModelID == "" {
 		return nil, entity.Model{}, apperror.New(409, fmt.Sprintf("no %s model is set — the owner chooses one in Settings → Models", role), nil)
 	}

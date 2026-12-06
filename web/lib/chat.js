@@ -960,6 +960,7 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
     let raced = 0;
     do {
       r.infoAgain = false;
+      const shown = [r.info, r.infoStatus, r.infoError];
       for (let attempt = 0; ; attempt++) {
         const seen = writes;
         try {
@@ -996,7 +997,11 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
         }
         break;
       }
-      emit();
+      // A render shows the record, its status, and its error, and nothing else
+      // here, so a read that leaves those as they were asks for no render. The
+      // queue poll re-reads the open room every few seconds; each emit re-renders
+      // the composer and any popover open on it.
+      if (r.info !== shown[0] || r.infoStatus !== shown[1] || r.infoError !== shown[2]) emit();
     } while (r.infoAgain);
   })();
   r.infoFlight = flight;

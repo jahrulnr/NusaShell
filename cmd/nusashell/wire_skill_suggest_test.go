@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,9 +18,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	appskill "github.com/jahrulnr/nusashell/application/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	httpdelivery "github.com/jahrulnr/nusashell/infrastructure/delivery/http"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -103,6 +106,88 @@ func TestSkillPassSerializesOneRoomAndOverlapsTwo(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if ran != 0 {
 		t.Fatalf("a failed turn or an empty room ran %d passes", ran)
+	}
+}
+
+// roomStore is the pass's whole view of the store: one room, loaded as it is.
+type roomStore struct {
+	drepo.Conversation
+	conv *aggregate.Conversation
+}
+
+func (s roomStore) Load(context.Context, string) (*aggregate.Conversation, error) {
+	return s.conv, nil
+}
+
+// pendingProbe counts the candidate's first store read and answers an error, so
+// a pass that reaches the candidate logs one unavailable outcome and goes no further.
+type pendingProbe struct {
+	drepo.SkillProposals
+	calls int
+}
+
+func (p *pendingProbe) Pending(context.Context) ([]*aggregate.SkillProposal, error) {
+	p.calls++
+	return nil, errors.New("probe")
+}
+
+// The pass is for a conversation. A harness or agent room reaches the candidate
+// step and takes its edit evidence; a studio's finished generation does neither.
+func TestSkillPassRunsOnlyForConversationalRuntimes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		bind func(*aggregate.Conversation) error
+		runs bool
+	}{
+		{"harness", nil, true},
+		{"agent", func(c *aggregate.Conversation) error { return c.BindAgent("claude") }, true},
+		{"studio image", func(c *aggregate.Conversation) error { return c.SetStudio(enum.ModelTypeImage) }, false},
+		{"studio video", func(c *aggregate.Conversation) error { return c.SetStudio(enum.ModelTypeVideo) }, false},
+		{"studio speech", func(c *aggregate.Conversation) error { return c.SetStudio(enum.ModelTypeSpeech) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conv, err := aggregate.NewConversation("room")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.bind != nil {
+				if err := tc.bind(conv); err != nil {
+					t.Fatal(err)
+				}
+			}
+			owner, err := entity.NewMessage(enum.RoleUser, "fix the parser")
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner.SetID("m1")
+			reply, err := entity.NewMessage(enum.RoleAssistant, "done")
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply.SetID("a1")
+			reply.SetFinishReason(enum.FinishReasonStop)
+			conv.Append(owner)
+			conv.Append(reply)
+
+			probe := &pendingProbe{}
+			var buf bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&buf, nil))
+			ev := appskill.NewEvidence()
+			ev.RecordEdit("room", "m1", "the earlier words", nil)
+			s := &learnedSkills{
+				deps:  appskill.CandidateDeps{Proposals: probe, Log: log},
+				convs: roomStore{conv: conv},
+				ev:    ev,
+				log:   log,
+			}
+			s.pass("room", "edit", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
+			if reached := probe.calls > 0; reached != tc.runs || strings.Contains(buf.String(), "skill_candidate") != tc.runs {
+				t.Fatalf("candidate reached = %v, want %v; log = %q", reached, tc.runs, buf.String())
+			}
+			if _, held := ev.Take("room", "m1"); held != !tc.runs {
+				t.Fatalf("edit evidence held after the pass = %v, want %v", held, !tc.runs)
+			}
+		})
 	}
 }
 

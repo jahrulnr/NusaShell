@@ -26,8 +26,11 @@ export const ROLES = [
   { id: 'utility', tab: 'text', icon: 'spark', title: 'Utility', kinds: ['text'],
     desc: 'Small jobs for the app: names a thread after its first reply. A fast, cheap model is enough.',
     none: 'Off' },
-  { id: 'embedding', tab: 'text', icon: 'layers', title: 'Embedding', kinds: ['embedding'], later: 'Memory uses it; not in use yet.',
+  { id: 'embedding', tab: 'text', icon: 'layers', title: 'Embedding', kinds: ['embedding'],
     desc: 'Turns text into vectors so threads can recall what was said before.',
+    none: 'Off' },
+  { id: 'rerank', tab: 'text', icon: 'layers', title: 'Rerank', kinds: ['rerank'],
+    desc: 'Select a model to rank results by relevance.',
     none: 'Off' },
   // Vision reads an image for a thread whose own model cannot see it. Assigning
   // it sends nothing: media.reading_consent is the switch that decides whether

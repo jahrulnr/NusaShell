@@ -63,6 +63,50 @@ func turnRoom(t *testing.T, origin string, reply entity.Message) *aggregate.Conv
 	return room(t, msgs...)
 }
 
+// boundRoom is turnRoom with the room's runtime set before any history: a studio
+// is chosen before its first message, and an agent binding is made on a fresh room.
+func boundRoom(t *testing.T, bind func(*aggregate.Conversation) error, reply entity.Message) *aggregate.Conversation {
+	t.Helper()
+	c, err := aggregate.NewConversation("room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bind != nil {
+		if err := bind(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, m := range []entity.Message{newMsg(t, "m1", enum.RoleUser, "fix the parser"), callRound(t, "a1", "search", "", true), callRound(t, "a2", "search", "hits", false), reply} {
+		c.Append(m)
+	}
+	return c
+}
+
+// Only a conversation is observed. A harness or agent room logs its signal, and a
+// studio's finished generation logs nothing, however well-formed its reply is.
+func TestObserveLogsOnlyConversationalRuntimes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		bind func(*aggregate.Conversation) error
+		logs bool
+	}{
+		{"harness", nil, true},
+		{"agent", func(c *aggregate.Conversation) error { return c.BindAgent("claude") }, true},
+		{"studio image", func(c *aggregate.Conversation) error { return c.SetStudio(enum.ModelTypeImage) }, false},
+		{"studio video", func(c *aggregate.Conversation) error { return c.SetStudio(enum.ModelTypeVideo) }, false},
+		{"studio speech", func(c *aggregate.Conversation) error { return c.SetStudio(enum.ModelTypeSpeech) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conv := boundRoom(t, tc.bind, finalReply(t, "a3", "done"))
+			var buf bytes.Buffer
+			NewObserver(&loadOnly{conv: conv}, NewEvidence(), redact.String, logTo(&buf)).Observe("room", "send", webTurn, nil)
+			if got := strings.Contains(buf.String(), "msg=skill_observe"); got != tc.logs {
+				t.Fatalf("logged skill_observe = %v, want %v; log = %q", got, tc.logs, buf.String())
+			}
+		})
+	}
+}
+
 func TestObserveLogsOneLineInTheFixedOrder(t *testing.T) {
 	conv := turnRoom(t, "web", finalReply(t, "a3", "done"))
 	w, _ := TurnWindow(conv.Messages())

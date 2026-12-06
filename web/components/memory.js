@@ -65,7 +65,8 @@ export function Memory() {
   const [editing, setEditing] = useState(null);
   const seq = useRef(0);
 
-  const settled = (d) => ({ status: 'ready', on: d?.memory?.enabled !== 'off', suggest: d?.memory?.consolidation !== 'off', utility: !!d?.models?.utility?.model });
+  const settled = (d) => ({ status: 'ready', on: d?.memory?.enabled !== 'off', suggest: d?.memory?.consolidation !== 'off', utility: !!d?.models?.utility?.model,
+    rerank: d?.memory?.rerank === true, rerankModel: !!(d?.models?.rerank?.provider && d?.models?.rerank?.model) });
   useEffect(() => {
     api.settings().then((d) => setEnabled(settled(d)), (e) => setEnabled({ status: 'error', error: errorText(e) }));
     api.memorySuggestions({ limit: 1 }).then((r) => setPending(r.pending), () => {});
@@ -104,6 +105,20 @@ export function Memory() {
     } catch (e) { setEnabled((x) => ({ ...x, busy: false })); toast(errorText(e), 'error'); }
   };
 
+  // The box shows what the server holds. Its DOM value goes back to that before
+  // the write, so a refused or failed save never leaves the owner's click showing.
+  const setRerank = async (e) => {
+    const on = e.target.checked;
+    e.target.checked = enabled.rerank;
+    setEnabled((x) => ({ ...x, busy: true }));
+    try {
+      setEnabled(settled(await api.setSetting('memory.rerank', on)));
+      toast(on ? 'Memory reranking is enabled.' : 'Memory reranking is disabled.');
+    } catch (err) { setEnabled((x) => ({ ...x, busy: false })); toast(errorText(err), 'error'); }
+  };
+  // Without a rerank model the box can only be cleared: it can never be turned on.
+  const rerankLocked = !!enabled.busy || (!enabled.rerankModel && !enabled.rerank);
+
   const filtered = f.q || f.type || f.scope || f.status;
   const scopeOptions = [{ value: '', text: 'Anywhere' }, { value: 'global', text: 'Everywhere (global)' },
     ...s.projects.items.map((p) => ({ value: 'project:' + p.id, text: p.name }))];
@@ -137,6 +152,15 @@ export function Memory() {
         </div>
         <${Toggle} label="Suggest memories after compaction" checked=${enabled.suggest} disabled=${enabled.busy} onChange=${setSuggest} />
       </div>`}
+      ${enabled.status === 'ready' && enabled.on && html`<label class=${cx('px-4 py-3.5 min-h-11 flex items-center gap-4', rerankLocked ? 'cursor-default' : 'cursor-pointer')}>
+        <span class="flex-1 min-w-0">
+          <span id="memory-rerank-name" class="block text-[13px] font-medium">Rerank memory search</span>
+          <span class="block text-xs text-muted mt-0.5">${enabled.rerankModel
+            ? 'Reorders memory search results using the selected model.'
+            : html`Needs a rerank model — <a class="text-accent hover:underline" href="#/settings/models">assign one in Models</a>. Until then, search keeps its own order.`}</span>
+        </span>
+        <input type="checkbox" class="size-4 shrink-0 accent-accent" aria-labelledby="memory-rerank-name" checked=${enabled.rerank} disabled=${rerankLocked} onChange=${setRerank} />
+      </label>`}
     </div>
 
     <div class="mb-4">

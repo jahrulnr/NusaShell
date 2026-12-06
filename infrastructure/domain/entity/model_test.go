@@ -237,7 +237,12 @@ func TestModelServesType(t *testing.T) {
 		{"untyped audio in, text out serves transcription", typed("", audio, text), enum.ModelTypeTranscription, true},
 		{"untyped text in does not serve transcription", typed("", text, text), enum.ModelTypeTranscription, false},
 		{"undeclared everything stays open", typed("", nil, nil), enum.ModelTypeVideo, true},
+		{"undeclared everything stays open for embedding", typed("", nil, nil), enum.ModelTypeEmbedding, true},
 		{"text role delegates to ServesChat", typed(enum.ModelTypeImage, text, image), enum.ModelTypeText, false},
+		{"declared rerank serves rerank", typed(enum.ModelTypeRerank, text, text), enum.ModelTypeRerank, true},
+		{"untyped text model never serves rerank", typed("", text, text), enum.ModelTypeRerank, false},
+		{"undeclared everything never serves rerank", typed("", nil, nil), enum.ModelTypeRerank, false},
+		{"declared text does not serve rerank", typed(enum.ModelTypeText, text, text), enum.ModelTypeRerank, false},
 	} {
 		if got := tc.m.ServesType(tc.t); got != tc.want {
 			t.Errorf("%s: ServesType(%s) = %v, want %v", tc.name, tc.t, got, tc.want)

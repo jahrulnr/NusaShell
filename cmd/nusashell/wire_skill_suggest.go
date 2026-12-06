@@ -171,6 +171,10 @@ func (s *learnedSkills) pass(convID, kind string, origin valueobject.TurnOrigin)
 		s.log.Warn("skill_candidate_failed", "conv", convID, "err", redact.String(err.Error()))
 		return
 	}
+	// A studio's one direct generation is not a conversation to learn from.
+	if !conv.Runtime().IsConversational() {
+		return
+	}
 	msgs := slices.Clone(conv.Messages())
 	w, ok := appskill.TurnWindow(msgs)
 	rewrote := false

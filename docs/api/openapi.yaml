@@ -6784,7 +6784,7 @@ components:
 
     Settings:
       type: object
-      required: [server, conversation, service, agents, log, notifications, skills, models]
+      required: [server, conversation, service, agents, log, notifications, skills, memory, models]
       description: Effective settings, projected to browser-safe leaves. Durations serialize as Go duration strings (`"30s"`).
       properties:
         server:
@@ -6872,9 +6872,29 @@ components:
                 every mode (D-37); pending proposals stay decidable. Any other
                 value is `400` and `detail` names `skills.improvement`.
           additionalProperties: false
+        memory:
+          type: object
+          required: [enabled, consolidation, rerank]
+          description: Memory switches, read on use so a change applies at once. The same leaves the Settings → Memory page writes.
+          properties:
+            enabled:
+              type: string
+              enum: ["on", "off"]
+              default: "on"
+              description: '`off` keeps threads out of memory: no index, and the memory tools refuse. What is stored stays.'
+            consolidation:
+              type: string
+              enum: [suggest, "off"]
+              default: suggest
+              description: '`suggest` lets a compacted thread suggest memories for the owner to review; `off` stops it.'
+            rerank:
+              type: boolean
+              default: false
+              description: Reorders a memory search's matches with the rerank role's model. No rerank request is sent unless this is true and a rerank model is assigned; the embedding role is independent of this switch.
+          additionalProperties: false
         models:
           type: object
-          required: [chat, utility, embedding, transcription, image, video, speech]
+          required: [chat, utility, embedding, rerank, transcription, image, video, speech]
           description: The model for each job the app runs on its own; read when the job runs, so a change applies at once. An empty role is unassigned.
           properties:
             chat:
@@ -6888,6 +6908,7 @@ components:
               additionalProperties: false
             utility: { $ref: "#/components/schemas/ModelRole" }
             embedding: { $ref: "#/components/schemas/ModelRole" }
+            rerank: { $ref: "#/components/schemas/ModelRole" }
             transcription: { $ref: "#/components/schemas/ModelRole" }
             image: { $ref: "#/components/schemas/ModelRole" }
             video: { $ref: "#/components/schemas/ModelRole" }
@@ -6898,7 +6919,7 @@ components:
     ModelRole:
       type: object
       required: [provider, model]
-      description: A provider model for an app job. `utility` titles threads after their first reply; `embedding` (vectors for memory), `transcription` (speech to text), and `image`, `video`, `speech` (media generation) are stored for later and unused yet. Settings offers each only the models whose `modelType` is the matching kind.
+      description: A provider model for an app job. `utility` titles threads after their first reply; `embedding` (vectors for memory) and `rerank` (reorders memory search, only while `memory.rerank` is on) are used by memory. `transcription` (speech to text), and `image`, `video`, `speech` (media generation) are stored for later and unused yet. Settings offers each only the models whose `modelType` is the matching kind; a rerank role never takes an untyped model.
       properties:
         provider: { type: string }
         model: { type: string }

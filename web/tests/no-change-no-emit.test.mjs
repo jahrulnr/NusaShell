@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { hookCalls } from './preact-counted.mjs';
 import { state, emitCount } from '../lib/store.js';
-import { loadProjects, loadProviders, loadAgents, loadBoss, loadConversations } from '../lib/chat.js';
+import { loadProjects, loadProviders, loadAgents, loadBoss, loadConversations, loadInfo, room } from '../lib/chat.js';
 import { Automations } from '../components/automations.js';
 
 const projectRows = [{ id: 'p1', name: 'alpha', folders: ['/a'], pinned: false, threads: 0 }];
@@ -161,4 +161,26 @@ test('the automations poll re-renders nothing when the answer is unchanged', asy
     render(null, host);
     host.remove();
   }
+});
+
+// The queue poll re-reads the open room every few seconds while a message waits.
+// A read that answers the record as it stands must not render the whole app again.
+test('a room read that answers the record as shown emits nothing', async () => {
+  const id = 'c_steady';
+  const record = { id, title: 'Steady', workspace: '', runtime: 'harness', providerId: 'p', modelId: 'm' };
+  mockApi({ [`GET /api/conversations/${id}`]: record });
+  const r = room(id);
+  await loadInfo(r, { force: true });
+  assert.equal(r.infoStatus, 'ready');
+  const shown = r.info;
+
+  const asked = emitCount();
+  await loadInfo(r, { force: true });
+  assert.equal(emitCount(), asked, 'an identical read asked for no render');
+  assert.equal(r.info, shown, 'the record keeps its object');
+
+  mockApi({ [`GET /api/conversations/${id}`]: { ...record, title: 'Renamed' } });
+  await loadInfo(r, { force: true });
+  assert.ok(emitCount() > asked, 'a changed record emits');
+  assert.equal(r.info.title, 'Renamed');
 });

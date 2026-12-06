@@ -13,14 +13,22 @@ import { inLayout } from './viewport.mjs';
 
 const Host = ({ open, layer = 'flow' }) => html`<div><${ui.Popover} open=${open} layer=${layer} placement="top-end" label="Probe"><p>content</p></${ui.Popover}></div>`;
 
+// dialogSize gives every dialog panel the same box and content: no frame, and
+// a natural height of height.px.
 const dialogSize = (height) => {
   const realH = Object.getOwnPropertyDescriptor(Element.prototype, 'offsetHeight');
   const realW = Object.getOwnPropertyDescriptor(Element.prototype, 'offsetWidth');
+  const realC = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
+  const realS = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight');
   Object.defineProperty(Element.prototype, 'offsetHeight', { configurable: true, get() { return this.getAttribute('role') === 'dialog' ? height.px : 0; } });
+  Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get() { return this.getAttribute('role') === 'dialog' ? height.px : 0; } });
+  Object.defineProperty(Element.prototype, 'scrollHeight', { configurable: true, get() { return this.getAttribute('role') === 'dialog' ? height.px : 0; } });
   Object.defineProperty(Element.prototype, 'offsetWidth', { configurable: true, get() { return this.getAttribute('role') === 'dialog' ? 200 : 0; } });
   return () => {
     Object.defineProperty(Element.prototype, 'offsetHeight', realH);
     Object.defineProperty(Element.prototype, 'offsetWidth', realW);
+    Object.defineProperty(Element.prototype, 'clientHeight', realC);
+    Object.defineProperty(Element.prototype, 'scrollHeight', realS);
   };
 };
 
@@ -125,3 +133,93 @@ test('an open flag belongs to its anchor: hidden, it reads closed at once; shown
   assert.equal(flag(), 'false', 'shown again, it does not reopen by itself');
   render(null, host);
 });
+
+// dialogLayout gives the dialog panels one geometry: a panel is drawn at its cap
+// (or at its content, uncapped), and its content is content.px tall.
+const dialogLayout = (content) => {
+  const box = (el) => parseFloat(el.style.maxHeight) || content.px;
+  const stubs = {
+    offsetHeight: (el) => box(el),
+    clientHeight: (el) => box(el),
+    scrollHeight: () => content.px,
+    offsetWidth: () => 200,
+  };
+  const real = {};
+  for (const [key, read] of Object.entries(stubs)) {
+    real[key] = Object.getOwnPropertyDescriptor(Element.prototype, key);
+    Object.defineProperty(Element.prototype, key, { configurable: true, get() { return this.getAttribute('role') === 'dialog' ? read(this) : 0; } });
+  }
+  return () => {
+    for (const [key, desc] of Object.entries(real)) Object.defineProperty(Element.prototype, key, desc);
+  };
+};
+
+// heldScroll gives one panel the browser's scroll rule: its offset is held inside
+// the box the panel has, and laying the panel out clamps the offset to that box.
+// A measure that lifts the cap lays the panel out, so it moves the owner's scroll.
+const heldScroll = (panel, content) => {
+  let held = 0;
+  const box = () => parseFloat(panel.style.maxHeight) || content.px;
+  const layout = () => { held = Math.max(0, Math.min(held, content.px - box())); };
+  for (const key of ['offsetHeight', 'clientHeight', 'scrollHeight']) {
+    Object.defineProperty(panel, key, { configurable: true, get() { layout(); return key === 'scrollHeight' ? content.px : box(); } });
+  }
+  Object.defineProperty(panel, 'scrollTop', {
+    configurable: true,
+    get() { layout(); return held; },
+    set(v) { held = v; layout(); },
+  });
+};
+
+test('a re-render leaves a scrolled panel where the owner scrolled it', () => inLayout('desktop', async () => {
+  const content = { px: 800 };
+  const restore = dialogLayout(content);
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  try {
+    render(html`<${Host} open=${false} />`, host);
+    host.firstChild.getBoundingClientRect = () => ({ top: 200, bottom: 230, left: 0, right: 100, width: 100, height: 30 });
+    render(html`<${Host} open=${true} />`, host);
+    await sleep(5);
+    const panel = doc.querySelector('[role="dialog"]');
+    assert.equal(panel.style.maxHeight, '554px', 'the panel is capped at the room on the side it took');
+    heldScroll(panel, content);
+    panel.scrollTop = 200;
+    for (let i = 1; i <= 3; i++) {
+      render(html`<${Host} open=${true} />`, host);
+      await sleep(5);
+      assert.equal(panel.scrollTop, 200, `render ${i} moved the owner's scroll`);
+    }
+  } finally {
+    restore();
+    render(null, host);
+  }
+}));
+
+const ListHost = ({ open }) => html`<div><${ui.Popover} open=${open} layer="flow" scroll="list" placement="top-end" label="Probe"><header>Head</header><div data-scroll="list"><p>row</p></div></${ui.Popover}></div>`;
+
+test('a re-render writes no scroll position into a list panel', () => inLayout('desktop', async () => {
+  const restore = dialogLayout({ px: 800 });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  try {
+    render(html`<${ListHost} open=${false} />`, host);
+    host.firstChild.getBoundingClientRect = () => ({ top: 200, bottom: 230, left: 0, right: 100, width: 100, height: 30 });
+    render(html`<${ListHost} open=${true} />`, host);
+    await sleep(5);
+    const list = doc.querySelector('[data-scroll="list"]');
+    list.scrollTop = 120;
+    let writes = 0;
+    let held = 120;
+    Object.defineProperty(list, 'scrollTop', { configurable: true, get() { return held; }, set(v) { writes++; held = v; } });
+    for (let i = 0; i < 3; i++) {
+      render(html`<${ListHost} open=${true} />`, host);
+      await sleep(5);
+    }
+    assert.equal(writes, 0, 'a render wrote the list scroll');
+    assert.equal(list.scrollTop, 120, 'the list kept the position the owner gave it');
+  } finally {
+    restore();
+    render(null, host);
+  }
+}));

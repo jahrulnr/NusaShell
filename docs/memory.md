@@ -114,6 +114,24 @@ explicitly marked stale is left out of search unless `includeStale` is
 set (it stays in the index with its reason). Archived memories never
 appear.
 
+**Rerank.** A search that matches two or more memories can be reordered by
+the rerank role's model. It needs both switches: a rerank model assigned in
+Settings → Models (the Rerank card on the Text tab), and **Rerank memory
+search** turned on in Settings → Memory. It is off by default and read on
+each search, so a change applies at once. With either switch missing, no rerank request is sent. Embedding is
+independent: it runs on its own role whatever these switches say. When it
+runs, the query and the name, description, and body
+of each match that survives the type and stale filters (a shortlist of up
+to 16) go to that model's provider, which answers one score per memory. The
+reply keeps its top eight in score order and reports the provider's score.
+That score is the provider's own relevance value, not a probability, and it
+only orders results: no threshold decides what is returned. The call is
+bounded to 3 seconds. A timeout, an error, an endpoint that does not answer
+the rerank shape, or an answer that does not score every memory exactly once
+keeps the search order, and the reply is the one it would be with reranking
+off. Reading memories by name, the index every turn carries, the
+similar-memory check on save, and consolidation are unchanged.
+
 **Maintain.** `memory_mark` verifies a memory or marks it stale with a
 reason; `memory_save` under the same name rewrites it; `memory_forget`
 archives it. The prompt tells the model when: verify after checking a
@@ -182,6 +200,7 @@ query answers the index, and their session prompt tells them to start there.
 | Use case | `application/memory` — save, recall, mark, forget, index, the owner's list/create/update/act/delete, purge, thread/project hooks; `consolidate.go` reads a sealed segment and decides suggestions |
 | Suggestions | `aggregate.MemoryProposal`, port `repository.MemoryProposals`; the compaction job's `OnCompacted` hook starts a pass beside the turn (`cmd/nusashell/serve.go`), on `ConversationApp.Utility`; prompt `prompt/system/memory-consolidate.md` |
 | Embedding | `application/media.Embed` on the embedding role, adapter `core/embedding`; no role assigned = full text only |
+| Rerank | `application/media.Rerank` on the rerank role, adapter `core/rerank`, gated by `memory.rerank`; a recall's shortlist is reordered only when both are set |
 | Model runtime | hydration tool `tool/memory` + the `memory_*` tools from the built-in MCP catalog |
 | Agents | the built-in `memory` MCP server through the relay; `agent-session.md` tells them to `recall` first |
 | Owner | `GET/POST /api/memories`, `PUT/DELETE /api/memories/:id`, `POST /api/memories/:id/actions` (`verify`, `stale`, `archive`, `restore`); `GET /api/memory-suggestions?status=pending\|decided`, `POST /api/memory-suggestions/:id/actions` (`accept` with optional `edit`, `dismiss`); `PATCH /api/conversations/:id` `memoryOff`; Settings → Memory (Memories / Suggested) |
@@ -199,6 +218,10 @@ query answers the index, and their session prompt tells them to start there.
   owner's words, and clipped assistant text and tool output — to the
   utility model's provider, redacted first. With no utility model assigned
   nothing is sent; `memory.consolidation = off` stops it.
+- **Egress (rerank).** With the switch on and a rerank model assigned, a
+  recall sends the query and the text of its shortlisted matches to that
+  model's provider. Saved memories already passed the credential check, and
+  nothing else is sent for the rerank.
 - A suggestion's name, text, reason, and evidence pass the same credential
   check as a save, and accepting one runs it again.
 

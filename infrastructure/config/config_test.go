@@ -211,6 +211,7 @@ func TestValidateModelRoles(t *testing.T) {
 		`{"models":{"threads":{"agent":"claude","provider":"or"}}}`,
 		`{"models":{"utility":{"agent":"claude"}}}`,
 		`{"models":{"speech":{"agent":"claude"}}}`,
+		`{"models":{"rerank":{"agent":"claude"}}}`,
 	} {
 		if _, err := Validate([]byte(raw)); err == nil {
 			t.Fatalf("%s must fail validation", raw)
@@ -234,6 +235,7 @@ func TestValidateModelRoleEffort(t *testing.T) {
 		`{"models":{"threads":{"agent":"claude","effort":"high"}}}`,
 		`{"models":{"threads":{"effort":"high"}}}`,
 		`{"models":{"utility":{"provider":"or","model":"m","effort":"high"}}}`,
+		`{"models":{"rerank":{"provider":"or","model":"m","effort":"high"}}}`,
 	} {
 		if _, err := Validate([]byte(raw)); err == nil {
 			t.Fatalf("%s must fail validation", raw)

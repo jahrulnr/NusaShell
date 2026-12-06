@@ -80,7 +80,7 @@ export function installTooltips() {
       if (el && !el.contains(e.relatedTarget)) hide();
     }
   }, true);
-  // Keyboard focus shows it at once; any press, scroll, or key hides it.
+  // Keyboard focus shows it at once; activation, Escape, or scroll hides it.
   document.addEventListener('focusin', (e) => {
     const el = target(e);
     if (!el || !el.matches(':focus-visible')) return;
@@ -89,6 +89,8 @@ export function installTooltips() {
   }, true);
   document.addEventListener('focusout', hide, true);
   document.addEventListener('pointerdown', hide, true);
+  // A keyboard activation dispatches a click without a pointer press.
+  document.addEventListener('click', (e) => { if (e.detail === 0) hide(); }, true);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(); }, true);
   document.addEventListener('scroll', hide, true);
   // A bubble anchored to a rect that moved (a resize, another window taking

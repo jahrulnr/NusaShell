@@ -157,6 +157,8 @@ export class Element extends Node {
   closest(sel) { let n = this; while (n && n.nodeType === 1) { if (n.matches(sel)) return n; n = n.parentNode; } return null; }
   get offsetHeight() { return 0; }
   get offsetWidth() { return 0; }
+  get clientHeight() { return 0; }
+  get scrollHeight() { return 0; }
   // The Markdown reconciler walks element children by index; the shim has
   // childNodes but no filtered view, and without one no user bubble renders.
   get children() { return this.childNodes.filter((c) => c.nodeType === 1); }

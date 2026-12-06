@@ -23,7 +23,7 @@ export const STYLE_SHORT = Object.fromEntries(API_STYLES.map((s) => [s.value, s.
 // UNUSED_MODEL_TYPES are the catalog types no role consumes yet — a model
 // tagged with one is saved but stays out of every picker. The value itself
 // remains valid; the note on the option says why it will not appear.
-export const UNUSED_MODEL_TYPES = new Set(['audio', 'decision', 'realtime', 'rerank']);
+export const UNUSED_MODEL_TYPES = new Set(['audio', 'decision', 'realtime']);
 
 // PROMPT_CACHE_TTLS is the manual declaration on a provider model.
 // Empty is not declared. Anything outside 5m and 1h is shown as not declared.
@@ -47,7 +47,7 @@ export const MODEL_TYPES = [
   { value: 'decision', text: 'Decision (fixed choices) · not used by a role yet' },
   { value: 'realtime', text: 'Realtime (live session) · not used by a role yet' },
   { value: 'embedding', text: 'Embedding' },
-  { value: 'rerank', text: 'Rerank · not used by a role yet' },
+  { value: 'rerank', text: 'Rerank' },
   { value: 'speech', text: 'Speech (TTS)' },
   { value: 'transcription', text: 'Transcription (STT)' },
   { value: 'video', text: 'Video' },

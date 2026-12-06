@@ -468,10 +468,10 @@ projected to leaves that are safe to show a browser: `server.*`
 (`server.{port,bind,hosts,public_url}` — listen port, listen address, accepted host
 aliases, and the public URL a reverse proxy answers at; the URL opens no
 listener, and its host is folded into the accepted aliases), `conversation.*`, `service.*`, `log.*`, `notifications.desktop`,
-`skills.improvement`, `boss.workspace`, `boss.heartbeat`,
+`skills.improvement`, `memory.{enabled,consolidation,rerank}`, `boss.workspace`, `boss.heartbeat`,
 `boss.heartbeat_interval`, and
 `models.*` (`models.{threads,chat}.{agent,provider,model}` — `threads` is what a new WebUI thread starts on;
-`models.{utility,embedding,transcription,image,video,speech}.{provider,model}`). `server.hosts` is a JSON
+`models.{utility,embedding,rerank,transcription,image,video,speech}.{provider,model}`). `memory.enabled` is `on` or `off`, `memory.consolidation` is `suggest` or `off`, and `memory.rerank` is a JSON boolean that defaults to `false`; each is read on use, so a PATCH applies at once. `server.hosts` is a JSON
 array of host aliases without ports. It excludes server internals (`App`
 metadata is never marshaled) and local paths (`storage.dir` — a
 filesystem location, not a UI concern). `skills.catalog_max_bytes` is not

@@ -56,6 +56,7 @@ import (
 	coreimage "github.com/jahrulnr/nusashell/infrastructure/service/core/image"
 	coremedia "github.com/jahrulnr/nusashell/infrastructure/service/core/media"
 	coremediaoption "github.com/jahrulnr/nusashell/infrastructure/service/core/mediaoption"
+	corerank "github.com/jahrulnr/nusashell/infrastructure/service/core/rerank"
 	corespeech "github.com/jahrulnr/nusashell/infrastructure/service/core/speech"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	textcompletion "github.com/jahrulnr/nusashell/infrastructure/service/core/text/completion"
@@ -399,9 +400,11 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		m := live.Models
 		return appmedia.Roles{
 			Embedding: role(m.Embedding), Image: role(m.Image), Video: role(m.Video), Speech: role(m.Speech), Transcription: role(m.Transcription),
+			Rerank: role(m.Rerank), RerankEnabled: live.Memory.Rerank,
 		}, nil
 	}, appmedia.Adapters{
 		Embedding:     coreembedding.New(mediaClient),
+		Rerank:        corerank.New(mediaClient),
 		Image:         coreimage.New(mediaClient),
 		Speech:        corespeech.New(mediaClient),
 		Transcription: coretranscription.New(mediaClient),
@@ -499,7 +502,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		return live.Memory
 	}
 	memory := appmemory.New(appmemory.Deps{
-		Memories: repomemory.New(db), Proposals: repomemory.NewProposals(db), Rooms: convs, Embed: mediaModels,
+		Memories: repomemory.New(db), Proposals: repomemory.NewProposals(db), Rooms: convs, Embed: mediaModels, Rerank: mediaModels,
 		Redact:        redact.String,
 		Enabled:       func() bool { return liveMemory().On() },
 		Consolidation: func() string { return liveMemory().Consolidation },

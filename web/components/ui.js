@@ -83,16 +83,22 @@ function reveal(panel) {
   }
 }
 
-// Measuring the panel's own height lifts its cap for a moment. That reflow
-// can throw the model list back to the top, so the list's scroll is put back.
-function contentHeight(el) {
-  const scroller = el.querySelector?.('[data-scroll="list"]');
-  const top = scroller ? scroller.scrollTop : 0;
-  const capped = el.style.maxHeight;
-  el.style.maxHeight = '';
-  const need = el.offsetHeight;
-  el.style.maxHeight = capped;
-  if (scroller) scroller.scrollTop = top;
+// contentHeight is the panel's natural height, read and never written. Lifting
+// the cap to read offsetHeight was a write: the browser clamps a scrolled panel
+// to the taller box, so every render, and every scroll outside, reset the
+// panel's scroll to its top. A scroll="panel" panel is its own scroller, so
+// scrollHeight is its content. A scroll="list" panel is a column whose list
+// shrinks to the cap: the list counts at its content height, and each other
+// part at its box (the controls band is capped on purpose, so it counts there).
+function contentHeight(el, scroll) {
+  const frame = el.offsetHeight - el.clientHeight;
+  if (scroll === 'panel') return el.scrollHeight + frame;
+  let need = frame;
+  for (const part of el.children) {
+    need += part.getAttribute('data-scroll') === 'list'
+      ? part.scrollHeight + (part.offsetHeight - part.clientHeight)
+      : part.offsetHeight;
+  }
   return need;
 }
 
@@ -116,7 +122,7 @@ export function flowPanelLeft(anchor, width, align, viewW = viewWidth()) {
 // The top side pins the bottom edge, so growing content stays against the
 // anchor instead of sliding away from it. Returns 'gone' when the anchor has
 // left the viewport, which closes the panel.
-function placeTop(panel, placement) {
+function placeTop(panel, placement, scroll) {
   const anchor = panel.parentElement;
   // A stub element has no isConnected; only an explicit false means it left the document.
   if (!anchor || anchor.isConnected === false) return 'gone';
@@ -124,7 +130,7 @@ function placeTop(panel, placement) {
   if (!(r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth)) return 'gone';
   const [prefer, align] = placement.split('-');
   const above = r.top - 16, below = innerHeight - r.bottom - 16;
-  const need = contentHeight(panel);
+  const need = contentHeight(panel, scroll);
   const side = chooseSide(prefer, above, below, need);
   const room = Math.floor(Math.max(160, Math.min(side === 'top' ? above : below, innerHeight * 0.75)));
   const width = panel.offsetWidth;
@@ -160,13 +166,9 @@ export function Popover({ open, onClose, children, class: cls = '', placement = 
     if (!anchor || matchMedia('(max-width: 639px)').matches) { setFit(null); return; }
     const r = anchor.getBoundingClientRect();
     const above = r.top - 16, below = innerHeight - r.bottom - 16;
-    // The content's own height, read with the cap lifted for an instant (and
-    // put back exactly, so the framework's idea of the style stays true).
     const el = ref.current;
-    // Read width before contentHeight lifts the cap — a 0-width first
-    // layout must not alternate with the real width and loop setFit.
     const width = el.offsetWidth;
-    const need = contentHeight(el);
+    const need = contentHeight(el, scroll);
     const side = chooseSide(prefer, above, below, need);
     const room = Math.floor(Math.max(160, Math.min(side === 'top' ? above : below, innerHeight * 0.75)));
     // Horizontal clamp matches placeTop: a bottom-end menu on a narrow
@@ -189,7 +191,7 @@ export function Popover({ open, onClose, children, class: cls = '', placement = 
       const el = ref.current;
       if (!el) return;
       reveal(el);
-      if (placeTop(el, placement) === 'gone') onClose();
+      if (placeTop(el, placement, scroll) === 'gone') onClose();
       return;
     }
     measure();
@@ -199,12 +201,12 @@ export function Popover({ open, onClose, children, class: cls = '', placement = 
     const onResize = () => {
       const el = ref.current;
       if (useTop(layer)) {
-        if (el && placeTop(el, placement) === 'gone') onClose();
+        if (el && placeTop(el, placement, scroll) === 'gone') onClose();
       } else measure();
     };
     addEventListener('resize', onResize);
     return () => removeEventListener('resize', onResize);
-  }, [open, placement, layer]);
+  }, [open, placement, layer, scroll]);
   // Crossing the sheet line while a top-layer panel is open closes it. The
   // two layouts are different markup, and an open panel does not morph.
   useEffect(() => {
@@ -227,7 +229,7 @@ export function Popover({ open, onClose, children, class: cls = '', placement = 
         frame = 0;
         const panelNow = ref.current;
         if (!panelNow) return;
-        if (placeTop(panelNow, placement) === 'gone') onClose();
+        if (placeTop(panelNow, placement, scroll) === 'gone') onClose();
       });
     };
     const onToggle = (e) => { if (e.newState === 'closed') onClose(); };
@@ -247,7 +249,7 @@ export function Popover({ open, onClose, children, class: cls = '', placement = 
       document.removeEventListener('scroll', onScroll, true);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [open, layer, placement]);
+  }, [open, layer, placement, scroll]);
   // Flow mode still closes itself. Top mode leaves light dismiss, Escape, and
   // a second popover to the browser, so this listener must not also run.
   useEffect(() => {

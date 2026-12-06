@@ -20,6 +20,7 @@ func TestRuntimeMatrix(t *testing.T) {
 		{"ReadsAgentLaunchEnvironment", Runtime.ReadsAgentLaunchEnvironment, [3]bool{false, true, false}},
 		{"ReplaysAsAnothersWork", Runtime.ReplaysAsAnothersWork, [3]bool{false, true, false}},
 		{"RequiresLocalExecution", Runtime.RequiresLocalExecution, [3]bool{false, true, true}},
+		{"IsConversational", Runtime.IsConversational, [3]bool{true, true, false}},
 	}
 	kinds := [3]Runtime{RuntimeHarness, RuntimeAgent, RuntimeStudio}
 	for _, rule := range rules {

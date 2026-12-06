@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Rerank memory search.** Assign a rerank model under Settings → Models, then turn on **Rerank memory search** in Settings → Memory to have a recall's matches reordered by it. Off by default; a failed or unsupported rerank keeps the search order.
+
+### Fixed
+
+- **Studio rooms no longer feed skill suggestions.** An image, video, or speech room makes one direct generation, so its turns no longer run skill observation or suggestion, and its edits no longer capture skill evidence. Only harness and agent rooms are observed.
+
 ## [0.1.8] - 2026-12-03
 
 ### Added

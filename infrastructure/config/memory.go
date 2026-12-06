@@ -13,6 +13,10 @@ type MemoryConfig struct {
 	// reads what the owner said and suggests memories for the owner to
 	// review) or "off".
 	Consolidation string `json:"consolidation" default:"suggest"`
+	// Rerank orders the memories a recall's query matched by how well each
+	// answers it, on the models.rerank role. Off by default: nothing is sent
+	// to a rerank model until the owner turns this on and assigns one.
+	Rerank bool `json:"rerank"`
 }
 
 func (c *MemoryConfig) Normalize() { ApplyDefaults(c) }

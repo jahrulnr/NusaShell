@@ -23,6 +23,9 @@ type ModelsConfig struct {
 	Utility ModelRole `json:"utility"`
 	// Embedding turns text into vectors for memory.
 	Embedding ModelRole `json:"embedding"`
+	// Rerank orders the memories a recall's query matched. It runs only when
+	// memory.rerank is on.
+	Rerank ModelRole `json:"rerank"`
 	// Transcription turns speech into text.
 	Transcription ModelRole `json:"transcription"`
 	// Image makes images from text, or from text and images.
@@ -68,6 +71,7 @@ func (c *ModelsConfig) Normalize() {
 	c.Chat.normalize()
 	c.Utility.normalize()
 	c.Embedding.normalize()
+	c.Rerank.normalize()
 	c.Transcription.normalize()
 	c.Image.normalize()
 	c.Video.normalize()
@@ -99,7 +103,7 @@ func (c ModelsConfig) validate() error {
 	// Only a thread can run on an agent; the other roles call a model
 	// directly. None of them takes a reasoning effort.
 	for name, r := range map[string]ModelRole{
-		"utility": c.Utility, "embedding": c.Embedding, "transcription": c.Transcription,
+		"utility": c.Utility, "embedding": c.Embedding, "rerank": c.Rerank, "transcription": c.Transcription,
 		"image": c.Image, "video": c.Video, "speech": c.Speech, "vision": c.Vision,
 	} {
 		if r.Agent != "" {

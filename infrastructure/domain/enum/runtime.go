@@ -66,3 +66,6 @@ func (r Runtime) ReplaysAsAnothersWork() bool { return r == RuntimeAgent }
 // the local workspace port. The harness drives a provider from any
 // environment.
 func (r Runtime) RequiresLocalExecution() bool { return r == RuntimeAgent || r == RuntimeStudio }
+
+// IsConversational reports whether turns run a conversation rather than one direct generation.
+func (r Runtime) IsConversational() bool { return r == RuntimeHarness || r == RuntimeAgent }

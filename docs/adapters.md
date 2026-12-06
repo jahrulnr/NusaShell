@@ -505,7 +505,8 @@ the same record are wrong.
 | `core/video` | **Implemented** — `VideoModelService`: submit → poll → fetch. OpenRouter-shaped JSON `/videos` (`frame_images`, `input_references`), xAI's `videos/generations` (keyed off its host), and Gemini Omni over the Interactions API with the file polled through the Files API |
 | `core/media` | Shared HTTP mechanics for the families above: credential header per wire style, capped idle-guarded reads, the status→`apperror` convention, downloads that send the key only to the provider's own host |
 | `core/embedding` | **Implemented** — `EmbeddingModelService`: `/embeddings` (float vectors, batches of 96, `input_type` search_query/search_document on OpenRouter only), Gemini `batchEmbedContents` (`RETRIEVAL_QUERY` / `RETRIEVAL_DOCUMENT`). Memory search is its consumer |
-| `core/audio`, `core/decision`, `core/rerank` | Scaffolded (`.gitkeep` only) — no port or adapter exists yet |
+| `core/rerank` | **Implemented** — `RerankModelService`: POST `rerank` on the provider endpoint, OpenRouter shape (`model`, `query`, `documents`, and `top_n` = every document). The answer must score each document once, by `index`, with a finite `relevance_score`; anything else is `502`. Completion and responses surfaces only: messages and generateContent are refused before any request. It runs only when the rerank role and `memory.rerank` are both set; memory recall is its consumer |
+| `core/audio`, `core/decision` | Scaffolded (`.gitkeep` only) — no port or adapter exists yet |
 
 Modality *input* (images, audio, video, files attached to a conversation) is
 not a separate service: it rides the completion wire as content parts. The
