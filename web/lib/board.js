@@ -105,3 +105,9 @@ export function boardChanged(payload) {
     try { fn(payload); } catch { /* one pane's failure never silences another */ }
   }
 }
+
+// ticketCandidate is what dragging a ticket carries: its id for the runtime,
+// its board ref (#12) as the label the composer writes, its title as detail.
+export function ticketCandidate(t) {
+  return { kind: 'ticket', id: t.id, name: t.ref, detail: t.title };
+}

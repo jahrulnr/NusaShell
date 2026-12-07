@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DRAG_PREFIX, dragKind, dragMime, readDrag, setDrag } from '../lib/dnd.js';
+import { DRAG_PREFIX, DRAG_KINDS, dragKind, dragMime, readDrag, setDrag } from '../lib/dnd.js';
 
 // A DataTransfer as a drag handler sees it: the types are listed, the data is
 // kept per type, and a drop reads what the dragstart wrote.
@@ -58,4 +58,19 @@ test('a thread may move as well as copy; every other kind only copies', () => {
     setDrag(e, { kind, id: 'x', name: 'x', detail: 'x' });
     assert.equal(e.dataTransfer.effectAllowed, 'copy', kind);
   }
+});
+
+test('a dragged ticket drops into the draft as its board ref', async () => {
+  const { ticketCandidate } = await import('../lib/board.js');
+  const { insertReference } = await import('../lib/references.js');
+  const c = ticketCandidate({ id: 'tk_ABC', ref: '#12', title: 'Fix the heartbeat' });
+  const e = { dataTransfer: new FakeTransfer() };
+  setDrag(e, c);
+  assert.equal(dragKind(e.dataTransfer), 'ticket');
+  assert.ok(DRAG_KINDS.includes('ticket'), 'the composer accepts a ticket drop');
+  const dropped = readDrag(e.dataTransfer);
+  assert.deepEqual(dropped, { kind: 'ticket', id: 'tk_ABC', name: '#12', detail: 'Fix the heartbeat' });
+  const next = insertReference('look at', 7, dropped, []);
+  assert.equal(next.text, 'look at #12');
+  assert.deepEqual(next.refs, [{ kind: 'ticket', id: 'tk_ABC', label: '#12', start: 8, end: 11 }]);
 });

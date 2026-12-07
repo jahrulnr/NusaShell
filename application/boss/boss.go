@@ -44,6 +44,10 @@ const ChecklistFile = "CHECKLIST.md"
 const (
 	checklistRunes = 4000
 	reportRunes    = 600
+	// tailExchanges and tailRunes bound the NusaBoss thread tail every
+	// heartbeat carries: the last few exchanges, text only.
+	tailExchanges = 6
+	tailRunes     = 8000
 )
 
 // Title and Label name the resident room when it is created.
@@ -58,6 +62,10 @@ type Rooms interface {
 	Info(ctx context.Context, convID string) (drepo.ConversationInfo, error)
 	Load(ctx context.Context, convID string) (*aggregate.Conversation, error)
 	Save(ctx context.Context, conv *aggregate.Conversation) error
+	// AppendMessage writes one message atomically; a heartbeat report copy
+	// lands between the room's turns, never through a load-edit-save that
+	// could clobber them.
+	AppendMessage(ctx context.Context, convID string, m entity.Message) (bool, error)
 }
 
 // Inbox is the room's input side: the accept-then-deliver path a relay uses.
@@ -75,6 +83,9 @@ type Inbox interface {
 type Runner interface {
 	Run(ctx context.Context, convID, providerID, modelID, content string, attachments []valueobject.Attachment, opts appjob.SendOptions, observe event.TurnEventHandler) (string, appconversation.SendResult, error)
 	Busy(convID string) bool
+	// RoomChanged tells the web a room changed outside a turn — a heartbeat
+	// report copy lands in the resident thread with no turn of its own.
+	RoomChanged(convID string)
 }
 
 // Chats are the owner's linked chats: where a report goes when the resident
@@ -155,6 +166,7 @@ const (
 const (
 	HeartbeatRan     = "ran"
 	HeartbeatSkipped = "skipped_busy"
+	HeartbeatQuiet   = "skipped_quiet"
 	HeartbeatFailed  = "failed"
 )
 
@@ -188,7 +200,10 @@ type Source struct {
 type Status struct {
 	Enabled        bool   `json:"enabled"`
 	ConversationID string `json:"conversationId"`
-	Workspace      string `json:"workspace"`
+	// WatchRoomID is the heartbeat watch room, opened from the NusaBoss
+	// header; it never appears in the owner's thread lists.
+	WatchRoomID string `json:"watchRoomId"`
+	Workspace   string `json:"workspace"`
 	// WorkspaceError says why the configured workspace could not be bound.
 	WorkspaceError string     `json:"workspaceError,omitempty"`
 	Heartbeat      Heartbeat  `json:"heartbeat"`
@@ -235,6 +250,7 @@ type App struct {
 	wake       chan struct{}
 	mu         sync.Mutex
 	convID     string
+	watchID    string
 	wsError    string
 	beat       Heartbeat
 	interval   time.Duration
@@ -323,6 +339,38 @@ func (a *App) ConversationID() string {
 	return a.convID
 }
 
+// WatchRoomID is the heartbeat watch room's id, "" before Ensure ran.
+func (a *App) WatchRoomID() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.watchID
+}
+
+// watchRoom answers the watch room's id, recovering it from the room list
+// when the in-memory value was never set or the room was recreated. It is
+// "" when Ensure has not run or no watch room exists yet.
+func (a *App) watchRoom(ctx context.Context) string {
+	a.mu.Lock()
+	id, watch := a.convID, a.watchID
+	a.mu.Unlock()
+	if id == "" || watch != "" {
+		return watch
+	}
+	infos, err := a.rooms.List(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, info := range infos {
+		if info.WatchOf == id {
+			a.mu.Lock()
+			a.watchID = info.ID
+			a.mu.Unlock()
+			return info.ID
+		}
+	}
+	return ""
+}
+
 // Ensure finds the resident room or creates it — there is exactly one — and
 // binds it to the configured workspace. It runs at start, before anything can
 // address the room.
@@ -377,8 +425,53 @@ func (a *App) Ensure(ctx context.Context) (string, error) {
 		id = conv.ID()
 		a.log.Info("created the resident room", "conversation", id)
 	}
+	// The watch room is the heartbeat's own room beside the resident: one
+	// per installation, owned by the resident, never listed among the
+	// owner's threads. A copy beyond the first is corruption like a second
+	// resident: the oldest stays the watch room and the rest become
+	// ordinary rooms.
+	var watches []drepo.ConversationInfo
+	for _, info := range infos {
+		if info.WatchOf == id {
+			watches = append(watches, info)
+		}
+	}
+	watch := ""
+	if len(watches) > 0 {
+		sort.Slice(watches, func(i, j int) bool { return watches[i].CreatedAt.Before(watches[j].CreatedAt) })
+		watch = watches[0].ID
+		for _, extra := range watches[1:] {
+			conv, err := a.rooms.Load(ctx, extra.ID)
+			if err != nil {
+				return "", err
+			}
+			conv.SetWatchOf("")
+			if err := a.rooms.Save(ctx, conv); err != nil {
+				return "", err
+			}
+			a.log.Warn("a second heartbeat watch room was demoted", "conversation", extra.ID)
+		}
+	} else {
+		conv, err := aggregate.NewConversation("")
+		if err != nil {
+			return "", err
+		}
+		if err := conv.SetWatchOf(id); err != nil {
+			return "", err
+		}
+		conv.SetTitle("Heartbeat runs")
+		if dir, err := a.workspace(); err == nil {
+			conv.SetWorkspace(dir)
+		}
+		if err := a.rooms.Save(ctx, conv); err != nil {
+			return "", fmt.Errorf("create the heartbeat watch room: %w", err)
+		}
+		watch = conv.ID()
+		a.log.Info("created the heartbeat watch room", "conversation", watch)
+	}
 	a.mu.Lock()
 	a.convID = id
+	a.watchID = watch
 	a.mu.Unlock()
 	a.syncWorkspace(ctx)
 	return id, nil
@@ -430,6 +523,16 @@ func (a *App) syncWorkspace(ctx context.Context) {
 	conv.SetWorkspace(dir)
 	if err := a.rooms.Save(ctx, conv); err != nil {
 		a.log.Warn("could not rebind the NusaBoss workspace", "error", err)
+	}
+	if watch := a.watchRoom(ctx); watch != "" {
+		if winfo, err := a.rooms.Info(ctx, watch); err == nil && winfo.Workspace != dir && !a.busy(watch) {
+			if wconv, err := a.rooms.Load(ctx, watch); err == nil {
+				wconv.SetWorkspace(dir)
+				if err := a.rooms.Save(ctx, wconv); err != nil {
+					a.log.Warn("could not rebind the watch room workspace", "error", err)
+				}
+			}
+		}
 	}
 }
 
@@ -719,14 +822,47 @@ func (a *App) step(ctx context.Context) {
 	}
 }
 
-// Heartbeat delivers one heartbeat tick now. A tick due while NusaBoss works
-// is dropped, never queued: the next one comes a full interval later.
+// Heartbeat delivers one heartbeat tick now, into the watch room — never
+// into the owner's thread. A tick due while the previous run still works is
+// dropped, never queued: the next one comes a full interval later. NusaBoss
+// itself being busy with the owner is no reason to skip.
+//
+// Between 23:00 and 07:00 owner-local time the tick is skipped without a
+// model turn when nothing is pressing: no open incident is urgent or new
+// since the previous heartbeat.
 func (a *App) Heartbeat(ctx context.Context) (string, error) {
 	if !a.refreshEnabled(ctx) {
 		return "", bossOffError()
 	}
+	watch := a.watchRoom(ctx)
+	if watch == "" {
+		return "", apperror.New(503, "NusaBoss is not ready", nil)
+	}
+	now := a.now()
+	a.mu.Lock()
+	last := a.beat.LastAt
+	incidents := a.openIncidentsLocked()
+	a.mu.Unlock()
+	if hour := now.Hour(); hour >= 23 || hour < 7 {
+		pressing := false
+		for _, in := range incidents {
+			if in.Severity == enum.EventUrgent || (!last.IsZero() && in.LastSeen.After(last)) {
+				pressing = true
+				break
+			}
+		}
+		if !pressing {
+			a.mu.Lock()
+			a.beat.LastAt = now
+			a.beat.LastOutcome = HeartbeatQuiet
+			a.beat.LastError = ""
+			a.mu.Unlock()
+			a.save(ctx)
+			return "", nil
+		}
+	}
 	ev := valueobject.NewSystemEvent("heartbeat", valueobject.EventSourceHeartbeat, enum.EventRoutine, "Scheduled heartbeat check")
-	delivery, err := a.Deliver(ctx, ev, a.heartbeatBody())
+	delivery, err := a.deliver(ctx, watch, ev, a.heartbeatBody())
 	outcome := HeartbeatRan
 	switch {
 	case err != nil:
@@ -822,6 +958,47 @@ func (a *App) heartbeatBody() string {
 			b.WriteString(report)
 			b.WriteString("\n")
 		}
+		// The thread's tail is what the watch room cannot replay: the last
+		// few exchanges of the owner's thread, text only — no tool calls or
+		// outputs, no system lines, no quiet heartbeats. At most tailExchanges
+		// user lines counting as an exchange each, tailRunes characters in
+		// all, the oldest dropped first. Heartbeat event lines never
+		// qualify: what a run found reaches the thread as its report copy.
+		type tailLine struct{ who, text string }
+		var tail []tailLine
+		exchanges, chars := 0, 0
+		for i := len(msgs) - 1; i >= 0 && exchanges < tailExchanges; i-- {
+			m := msgs[i]
+			var who string
+			switch {
+			case m.Role() == enum.RoleUser && m.UserType() == enum.LLMUserTypeOrigin:
+				who = "Owner"
+			case m.Role() == enum.RoleUser && m.UserType() == enum.LLMUserTypeEvent && m.Event().Source != valueobject.EventSourceHeartbeat:
+				who = "Event"
+			case m.Role() == enum.RoleAssistant && strings.TrimSpace(m.Content()) != "" && !valueobject.IsQuietReply(m.Content()):
+				who = "You"
+			default:
+				continue
+			}
+			text := strings.TrimSpace(m.Content())
+			if who != "You" {
+				exchanges++
+			}
+			if chars+len(text) > tailRunes {
+				break
+			}
+			chars += len(text)
+			tail = append([]tailLine{{who, text}}, tail...)
+		}
+		if len(tail) > 0 {
+			b.WriteString("\nThe end of your thread with the owner, newest last:\n")
+			for _, line := range tail {
+				b.WriteString(line.who)
+				b.WriteString(": ")
+				b.WriteString(line.text)
+				b.WriteString("\n")
+			}
+		}
 	}
 	// The checklist is the standing watch the owner and NusaBoss keep in its
 	// workspace; NusaBoss edits it with its file tools.
@@ -903,7 +1080,12 @@ func (a *App) heartbeatBody() string {
 // An event that could not be handed over is a failure the harness reports
 // itself (eventFailed), as is a turn refused before it opened.
 func (a *App) Deliver(ctx context.Context, ev valueobject.SystemEvent, body string) (how string, err error) {
-	id := a.ConversationID()
+	return a.deliver(ctx, a.ConversationID(), ev, body)
+}
+
+// deliver is Deliver into an explicit room: the resident for every source
+// but the heartbeat, which runs in the watch room.
+func (a *App) deliver(ctx context.Context, id string, ev valueobject.SystemEvent, body string) (how string, err error) {
 	if id == "" {
 		return "", apperror.New(503, "NusaBoss is not ready", nil)
 	}
@@ -932,6 +1114,18 @@ func (a *App) Deliver(ctx context.Context, ev valueobject.SystemEvent, body stri
 	}
 	if !a.busy(id) {
 		a.syncWorkspace(ctx)
+		if ev.Source == valueobject.EventSourceHeartbeat && info.Kind() == enum.RuntimeAgent {
+			// Every heartbeat starts a fresh agent session in the watch
+			// room: the run's context is its event line and the snapshot,
+			// never what an earlier run saw. No recap is injected — the
+			// room's replay starts at this very line.
+			if conv, lerr := a.rooms.Load(ctx, id); lerr == nil {
+				conv.ForgetAgentSession()
+				if err := a.rooms.Save(ctx, conv); err != nil {
+					a.log.Warn("could not reset the watch room's agent session", "error", err)
+				}
+			}
+		}
 		record, err := a.inbox.AcceptEvent(ctx, id, body, ev)
 		if err != nil {
 			return "", err
@@ -1116,7 +1310,8 @@ func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, _
 		return
 	}
 	ctx := context.Background()
-	if convID != a.ConversationID() {
+	isWatch := convID == a.watchRoom(ctx) && convID != ""
+	if convID != a.ConversationID() && !isWatch {
 		a.threadFinished(ctx, convID, origin, err)
 		return
 	}
@@ -1184,8 +1379,29 @@ func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, _
 	if reply == nil || valueobject.IsQuietReply(reply.Content()) {
 		return
 	}
+	text := strings.TrimSpace(reply.Content())
+	if isWatch {
+		// A heartbeat's report reaches the owner as a copy in the resident
+		// thread, marked with the run it came from; the watch room keeps
+		// the original. A later owner turn in NusaBoss replays this text.
+		bossID := a.ConversationID()
+		if bossID != "" {
+			if m, merr := entity.NewMessage(enum.RoleAssistant, text); merr == nil {
+				m.SetHeartbeat(valueobject.HeartbeatRef{Room: convID, Run: reply.ID()})
+				if _, err := a.rooms.AppendMessage(ctx, bossID, m); err != nil {
+					a.log.Warn("a heartbeat report could not be copied into the NusaBoss thread", "error", err)
+				} else {
+					a.runner.RoomChanged(bossID)
+				}
+			}
+		}
+		if a.alerts != nil {
+			a.alerts.Report(bossID, firstLine(text), urgent)
+		}
+		return
+	}
 	if a.alerts != nil {
-		a.alerts.Report(convID, firstLine(strings.TrimSpace(reply.Content())), urgent)
+		a.alerts.Report(convID, firstLine(text), urgent)
 	}
 }
 
@@ -1379,7 +1595,7 @@ func (a *App) Status() Status {
 			beat.NextAt = time.Time{}
 		}
 	}
-	out := Status{Enabled: enabled, ConversationID: a.convID, Workspace: ws, WorkspaceError: a.wsError, Heartbeat: beat,
+	out := Status{Enabled: enabled, WatchRoomID: a.watchID, ConversationID: a.convID, Workspace: ws, WorkspaceError: a.wsError, Heartbeat: beat,
 		Incidents: a.openIncidentsLocked(), Deliveries: []Delivery{}, Sources: []Source{}}
 	for _, d := range slices.Backward(a.deliveries) {
 

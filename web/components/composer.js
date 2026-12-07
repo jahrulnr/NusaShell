@@ -26,7 +26,7 @@ const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
 // What the overlay says a drop does. A drag's data is unreadable until the drop,
 // so the line names the kind of selection, not the thread or file it carries.
-const DROP_LINE = { files: 'Drop files to attach', conversation: 'Drop to mention', project: 'Drop to mention', file: 'Drop to reference', folder: 'Drop to reference' };
+const DROP_LINE = { files: 'Drop files to attach', conversation: 'Drop to mention', project: 'Drop to mention', file: 'Drop to reference', folder: 'Drop to reference', ticket: 'Drop to reference' };
 
 // CommandReceipt is the command as it runs: what it is doing, and — after two
 // seconds — how long it has been doing it. The raw line is not echoed: the

@@ -32,6 +32,11 @@ func (j *Delete) Execute(context.Context) (err error) {
 	// What the agent holds for the room is read before the room is gone.
 	var agentID, agentSession string
 	if info, ierr := j.Deps.Convs.Info(context.Background(), j.ConvID()); ierr == nil {
+		if info.WatchOf != "" {
+			// The heartbeat watch room is the resident's own: it goes when
+			// the installation does, never before.
+			return apperror.NewCoded(409, "watch_permanent", "the heartbeat watch room is permanent — it is NusaBoss's own", nil)
+		}
 		if info.Resident {
 			// The resident assistant is permanent: clear and compact are its
 			// only resets.

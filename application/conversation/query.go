@@ -127,7 +127,14 @@ func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo,
 		// A sidekick whose lead still exists is an implementation detail of
 		// that lead. One whose lead is gone is an orphan: hiding it would make
 		// a failed cascade invisible, so it surfaces as an ordinary row.
-		return r.SidekickOf != "" && roomExists[r.SidekickOf]
+		if r.SidekickOf != "" && roomExists[r.SidekickOf] {
+			return true
+		}
+		// The heartbeat watch room is NusaBoss's own machinery: it opens
+		// from the resident's header and is never one of the owner's
+		// threads. The resident is permanent, so the room it watches is
+		// never orphaned.
+		return r.WatchOf != "" && roomExists[r.WatchOf]
 	})
 	if err := app.decorateBindingHealth(ctx, deps, rows); err != nil {
 		return nil, err

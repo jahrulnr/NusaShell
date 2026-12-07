@@ -30,6 +30,9 @@ type ConversationInfo struct {
 	// lead room this room is the sidekick of; empty = an owner's room.
 	FusionID   string
 	SidekickOf string
+	// WatchOf is the resident room this room is the heartbeat watch room
+	// of; empty = not a watch room.
+	WatchOf string
 	// SidekickID is the sidekick room of a lead, once its first handoff
 	// opened one. The application decorates it; storage never holds it.
 	SidekickID  string

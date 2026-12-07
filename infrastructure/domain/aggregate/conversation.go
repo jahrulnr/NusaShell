@@ -32,6 +32,7 @@ type Conversation struct {
 	personaID     string      // the persona the owner picked for the room; "" = DefaultPersonaID
 	fusionID      string      // the fusion the room leads; "" = the room runs alone
 	sidekickOf    string      // the lead room this room is the sidekick of; "" = an owner's room
+	watchOf       string      // the resident room this room is the heartbeat watch room of; "" = not a watch room
 	systemPrompt  string
 	title         string // optional display title for conversation lists
 	workspace     string // absolute directory the room's tools work in; empty = the delivery's default
@@ -518,6 +519,39 @@ func (c *Conversation) SetSidekickOf(leadID string) error {
 // ordinary room.
 func (c Conversation) SidekickOf() string { return c.sidekickOf }
 
+// ErrWatchRoomMutation refuses owner-level changes to a watch room: it is
+// owned by the resident assistant, the way a sidekick is owned by its lead.
+var ErrWatchRoomMutation = errors.New("the heartbeat watch room is owned by the resident assistant")
+
+// SetWatchOf marks the room as the heartbeat watch room of the resident
+// room residentID. It is set once, when the resident's Ensure opens the
+// room, and never changes.
+func (c *Conversation) SetWatchOf(residentID string) error {
+	if c.studio != "" {
+		return ErrStudioRoom
+	}
+	residentID = strings.TrimSpace(residentID)
+	if residentID == "" {
+		// Clearing demotes a duplicate the resident's Ensure found; the
+		// link otherwise never changes.
+		c.watchOf = ""
+		return nil
+	}
+	if residentID == c.id {
+		return errors.New("a watch room needs a resident thread other than itself")
+	}
+	if err := valueobject.ValidID(residentID); err != nil {
+		return err
+	}
+	c.watchOf = residentID
+	return nil
+}
+
+// WatchOf is the resident room this room is the heartbeat watch room of;
+// "" = an ordinary room. A watch room is never deleted and never listed
+// among the owner's threads; it opens from the resident's header.
+func (c Conversation) WatchOf() string { return c.watchOf }
+
 // PersonaID is the persona the room runs.
 func (c Conversation) PersonaID() string {
 	if c.personaID == "" {
@@ -769,8 +803,22 @@ func (c Conversation) AgentContext() valueobject.AgentContext { return c.agentCo
 // heartbeat that reported anything, or that an owner message joined, is
 // kept whole.
 func (c Conversation) ModelReplay() []entity.Message {
-	out := make([]entity.Message, 0, len(c.messages))
-	for i := 0; i < len(c.messages); i++ {
+	start := 0
+	if c.watchOf != "" {
+		// The watch room replays one run: the latest heartbeat event line
+		// and everything after it. Earlier runs stay stored for the owner
+		// to inspect, but they are never replayed — each heartbeat starts
+		// with fresh context.
+		for k := len(c.messages) - 1; k >= 0; k-- {
+			m := c.messages[k]
+			if m.Role() == enum.RoleUser && m.UserType() == enum.LLMUserTypeEvent && m.Event().Source == valueobject.EventSourceHeartbeat {
+				start = k
+				break
+			}
+		}
+	}
+	out := make([]entity.Message, 0, len(c.messages)-start)
+	for i := start; i < len(c.messages); i++ {
 		if end := c.quietHeartbeatEnd(i); end > i {
 			i = end
 			continue

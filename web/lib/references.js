@@ -84,6 +84,9 @@ export function referenceLabel(candidate, prefix) {
   if ((c.kind === 'file' || c.kind === 'folder') && c.detail) {
     return c.detail.startsWith('/') ? c.detail : './' + c.detail;
   }
+  // A ticket is named by its board ref (#12), the way the board and its
+  // tools name it; the ref already carries its own sigil.
+  if (c.kind === 'ticket') return c.name || '';
   return prefix + (c.name || '');
 }
 
@@ -105,7 +108,7 @@ export function insertReference(text, at, candidate, refs = []) {
 }
 
 // KIND_LABEL names a selection kind in menus and ref tooltips.
-export const KIND_LABEL = { file: 'file', folder: 'folder', skill: 'skill', mcp: 'MCP server', command: 'command', conversation: 'thread', project: 'project' };
+export const KIND_LABEL = { file: 'file', folder: 'folder', skill: 'skill', mcp: 'MCP server', command: 'command', conversation: 'thread', project: 'project', ticket: 'ticket' };
 
 // slug makes a project name one token a trigger can own.
 export const slug = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, '-');

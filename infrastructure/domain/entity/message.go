@@ -25,6 +25,7 @@ type Message struct {
 	relay           valueobject.Relay                  // who relayed this prompt; empty id = not relayed
 	event           valueobject.SystemEvent            // the system event this line delivers; unset = none
 	handoff         valueobject.Handoff                // the fusion lead's brief this line carries; unset = none
+	heartbeat       valueobject.HeartbeatRef           // the heartbeat run this assistant line reports; unset = none
 	chat            valueobject.ChatSource             // the linked chat that delivered this line; unset = none
 	bindingFallback *valueobject.BindingFallbackNotice // fallback routing provenance; nil = none
 	finishReason    enum.FinishReason
@@ -366,6 +367,15 @@ func (m *Message) SetRelay(r valueobject.Relay) {
 func (m *Message) SetEvent(e valueobject.SystemEvent) {
 	m.event = e
 }
+
+// SetHeartbeat marks the message as a heartbeat run's report copied into
+// the resident room.
+func (m *Message) SetHeartbeat(h valueobject.HeartbeatRef) {
+	m.heartbeat = h
+}
+
+// Heartbeat is the heartbeat run this line reports; unset for any other.
+func (m Message) Heartbeat() valueobject.HeartbeatRef { return m.heartbeat }
 
 // SetHandoff records the fusion lead's brief this line carries. The body is
 // the brief; the frame a model reads around it is rendered from this record.

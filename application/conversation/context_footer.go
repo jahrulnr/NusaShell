@@ -47,7 +47,7 @@ func (app *ConversationApp) ContextFooterStats(ctx context.Context, convID, prov
 				if err != nil {
 					return stats, err
 				}
-				conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident(), persona))
+				conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident() || conv.WatchOf() != "", persona))
 			}
 			driver := deps.Environments[conv.Environment()]
 			if driver == nil {

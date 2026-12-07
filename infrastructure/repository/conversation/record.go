@@ -23,6 +23,7 @@ type metaRecord struct {
 	PersonaID      string                       `json:"personaId,omitempty"`
 	FusionID       string                       `json:"fusionId,omitempty"`
 	SidekickOf     string                       `json:"sidekickOf,omitempty"`
+	WatchOf        string                       `json:"watchOf,omitempty"`
 	Workspace      string                       `json:"workspace,omitempty"`
 	Environment    string                       `json:"environment"`
 	AgentID        string                       `json:"agentId,omitempty"`
@@ -103,6 +104,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		PersonaID:    personaRecord(conv.PersonaID()),
 		FusionID:     conv.FusionID(),
 		SidekickOf:   conv.SidekickOf(),
+		WatchOf:      conv.WatchOf(),
 		Workspace:    conv.Workspace(),
 		Environment:  conv.Environment().String(),
 		AgentID:      conv.AgentID(),
@@ -201,6 +203,9 @@ type messageRecord struct {
 	// Event is a system event's provenance on a line the harness delivered to
 	// the resident assistant. Its own record, never text inside Content.
 	Event *eventRecord `json:"event,omitempty"`
+	// Heartbeat marks a heartbeat report copied into the resident room:
+	// the watch room and the run's message id there.
+	Heartbeat *heartbeatRecord `json:"heartbeat,omitempty"`
 	// Handoff is a fusion lead's brief on a sidekick line. Its own record,
 	// never the brief's frame inside Content.
 	Handoff *handoffRecord `json:"handoff,omitempty"`
@@ -304,6 +309,7 @@ func encodeMessage(m entity.Message) messageRecord {
 		Relay:           relayOf(m.Relay()),
 		Event:           eventOf(m.Event()),
 		Handoff:         handoffOf(m.Handoff()),
+		Heartbeat:       heartbeatOf(m.Heartbeat()),
 		Chat:            chatOf(m.Chat()),
 		BindingFallback: bindingFallbackOf(m),
 		InputID:         m.InputID(),
@@ -425,6 +431,9 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 	}
 	if r.Event != nil {
 		m.SetEvent(valueobject.NewSystemEvent(r.Event.Key, r.Event.Source, enum.EventSeverity(r.Event.Severity), r.Event.Title))
+	}
+	if r.Heartbeat != nil {
+		m.SetHeartbeat(valueobject.HeartbeatRef{Room: r.Heartbeat.Room, Run: r.Heartbeat.Run})
 	}
 	if r.Handoff != nil {
 		kind, ok := enum.ParseHandoffKind(r.Handoff.Kind)

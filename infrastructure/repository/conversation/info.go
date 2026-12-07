@@ -45,6 +45,7 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		PersonaID:      meta.PersonaID,
 		FusionID:       meta.FusionID,
 		SidekickOf:     meta.SidekickOf,
+		WatchOf:        meta.WatchOf,
 		Workspace:      meta.Workspace,
 		Environment:    enum.Environment(meta.Environment),
 		AgentID:        meta.AgentID,

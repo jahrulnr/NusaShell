@@ -24,6 +24,7 @@ export function intervalLabel(d) {
 const OUTCOME = {
   ran: 'checked',
   skipped_busy: 'skipped — was busy',
+  skipped_quiet: 'quiet hours',
   failed: 'failed',
 };
 
@@ -71,7 +72,7 @@ export function BossStrip({ room: r }) {
     setChecking(true);
     try {
       const how = await bossHeartbeat();
-      toast(how === 'dropped' ? 'NusaBoss is busy — this check was skipped.' : 'NusaBoss is checking now.', 'info');
+      toast(how === 'dropped' ? 'A check is still running — this one was skipped.' : 'NusaBoss is checking now.', 'info');
     } catch (err) {
       toast('Could not start a check: ' + errorText(err), 'error');
     } finally {
@@ -95,6 +96,11 @@ export function BossStrip({ room: r }) {
           class="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-line bg-raised text-fg hover:bg-hover disabled:opacity-50 disabled:hover:bg-raised">
           ${checking ? html`<${Spinner} size=${12} />` : html`<${Icon} name="refresh" size=${12} />`} Check now
         </button>
+        ${b.watchRoomId && html`<a href=${'#/c/' + encodeURIComponent(b.watchRoomId)} data-watch-room-link
+          title="Heartbeat runs — every check NusaBoss ran, in its own room"
+          class="inline-flex items-center gap-1 h-7 px-2 rounded-md text-faint hover:text-fg hover:bg-hover">
+          <${Icon} name="pulse" size=${13} /> <span class="hidden sm:inline">Heartbeat runs</span>
+        </a>`}
         <a href="#/settings/boss" title="NusaBoss settings" aria-label="NusaBoss settings"
           class="inline-flex items-center justify-center size-7 rounded-md text-faint hover:text-fg hover:bg-hover">
           <${Icon} name="settings" size=${14} />

@@ -1,6 +1,9 @@
 package valueobject
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestCheckReferences(t *testing.T) {
 	text := "café @room and /a.go"
@@ -27,6 +30,19 @@ func TestCheckReferences(t *testing.T) {
 		t.Fatal("empty span accepted")
 	}
 	if note := ReferenceNote([]Reference{room}); note != "Selected references:\n@room refers to the NusaShell conversation c_1; the conversation tools can read it or message it." {
+		t.Fatalf("note = %q", note)
+	}
+}
+
+// A ticket dragged from the board names its board ref and points the
+// runtime at the board tools.
+func TestReferenceNoteNamesATicket(t *testing.T) {
+	r, err := NewReference("ticket", "tk_ABC", "#12", 0, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := ReferenceNote([]Reference{r})
+	if !strings.Contains(note, "#12 refers to the ticket tk_ABC on this thread's project board") || !strings.Contains(note, "board tools") {
 		t.Fatalf("note = %q", note)
 	}
 }

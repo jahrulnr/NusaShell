@@ -1080,12 +1080,13 @@ second resident; `Ensure` demotes duplicates.
 
 - `enabled` — whether the master switch `boss.enabled` is on.
 - `conversationId` — the resident room.
+- `watchRoomId` — the heartbeat watch room (see below).
 - `workspace` — resolved folder from `boss.workspace` (Linux default
   `~/nusashell/workspace`, created when missing). `workspaceError` when
   the folder could not be bound.
 - `heartbeat` — `on`, `interval` (Go duration, default `30m0s`), optional
-  `lastAt` / `lastOutcome` (`ran` | `skipped_busy` | `failed`) /
-  `lastError` / `nextAt`.
+  `lastAt` / `lastOutcome` (`ran` | `skipped_busy` | `skipped_quiet` |
+  `failed`) / `lastError` / `nextAt`.
 - `incidents[]` — open incidents (`key`, `source`, `severity`, `title`,
   `since`, `lastSeen`, `count`, optional `occurrence`), kept across restarts. `occurrence` marks a one-off event rather than an ongoing condition; a successful event turn resolves the occurrence incidents it carried. Sources include
   `disk`, `crash` (host crash log), `nusashell` (previous process
@@ -1108,8 +1109,29 @@ one full interval from now — a restart does **not** advance the schedule;
 busy is dropped: `lastOutcome` is `skipped_busy` and `nextAt` moves **one
 full interval forward** (it does not pile up one-minute retries).
 `POST /api/boss/heartbeat` runs one tick now (`delivery: "turn"`) or
-answers `delivery: "dropped"` when busy — never queued. `boss.heartbeat`
-`off` clears `nextAt` and skips due ticks.
+answers `delivery: "dropped"` when the previous check still runs — never
+queued; NusaBoss itself being busy with the owner is no reason to skip.
+`boss.heartbeat` `off` clears `nextAt` and skips due ticks.
+
+**Watch room.** Every heartbeat is an event turn in the watch room, one
+hidden companion room owned by the resident (`Ensure` creates and repairs
+it, duplicates are demoted). The watch room never appears in the owner's
+thread list or `DELETE`-able set — `DELETE` on it answers `409`
+`watch_permanent` — and opens from the NusaBoss header. It uses the
+resident's runtime binding and workspace, runs the resident prompt, and
+each run starts with fresh context: the room's replay begins at its latest
+heartbeat event line, earlier runs stay stored but are never replayed, and
+an agent-bound room starts a fresh session without a recap. The heartbeat
+snapshot carries a bounded tail of the NusaBoss thread — the last few
+exchanges, text only — so follow-through survives the fresh context.
+Between 23:00 and 07:00 owner-local time a tick is skipped without a model
+turn (`lastOutcome: "skipped_quiet"`) unless an open incident is urgent or
+new since the previous heartbeat. A quiet reply writes nothing anywhere; a
+report is copied into the NusaBoss thread as an assistant message carrying
+`heartbeat{room, run}` — the watch room and the run's own message id — so a
+client can link it to its run, and is alerted exactly like any event
+report. Occurrence resolution and the failing-incident count apply to
+watch-room turns as they did to resident ones.
 
 **Events.** `POST /api/boss/events` accepts a typed operational event
 (`source` may not be `heartbeat`). The first sample of an incident, or an

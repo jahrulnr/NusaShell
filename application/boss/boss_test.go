@@ -35,7 +35,7 @@ func (r *fakeRooms) List(context.Context) ([]drepo.ConversationInfo, error) {
 	defer r.mu.Unlock()
 	var out []drepo.ConversationInfo
 	for _, c := range r.convs {
-		out = append(out, drepo.ConversationInfo{ID: c.ID(), Resident: c.Resident(), Label: c.Label(), Workspace: c.Workspace(), ProviderID: c.ProviderID()})
+		out = append(out, drepo.ConversationInfo{ID: c.ID(), Resident: c.Resident(), WatchOf: c.WatchOf(), Label: c.Label(), Workspace: c.Workspace(), ProviderID: c.ProviderID()})
 	}
 	return out, nil
 }
@@ -50,7 +50,7 @@ func (r *fakeRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, 
 	if c == nil {
 		return drepo.ConversationInfo{}, errors.New("missing")
 	}
-	return drepo.ConversationInfo{ID: c.ID(), Resident: c.Resident(), Workspace: c.Workspace(), ProviderID: c.ProviderID(), AgentID: c.AgentID()}, nil
+	return drepo.ConversationInfo{ID: c.ID(), Resident: c.Resident(), WatchOf: c.WatchOf(), Workspace: c.Workspace(), ProviderID: c.ProviderID(), AgentID: c.AgentID()}, nil
 }
 
 func (r *fakeRooms) Load(_ context.Context, id string) (*aggregate.Conversation, error) {
@@ -70,17 +70,30 @@ func (r *fakeRooms) Save(_ context.Context, c *aggregate.Conversation) error {
 	return nil
 }
 
-type fakeInbox struct {
-	mu       sync.Mutex
-	accepted []valueobject.SystemEvent
-	steered  []valueobject.UserInput
-	queued   []appjob.SendOptions
-	steerOK  bool
+func (r *fakeRooms) AppendMessage(_ context.Context, id string, m entity.Message) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.convs[id]
+	if c == nil {
+		return false, errors.New("missing")
+	}
+	c.Append(m)
+	return true, nil
 }
 
-func (f *fakeInbox) AcceptEvent(_ context.Context, _, body string, ev valueobject.SystemEvent) (*entity.Message, error) {
+type fakeInbox struct {
+	mu           sync.Mutex
+	accepted     []valueobject.SystemEvent
+	acceptedRoom []string
+	steered      []valueobject.UserInput
+	queued       []appjob.SendOptions
+	steerOK      bool
+}
+
+func (f *fakeInbox) AcceptEvent(_ context.Context, convID, body string, ev valueobject.SystemEvent) (*entity.Message, error) {
 	f.mu.Lock()
 	f.accepted = append(f.accepted, ev)
+	f.acceptedRoom = append(f.acceptedRoom, convID)
 	f.mu.Unlock()
 	m, _ := entity.NewUserMessage(valueobject.UserInput{Text: body})
 	m.SetEvent(ev)
@@ -105,9 +118,12 @@ func (f *fakeInbox) QueueDepth(string) int  { return 0 }
 func (f *fakeInbox) TurnActive(string) bool { return false }
 
 type fakeRunner struct {
-	mu   sync.Mutex
-	busy bool
-	runs chan appjob.SendOptions
+	mu      sync.Mutex
+	busy    bool
+	changed []string
+	// busyRooms, when non-nil, answers Busy per room instead of busy.
+	busyRooms map[string]bool
+	runs      chan appjob.SendOptions
 	// refuse is an error Run answers before any turn opens.
 	refuse error
 }
@@ -123,9 +139,18 @@ func (r *fakeRunner) Run(_ context.Context, convID, _, _, _ string, _ []valueobj
 	return convID, appconversation.SendResult{}, nil
 }
 
-func (r *fakeRunner) Busy(string) bool {
+func (r *fakeRunner) RoomChanged(id string) {
+	r.mu.Lock()
+	r.changed = append(r.changed, id)
+	r.mu.Unlock()
+}
+
+func (r *fakeRunner) Busy(id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.busyRooms != nil {
+		return r.busyRooms[id]
+	}
 	return r.busy
 }
 
@@ -254,8 +279,19 @@ func TestEnsureCreatesOneResidentRoomAndKeepsIt(t *testing.T) {
 		t.Fatalf("room = resident %v title %q label %q workspace %q", conv.Resident(), conv.Title(), conv.Label(), conv.Workspace())
 	}
 	again, err := r.app.Ensure(context.Background())
-	if err != nil || again != id || len(r.rooms.convs) != 1 {
-		t.Fatalf("second Ensure = %q, %v with %d rooms; want the same single room", again, err, len(r.rooms.convs))
+	if err != nil || again != id || len(r.rooms.convs) != 2 {
+		t.Fatalf("second Ensure = %q, %v with %d rooms; want the same room and its one watch room", again, err, len(r.rooms.convs))
+	}
+	watch := r.app.WatchRoomID()
+	if watch == "" || watch == id {
+		t.Fatalf("watch room = %q, want a room other than %q", watch, id)
+	}
+	wconv := r.rooms.convs[watch]
+	if wconv == nil || wconv.WatchOf() != id || wconv.Resident() {
+		t.Fatalf("watch room = %+v; want owned by the resident, not resident itself", wconv)
+	}
+	if wconv.Workspace() != conv.Workspace() {
+		t.Fatalf("watch workspace = %q, want the resident's %q", wconv.Workspace(), conv.Workspace())
 	}
 }
 
@@ -805,5 +841,195 @@ func TestHeartbeatCarriesWhereTheOwnerStandsAndTheChecklist(t *testing.T) {
 	}
 	if body := r.app.heartbeatBody(); !strings.Contains(body, "- confirm tonight's deploy finished") {
 		t.Fatalf("heartbeat body lacks the checklist:\n%s", body)
+	}
+}
+
+func TestHeartbeatRunsInTheWatchRoomNotTheResident(t *testing.T) {
+	r := newRig(t)
+	watch := r.app.WatchRoomID()
+	boss := r.app.ConversationID()
+	if how, err := r.app.Heartbeat(context.Background()); err != nil || how != "turn" {
+		t.Fatalf("Heartbeat = %q, %v; want turn", how, err)
+	}
+	if len(r.inbox.accepted) != 1 {
+		t.Fatalf("accepted = %d, want the one heartbeat event", len(r.inbox.accepted))
+	}
+	if r.inbox.acceptedRoom[0] != watch {
+		t.Fatalf("heartbeat accepted in %q, want the watch room %q", r.inbox.acceptedRoom[0], watch)
+	}
+	// The event line and the turn belong to the watch room; nothing may
+	// land in the owner's thread. The turn opens on its own goroutine.
+	<-r.runner.runs
+	bossConv := r.rooms.convs[boss]
+	for _, m := range bossConv.Messages() {
+		if m.Event().Source == valueobject.EventSourceHeartbeat {
+			t.Fatal("a heartbeat event line landed in the NusaBoss thread")
+		}
+	}
+}
+
+func TestBusyNusaBossDoesNotSkipHeartbeatBusyWatchDoes(t *testing.T) {
+	r := newRig(t)
+	watch := r.app.WatchRoomID()
+	boss := r.app.ConversationID()
+	// NusaBoss busy with the owner is no reason to skip: the run opens in
+	// the watch room.
+	r.runner.busyRooms = map[string]bool{boss: true}
+	if how, _ := r.app.Heartbeat(context.Background()); how != "turn" {
+		t.Fatalf("heartbeat with NusaBoss busy = %q, want turn", how)
+	}
+	<-r.runner.runs
+	// The previous watch-room run still going is the one reason to skip.
+	r.runner.busyRooms = map[string]bool{watch: true}
+	if how, _ := r.app.Heartbeat(context.Background()); how != "dropped" {
+		t.Fatalf("heartbeat with the watch run busy = %q, want dropped", how)
+	}
+	if st := r.app.Status(); st.Heartbeat.LastOutcome != HeartbeatSkipped {
+		t.Fatalf("outcome = %q, want %q", st.Heartbeat.LastOutcome, HeartbeatSkipped)
+	}
+}
+
+func TestQuietHoursSkipWithoutPressingIncident(t *testing.T) {
+	r := newRig(t)
+	n := time.Now()
+	*r.now = time.Date(n.Year(), n.Month(), n.Day(), 2, 0, 0, 0, time.Local) // 02:00 owner-local
+	if how, err := r.app.Heartbeat(context.Background()); err != nil || how != "" {
+		t.Fatalf("night heartbeat = %q, %v; want a quiet skip", how, err)
+	}
+	if st := r.app.Status(); st.Heartbeat.LastOutcome != HeartbeatQuiet {
+		t.Fatalf("outcome = %q, want %q", st.Heartbeat.LastOutcome, HeartbeatQuiet)
+	}
+	if len(r.inbox.accepted) != 0 {
+		t.Fatal("a quiet-hours skip still wrote an event line")
+	}
+}
+
+func TestQuietHoursRunWithUrgentOrNewIncident(t *testing.T) {
+	r := newRig(t)
+	n := time.Now()
+	*r.now = time.Date(n.Year(), n.Month(), n.Day(), 2, 0, 0, 0, time.Local)
+	// An urgent incident presses through the quiet hours.
+	r.app.note(valueobject.NewSystemEvent("disk.data", "disk", enum.EventUrgent, "disk full"))
+	if how, _ := r.app.Heartbeat(context.Background()); how != "turn" {
+		t.Fatalf("night heartbeat with urgent incident = %q, want turn", how)
+	}
+	<-r.runner.runs
+}
+
+func TestHeartbeatBodyTailIsBoundedAndTextOnly(t *testing.T) {
+	r := newRig(t)
+	boss := r.app.ConversationID()
+	conv := r.rooms.convs[boss]
+	// Ten owner exchanges, each with tool noise in between; the tail keeps
+	// the newest six, text only.
+	for i := 0; i < 10; i++ {
+		u, _ := entity.NewUserMessage(valueobject.UserInput{Text: fmt.Sprintf("owner line %d", i)})
+		u.SetUserType(enum.LLMUserTypeOrigin)
+		conv.Append(u)
+		a, _ := entity.NewMessage(enum.RoleAssistant, fmt.Sprintf("reply %d", i))
+		conv.Append(a)
+	}
+	body := r.app.heartbeatBody()
+	if strings.Contains(body, "owner line 3") {
+		t.Fatal("the tail reaches past six exchanges")
+	}
+	for _, want := range []string{"owner line 9", "reply 9", "owner line 4"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("tail misses %q", want)
+		}
+	}
+	if len(body) > 20000 {
+		t.Fatalf("heartbeat body = %d chars, want bounded", len(body))
+	}
+}
+
+func TestHeartbeatReportCopiedIntoNusaBossWithMarker(t *testing.T) {
+	r := newRig(t)
+	watch := r.app.WatchRoomID()
+	boss := r.app.ConversationID()
+	// Simulate a finished heartbeat run in the watch room: the event line,
+	// then a non-quiet reply.
+	wconv := r.rooms.convs[watch]
+	ev := valueobject.NewSystemEvent("heartbeat", valueobject.EventSourceHeartbeat, enum.EventRoutine, "Scheduled heartbeat check")
+	u, _ := entity.NewUserMessage(valueobject.UserInput{Text: "body"})
+	u.SetEvent(ev)
+	wconv.Append(u)
+	a, _ := entity.NewMessage(enum.RoleAssistant, "the disk is almost full")
+	wconv.Append(a)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: valueobject.EventSourceHeartbeat}
+	r.app.TurnFinished(watch, "send", origin, false, nil)
+	bossConv := r.rooms.convs[boss]
+	var copied *entity.Message
+	msgs := bossConv.Messages()
+	for i := range msgs {
+		if msgs[i].Heartbeat().Set() {
+			m := msgs[i]
+			copied = &m
+		}
+	}
+	if copied == nil {
+		t.Fatal("no heartbeat-marked report in the NusaBoss thread")
+	}
+	if copied.Heartbeat().Room != watch || copied.Heartbeat().Run != a.ID() {
+		t.Fatalf("marker = %+v, want room %q run %q", copied.Heartbeat(), watch, a.ID())
+	}
+	if copied.Content() != "the disk is almost full" {
+		t.Fatalf("copied text = %q", copied.Content())
+	}
+	if len(r.alerts.reports) != 1 {
+		t.Fatalf("alerts = %d, want the one report", len(r.alerts.reports))
+	}
+}
+
+func TestQuietHeartbeatWritesNothingToNusaBoss(t *testing.T) {
+	r := newRig(t)
+	watch := r.app.WatchRoomID()
+	boss := r.app.ConversationID()
+	wconv := r.rooms.convs[watch]
+	ev := valueobject.NewSystemEvent("heartbeat", valueobject.EventSourceHeartbeat, enum.EventRoutine, "Scheduled heartbeat check")
+	u, _ := entity.NewUserMessage(valueobject.UserInput{Text: "body"})
+	u.SetEvent(ev)
+	wconv.Append(u)
+	a, _ := entity.NewMessage(enum.RoleAssistant, valueobject.QuietReply)
+	wconv.Append(a)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: valueobject.EventSourceHeartbeat}
+	r.app.TurnFinished(watch, "send", origin, false, nil)
+	if n := len(r.rooms.convs[boss].Messages()); n != 0 {
+		t.Fatalf("NusaBoss thread = %d messages after a quiet heartbeat, want none", n)
+	}
+	if len(r.alerts.reports) != 0 {
+		t.Fatal("a quiet heartbeat raised an alert")
+	}
+}
+
+func TestHeartbeatResetsTheWatchRoomsAgentSession(t *testing.T) {
+	r := newRig(t)
+	watch := r.app.WatchRoomID()
+	wconv := r.rooms.convs[watch]
+	if err := wconv.BindAgent("claude"); err != nil {
+		t.Fatal(err)
+	}
+	wconv.SetAgentSession("session-from-last-run")
+	if how, err := r.app.Heartbeat(context.Background()); err != nil || how != "turn" {
+		t.Fatalf("Heartbeat = %q, %v; want turn", how, err)
+	}
+	<-r.runner.runs
+	if got := wconv.AgentSession(); got != "" {
+		t.Fatalf("agent session = %q, want dropped before the run", got)
+	}
+}
+
+func TestNonHeartbeatEventsStillRunInTheResident(t *testing.T) {
+	r := newRig(t)
+	boss := r.app.ConversationID()
+	watch := r.app.WatchRoomID()
+	ev := valueobject.NewSystemEvent("disk.data", "disk", enum.EventUrgent, "Disk full")
+	how, err := r.app.Deliver(context.Background(), ev, "detail")
+	if err != nil || how != "turn" {
+		t.Fatalf("Deliver = %q, %v; want turn", how, err)
+	}
+	<-r.runner.runs
+	if len(r.inbox.acceptedRoom) != 1 || r.inbox.acceptedRoom[0] != boss {
+		t.Fatalf("event accepted in %v, want the resident %q, never the watch room %q", r.inbox.acceptedRoom, boss, watch)
 	}
 }

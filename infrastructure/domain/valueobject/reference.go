@@ -84,6 +84,8 @@ func ReferenceNote(refs []Reference) string {
 			lines = append(lines, fmt.Sprintf("%s refers to the NusaShell conversation %s; the conversation tools can read it or message it.", r.label, r.id))
 		case enum.ReferenceProject:
 			lines = append(lines, fmt.Sprintf("%s refers to the NusaShell project %s; the conversation tools can list its conversations.", r.label, r.id))
+		case enum.ReferenceTicket:
+			lines = append(lines, fmt.Sprintf("%s refers to the ticket %s on this thread's project board; the board tools can read it (get) and comment on it.", r.label, r.id))
 		}
 	}
 	if len(lines) == 0 {

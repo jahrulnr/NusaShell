@@ -751,7 +751,18 @@ export function Transcript({ room, scroller }) {
         </summary>
         <pre class="rawtext mt-1">${it.msg.content}</pre>
       </details>`;
-      case 'text': return isQuietReply(it.text) ? html`<${QuietLine} key=${it.id} />` : html`<${Markdown} key=${it.id} text=${it.text} room=${r} quote />`;
+      case 'text': {
+        if (isQuietReply(it.text)) return html`<${QuietLine} key=${it.id} />`;
+        const body = html`<${Markdown} key=${it.id} text=${it.text} room=${r} quote />`;
+        if (!it.heartbeat) return body;
+        return html`<div key=${it.id}>
+          <a href=${'#/c/' + encodeURIComponent(it.heartbeat.room)} data-heartbeat-report title="This report came from a heartbeat — open its run"
+            class="inline-flex items-center gap-1 mb-1 text-[11.5px] text-warn hover:underline">
+            <${Icon} name="pulse" size=${11} /> from a heartbeat
+          </a>
+          ${body}
+        </div>`;
+      }
       case 'activity': return html`<${Activity} key=${it.id} room=${r} item=${it} live=${live} cwd=${cwd} />`;
       case 'heartbeats': return html`<${HeartbeatFold} key=${it.id} room=${r} item=${it} renderItem=${renderItem} />`;
       case 'heartbeatCut': return html`<${HeartbeatCut} key=${it.id} room=${r} item=${it} renderItem=${renderItem} />`;

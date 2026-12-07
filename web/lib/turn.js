@@ -638,7 +638,11 @@ export function historyItems(messages, cwd = '') {
     let i = 0;
     for (const part of parts) {
       const id = `${m.id}:${i++}`;
-      if (part.kind === 'text' && part.text) out.push({ id, kind: 'text', text: part.text });
+      if (part.kind === 'text' && part.text) {
+        // A heartbeat report copied into the resident thread carries its
+        // run — the transcript marks it and links back to the watch room.
+        out.push(m.heartbeat ? { id, kind: 'text', text: part.text, heartbeat: m.heartbeat } : { id, kind: 'text', text: part.text });
+      }
       else if (part.kind === 'reasoning' && part.text) out.push({ id, kind: 'reasoning', text: part.text, done: true });
       else if (part.kind === 'plan') {
         try { out.push({ id, kind: 'plan', entries: JSON.parse(part.text) || [] }); } catch { /* unreadable plan */ }

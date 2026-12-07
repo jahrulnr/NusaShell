@@ -90,7 +90,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		if err != nil {
 			return err
 		}
-		conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident(), persona))
+		conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident() || conv.WatchOf() != "", persona))
 	}
 	// A long turn can fill the window more than once, so it may fold
 	// again — but only over history it added since the last fold: a fat

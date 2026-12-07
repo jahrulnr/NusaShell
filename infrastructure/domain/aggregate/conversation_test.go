@@ -544,3 +544,51 @@ func TestAgentSessionOptionsMergePicksInApplyOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestWatchRoomReplayStartsAtTheLatestHeartbeat(t *testing.T) {
+	c := mustConv(t)
+	resident, err := NewConversation("conv-resident")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetWatchOf(resident.ID()); err != nil {
+		t.Fatal(err)
+	}
+	add := func(role enum.Role, text string, ev string) {
+		m, _ := entity.NewMessage(role, text)
+		if ev != "" {
+			m.SetUserType(enum.LLMUserTypeEvent)
+			m.SetEvent(valueobject.NewSystemEvent(ev, ev, enum.EventRoutine, ev))
+		}
+		c.Append(m)
+	}
+	// Two finished runs and one in flight: the replay is the in-flight
+	// run only — earlier runs stay stored but are never replayed.
+	add(enum.RoleUser, "run one", valueobject.EventSourceHeartbeat)
+	add(enum.RoleAssistant, "report one", "")
+	add(enum.RoleUser, "run two", valueobject.EventSourceHeartbeat)
+	add(enum.RoleAssistant, valueobject.QuietReply, "")
+	add(enum.RoleUser, "run three", valueobject.EventSourceHeartbeat)
+
+	var got []string
+	for _, m := range c.ModelReplay() {
+		got = append(got, m.Content())
+	}
+	if len(got) != 1 || got[0] != "run three" {
+		t.Fatalf("replay = %q, want only the latest run", got)
+	}
+	if len(c.Messages()) != 5 {
+		t.Fatalf("stored history changed: %d messages", len(c.Messages()))
+	}
+}
+
+func TestOrdinaryRoomReplayUnchangedByWatchRule(t *testing.T) {
+	c := mustConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "hi")
+	c.Append(m)
+	a, _ := entity.NewMessage(enum.RoleAssistant, "hello")
+	c.Append(a)
+	if got := len(c.ModelReplay()); got != 2 {
+		t.Fatalf("ordinary room replay = %d messages, want both", got)
+	}
+}

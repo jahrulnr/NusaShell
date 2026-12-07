@@ -43,7 +43,10 @@ type recapEntry struct {
 // not seen it, "" when there is nothing to tell. The transcript file is
 // written only when there is.
 func (r *Runtime) recap(ctx context.Context, in dservice.AgentPrompt) string {
-	msgs := in.Conversation.Messages()
+	// ModelReplay, not raw history: a fresh session is told what the room
+	// replays, nothing more. The watch room's replay starts at its latest
+	// heartbeat line, so an earlier run never leaks into the next one.
+	msgs := in.Conversation.ModelReplay()
 	if checkpoint, entries := recapEntries(msgs, in.Input.ID()); checkpoint == nil && len(entries) == 0 {
 		return ""
 	}

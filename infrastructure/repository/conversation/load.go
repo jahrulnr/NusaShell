@@ -95,6 +95,11 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
 		}
 	}
+	if meta.WatchOf != "" {
+		if err := c.SetWatchOf(meta.WatchOf); err != nil {
+			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+		}
+	}
 	if meta.FusionID != "" {
 		if err := c.SetFusion(meta.FusionID); err != nil {
 			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)

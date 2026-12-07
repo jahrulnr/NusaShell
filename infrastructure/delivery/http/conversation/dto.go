@@ -372,6 +372,10 @@ type messageDTO struct {
 	// ("relay"): kind is "first", "next", or "update". Content is the brief
 	// alone; the frame a model reads around it is never stored.
 	Handoff *handoffDTO `json:"handoff,omitempty"`
+	// Heartbeat marks a heartbeat report copied into the resident thread:
+	// the watch room and the run's message id there, so the UI can link
+	// the line to its run.
+	Heartbeat *heartbeatDTO `json:"heartbeat,omitempty"`
 	// Chat is the linked chat that delivered the line: channel, the group
 	// sender's name, whether the channel recognized the owner, the message
 	// it replies to, and how many attached files did not arrive. Content is
@@ -440,6 +444,9 @@ func toMessage(m entity.Message) messageDTO {
 		}
 		if h := m.Handoff(); h.Set() {
 			out.Handoff = &handoffDTO{Kind: h.Kind.String()}
+		}
+		if hb := m.Heartbeat(); hb.Set() {
+			out.Heartbeat = &heartbeatDTO{Room: hb.Room, Run: hb.Run}
 		}
 		if c := m.Chat(); c.Set() {
 			out.Chat = &chatDTO{Channel: c.Channel, Sender: c.Sender, Owner: c.Owner, Quote: c.Quote, Lost: c.Lost}
@@ -516,6 +523,11 @@ type relayDTO struct {
 }
 
 // handoffDTO is a fusion lead's brief's provenance.
+type heartbeatDTO struct {
+	Room string `json:"room"`
+	Run  string `json:"run"`
+}
+
 type handoffDTO struct {
 	Kind string `json:"kind"`
 }

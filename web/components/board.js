@@ -8,8 +8,9 @@ import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/prea
 import { api, errorText } from '../lib/api.js';
 import { state, useStore, emit, toast, askConfirm, setPref } from '../lib/store.js';
 import { loadProjectThreads } from '../lib/chat.js';
-import { onBoardChanged, filterQuery, activeFilterChips, defaultFilters, STATUS, KIND, PRIORITY, STATUS_ORDER, KIND_ORDER, PRIORITY_ORDER } from '../lib/board.js';
+import { onBoardChanged, ticketCandidate, filterQuery, activeFilterChips, defaultFilters, STATUS, KIND, PRIORITY, STATUS_ORDER, KIND_ORDER, PRIORITY_ORDER } from '../lib/board.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
+import { setDrag } from '../lib/dnd.js';
 import { openPreview } from './preview.js';
 import { Icon } from './icons.js';
 import { cx, Button, IconButton, Spinner, ErrorBlock, Popover, Select, Checkbox, Toggle, relTime } from './ui.js';
@@ -412,6 +413,7 @@ function TicketRow({ t, selected, anySelected, onOpen, onToggle }) {
       </span>
     </button>
     <button type="button" data-ticket-row=${t.ref} onClick=${onOpen}
+      draggable=${true} onDragStart=${(e) => setDrag(e, ticketCandidate(t))} title="Drag into the composer to reference this ticket"
       class="flex-1 min-w-0 text-left rounded outline-none focus-visible:ring-2 focus-visible:ring-accent/60">
       <span class="flex items-center gap-1.5 min-w-0">
         <span class="text-[11px] text-faint font-mono shrink-0">${t.ref}</span>
@@ -568,7 +570,8 @@ function TicketBody({ detail, projectId, threads, reloadQuiet, mutateDetail, rel
   return html`<div class="flex-1 min-h-0 flex flex-col">
     <div class="flex items-center gap-1 h-11 px-2 border-b border-line shrink-0">
       <${IconButton} icon="arrowLeft" size=${15} label="Back to the list" onClick=${onBack} class="size-8" />
-      <span class="text-[12px] text-faint font-mono px-1">${t.ref}</span>
+      <span class="text-[12px] text-faint font-mono px-1 cursor-grab" draggable=${true} onDragStart=${(e) => setDrag(e, ticketCandidate(t))}
+        title="Drag into the composer to reference this ticket">${t.ref}</span>
       <div class="flex-1"></div>
       <span class="relative">
         <${IconButton} icon="more" size=${15} label="Ticket actions" active=${menuOpen} onClick=${() => setMenuOpen(!menuOpen)} class="size-8" />

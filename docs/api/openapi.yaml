@@ -3280,7 +3280,7 @@ paths:
       operationId: bossHeartbeat
       tags: [boss]
       summary: Run one heartbeat now
-      description: 'Delivers a heartbeat tick at once. While NusaBoss works the tick is dropped (`delivery: "dropped"`), never queued. When the master switch is off the route answers 409 `NusaBoss is off`.'
+      description: 'Delivers a heartbeat tick at once, into the watch room — NusaBoss itself being busy is no reason to skip. While the previous check still runs the tick is dropped (`delivery: "dropped"`), never queued, and between 23:00 and 07:00 owner-local time it is skipped without a model turn when no incident is urgent or new. When the master switch is off the route answers 409 `NusaBoss is off`.'
       responses:
         "200":
           description: How the tick travelled, and the status after it.
@@ -6155,6 +6155,7 @@ components:
       properties:
         enabled: { type: boolean, description: Whether the `boss.enabled` master switch is on. }
         conversationId: { type: string, description: The NusaBoss room. }
+        watchRoomId: { type: string, description: The heartbeat watch room, where every check runs with its full detail; never listed among the owner's threads, opened from the NusaBoss header. }
         workspace: { type: string, description: The resolved folder NusaBoss works in (`boss.workspace`). }
         workspaceError: { type: string, description: Why that folder could not be bound, when it could not. }
         heartbeat:
@@ -6164,7 +6165,7 @@ components:
             on: { type: boolean }
             interval: { type: string, description: 'Go duration, e.g. `30m0s`.' }
             lastAt: { type: string, format: date-time }
-            lastOutcome: { type: string, enum: [ran, skipped_busy, failed] }
+            lastOutcome: { type: string, enum: [ran, skipped_busy, skipped_quiet, failed], description: '`skipped_quiet` is a night skip between 23:00 and 07:00 owner-local time with no urgent or new incident.' }
             lastError: { type: string }
             nextAt: { type: string, format: date-time }
         incidents:
@@ -6454,6 +6455,12 @@ components:
           $ref: "#/components/schemas/SystemEvent"
         handoff:
           $ref: "#/components/schemas/Handoff"
+        heartbeat:
+          type: object
+          description: 'Present on an assistant message that is a heartbeat report copied into the NusaBoss thread: the watch room the run happened in and the report''s own message id there, so a client can link the line to its run.'
+          properties:
+            room: { type: string }
+            run: { type: string }
         chat:
           $ref: "#/components/schemas/ChatSource"
         inputId:
@@ -6478,7 +6485,7 @@ components:
             type: object
             required: [kind, id, label, start, end]
             properties:
-              kind: { type: string, enum: [file, folder, skill, mcp, command, conversation, project] }
+              kind: { type: string, enum: [file, folder, skill, mcp, command, conversation, project, ticket] }
               id: { type: string }
               label: { type: string, description: "Exactly content[start:end]." }
               start: { type: integer }

@@ -343,3 +343,55 @@ test('a heartbeat with a real reply is untouched, not cut', () => {
   const items = foldHeartbeats(group(historyItems(messages)));
   assert.deepEqual(items.map((x) => x.kind), ['event', 'text', 'user']);
 });
+
+test('BossStrip links to the heartbeat watch room when the status names it', async () => {
+  state.boss = { ...sampleBoss, watchRoomId: 'c_watch' };
+  state.bossLoad = { status: 'ready', error: null };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BossStrip} room=${{ id: 'c_boss', info: {} }} />`, host);
+  await sleep(0);
+  const link = host.querySelector('[data-watch-room-link]');
+  assert.ok(link, 'the watch-room entry is in the strip');
+  assert.equal(link.getAttribute('href'), '#/c/c_watch');
+  render(null, host);
+  host.remove();
+});
+
+test('BossStrip has no watch-room entry before the status names one', async () => {
+  state.boss = { ...sampleBoss };
+  state.bossLoad = { status: 'ready', error: null };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BossStrip} room=${{ id: 'c_boss', info: {} }} />`, host);
+  await sleep(0);
+  assert.equal(host.querySelector('[data-watch-room-link]'), null);
+  render(null, host);
+  host.remove();
+});
+
+test('BossStrip labels a quiet-hours skip', async () => {
+  state.boss = { ...sampleBoss, heartbeat: { on: true, interval: '30m0s', lastAt: new Date().toISOString(), lastOutcome: 'skipped_quiet' } };
+  state.bossLoad = { status: 'ready', error: null };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BossStrip} room=${{ id: 'c_boss', info: {} }} />`, host);
+  await sleep(0);
+  assert.match(host.textContent, /quiet hours/);
+  render(null, host);
+  host.remove();
+});
+
+test('a heartbeat report text item carries its run reference', () => {
+  const items = historyItems([
+    { id: 'm1', role: 'assistant', content: 'the disk is almost full', heartbeat: { room: 'c_watch', run: 'm0' } },
+  ]);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].kind, 'text');
+  assert.deepEqual(items[0].heartbeat, { room: 'c_watch', run: 'm0' });
+});
+
+test('an ordinary assistant text carries no heartbeat reference', () => {
+  const items = historyItems([{ id: 'm1', role: 'assistant', content: 'hello' }]);
+  assert.equal(items[0].heartbeat, undefined);
+});
