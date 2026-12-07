@@ -36,6 +36,7 @@ nav = [
     { "Architecture" = "architecture.md" },
     { "Domain model" = "domain-model.md" },
     { "Persistence" = "persistence.md" },
+    { "Project boards" = "board.md" },
     { "Skill improvement" = "skills.md" },
     { "Extending NusaShell" = "extending.md" },
     { "WebSocket API" = "api/websocket.md" },

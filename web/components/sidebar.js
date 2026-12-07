@@ -8,7 +8,7 @@ import { loadConversations, loadProjects, loadProjectThreads, PROJECT_THREADS, n
 import { api, errorText } from '../lib/api.js';
 import { toast } from '../lib/store.js';
 import { Icon, Logo } from './icons.js';
-import { cx, Spinner, ErrorBlock, IconButton, Popover, Dialog, Button, relTime } from './ui.js';
+import { cx, Spinner, ErrorBlock, IconButton, Popover, Dialog, Button, relTime, usePopoverTrigger } from './ui.js';
 import { editProject } from './projects.js';
 import { bindingFact } from '../lib/binding.js';
 import { slug } from '../lib/references.js';
@@ -262,6 +262,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
 
 function ProjectRow({ project: p, open, count, onToggle, target, dropOver }) {
   const [menu, setMenu] = useState(false);
+  const press = usePopoverTrigger(menu, setMenu);
   const pin = async () => {
     setMenu(false);
     try { await api.pinProject(p.id, !p.pinned); await loadProjects(); } catch (err) { toast('Could not update the project: ' + errorText(err), 'error'); }
@@ -276,8 +277,9 @@ function ProjectRow({ project: p, open, count, onToggle, target, dropOver }) {
       ${p.pinned && html`<${Icon} name="pin" size=${12} class="text-faint" />`}
       ${count > 0 && html`<span class="text-[11px] text-faint tabular-nums group-hover:hidden">${count}</span>`}
     </button>
-    <${IconButton} icon="more" size=${14} label=${'Project actions: ' + p.name} class="size-7 opacity-0 max-md:opacity-100 group-hover:opacity-100 focus:opacity-100" onClick=${() => setMenu(!menu)} />
-    <${Popover} open=${menu} onClose=${() => setMenu(false)} placement="bottom-end" label="Project actions" class="sm:w-52 py-1">
+    <${IconButton} icon="more" size=${14} label=${'Project actions: ' + p.name} class="size-7 opacity-0 max-md:opacity-100 group-hover:opacity-100 focus:opacity-100"
+      onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} />
+    <${Popover} open=${menu} onClose=${() => setMenu(false)} layer="top" placement="bottom-end" label="Project actions" class="sm:w-52 py-1">
       <${MenuItem} icon="plus" onClick=${() => { setMenu(false); newThreadIn(p.id); }}>New thread</${MenuItem}>
       <${MenuItem} icon="pin" onClick=${pin}>${p.pinned ? 'Unpin' : 'Pin to top'}</${MenuItem}>
       <${MenuItem} icon="pencil" onClick=${() => { setMenu(false); editProject(p); }}>Edit project</${MenuItem}>
@@ -330,6 +332,7 @@ function BossEntry({ row, boss, active, compact }) {
 function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
   const s = useStore();
   const [menu, setMenu] = useState(false);
+  const press = usePopoverTrigger(menu, setMenu);
   const [moving, setMoving] = useState(false);
   const close = () => { setMenu(false); setMoving(false); };
   const deleting = s.deleting.includes(x.id);
@@ -362,9 +365,10 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
           : html`<span class=${cx('text-[11px] text-faint shrink-0 max-md:hidden', menu ? 'hidden' : 'group-hover:hidden group-focus-within:hidden')}>${relTime(x.updatedAt)}</span>`}
     </a>
     <span class=${cx(deleting ? 'hidden' : menu ? 'flex' : 'hidden max-md:flex group-hover:flex group-focus-within:flex')}>
-      <${IconButton} icon="more" size=${14} label=${'Thread actions: ' + (x.title || 'Untitled thread')} class="size-7" onClick=${() => setMenu(!menu)} />
+      <${IconButton} icon="more" size=${14} label=${'Thread actions: ' + (x.title || 'Untitled thread')} class="size-7"
+        onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} />
     </span>
-    <${Popover} open=${menu} onClose=${close} placement="bottom-end" label="Thread actions" class="sm:w-56 py-1">
+    <${Popover} open=${menu} onClose=${close} layer="top" placement="bottom-end" label="Thread actions" class="sm:w-56 py-1">
       ${moving
         ? html`<div class="px-3 pt-1.5 pb-1 text-[11px] text-faint">Move to</div>
           ${projects.map((p) => html`<${MenuItem} key=${p.id} icon="layers" disabled=${x.projectId === p.id}

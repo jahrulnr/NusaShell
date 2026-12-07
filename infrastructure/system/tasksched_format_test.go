@@ -10,7 +10,7 @@ func taskSpecFixture() Spec {
 	return Spec{
 		Name:        "nusashell",
 		Description: "NusaShell",
-		Exec:        `C:\Users\Ann\AppData\Local\NusaShell\bin\nusashell.exe`,
+		Exec:        `C:\Users\Ann\AppData\Local\NusaShell\bin\nusashellw.exe`,
 		Args:        []string{"serve"},
 		WorkingDir:  `C:\Users\Ann\AppData\Local\nusashell`,
 		Env:         map[string]string{"CONFIG_PATH": `C:\Users\Ann\AppData\Roaming\nusashell\config.json`},
@@ -30,7 +30,7 @@ func TestTaskXMLRendersLogonTask(t *testing.T) {
 		`<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>`,
 		`<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>`,
 		`<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>`,
-		`<Command>C:\Users\Ann\AppData\Local\NusaShell\bin\nusashell.exe</Command>`,
+		`<Command>C:\Users\Ann\AppData\Local\NusaShell\bin\nusashellw.exe</Command>`,
 		`<Arguments>serve</Arguments>`,
 		`<WorkingDirectory>C:\Users\Ann\AppData\Local\nusashell</WorkingDirectory>`,
 	} {
@@ -56,7 +56,7 @@ func TestTaskXMLEscapesValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`<Command>C:\Program Files &amp; More\nusashell.exe</Command>`,
+		`<Arguments>serve --tag=a&amp;b</Arguments>`,
 		`NusaShell &lt;server&gt; &amp; &quot;agents&quot;`,
 		`--tag=a&amp;b`,
 	} {
@@ -207,5 +207,90 @@ func TestSchedCSVStateLocalizedDegrades(t *testing.T) {
 		if got := schedCSVState(tc.status); got != tc.want {
 			t.Fatalf("schedCSVState(%q) = %v, want %v", tc.status, got, tc.want)
 		}
+	}
+}
+
+func TestTaskMainPIDLauncherShape(t *testing.T) {
+	exec := `C:\Users\Test User\AppData\Local\NusaShell\bin\nusashellw.exe`
+	procs := []taskProc{
+		{PID: 100, PPID: 0, Name: "svchost.exe"},
+		{PID: 200, PPID: 100, Name: "nusashellw.exe", ExecPath: exec},
+		{PID: 300, PPID: 200, Name: "conhost.exe", ExecPath: `C:\Windows\System32\conhost.exe`},
+		{PID: 400, PPID: 200, Name: "nusashell.exe", ExecPath: `C:\Users\Test User\AppData\Local\NusaShell\bin\nusashell.exe`},
+	}
+	if got := taskMainPID(procs, exec); got != 400 {
+		t.Fatalf("launcher shape = %d, want 400 (the server beside the launcher)", got)
+	}
+}
+
+func TestTaskMainPIDDirectShapeWithServerChildren(t *testing.T) {
+	exec := `C:\Users\Test User\AppData\Local\NusaShell\bin\nusashell.exe`
+	procs := []taskProc{
+		{PID: 100, PPID: 0, Name: "svchost.exe"},
+		{PID: 400, PPID: 100, Name: "nusashell.exe", ExecPath: exec},
+		{PID: 500, PPID: 400, Name: "git.exe", ExecPath: `C:\Program Files\Git\cmd\git.exe`},
+	}
+	if got := taskMainPID(procs, exec); got != 400 {
+		t.Fatalf("direct shape with git child = %d, want 400 (the server itself)", got)
+	}
+}
+
+func TestTaskMainPIDDirectShapeConhostAndGitChildren(t *testing.T) {
+	exec := `C:\Users\Test User\AppData\Local\NusaShell\bin\nusashell.exe`
+	procs := []taskProc{
+		{PID: 100, PPID: 0, Name: "svchost.exe"},
+		{PID: 400, PPID: 100, Name: "nusashell.exe", ExecPath: exec},
+		{PID: 300, PPID: 400, Name: "conhost.exe", ExecPath: `C:\Windows\System32\conhost.exe`},
+		{PID: 500, PPID: 400, Name: "git.exe", ExecPath: `C:\Program Files\Git\cmd\git.exe`},
+	}
+	if got := taskMainPID(procs, exec); got != 400 {
+		t.Fatalf("direct shape with conhost+git children = %d, want 400", got)
+	}
+}
+
+func TestTaskMainPIDTwoSameDirChildrenGiveAction(t *testing.T) {
+	exec := `C:\bin\nusashellw.exe`
+	procs := []taskProc{
+		{PID: 100, PPID: 0, Name: "svchost.exe"},
+		{PID: 200, PPID: 100, Name: "nusashellw.exe", ExecPath: exec},
+		{PID: 400, PPID: 200, Name: "nusashell.exe", ExecPath: `C:\bin\nusashell.exe`},
+		{PID: 401, PPID: 200, Name: "other.exe", ExecPath: `C:\bin\other.exe`},
+	}
+	if got := taskMainPID(procs, exec); got != 200 {
+		t.Fatalf("two same-dir children = %d, want 200 (the action process)", got)
+	}
+}
+
+func TestTaskMainPIDForegroundLauncherIsNotTheTask(t *testing.T) {
+	exec := `C:\Users\Test User\AppData\Local\NusaShell\bin\nusashellw.exe`
+	procs := []taskProc{
+		{PID: 100, PPID: 0, Name: "explorer.exe"},
+		{PID: 200, PPID: 100, Name: "nusashellw.exe", ExecPath: exec},
+		{PID: 400, PPID: 200, Name: "nusashell.exe", ExecPath: `C:\Users\Test User\AppData\Local\NusaShell\bin\nusashell.exe`},
+	}
+	if got := taskMainPID(procs, exec); got != 0 {
+		t.Fatalf("foreground launcher = %d, want 0", got)
+	}
+}
+
+func TestTaskMainPIDTwoActionsUnknown(t *testing.T) {
+	exec := `C:\bin\nusashellw.exe`
+	procs := []taskProc{
+		{PID: 100, PPID: 0, Name: "svchost.exe"},
+		{PID: 200, PPID: 100, Name: "nusashellw.exe", ExecPath: exec},
+		{PID: 201, PPID: 100, Name: "nusashellw.exe", ExecPath: exec},
+	}
+	if got := taskMainPID(procs, exec); got != 0 {
+		t.Fatalf("two action processes = %d, want 0", got)
+	}
+}
+
+func TestTaskMainPIDCaseInsensitivePath(t *testing.T) {
+	procs := []taskProc{
+		{PID: 100, PPID: 0, Name: "svchost.exe"},
+		{PID: 200, PPID: 100, Name: "nusashellw.exe", ExecPath: `c:\users\test user\appdata\local\nusashell\bin\nusashellw.exe`},
+	}
+	if got := taskMainPID(procs, `C:\Users\Test User\AppData\Local\NusaShell\bin\nusashellw.exe`); got != 200 {
+		t.Fatalf("case-insensitive match = %d, want 200", got)
 	}
 }

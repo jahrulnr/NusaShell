@@ -20,6 +20,7 @@ func TestTurnOriginNormalizesAndDescribes(t *testing.T) {
 		{"automation quotes its name", TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "Daily report"}, true, "Daily report", `automation "Daily report"`},
 		{"automation without a name", TurnOrigin{Kind: enum.TurnOriginAutomation}, true, "", "an automation run"},
 		{"conversation drops name", TurnOrigin{Kind: enum.TurnOriginConversation, Name: "ignored"}, true, "", "another NusaShell thread"},
+		{"board drops name", TurnOrigin{Kind: enum.TurnOriginBoard, Name: "ignored"}, true, "", "the project board"},
 		{"zero value", TurnOrigin{}, false, "", ""},
 		{"unknown kind", TurnOrigin{Kind: "carrier-pigeon"}, false, "", ""},
 	}

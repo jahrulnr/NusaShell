@@ -9,6 +9,7 @@ import { forgetQueued, resetQueued, setQueued, queuedFor, queuedNote } from './q
 import { referencesForSend, referencesToDraft, liveReferences } from './references.js';
 import { parseCommand, isNativeCommand, catalogRow, loadCommands } from './commands.js';
 import { loadView, startViews } from './views.js';
+import { boardChanged } from './board.js';
 
 const HISTORY_PAGE = 60;
 const FRESH = 'new';
@@ -2161,6 +2162,7 @@ function onFrame(f) {
       return;
     }
     case 'plan.usage': return upsertUsage(f.payload);
+    case 'board.changed': return boardChanged(f.payload);
     case 'turn.opened': return onOpened(f);
     case 'error': return onError(f);
     case 'conversation.activity': return onActivity(f);

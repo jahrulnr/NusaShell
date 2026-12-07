@@ -94,7 +94,12 @@ copies it to `~/.local/bin/nusashell` on Linux and to
 WebUI service with the host's service manager — a systemd user unit where
 systemd is available, a logon Task Scheduler task on Windows. The CLI and
 the WebUI are one executable: the service is the binary launched with
-`serve`, and it starts at login.
+`serve`, and it starts at login. On Windows the install also copies
+`nusashellw.exe` beside the CLI, a small GUI-subsystem launcher, and the
+task runs that instead: a console program launched at logon opens a
+console window, and closing that window stops the server — the launcher
+starts `nusashell.exe serve` without one, and the console programs the
+server starts (agents, MCP servers, git) open no window either.
 
 Install and update are the same command: when a service is already
 registered, `serve install` replaces the binary and restarts it onto
@@ -838,6 +843,27 @@ provider that is missing, prints that cause and no catalog.
 `nusashell model <thread> <selector>` remains a runtime binding. It is
 not NusaMation's ACP session-option selector (`value[k=v,...]`);
 session options stay in Settings → Providers → ACP agents.
+
+### `nusashell usage`
+
+`nusashell usage` prints how much of each agent's and provider's plan
+allowance is spent, as the running server last read it from the provider
+(the same readings as the rings in the WebUI and `GET /api/usage`). Each
+window shows its percent used and when it resets — `5h`, `7d`, `30d`, or a
+named bucket such as Cursor's `Auto` and `API`. Nothing is sent to a model
+and no agent is started, so it costs no quota to ask.
+
+- `nusashell usage agent:<id>` or `provider:<id>` prints one subject.
+- `--refresh` reads from the provider again first: the named subject, or
+  every agent and provider at once.
+- `--json` prints `{"readings": [...]}` in the `PlanUsage` shape of
+  `GET /api/usage`.
+
+A subject whose provider reports no usage prints `no usage meter`. A
+failed read prints its error, and the last good windows are marked stale.
+A window whose reset time has already passed is from the previous window;
+`--refresh` reads the new one. A named subject the server does not know,
+or whose refresh fails, exits 1.
 
 ### `nusashell conversations`
 

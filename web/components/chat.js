@@ -68,7 +68,7 @@ export function Header({ room: r, browser, pane, setPane }) {
       </span>`}
     </div>
     ${!editing && html`<${BrowserButton} browser=${browser} />
-    <${PaneButtons} pane=${pane} setPane=${setPane} />
+    <${PaneButtons} pane=${pane} setPane=${setPane} room=${r} />
     <${LinksButton} room=${r} />`}
     ${!editing && html`<div class="relative">
       <${IconButton} icon="more" label="Thread actions" onClick=${() => setMenu(!menu)} aria-expanded=${menu} />
@@ -227,7 +227,7 @@ export function HomeView() {
         <${MenuButton} />
         <div class="flex-1"></div>
         ${controls && html`<${BrowserButton} browser=${browser} />
-        <${PaneButtons} pane=${pane} setPane=${setPane} />`}
+        <${PaneButtons} pane=${pane} setPane=${setPane} room=${r} />`}
       </header>
     <div class="flex-1 min-h-0 overflow-y-auto">
       <div class="min-h-full flex flex-col justify-center mx-auto w-full max-w-2xl px-3 sm:px-4 py-10">

@@ -1,0 +1,274 @@
+// Package board is the WebUI boundary for project ticket boards.
+package board
+
+import (
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	appboard "github.com/jahrulnr/nusashell/application/board"
+	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+)
+
+// Deps wires the board use case and the project existence check.
+type Deps struct {
+	Board    *appboard.App
+	Projects drepo.Project
+}
+
+// Register mounts project ticket routes under /api. Nil pieces register nothing.
+func Register(api *gin.RouterGroup, d Deps) {
+	if d.Board == nil || d.Projects == nil {
+		return
+	}
+	s := &server{board: d.Board, projects: d.Projects}
+	api.GET("/projects/:id/tickets", s.project(s.list))
+	api.POST("/projects/:id/tickets", s.project(s.create))
+	api.GET("/projects/:id/tickets/:ref", s.project(s.get))
+	api.PATCH("/projects/:id/tickets/:ref", s.project(s.update))
+	api.POST("/projects/:id/tickets/:ref/comments", s.project(s.comment))
+	api.POST("/projects/:id/tickets/:ref/archive", s.project(s.archive))
+	api.POST("/projects/:id/tickets/:ref/restore", s.project(s.restore))
+	api.DELETE("/projects/:id/tickets/:ref", s.project(s.delete))
+	api.GET("/projects/:id/tickets/:ref/files/:fid", s.project(s.file))
+}
+
+type server struct {
+	board    *appboard.App
+	projects drepo.Project
+}
+
+type handler func(c *gin.Context, projectID string)
+
+func (s *server) project(fn handler) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		projectID, ok := transport.PathID(c)
+		if !ok {
+			return
+		}
+		if _, err := s.projects.Get(c.Request.Context(), projectID); err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		fn(c, projectID)
+	}
+}
+
+func (s *server) list(c *gin.Context, projectID string) {
+	filter := drepo.TicketFilter{Query: c.Query("q"), Label: c.Query("label"), Assignee: c.Query("assignee"), Archived: c.Query("archived") == "1" || c.Query("archived") == "true", Unread: c.Query("unread") == "1" || c.Query("unread") == "true", Sort: c.Query("sort")}
+	var err error
+	if filter.Limit, err = atoiQuery(c, "limit", 0); err != nil || filter.Limit < 0 {
+		transport.WriteProblem(c, 400, "invalid_argument", "limit must be a non-negative integer")
+		return
+	}
+	if filter.Offset, err = atoiQuery(c, "offset", 0); err != nil || filter.Offset < 0 {
+		transport.WriteProblem(c, 400, "invalid_argument", "offset must be a non-negative integer")
+		return
+	}
+	for _, raw := range csv(c, "status") {
+		v, ok := enum.ParseTicketStatus(raw)
+		if !ok {
+			transport.WriteProblem(c, 400, "invalid_argument", "status must be one of backlog, todo, in_progress, review, done")
+			return
+		}
+		filter.Status = append(filter.Status, v)
+	}
+	for _, raw := range csv(c, "kind") {
+		v, ok := enum.ParseTicketKind(raw)
+		if !ok {
+			transport.WriteProblem(c, 400, "invalid_argument", "kind must be one of feature, bug, task")
+			return
+		}
+		filter.Kind = append(filter.Kind, v)
+	}
+	for _, raw := range csv(c, "priority") {
+		v, ok := enum.ParseTicketPriority(raw)
+		if !ok {
+			transport.WriteProblem(c, 400, "invalid_argument", "priority must be one of low, medium, high, urgent")
+			return
+		}
+		filter.Priority = append(filter.Priority, v)
+	}
+	out, err := s.board.List(c.Request.Context(), projectID, filter)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, out)
+}
+
+func atoiQuery(c *gin.Context, key string, def int) (int, error) {
+	if raw := c.Query(key); raw != "" {
+		return strconv.Atoi(raw)
+	}
+	return def, nil
+}
+
+func csv(c *gin.Context, key string) []string {
+	var out []string
+	for _, part := range strings.Split(c.Query(key), ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func stripPaths(detail appboard.TicketDetail) appboard.TicketDetail {
+	for i := range detail.Comments {
+		for j := range detail.Comments[i].Files {
+			detail.Comments[i].Files[j].Path = ""
+		}
+	}
+	return detail
+}
+
+func (s *server) create(c *gin.Context, projectID string) {
+	var in appboard.CreateInput
+	if !transport.DecodeJSON(c, &in) {
+		return
+	}
+	out, err := s.board.Create(c.Request.Context(), projectID, valueobject.OwnerActor(), in)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(201, out)
+}
+
+func (s *server) get(c *gin.Context, projectID string) {
+	out, err := s.board.Get(c.Request.Context(), projectID, c.Param("ref"), c.Query("seen") == "1" || c.Query("seen") == "true")
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, stripPaths(out))
+}
+
+func (s *server) update(c *gin.Context, projectID string) {
+	var in appboard.UpdateInput
+	if !transport.DecodeJSON(c, &in) {
+		return
+	}
+	out, err := s.board.Update(c.Request.Context(), projectID, valueobject.OwnerActor(), c.Param("ref"), in)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, out)
+}
+
+func (s *server) comment(c *gin.Context, projectID string) {
+	var in appboard.CommentInput
+	mediaType, _, _ := mime.ParseMediaType(c.GetHeader("Content-Type"))
+	if mediaType == "application/json" {
+		var body struct {
+			Body string `json:"body"`
+		}
+		if !transport.DecodeJSON(c, &body) {
+			return
+		}
+		in.Body = body.Body
+	} else if strings.HasPrefix(mediaType, "multipart/") {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 10*(25<<20)+(1<<20))
+		if err := c.Request.ParseMultipartForm(32 << 20); err != nil {
+			transport.WriteProblem(c, 413, "input_too_large", "comment multipart body exceeds the ticket file cap")
+			return
+		}
+		if c.Request.MultipartForm != nil {
+			if values := c.Request.MultipartForm.Value["body"]; len(values) > 0 {
+				in.Body = values[0]
+			}
+			for _, head := range c.Request.MultipartForm.File["files"] {
+				if len(in.Files) >= 10 {
+					transport.WriteProblem(c, 400, "invalid_argument", "at most 10 files")
+					return
+				}
+				f, err := head.Open()
+				if err != nil {
+					transport.RespondError(c, err)
+					return
+				}
+				data, err := io.ReadAll(io.LimitReader(f, (25<<20)+1))
+				f.Close()
+				if err != nil {
+					transport.RespondError(c, err)
+					return
+				}
+				if len(data) > 25<<20 {
+					transport.WriteProblem(c, 413, "input_too_large", "each file is at most 25 MiB")
+					return
+				}
+				mt := head.Header.Get("Content-Type")
+				in.Files = append(in.Files, appboard.FileInput{Name: head.Filename, MediaType: mt, Data: data})
+			}
+		}
+	} else {
+		transport.WriteProblem(c, 400, "invalid_argument", "Content-Type must be application/json or multipart/form-data")
+		return
+	}
+	out, err := s.board.Comment(c.Request.Context(), projectID, valueobject.OwnerActor(), c.Param("ref"), in)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	for i := range out.Files {
+		out.Files[i].Path = ""
+	}
+	c.JSON(201, out)
+}
+
+func (s *server) archive(c *gin.Context, projectID string) {
+	out, err := s.board.Archive(c.Request.Context(), projectID, valueobject.OwnerActor(), c.Param("ref"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, out)
+}
+
+func (s *server) restore(c *gin.Context, projectID string) {
+	out, err := s.board.Restore(c.Request.Context(), projectID, valueobject.OwnerActor(), c.Param("ref"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, out)
+}
+
+func (s *server) delete(c *gin.Context, projectID string) {
+	if err := s.board.Delete(c.Request.Context(), projectID, valueobject.OwnerActor(), c.Param("ref")); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.Status(204)
+}
+
+func (s *server) file(c *gin.Context, projectID string) {
+	data, mediaType, name, err := s.board.File(c.Request.Context(), projectID, c.Param("ref"), c.Param("fid"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	disposition := "attachment"
+	baseMediaType, _, _ := mime.ParseMediaType(mediaType)
+	if baseMediaType == "" {
+		baseMediaType = mediaType
+	}
+	base, _, _ := strings.Cut(baseMediaType, "/")
+	if baseMediaType == "application/pdf" || baseMediaType == "text/plain" || base == "image" && baseMediaType != "image/svg+xml" || base == "video" || base == "audio" {
+		disposition = "inline"
+		c.Header("Content-Security-Policy", "sandbox")
+	}
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Disposition", disposition+"; filename*=UTF-8''"+url.PathEscape(name))
+	c.Data(200, mediaType, data)
+}

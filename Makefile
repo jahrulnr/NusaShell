@@ -1,4 +1,4 @@
-.PHONY: build build-lean serve install test check check-full fmt-check lint-go deadcode lint-web test-web check-web tags provider-add memory-eval skill-eval docs-serve docs-build
+.PHONY: build build-lean build-windows serve install test check check-full fmt-check lint-go deadcode lint-web test-web check-web tags provider-add memory-eval skill-eval docs-serve docs-build
 
 # The build version comes from the VERSION file. A checkout without one builds
 # as "dev", and "dev" turns the update check off.
@@ -24,6 +24,11 @@ build:
 build-lean:
 	mkdir -p ./bin
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/nusashell ./cmd/nusashell
+
+build-windows:
+	mkdir -p ./bin
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags '$(REPOMAP_TAGS)' -ldflags "-X main.version=$(VERSION)" -o bin/nusashell.exe ./cmd/nusashell
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-H=windowsgui" -o bin/nusashellw.exe ./cmd/nusashellw
 
 serve: build
 	./bin/nusashell serve

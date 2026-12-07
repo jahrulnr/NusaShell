@@ -4,6 +4,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -326,4 +327,86 @@ func TestFullQueueRefusesRelayBeforeWriting(t *testing.T) {
 	close(running.release)
 	close(queued.release)
 	waitIdle(t, app, "c_fullrelay")
+}
+
+// A board wake accepted into a room queue is persisted as a system-event
+// record — operational data, never the owner's words — and the turn's origin
+// injection attributes it to the project board.
+func TestEnqueuedBoardWakeIsRecordedAndAttributed(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "c_board", "gw1", "m1", "first", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ev := valueobject.NewSystemEvent("", valueobject.EventSourceBoard, enum.EventRoutine, "Tickets you watch changed")
+	if _, err := app.Enqueue(ctx, "c_board", "", "", "Board: tickets you watch changed.", nil, appjob.SendOptions{
+		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginBoard},
+		Event:  &ev,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the board wake turn", func() bool {
+		conv, err := app.deps.Convs.Load(ctx, "c_board")
+		if err != nil {
+			return false
+		}
+		for _, msg := range conv.Messages() {
+			for _, call := range msg.ToolCalls() {
+				if call.Name() == "origin" && call.Input() == `{"kind":"board"}` && call.Output() == "turn origin: the project board" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	rows := userRowsWithText(t, app, "c_board", "Board: tickets you watch changed.")
+	if len(rows) != 1 {
+		t.Fatalf("board wake rows=%d, want one: %+v", len(rows), rows)
+	}
+	row := rows[0]
+	if row.UserType() != enum.LLMUserTypeEvent || row.Event().Source != valueobject.EventSourceBoard || row.Editable() {
+		t.Fatalf("board wake = %s event %+v editable=%v; want a non-editable board event record",
+			row.UserType(), row.Event(), row.Editable())
+	}
+}
+
+// A board wake whose turn never ran keeps the board origin when the record
+// reaches a following turn — it must not degrade into the resident
+// assistant's event stream, which would silence its reply and misframe the
+// model's injection.
+func TestBoardWakeFollowUpKeepsBoardOrigin(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "c_follow", "gw1", "m1", "first", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ev := valueobject.NewSystemEvent("", valueobject.EventSourceBoard, enum.EventRoutine, "Tickets you watch changed")
+	rec, err := app.persistAcceptedLine(ctx, "c_follow", valueobject.UserInput{Text: "Board: tickets you watch changed.", Event: &ev}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.FollowUp("c_follow", *rec); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the follow-up turn's board injection", func() bool {
+		conv, err := app.deps.Convs.Load(ctx, "c_follow")
+		if err != nil {
+			return false
+		}
+		for _, msg := range conv.Messages() {
+			for _, call := range msg.ToolCalls() {
+				if call.Name() == "origin" && strings.Contains(call.Input(), `"kind":"event"`) {
+					t.Fatalf("the follow-up read the wake as a resident event: %s", call.Input())
+				}
+				if call.Name() == "origin" && call.Input() == `{"kind":"board"}` {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	rows := userRowsWithText(t, app, "c_follow", "Board: tickets you watch changed.")
+	if len(rows) != 1 || rows[0].UserType() != enum.LLMUserTypeEvent {
+		t.Fatalf("the follow-up wrote the wake again or lost its record: %+v", rows)
+	}
 }

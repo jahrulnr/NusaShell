@@ -82,6 +82,8 @@ func main() {
 			os.Exit(admin.Model(args[1:], os.Stdout, os.Stderr))
 		case "conversations":
 			os.Exit(admin.Conversations(args[1:], os.Stdout, os.Stderr))
+		case "usage":
+			os.Exit(admin.Usage(args[1:], os.Stdout, os.Stderr))
 		case "password":
 			os.Exit(admin.Password(args[1:], os.Stdin, os.Stdout, os.Stderr))
 		case "config":
@@ -158,6 +160,8 @@ Usage:
   ` + admin.CLIName + ` model <thread> [sel]  a thread's runtime binding — agent:<id>[/<model>] or <provider>/<model>
   ` + admin.CLIName + ` conversations <...>
                                work threads through the MCP endpoint — list/projects/search/export/read/wait/send/stop/spawn/report
+  ` + admin.CLIName + ` usage [agent:<id>|provider:<id>] [--refresh]
+                               plan usage of agents and providers through the running server — percent used and reset per window
   ` + admin.CLIName + ` uninstall        remove the binary and the WebUI service; config and data stay
   ` + admin.CLIName + ` version          print the build version
   ` + admin.CLIName + ` --help           this text

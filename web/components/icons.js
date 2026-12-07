@@ -4,6 +4,8 @@ import { html } from '/vendor/preact/htm-preact.mjs';
 
 const P = {
   plus: 'M12 5v14M5 12h14',
+  board: 'M4 5h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM3 17l2 2 4-4M13 6h8M13 12h8M13 18h8',
+  bug: 'M9 7a3 3 0 0 1 6 0M8 7.5h8M12 20c-3 0-5-2.2-5-5v-3a5 5 0 0 1 10 0v3c0 2.8-2 5-5 5zM12 20v-9M7 12H3.5M7 16l-3.2 2M7.5 9L4.5 6M17 12h3.5M17 16l3.2 2M16.5 9l3-3',
   clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
   play: 'M7 5l12 7-12 7z',
   pause: 'M8 5v14M16 5v14',
@@ -36,6 +38,7 @@ const P = {
   trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
   check: 'M5 12l5 5L20 7',
+  task: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 12.5a.5.5 0 1 0 0-1 .5.5 0 0 0 0 1z',
   checks: 'M2 12.5l4.5 4.5L16 7.5M11.5 15.5l1.5 1.5L22.5 7.5',
   refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
   download: 'M12 4v12M7 11l5 5 5-5M5 20h14',

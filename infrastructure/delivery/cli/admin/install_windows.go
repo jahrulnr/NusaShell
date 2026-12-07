@@ -79,6 +79,37 @@ func pathAdvice(dir string) string {
 // samePath compares PATH entries — Windows paths compare folded.
 func samePath(a, b string) bool { return strings.EqualFold(a, b) }
 
+// launcherName is the GUI-subsystem launcher installed beside the CLI. The
+// logon task runs it instead of the CLI: a console program started at logon
+// opens a console window, and closing that window stops the server.
+const launcherName = "nusashellw.exe"
+
+func serviceExec(bin string) string { return filepath.Join(filepath.Dir(bin), launcherName) }
+
+// launcherSource finds the launcher sitting beside the running CLI and
+// where it installs, next to the installed CLI. The release ships both
+// files together; a CLI without its launcher cannot run the service
+// without a console window, so a missing one is an install error. An
+// empty src means the installed launcher is the running one's sibling
+// already — nothing to copy.
+func launcherSource(bin string) (src, dest string, err error) {
+	self, err := os.Executable()
+	if err != nil {
+		return "", "", err
+	}
+	src = filepath.Join(filepath.Dir(self), launcherName)
+	dest = serviceExec(bin)
+	if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
+		return "", "", errors.New("nusashellw.exe must sit beside nusashell.exe to install the service — the release ships both; or run with --no-service")
+	} else if err != nil {
+		return "", "", err
+	}
+	if samePath(src, dest) {
+		return "", "", nil
+	}
+	return src, dest, nil
+}
+
 // prepareBinaryInstall frees the installed image so installBinary can
 // replace it: Windows locks a running .exe against rename, so the
 // scheduled task is ended first, then any straggler running that image

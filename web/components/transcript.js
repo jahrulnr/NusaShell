@@ -167,12 +167,12 @@ export function EventCard({ room, event, text, at, steer, compact }) {
     class=${cx('w-full sm:max-w-[85%] self-start rounded-2xl border bg-raised overflow-hidden', urgent ? 'border-bad/40' : 'border-line')}>
     <div class=${cx('flex items-start gap-2.5 px-3 py-2', text && 'border-b', urgent ? 'bg-bad/[0.07] border-bad/25' : 'bg-hover/50 border-line')}>
       <span class=${cx('mt-0.5 flex items-center justify-center size-8 shrink-0 rounded-xl', urgent ? 'bg-bad/15 text-bad' : 'bg-hover text-muted')}>
-        <${Icon} name=${urgent ? 'alert' : 'bell'} size=${16} />
+        <${Icon} name=${urgent ? 'alert' : event.source === 'board' ? 'board' : 'bell'} size=${16} />
       </span>
       <span class="min-w-0 flex-1 leading-tight">
         <span class="flex flex-wrap items-center gap-x-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em]">
-          <span class=${urgent ? 'text-bad' : 'text-muted'}>${urgent ? 'Urgent event' : 'System event'}</span>
-          <span class="text-faint font-medium normal-case tracking-normal">· ${event.source}${time && ` · ${time}`}</span>
+          <span class=${urgent ? 'text-bad' : 'text-muted'}>${urgent ? 'Urgent event' : event.source === 'board' ? 'Board' : 'System event'}</span>
+          <span class="text-faint font-medium normal-case tracking-normal">${event.source === 'board' ? '' : `· ${event.source}`}${time && ` · ${time}`}</span>
           ${steer && html`<span class="text-faint font-medium normal-case tracking-normal" title="Delivered into the turn that was already running">· arrived mid-turn</span>`}
         </span>
         <span class="block text-[13.5px] font-medium text-fg mt-0.5 break-words">${event.title || event.source}</span>
@@ -222,6 +222,34 @@ function HeartbeatFold({ room, item, renderItem }) {
         ${run.items.map((x) => renderItem(x, false))}
         <${QuietLine} />
       </div>`)}
+    </div>`}
+  </div>`;
+}
+
+// HeartbeatCut is one heartbeat that never replied: the server restarted
+// underneath it or the turn simply ended. Drawn like a fold of one — pulse,
+// what happened, the time — opening to the snapshot and the work it managed.
+function HeartbeatCut({ room, item, renderItem }) {
+  const [open, setOpen] = useOpen(item.id);
+  const run = item.run;
+  const restart = item.reason === 'restart';
+  const label = restart ? 'cut off by a NusaShell restart' : 'ended without a reply';
+  const title = restart
+    ? 'NusaShell restarted during this heartbeat, so it never replied — its checks are inside'
+    : 'This heartbeat ended without a reply';
+  return html`<div data-heartbeat-cut=${item.reason}>
+    <button type="button" onClick=${() => setOpen(!open)} aria-expanded=${open}
+      title=${title}
+      class="flex w-full items-center gap-1.5 py-1 text-[13px] text-muted hover:text-fg">
+      <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${14} />
+      <${Icon} name="pulse" size=${13} class="text-faint" />
+      <span>Heartbeat</span>
+      <span class="inline-flex items-center gap-1 text-[12px] text-warn">· <${Icon} name="alert" size=${12} class="text-warn" /> ${label}</span>
+      ${run.at && html`<span class="ml-auto shrink-0 text-[12px] text-faint tabular-nums">${clockTime(run.at)}</span>`}
+    </button>
+    ${open && html`<div class="ml-[7px] pl-4 border-l border-line flex flex-col gap-3 py-1">
+      <${EventCard} room=${room} event=${run.event.event} text=${run.event.msg.content} at=${run.at} compact />
+      ${run.items.map((x) => renderItem(x, false))}
     </div>`}
   </div>`;
 }
@@ -633,7 +661,7 @@ export function Transcript({ room, scroller }) {
   })();
   // A run of all-clear heartbeats in history is one row; the live turn is
   // never folded, so a heartbeat in progress is seen as it works.
-  const items = foldHeartbeats(group(joinText(foldGhosts(placeSubagents(applyLiveEnd(hist, r.live), { blind: workingBlind(r) })))));
+  const items = foldHeartbeats(group(joinText(foldGhosts(placeSubagents(applyLiveEnd(hist, r.live), { blind: workingBlind(r) })))), { running: !!(r.live && !r.live.terminal) });
   const liveGroups = group(joinText(foldGhosts(placeSubagents(liveItems, liveEnd))));
   // A finished turn ends with a button that copies what it said, as the
   // Markdown it was written in; a running turn gets one once it ends.
@@ -726,6 +754,7 @@ export function Transcript({ room, scroller }) {
       case 'text': return isQuietReply(it.text) ? html`<${QuietLine} key=${it.id} />` : html`<${Markdown} key=${it.id} text=${it.text} room=${r} quote />`;
       case 'activity': return html`<${Activity} key=${it.id} room=${r} item=${it} live=${live} cwd=${cwd} />`;
       case 'heartbeats': return html`<${HeartbeatFold} key=${it.id} room=${r} item=${it} renderItem=${renderItem} />`;
+      case 'heartbeatCut': return html`<${HeartbeatCut} key=${it.id} room=${r} item=${it} renderItem=${renderItem} />`;
       case 'subagent': return html`<${SubagentCard} key=${it.id} item=${it} />`;
       case 'delegated': return html`<${DelegatedRow} key=${it.id} item=${it} />`;
       // A turn that ran on a fallback says so once, in its own row above the

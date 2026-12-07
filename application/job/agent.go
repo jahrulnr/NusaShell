@@ -23,7 +23,7 @@ import (
 // its permission requests through the agent's policy and the owner, and
 // tries mid-turn steering; what the agent cannot take becomes a follow-up
 // prompt after the current prompt yields at its next safe point or ends.
-func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, input entity.Message, onEvent event.TurnEventHandler, steers *SteeringInput, origin valueobject.TurnOrigin, model string) error {
+func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, input entity.Message, onEvent event.TurnEventHandler, steers *SteeringInput, origin valueobject.TurnOrigin, model string) (err error) {
 	if d.Agents == nil || d.AgentRuntime == nil {
 		return apperror.New(503, "agent runtime unavailable", nil)
 	}
@@ -148,12 +148,18 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	// An explicit Retry skips the pause once. A later automatic retry
 	// of this same turn still waits.
 	release := pauseReleased(ctx)
+	defer func() { d.settleOutcome(ctx, conv, err) }()
 	for {
 		if perr := waitAgentPause(ctx, agent.ID(), conv.ModelID(), conv.Upstream(), release); perr != nil {
 			ClearAgentHold(convID)
 			return perr
 		}
 		release = false
+		// Each prompt — a follow-up for steering included — is a turn the
+		// agent may die under; it stores running until its outcome lands.
+		if perr := d.startOutcome(ctx, conv); perr != nil {
+			return perr
+		}
 		before := len(conv.Messages())
 		// Steering that arrives while the agent works goes straight into
 		// its turn when the agent takes it; what it does not take stays

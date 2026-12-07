@@ -78,6 +78,9 @@ const id = encodeURIComponent;
 
 // fileURL serves a local file a thread links to (a path, ~ path, or
 // file: URL; relative paths resolve in the thread's workspace).
+// ticketRef strips the display '#' off a ref for use in a URL path.
+export const ticketRef = (ref) => String(ref ?? '').replace(/^#/, '');
+
 export const fileURL = (cid, path, download = false) =>
   `/api/conversations/${id(cid)}/files` + q({ path, download: download ? 1 : undefined });
 
@@ -121,6 +124,20 @@ export const api = {
   saveMediaOptions: (pid, model, options) => request('PUT', `/api/providers/${id(pid)}/media-options` + q({ model }), { body: options }),
 
   projects: () => request('GET', '/api/projects'),
+  // Project-board tickets. `ref` is the display ref ("#12"), its number, or
+  // the ticket id; the server path never carries the '#'.
+  tickets: (pid, f) => request('GET', `/api/projects/${id(pid)}/tickets` + q(f || {})),
+  createTicket: (pid, doc) => request('POST', `/api/projects/${id(pid)}/tickets`, { body: doc }),
+  ticket: (pid, ref, opts = {}) => request('GET', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}` + q({ seen: opts.seen ? 1 : undefined })),
+  updateTicket: (pid, ref, patch) => request('PATCH', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}`, { body: patch }),
+  // commentTicket sends multipart form data: a body field plus repeatable
+  // files. FormData must not carry a manual Content-Type — the browser's
+  // boundary is the contract.
+  commentTicket: (pid, ref, form) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/comments`, { body: form }),
+  archiveTicket: (pid, ref) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/archive`, { body: {} }),
+  restoreTicket: (pid, ref) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/restore`, { body: {} }),
+  deleteTicket: (pid, ref) => request('DELETE', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}`),
+  ticketFileURL: (pid, ref, fid) => `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/files/${id(fid)}`,
   createProject: (doc) => request('POST', '/api/projects', { body: doc }),
   updateProject: (pid, doc) => request('PUT', `/api/projects/${id(pid)}`, { body: doc }),
   pinProject: (pid, pinned) => request('PATCH', `/api/projects/${id(pid)}`, { body: { pinned } }),

@@ -34,5 +34,6 @@ func (r Restarter) Mode() string {
 }
 
 // Restart performs the restart for mode. Platform files own the mechanics:
-// Unix asks the manager or execs in place; Windows leaves the staged
-// <path>.new for a detached helper to swap after this process exits.
+// Unix asks the manager or execs in place; Windows starts a detached helper
+// that waits for this process to exit, removes the moved-aside images, and
+// re-registers and starts the service (or restarts the foreground process).

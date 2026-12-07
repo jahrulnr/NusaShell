@@ -252,11 +252,15 @@ func TestMachineTurnsStaySilent(t *testing.T) {
 }
 
 func TestConversationTurnStillNotifies(t *testing.T) {
-	app, s := setup(t, true)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}, false, nil)
-	got := waitFor(t, s, 1)
-	if len(got) != 1 || got[0].Category != dservice.CategoryReplyReady {
-		t.Fatalf("a relay turn's reply should notify: %+v", got)
+	for _, kind := range []enum.TurnOriginKind{enum.TurnOriginConversation, enum.TurnOriginBoard} {
+		t.Run(kind.String(), func(t *testing.T) {
+			app, s := setup(t, true)
+			app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: kind}, false, nil)
+			got := waitFor(t, s, 1)
+			if len(got) != 1 || got[0].Category != dservice.CategoryReplyReady {
+				t.Fatalf("a %s turn's reply should notify: %+v", kind, got)
+			}
+		})
 	}
 }
 

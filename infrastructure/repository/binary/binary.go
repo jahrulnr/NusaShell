@@ -1,8 +1,9 @@
 // Package repobinary stores the installed executable. A new binary is staged
 // beside the installed one and committed, so a launch never meets a
 // half-written file, and a failed update leaves the current executable intact.
-// Unix renames the staged file over the installed path; Windows leaves it at
-// <path>.new for the restart helper to swap after this process exits.
+// Every OS has the new file at the path when Commit returns: Unix renames the
+// staged file over the installed path; Windows moves the running image aside
+// first, since a running executable there cannot be replaced, only renamed.
 package repobinary
 
 import (

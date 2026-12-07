@@ -1334,3 +1334,27 @@ func TestSetAgentOptionOnAProviderRoomSkipsTheCatalog(t *testing.T) {
 		t.Fatalf("provider room refusal changed: %v", err)
 	}
 }
+
+// An agent prompt stores running while it works, without committing the
+// binding it is trying: a process that dies under the prompt reads as an
+// interrupted harness room, not an idle agent room.
+func TestAgentPromptStoresRunningWithoutItsBinding(t *testing.T) {
+	app, rt, _ := agentFixture(t, enum.ApprovalPolicyAutoAll)
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "c_run", "gw1", "m1", "hi", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	release := busyTurn(t, app, rt, "c_run")
+	defer release()
+	info, err := app.deps.Convs.Info(ctx, "c_run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Terminal != "running" || info.Kind() != enum.RuntimeHarness {
+		t.Fatalf("mid-prompt room = terminal %q, kind %s; want running on the harness", info.Terminal, info.Kind())
+	}
+	release()
+	if info, err = app.deps.Convs.Info(ctx, "c_run"); err != nil || info.Terminal != "completed" {
+		t.Fatalf("after the prompt terminal = %q (%v), want completed", info.Terminal, err)
+	}
+}

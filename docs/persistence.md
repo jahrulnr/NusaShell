@@ -87,7 +87,7 @@ Only the originating validated migration lifecycle may complete or recover
 that target; there is no force-clear path in ordinary server or CLI startup.
 A malformed marker fails closed as corrupt.
 
-The lease is certified only for local NTFS on Windows, ext4/xfs/btrfs on
+The lease is certified only for local NTFS on Windows, ext4/xfs/btrfs/f2fs on
 Linux, and APFS/HFS+ on macOS. NFS/SMB network shares, FAT/exFAT, tmpfs,
 FUSE, ReFS unless separately verified, unknown filesystems, and platforms
 whose lock adapter is a no-op are rejected before storage opens. tmpfs is

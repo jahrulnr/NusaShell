@@ -89,6 +89,15 @@ func serveInstall(args []string, stdin *os.File, stdout, stderr io.Writer, svc s
 		fmt.Fprintln(stderr, CLIName+":", err)
 		return 1
 	}
+	// The launcher is found before anything changes: a missing one must not
+	// leave a stopped service behind a half-done install.
+	var launcherSrc, launcherDest string
+	if !*noService {
+		if launcherSrc, launcherDest, err = launcherSource(bin); err != nil {
+			fmt.Fprintln(stderr, CLIName+":", err)
+			return 1
+		}
+	}
 	// Was there a live service? The question must be asked before
 	// prepareBinaryInstall, which may stop one to free the image.
 	restarting := !*noService && svc.Active(CLIName)
@@ -101,6 +110,12 @@ func serveInstall(args []string, stdin *os.File, stdout, stderr io.Writer, svc s
 		return 1
 	}
 	fmt.Fprintf(stdout, "%s: installed CLI at %s\n", CLIName, bin)
+	if launcherSrc != "" {
+		if _, err := copyBinary(launcherSrc, launcherDest); err != nil {
+			fmt.Fprintln(stderr, CLIName+":", err)
+			return 1
+		}
+	}
 	if !dirOnPath(filepath.Dir(bin)) {
 		fmt.Fprintf(stderr, "%s: %s is not on PATH\n%s\n", CLIName, filepath.Dir(bin), pathAdvice(filepath.Dir(bin)))
 	}
@@ -160,6 +175,16 @@ func Uninstall(args []string, stdout, stderr io.Writer, svc system.Service) int 
 		}
 	} else if removed {
 		fmt.Fprintf(stdout, "%s: removed %s\n", CLIName, bin)
+	}
+	if launch := serviceExec(bin); bin != "" && !samePath(launch, bin) {
+		if removed, rmErr := removeInstalledBinary(launch); rmErr != nil {
+			fmt.Fprintln(stderr, CLIName+":", rmErr)
+			if code == 0 {
+				code = 1
+			}
+		} else if removed {
+			fmt.Fprintf(stdout, "%s: removed %s\n", CLIName, launch)
+		}
 	}
 	if err := removeShortcut(); err != nil {
 		fmt.Fprintln(stderr, CLIName+":", err)
@@ -341,7 +366,14 @@ func installBinary(dest string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	dest, err = filepath.Abs(dest)
+	return copyBinary(src, dest)
+}
+
+// copyBinary installs src at dest through the installBinary mechanics:
+// the same file is left untouched, and the temp file sits next to dest
+// so the rename stays on one filesystem.
+func copyBinary(src, dest string) (bool, error) {
+	dest, err := filepath.Abs(dest)
 	if err != nil {
 		return false, err
 	}
@@ -420,6 +452,19 @@ func ensureInstalledConfig() (string, bool, error) {
 	return configPath, true, nil
 }
 
+// InstalledLauncherPath is where the service launcher is installed, or ""
+// where the service runs the CLI itself (every platform but Windows).
+func InstalledLauncherPath() (string, error) {
+	bin, err := userBinPath()
+	if err != nil {
+		return "", err
+	}
+	if launch := serviceExec(bin); !samePath(launch, bin) {
+		return launch, nil
+	}
+	return "", nil
+}
+
 // InstalledBinPath is the executable `serve install` places for the current
 // user, the path the host service runs and an in-place update replaces.
 func InstalledBinPath() (string, error) {
@@ -466,7 +511,7 @@ func webServiceSpec() (system.Spec, string, error) {
 	return system.Spec{
 		Name:        CLIName,
 		Description: ProductName,
-		Exec:        bin,
+		Exec:        serviceExec(bin),
 		Args:        []string{"serve"},
 		WorkingDir:  serviceWorkingDir(home, configPath),
 		Env:         serviceEnv(home, configPath),

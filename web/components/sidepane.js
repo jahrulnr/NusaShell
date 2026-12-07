@@ -9,6 +9,7 @@ import { cx, IconButton, Select, Spinner, ErrorBlock } from './ui.js';
 import { PaneSplitter } from './splitter.js';
 import { BrowserPanel } from './browser.js';
 import { TerminalPane } from './terminal.js';
+import { BoardPane } from './board.js';
 import { openPreview } from './preview.js';
 import { setDrag } from '../lib/dnd.js';
 import { placeParams } from './references.js';
@@ -18,6 +19,7 @@ import { mediaKind } from '../lib/mdlinks.js';
 const TABS = [
   { id: 'browser', icon: 'globe', label: 'Browser' },
   { id: 'files', icon: 'folder', label: 'Files' },
+  { id: 'board', icon: 'board', label: 'Board' },
   { id: 'terminal', icon: 'terminal', label: 'Terminal' },
 ];
 
@@ -47,8 +49,16 @@ export function useRoots(r, needed) {
   return { ...(got.key === key ? got : { status: 'loading', list: [] }), reload: load };
 }
 
-export function PaneButtons({ pane, setPane }) {
-  return html`${TABS.slice(1).map((t) => html`<${IconButton} key=${t.id} icon=${t.icon} label=${t.label} active=${pane === t.id}
+// paneProjectId is the project the board tab belongs to: the place's own
+// project for a draft, else the thread's. Empty means the board is not
+// available here and its tab hides.
+export function paneProjectId(r) {
+  return placeParams(r).projectId ?? r.info?.projectId ?? '';
+}
+
+export function PaneButtons({ pane, setPane, room: r }) {
+  const pid = paneProjectId(r);
+  return html`${TABS.slice(1).filter((t) => t.id !== 'board' || pid).map((t) => html`<${IconButton} key=${t.id} icon=${t.icon} label=${t.label} active=${pane === t.id}
     aria-pressed=${pane === t.id} onClick=${() => setPane(pane === t.id ? null : t.id)} />`)}`;
 }
 
@@ -57,6 +67,7 @@ export function SidePane({ room: r, browser, pane, setPane }) {
   const aside = useRef();
   const place = placeParams(r);
   const scope = scopeKey(r);
+  const pid = paneProjectId(r);
   const tabs = mounted.scope === scope ? mounted.tabs : {};
   const roots = useRoots(r, pane === 'files' || pane === 'terminal');
   useEffect(() => { if (pane) setMounted((m) => ({ scope, tabs: { ...(m.scope === scope ? m.tabs : {}), [pane]: true } })); }, [pane, scope]);
@@ -66,7 +77,7 @@ export function SidePane({ room: r, browser, pane, setPane }) {
     class="thread-sidepane fixed inset-0 z-30 flex flex-col bg-bg lg:relative lg:z-auto lg:shrink-0 lg:border-l lg:border-line">
     <${PaneSplitter} edge="right" label="Resize thread side pane" panelRef=${aside} pref="threadSidePaneWidth" />
     <div class="flex items-center gap-1 h-12 px-2 border-b border-line shrink-0" role="tablist">
-      ${TABS.map((t) => html`<button key=${t.id} type="button" role="tab" aria-selected=${pane === t.id} onClick=${() => setPane(t.id)}
+      ${TABS.filter((t) => t.id !== 'board' || pid).map((t) => html`<button key=${t.id} type="button" role="tab" aria-selected=${pane === t.id} onClick=${() => setPane(t.id)}
         class=${cx('inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-[13px]', pane === t.id ? 'bg-hover text-fg' : 'text-muted hover:text-fg hover:bg-hover')}>
         <${Icon} name=${t.icon} size=${14} />${t.label}
         ${t.id === 'browser' && browser.open && html`<span class="size-1.5 rounded-full bg-ok"></span>`}
@@ -76,6 +87,7 @@ export function SidePane({ room: r, browser, pane, setPane }) {
     </div>
     ${pane === 'browser' && html`<${BrowserPanel} room=${r} browser=${browser} />`}
     ${(tabs.files || pane === 'files') && html`<div key=${'files' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'files' ? 'flex' : 'hidden')}><${FilesPane} room=${r} place=${place} roots=${roots} /></div>`}
+    ${(tabs.board || pane === 'board') && html`<div key=${'board' + pid} class=${cx('flex-1 min-h-0 flex-col', pane === 'board' ? 'flex' : 'hidden')}><${BoardPane} room=${r} projectId=${pid} /></div>`}
     ${(tabs.terminal || pane === 'terminal') && html`<div key=${'terminal' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'terminal' ? 'flex' : 'hidden')}><${TerminalPane} room=${r} place=${place} roots=${roots} active=${pane === 'terminal'} /></div>`}
   </aside>`;
 }

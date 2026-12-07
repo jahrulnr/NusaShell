@@ -678,3 +678,62 @@ func TestSearchHitsAlwaysCarryLabelAndTitle(t *testing.T) {
 		t.Fatalf("hit names = label %s title %s", label, title)
 	}
 }
+
+// An agent calling in through its own MCP server carries no turn workspace in
+// the context. The sender's relative attachment then resolves where the
+// sender thread's turns run — the same directory the job binds at a turn's
+// start — never a refusal for lack of a workspace.
+func TestSendResolvesARelativeAttachmentInTheSenderThreadWorkspace(t *testing.T) {
+	app, rooms, turns := setup(t)
+	dir := t.TempDir()
+	path := fileWith(t, dir, "x.txt", 32)
+	rooms.env = enum.EnvironmentLocal
+	rooms.ws = map[string]string{"c_self": dir}
+
+	if _, err := app.Send(t.Context(), "c_self", SendInput{Thread: "c_other", Text: "read this", Attachments: []string{"x.txt"}}); err != nil {
+		t.Fatal(err)
+	}
+	got := attachmentsOf(t, turns.runs)
+	if len(got) != 1 {
+		t.Fatalf("attachments = %d, want 1", len(got))
+	}
+	if got[0].URI() != "file://"+path {
+		t.Fatalf("uri = %q, want the thread workspace resolution %q", got[0].URI(), "file://"+path)
+	}
+	if got[0].SHA256() != digestOf(t, path) {
+		t.Fatalf("pin = %q, want the file's digest", got[0].SHA256())
+	}
+}
+
+// ReadAttachment is the board surface of the same contract: a thread's MCP
+// call with a relative file resolves inside that thread's workspace.
+func TestReadAttachmentResolvesInTheCallingThreadWorkspace(t *testing.T) {
+	app, rooms, _ := setup(t)
+	dir := t.TempDir()
+	path := fileWith(t, dir, "x.txt", 32)
+	rooms.ws = map[string]string{"c_self": dir}
+
+	got, err := app.ReadAttachment(t.Context(), "c_self", "x.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "x.txt" || len(got.Data) != 32 {
+		t.Fatalf("file = %+v, want x.txt with the file's bytes", got)
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got.Data) != string(want) {
+		t.Fatal("data differs from the file's bytes")
+	}
+}
+
+// A thread with no resolvable folder — no binding, no driver fallback — keeps
+// the refusal a bare context used to get.
+func TestReadAttachmentWithoutAResolvableWorkspaceIsRefused(t *testing.T) {
+	app, _, _ := setup(t)
+	if _, err := app.ReadAttachment(t.Context(), "c_self", "x.txt"); err == nil || !strings.Contains(err.Error(), "needs a workspace") {
+		t.Fatalf("err = %v, want the no-workspace refusal", err)
+	}
+}

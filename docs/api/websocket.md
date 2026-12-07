@@ -42,7 +42,14 @@ upgrade — it does not define frames.
   items) rather than replaying old counts. `plan.usage` is likewise
   unsequenced, but belongs to no room either: it carries the changed
   usage reading as its payload, and a tab that missed it reads
-  `GET /api/usage`. Neither notice makes a tab observe the
+  `GET /api/usage`. `board.changed` is the
+  same kind of nudge for project boards: broadcast to every socket
+  whenever a ticket changes, its payload is
+  `{projectId, ticketId}` — identifiers only, never ticket data — so a
+  tab with a board open reloads the list or the ticket it shows instead
+  of replaying frames. It carries no `seq`, belongs to no room, and a
+  tab that missed it simply reads `GET /api/projects/{id}/tickets` when
+  it next looks. Neither notice makes a tab observe the
   turn's stream; it sees persisted state through HTTP reads.
 - **Reloading a room.** `GET /api/conversations/{id}` and each item of
   `GET /api/conversations` include

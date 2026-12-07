@@ -770,10 +770,24 @@ export function group(items) {
 // foldHeartbeats folds NusaBoss's all-clear heartbeats into one item. A quiet
 // heartbeat is the heartbeat event, the work it did (activity, ghost counts),
 // and the quiet reply, nothing else; consecutive ones become a single
-// 'heartbeats' item holding each run, so a day of "nothing needs you" reads as
-// one row. A heartbeat that said anything else stays in the transcript as it
-// is, and breaks the fold. Runs after group(), on whole activity items.
-export function foldHeartbeats(items) {
+// heartbeats row. A heartbeat that never got to reply is a different story —
+// the server restarted mid-run or the turn ended without a word — and it is
+// drawn once as a heartbeatCut row holding the work it did, never folded into
+// an all-clear run. running says a turn is still live, so a heartbeat at the
+// very end is only cut once the run is over.
+export function foldHeartbeats(items, { running = false } = {}) {
+  // The kinds that open the next exchange after a heartbeat: another system
+  // event, or the owner's own prompt. (historyItems emits 'event' for event
+  // lines and 'user' for prompts.)
+  const NEXT_EXCHANGE = ['event', 'user'];
+  const restartInRun = (runItems) => {
+    const scan = (list) => list.some((x) => {
+      const close = typeof x.output === 'string' ? closeStatus(x.output)?.close : null;
+      if (close?.kind === 'interrupted' && close?.by === 'server') return true;
+      return Array.isArray(x.items) && scan(x.items);
+    });
+    return scan(runItems);
+  };
   const out = [];
   let fold = null;
   for (let i = 0; i < items.length; i++) {
@@ -786,6 +800,16 @@ export function foldHeartbeats(items) {
         if (!fold) { fold = { id: 'hb:' + it.id, kind: 'heartbeats', runs: [] }; out.push(fold); }
         fold.runs.push(run);
         i = j;
+        continue;
+      }
+      const runItems = items.slice(i + 1, j);
+      const nextOpens = j < items.length && NEXT_EXCHANGE.includes(items[j].kind);
+      const endSilent = j === items.length && !running;
+      if (nextOpens || endSilent) {
+        const reason = restartInRun(runItems) ? 'restart' : 'noreply';
+        out.push({ id: 'hbcut:' + it.id, kind: 'heartbeatCut', reason, run: { id: it.id, at: it.msg?.createdAt || '', event: it, items: runItems } });
+        fold = null;
+        i = j - 1;
         continue;
       }
     }

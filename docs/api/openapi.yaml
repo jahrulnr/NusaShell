@@ -1451,6 +1451,220 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
 
+
+  /api/projects/{projectId}/tickets:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: listTickets
+      tags: [board]
+      summary: List a project's tickets
+      description: |
+        Filtered, searched, and paged ticket list for one project's board.
+        `counts` is the whole board's summary, independent of the filter.
+      parameters:
+        - { name: q, in: query, schema: { type: string }, description: Full-text search over title and body. }
+        - { name: status, in: query, schema: { type: string }, description: "Comma-separated statuses: backlog, todo, in_progress, review, done. Unknown value is a 400." }
+        - { name: kind, in: query, schema: { type: string }, description: "Comma-separated kinds: feature, bug, task. Unknown value is a 400." }
+        - { name: priority, in: query, schema: { type: string }, description: "Comma-separated priorities: low, medium, high, urgent. Unknown value is a 400." }
+        - { name: label, in: query, schema: { type: string }, description: Keep tickets carrying this label. }
+        - { name: assignee, in: query, schema: { type: string }, description: 'Keep tickets assigned to this actor: `owner`, `none`, a thread id, or a `@label`.' }
+        - { name: archived, in: query, schema: { type: string, enum: ["1", "true"] }, description: Include archived tickets when truthy. }
+        - { name: unread, in: query, schema: { type: string, enum: ["1", "true"] }, description: Keep only tickets with owner-unread activity when truthy. }
+        - { name: sort, in: query, schema: { type: string }, description: Sort key; the repository default is the board order. }
+        - { name: limit, in: query, schema: { type: integer, minimum: 0 }, description: Page size; 0 or absent means no limit. Negative is a 400. }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 }, description: Rows to skip. Negative is a 400. }
+      responses:
+        "200":
+          description: The filtered page plus board-wide counts.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketList" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+    post:
+      operationId: createTicket
+      tags: [board]
+      summary: Create a ticket
+      description: The owner is the reporter. A ticket created with an assignee records both activities; status, priority, kind, and labels at creation are part of the creation, not separate activities.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TicketCreate" }
+      responses:
+        "201":
+          description: The new ticket.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ticket" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/projects/{projectId}/tickets/{ref}:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: ref, in: path, required: true, schema: { type: string, minLength: 1 }, description: Ticket number or ticket id. }
+    get:
+      operationId: getTicket
+      tags: [board]
+      summary: Get one ticket with comments and activity
+      description: '`seen=1` clears the owner-unread mark as the detail is answered. Comment files never carry a host path over HTTP.'
+      parameters:
+        - { name: seen, in: query, schema: { type: string, enum: ["1", "true"] }, description: Mark the ticket read for the owner. }
+      responses:
+        "200":
+          description: The ticket detail.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketDetail" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+    patch:
+      operationId: updateTicket
+      tags: [board]
+      summary: Patch a ticket's fields
+      description: 'Every field is optional; only present fields change. `assignee` accepts `owner`, `none`, a thread id, or a `@label`. Field changes record activity with display labels.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TicketUpdate" }
+      responses:
+        "200":
+          description: The updated ticket.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ticket" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+    delete:
+      operationId: deleteTicket
+      tags: [board]
+      summary: Delete a ticket
+      responses:
+        "204": { description: The ticket is gone. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/projects/{projectId}/tickets/{ref}/comments:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: ref, in: path, required: true, schema: { type: string, minLength: 1 }, description: Ticket number or ticket id. }
+    post:
+      operationId: commentOnTicket
+      tags: [board]
+      summary: Comment on a ticket, optionally with files
+      description: |
+        Either a JSON document `{"body": "..."}` or multipart form data with a
+        `body` field and a repeatable `files` field. At most 10 files, each at
+        most 25 MiB; the multipart body as a whole is capped at 10 files times
+        25 MiB plus 1 MiB. Watching threads of the ticket are woken (batched,
+        about 10 seconds); the comment author never wakes itself.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                body: { type: string }
+              additionalProperties: false
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                body: { type: string }
+                files:
+                  type: array
+                  items: { type: string, format: binary }
+      responses:
+        "201":
+          description: The new comment; file entries carry no host path.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketComment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/projects/{projectId}/tickets/{ref}/archive:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: ref, in: path, required: true, schema: { type: string, minLength: 1 }, description: Ticket number or ticket id. }
+    post:
+      operationId: archiveTicket
+      tags: [board]
+      summary: Archive a ticket
+      responses:
+        "200":
+          description: The archived ticket.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ticket" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/projects/{projectId}/tickets/{ref}/restore:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: ref, in: path, required: true, schema: { type: string, minLength: 1 }, description: Ticket number or ticket id. }
+    post:
+      operationId: restoreTicket
+      tags: [board]
+      summary: Restore an archived ticket
+      responses:
+        "200":
+          description: The restored ticket.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ticket" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/projects/{projectId}/tickets/{ref}/files/{fileId}:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: ref, in: path, required: true, schema: { type: string, minLength: 1 }, description: Ticket number or ticket id. }
+      - { name: fileId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: downloadTicketFile
+      tags: [board]
+      summary: Download a comment file
+      description: |
+        Answered with the file's stored media type and
+        `X-Content-Type-Options: nosniff`. PDF, plain text, and image (except
+        SVG), video, and audio types are sent `inline` under a
+        `Content-Security-Policy: sandbox` header so active content cannot run
+        in the server's origin; everything else is an `attachment`.
+      responses:
+        "200":
+          description: The file bytes.
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+
   /api/agents:
     get:
       operationId: listAgents
@@ -7136,6 +7350,118 @@ components:
         folders: { type: array, items: { type: string } }
         pinned: { type: boolean }
         updatedAt: { type: string, format: date-time, description: "The `updatedAt` of the project the edit started from." }
+      additionalProperties: false
+
+
+    BoardActor:
+      type: object
+      required: [kind, id, name]
+      properties:
+        kind: { type: string, enum: [owner, thread], description: Who acted — the owner or a thread. }
+        id: { type: string, description: Empty for the owner. }
+        name: { type: string, description: Display name; a thread's `@label`. }
+    BoardFile:
+      type: object
+      required: [id, name, mediaType, size]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        mediaType: { type: string }
+        size: { type: integer, minimum: 0 }
+        path: { type: string, description: Always empty over HTTP; internal storage reference. }
+    Ticket:
+      type: object
+      required: [id, number, ref, projectId, title, body, kind, status, priority, labels, reporter, blocked, ownerUnread, archived, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        number: { type: integer, minimum: 1, description: Per-project sequence. }
+        ref: { type: string, description: Display reference of the number. }
+        projectId: { type: string }
+        title: { type: string }
+        body: { type: string }
+        kind: { type: string, enum: [feature, bug, task] }
+        status: { type: string, enum: [backlog, todo, in_progress, review, done] }
+        priority: { type: string, enum: [low, medium, high, urgent] }
+        labels: { type: array, items: { type: string } }
+        assignee: { $ref: "#/components/schemas/BoardActor" }
+        reporter: { $ref: "#/components/schemas/BoardActor" }
+        blocked: { type: boolean }
+        blockedReason: { type: string }
+        ownerUnread: { type: boolean, description: Activity the owner has not seen. }
+        archived: { type: boolean }
+        archivedAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    TicketComment:
+      type: object
+      required: [id, ticketId, author, body, files, createdAt]
+      properties:
+        id: { type: string }
+        ticketId: { type: string }
+        author: { $ref: "#/components/schemas/BoardActor" }
+        body: { type: string }
+        files: { type: array, items: { $ref: "#/components/schemas/BoardFile" } }
+        createdAt: { type: string, format: date-time }
+    TicketActivity:
+      type: object
+      required: [actor, kind, field, from, to, at]
+      properties:
+        actor: { $ref: "#/components/schemas/BoardActor" }
+        kind: { type: string, description: created, assigned, status, priority, kind, labels, blocked, archived, restored, and the like. }
+        field: { type: string }
+        from: { type: string, description: Display label of the old value. }
+        to: { type: string, description: Display label of the new value. }
+        at: { type: string, format: date-time }
+    TicketDetail:
+      type: object
+      required: [ticket, comments, activity, watchers]
+      properties:
+        ticket: { $ref: "#/components/schemas/Ticket" }
+        comments: { type: array, items: { $ref: "#/components/schemas/TicketComment" } }
+        activity: { type: array, items: { $ref: "#/components/schemas/TicketActivity" }, description: Comment activity is not listed; the comment cards are the record. }
+        watchers: { type: array, items: { type: string }, description: Thread ids woken when the ticket changes. }
+    TicketCounts:
+      type: object
+      required: [live, archived, unread, byStatus]
+      properties:
+        live: { type: integer, minimum: 0 }
+        archived: { type: integer, minimum: 0 }
+        unread: { type: integer, minimum: 0 }
+        byStatus:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+          description: Live tickets per status key.
+    TicketList:
+      type: object
+      required: [tickets, total, counts]
+      properties:
+        tickets: { type: array, items: { $ref: "#/components/schemas/Ticket" } }
+        total: { type: integer, minimum: 0, description: Rows matching the filter before paging. }
+        counts: { $ref: "#/components/schemas/TicketCounts" }
+    TicketCreate:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string }
+        body: { type: string }
+        kind: { type: string, enum: [feature, bug, task] }
+        priority: { type: string, enum: [low, medium, high, urgent] }
+        status: { type: string, enum: [backlog, todo, in_progress, review, done] }
+        labels: { type: array, items: { type: string } }
+        assignee: { type: string, description: '`owner`, `none`, a thread id, or a `@label`.' }
+      additionalProperties: false
+    TicketUpdate:
+      type: object
+      properties:
+        title: { type: string }
+        body: { type: string }
+        kind: { type: string, enum: [feature, bug, task] }
+        status: { type: string, enum: [backlog, todo, in_progress, review, done] }
+        priority: { type: string, enum: [low, medium, high, urgent] }
+        labels: { type: array, items: { type: string } }
+        assignee: { type: string, description: '`owner`, `none`, a thread id, or a `@label`.' }
+        blocked: { type: boolean }
+        blockedReason: { type: string }
       additionalProperties: false
 
     PlanUsageWindow:

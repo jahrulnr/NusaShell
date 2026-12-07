@@ -31,6 +31,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	repoagent "github.com/jahrulnr/nusashell/infrastructure/repository/agent"
 	repoauth "github.com/jahrulnr/nusashell/infrastructure/repository/auth"
+	repoboard "github.com/jahrulnr/nusashell/infrastructure/repository/board"
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
@@ -147,6 +148,10 @@ type engine struct {
 	// memory remembers the owner and their work across threads; the
 	// server serves it as the built-in "memory" MCP server.
 	memory *appmemory.App
+	// board storage is composed here; the use case itself is built in serve
+	// where the control waker exists.
+	boardRepo  drepo.Board
+	boardFiles drepo.Uploads
 	// webSearch edits the web tools' settings.
 	webSearch *appwebsearch.App
 	// plugins projects enabled plugin skills and MCP servers into the runtime.
@@ -352,6 +357,11 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 
 	logOpts := repolog.Options{MaxLines: cfg.Log.MaxLines, MaxFiles: cfg.Log.MaxFiles, Redact: redact.WithoutBodies}
 	uploads, err := repoupload.New(filepath.Join(dir, "uploads"))
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	boardFiles, err := repoupload.New(filepath.Join(dir, "board-files"))
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -603,6 +613,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		skillBudget:   skillBudget,
 		skillWriter:   skillWriter,
 		memory:        memory,
+		boardRepo:     repoboard.New(db),
+		boardFiles:    boardFiles,
 		webSearch:     webSearch,
 		plugins:       pluginApp,
 		media:         mediaModels,

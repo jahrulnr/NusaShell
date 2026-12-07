@@ -1943,3 +1943,25 @@ func TestPlanUsageBroadcastsServerLevelNotice(t *testing.T) {
 		t.Fatalf("payload = %+v", payload)
 	}
 }
+
+// A board change belongs to no room and no turn: every socket hears the
+// project ticket notice as an unsequenced payload-only frame.
+func TestBoardChangedBroadcastsServerLevelNotice(t *testing.T) {
+	h := newHub(t, stubSender{})
+	ws := dial(t, h)
+	h.BoardChanged("p_1", "tk_1")
+	f := readFrame(t, ws)
+	if f.Type != "board.changed" || f.ConversationID != "" || f.TurnID != "" || f.Seq != nil {
+		t.Fatalf("board frame = %+v", f)
+	}
+	var payload struct {
+		ProjectID string `json:"projectId"`
+		TicketID  string `json:"ticketId"`
+	}
+	if err := json.Unmarshal(f.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.ProjectID != "p_1" || payload.TicketID != "tk_1" {
+		t.Fatalf("payload = %+v", payload)
+	}
+}

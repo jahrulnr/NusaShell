@@ -1033,6 +1033,11 @@ func TestMirrorFinalFiltersCompletionOnly(t *testing.T) {
 	if got := ch.take(); len(got) != 1 {
 		t.Fatalf("a relay turn should mirror once: %q", got)
 	}
+	// A board wake is another thread-driven reply: it mirrors like a relay.
+	app.TurnFinished(convID, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginBoard}, false, nil)
+	if got := ch.take(); len(got) != 1 {
+		t.Fatalf("a board turn should mirror once: %q", got)
+	}
 	// Automation is work the owner scheduled — it must keep mirroring.
 	app.TurnFinished(convID, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "nightly"}, false, nil)
 	if got := ch.take(); len(got) != 1 {

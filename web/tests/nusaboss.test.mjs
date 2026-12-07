@@ -277,3 +277,69 @@ test('the NusaBoss master switch writes boss.enabled and disables the rest while
   host.remove();
   state.route = { view: 'home' };
 });
+
+// --- heartbeatCut: a heartbeat that never replied --------------------------
+
+const beat = { key: 'heartbeat', source: 'heartbeat', severity: 'routine', title: 'Scheduled heartbeat check' };
+const hbEvent = (n, at) => ({ id: `e${n}`, role: 'user', userType: 'event', event: beat, content: 'snapshot', createdAt: at });
+const hbTools = (n, output) => ({ id: `a${n}`, role: 'assistant', content: '',
+  toolCalls: [{ id: `t${n}`, name: 'exec', input: '{}', output, status: 'completed' }],
+  parts: [{ kind: 'tool_call', toolCallId: `t${n}` }] });
+const hbQuiet = (n, at) => [hbEvent(n, at), { id: `a${n}`, role: 'assistant', content: 'HEARTBEAT_OK',
+  toolCalls: [{ id: `t${n}`, name: 'exec', input: '{}', output: 'ok', status: 'completed' }],
+  parts: [{ kind: 'tool_call', toolCallId: `t${n}` }, { kind: 'text', text: 'HEARTBEAT_OK' }] }];
+const RESTART_OUT = 'reading disk\n(nusashell restarted after 0.2s — partial output above)';
+
+test('a heartbeat cut off by a restart is one heartbeatCut row with reason restart', () => {
+  const messages = [
+    hbEvent(1, '2026-11-29T09:48:00Z'), hbTools(1, RESTART_OUT),
+    ...hbQuiet(2, '2026-11-29T10:18:00Z'),
+  ];
+  const items = foldHeartbeats(group(historyItems(messages)));
+  assert.deepEqual(items.map((x) => x.kind), ['heartbeatCut', 'heartbeats']);
+  assert.equal(items[0].reason, 'restart');
+  assert.equal(items[0].id, 'hbcut:e1');
+  assert.equal(items[0].run.items.length, 1);
+});
+
+test('a heartbeat with tools and no reply before an owner prompt is a noreply cut', () => {
+  const messages = [
+    hbEvent(1, '2026-11-29T09:48:00Z'), hbTools(1, 'ok\n(exit 0, 1.2s)'),
+    { id: 'u9', role: 'user', content: 'hi' },
+  ];
+  const items = foldHeartbeats(group(historyItems(messages)));
+  assert.deepEqual(items.map((x) => x.kind), ['heartbeatCut', 'user']);
+  assert.equal(items[0].reason, 'noreply');
+});
+
+test('a cut between two all-clear runs keeps the folds separate: fold, cut, fold', () => {
+  const messages = [
+    ...hbQuiet(1, '2026-11-29T09:48:00Z'), ...hbQuiet(2, '2026-11-29T10:18:00Z'),
+    hbEvent(3, '2026-11-29T10:48:00Z'), hbTools(3, RESTART_OUT),
+    ...hbQuiet(4, '2026-11-29T11:18:00Z'), ...hbQuiet(5, '2026-11-29T11:48:00Z'),
+    { id: 'u9', role: 'user', content: 'hi' },
+  ];
+  const items = foldHeartbeats(group(historyItems(messages)));
+  assert.deepEqual(items.map((x) => x.kind), ['heartbeats', 'heartbeatCut', 'heartbeats', 'user']);
+  assert.equal(items[0].runs.length, 2);
+  assert.equal(items[2].runs.length, 2);
+});
+
+test('an unanswered heartbeat at the end waits for the turn to end before cutting', () => {
+  const messages = [hbEvent(1, '2026-11-29T09:48:00Z'), hbTools(1, 'ok\n(exit 0, 1.2s)')];
+  const liveItems = foldHeartbeats(group(historyItems(messages)), { running: true });
+  assert.deepEqual(liveItems.map((x) => x.kind), ['event', 'activity']);
+  const doneItems = foldHeartbeats(group(historyItems(messages)), { running: false });
+  assert.deepEqual(doneItems.map((x) => x.kind), ['heartbeatCut']);
+  assert.equal(doneItems[0].reason, 'noreply');
+});
+
+test('a heartbeat with a real reply is untouched, not cut', () => {
+  const messages = [
+    hbEvent(1, '2026-11-29T09:48:00Z'),
+    { id: 'a1', role: 'assistant', content: 'Disk is at 95%.' },
+    { id: 'u9', role: 'user', content: 'hi' },
+  ];
+  const items = foldHeartbeats(group(historyItems(messages)));
+  assert.deepEqual(items.map((x) => x.kind), ['event', 'text', 'user']);
+});

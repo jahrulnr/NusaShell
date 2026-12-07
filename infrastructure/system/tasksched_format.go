@@ -20,6 +20,13 @@ import (
 // server, the battery and idle gates are off because a server has no
 // reason to care about power or idle state, and failures restart like
 // the systemd unit's Restart=on-failure.
+//
+// <Hidden> only hides the task in the Task Scheduler library, not the
+// window a console action would open.
+//
+// On Windows the service's Exec is a GUI-subsystem launcher (see
+// webServiceSpec); a console program as the action would open a console
+// window at logon.
 func renderTaskXML(spec Spec, userID string) (string, error) {
 	for _, field := range []struct{ name, value string }{
 		{"Exec", spec.Exec},
@@ -248,4 +255,62 @@ func schedCSVState(status string) State {
 	default:
 		return StateUnknown
 	}
+}
+
+// taskProc is one row of the Windows process table the task lookups read.
+type taskProc struct {
+	PID, PPID      int
+	Name, ExecPath string
+}
+
+// taskMainPID picks the process a running task's action started: the action
+// process — its image is the action's executable and its parent is the
+// Schedule host. A launcher action starts the program installed beside it,
+// so a child whose executable shares the action's directory is the main PID
+// when exactly one exists. Otherwise the action process itself is the main
+// PID — the direct shape, where the server's own children (git, agents,
+// console hosts) live in other directories. 0 when the table shows no single
+// running action.
+func taskMainPID(procs []taskProc, actionExec string) int {
+	byPID := make(map[int]taskProc, len(procs))
+	for _, p := range procs {
+		byPID[p.PID] = p
+	}
+	var actions []taskProc
+	for _, p := range procs {
+		if p.ExecPath == "" || !strings.EqualFold(p.ExecPath, actionExec) {
+			continue
+		}
+		parent, ok := byPID[p.PPID]
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(parent.Name, "svchost.exe") || strings.EqualFold(parent.Name, "taskeng.exe") {
+			actions = append(actions, p)
+		}
+	}
+	if len(actions) != 1 {
+		return 0
+	}
+	actionDir := actionExec
+	if i := strings.LastIndex(actionExec, "\\"); i >= 0 {
+		actionDir = actionExec[:i]
+	}
+	var sameDir []taskProc
+	for _, p := range procs {
+		if p.PPID != actions[0].PID || strings.EqualFold(p.Name, "conhost.exe") {
+			continue
+		}
+		childDir := p.ExecPath
+		if i := strings.LastIndex(p.ExecPath, "\\"); i >= 0 {
+			childDir = p.ExecPath[:i]
+		}
+		if childDir != "" && strings.EqualFold(childDir, actionDir) {
+			sameDir = append(sameDir, p)
+		}
+	}
+	if len(sameDir) == 1 {
+		return sameDir[0].PID
+	}
+	return actions[0].PID
 }

@@ -165,10 +165,15 @@ func New(
 	// accept path: the job carries the record, so no second line is written.
 	app.deps.FollowUp = func(convID string, rec entity.Message) error {
 		// A system event keeps its own origin on the turn it reaches, so the
-		// follow-up is reported as the event it is — not as a completion.
+		// follow-up is reported as the event it is — not as a completion. A
+		// board wake is the exception: its origin is the board, never the
+		// resident assistant's event stream.
 		origin := valueobject.TurnOrigin{Kind: enum.TurnOriginCompletion}
 		if e := rec.Event(); e.Set() {
 			origin = valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: e.Source}
+			if e.Source == valueobject.EventSourceBoard {
+				origin = valueobject.TurnOrigin{Kind: enum.TurnOriginBoard}
+			}
 		}
 		_, err := app.Enqueue(context.Background(), convID, "", "", rec.Content(), rec.Attachments(),
 			appjob.SendOptions{Origin: origin, AcceptedRecord: &rec})

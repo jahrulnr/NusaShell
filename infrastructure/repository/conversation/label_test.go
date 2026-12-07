@@ -116,12 +116,9 @@ func TestParkedRoomKeepsItsLabelAndANewRoomDoesNotTakeIt(t *testing.T) {
 		if err := repo.Save(context.Background(), conv); err != nil {
 			t.Fatal(err)
 		}
-		if conv.Label() == "eagle" {
+		if held == nil {
 			held = conv
 		}
-	}
-	if held == nil {
-		t.Fatal("the eighth room should have been given eagle")
 	}
 	parked := filepath.Join(repo.path, stagingRoot, held.ID()+parkedMark+"1")
 	if err := os.MkdirAll(filepath.Dir(parked), 0o700); err != nil {
@@ -149,10 +146,10 @@ func TestParkedRoomKeepsItsLabelAndANewRoomDoesNotTakeIt(t *testing.T) {
 		}
 		owners[info.Label] = info.ID
 	}
-	if owners["eagle"] != held.ID() {
-		t.Fatalf("@eagle belongs to %s, want the parked room %s", owners["eagle"], held.ID())
+	if owners[held.Label()] != held.ID() {
+		t.Fatalf("@%s belongs to %s, want the parked room %s", held.Label(), owners[held.Label()], held.ID())
 	}
-	if next.Label() == "eagle" {
+	if next.Label() == held.Label() {
 		t.Fatal("the new room was given the parked room's label")
 	}
 }

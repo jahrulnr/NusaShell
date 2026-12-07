@@ -3,10 +3,11 @@
     NusaShell installer for Windows.
 
 .DESCRIPTION
-    Downloads the latest NusaShell release binary for this machine,
-    verifies it against the published SHA256SUMS, then runs its
-    `serve install`, which copies the binary to
-    %LOCALAPPDATA%\NusaShell\bin\nusashell.exe, registers a hidden logon
+    Downloads the latest NusaShell release binaries for this machine —
+    the CLI and nusashellw.exe, the windowless launcher the logon task
+    runs — verifies them against the published SHA256SUMS, then runs the
+    CLI's `serve install`, which copies both to
+    %LOCALAPPDATA%\NusaShell\bin, registers a hidden logon
     task, and adds a Start Menu entry that opens the WebUI.
 
     Quick install (latest release):
@@ -123,6 +124,24 @@ try {
     $actual = (Get-FileHash (Join-Path $tmp $assetName) -Algorithm SHA256).Hash
     if ($actual -ne $expected) { throw "checksum mismatch for $assetName" }
     Write-Host 'nusashell install: checksum verified (SHA-256)'
+
+    # serve install needs the launcher beside the CLI: the logon task runs
+    # nusashellw.exe, which starts the server without a console window.
+    # --no-service installs skip it.
+    if (-not $NoService) {
+        $launcherAsset = "nusashellw-windows-$arch.exe"
+        $launcherPath = Join-Path $tmp 'nusashellw.exe'
+        Write-Host "nusashell install: downloading $launcherAsset"
+        Invoke-WebRequest -Uri (Get-ReleaseUrl $launcherAsset) -OutFile $launcherPath -UseBasicParsing
+        $expectedLauncher = Get-Content (Join-Path $tmp 'SHA256SUMS') |
+            Where-Object { ($_ -split '\s+')[-1] -eq $launcherAsset } |
+            ForEach-Object { ($_ -split '\s+')[0] } |
+            Select-Object -First 1
+        if (-not $expectedLauncher) { throw "no checksum found for $launcherAsset in SHA256SUMS" }
+        $actualLauncher = (Get-FileHash $launcherPath -Algorithm SHA256).Hash
+        if ($actualLauncher -ne $expectedLauncher) { throw "checksum mismatch for $launcherAsset" }
+        Write-Host 'nusashell install: launcher checksum verified (SHA-256)'
+    }
 
     # The downloaded binary installs itself: serve install copies it to
     # %LOCALAPPDATA%\NusaShell\bin, registers the logon task, and writes

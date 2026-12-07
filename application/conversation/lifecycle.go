@@ -20,8 +20,12 @@ const (
 )
 
 // Stored terminal words. They are not lifecycle words: completed is the
-// only one that becomes idle, and only when no turn is live.
+// only one that becomes idle, and only when no turn is live. running is
+// stored when a turn starts and replaced by its outcome when it ends, so a
+// process that dies under the turn leaves running behind — read with no
+// live turn, that turn was interrupted, never idle.
 const (
+	TerminalRunning     = "running"
 	TerminalCompleted   = "completed"
 	TerminalFailed      = "failed"
 	TerminalInterrupted = "interrupted"
@@ -34,9 +38,9 @@ const (
 // cannot be read. terminal is the stored outcome, or "" when none is stored.
 //
 // First match: approval, running, then — only with no live turn — unknown
-// when the terminal is missing or unreadable, interrupted, failed, and idle
-// solely for a completed terminal. interrupted and an unreadable terminal
-// never become idle.
+// when the terminal is missing or unreadable, interrupted (a stored running
+// included: its turn is gone), failed, and idle solely for a completed
+// terminal. interrupted and an unreadable terminal never become idle.
 func Lifecycle(live, waitingOnOwner, readable bool, terminal string) string {
 	if live && waitingOnOwner {
 		return LifecycleApproval
@@ -48,7 +52,7 @@ func Lifecycle(live, waitingOnOwner, readable bool, terminal string) string {
 		return LifecycleUnknown
 	}
 	switch terminal {
-	case TerminalInterrupted:
+	case TerminalInterrupted, TerminalRunning:
 		return LifecycleInterrupted
 	case TerminalFailed:
 		return LifecycleFailed
@@ -60,18 +64,19 @@ func Lifecycle(live, waitingOnOwner, readable bool, terminal string) string {
 }
 
 // TerminalFromMessages reads the last assistant line's finish reason. A
-// stop, a tool request, a length cut, or a content filter is a completed
-// turn. interrupted is a stop. Anything else — including an assistant line
-// with no reason — is not a stored terminal.
+// stop, a length cut, or a content filter is a completed turn. A tool
+// request is a turn that was still going — no reply follows it — so it is
+// interrupted, like an interrupted finish. Anything else — including an
+// assistant line with no reason — is not a stored terminal.
 func TerminalFromMessages(msgs []entity.Message) string {
 	for _, msg := range slices.Backward(msgs) {
 		if msg.Role() != enum.RoleAssistant {
 			continue
 		}
 		switch msg.FinishReason() {
-		case enum.FinishReasonInterrupted:
+		case enum.FinishReasonInterrupted, enum.FinishReasonToolCalls:
 			return TerminalInterrupted
-		case enum.FinishReasonStop, enum.FinishReasonToolCalls, enum.FinishReasonLength, enum.FinishReasonContentFilter:
+		case enum.FinishReasonStop, enum.FinishReasonLength, enum.FinishReasonContentFilter:
 			return TerminalCompleted
 		default:
 			return ""

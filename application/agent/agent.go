@@ -145,7 +145,7 @@ func (app *AgentApp) Upsert(ctx context.Context, in Input) (View, error) {
 	}
 	app.mu.Lock()
 	defer app.mu.Unlock()
-	if err := app.checkDefaults(ctx, a.ID(), in.Defaults); err != nil {
+	if err := app.checkDefaults(ctx, &a, in.Env, in.Defaults); err != nil {
 		return View{}, err
 	}
 	if err := app.agents.Save(ctx, &a); err != nil {
@@ -165,22 +165,64 @@ func (app *AgentApp) Upsert(ctx context.Context, in Input) (View, error) {
 	return view(*saved), nil
 }
 
-// checkDefaults refuses defaults the agent does not offer. It asks the
-// agent as it is stored, which starts it; an agent not yet stored, or a
-// process with no runtime to ask (the CLI), has nothing to check against,
-// and a default the agent no longer offers is ignored when a room starts.
-func (app *AgentApp) checkDefaults(ctx context.Context, id string, defaults valueobject.ConfigSelections) error {
+// checkDefaults refuses defaults the agent does not offer. It asks the agent
+// as it will be launched: the candidate being saved — its command, args, and
+// policy — with environment values resolved as the launch would resolve them.
+// An input value identical to the stored record's ref for that name is a kept
+// ref and resolves through the stored record; any other input value is a
+// literal launch value and probes as-is (a value shaped like a ref but not the
+// stored one is treated as a literal here — Save would keep it verbatim as a
+// ref instead, see repository/agent). When the launch definition changed, the
+// probe replaces the agent's running process, as saving it would. An agent not
+// yet stored has nothing to check against, and a default the agent no longer
+// offers is ignored when a room starts.
+func (app *AgentApp) checkDefaults(ctx context.Context, candidate *aggregate.Agent, inputEnv map[string]string, defaults valueobject.ConfigSelections) error {
 	if len(defaults) == 0 || app.runtime == nil {
 		return nil
 	}
-	stored, err := app.agents.Load(ctx, id)
+	stored, err := app.agents.Inspect(ctx, candidate.ID())
 	if err != nil {
 		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
 			return nil
 		}
 		return err
 	}
-	options, _, _, err := app.runtime.Options(ctx, stored, "")
+	storedEnv := stored.Env()
+	needsResolved := false
+	for name, v := range inputEnv {
+		if valueobject.IsKeyRef(v) && storedEnv[name] == v {
+			needsResolved = true
+			break
+		}
+	}
+	probeEnv := make(map[string]string, len(inputEnv))
+	for name, v := range inputEnv {
+		probeEnv[name] = v
+	}
+	if needsResolved {
+		resolved, err := app.agents.Load(ctx, candidate.ID())
+		if err != nil {
+			return apperror.New(502, "could not check the defaults against the agent", err)
+		}
+		resolvedEnv := resolved.Env()
+		for name, v := range inputEnv {
+			if valueobject.IsKeyRef(v) && storedEnv[name] == v {
+				probeEnv[name] = resolvedEnv[name]
+			}
+		}
+	}
+	probe, err := aggregate.NewAgent(candidate.ID(), candidate.Name(), candidate.Command(), candidate.Args(), candidate.Policy())
+	if err != nil {
+		return apperror.New(400, "invalid agent", err)
+	}
+	if err := probe.SetEnv(probeEnv); err != nil {
+		return apperror.New(400, "invalid agent environment", err)
+	}
+	probe.SetAutoStart(candidate.AutoStart())
+	if err := probe.SetDefaults(candidate.Defaults()); err != nil {
+		return apperror.New(400, "invalid agent defaults", err)
+	}
+	options, _, _, err := app.runtime.Options(ctx, &probe, "")
 	if err != nil {
 		return apperror.New(502, "could not check the defaults against the agent", err)
 	}
@@ -190,7 +232,7 @@ func (app *AgentApp) checkDefaults(ctx context.Context, id string, defaults valu
 		// valid default. Validate it against the model catalog instead of
 		// asking the option list for an entry it deliberately does not have.
 		if pick.ID == "model" {
-			models, err := app.runtime.Models(ctx, stored)
+			models, err := app.runtime.Models(ctx, &probe)
 			if err != nil {
 				return apperror.New(502, "could not check the defaults against the agent", err)
 			}

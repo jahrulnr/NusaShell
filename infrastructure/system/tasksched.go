@@ -3,6 +3,7 @@
 package system
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/user"
@@ -302,8 +303,9 @@ func (s tasksched) Stop(name string) error {
 
 // spawnOutsideJob starts commandLine through WMI — deliberately NOT as
 // a child of this process. Task Scheduler holds each instance in a job
-// object and /End terminates the whole tree, so a helper spawned as our
-// child would die at the /End it exists to survive. A WMI-created
+// object, and /End ends the task's process. On Windows the service's
+// launcher takes the server down with it (cmd/nusashellw), so a helper
+// spawned as our child would die at the /End it exists to survive. A WMI-created
 // process belongs to the provider host and outlives the teardown.
 func spawnOutsideJob(commandLine string) error {
 	out, code, err := powershell(
@@ -387,10 +389,45 @@ func (s tasksched) Status(name string) (string, State, error) {
 	return report, schedCSVState(status), nil
 }
 
-// MainPID has no Task Scheduler equivalent: a task is an action, not a
-// process the manager names. The answer is 0, so a Windows update restarts
-// through the swap helper rather than the service path.
-func (s tasksched) MainPID(string) int { return 0 }
+// MainPID is the server process a running task's action started. The
+// scheduler names no process, so the lookup walks the process table from
+// the action's executable: the launcher shape answers the server under the
+// launcher, the direct shape the action process itself. 0 means unknown —
+// no single running action, or no answer from PowerShell.
+func (s tasksched) MainPID(name string) int {
+	if !validName(name) {
+		return 0
+	}
+	out, code, err := powershell(
+		`@{ "exec" = (Get-ScheduledTask -TaskName ` + psQuote(name) + ` -ErrorAction SilentlyContinue).Actions[0].Execute;` +
+			` "procs" = @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath) }` +
+			` | ConvertTo-Json -Compress -Depth 3`)
+	if err != nil || code != 0 {
+		return 0
+	}
+	var doc struct {
+		Exec  string `json:"exec"`
+		Procs []struct {
+			ProcessID       int    `json:"ProcessId"`
+			ParentProcessID int    `json:"ParentProcessId"`
+			Name            string `json:"Name"`
+			ExecutablePath  string `json:"ExecutablePath"`
+		} `json:"procs"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil || doc.Exec == "" {
+		return 0
+	}
+	procs := make([]taskProc, 0, len(doc.Procs))
+	for _, row := range doc.Procs {
+		procs = append(procs, taskProc{
+			PID:      row.ProcessID,
+			PPID:     row.ParentProcessID,
+			Name:     row.Name,
+			ExecPath: row.ExecutablePath,
+		})
+	}
+	return taskMainPID(procs, doc.Exec)
+}
 
 func (s tasksched) Active(name string) bool {
 	if !validName(name) {
@@ -401,31 +438,12 @@ func (s tasksched) Active(name string) bool {
 }
 
 // ActiveElsewhere distinguishes "the task is up" from "the task is up
-// and this process is not it". Task Scheduler has no invocation marker,
-// so the check walks the process tree: a task action's parent is the
-// Schedule service host (svchost, or taskeng on older Windows), while a
-// foreground run has a shell or Explorer parent. A host without
-// PowerShell cannot verify the identity and answers false rather than
-// claiming the service holds something it might not.
+// and this process is not it" through the one identity the task can
+// answer: MainPID's process-table walk. An unknown PID answers false
+// rather than claiming the service holds something it might not.
 func (s tasksched) ActiveElsewhere(name string) bool {
-	if !s.Active(name) {
-		return false
-	}
-	// $PID is this PowerShell child; its parent is the server process. One
-	// more hop reaches the server's own parent — the task host for a task,
-	// or Explorer/a shell for a foreground run.
-	out, code, err := powershell(
-		`$p = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction SilentlyContinue).ParentProcessId;` +
-			` if ($p) { $gp = (Get-CimInstance Win32_Process -Filter "ProcessId=$p" -ErrorAction SilentlyContinue).ParentProcessId;` +
-			` if ($gp) { (Get-Process -Id $gp -ErrorAction SilentlyContinue).ProcessName } }`)
-	if err != nil || code != 0 {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(string(out))) {
-	case "svchost", "taskeng", "services", "taskhostw":
-		return false
-	}
-	return true
+	pid := s.MainPID(name)
+	return pid != 0 && pid != os.Getpid()
 }
 
 // PersistAcrossLogout: a logon task lives and dies with the user's

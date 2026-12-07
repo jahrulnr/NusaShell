@@ -35,8 +35,10 @@ export function Button({ children, onClick, kind = 'default', class: cls = '', d
 }
 
 // Popover anchored to its wrapper; a bottom sheet on narrow screens.
-// layer "top" (the three pickers) uses the Popover API above 640px so the
-// panel escapes the composer's overflow. Below 640px, or where the API is
+// layer "top" (the composer's pickers, the sidebar's row menus) uses the
+// Popover API above 640px so the panel escapes a scrolling ancestor's
+// overflow — the composer, or the thread list, which would clip a flow
+// panel at its edge. Below 640px, or where the API is
 // missing, it is the same sheet and flow panel as every other menu.
 // Beside its wrapper it opens on the side `placement` asks for unless its
 // content does not fit there and the other side is clearly better
@@ -58,15 +60,15 @@ const popoverApi = () => typeof HTMLElement !== 'undefined' && 'popover' in HTML
 
 const useTop = (layer) => layer === 'top' && popoverApi() && matchMedia(DESKTOP_QUERY).matches;
 
-// The trigger is the button that sits in the wrapper ahead of the panel, not
-// a button inside the panel.
+// The trigger is the button nearest ahead of the panel in its wrapper — a
+// sibling button, or the one inside a sibling that wraps it (a row's hover
+// slot) — never a button inside the panel. Nearest, because a row wrapper
+// can hold other buttons before it (a project row's expand toggle).
 function triggerOf(panel) {
-  const parent = panel.parentElement;
-  const kids = parent?.children;
-  if (!kids) return null;
-  for (const child of kids) {
-    if (child === panel) break;
+  for (let child = panel.previousElementSibling; child; child = child.previousElementSibling) {
     if (child.localName === 'button') return child;
+    const inner = child.querySelector?.('button');
+    if (inner) return inner;
   }
   return null;
 }

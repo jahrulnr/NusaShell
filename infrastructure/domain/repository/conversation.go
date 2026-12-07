@@ -252,6 +252,12 @@ type Conversation interface {
 	// aggregate's label is updated to the label stored.
 	Save(ctx context.Context, conv *aggregate.Conversation) error
 
+	// SaveOutcome writes only the conversation's turn outcome — its terminal
+	// word and the failure behind a failed one — leaving the rest of the
+	// stored record as it is. A turn records running when it starts without
+	// committing the binding or selection it is still trying.
+	SaveOutcome(ctx context.Context, conv *aggregate.Conversation) error
+
 	// AppendMessage appends one message (a turn) to the stored history. The
 	// bool reports whether the message line committed even if a later metadata
 	// projection update fails.

@@ -1202,6 +1202,14 @@ func (h *Hub) PlanUsage(payload any) {
 	h.broadcastLocked(serverFrame{Type: "plan.usage", Payload: payload})
 }
 
+// BoardChanged tells every socket that one project ticket changed outside a
+// turn. It belongs to no room, so the frame is unsequenced and unjournaled.
+func (h *Hub) BoardChanged(projectID, ticketID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(serverFrame{Type: "board.changed", Payload: map[string]string{"projectId": projectID, "ticketId": ticketID}})
+}
+
 // broadcastLocked delivers one unsequenced, unjournaled room-level
 // frame to every socket — the conversation.activity notice. A marshal
 // failure drops the notice, never the turn. Callers hold h.mu.

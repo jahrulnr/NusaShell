@@ -1,0 +1,1000 @@
+// The project board in a thread's side pane: a filterable ticket list built
+// for a narrow column, a one-column ticket view with its timeline and
+// composer, and an inline new-ticket form. Tickets are the project's shared
+// memory of work — the owner reads and edits them here, threads work them
+// through their board tools, and `board.changed` socket frames keep every
+// open pane current without a poll.
+import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { api, errorText } from '../lib/api.js';
+import { state, useStore, emit, toast, askConfirm, setPref } from '../lib/store.js';
+import { loadProjectThreads } from '../lib/chat.js';
+import { onBoardChanged, filterQuery, activeFilterChips, defaultFilters, STATUS, KIND, PRIORITY, STATUS_ORDER, KIND_ORDER, PRIORITY_ORDER } from '../lib/board.js';
+import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
+import { openPreview } from './preview.js';
+import { Icon } from './icons.js';
+import { cx, Button, IconButton, Spinner, ErrorBlock, Popover, Select, Checkbox, Toggle, relTime } from './ui.js';
+
+const PAGE = 50;
+const MAX_FILES = 10;
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+
+const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
+
+const fmtSize = (n) => (n < 1024 ? n + ' B' : n < 1 << 20 ? (n / 1024).toFixed(1) + ' KB' : (n / (1 << 20)).toFixed(1) + ' MB');
+
+// threadName names a project thread the way tickets do: its @label when the
+// allocator gave one, else its title.
+export function threadName(t) {
+  if (!t) return 'a thread';
+  return t.label ? '@' + t.label : t.title || 'a thread';
+}
+
+// assigneeName renders one actor view for rows and fields.
+function actorName(a) {
+  if (!a) return 'Unassigned';
+  if (a.kind === 'owner') return 'Owner';
+  return a.name ? (a.id ? '@' + a.name.replace(/^@/, '') : a.name) : 'a thread';
+}
+
+function Markdown({ text, class: cls }) {
+  const ref = useRef();
+  useLayoutEffect(() => { if (ref.current) renderInto(ref.current, text || ''); }, [text]);
+  useEffect(() => () => ref.current && disposeTree(ref.current), []);
+  return html`<div ref=${ref} class=${cx('md', cls)} onClick=${handleCopyClick}></div>`;
+}
+
+// useThreads makes sure the project's thread list is loaded (assignee
+// choices, watcher names) and answers it.
+function useThreads(pid) {
+  useStore();
+  useEffect(() => { if (pid && !state.projectThreads[pid]) loadProjectThreads(pid); }, [pid]);
+  return state.projectThreads[pid] || [];
+}
+
+// ---------- the pane root ----------
+
+export function BoardPane({ projectId }) {
+  useStore();
+  const [view, setView] = useState({ name: 'list' });
+  const [filters, setFilters] = useState(defaultFilters);
+  const [list, setList] = useState({ status: 'loading', tickets: [], total: 0, counts: null, error: null });
+  const [refreshing, setRefreshing] = useState(false);
+  const [detail, setDetail] = useState({ status: 'idle', ref: '', data: null, error: null });
+  const gen = useRef(0);
+  const dgen = useRef(0);
+  const detailRef = useRef('');
+  const root = useRef();
+  const threads = useThreads(projectId);
+
+  const loadList = async ({ quiet = false, more = false } = {}) => {
+    const n = ++gen.current;
+    setRefreshing(true);
+    if (!more) setList((l) => (l.tickets.length ? { ...l, error: null } : { ...l, status: 'loading', error: null }));
+    const offset = more ? list.tickets.length : 0;
+    try {
+      const res = await api.tickets(projectId, { ...filterQuery(filters), limit: PAGE, offset });
+      if (n !== gen.current) return;
+      setList({
+        status: 'ready', error: null, total: res.total || 0, counts: res.counts || null,
+        tickets: more ? [...list.tickets, ...(res.tickets || [])] : res.tickets || [],
+      });
+    } catch (e) {
+      if (n !== gen.current) return;
+      setList((l) => quiet && l.status === 'ready' ? l : { ...l, status: 'error', error: errorText(e) });
+      if (quiet) toast('Could not refresh the board: ' + errorText(e), 'error');
+    } finally {
+      if (n === gen.current) setRefreshing(false);
+    }
+  };
+
+  const loadDetail = async (ref, { quiet = false } = {}) => {
+    const n = ++dgen.current;
+    if (!quiet) setDetail((d) => ({ status: 'loading', ref, data: d.ref === ref ? d.data : null, error: null }));
+    try {
+      const res = await api.ticket(projectId, ref, { seen: true });
+      if (n === dgen.current) setDetail({ status: 'ready', ref, data: res, error: null });
+    } catch (e) {
+      if (n !== dgen.current) return;
+      if (quiet) { toast('Could not refresh the ticket: ' + errorText(e), 'error'); return; }
+      setDetail({ status: 'error', ref, data: null, error: errorText(e) });
+    }
+  };
+
+  const openTicket = (ref) => { detailRef.current = String(ref).replace(/^#/, ''); setView({ name: 'ticket', ref: detailRef.current }); };
+  const back = () => setView({ name: 'list' });
+
+  // The initial list load and every filter change. The search input debounces
+  // itself; other filter writes land at once.
+  useEffect(() => { if (projectId) loadList(); }, [projectId, JSON.stringify(filterQuery(filters))]);
+  useEffect(() => () => { gen.current++; dgen.current++; }, []);
+
+  // Opening a ticket loads it owner-seen.
+  useEffect(() => { if (view.name === 'ticket') loadDetail(view.ref); }, [view.name, view.ref]);
+
+  // Live updates: a change in this project quietly reloads the list; a change
+  // to the open ticket quietly reloads it. Quiet means no skeleton — the rows
+  // and the draft stay exactly where they are.
+  useEffect(() => onBoardChanged((p) => {
+    if (p.projectId !== projectId) return;
+    loadList({ quiet: true });
+    if (detailRef.current && p.ticketId && detail.data?.ticket?.id === p.ticketId) loadDetail(detailRef.current, { quiet: true });
+  }), [projectId, detail.data?.ticket?.id]);
+
+  // Pane-scoped keys: Escape walks back, '/' focuses the search.
+  const onKeyDown = (e) => {
+    const editable = e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+    if (e.key === 'Escape' && !editable) {
+      if (view.name === 'ticket' || view.name === 'new') { e.stopPropagation(); back(); }
+    }
+  };
+
+  const mutateDetail = (data) => setDetail((d) => ({ ...d, data }));
+
+  if (!projectId) {
+    return html`<div class="flex-1 flex flex-col items-center justify-center gap-2 p-6 text-center">
+      <${Icon} name="board" size=${28} class="text-faint" />
+      <p class="text-[13px] text-muted max-w-64">The board belongs to projects. Move this thread into a project to use it.</p>
+    </div>`;
+  }
+
+  return html`<div ref=${root} class="flex-1 min-h-0 flex flex-col" onKeyDown=${onKeyDown}>
+    ${view.name === 'list' && html`<${ListPane}
+      list=${list} filters=${filters} setFilters=${setFilters} refreshing=${refreshing}
+      reload=${loadList} onOpen=${openTicket} onNew=${() => setView({ name: 'new' })}
+      threads=${threads} projectId=${projectId} />`}
+    ${view.name === 'ticket' && html`<${TicketPane} key=${view.ref}
+      detail=${detail} projectId=${projectId} threads=${threads}
+      reload=${() => loadDetail(view.ref)} reloadQuiet=${() => loadDetail(view.ref, { quiet: true })}
+      mutateDetail=${mutateDetail} reloadList=${() => loadList({ quiet: true })}
+      onBack=${back} onDeleted=${() => { back(); loadList({ quiet: true }); }} />`}
+    ${view.name === 'new' && html`<${NewTicket}
+      projectId=${projectId} threads=${threads} onCancel=${back}
+      onCreated=${(t) => { loadList({ quiet: true }); openTicket(t.number); }} />`}
+  </div>`;
+}
+
+// ---------- small shared pieces ----------
+
+function KindIcon({ kind, size = 13 }) {
+  const k = KIND[kind] || KIND.task;
+  return html`<${Icon} name=${k.icon} size=${size} class=${cx('shrink-0', k.cls)} title=${k.label} />`;
+}
+
+function StatusPill({ status }) {
+  const s = STATUS[status] || STATUS.backlog;
+  return html`<span class=${cx('inline-flex items-center h-[18px] px-1.5 rounded border text-[10px] font-medium', s.pill)}>${s.label}</span>`;
+}
+
+function PriorityMark({ priority }) {
+  if (priority !== 'high' && priority !== 'urgent') return null;
+  const p = PRIORITY[priority];
+  return html`<span class=${cx('inline-flex items-center gap-0.5 text-[10px] font-semibold uppercase tracking-wide', p.cls)} title=${p.label + ' priority'}>
+    <${Icon} name="alert" size=${11} />${priority === 'urgent' ? 'Urgent' : 'High'}
+  </span>`;
+}
+
+function Skeleton() {
+  return html`<div class="py-1" aria-label="Loading tickets">
+    ${[0, 1, 2, 3, 4].map((i) => html`<div key=${i} class="px-3 py-2">
+      <div class="h-3.5 rounded bg-hover animate-pulse mb-1.5" style=${{ width: (75 - i * 9) + '%' }}></div>
+      <div class="h-2.5 rounded bg-hover/70 animate-pulse" style=${{ width: (45 + i * 7) + '%' }}></div>
+    </div>`)}
+  </div>`;
+}
+
+// ---------- the list ----------
+
+// presetCounts derives the numbers the segmented control shows from the
+// server's sparse byStatus map and the archived count.
+function presetCounts(counts) {
+  if (!counts) return {};
+  const by = counts.byStatus || {};
+  return {
+    open: ['backlog', 'todo', 'in_progress', 'review'].reduce((n, s) => n + (by[s] || 0), 0),
+    done: by.done || 0,
+    archived: counts.archived || 0,
+  };
+}
+
+function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew, threads, projectId }) {
+  const [selected, setSelected] = useState([]);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const searchRef = useRef();
+  const debounce = useRef(0);
+  const rowsRef = useRef();
+  const lastClick = useRef(-1);
+
+  const set = (patch) => { setSelected([]); setFilters((f) => ({ ...f, ...patch })); };
+  const setQuery = (value) => {
+    clearTimeout(debounce.current);
+    debounce.current = setTimeout(() => set({ q: value }), 250);
+  };
+  useEffect(() => () => clearTimeout(debounce.current), []);
+
+  // '/' focuses the search while the pane has focus and the owner is not
+  // already typing somewhere.
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== '/' || !(e.target instanceof HTMLElement)) return;
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      const root = rowsRef.current?.closest('.thread-sidepane');
+      if (!root || !root.contains(e.target)) return;
+      e.preventDefault();
+      searchRef.current?.focus();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
+  const counts = presetCounts(list.counts);
+  const presets = [
+    ['open', 'Open', counts.open],
+    ['done', 'Done', counts.done],
+    ['archived', 'Archived', counts.archived],
+    ['all', 'All', null],
+  ];
+  const chips = activeFilterChips(filters);
+  const dropChip = (chip) => {
+    if (chip.key === 'status' || chip.key === 'kind' || chip.key === 'priority') {
+      set({ [chip.key]: filters[chip.key].filter((v) => v !== chip.value) });
+    } else if (chip.key === 'assignee') set({ assignee: '' });
+    else if (chip.key === 'label') set({ label: '' });
+    else if (chip.key === 'unread') set({ unread: false });
+    else if (chip.key === 'sort') set({ sort: 'updated' });
+  };
+  const clearFilters = () => set({ status: [], kind: [], priority: [], assignee: '', label: '', unread: false, sort: 'updated', q: '' });
+
+  // ---- selection ----
+  const refs = list.tickets.map((t) => t.ref);
+  const isSel = (ref) => selected.includes(ref);
+  const toggleRow = (t, e, idx) => {
+    let next;
+    if (e.shiftKey && lastClick.current >= 0 && selected.length) {
+      const [a, b] = [Math.min(lastClick.current, idx), Math.max(lastClick.current, idx)];
+      const range = refs.slice(a, b + 1);
+      next = [...new Set([...selected, ...range])];
+    } else {
+      next = isSel(t.ref) ? selected.filter((r) => r !== t.ref) : [...selected, t.ref];
+    }
+    lastClick.current = idx;
+    setSelected(next);
+  };
+
+  const bulk = async (what, value) => {
+    const refsAt = [...selected];
+    const go = async () => {
+      let done = 0, failed = 0;
+      for (const ref of refsAt) {
+        try {
+          if (what === 'status') await api.updateTicket(projectId, ref, { status: value });
+          else if (what === 'archive') await api.archiveTicket(projectId, ref);
+          else if (what === 'restore') await api.restoreTicket(projectId, ref);
+          else if (what === 'delete') await api.deleteTicket(projectId, ref);
+          done++;
+        } catch { failed++; }
+      }
+      setSelected([]);
+      setBusy(false);
+      const n = `${done} ticket${done === 1 ? '' : 's'}`;
+      const verb = what === 'status' ? `Moved ${n} to ${STATUS[value]?.label || value}`
+        : what === 'delete' ? `Deleted ${n}` : what === 'archive' ? `Archived ${n}` : `Restored ${n}`;
+      toast(failed ? `${verb} — ${failed} failed` : verb, failed ? 'error' : 'success');
+      reload({ quiet: true });
+    };
+    if (what === 'delete') {
+      const yes = await askConfirm({
+        title: `Delete ${refsAt.length} ticket${refsAt.length === 1 ? '' : 's'} permanently?`,
+        body: 'Comments and files go too. This cannot be undone.', confirm: 'Delete', danger: true,
+      });
+      if (!yes) return;
+    }
+    setBusy(true);
+    go();
+  };
+
+  // Arrow keys walk the rows; Enter is the button's own activation.
+  const onRowsKey = (e) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const rows = [...(rowsRef.current?.querySelectorAll('[data-ticket-row]') || [])];
+    const at = rows.indexOf(document.activeElement);
+    if (at < 0) return;
+    e.preventDefault();
+    rows[Math.max(0, Math.min(rows.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))]?.focus();
+  };
+
+  const selecting = selected.length > 0;
+  return html`<div class="flex-1 min-h-0 flex flex-col">
+    ${selecting ? html`
+      <div class="flex items-center gap-1.5 min-h-11 px-2 py-1.5 border-b border-line shrink-0 flex-wrap">
+        <span class="text-[13px] font-medium px-1">${selected.length} selected</span>
+        <div class="flex-1"></div>
+        <${BulkStatusMenu} onPick=${(v) => bulk('status', v)} disabled=${busy} />
+        ${filters.preset === 'archived'
+          ? html`<${Button} class="h-8" disabled=${busy} onClick=${() => bulk('restore')}>Restore<//>`
+          : html`<${Button} class="h-8" disabled=${busy} onClick=${() => bulk('archive')}>Archive<//>`}
+        <${IconButton} icon="trash" size=${15} label="Delete selected" disabled=${busy} onClick=${() => bulk('delete')} class="size-8 text-bad" />
+        <${IconButton} icon="x" size=${15} label="Clear selection" onClick=${() => setSelected([])} class="size-8" />
+      </div>` : html`
+      <div class="flex items-center gap-1.5 h-11 px-2 border-b border-line shrink-0">
+        <div class="relative flex-1 min-w-0">
+          <${Icon} name="search" size=${13} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
+          <input ref=${searchRef} class=${cx(inputCls, 'pl-7')} placeholder="Search tickets or #12" aria-label="Search tickets"
+            onInput=${(e) => setQuery(e.target.value)} />
+        </div>
+        <${Button} kind="primary" class="h-8 px-2.5 shrink-0" onClick=${onNew} title="New ticket"><${Icon} name="plus" size=${14} />New<//>
+        <span class="relative shrink-0">
+          <${IconButton} icon="sliders" size=${15} label="Filters" active=${filterOpen || chips.length > 0} aria-pressed=${filterOpen}
+            onClick=${() => setFilterOpen(!filterOpen)} class="size-8" />
+          <${FilterPopover} open=${filterOpen} onClose=${() => setFilterOpen(false)} filters=${filters} set=${set} threads=${threads} />
+        </span>
+        ${refreshing
+          ? html`<span class="size-8 inline-flex items-center justify-center"><${Spinner} size=${13} /></span>`
+          : html`<${IconButton} icon="refresh" size=${15} label="Refresh" onClick=${() => reload()} class="size-8" />`}
+      </div>`}
+    ${!selecting && chips.length > 0 && html`<div class="flex items-center gap-1 px-2 py-1.5 border-b border-line flex-wrap shrink-0">
+      ${chips.map((chip) => html`<button key=${chip.key + chip.value} type="button" onClick=${() => dropChip(chip)}
+        class="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-full bg-hover text-[11px] text-muted hover:text-fg" title="Remove this filter">
+        ${chip.key === 'assignee' && chip.value !== 'owner' && chip.value !== 'none' ? threadName(threads.find((t) => t.id === chip.value)) : chip.text}
+        <${Icon} name="x" size=${11} />
+      </button>`)}
+      <button type="button" class="text-[11px] text-faint hover:text-fg px-1" onClick=${clearFilters}>Clear</button>
+    </div>`}
+    ${!selecting && html`<div class="flex items-center gap-1 px-2 py-1.5 border-b border-line shrink-0" role="radiogroup" aria-label="Ticket preset">
+      ${presets.map(([v, text, n]) => html`<button key=${v} type="button" role="radio" aria-checked=${filters.preset === v}
+        class=${cx('px-2 h-6.5 py-1 rounded-md text-[12px] inline-flex items-center gap-1', filters.preset === v && !filters.status.length ? 'bg-hover text-fg font-medium' : 'text-muted hover:text-fg')}
+        onClick=${() => set({ preset: v, status: [] })}>${text}${n != null && html`<span class="text-faint text-[10.5px]">${n}</span>`}</button>`)}
+    </div>`}
+    <div ref=${rowsRef} class="flex-1 min-h-0 overflow-y-auto py-1" onKeyDown=${onRowsKey}>
+      ${list.status === 'loading' && !list.tickets.length && html`<${Skeleton} />`}
+      ${list.status === 'error' && !list.tickets.length && html`<div class="p-3"><${ErrorBlock} title="Could not load the board" message=${list.error} onRetry=${() => reload()} /></div>`}
+      ${list.status === 'ready' && !list.tickets.length && (chips.length || filters.q.trim() || filters.preset !== 'open' ? html`
+        <div class="flex flex-col items-center gap-2 py-10 px-4 text-center">
+          <${Icon} name="search" size=${24} class="text-faint" />
+          <p class="text-[13px] text-muted">No tickets match these filters.</p>
+          <${Button} class="h-8" onClick=${() => setFilters(defaultFilters())}>Clear filters<//>
+        </div>` : html`
+        <div class="flex flex-col items-center gap-2 py-10 px-4 text-center">
+          <${Icon} name="board" size=${24} class="text-faint" />
+          <p class="text-[13px] text-muted max-w-60">No tickets yet. Create one, or ask a thread to open one with its board tools.</p>
+          <${Button} kind="primary" class="h-8" onClick=${onNew}><${Icon} name="plus" size=${14} /> New ticket<//>
+        </div>`)}
+      ${list.tickets.map((t, idx) => html`<${TicketRow} key=${t.id} t=${t} idx=${idx} selected=${isSel(t.ref)} anySelected=${selecting}
+        onOpen=${() => onOpen(t.ref)} onToggle=${(e) => toggleRow(t, e, idx)} />`)}
+      ${list.tickets.length > 0 && list.tickets.length < list.total && html`<div class="px-3 py-2 text-center">
+        <${Button} class="h-8 w-full" disabled=${refreshing} onClick=${() => reload({ more: true })}>Load more<//>
+        <div class="text-[11px] text-faint mt-1">Showing ${list.tickets.length} of ${list.total}</div>
+      </div>`}
+      ${list.tickets.length > 0 && list.tickets.length >= list.total && list.total > 0 && html`
+        <div class="text-[11px] text-faint text-center py-2">Showing ${list.tickets.length} of ${list.total}</div>`}
+    </div>
+  </div>`;
+}
+
+// BulkStatusMenu is a plain popover of status buttons — a Select would
+// commit a value the owner never picked when the empty selection failed to
+// match an option.
+function BulkStatusMenu({ onPick, disabled }) {
+  const [open, setOpen] = useState(false);
+  return html`<span class="relative">
+    <${Button} class="h-8" disabled=${disabled} aria-expanded=${open} onClick=${() => setOpen(!open)}>
+      Set status <${Icon} name="chevron" size=${12} />
+    <//>
+    <${Popover} open=${open} onClose=${() => setOpen(false)} placement="bottom-start" label="Set status" class="sm:w-44">
+      <div class="py-1 text-[13px]">
+        ${STATUS_ORDER.map((v) => html`<button key=${v} type="button" class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left"
+          onClick=${() => { setOpen(false); onPick(v); }}>
+          <${StatusPill} status=${v} /></button>`)}
+      </div>
+    </${Popover}>
+  </span>`;
+}
+
+// TicketRow is one file-manager row: a fixed leading slot carries the kind
+// icon and swaps to the selection checkbox on hover, focus, or while any row
+// is selected — same box, no overlap, no layout shift. Line 2 starts under
+// the reference, not under the slot, because the content column is one flex
+// child. The slot always toggles selection (shift-click ranges); everything
+// else opens the ticket.
+function TicketRow({ t, selected, anySelected, onOpen, onToggle }) {
+  const labels = t.labels || [];
+  const boxCls = anySelected ? 'flex' : 'hidden group-hover/row:flex group-focus-within/row:flex';
+  const iconCls = anySelected ? 'hidden' : 'flex group-hover/row:hidden group-focus-within/row:hidden';
+  return html`<div class=${cx('group/row flex items-start gap-1.5 px-3 py-2 border-b border-line/60 last:border-b-0 hover:bg-hover focus-within:bg-hover',
+    selected && 'bg-accent/10 hover:bg-accent/10')}>
+    <button type="button" role="checkbox" aria-checked=${selected} aria-label=${'Select ' + t.ref} title="Select"
+      onClick=${(e) => { e.stopPropagation(); onToggle(e); }}
+      class="w-5 h-5 shrink-0 inline-flex items-center justify-center rounded outline-none focus-visible:ring-2 focus-visible:ring-accent/60">
+      <span class=${cx(iconCls, 'items-center justify-center w-5 h-5')}><${KindIcon} kind=${t.kind} /></span>
+      <span class=${cx(boxCls, 'size-4 rounded border items-center justify-center transition-colors',
+        selected ? 'bg-accent border-accent text-accent-fg' : 'bg-raised border-line hover:border-accent text-transparent')}>
+        <${Icon} name="check" size=${12} />
+      </span>
+    </button>
+    <button type="button" data-ticket-row=${t.ref} onClick=${onOpen}
+      class="flex-1 min-w-0 text-left rounded outline-none focus-visible:ring-2 focus-visible:ring-accent/60">
+      <span class="flex items-center gap-1.5 min-w-0">
+        <span class="text-[11px] text-faint font-mono shrink-0">${t.ref}</span>
+        <span class=${cx('truncate text-[13px] min-w-0 flex-1', t.status === 'done' ? 'text-muted' : 'text-fg')}>${t.title}</span>
+        <${PriorityMark} priority=${t.priority} />
+        ${t.ownerUnread && html`<span class="size-1.5 rounded-full bg-accent shrink-0" title="Unread"></span>`}
+      </span>
+      <span class="flex items-center gap-1.5 min-w-0 text-[11px] text-muted mt-0.5">
+        <${StatusPill} status=${t.status} />
+        <span class="shrink-0">${actorName(t.assignee)}</span>
+        ${t.blocked && html`<span class="shrink-0 inline-flex items-center gap-0.5 text-warn" title=${t.blockedReason || 'Blocked'}><${Icon} name="alert" size=${10} />blocked</span>`}
+        ${labels.slice(0, 2).map((l) => html`<span key=${l} class="shrink-0 px-1 rounded border border-line text-muted">${l}</span>`)}
+        ${labels.length > 2 && html`<span class="shrink-0 text-faint">+${labels.length - 2}</span>`}
+        <span class="flex-1"></span>
+        <span class="shrink-0 text-faint">${relTime(t.updatedAt)}</span>
+      </span>
+    </button>
+  </div>`;
+}
+
+// FilterPopover holds the narrowing controls. Status is a multi checkbox
+// group whose first pick overrides the preset; everything else writes one
+// filter key. The popover panel is the one scroll owner.
+function FilterPopover({ open, onClose, filters, set, threads }) {
+  const flip = (key, v) => {
+    const cur = filters[key];
+    set({ [key]: cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v] });
+  };
+  const group = (label, key, order, meta) => html`<div class="px-3 pt-2.5" key=${key}>
+    <div class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint mb-1">${label}</div>
+    <div class="flex flex-wrap gap-x-3 gap-y-1">
+      ${order.map((v) => html`<label key=${v} class="inline-flex items-center gap-1.5 text-[12.5px] text-muted hover:text-fg cursor-pointer py-0.5">
+        <${Checkbox} checked=${filters[key].includes(v)} onChange=${() => flip(key, v)} />${meta[v]?.label || v}
+      </label>`)}
+    </div>
+  </div>`;
+  const assigneeOptions = [
+    { value: '', text: 'Anyone' },
+    { value: 'owner', text: 'Owner' },
+    { value: 'none', text: 'Unassigned' },
+    ...threads.map((t) => ({ value: t.id, text: threadName(t) })),
+  ];
+  return html`<${Popover} open=${open} onClose=${onClose} placement="bottom-end" label="Filter tickets" class="sm:w-72">
+    <div class="py-1 pb-3">
+      ${group('Status', 'status', STATUS_ORDER, STATUS)}
+      ${group('Kind', 'kind', KIND_ORDER, KIND)}
+      ${group('Priority', 'priority', PRIORITY_ORDER, PRIORITY)}
+      <div class="px-3 pt-2.5 grid grid-cols-2 gap-2">
+        <div>
+          <div class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint mb-1">Assignee</div>
+          <${Select} dense label="Assignee" value=${filters.assignee} options=${assigneeOptions} onChange=${(v) => set({ assignee: v })} />
+        </div>
+        <div>
+          <div class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint mb-1">Sort</div>
+          <${Select} dense label="Sort" value=${filters.sort} onChange=${(v) => set({ sort: v })}
+            options=${[{ value: 'updated', text: 'Recently updated' }, { value: 'created', text: 'Newest' }, { value: 'priority', text: 'Priority' }, { value: 'number', text: 'Number' }]} />
+        </div>
+      </div>
+      <div class="px-3 pt-2.5">
+        <div class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint mb-1">Label</div>
+        <input class=${inputCls} value=${filters.label} placeholder="exact label" aria-label="Filter by label"
+          onInput=${(e) => set({ label: e.target.value })} />
+      </div>
+      <label class="flex items-center gap-2 px-3 pt-2.5 text-[12.5px] text-muted hover:text-fg cursor-pointer">
+        <${Checkbox} checked=${filters.unread} onChange=${(v) => set({ unread: v })} /> Only unread
+      </label>
+    </div>
+  </${Popover}>`;
+}
+
+// ---------- the ticket ----------
+
+// patchTicket applies one optimistic PATCH: the view flips at once, the
+// server confirms, and a failure puts the old value back with a toast.
+function patchTicket(projectId, ref, data, mutateDetail, reloadQuiet, reloadList, patch) {
+  const before = data;
+  mutateDetail({ ...data, ticket: { ...data.ticket, ...optimisticFields(patch) } });
+  api.updateTicket(projectId, ref, patch).then(() => {
+    reloadQuiet();
+    reloadList();
+  }, (e) => {
+    mutateDetail(before);
+    toast('Could not save: ' + errorText(e), 'error');
+  });
+}
+
+// optimisticFields maps a patch to the ticket fields it changes, for the
+// optimistic overlay. Labels/assignee need care: assignee patches resolve
+// server-side, so only plain fields are flipped here.
+function optimisticFields(patch) {
+  const out = {};
+  for (const k of ['title', 'body', 'kind', 'status', 'priority', 'labels', 'blocked', 'blockedReason']) {
+    if (patch[k] !== undefined) out[k] = patch[k];
+  }
+  return out;
+}
+
+function TicketPane({ detail, projectId, threads, reload, reloadQuiet, mutateDetail, reloadList, onBack, onDeleted }) {
+  const scrollRef = useRef();
+  if (detail.status === 'loading' && !detail.data) {
+    return html`<div class="flex-1 flex items-center justify-center gap-2 text-muted text-[13px]"><${Spinner} size=${14} /> Loading the ticket…</div>`;
+  }
+  if (detail.status === 'error') {
+    return html`<div class="p-3 flex flex-col gap-2 items-start">
+      <${IconButton} icon="arrowLeft" size=${15} label="Back to the list" onClick=${onBack} class="size-8" />
+      <${ErrorBlock} title="Could not load the ticket" message=${detail.error} onRetry=${reload} />
+    </div>`;
+  }
+  if (!detail.data) return null;
+  return html`<${TicketBody} key=${detail.data.ticket.id} detail=${detail.data} projectId=${projectId} threads=${threads}
+    reloadQuiet=${reloadQuiet} mutateDetail=${mutateDetail} reloadList=${reloadList}
+    onBack=${onBack} onDeleted=${onDeleted} scrollRef=${scrollRef} />`;
+}
+
+function TicketBody({ detail, projectId, threads, reloadQuiet, mutateDetail, reloadList, onBack, onDeleted }) {
+  const t = detail.ticket;
+  const archived = t.archived;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const patch = (p) => patchTicket(projectId, t.number, detail, mutateDetail, reloadQuiet, reloadList, p);
+
+  const copyRef = () => {
+    navigator.clipboard?.writeText(`${t.ref} ${t.title}`).then(() => toast('Reference copied', 'success'), () => toast('Could not copy', 'error'));
+  };
+  const remove = async () => {
+    const yes = await askConfirm({
+      title: `Delete ${t.ref} permanently?`,
+      body: 'Comments and files go too. This cannot be undone.', confirm: 'Delete', danger: true,
+    });
+    if (!yes) return;
+    setBusy(true);
+    try {
+      await api.deleteTicket(projectId, t.number);
+      toast(`${t.ref} deleted`, 'success');
+      onDeleted();
+    } catch (e) {
+      setBusy(false);
+      toast('Could not delete: ' + errorText(e), 'error');
+    }
+  };
+  const toggleArchive = async () => {
+    setBusy(true);
+    try {
+      if (archived) await api.restoreTicket(projectId, t.number); else await api.archiveTicket(projectId, t.number);
+      reloadQuiet();
+      reloadList();
+    } catch (e) { toast('Could not ' + (archived ? 'restore' : 'archive') + ': ' + errorText(e), 'error'); }
+    setBusy(false);
+  };
+
+  const readonly = archived || busy;
+  return html`<div class="flex-1 min-h-0 flex flex-col">
+    <div class="flex items-center gap-1 h-11 px-2 border-b border-line shrink-0">
+      <${IconButton} icon="arrowLeft" size=${15} label="Back to the list" onClick=${onBack} class="size-8" />
+      <span class="text-[12px] text-faint font-mono px-1">${t.ref}</span>
+      <div class="flex-1"></div>
+      <span class="relative">
+        <${IconButton} icon="more" size=${15} label="Ticket actions" active=${menuOpen} onClick=${() => setMenuOpen(!menuOpen)} class="size-8" />
+        <${Popover} open=${menuOpen} onClose=${() => setMenuOpen(false)} placement="bottom-end" label="Ticket actions" class="sm:w-52">
+          <div class="py-1 text-[13px]">
+            <button type="button" class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left" onClick=${() => { setMenuOpen(false); copyRef(); }}>
+              <${Icon} name="copy" size=${14} class="text-muted" /> Copy reference</button>
+            <button type="button" class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left" onClick=${() => { setMenuOpen(false); toggleArchive(); }}>
+              <${Icon} name=${archived ? 'undo' : 'compress'} size=${14} class="text-muted" /> ${archived ? 'Restore' : 'Archive'}</button>
+            <button type="button" class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left text-bad" onClick=${() => { setMenuOpen(false); remove(); }}>
+              <${Icon} name="trash" size=${14} /> Delete</button>
+          </div>
+        </${Popover}>
+      </span>
+    </div>
+    <div class="flex-1 min-h-0 overflow-y-auto">
+      ${archived && html`<div class="flex items-center gap-2 mx-3 mt-3 px-3 py-2 rounded-lg border border-line bg-raised text-[12.5px] text-muted">
+        <${Icon} name="compress" size=${14} class="shrink-0 text-faint" />
+        <span class="flex-1">Archived — restore it to make changes</span>
+        <${Button} class="h-7 text-[12px]" disabled=${busy} onClick=${toggleArchive}>Restore<//>
+      </div>`}
+      <div class="px-3 pt-2.5 pb-3 flex flex-col gap-3">
+        <${TitleLine} t=${t} readonly=${readonly} patch=${patch} editing=${editingTitle} setEditing=${setEditingTitle} />
+        <${FieldsGrid} t=${t} readonly=${readonly} patch=${patch} threads=${threads} />
+        <${MetaLine} t=${t} detail=${detail} threads=${threads} />
+        <${Description} t=${t} readonly=${readonly} patch=${patch} />
+        <${Timeline} detail=${detail} projectId=${projectId} t=${t} threads=${threads} />
+      </div>
+    </div>
+    ${!archived && html`<${Composer} projectId=${projectId} t=${t} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />`}
+  </div>`;
+}
+
+function TitleLine({ t, readonly, patch, editing, setEditing }) {
+  const [draft, setDraft] = useState(t.title);
+  const save = () => {
+    const title = draft.trim();
+    setEditing(false);
+    if (title && title !== t.title) patch({ title });
+  };
+  if (editing && !readonly) {
+    return html`<input autofocus class=${cx(inputCls, 'font-medium text-[15px] h-9')} value=${draft} aria-label="Ticket title"
+      onInput=${(e) => setDraft(e.target.value)}
+      onKeyDown=${(e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') { setDraft(t.title); setEditing(false); } e.stopPropagation(); }}
+      onBlur=${save} />`;
+  }
+  return html`<h2 class=${cx('text-[15px] font-medium text-fg leading-snug break-words', !readonly && 'cursor-text rounded hover:bg-hover -mx-1 px-1')}
+    title=${readonly ? undefined : 'Click to edit'}
+    onClick=${() => { if (!readonly) { setDraft(t.title); setEditing(true); } }}>${t.title}</h2>`;
+}
+
+function FieldsGrid({ t, readonly, patch, threads }) {
+  const assigneeOptions = [
+    { value: 'none', text: 'Unassigned' },
+    { value: 'owner', text: 'Owner' },
+    ...threads.map((x) => ({ value: x.id, text: threadName(x) })),
+  ];
+  const assigneeValue = !t.assignee ? 'none' : t.assignee.kind === 'owner' ? 'owner' : t.assignee.id || 'none';
+  const field = (label, inner) => html`<label class="flex flex-col gap-1 min-w-0">
+    <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">${label}</span>${inner}
+  </label>`;
+  return html`<div class="flex flex-col gap-2.5">
+    <div class="grid grid-cols-2 gap-2">
+      ${field('Status', html`<${Select} dense label="Status" disabled=${readonly} value=${t.status}
+        options=${STATUS_ORDER.map((v) => ({ value: v, text: STATUS[v].label }))} onChange=${(v) => patch({ status: v })} />`)}
+      ${field('Priority', html`<${Select} dense label="Priority" disabled=${readonly} value=${t.priority}
+        options=${PRIORITY_ORDER.map((v) => ({ value: v, text: PRIORITY[v].label }))} onChange=${(v) => patch({ priority: v })} />`)}
+      ${field('Kind', html`<${Select} dense label="Kind" disabled=${readonly} value=${t.kind}
+        options=${KIND_ORDER.map((v) => ({ value: v, text: KIND[v].label }))} onChange=${(v) => patch({ kind: v })} />`)}
+      ${field('Assignee', html`<${Select} dense label="Assignee" disabled=${readonly} value=${assigneeValue}
+        options=${assigneeOptions} onChange=${(v) => patch({ assignee: v })} />`)}
+      <div class="flex flex-col gap-1 min-w-0">
+        <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Blocked</span>
+        <span class="flex items-center h-8"><${Toggle} label="Blocked" disabled=${readonly} checked=${t.blocked}
+          onChange=${(v) => patch(v ? { blocked: true, blockedReason: t.blockedReason || '' } : { blocked: false })} /></span>
+      </div>
+    </div>
+    ${t.blocked && html`<${BlockedReason} t=${t} readonly=${readonly} patch=${patch} />`}
+    <${LabelsEditor} labels=${t.labels || []} readonly=${readonly} onSave=${(labels) => patch({ labels })} />
+  </div>`;
+}
+
+// BlockedReason edits the reason locally and PATCHes on blur or Enter —
+// never one request per keystroke.
+function BlockedReason({ t, readonly, patch }) {
+  const [draft, setDraft] = useState(t.blockedReason || '');
+  useEffect(() => setDraft(t.blockedReason || ''), [t.blockedReason]);
+  const save = () => { if (draft !== (t.blockedReason || '')) patch({ blocked: true, blockedReason: draft }); };
+  return html`<input class=${inputCls} disabled=${readonly} value=${draft} placeholder="Why is it blocked?" aria-label="Blocked reason"
+    onInput=${(e) => setDraft(e.target.value)} onBlur=${save}
+    onKeyDown=${(e) => { if (e.key === 'Enter') save(); e.stopPropagation(); }} />`;
+}
+
+function LabelsEditor({ labels, readonly, onSave }) {
+  const [draft, setDraft] = useState('');
+  const add = () => {
+    const parts = draft.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+    if (!parts.length) return;
+    onSave([...new Set([...labels, ...parts])]);
+    setDraft('');
+  };
+  return html`<div class="flex flex-col gap-1">
+    <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Labels</span>
+    <div class="flex flex-wrap items-center gap-1">
+      ${labels.map((l) => html`<span key=${l} class="inline-flex items-center gap-0.5 h-6 pl-2 pr-1 rounded-full bg-hover text-[11.5px] text-muted">
+        ${l}${!readonly && html`<button type="button" class="hover:text-fg p-0.5" aria-label=${'Remove label ' + l}
+          onClick=${() => onSave(labels.filter((x) => x !== l))}><${Icon} name="x" size=${11} /></button>`}
+      </span>`)}
+      ${!readonly && html`<input class="h-6 min-w-16 flex-1 bg-transparent outline-none text-[12px] px-1" value=${draft}
+        placeholder="Add label…" aria-label="Add a label"
+        onInput=${(e) => setDraft(e.target.value)}
+        onKeyDown=${(e) => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); add(); } e.stopPropagation(); }}
+        onBlur=${add} />`}
+    </div>
+  </div>`;
+}
+
+function MetaLine({ t, detail, threads }) {
+  const names = (detail.watchers || []).map((id) => threadName(threads.find((x) => x.id === id)));
+  return html`<div class="text-[11.5px] text-faint flex flex-wrap gap-x-1.5 gap-y-0.5">
+    <span>Reported by ${t.reporter?.kind === 'owner' ? 'you' : actorName(t.reporter)}</span>
+    <span>· created ${relTime(t.createdAt)}</span>
+    <span>· updated ${relTime(t.updatedAt)}</span>
+    ${names.length > 0 && html`<span>· Watched by ${names.join(', ')}</span>`}
+  </div>`;
+}
+
+function Description({ t, readonly, patch }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const save = () => {
+    setEditing(false);
+    if (draft !== (t.body || '')) patch({ body: draft });
+  };
+  if (editing && !readonly) {
+    return html`<div class="flex flex-col gap-1.5">
+      <textarea class="w-full min-h-32 rounded-lg bg-raised border border-line px-2.5 py-2 text-[13px] outline-none focus:border-accent resize-y"
+        value=${draft} autofocus aria-label="Description" onInput=${(e) => setDraft(e.target.value)}
+        onKeyDown=${(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) save(); if (e.key === 'Escape') setEditing(false); e.stopPropagation(); }} />
+      <div class="flex gap-1.5 justify-end">
+        <${Button} class="h-7 text-[12px]" onClick=${() => setEditing(false)}>Cancel<//>
+        <${Button} kind="primary" class="h-7 text-[12px]" onClick=${save}>Save<//>
+      </div>
+    </div>`;
+  }
+  return html`<div>
+    <div class="flex items-center gap-2 mb-1">
+      <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Description</span>
+      ${!readonly && html`<button type="button" class="text-[11px] text-faint hover:text-fg inline-flex items-center gap-0.5"
+        onClick=${() => { setDraft(t.body || ''); setEditing(true); }}><${Icon} name="pencil" size=${11} /> Edit</button>`}
+    </div>
+    ${(t.body || '').trim()
+      ? html`<${Markdown} text=${t.body} class="text-[13px]" />`
+      : html`<button type="button" class="text-[13px] text-faint hover:text-muted" disabled=${readonly}
+          onClick=${() => { setDraft(''); setEditing(true); }}>No description. Add one.</button>`}
+  </div>`;
+}
+
+// ---------- timeline ----------
+
+// Activity values arrive as raw enum strings; the timeline speaks in the
+// same display labels the fields use.
+const valueLabel = (kind, v) => {
+  if (!v) return '—';
+  if (kind === 'status') return STATUS[v]?.label || v;
+  if (kind === 'priority') return PRIORITY[v]?.label || v;
+  if (kind === 'kind') return KIND[v]?.label || v;
+  return v;
+};
+const ACTIVITY_TEXT = {
+  created: () => 'created the ticket',
+  status: (a) => `changed status: ${valueLabel('status', a.from)} → ${valueLabel('status', a.to)}`,
+  kind: (a) => `changed kind: ${valueLabel('kind', a.from)} → ${valueLabel('kind', a.to)}`,
+  priority: (a) => `changed priority: ${valueLabel('priority', a.from)} → ${valueLabel('priority', a.to)}`,
+  title: () => 'renamed the ticket',
+  labels: (a) => ((a.to || '').trim() ? `changed labels to ${a.to}` : 'cleared the labels'),
+  assignee: (a) => `reassigned: ${a.from || 'Unassigned'} → ${a.to || 'Unassigned'}`,
+  blocked: (a) => (a.field === 'blockedReason' && a.to ? `edited the blocked reason` : (a.to === 'true' || a.to === true ? 'marked it blocked' : 'cleared the block')),
+  archived: (a) => (a.to === 'true' || a.to === true ? 'archived the ticket' : 'restored the ticket'),
+  edited: (a) => (a.field === 'body' ? 'edited the description' : 'edited the ticket'),
+};
+
+function activityText(a) {
+  const fn = ACTIVITY_TEXT[a.kind] || ACTIVITY_TEXT[a.field];
+  if (fn) return fn(a);
+  if (a.field && (a.from || a.to)) return `changed ${a.field}: ${a.from || '—'} → ${a.to || '—'}`;
+  return a.kind || 'updated the ticket';
+}
+
+// activityVisible drops the rows a reader never needs: the comment card
+// itself is the record of a comment, so `commented` activity is noise.
+const activityVisible = (a) => a.kind !== 'commented';
+
+function fileIcon(mediaType) {
+  if (mediaType?.startsWith('image/')) return 'image';
+  if (mediaType?.startsWith('video/')) return 'video';
+  if (mediaType?.startsWith('audio/')) return 'volume';
+  return 'file';
+}
+
+function Timeline({ detail, projectId, t, threads }) {
+  const allActivity = (detail.activity || []).filter(activityVisible);
+  // The owner's explicit toggle wins; otherwise a chatty ticket (more than
+  // ten activity rows) starts hidden and a quiet one starts shown.
+  const hide = state.prefs.boardHideActivity !== undefined ? !!state.prefs.boardHideActivity : allActivity.length > 10;
+  const items = [];
+  for (const c of detail.comments || []) items.push({ type: 'comment', at: c.createdAt, c });
+  if (!hide) for (const a of allActivity) items.push({ type: 'activity', at: a.at, a });
+  items.sort((x, y) => new Date(x.at) - new Date(y.at));
+  const actCount = allActivity.length;
+  return html`<div class="flex flex-col gap-2.5">
+    <div class="flex items-center gap-2">
+      <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Timeline</span>
+      ${actCount > 0 && html`<button type="button" class="text-[11px] text-faint hover:text-fg"
+        onClick=${() => { setPref('boardHideActivity', !hide); emit(); }}>${hide ? `Show activity (${actCount})` : 'Hide activity'}</button>`}
+    </div>
+    ${items.length === 0 && html`<p class="text-[12px] text-faint">Nothing yet — the first comment starts the timeline.</p>`}
+    ${items.map((it, i) => it.type === 'comment'
+      ? html`<${CommentItem} key=${'c' + it.c.id} c=${it.c} projectId=${projectId} t=${t} threads=${threads} />`
+      : html`<${ActivityItem} key=${'a' + i} a=${it.a} threads=${threads} />`)}
+  </div>`;
+}
+
+function CommentItem({ c, projectId, t, threads }) {
+  const author = c.author?.kind === 'owner' ? 'You' : c.author?.id
+    ? threadName(threads.find((x) => x.id === c.author.id) || { label: c.author.name, title: c.author.name })
+    : 'a thread';
+  const href = c.author?.kind === 'thread' && c.author.id ? '#/c/' + encodeURIComponent(c.author.id) : null;
+  return html`<div class="rounded-xl border border-line bg-raised overflow-hidden">
+    <div class="flex items-center gap-1.5 px-2.5 py-1.5 text-[11.5px] border-b border-line/60 bg-hover/40">
+      ${href
+        ? html`<a href=${href} class="font-medium text-accent hover:underline">${author}</a>`
+        : html`<span class="font-medium text-fg">${author}</span>`}
+      <span class="text-faint">· ${relTime(c.createdAt)}</span>
+    </div>
+    <div class="px-2.5 py-2 flex flex-col gap-2">
+      ${(c.body || '').trim() && html`<${Markdown} text=${c.body} class="text-[13px]" />`}
+      ${(c.files || []).length > 0 && html`<div class="flex flex-wrap gap-1.5">
+        ${c.files.map((f) => {
+          const url = api.ticketFileURL(projectId, t.number, f.id);
+          if (f.mediaType?.startsWith('image/')) {
+            return html`<button key=${f.id} type="button" class="size-20 rounded-lg overflow-hidden border border-line hover:border-accent shrink-0 bg-hover"
+              title=${f.name} onClick=${() => openPreview(url, f.name)}>
+              <img src=${url} alt=${f.name} class="size-full object-cover" loading="lazy" />
+            </button>`;
+          }
+          return html`<a key=${f.id} href=${url} download=${f.name}
+            class="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-line bg-panel hover:border-accent text-[12px] max-w-full" title=${f.name}>
+            <${Icon} name=${fileIcon(f.mediaType)} size=${13} class="text-muted shrink-0" />
+            <span class="truncate max-w-32">${f.name}</span>
+            <span class="text-faint shrink-0">${fmtSize(f.size)}</span>
+          </a>`;
+        })}
+      </div>`}
+    </div>
+  </div>`;
+}
+
+function ActivityItem({ a, threads }) {
+  const who = a.actor?.kind === 'owner' ? 'You' : a.actor?.id
+    ? threadName(threads.find((x) => x.id === a.actor.id) || { label: a.actor.name, title: a.actor.name })
+    : a.actor?.name ? '@' + a.actor.name.replace(/^@/, '') : 'a thread';
+  return html`<div class="flex items-center gap-1.5 px-1 text-[11.5px] text-faint">
+    <${Icon} name="clock" size=${11} class="shrink-0" />
+    <span class="truncate">${who} ${activityText(a)}</span>
+    <span class="shrink-0">· ${relTime(a.at)}</span>
+  </div>`;
+}
+
+// ---------- composer ----------
+
+function Composer({ projectId, t, reloadQuiet, reloadList }) {
+  const [text, setText] = useState('');
+  const [files, setFiles] = useState([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const area = useRef();
+  const picker = useRef();
+  const root = useRef();
+
+  // auto-grow up to ~8 lines
+  const grow = () => {
+    const el = area.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 8 * 20 + 16) + 'px';
+  };
+  useEffect(grow, [text]);
+
+  const addFiles = (list) => {
+    setError('');
+    const incoming = [...list];
+    setFiles((cur) => {
+      const next = [...cur];
+      for (const f of incoming) {
+        if (next.length >= MAX_FILES) { setError(`At most ${MAX_FILES} files.`); break; }
+        if (f.size > MAX_FILE_BYTES) { setError(`${f.name} is over 25 MB.`); continue; }
+        next.push(f);
+      }
+      return next;
+    });
+  };
+
+  const send = async () => {
+    const body = text.trim();
+    if ((!body && !files.length) || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const form = new FormData();
+      form.set('body', body);
+      for (const f of files) form.append('files', f, f.name);
+      await api.commentTicket(projectId, t.number, form);
+      setText('');
+      setFiles([]);
+      reloadQuiet();
+      reloadList();
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setBusy(false);
+  };
+
+  return html`<div ref=${root} class="shrink-0 border-t border-line bg-panel px-2.5 py-2"
+    onDragOver=${(e) => { e.preventDefault(); }}
+    onDrop=${(e) => { e.preventDefault(); if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files); }}>
+    ${files.length > 0 && html`<div class="flex flex-wrap gap-1 mb-1.5">
+      ${files.map((f, i) => html`<span key=${i} class="inline-flex items-center gap-1 h-6 pl-2 pr-0.5 rounded-full bg-hover text-[11.5px] text-muted max-w-full">
+        <${Icon} name="paperclip" size=${11} class="shrink-0" /><span class="truncate max-w-28">${f.name}</span>
+        <span class="text-faint shrink-0">${fmtSize(f.size)}</span>
+        <button type="button" class="hover:text-fg p-0.5" aria-label=${'Remove ' + f.name} onClick=${() => setFiles(files.filter((_, j) => j !== i))}>
+          <${Icon} name="x" size=${11} /></button>
+      </span>`)}
+    </div>`}
+    ${error && html`<div class="text-[12px] text-bad mb-1">${error}</div>`}
+    <div class="flex items-end gap-1.5">
+      <${IconButton} icon="paperclip" size=${15} label="Attach files" class="size-8 shrink-0" disabled=${busy}
+        onClick=${() => picker.current?.click()} />
+      <input ref=${picker} type="file" multiple class="hidden" aria-hidden="true" tabindex="-1"
+        onChange=${(e) => { addFiles(e.target.files); e.target.value = ''; }} />
+      <textarea ref=${area} rows=${1} value=${text} disabled=${busy}
+        class="flex-1 min-w-0 rounded-lg bg-raised border border-line px-2.5 py-1.5 text-[13px] outline-none focus:border-accent resize-none"
+        placeholder="Comment, or attach evidence…" aria-label="Comment"
+        onInput=${(e) => setText(e.target.value)}
+        onPaste=${(e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
+        onKeyDown=${(e) => {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
+          e.stopPropagation();
+        }} />
+      <${Button} kind="primary" class="h-8 px-3 shrink-0" busy=${busy} disabled=${busy || (!text.trim() && !files.length)} onClick=${send}>Send<//>
+    </div>
+  </div>`;
+}
+
+// ---------- new ticket ----------
+
+function NewTicket({ projectId, threads, onCancel, onCreated }) {
+  const [title, setTitle] = useState('');
+  const [kind, setKind] = useState('task');
+  const [priority, setPriority] = useState('medium');
+  const [status, setStatus] = useState('backlog');
+  const [assignee, setAssignee] = useState('');
+  const [labels, setLabels] = useState([]);
+  const [body, setBody] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const create = async () => {
+    if (!title.trim() || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const doc = { title: title.trim(), kind, priority, status, labels };
+      if (body.trim()) doc.body = body;
+      if (assignee) doc.assignee = assignee;
+      const t = await api.createTicket(projectId, doc);
+      toast(`${t.ref} created`, 'success');
+      onCreated(t);
+    } catch (e) {
+      setError(errorText(e));
+      setBusy(false);
+    }
+  };
+
+  const field = (label, inner) => html`<label class="flex flex-col gap-1 min-w-0">
+    <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">${label}</span>${inner}
+  </label>`;
+  const assigneeOptions = [
+    { value: '', text: 'Unassigned' },
+    { value: 'owner', text: 'Owner' },
+    ...threads.map((x) => ({ value: x.id, text: threadName(x) })),
+  ];
+  return html`<div class="flex-1 min-h-0 flex flex-col">
+    <div class="flex items-center gap-1 h-11 px-2 border-b border-line shrink-0">
+      <${IconButton} icon="arrowLeft" size=${15} label="Cancel" onClick=${onCancel} class="size-8" />
+      <span class="text-[13px] font-medium px-1">New ticket</span>
+    </div>
+    <div class="flex-1 min-h-0 overflow-y-auto px-3 py-3 flex flex-col gap-3">
+      <input autofocus class=${inputCls} value=${title} placeholder="Title" aria-label="Title" required
+        onInput=${(e) => setTitle(e.target.value)}
+        onKeyDown=${(e) => { if (e.key === 'Enter' && title.trim()) create(); if (e.key === 'Escape') onCancel(); }} />
+      <div>
+        <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Kind</span>
+        <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit text-[13px] mt-1" role="radiogroup" aria-label="Kind">
+          ${KIND_ORDER.map((v) => html`<button key=${v} type="button" role="radio" aria-checked=${kind === v}
+            class=${cx('px-2.5 h-7 rounded-md flex items-center gap-1.5 text-[12.5px]', kind === v ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
+            onClick=${() => setKind(v)}><${KindIcon} kind=${v} size=${12} />${KIND[v].label}</button>`)}
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        ${field('Priority', html`<${Select} dense label="Priority" value=${priority}
+          options=${PRIORITY_ORDER.map((v) => ({ value: v, text: PRIORITY[v].label }))} onChange=${setPriority} />`)}
+        ${field('Status', html`<${Select} dense label="Status" value=${status}
+          options=${STATUS_ORDER.map((v) => ({ value: v, text: STATUS[v].label }))} onChange=${setStatus} />`)}
+        ${field('Assignee', html`<${Select} dense label="Assignee" value=${assignee} options=${assigneeOptions} onChange=${setAssignee} />`)}
+      </div>
+      <${LabelsEditor} labels=${labels} readonly=${false} onSave=${setLabels} />
+      ${field('Description', html`<textarea rows=${5} value=${body}
+        class="w-full rounded-lg bg-raised border border-line px-2.5 py-2 text-[13px] outline-none focus:border-accent resize-y"
+        placeholder="What is the work? Markdown works." aria-label="Description"
+        onInput=${(e) => setBody(e.target.value)} />`)}
+      ${error && html`<div class="text-[12.5px] text-bad">${error}</div>`}
+    </div>
+    <div class="shrink-0 border-t border-line px-3 py-2 flex justify-end gap-1.5">
+      <${Button} class="h-8" disabled=${busy} onClick=${onCancel}>Cancel<//>
+      <${Button} kind="primary" class="h-8" busy=${busy} disabled=${busy || !title.trim()} onClick=${create}>Create ticket<//>
+    </div>
+  </div>`;
+}

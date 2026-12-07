@@ -25,7 +25,7 @@ func TestLinuxFilesystemTypeUsesLongestMountAndUnescapesPaths(t *testing.T) {
 }
 
 func TestLinuxFilesystemAllowlist(t *testing.T) {
-	for _, fs := range []string{"ext4", "xfs", "btrfs"} {
+	for _, fs := range []string{"ext4", "xfs", "btrfs", "f2fs"} {
 		if !certifiedFilesystem(fs) {
 			t.Fatalf("%s rejected", fs)
 		}

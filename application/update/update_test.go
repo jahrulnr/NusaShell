@@ -75,6 +75,8 @@ type fakeBinary struct {
 	mu        sync.Mutex
 	installed []byte
 	stagings  []*fakeStaging
+	name      string
+	order     *[]string
 }
 
 func (b *fakeBinary) Path() string { return binPath }
@@ -101,6 +103,9 @@ func (s *fakeStaging) Commit() error {
 	s.committed = true
 	s.owner.mu.Lock()
 	s.owner.installed = s.buf.Bytes()
+	if s.owner.order != nil {
+		*s.owner.order = append(*s.owner.order, s.owner.name)
+	}
 	s.owner.mu.Unlock()
 	return nil
 }
@@ -750,5 +755,145 @@ func TestInstallRefusesFromABinaryThatIsNotTheInstall(t *testing.T) {
 	bin.mu.Unlock()
 	if staged != 0 || installed != nil || len(rst.restarted()) != 0 {
 		t.Fatalf("a refused install staged %d, installed %v, restarted %v", staged, installed, rst.restarted())
+	}
+}
+
+// --- companion executable --------------------------------------------------
+
+const (
+	compName = "nusashellw-windows-amd64.exe"
+	compURL  = "https://dl.test/comp"
+)
+
+// releaseWithCompanion scripts a release carrying both the binary and the
+// companion asset, with one combined checksum listing.
+func releaseWithCompanion(t *testing.T, v string, payload, compPayload []byte, sums string) *fakeSource {
+	t.Helper()
+	bin, err := valueobject.NewAsset(binName, binURL, int64(len(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	comp, err := valueobject.NewAsset(compName, compURL, int64(len(compPayload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sumAsset, err := valueobject.NewAsset("SHA256SUMS", sumsURL, int64(len(sums)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := valueobject.NewRelease(version(t, v), "https://gh.test/releases/"+v, relNotes,
+		time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC), []valueobject.Asset{bin, comp, sumAsset})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &fakeSource{
+		rel:      rel,
+		files:    map[string][]byte{binURL: payload, compURL: compPayload, sumsURL: []byte(sums)},
+		fetchErr: map[string]error{},
+	}
+}
+
+func goodSumsBoth(payload, compPayload []byte) string {
+	sum := sha256.Sum256(payload)
+	csum := sha256.Sum256(compPayload)
+	return hex.EncodeToString(sum[:]) + "  " + binName + "\n" +
+		hex.EncodeToString(csum[:]) + "  " + compName + "\n"
+}
+
+func newCompanionApp(t *testing.T, src *fakeSource, bin, comp *fakeBinary, rst *fakeRestarter) *App {
+	t.Helper()
+	app := New(Deps{
+		Source:         src,
+		Binary:         bin,
+		Restarter:      rst,
+		BinaryAsset:    binName,
+		ChecksumsAsset: "SHA256SUMS",
+		Companion:      &Companion{Asset: compName, Binary: comp},
+		Lifetime:       context.Background(),
+	}, "0.0.0", "curl -fsSL install.sh | bash", ttl)
+	app.restartLead = 0
+	return app
+}
+
+func TestInstallCommitsCompanionBeforeBinary(t *testing.T) {
+	payload := []byte("new-nusashell-binary")
+	compPayload := []byte("new-launcher")
+	src := releaseWithCompanion(t, "0.1.0", payload, compPayload, goodSumsBoth(payload, compPayload))
+	var order []string
+	bin := &fakeBinary{name: "binary", order: &order}
+	comp := &fakeBinary{name: "companion", order: &order}
+	rst := &fakeRestarter{mode: "service"}
+	app := newCompanionApp(t, src, bin, comp, rst)
+	app.Status(context.Background())
+
+	if _, err := app.Install(); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	final := waitDone(t, app)
+	if final.State != StateSucceeded {
+		t.Fatalf("final = %+v, want succeeded", final)
+	}
+	if !bytes.Equal(bin.installed, payload) {
+		t.Fatalf("binary installed %q, want payload", bin.installed)
+	}
+	if !bytes.Equal(comp.installed, compPayload) {
+		t.Fatalf("companion installed %q, want companion payload", comp.installed)
+	}
+	if !comp.stagings[0].committed || !bin.stagings[0].committed {
+		t.Fatal("both stagings should be committed")
+	}
+	if len(order) != 2 || order[0] != "companion" || order[1] != "binary" {
+		t.Fatalf("commit order = %v, want [companion binary]", order)
+	}
+	if final.BytesTotal != int64(len(payload)+len(compPayload)) {
+		t.Fatalf("total = %d, want both sizes", final.BytesTotal)
+	}
+}
+
+func TestInstallCompanionAssetMissing(t *testing.T) {
+	payload := []byte("new-nusashell-binary")
+	src := release(t, "0.1.0", payload, goodSums(payload)) // no companion asset in this release
+	bin := &fakeBinary{installed: []byte("running")}
+	comp := &fakeBinary{}
+	rst := &fakeRestarter{mode: "service"}
+	app := newCompanionApp(t, src, bin, comp, rst)
+	app.Status(context.Background())
+
+	app.Install()
+	final := waitDone(t, app)
+	if final.State != StateFailed || final.Phase != PhaseDownload {
+		t.Fatalf("final = %+v, want failed in download", final)
+	}
+	if len(bin.stagings) != 0 || len(comp.stagings) != 0 {
+		t.Fatalf("no staging should have opened: bin %d comp %d", len(bin.stagings), len(comp.stagings))
+	}
+	if string(bin.installed) != "running" {
+		t.Fatalf("binary touched: %q", bin.installed)
+	}
+}
+
+func TestInstallCompanionChecksumMismatch(t *testing.T) {
+	payload := []byte("new-nusashell-binary")
+	compPayload := []byte("tampered-launcher")
+	sums := goodSumsBoth(payload, []byte("expected-launcher"))
+	src := releaseWithCompanion(t, "0.1.0", payload, compPayload, sums)
+	bin := &fakeBinary{installed: []byte("running")}
+	comp := &fakeBinary{installed: []byte("running-launcher")}
+	rst := &fakeRestarter{mode: "service"}
+	app := newCompanionApp(t, src, bin, comp, rst)
+	app.Status(context.Background())
+
+	app.Install()
+	final := waitDone(t, app)
+	if final.State != StateFailed || final.Phase != PhaseVerify {
+		t.Fatalf("final = %+v, want failed in verify", final)
+	}
+	if string(bin.installed) != "running" || string(comp.installed) != "running-launcher" {
+		t.Fatal("a bad companion checksum must commit nothing")
+	}
+	for _, s := range append(append([]*fakeStaging{}, bin.stagings...), comp.stagings...) {
+		if s.committed || !s.discarded {
+			t.Fatal("every staging must be discarded, none committed")
+		}
 	}
 }

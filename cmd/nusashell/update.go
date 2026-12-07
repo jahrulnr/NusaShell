@@ -19,8 +19,10 @@ import (
 // Where the update check looks, and the one command that takes the latest
 // release by hand. The installer is the only install path, so an in-app update
 // and a fresh install place the same file.
+// var, so a test build can point it at a fake release server with -ldflags -X main.releaseAPI=...
+var releaseAPI = "https://api.github.com"
+
 const (
-	releaseAPI  = "https://api.github.com"
 	releaseRepo = "jahrulnr/NusaShell"
 	// updateTTL caps how often the release source is asked while the WebUI
 	// runs; every browser poll in between is answered from the cache.
@@ -68,6 +70,15 @@ func newUpdates(svc system.Service, lifetime context.Context, beforeRestart func
 	case "windows":
 		asset = "nusashell-windows-" + runtime.GOARCH + ".exe"
 	}
+	var companion *appupdate.Companion
+	if runtime.GOOS == "windows" {
+		if launch, err := admin.InstalledLauncherPath(); err == nil && launch != "" {
+			companion = &appupdate.Companion{
+				Asset:  "nusashellw-windows-" + runtime.GOARCH + ".exe",
+				Binary: repobinary.NewInstalled(launch),
+			}
+		}
+	}
 	source := reprelease.NewGitHub(&http.Client{}, releaseAPI, releaseRepo, "nusashell/"+version)
 	return appupdate.New(appupdate.Deps{
 		Source:         source,
@@ -77,6 +88,7 @@ func newUpdates(svc system.Service, lifetime context.Context, beforeRestart func
 		ChecksumsAsset: checksumsAsset,
 		InstallBlocked: blocked,
 		BeforeRestart:  beforeRestart,
+		Companion:      companion,
 		Lifetime:       lifetime,
 	}, version, installCommand(), updateTTL), nil
 }

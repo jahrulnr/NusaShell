@@ -64,6 +64,13 @@ func pathAdvice(dir string) string {
 // samePath compares PATH entries — case-sensitive where filesystems are.
 func samePath(a, b string) bool { return a == b }
 
+// serviceExec is the CLI itself off Windows — the launcher exists only to
+// keep consoles windowless there.
+func serviceExec(bin string) string { return bin }
+
+// launcherSource names no launcher off Windows: the service runs the CLI.
+func launcherSource(bin string) (src, dest string, err error) { return "", "", nil }
+
 // prepareBinaryInstall is a no-op where a running binary keeps its old
 // inode through a rename — only Windows needs the image freed first.
 func prepareBinaryInstall(system.Service, string, io.Writer) error {

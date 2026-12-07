@@ -1,0 +1,233 @@
+package aggregate
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+)
+
+var ticketNow = time.UnixMilli(1_800_000_000_000)
+
+func newTestTicket(t *testing.T, reporter valueobject.BoardActor) *Ticket {
+	t.Helper()
+	tk, err := NewTicket("", "p_1", "  Fix login  ", "body", "", "", reporter, ticketNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tk
+}
+
+func TestNewTicketDefaultsAndValidation(t *testing.T) {
+	tk := newTestTicket(t, valueobject.OwnerActor())
+	if !strings.HasPrefix(tk.ID(), "tk_") || tk.Title() != "Fix login" || tk.Kind() != enum.TicketKindTask || tk.Status() != enum.TicketStatusBacklog || tk.Priority() != enum.TicketPriorityMedium {
+		t.Fatalf("defaults = %+v", tk)
+	}
+	if tk.OwnerUnread() {
+		t.Fatal("owner-created ticket starts unread for the owner")
+	}
+	byThread := newTestTicket(t, valueobject.ThreadActor("c_1", "fox", ""))
+	if !byThread.OwnerUnread() {
+		t.Fatal("thread-created ticket does not start unread for the owner")
+	}
+	if _, err := NewTicket("", "p_1", "", "", "", "", valueobject.OwnerActor(), ticketNow); !errors.Is(err, ErrTicketInvalid) {
+		t.Fatalf("empty title error = %v", err)
+	}
+	if _, err := NewTicket("", "p_1", strings.Repeat("x", MaxTicketTitle+1), "", "", "", valueobject.OwnerActor(), ticketNow); !errors.Is(err, ErrTicketInvalid) {
+		t.Fatalf("long title error = %v", err)
+	}
+	if _, err := NewTicket("", "p_1", "ok", strings.Repeat("x", MaxTicketBody+1), "", "", valueobject.OwnerActor(), ticketNow); !errors.Is(err, ErrTicketInvalid) {
+		t.Fatalf("long body error = %v", err)
+	}
+}
+
+func TestApplyNormalizesLabels(t *testing.T) {
+	tk := newTestTicket(t, valueobject.OwnerActor())
+	labels := []string{"  Foo Bar ", "foo   bar", "Urgent", "", "   ", "multi word label"}
+	later := ticketNow.Add(time.Minute)
+	acts, err := tk.Apply(TicketPatch{Labels: &labels}, valueobject.OwnerActor(), later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"foo-bar", "urgent", "multi-word-label"}; !reflect.DeepEqual(tk.Labels(), want) {
+		t.Fatalf("labels = %#v, want %#v", tk.Labels(), want)
+	}
+	if len(acts) != 1 || acts[0].Kind != enum.TicketActivityLabels || acts[0].To != "foo-bar, urgent, multi-word-label" || !tk.UpdatedAt().Equal(later) {
+		t.Fatalf("label activity = %+v updatedAt=%s", acts, tk.UpdatedAt())
+	}
+	tooMany := make([]string, MaxTicketLabels+1)
+	for i := range tooMany {
+		tooMany[i] = strings.Repeat(string(rune('a'+i)), 1)
+	}
+	before := tk.Labels()
+	if _, err := tk.Apply(TicketPatch{Labels: &tooMany}, valueobject.OwnerActor(), later); !errors.Is(err, ErrTicketInvalid) {
+		t.Fatalf("too many labels error = %v", err)
+	}
+	if !reflect.DeepEqual(tk.Labels(), before) {
+		t.Fatal("invalid labels partially applied")
+	}
+}
+
+func TestApplyOnlyChangedFieldsAndNoopLeavesTime(t *testing.T) {
+	tk := newTestTicket(t, valueobject.OwnerActor())
+	later := ticketNow.Add(time.Minute)
+	title := tk.Title()
+	acts, err := tk.Apply(TicketPatch{Title: &title}, valueobject.OwnerActor(), later)
+	if err != nil || len(acts) != 0 {
+		t.Fatalf("no-op acts=%+v err=%v", acts, err)
+	}
+	if !tk.UpdatedAt().Equal(ticketNow) {
+		t.Fatalf("no-op touched updatedAt: %s", tk.UpdatedAt())
+	}
+	review := enum.TicketStatusReview
+	high := enum.TicketPriorityHigh
+	acts, err = tk.Apply(TicketPatch{Status: &review, Priority: &high}, valueobject.OwnerActor(), later)
+	if err != nil || len(acts) != 2 {
+		t.Fatalf("acts=%+v err=%v", acts, err)
+	}
+	if acts[0].Kind != enum.TicketActivityStatus || acts[0].From != "backlog" || acts[0].To != "review" || acts[1].Kind != enum.TicketActivityPriority {
+		t.Fatalf("unexpected activity fields: %+v", acts)
+	}
+}
+
+func TestInvalidPatchAppliesNothing(t *testing.T) {
+	tk := newTestTicket(t, valueobject.OwnerActor())
+	longTitle := strings.Repeat("x", MaxTicketTitle+1)
+	review := enum.TicketStatusReview
+	beforeUpdated := tk.UpdatedAt()
+	acts, err := tk.Apply(TicketPatch{Title: &longTitle, Status: &review}, valueobject.OwnerActor(), ticketNow.Add(time.Minute))
+	if !errors.Is(err, ErrTicketInvalid) || len(acts) != 0 {
+		t.Fatalf("acts=%+v err=%v", acts, err)
+	}
+	if tk.Title() != "Fix login" || tk.Status() != enum.TicketStatusBacklog || !tk.UpdatedAt().Equal(beforeUpdated) {
+		t.Fatalf("invalid patch mutated ticket: %+v", tk)
+	}
+	bogus := enum.TicketStatus("bogus")
+	if _, err := tk.Apply(TicketPatch{Status: &bogus}, valueobject.OwnerActor(), ticketNow); !errors.Is(err, ErrTicketInvalid) {
+		t.Fatalf("bogus status error = %v", err)
+	}
+}
+
+func TestApplyUnreadOnlyForNonOwnerAndAssignedActivity(t *testing.T) {
+	tk := newTestTicket(t, valueobject.OwnerActor())
+	review := enum.TicketStatusReview
+	thread := valueobject.ThreadActor("c_1", "fox", "")
+	if _, err := tk.Apply(TicketPatch{Status: &review}, valueobject.OwnerActor(), ticketNow.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if tk.OwnerUnread() {
+		t.Fatal("owner change set ownerUnread")
+	}
+	assignee := thread
+	acts, err := tk.Apply(TicketPatch{Assignee: &assignee}, thread, ticketNow.Add(2*time.Minute))
+	if err != nil || len(acts) != 1 {
+		t.Fatalf("assign acts=%+v err=%v", acts, err)
+	}
+	if !tk.OwnerUnread() {
+		t.Fatal("thread change did not set ownerUnread")
+	}
+	if acts[0].Kind != enum.TicketActivityAssigned || acts[0].From != "" || acts[0].To != "@fox" {
+		t.Fatalf("assign activity = %+v", acts[0])
+	}
+	zero := valueobject.BoardActor{}
+	acts, err = tk.Apply(TicketPatch{Assignee: &zero}, valueobject.OwnerActor(), ticketNow.Add(3*time.Minute))
+	if err != nil || len(acts) != 1 || acts[0].From != "@fox" || acts[0].To != "" || !tk.Assignee().IsZero() {
+		t.Fatalf("unassign acts=%+v ticket=%+v err=%v", acts, tk, err)
+	}
+}
+
+func TestEditedActivityFieldsAndBlockedClear(t *testing.T) {
+	tk := newTestTicket(t, valueobject.OwnerActor())
+	newTitle, newBody := "Rename", "new description"
+	blocked, reason := true, " database down "
+	acts, err := tk.Apply(TicketPatch{Title: &newTitle, Body: &newBody, Blocked: &blocked, BlockedReason: &reason}, valueobject.OwnerActor(), ticketNow.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acts) != 4 || acts[0].Field != "title" || acts[0].From != "Fix login" || acts[0].To != "Rename" || acts[1].Field != "body" || acts[1].From != "" || acts[1].To != "" {
+		t.Fatalf("edited activities = %+v", acts)
+	}
+	if !tk.Blocked() || tk.BlockedReason() != "database down" {
+		t.Fatalf("blocked state = %v %q", tk.Blocked(), tk.BlockedReason())
+	}
+	unblocked := false
+	acts, err = tk.Apply(TicketPatch{Blocked: &unblocked}, valueobject.OwnerActor(), ticketNow.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk.Blocked() || tk.BlockedReason() != "" {
+		t.Fatalf("unblock did not clear reason: %v %q", tk.Blocked(), tk.BlockedReason())
+	}
+	if len(acts) != 2 || acts[0].Field != "blocked" || acts[1].Field != "blockedReason" {
+		t.Fatalf("unblock activities = %+v", acts)
+	}
+}
+
+func TestArchivedRefusesApplyAndRestore(t *testing.T) {
+	tk := newTestTicket(t, valueobject.OwnerActor())
+	act, changed := tk.Archive(valueobject.OwnerActor(), ticketNow.Add(time.Minute))
+	if !changed || act.Kind != enum.TicketActivityArchived || !tk.Archived() {
+		t.Fatalf("archive = %+v changed=%v ticket=%+v", act, changed, tk)
+	}
+	if _, changed := tk.Archive(valueobject.OwnerActor(), ticketNow.Add(2*time.Minute)); changed {
+		t.Fatal("second archive reported a change")
+	}
+	title := "new"
+	if _, err := tk.Apply(TicketPatch{Title: &title}, valueobject.OwnerActor(), ticketNow.Add(3*time.Minute)); !errors.Is(err, ErrTicketArchived) {
+		t.Fatalf("archived apply error = %v", err)
+	}
+	act, changed = tk.Restore(valueobject.OwnerActor(), ticketNow.Add(4*time.Minute))
+	if !changed || act.Kind != enum.TicketActivityRestored || tk.Archived() {
+		t.Fatalf("restore = %+v changed=%v ticket=%+v", act, changed, tk)
+	}
+}
+
+func TestNoteCommentAndWakeTargets(t *testing.T) {
+	threadA := valueobject.ThreadActor("c_a", "fox", "")
+	tk := newTestTicket(t, threadA)
+	before := tk.UpdatedAt()
+	tk.MarkSeenByOwner()
+	if tk.OwnerUnread() || !tk.UpdatedAt().Equal(before) {
+		t.Fatal("MarkSeenByOwner did more than clear unread")
+	}
+	act := tk.NoteComment(threadA, ticketNow.Add(time.Minute))
+	if act.Kind != enum.TicketActivityCommented || act.Actor != threadA || !tk.OwnerUnread() || !tk.UpdatedAt().Equal(ticketNow.Add(time.Minute)) {
+		t.Fatalf("comment activity = %+v ticket=%+v", act, tk)
+	}
+	watchers := []string{"c_a", "c_b", "c_a", "c_c", ""}
+	if got, want := tk.WakeTargets(watchers, threadA), []string{"c_b", "c_c"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("wake targets by actor = %v, want %v", got, want)
+	}
+	if got, want := tk.WakeTargets(watchers, valueobject.OwnerActor()), []string{"c_a", "c_b", "c_c"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("wake targets by owner = %v, want %v", got, want)
+	}
+}
+
+func TestApplyAssigneeIdentityIgnoresDisplaySnapshot(t *testing.T) {
+	now := time.Now()
+	reporter := valueobject.OwnerActor()
+	ticket, err := NewTicket("", "p_1", "x", "", "", "", reporter, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := valueobject.ThreadActor("c_1", "fox", "Fox")
+	acts, err := ticket.Apply(TicketPatch{Assignee: &first}, reporter, now)
+	if err != nil || len(acts) != 1 {
+		t.Fatalf("initial assign acts=%v err=%v", acts, err)
+	}
+	renamed := valueobject.ThreadActor("c_1", "", "Fox renamed")
+	acts, err = ticket.Apply(TicketPatch{Assignee: &renamed}, reporter, now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acts) != 0 {
+		t.Fatalf("same thread id with a new display snapshot produced %+v", acts)
+	}
+	if !ticket.UpdatedAt().Equal(now) {
+		t.Fatal("display-only assignee difference touched updatedAt")
+	}
+}

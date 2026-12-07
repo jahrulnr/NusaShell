@@ -68,6 +68,9 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { eng.conversations.Shutdown(t.Context()); eng.logger.Close() })
+	if eng.boardRepo == nil || eng.boardFiles == nil {
+		t.Fatal("compose did not wire the board repository and file store")
+	}
 	schemas, err := eng.conversations.ToolSchemas(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)

@@ -10,6 +10,7 @@ const (
 	TurnOriginChannel      TurnOriginKind = "channel"
 	TurnOriginAutomation   TurnOriginKind = "automation"
 	TurnOriginConversation TurnOriginKind = "conversation"
+	TurnOriginBoard        TurnOriginKind = "board"
 	// TurnOriginCompletion is a turn the server started so a room reads a
 	// background completion. It carries no owner message behind it.
 	TurnOriginCompletion TurnOriginKind = "completion"
@@ -23,7 +24,7 @@ func (k TurnOriginKind) String() string { return string(k) }
 
 func ParseTurnOriginKind(v string) (TurnOriginKind, bool) {
 	switch k := TurnOriginKind(v); k {
-	case TurnOriginWeb, TurnOriginChannel, TurnOriginAutomation, TurnOriginConversation, TurnOriginCompletion, TurnOriginEvent:
+	case TurnOriginWeb, TurnOriginChannel, TurnOriginAutomation, TurnOriginConversation, TurnOriginBoard, TurnOriginCompletion, TurnOriginEvent:
 		return k, true
 	}
 	return "", false

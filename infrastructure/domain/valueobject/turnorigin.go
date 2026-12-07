@@ -25,7 +25,7 @@ func (o TurnOrigin) Normalized() (TurnOrigin, bool) {
 	}
 	o.Name = strings.TrimSpace(o.Name)
 	switch o.Kind {
-	case enum.TurnOriginWeb, enum.TurnOriginConversation, enum.TurnOriginCompletion:
+	case enum.TurnOriginWeb, enum.TurnOriginConversation, enum.TurnOriginBoard, enum.TurnOriginCompletion:
 		o.Name = ""
 	case enum.TurnOriginChannel, enum.TurnOriginAutomation, enum.TurnOriginEvent:
 	}
@@ -53,6 +53,8 @@ func (o TurnOrigin) Description() string {
 		return "automation " + strconv.Quote(o.Name)
 	case enum.TurnOriginConversation:
 		return "another NusaShell thread"
+	case enum.TurnOriginBoard:
+		return "the project board"
 	case enum.TurnOriginCompletion:
 		return "a background completion"
 	case enum.TurnOriginEvent:

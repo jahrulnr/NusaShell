@@ -1,0 +1,144 @@
+// The board data layer's pure mappings — filter state to query params,
+// presets to status groups — and a render of the pane's list rows and empty
+// state through the DOM harness.
+import { installDOM, doc } from './dom.mjs';
+installDOM();
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mockApi, sleep } from './env.mjs';
+import { filterQuery, defaultFilters, statusGroups, activeFilterChips, onBoardChanged, boardChanged } from '../lib/board.js';
+
+test('filterQuery omits every default', () => {
+  assert.deepEqual(filterQuery(defaultFilters()), { status: 'backlog,todo,in_progress,review' });
+});
+
+test('the open preset expands to its working statuses; all sends no constraint', () => {
+  assert.equal(statusGroups.open.join(','), 'backlog,todo,in_progress,review');
+  assert.deepEqual(filterQuery({ ...defaultFilters(), preset: 'all' }), {});
+  assert.deepEqual(filterQuery({ ...defaultFilters(), preset: 'done' }), { status: 'done' });
+});
+
+test('the archived preset flips the archived flag, not a status', () => {
+  assert.deepEqual(filterQuery({ ...defaultFilters(), preset: 'archived' }), { archived: '1' });
+});
+
+test('an explicit status multi-select overrides the preset', () => {
+  const f = { ...defaultFilters(), preset: 'archived', status: ['todo', 'review'] };
+  assert.equal(filterQuery(f).status, 'todo,review');
+  assert.equal(filterQuery(f).archived, undefined);
+});
+
+test('non-default narrowings serialize and defaults stay out', () => {
+  const f = {
+    ...defaultFilters(), q: '  needle  ', kind: ['bug'], priority: ['high', 'urgent'],
+    assignee: 'owner', label: ' infra ', unread: true, sort: 'priority',
+  };
+  assert.deepEqual(filterQuery(f), {
+    q: 'needle', status: 'backlog,todo,in_progress,review', kind: 'bug',
+    priority: 'high,urgent', assignee: 'owner', label: 'infra', unread: '1', sort: 'priority',
+  });
+  assert.equal(filterQuery({ ...defaultFilters(), sort: 'updated' }).sort, undefined);
+});
+
+test('activeFilterChips names each narrowing and skips defaults', () => {
+  assert.deepEqual(activeFilterChips(defaultFilters()), []);
+  const chips = activeFilterChips({
+    ...defaultFilters(), status: ['todo'], kind: ['bug'], assignee: 'owner', label: 'x', unread: true, sort: 'created',
+  });
+  assert.equal(chips.length, 6);
+  assert.deepEqual(chips.map((c) => c.key), ['status', 'kind', 'assignee', 'label', 'unread', 'sort']);
+});
+
+test('boardChanged fans out to subscribers and tolerates one failing', () => {
+  const seen = [];
+  const off1 = onBoardChanged((p) => seen.push(['a', p.projectId]));
+  const off2 = onBoardChanged(() => { throw new Error('broken pane'); });
+  const off3 = onBoardChanged((p) => seen.push(['b', p.projectId]));
+  boardChanged({ projectId: 'p1', ticketId: 't1' });
+  assert.deepEqual(seen, [['a', 'p1'], ['b', 'p1']]);
+  off1(); off2(); off3();
+  boardChanged({ projectId: 'p2' });
+  assert.equal(seen.length, 2, 'unsubscribed panes hear nothing');
+  boardChanged(null);
+  boardChanged({});
+});
+
+// ---------- the pane's render ----------
+
+const { html, render } = await import('/vendor/preact/htm-preact.mjs');
+const { state } = await import('../lib/store.js');
+const { BoardPane } = await import('../components/board.js');
+
+const ticket = (over = {}) => ({
+  id: 'tk_1', number: 1, ref: '#1', title: 'Fix the login redirect', kind: 'bug', status: 'in_progress',
+  priority: 'high', labels: ['auth', 'web', 'extra'], blocked: false, archived: false, ownerUnread: true,
+  assignee: null, reporter: { kind: 'owner', name: 'owner' },
+  createdAt: new Date(Date.now() - 3600e3).toISOString(), updatedAt: new Date(Date.now() - 60e3).toISOString(),
+  ...over,
+});
+
+function mount(projectId = 'p1') {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BoardPane} projectId=${projectId} room=${{ id: 'c1', info: { projectId } }} />`, host);
+  return host;
+}
+
+test('the list renders rows with kind, ref, title, priority, and the second line', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets': { tickets: [ticket()], total: 1, counts: { live: 1, archived: 0, unread: 1, byStatus: { in_progress: 1 } } },
+    'GET /api/projects/p1/conversations': [],
+  });
+  state.projectThreads = { p1: [] };
+  const host = mount();
+  await sleep(20);
+  const text = host.textContent;
+  assert.ok(text.includes('Fix the login redirect'), 'row title renders');
+  assert.ok(text.includes('#1'), 'row ref renders');
+  assert.ok(text.includes('High'), 'high priority marker renders');
+  assert.ok(text.includes('Unassigned'), 'assignee fallback renders');
+  assert.ok(text.includes('In progress'), 'status pill renders');
+  assert.ok(text.includes('auth'), 'a label renders');
+  assert.ok(text.includes('+1'), 'extra labels collapse');
+  assert.ok(host.querySelector('[data-ticket-row]'), 'rows are focusable buttons');
+  host.remove();
+});
+
+test('an empty board invites the first ticket', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets': { tickets: [], total: 0, counts: { live: 0, archived: 0, unread: 0, byStatus: {} } },
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mount();
+  await sleep(20);
+  assert.ok(host.textContent.includes('No tickets yet'), 'empty state renders');
+  host.remove();
+});
+
+test('a filtered empty result offers to clear the filters', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets': { tickets: [], total: 0, counts: { live: 3, archived: 0, unread: 0, byStatus: { todo: 3 } } },
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mount();
+  await sleep(20);
+  // The default open preset matches nothing here only when counts disagree;
+  // the list is empty either way, but the "no match" copy needs a narrowing —
+  // the done preset is one.
+  const done = [...host.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Done'));
+  assert.ok(done, 'the Done preset renders');
+  done.click();
+  await sleep(20);
+  assert.ok(host.textContent.includes('No tickets match these filters'), 'no-match copy renders');
+  host.remove();
+});
+
+test('without a project the pane explains itself', async () => {
+  mockApi({});
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BoardPane} projectId=${''} room=${{ id: 'c1', info: {} }} />`, host);
+  await sleep(5);
+  assert.ok(host.textContent.includes('The board belongs to projects'), 'not-available state renders');
+  host.remove();
+});

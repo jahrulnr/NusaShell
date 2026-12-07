@@ -13,6 +13,7 @@ package http
 
 import (
 	"context"
+	httpboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/board"
 	httpboss "github.com/jahrulnr/nusashell/infrastructure/delivery/http/boss"
 	httpfusion "github.com/jahrulnr/nusashell/infrastructure/delivery/http/fusion"
 	httppersona "github.com/jahrulnr/nusashell/infrastructure/delivery/http/persona"
@@ -74,6 +75,9 @@ type Deps struct {
 	PlanUsage httpplanusage.Service
 	// Projects manages projects; nil leaves the routes unregistered.
 	Projects project.Service
+	// Board serves project tickets; it also needs the project repository for
+	// existence checks. Nil leaves the routes unregistered.
+	Board httpboard.Deps
 	// Memories lets the owner review and edit memory; nil leaves the
 	// routes unregistered.
 	Memories httpmemory.Service
@@ -204,6 +208,7 @@ func NewHandler(d Deps) *gin.Engine {
 	agent.Register(api, d.Agents)
 	httpplanusage.Register(api, d.PlanUsage)
 	project.Register(api, d.Projects)
+	httpboard.Register(api, d.Board)
 	httpmemory.Register(api, d.Memories)
 	httpskill.Register(api, d.Skills)
 	httpwebsearch.Register(api, d.WebSearch)

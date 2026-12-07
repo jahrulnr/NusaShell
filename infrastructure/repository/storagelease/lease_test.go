@@ -20,6 +20,24 @@ func testOptions(role Role) Options {
 
 func certifiedTempDir(t *testing.T) string {
 	t.Helper()
+	if forced := os.Getenv("NUSASHELL_LEASE_TEST_DIR"); forced != "" {
+		dir, err := os.MkdirTemp(forced, "storagelease-test-")
+		if err != nil {
+			t.Fatalf("NUSASHELL_LEASE_TEST_DIR %q: cannot create temp dir: %v", forced, err)
+		}
+		fs, err := filesystemType(dir)
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			t.Fatalf("NUSASHELL_LEASE_TEST_DIR %q: cannot identify filesystem: %v", forced, err)
+		}
+		t.Logf("lease test dir %s on filesystem %q (forced by NUSASHELL_LEASE_TEST_DIR)", dir, fs)
+		if !certifiedFilesystem(fs) {
+			_ = os.RemoveAll(dir)
+			t.Fatalf("NUSASHELL_LEASE_TEST_DIR %q is on filesystem %q, which is not certified — the override must point at the storage under test", forced, fs)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		return dir
+	}
 	candidates := []string{os.TempDir(), "/var/tmp"}
 	if home, err := os.UserHomeDir(); err == nil {
 		candidates = append(candidates, home)
@@ -31,6 +49,7 @@ func certifiedTempDir(t *testing.T) string {
 		}
 		fs, err := filesystemType(dir)
 		if err == nil && certifiedFilesystem(fs) {
+			t.Logf("lease test dir %s on filesystem %q", dir, fs)
 			t.Cleanup(func() { _ = os.RemoveAll(dir) })
 			return dir
 		}

@@ -51,7 +51,7 @@ var offlineCap = 10 * time.Minute
 // step — after the last tool result persisted, before the next
 // provider call — so injected text never bisects a tool-call/result
 // pair or interleaves with a streaming reply.
-func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, prov *aggregate.Provider, model entity.Model, svc dservice.TextModelService, onEvent event.TurnEventHandler, steers *SteeringInput, origin valueobject.TurnOrigin) error {
+func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, prov *aggregate.Provider, model entity.Model, svc dservice.TextModelService, onEvent event.TurnEventHandler, steers *SteeringInput, origin valueobject.TurnOrigin) (err error) {
 	// Hand-built Deps may carry a zero or invalid config — normalize
 	// clamps and tag defaults fill it.
 	ccfg := d.Config
@@ -126,6 +126,10 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// The dedup inside appendWorkspaceContext makes this a fast path:
 	// an unchanged pin also skips the append there.
 	pinnedID := ""
+	if err := d.startOutcome(ctx, conv); err != nil {
+		return err
+	}
+	defer func() { d.settleOutcome(ctx, conv, err) }()
 	for step := 0; step < ccfg.MaxTurnStep; step++ {
 		if err := ctx.Err(); err != nil {
 			return apperror.New(408, "turn canceled", err)
@@ -492,6 +496,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// speculative work — they must commit even though the turn
 			// ctx just died; a ctx-honoring store would drop them.
 			persistCtx = context.WithoutCancel(ctx)
+		} else if conv.Last().FinishReason() == enum.FinishReasonToolCalls {
+			// The model asked for tools, so the turn goes on: it has no
+			// outcome yet, and a process that dies running them must not
+			// leave this step reading as a finished turn.
+			conv.SetTerminal("running")
 		} else {
 			conv.SetTerminal("completed")
 		}
@@ -555,6 +564,32 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		}
 	}
 	return nil
+}
+
+// startOutcome stores running before a turn's first step. Until the turn
+// records its outcome, the previous turn's word would describe this one —
+// a completed there makes a turn the process died under read idle.
+// running read with no live turn is interrupted (appconversation.Lifecycle).
+// Only the outcome is written: the binding or selection the turn is trying
+// commits when the turn does.
+func (d Deps) startOutcome(ctx context.Context, conv *aggregate.Conversation) error {
+	conv.SetTerminal("running")
+	return d.Convs.SaveOutcome(ctx, conv)
+}
+
+// settleOutcome gives a turn that returned an error without recording an
+// outcome one: interrupted for a stop, a restart, or a caller that left,
+// failed for anything else. A turn that recorded its own keeps it.
+func (d Deps) settleOutcome(ctx context.Context, conv *aggregate.Conversation, err error) {
+	if err == nil || conv.Terminal() != "running" {
+		return
+	}
+	if interruptedTurn(err) || ctx.Err() != nil {
+		conv.SetTerminal("interrupted")
+	} else {
+		failConversation(conv, err)
+	}
+	_ = d.Convs.SaveOutcome(context.WithoutCancel(ctx), conv)
 }
 
 // failConversation stores a failed turn outcome beside its terminal word.

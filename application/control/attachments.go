@@ -41,7 +41,7 @@ const (
 // A relative path resolves inside the sender's workspace. Anything that is not
 // a regular file, or is over the wire cap for its modality, is refused with the
 // reason.
-func (a *App) relayAttachments(ctx context.Context, target drepo.ConversationInfo, paths []string) (attachments []valueobject.Attachment, created []string, err error) {
+func (a *App) relayAttachments(ctx context.Context, self string, target drepo.ConversationInfo, paths []string) (attachments []valueobject.Attachment, created []string, err error) {
 	if len(paths) == 0 {
 		return nil, nil, nil
 	}
@@ -69,7 +69,7 @@ func (a *App) relayAttachments(ctx context.Context, target drepo.ConversationInf
 			out = append(out, att)
 			continue
 		}
-		abs, err := a.senderPath(ctx, spec)
+		abs, err := a.senderPath(ctx, self, spec)
 		if err != nil {
 			return nil, created, err
 		}
@@ -159,11 +159,20 @@ func (a *App) localTarget(ctx context.Context, convID string) bool {
 
 // senderPath resolves what the sender typed into an absolute path: a relative
 // path lives in the sender's workspace, and a file:// URI is the same path
-// spelled the way stored attachments are.
-func (a *App) senderPath(ctx context.Context, spec string) (string, error) {
+// spelled the way stored attachments are. The workspace is the turn's when one
+// is running; a call outside a turn — an agent's own MCP call — resolves
+// against the sender thread's workspace, the same directory its turns run in.
+func (a *App) senderPath(ctx context.Context, self, spec string) (string, error) {
 	path := strings.TrimPrefix(spec, "file://")
 	if !filepath.IsAbs(path) {
 		root := service.WorkspaceDir(ctx)
+		if root == "" && self != "" {
+			dir, err := a.rooms.Workspace(ctx, self)
+			if err != nil {
+				return "", err
+			}
+			root = dir
+		}
 		if root == "" {
 			return "", apperror.New(400, "relative attachment "+spec+" needs a workspace to resolve in", nil)
 		}

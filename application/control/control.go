@@ -40,6 +40,10 @@ type Rooms interface {
 	// only means something to a local target, so the attachment form depends
 	// on it.
 	Environment(ctx context.Context, convID string) (enum.Environment, error)
+	// Workspace is the working directory the room's turns resolve to; a
+	// sender's relative attachment resolves there when the call carries no
+	// turn workspace of its own. "" means the room has none.
+	Workspace(ctx context.Context, convID string) (string, error)
 }
 
 // Turns runs and cancels turns; the hub, so the web sees them live.
@@ -575,7 +579,7 @@ func (a *App) Send(ctx context.Context, self string, in SendInput) (result map[s
 	if n := len(a.rooms.PendingApprovals(info.ID)); n > 0 {
 		return nil, apperror.New(409, "that thread is waiting on a permission answer from the owner", nil)
 	}
-	attachments, copies, err := a.relayAttachments(ctx, info, in.Attachments)
+	attachments, copies, err := a.relayAttachments(ctx, self, info, in.Attachments)
 	if err != nil {
 		// A refusal halfway through the list must not leave the copies it
 		// already stored behind.

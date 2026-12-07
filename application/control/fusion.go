@@ -498,7 +498,8 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 		switch info.Terminal {
 		case "failed":
 			status = "failed"
-		case "interrupted":
+		case "interrupted", "running":
+			// running with the turn over: the process died under it.
 			status = "stopped"
 		}
 		out["status"] = status

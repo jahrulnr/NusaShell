@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"time"
 
@@ -71,6 +72,27 @@ func (r *ConversationRepository) Save(ctx context.Context, conv *aggregate.Conve
 	return r.writeMeta(conv.ID(), m)
 }
 
+// SaveOutcome rewrites the stored terminal and failure of an existing room.
+func (r *ConversationRepository) SaveOutcome(ctx context.Context, conv *aggregate.Conversation) error {
+	if err := validID(conv.ID()); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	unlock, err := r.lockStore()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	m, err := r.readMeta(conv.ID())
+	if err != nil {
+		return err
+	}
+	outcome := metaFor(conv)
+	m.Terminal, m.Failure = outcome.Terminal, outcome.Failure
+	return r.writeMeta(conv.ID(), m)
+}
+
 // assignLabel gives a fresh room its handle or refuses one another room owns.
 // Callers hold r.mu and the store lock, so the set read here cannot change
 // before the record that claims a label is written.
@@ -87,7 +109,7 @@ func (r *ConversationRepository) assignLabel(conv *aggregate.Conversation, m *me
 		for label := range used {
 			labels[label] = true
 		}
-		label := valueobject.PickLabel(labels)
+		label := valueobject.PickLabel(labels, rand.IntN)
 		if err := conv.SetLabel(label); err != nil {
 			return err
 		}

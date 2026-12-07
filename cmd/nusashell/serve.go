@@ -26,6 +26,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	appautomation "github.com/jahrulnr/nusashell/application/automation"
+	appboard "github.com/jahrulnr/nusashell/application/board"
 	appbrowser "github.com/jahrulnr/nusashell/application/browser"
 	appchannel "github.com/jahrulnr/nusashell/application/channel"
 	appcontrol "github.com/jahrulnr/nusashell/application/control"
@@ -39,6 +40,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
 	httpdelivery "github.com/jahrulnr/nusashell/infrastructure/delivery/http"
+	httpboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/board"
 	httpmcp "github.com/jahrulnr/nusashell/infrastructure/delivery/http/mcp"
 	deliverymcp "github.com/jahrulnr/nusashell/infrastructure/delivery/mcp"
 	wsdelivery "github.com/jahrulnr/nusashell/infrastructure/delivery/websocket"
@@ -422,6 +424,41 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	browsers.UseHistory(repobrowserhistory.New(eng.db))
 	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo)
 	control.UseFusions(eng.fusionRepo, eng.conversations)
+	// The board needs the control app as its waker, so it is built here, and
+	// everything that calls it is registered only once it exists: a hook or
+	// goroutine registered earlier would read a nil board.
+	boardApp := appboard.New(eng.boardRepo, eng.conversations, eng.boardFiles, control, appboard.Options{Log: slog.Default()})
+	boardApp.OnChange(hub.BoardChanged)
+	defer boardApp.Close()
+	eng.conversations.OnDeleted(func(convID string) {
+		if err := boardApp.ForgetThread(context.Background(), convID); err != nil {
+			slog.Warn("could not drop a deleted thread's board watches", "conversation", convID, "err", err)
+		}
+	})
+	// A deleted project's board is hidden, not purged, since deleting a
+	// project can be undone; it is purged 30 days later, at start and daily.
+	eng.projects.OnDeleted(func(ctx context.Context, projectID string) {
+		if err := boardApp.ProjectDeleted(context.WithoutCancel(ctx), projectID); err != nil {
+			slog.Warn("could not mark a deleted project's board", "project", projectID, "err", err)
+		}
+	})
+	eng.projects.OnRestored(func(ctx context.Context, projectID string) {
+		if err := boardApp.ProjectRestored(context.WithoutCancel(ctx), projectID); err != nil {
+			slog.Warn("could not restore a project's board", "project", projectID, "err", err)
+		}
+	})
+	go func() {
+		for {
+			if err := boardApp.PurgeDeletedProjects(ctx, 30*24*time.Hour); err != nil {
+				slog.Warn("could not purge deleted project boards", "err", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(24 * time.Hour):
+			}
+		}
+	}()
 	hub.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, err error) { control.TurnEnded(convID, err) })
 	// A tool that quotes a time writes it in this machine's zone: the owner
 	// reads the report where the server runs, not in UTC.
@@ -435,7 +472,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			return 0, errors.New("NusaBoss is not ready")
 		}
 		return boss.NotifyOwner(ctx, convID, text, urgent)
-	}, chatLoc), deliverymcp.Fusion(control)}
+	}, chatLoc), deliverymcp.Board(boardApp, control.ReadAttachment), deliverymcp.Fusion(control)}
 	mcpPool := toolmcp.NewPool()
 	closeMCPPool := sync.OnceFunc(func() { mcpPool.Close() })
 	defer closeMCPPool()
@@ -447,7 +484,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			serverNames = append(serverNames, cat.Name)
 		}
 		prefix := ""
-		if cat.Name == "conversation" || cat.Name == "memory" || cat.Name == "chat" {
+		if cat.Name == "conversation" || cat.Name == "memory" || cat.Name == "chat" || cat.Name == "board" {
 			prefix = cat.Name + "_"
 		}
 		tools, err := toolmcp.Tools(ctx, toolmcp.Server{Name: cat.Name, Prefix: prefix,
@@ -669,6 +706,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Agents:             eng.agents,
 		Auth:               eng.auth,
 		Projects:           eng.projects,
+		Board:              httpboard.Deps{Board: boardApp, Projects: eng.projectRepo},
 		Memories:           eng.memory,
 		WebSearch:          eng.webSearch,
 		Media:              eng.media,
@@ -714,7 +752,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// server.bind.
 	ln, err := net.Listen("tcp", listenAuthority)
 	if err != nil {
-		if errors.Is(err, syscall.EADDRINUSE) {
+		if addrInUse(err) {
 			// A port already held by a healthy NusaShell answers --open
 			// with a browser tab instead of an error — the user asked for
 			// the UI, and it already runs.

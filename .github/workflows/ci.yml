@@ -219,10 +219,16 @@ jobs:
           # regex-only build (build-lean stays a local choice).
           tags="$(make -s tags)"
           CGO_ENABLED=0 go build -trimpath -tags "$tags" -ldflags "-X main.version=${VERSION}" -o "$out" ./cmd/nusashell
+          # The windowless service launcher ships beside the Windows CLI.
+          if [ "$GOOS" = windows ]; then
+            CGO_ENABLED=0 go build -trimpath -ldflags "-H=windowsgui" -o "dist/nusashellw-${GOOS}-${GOARCH}.exe" ./cmd/nusashellw
+          fi
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: nusashell-${{ matrix.os }}-${{ matrix.arch }}
-          path: dist/nusashell-${{ matrix.os }}-${{ matrix.arch }}*
+          path: |
+            dist/nusashell-${{ matrix.os }}-${{ matrix.arch }}*
+            dist/nusashellw-${{ matrix.os }}-${{ matrix.arch }}*
           if-no-files-found: error
 
   stage-release:
@@ -253,7 +259,7 @@ jobs:
         working-directory: dist
         run: |
           set -euo pipefail
-          sha256sum nusashell-* > SHA256SUMS
+          sha256sum nusashell-* nusashellw-* > SHA256SUMS
           # Titled by product and version. The notes are the tag message minus its
           # "## [x.y.z] - date" heading, which the title already names.
           git tag -l --format='%(contents)' "$VERSION" | sed '1{/^## \[/d}' | sed '/./,$!d' > notes.md
@@ -267,7 +273,7 @@ jobs:
           else
             gh release create "$VERSION" --draft --verify-tag --title "$title" --notes-file notes.md
           fi
-          gh release upload "$VERSION" nusashell-* SHA256SUMS --clobber
+          gh release upload "$VERSION" nusashell-* nusashellw-* SHA256SUMS --clobber
 
   wiki:
     name: Deploy wiki

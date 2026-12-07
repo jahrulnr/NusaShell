@@ -54,7 +54,7 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 	// such a line too once the room exists; a room the send itself opens gets
 	// its first line from the job, with the room.
 	recorded := opts.Relay != nil || opts.Event != nil || opts.Handoff != nil
-	if origin, _ := opts.Origin.Normalized(); !recorded && origin.Kind == enum.TurnOriginConversation {
+	if origin, _ := opts.Origin.Normalized(); !recorded && (origin.Kind == enum.TurnOriginConversation) {
 		_, err := app.depsSnapshot().Convs.Info(ctx, convID)
 		recorded = err == nil
 	}

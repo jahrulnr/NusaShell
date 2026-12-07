@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"sync"
 	"time"
@@ -127,8 +128,19 @@ type Deps struct {
 	// instead — the manager's stop runs the same barrier — so the hook is
 	// not called there.
 	BeforeRestart func(ctx context.Context) error
+	// Companion is the second executable each release ships beside the
+	// binary on this platform — on Windows, nusashellw.exe, the launcher
+	// the service runs. It is downloaded and verified with the binary and
+	// committed just before it. Nil where the platform has none.
+	Companion *Companion
 	// Lifetime bounds background work; cancelling it stops an install.
 	Lifetime context.Context
+}
+
+// Companion pairs a release asset with the installed file it replaces.
+type Companion struct {
+	Asset  string
+	Binary drepo.InstalledBinary
 }
 
 // App answers update queries from one cached release lookup and runs at most
@@ -321,25 +333,62 @@ func (a *App) run(rel valueobject.Release) {
 		a.fail(PhaseDownload, fmt.Errorf("release %s has no %s file", version, a.deps.ChecksumsAsset))
 		return
 	}
+	var comp valueobject.Asset
+	if a.deps.Companion != nil {
+		comp, ok = rel.Asset(a.deps.Companion.Asset)
+		if !ok {
+			a.fail(PhaseDownload, fmt.Errorf("release %s has no %s file", version, a.deps.Companion.Asset))
+			return
+		}
+	}
 
 	staged, err := a.deps.Binary.Stage()
 	if err != nil {
 		a.fail(PhaseDownload, err)
 		return
 	}
-	a.setTotal(bin.Size())
+	var compStaged drepo.BinaryStaging
+	// discardBoth drops every staging still open; a nil staging is a no-op.
+	discardBoth := func() {
+		_ = staged.Discard()
+		if compStaged != nil {
+			_ = compStaged.Discard()
+		}
+	}
+	if a.deps.Companion != nil {
+		compStaged, err = a.deps.Companion.Binary.Stage()
+		if err != nil {
+			_ = staged.Discard()
+			a.fail(PhaseDownload, err)
+			return
+		}
+	}
+	total := bin.Size()
+	if a.deps.Companion != nil {
+		total += comp.Size()
+	}
+	a.setTotal(total)
 	digest := sha256.New()
 	counted := &byteCounter{a: a}
 	if _, err := a.deps.Source.Fetch(ctx, bin.URL(), io.MultiWriter(staged, digest, counted), maxBinary); err != nil {
-		_ = staged.Discard()
+		discardBoth()
 		a.fail(PhaseDownload, err)
 		return
+	}
+	var compDigest hash.Hash
+	if a.deps.Companion != nil {
+		compDigest = sha256.New()
+		if _, err := a.deps.Source.Fetch(ctx, comp.URL(), io.MultiWriter(compStaged, compDigest, counted), maxBinary); err != nil {
+			discardBoth()
+			a.fail(PhaseDownload, err)
+			return
+		}
 	}
 
 	a.setPhase(PhaseVerify)
 	var listing bytes.Buffer
 	if _, err := a.deps.Source.Fetch(ctx, sums.URL(), &listing, maxChecksums); err != nil {
-		_ = staged.Discard()
+		discardBoth()
 		a.fail(PhaseVerify, err)
 		return
 	}
@@ -347,13 +396,25 @@ func (a *App) run(rel valueobject.Release) {
 	if err == nil {
 		err = checks.Verify(bin.Name(), hex.EncodeToString(digest.Sum(nil)))
 	}
+	if err == nil && a.deps.Companion != nil {
+		err = checks.Verify(comp.Name(), hex.EncodeToString(compDigest.Sum(nil)))
+	}
 	if err != nil {
-		_ = staged.Discard()
+		discardBoth()
 		a.fail(PhaseVerify, err)
 		return
 	}
 
 	a.setPhase(PhaseInstall)
+	if a.deps.Companion != nil {
+		// The launcher does not depend on the CLI's version, so a new
+		// launcher with the old CLI still runs.
+		if err := compStaged.Commit(); err != nil {
+			_ = staged.Discard()
+			a.fail(PhaseInstall, err)
+			return
+		}
+	}
 	if err := staged.Commit(); err != nil {
 		a.fail(PhaseInstall, err)
 		return

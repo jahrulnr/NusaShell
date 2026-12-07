@@ -7,9 +7,10 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
-// SystemEvent is the provenance of a message the harness wrote into the
-// resident assistant's room: a heartbeat tick or an operational event from a
-// monitoring source. Like a relay, it rides the message as its own record —
+// SystemEvent is the provenance of a message the harness wrote into a room:
+// a heartbeat tick or an operational event in the resident assistant's room,
+// or a project-board wake in a thread that watches a ticket. Like a relay,
+// it rides the message as its own record —
 // never as text inside the body — so a surface draws its card from data and
 // the head a model reads is rendered at request time.
 type SystemEvent struct {
@@ -26,6 +27,10 @@ type SystemEvent struct {
 
 // EventSourceHeartbeat is the source of a scheduled heartbeat tick.
 const EventSourceHeartbeat = "heartbeat"
+
+// EventSourceBoard is the source of a project-board wake in a thread that
+// watches a ticket.
+const EventSourceBoard = "board"
 
 // QuietReply is the whole reply the resident assistant gives when a heartbeat
 // or event leaves nothing for the owner. Surfaces hide it and deliver it

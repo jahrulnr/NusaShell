@@ -20,7 +20,7 @@ func filesystemType(path string) (string, error) {
 
 func certifiedFilesystem(fs string) bool {
 	switch fs {
-	case "ext4", "xfs", "btrfs":
+	case "ext4", "xfs", "btrfs", "f2fs":
 		return true
 	default:
 		return false

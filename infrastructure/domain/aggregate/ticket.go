@@ -1,0 +1,355 @@
+package aggregate
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+)
+
+var (
+	// ErrTicketNotFound reports a ticket id or number without a ticket.
+	ErrTicketNotFound = errors.New("ticket not found")
+	// ErrTicketInvalid is the identity of every ticket field validation failure.
+	ErrTicketInvalid = errors.New("ticket invalid")
+	// ErrTicketArchived rejects changes to an archived ticket.
+	ErrTicketArchived = errors.New("ticket is archived")
+)
+
+const (
+	// MaxTicketTitle bounds a title in runes: it is a line every surface shows.
+	MaxTicketTitle = 200
+	// MaxTicketBody bounds a body in bytes.
+	MaxTicketBody = 65536
+	// MaxTicketLabels bounds how many labels one ticket carries.
+	MaxTicketLabels = 10
+	// MaxTicketLabel bounds one label in runes.
+	MaxTicketLabel = 32
+)
+
+// Ticket is one board ticket in a project. The number is the human reference
+// inside that project; the id is the durable global one.
+type Ticket struct {
+	id            string
+	projectID     string
+	number        int
+	title         string
+	body          string
+	kind          enum.TicketKind
+	status        enum.TicketStatus
+	priority      enum.TicketPriority
+	labels        []string
+	assignee      valueobject.BoardActor // zero = unassigned
+	reporter      valueobject.BoardActor
+	blocked       bool
+	blockedReason string
+	ownerUnread   bool
+	archivedAt    time.Time
+	createdAt     time.Time
+	updatedAt     time.Time
+}
+
+// NewTicket builds a live ticket. An empty id mints one; empty kind and
+// priority take their defaults (task and medium). The repository assigns
+// Number when it stores the ticket.
+func NewTicket(id, projectID, title, body string, kind enum.TicketKind, priority enum.TicketPriority, reporter valueobject.BoardActor, now time.Time) (*Ticket, error) {
+	vo, err := valueobject.NewID("tk", id)
+	if err != nil {
+		return nil, err
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, fmt.Errorf("%w: project id is required", ErrTicketInvalid)
+	}
+	title, err = ticketTitle(title)
+	if err != nil {
+		return nil, err
+	}
+	if err := ticketBody(body); err != nil {
+		return nil, err
+	}
+	if reporter.IsZero() {
+		return nil, fmt.Errorf("%w: reporter is required", ErrTicketInvalid)
+	}
+	if kind == "" {
+		kind = enum.TicketKindTask
+	}
+	if _, ok := enum.ParseTicketKind(kind.String()); !ok {
+		return nil, fmt.Errorf("%w: kind must be feature, bug, or task", ErrTicketInvalid)
+	}
+	if priority == "" {
+		priority = enum.TicketPriorityMedium
+	}
+	if _, ok := enum.ParseTicketPriority(priority.String()); !ok {
+		return nil, fmt.Errorf("%w: priority must be low, medium, high, or urgent", ErrTicketInvalid)
+	}
+	return &Ticket{
+		id: vo.String(), projectID: projectID, title: title, body: body,
+		kind: kind, status: enum.TicketStatusBacklog, priority: priority,
+		reporter: reporter, ownerUnread: !reporter.IsOwner(), createdAt: now, updatedAt: now,
+	}, nil
+}
+
+func ticketTitle(title string) (string, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return "", fmt.Errorf("%w: title is required", ErrTicketInvalid)
+	}
+	if utf8.RuneCountInString(title) > MaxTicketTitle {
+		return "", fmt.Errorf("%w: title is at most %d characters", ErrTicketInvalid, MaxTicketTitle)
+	}
+	return title, nil
+}
+
+func ticketBody(body string) error {
+	if len(body) > MaxTicketBody {
+		return fmt.Errorf("%w: body is at most %d bytes", ErrTicketInvalid, MaxTicketBody)
+	}
+	return nil
+}
+
+func ticketLabels(labels []string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, raw := range labels {
+		label := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(raw))), "-")
+		if label == "" {
+			continue
+		}
+		if utf8.RuneCountInString(label) > MaxTicketLabel {
+			return nil, fmt.Errorf("%w: label %q is at most %d characters", ErrTicketInvalid, raw, MaxTicketLabel)
+		}
+		if !seen[label] {
+			seen[label] = true
+			out = append(out, label)
+		}
+	}
+	if len(out) > MaxTicketLabels {
+		return nil, fmt.Errorf("%w: at most %d labels", ErrTicketInvalid, MaxTicketLabels)
+	}
+	return out, nil
+}
+
+// TicketPatch is the one mutation entry point for a ticket's fields. Nil
+// leaves a field alone; a pointer to the zero assignee unassigns it.
+type TicketPatch struct {
+	Title         *string
+	Body          *string
+	Kind          *enum.TicketKind
+	Status        *enum.TicketStatus
+	Priority      *enum.TicketPriority
+	Labels        *[]string
+	Assignee      *valueobject.BoardActor
+	Blocked       *bool
+	BlockedReason *string
+}
+
+// Apply validates the whole patch first, applies the fields that actually
+// change, and returns one activity per changed field. A no-op patch returns
+// nothing and leaves updatedAt alone. An effective change by anyone but the
+// owner is unread for the owner.
+func (t *Ticket) Apply(p TicketPatch, by valueobject.BoardActor, now time.Time) ([]entity.TicketActivity, error) {
+	if t.Archived() {
+		return nil, fmt.Errorf("%w: restore the ticket before changing it", ErrTicketArchived)
+	}
+
+	title, body := t.title, t.body
+	kind, status, priority := t.kind, t.status, t.priority
+	labels, assignee := t.labels, t.assignee
+	blocked, blockedReason := t.blocked, t.blockedReason
+
+	if p.Title != nil {
+		v, err := ticketTitle(*p.Title)
+		if err != nil {
+			return nil, err
+		}
+		title = v
+	}
+	if p.Body != nil {
+		if err := ticketBody(*p.Body); err != nil {
+			return nil, err
+		}
+		body = *p.Body
+	}
+	if p.Kind != nil {
+		if _, ok := enum.ParseTicketKind(p.Kind.String()); !ok {
+			return nil, fmt.Errorf("%w: kind must be feature, bug, or task", ErrTicketInvalid)
+		}
+		kind = *p.Kind
+	}
+	if p.Status != nil {
+		if _, ok := enum.ParseTicketStatus(p.Status.String()); !ok {
+			return nil, fmt.Errorf("%w: status must be backlog, todo, in_progress, review, or done", ErrTicketInvalid)
+		}
+		status = *p.Status
+	}
+	if p.Priority != nil {
+		if _, ok := enum.ParseTicketPriority(p.Priority.String()); !ok {
+			return nil, fmt.Errorf("%w: priority must be low, medium, high, or urgent", ErrTicketInvalid)
+		}
+		priority = *p.Priority
+	}
+	if p.Labels != nil {
+		v, err := ticketLabels(*p.Labels)
+		if err != nil {
+			return nil, err
+		}
+		labels = v
+	}
+	if p.Assignee != nil {
+		assignee = *p.Assignee
+	}
+	if p.Blocked != nil {
+		blocked = *p.Blocked
+	}
+	if p.BlockedReason != nil {
+		blockedReason = strings.TrimSpace(*p.BlockedReason)
+	}
+	if !blocked {
+		blockedReason = ""
+	}
+
+	var acts []entity.TicketActivity
+	add := func(kind enum.TicketActivityKind, field, from, to string) {
+		acts = append(acts, entity.TicketActivity{TicketID: t.id, Actor: by, Kind: kind, Field: field, From: from, To: to, At: now})
+	}
+	if title != t.title {
+		add(enum.TicketActivityEdited, "title", t.title, title)
+	}
+	if body != t.body {
+		add(enum.TicketActivityEdited, "body", "", "")
+	}
+	if kind != t.kind {
+		add(enum.TicketActivityTicketKind, "kind", t.kind.String(), kind.String())
+	}
+	if status != t.status {
+		add(enum.TicketActivityStatus, "status", t.status.String(), status.String())
+	}
+	if priority != t.priority {
+		add(enum.TicketActivityPriority, "priority", t.priority.String(), priority.String())
+	}
+	if !slices.Equal(labels, t.labels) {
+		add(enum.TicketActivityLabels, "labels", strings.Join(t.labels, ", "), strings.Join(labels, ", "))
+	}
+	if assignee.Kind != t.assignee.Kind || assignee.ID != t.assignee.ID {
+		add(enum.TicketActivityAssigned, "assignee", t.assignee.Name, assignee.Name)
+	}
+	if blocked != t.blocked {
+		add(enum.TicketActivityBlocked, "blocked", strconv.FormatBool(t.blocked), strconv.FormatBool(blocked))
+	}
+	if blockedReason != t.blockedReason {
+		add(enum.TicketActivityBlocked, "blockedReason", t.blockedReason, blockedReason)
+	}
+	if len(acts) == 0 {
+		return nil, nil
+	}
+
+	t.title, t.body, t.kind, t.status, t.priority = title, body, kind, status, priority
+	t.labels, t.assignee, t.blocked, t.blockedReason = labels, assignee, blocked, blockedReason
+	t.updatedAt = now
+	if !by.IsOwner() {
+		t.ownerUnread = true
+	}
+	return acts, nil
+}
+
+// NoteCreated is the creation activity of this ticket.
+func (t *Ticket) NoteCreated() entity.TicketActivity {
+	return entity.TicketActivity{TicketID: t.id, Actor: t.reporter, Kind: enum.TicketActivityCreated, At: t.createdAt}
+}
+
+// Archive archives a live ticket. The bool is false when it already was
+// archived and nothing changed.
+func (t *Ticket) Archive(by valueobject.BoardActor, now time.Time) (entity.TicketActivity, bool) {
+	if t.Archived() {
+		return entity.TicketActivity{}, false
+	}
+	t.archivedAt, t.updatedAt = now, now
+	if !by.IsOwner() {
+		t.ownerUnread = true
+	}
+	return entity.TicketActivity{TicketID: t.id, Actor: by, Kind: enum.TicketActivityArchived, At: now}, true
+}
+
+// Restore brings an archived ticket back. The bool is false when it was
+// already live and nothing changed.
+func (t *Ticket) Restore(by valueobject.BoardActor, now time.Time) (entity.TicketActivity, bool) {
+	if !t.Archived() {
+		return entity.TicketActivity{}, false
+	}
+	t.archivedAt, t.updatedAt = time.Time{}, now
+	if !by.IsOwner() {
+		t.ownerUnread = true
+	}
+	return entity.TicketActivity{TicketID: t.id, Actor: by, Kind: enum.TicketActivityRestored, At: now}, true
+}
+
+// NoteComment records a comment on the ticket: it is activity and a change
+// the owner has not seen when another thread wrote it.
+func (t *Ticket) NoteComment(by valueobject.BoardActor, now time.Time) entity.TicketActivity {
+	t.updatedAt = now
+	if !by.IsOwner() {
+		t.ownerUnread = true
+	}
+	return entity.TicketActivity{TicketID: t.id, Actor: by, Kind: enum.TicketActivityCommented, At: now}
+}
+
+// MarkSeenByOwner clears the owner-unread mark. It is not a ticket edit and
+// does not touch updatedAt.
+func (t *Ticket) MarkSeenByOwner() { t.ownerUnread = false }
+
+// SetNumber hydrates the number the repository assigned at creation.
+func (t *Ticket) SetNumber(number int) { t.number = number }
+
+// SetStored hydrates the persisted state after NewTicket rebuilt identity,
+// content, and reporter.
+func (t *Ticket) SetStored(status enum.TicketStatus, labels []string, assignee valueobject.BoardActor, blocked bool, blockedReason string, ownerUnread bool, archivedAt, createdAt, updatedAt time.Time) {
+	t.status, t.labels, t.assignee = status, labels, assignee
+	t.blocked, t.blockedReason, t.ownerUnread = blocked, blockedReason, ownerUnread
+	t.archivedAt, t.createdAt, t.updatedAt = archivedAt, createdAt, updatedAt
+}
+
+// Ref is the ticket's human reference inside its project.
+func (t *Ticket) Ref() string { return "#" + strconv.Itoa(t.number) }
+
+// WakeTargets chooses which watching conversations hear of a change by by:
+// every watcher except the thread that made the change, deduped in watch
+// order. The owner never excludes a thread — owner changes notify every watcher.
+func (t *Ticket) WakeTargets(watchers []string, by valueobject.BoardActor) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(watchers))
+	for _, id := range watchers {
+		if id == "" || seen[id] || (by.Kind == valueobject.BoardActorKindThread && id == by.ID) {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+func (t Ticket) ID() string                       { return t.id }
+func (t Ticket) ProjectID() string                { return t.projectID }
+func (t Ticket) Number() int                      { return t.number }
+func (t Ticket) Title() string                    { return t.title }
+func (t Ticket) Body() string                     { return t.body }
+func (t Ticket) Kind() enum.TicketKind            { return t.kind }
+func (t Ticket) Status() enum.TicketStatus        { return t.status }
+func (t Ticket) Priority() enum.TicketPriority    { return t.priority }
+func (t Ticket) Labels() []string                 { return t.labels }
+func (t Ticket) Assignee() valueobject.BoardActor { return t.assignee }
+func (t Ticket) Reporter() valueobject.BoardActor { return t.reporter }
+func (t Ticket) Blocked() bool                    { return t.blocked }
+func (t Ticket) BlockedReason() string            { return t.blockedReason }
+func (t Ticket) OwnerUnread() bool                { return t.ownerUnread }
+func (t Ticket) Archived() bool                   { return !t.archivedAt.IsZero() }
+func (t Ticket) ArchivedAt() time.Time            { return t.archivedAt }
+func (t Ticket) CreatedAt() time.Time             { return t.createdAt }
+func (t Ticket) UpdatedAt() time.Time             { return t.updatedAt }

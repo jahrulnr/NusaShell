@@ -34,6 +34,9 @@ type fakeRooms struct {
 	// env is where the target's workspace runs; the zero value is "", which the
 	// attachment path treats as remote/unknown.
 	env enum.Environment
+	// ws is each room's resolved workspace, as the real implementation reads
+	// it from the room's binding or its driver's fallback root.
+	ws map[string]string
 }
 
 func (f *fakeRooms) List(context.Context) ([]drepo.ConversationInfo, error) {
@@ -71,6 +74,12 @@ func (f *fakeRooms) Environment(context.Context, string) (enum.Environment, erro
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.env, nil
+}
+
+func (f *fakeRooms) Workspace(_ context.Context, convID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ws[convID], nil
 }
 
 func (f *fakeRooms) PendingApprovals(convID string) []valueobject.ApprovalRequest {

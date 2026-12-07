@@ -470,7 +470,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			if j.Opts.SystemPayload {
 				user.SetUserType(enum.LLMUserTypeSystem)
 			}
-			if origin, ok := j.Opts.Origin.Normalized(); ok && origin.Kind == enum.TurnOriginConversation {
+			if origin, ok := j.Opts.Origin.Normalized(); ok && (origin.Kind == enum.TurnOriginConversation) {
 				if !fresh {
 					return apperror.NewInternalError("relayed send has no acceptance record", nil)
 				}
