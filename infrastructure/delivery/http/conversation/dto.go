@@ -113,8 +113,10 @@ type conversationDTO struct {
 	// "nothing waits". A room's own detail fails instead, so the reason shows.
 	PendingUnreadable bool `json:"pendingUnreadable,omitempty"`
 	// Lifecycle is the thread's state. The server always writes one of the
-	// six words. It is not derived from busy.
-	Lifecycle string `json:"lifecycle"`
+	// six words. It is not derived from busy. Failure is the stored public
+	// outcome behind a failed lifecycle and null on every other state.
+	Lifecycle string      `json:"lifecycle"`
+	Failure   *failureDTO `json:"failure"`
 	// AgentClass is written while an agent failure holds the room, and
 	// omitted when it does not. Retry is auto during a retry and none
 	// once the turn has ended in that class. RetryAt is the unix
@@ -129,6 +131,16 @@ type conversationDTO struct {
 // agentOptionsDTO is an agent room's session options as the agent answered: the
 // status (ready, or empty) and the options in use. It carries the keys the
 // agent-options route answers with, so one reader serves both.
+// failureDTO is the owner-visible outcome of a failed turn. It is not an
+// assistant reply: the wire carries it beside lifecycle so a reloaded client
+// can offer Retry without inventing an answer in history.
+type failureDTO struct {
+	Status  int       `json:"status"`
+	Code    string    `json:"code"`
+	Message string    `json:"message"`
+	At      time.Time `json:"at"`
+}
+
 type agentOptionsDTO struct {
 	Status string           `json:"status"`
 	Source string           `json:"source"`

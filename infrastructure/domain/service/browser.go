@@ -11,10 +11,19 @@ import (
 
 // BrowserPage is where a browser session is: its page and viewport.
 type BrowserPage struct {
-	URL    string `json:"url"`
-	Title  string `json:"title"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
+	URL     string `json:"url"`
+	Title   string `json:"title"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	Loading bool   `json:"loading"`
+}
+
+// PastedFile is one file a viewer pastes into the page. Data is the file's
+// bytes; on JSON it is base64, as encoding/json does for bytes.
+type PastedFile struct {
+	Name string `json:"name"`
+	Mime string `json:"mime"`
+	Data []byte `json:"data"`
 }
 
 // BrowserField is one form field for BrowserSession.Fill: a snapshot ref,
@@ -332,6 +341,13 @@ type BrowserSession interface {
 	// State is the page, device, lease, and profile together.
 	State() BrowserState
 	Navigate(ctx context.Context, url string) error
+	// Reload reloads the page and waits for it to load.
+	Reload(ctx context.Context) error
+	// StopLoading stops the page's current load.
+	StopLoading(ctx context.Context) error
+	// PasteFiles pastes files into the focused file input, or as a paste
+	// event on the page when no file input has focus.
+	PasteFiles(ctx context.Context, files []PastedFile) error
 	// History moves back (-1) or forward (+1); a missing entry is a no-op.
 	History(ctx context.Context, step int) error
 	Snapshot(ctx context.Context) (string, error)

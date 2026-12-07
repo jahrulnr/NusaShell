@@ -29,6 +29,7 @@ export const state = {
   modelRoles: null,              // settings models document: role assignments such as image/video/speech
   rooms: {},                   // conversationId (or fresh key) -> Room
   update: null,
+  usage: [],
   // boss: NusaBoss's status from /api/boss — its room id, heartbeat, open
   // incidents and report deliveries. null until the first successful read.
   // bossLoad tracks the read itself so a failed first fetch is not mistaken

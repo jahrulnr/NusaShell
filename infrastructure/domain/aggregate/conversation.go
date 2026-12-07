@@ -66,6 +66,9 @@ type Conversation struct {
 	// read. It is not a lifecycle — a list derives that from this word
 	// together with whether a turn is live.
 	terminal string
+	// failure is the public outcome behind a failed terminal. It is not a
+	// message: a failed turn has no assistant answer to replay.
+	failure *valueobject.TurnFailure
 	// promptCacheRejected marks that this turn's provider refused the optional
 	// prompt-cache TTL object. It is turn-scoped, not room state: the aggregate
 	// is loaded per turn and this field is never persisted, so the next turn
@@ -423,8 +426,29 @@ func (c *Conversation) Terminal() string { return c.terminal }
 
 // SetTerminal records the last turn's outcome. The list reads it back; a
 // word it does not know is kept so the list can say the terminal is
-// unreadable instead of inventing a completed turn.
-func (c *Conversation) SetTerminal(v string) { c.terminal = v }
+// unreadable instead of inventing a completed turn. Anything but a failed
+// outcome clears the stored failure.
+func (c *Conversation) SetTerminal(v string) {
+	c.terminal = v
+	if v != "failed" {
+		c.failure = nil
+	}
+}
+
+// Fail records the turn's failed outcome and the public failure behind it.
+func (c *Conversation) Fail(f valueobject.TurnFailure) {
+	c.terminal = "failed"
+	c.failure = &f
+}
+
+// Failure is the stored outcome behind a failed terminal. ok is false when
+// the last outcome was not a failure or none was stored.
+func (c *Conversation) Failure() (valueobject.TurnFailure, bool) {
+	if c.failure == nil {
+		return valueobject.TurnFailure{}, false
+	}
+	return *c.failure, true
+}
 
 // SetPersona names the persona the room runs. The default one is stored as
 // "", so a room never picked a persona and a room that went back to the

@@ -38,6 +38,7 @@ import (
 	httpmedia "github.com/jahrulnr/nusashell/infrastructure/delivery/http/media"
 	httpmemory "github.com/jahrulnr/nusashell/infrastructure/delivery/http/memory"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/notify"
+	httpplanusage "github.com/jahrulnr/nusashell/infrastructure/delivery/http/planusage"
 	httpplugin "github.com/jahrulnr/nusashell/infrastructure/delivery/http/plugin"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/project"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/provider"
@@ -68,6 +69,9 @@ type Deps struct {
 	// Agents manages external agents; Approvals answers their permission
 	// requests. Nil leaves the routes unregistered.
 	Agents agent.Service
+	// PlanUsage serves agents' cached subscription usage; nil leaves the
+	// routes unregistered.
+	PlanUsage httpplanusage.Service
 	// Projects manages projects; nil leaves the routes unregistered.
 	Projects project.Service
 	// Memories lets the owner review and edit memory; nil leaves the
@@ -198,6 +202,7 @@ func NewHandler(d Deps) *gin.Engine {
 	})
 	control.Register(api, control.Deps{Activity: d.Control})
 	agent.Register(api, d.Agents)
+	httpplanusage.Register(api, d.PlanUsage)
 	project.Register(api, d.Projects)
 	httpmemory.Register(api, d.Memories)
 	httpskill.Register(api, d.Skills)

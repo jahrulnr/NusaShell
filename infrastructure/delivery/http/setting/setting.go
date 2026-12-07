@@ -110,6 +110,7 @@ var leaves = map[string]bool{
 	"media.reading_consent":  true,
 	// NusaBoss's own folder and heartbeat. The workspace is a path the owner
 	// chooses for the assistant to work in, not a storage location.
+	"boss.enabled":            true,
 	"boss.workspace":          true,
 	"boss.heartbeat":          true,
 	"boss.heartbeat_interval": true,

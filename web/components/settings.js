@@ -4,7 +4,7 @@
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, setPref, toast, emit, state, askConfirm } from '../lib/store.js';
 import { api, errorText, setCsrf } from '../lib/api.js';
-import { loadProviders, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
+import { loadProviders, loadUsage, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
 import { useSettingsDoc, getPath } from '../lib/settings.js';
 import { ensureSkillsRoute, skillsRouteState, watchSkillsRoute } from '../lib/skills.js';
 import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue } from '../lib/providers.js';
@@ -269,6 +269,7 @@ function ProviderDialog({ provider, onClose }) {
     try {
       const res = await api.saveProvider(f.id, doc);
       await loadProviders();
+      await loadUsage();
       const added = res.added?.length || 0;
       toast(`Saved ${res.name || res.id}${added ? ` · imported ${added} model${added === 1 ? '' : 's'}` : ''}.`);
       if (res.catalogError) toast('Saved, but the model catalog could not be fetched: ' + res.catalogError, 'error');
@@ -293,6 +294,7 @@ function ProviderDialog({ provider, onClose }) {
     try {
       await api.deleteProvider(f.id);
       await loadProviders();
+      await loadUsage();
       toast(`Removed ${f.name || f.id}.`);
       onClose();
     } catch (e) { setErr(errorText(e)); setConfirmDelete(false); }
@@ -773,6 +775,11 @@ function BossSettings() {
     try { afterSave(await api.setSetting('boss.heartbeat', v ? 'on' : 'off')); } catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
   };
+  const toggleBoss = async (v) => {
+    setBusy('master');
+    try { afterSave(await api.setSetting('boss.enabled', v ? 'on' : 'off')); } catch (e) { toast(errorText(e), 'error'); }
+    setBusy('');
+  };
   const check = async () => {
     setBusy('check');
     try {
@@ -781,6 +788,7 @@ function BossSettings() {
     } catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
   };
+  const off = doc.status === 'ready' && getPath(doc.d, 'boss.enabled') === 'off';
   const last = hb.lastAt
     ? `${new Date(hb.lastAt).toLocaleString()} — ${({ ran: 'checked', skipped_busy: 'skipped, it was busy', failed: 'failed' })[hb.lastOutcome] || hb.lastOutcome}${hb.lastError ? ': ' + hb.lastError : ''}`
     : 'No check yet.';
@@ -789,7 +797,13 @@ function BossSettings() {
       <${SectionTitle} title="NusaBoss" desc="Your resident assistant: one permanent thread that watches over this NusaShell and reports what needs you. It can be cleared or compacted, never deleted."
         action=${b?.conversationId && html`<a href=${'#/c/' + encodeURIComponent(b.conversationId)}
           class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-line bg-raised text-[13px] hover:bg-hover shrink-0"><${Icon} name="message" size=${14} /> Open</a>`} />
+      ${doc.status === 'ready' && html`<${Card} class="mt-3">
+        <${Row} title="NusaBoss" desc="Off stops every watcher, the heartbeat, and every incident trigger. The thread stays.">
+          <${Toggle} checked=${!off} disabled=${busy === 'master'} onChange=${toggleBoss} label="NusaBoss" />
+        </${Row}>
+      </${Card}>`}
     </section>
+    <fieldset disabled=${off} class="contents">
     ${doc.status === 'loading' && html`<div class="flex flex-col gap-2"><div class="skeleton h-5 w-40"></div><div class="skeleton h-32 rounded-xl"></div></div>`}
     ${doc.status === 'error' && html`<${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${reload} />`}
     ${doc.status === 'ready' && html`<section>
@@ -806,12 +820,12 @@ function BossSettings() {
       <${SectionTitle} title="Heartbeat" desc="A scheduled check for what raises no alert of its own — stuck threads, automations that did not run, tightening resources. A check due while NusaBoss is working is skipped, not queued." />
       <${Card}>
         <${Row} title="Check in on its own" desc=${hb.on && hb.nextAt ? 'Next check at ' + new Date(hb.nextAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.' : 'Each check is one model turn in the NusaBoss thread.'}>
-          <${Toggle} checked=${getPath(doc.d, 'boss.heartbeat') !== 'off'} disabled=${busy === 'toggle'} onChange=${toggle} label="Heartbeat" />
+          <${Toggle} checked=${getPath(doc.d, 'boss.heartbeat') !== 'off'} disabled=${off || busy === 'toggle'} onChange=${toggle} label="Heartbeat" />
         </${Row}>
         <${SettingField} field=${{ key: 'boss.heartbeat_interval', label: 'Every', desc: 'Time between checks, at least 5m, e.g. 30m or 1h.', type: 'duration' }}
           value=${getPath(doc.d, 'boss.heartbeat_interval')} onSaved=${afterSave} />
         <${Row} title="Last check" desc=${last}>
-          <${Button} busy=${busy === 'check'} disabled=${!b?.conversationId} onClick=${check}><${Icon} name="refresh" size=${13} /> Check now</${Button}>
+          <${Button} busy=${busy === 'check'} disabled=${off || !b?.conversationId} onClick=${check}><${Icon} name="refresh" size=${13} /> Check now</${Button}>
         </${Row}>
       </${Card}>
     </section>`}
@@ -834,7 +848,7 @@ function BossSettings() {
     </section>
     <${Watchers} />
     <section>
-      <${SectionTitle} title="Reports" desc="A report — anything but a quiet all-clear — shows on this machine's desktop and goes to every chat linked to the NusaBoss thread. Your own private WhatsApp and Telegram chats with NusaShell are that thread." />
+      <${SectionTitle} title="Reports" desc="Reports show on this machine's desktop. NusaBoss sends one to your linked chats only when it chooses notify_owner; delivery is tracked here." />
       <${Card}>
         ${!b && s.bossLoad?.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load NusaBoss" message=${s.bossLoad.error} onRetry=${loadBoss} /></div>`}
         ${!b && s.bossLoad?.status !== 'error' && html`<div class="px-4 py-3.5"><div class="skeleton h-4 w-1/2" data-boss-loading></div></div>`}
@@ -854,6 +868,7 @@ function BossSettings() {
         <span class=${cx('text-[12px] font-medium', i.severity === 'urgent' ? 'text-bad' : 'text-muted')}>${i.severity === 'urgent' ? 'Urgent' : 'Routine'}</span>
       </${Row}>`)}</${Card}>
     </section>`}
+    </fieldset>
   </div>`;
 }
 

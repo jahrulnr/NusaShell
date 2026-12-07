@@ -40,11 +40,14 @@ type BossIncident struct {
 	LastSeen time.Time          `json:"lastSeen"`
 	// Count is how many samples the incident absorbed.
 	Count int `json:"count"`
+	// Occurrence is a one-off event, not an ongoing condition.
+	Occurrence bool `json:"occurrence,omitempty"`
 }
 
 // BossDelivery is one report's trip to one linked chat. Text is the report
 // as written, so a retry resends it without running the analysis again.
 type BossDelivery struct {
+	ID        string              `json:"id"`
 	MessageID string              `json:"messageId"`
 	Chat      valueobject.ChatRef `json:"-"`
 	Display   string              `json:"display"`

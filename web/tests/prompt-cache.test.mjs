@@ -33,6 +33,10 @@ const provider = (ttl) => ({
 
 let host;
 beforeEach(() => {
+  // A provider editor test navigates when its dialog closes. Replace the
+  // address without a hashchange so that navigation cannot leak into the
+  // General test after beforeEach has selected its own route.
+  history.replaceState(null, '', '/');
   const proto = Object.getPrototypeOf(doc.createElement('div'));
   proto.showModal = function showModal() { this.open = true; };
   proto.close = function close() { this.open = false; };

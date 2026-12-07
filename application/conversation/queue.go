@@ -84,7 +84,7 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 		Opts:        opts,
 	}
 	j.Result = make(chan error, 1)
-	position, err := app.post(convID, j)
+	position, err := app.admit(convID, j)
 	if err != nil {
 		return 0, err
 	}

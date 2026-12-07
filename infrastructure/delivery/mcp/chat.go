@@ -3,6 +3,7 @@ package deliverymcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -88,7 +89,7 @@ type chatListResult struct {
 // for search — their WhatsApp and Telegram chats, not this thread's
 // history and not a room's messages. Every time it answers with, and every
 // offset its descriptions name, is written in loc.
-func Chat(app *appchannel.App, loc *time.Location) Catalog {
+func Chat(app *appchannel.App, notifyOwner func(context.Context, string, string, bool) (int, error), loc *time.Location) Catalog {
 	chatTime := func(t time.Time) string { return t.In(loc).Format(time.RFC3339) }
 	zone := chatOffset(loc)
 	channelArg := str(`The channel to read: "whatsapp" or "telegram"; empty reads every channel`)
@@ -119,6 +120,11 @@ func Chat(app *appchannel.App, loc *time.Location) Catalog {
 					"cursor":  str("nextCursor of the previous page; repeat every other argument with it"),
 					"raw":     flag("Include each message's channel payload (large; off by default)"),
 				})},
+			{Name: "notify_owner", Description: oneLine(`NusaBoss only: send a short message to the owner's linked chats and track its delivery. Use it only when the owner should hear away from the screen; most reports stay in the NusaBoss thread. text is required, at most 2000 characters; urgent marks it urgent.`),
+				InputSchema: schema(map[string]any{
+					"text":   str("The phone-length message for the owner, at most 2000 characters"),
+					"urgent": flag("Mark the message urgent"),
+				}, "text")},
 			{Name: "list", Description: oneLine(`List the chats the chat channels' accounts have messages from, newest activity first, with
 				each chat's channel, id, name, group flag, message count, last message time, and whether the last message is
 				the owner's (lastFromMe false on a recent chat means it is still unreplied), plus coverage: per channel how
@@ -128,8 +134,27 @@ func Chat(app *appchannel.App, loc *time.Location) Catalog {
 				RFC3339 with the ` + zone + ` offset.`),
 				InputSchema: schema(map[string]any{"channel": channelArg, "limit": limitArg})},
 		},
-		Call: func(ctx context.Context, _ string, tool string, args json.RawMessage) (mcp.Result, error) {
+		Call: func(ctx context.Context, convID string, tool string, args json.RawMessage) (mcp.Result, error) {
 			switch tool {
+			case "notify_owner":
+				var in struct {
+					Text   string `json:"text"`
+					Urgent bool   `json:"urgent"`
+				}
+				if err := decode(args, &in); err != nil {
+					return mcp.Result{}, err
+				}
+				if notifyOwner == nil {
+					return mcp.Result{}, errors.New("notify_owner is not available")
+				}
+				count, err := notifyOwner(ctx, convID, in.Text, in.Urgent)
+				if err != nil {
+					return mcp.Result{}, err
+				}
+				if count == 0 {
+					return mcp.TextResult("no chat is linked to NusaBoss, so nothing was sent — put it in your reply to this thread instead"), nil
+				}
+				return mcp.TextResult(fmt.Sprintf("sent to %d linked chat(s); delivery is tracked in NusaBoss", count)), nil
 			case "search":
 				var in struct {
 					Query   string `json:"query"`

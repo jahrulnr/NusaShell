@@ -347,6 +347,16 @@
   .browser-device-tools { flex-basis: 100%; justify-content: flex-end; }
 }
 
+/* The toolbar's loading line: an indeterminate slice sweeping along its
+   bottom edge while the main frame loads. */
+.browser-loading { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; overflow: hidden; pointer-events: none; }
+.browser-loading::before { content: ''; position: absolute; top: 0; bottom: 0; width: 36%; border-radius: 999px;
+  background: var(--accent); animation: browser-loading 1.1s ease-in-out infinite; }
+@keyframes browser-loading {
+  from { left: -36%; }
+  to { left: 100%; }
+}
+
 /* The agent's pointer over the live view: it glides to each spot the agent
    acts on, a click rings out from its tip, and it fades once the agent
    has been still a moment. */
@@ -363,6 +373,7 @@
 @media (prefers-reduced-motion: reduce) {
   .agent-pointer { transition: opacity .4s ease; }
   .agent-pointer .ring { animation: none; }
+  .browser-loading::before { animation: none; }
 }
 
 /* The persona chips over a new thread's composer: one row that scrolls

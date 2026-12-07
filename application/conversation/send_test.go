@@ -326,17 +326,18 @@ func TestSendFailedKeepsUserTurn(t *testing.T) {
 			user++
 		case enum.RoleAssistant:
 			reply++
-			if m.Content() != "slow down" {
-				t.Fatalf("refusal = %q, want the provider's sentence", m.Content())
-			}
 		case enum.RoleSystem:
 			if len(m.ToolCalls()) == 1 && m.ToolCalls()[0].Type() == enum.TooltypeInjection {
 				pin++
 			}
 		}
 	}
-	if user != 1 || pin != 1 || reply != 1 {
-		t.Fatalf("failed send messages = user %d pin %d reply %d, want the user line, the pin, and the refusal", user, pin, reply)
+	if user != 1 || pin != 1 || reply != 0 {
+		t.Fatalf("failed send messages = user %d pin %d reply %d, want the user line, the pin, and no refusal", user, pin, reply)
+	}
+	failure, ok := conv.Failure()
+	if !ok || failure.Message != "slow down" {
+		t.Fatalf("stored failure = %+v, %v, want the provider's sentence", failure, ok)
 	}
 	if conv.Title() != "ping" {
 		t.Fatalf("failed first send title = %q, want the persisted user message", conv.Title())

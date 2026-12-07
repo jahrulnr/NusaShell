@@ -472,6 +472,7 @@ export function start() {
   loadPersonas();
   loadFusions();
   loadProjects();
+  loadUsage();
   checkUpdate();
   setInterval(checkUpdate, 60 * 60_000);
   startViews();
@@ -909,6 +910,54 @@ export async function loadAgentModels(agentId, force = false) {
     state.agentModels[agentId] = cur && same(cur, failed) ? cur : failed;
   }
   emit();
+}
+
+// upsertUsage keeps the server's reading order: a frame for a known subject
+// replaces in place, a new subject appends. The socket frame and a manual
+// refresh can carry the same reading; applying it twice is harmless.
+export function upsertUsage(reading) {
+  if (!reading?.kind || !reading?.id) return;
+  const key = `${reading.kind}:${reading.id}`;
+  const items = [...(state.usage || [])];
+  const at = items.findIndex((x) => `${x.kind}:${x.id}` === key);
+  if (at >= 0) items[at] = reading;
+  else items.push(reading);
+  state.usage = items;
+  emit();
+}
+
+export async function loadUsage() {
+  try {
+    const res = await api.usage();
+    const readings = res.readings || [];
+    if (same(state.usage, readings)) return;
+    state.usage = readings;
+    emit();
+  } catch {
+    // Usage rings are advisory. Keep the last good readings and stay quiet.
+  }
+}
+
+export const usageRefreshing = new Set();
+
+export async function refreshUsage(kind, subjectId) {
+  const key = `${kind}:${subjectId}`;
+  if (!kind || !subjectId || usageRefreshing.has(key)) return;
+  usageRefreshing.add(key);
+  emit();
+  try {
+    upsertUsage(await api.refreshUsage(kind, subjectId));
+  } catch (err) {
+    if (err?.status === 404) {
+      state.usage = (state.usage || []).filter((x) => `${x.kind}:${x.id}` !== key);
+    }
+    // A failed refresh otherwise keeps the old reading; the server reading
+    // carries the error when one was cached, and the next successful frame
+    // replaces it.
+  } finally {
+    usageRefreshing.delete(key);
+    emit();
+  }
 }
 
 async function checkUpdate() {
@@ -1816,7 +1865,7 @@ function sendNow(r, message) {
   if (!r.id && state.newProjectId) extra.projectId = state.newProjectId;
   const requestId = command(r, 'send', {
     type: 'turn.send',
-    conversationId: r.id,
+    conversationId: r.id || r.draftBrowserId || null,
     payload: turnPayload(r, extra),
   }, text);
   if (!requestId) return false;
@@ -1826,25 +1875,50 @@ function sendNow(r, message) {
   return true;
 }
 
+// fileRoomFull reports whether the draft already holds a message's worth of
+// files, and says so.
+function fileRoomFull(r) {
+  if (r.files.filter((x) => !x.pickId).length < MAX_FILES) return false;
+  toast(`A message carries at most ${MAX_FILES} files.`, 'error');
+  return true;
+}
+
+// queueUpload sends one draft file whose chip is already in the draft: it
+// settles to ready with the stored id, or to an error, and f.abort cancels it.
+function queueUpload(f, send, receipt = () => ({})) {
+  const ctl = new AbortController();
+  f.abort = () => ctl.abort();
+  send(ctl.signal).then((res) => {
+    Object.assign(f, { status: 'ready', id: res.upload.id, mediaType: res.upload.mediaType, ...receipt(res.upload) });
+  }, (e) => {
+    if (ctl.signal.aborted) return;
+    Object.assign(f, { status: 'error', error: errorText(e) });
+  }).finally(() => { f.abort = null; emit(); });
+}
+
 // attachFiles uploads files picked, dropped or pasted into the composer.
 export function attachFiles(r, list) {
   for (const file of list) {
-    if (r.files.filter((x) => !x.pickId).length >= MAX_FILES) { toast(`A message carries at most ${MAX_FILES} files.`, 'error'); break; }
+    if (fileRoomFull(r)) break;
     const f = { key: newRequestId(), name: file.name || 'pasted file', size: file.size, mediaType: file.type, status: 'uploading' };
     f.preview = URL.createObjectURL(file);
     r.files.push(f);
     if (file.size > MAX_UPLOAD) { f.status = 'error'; f.error = 'Larger than 25 MB'; continue; }
     if (!file.size) { f.status = 'error'; f.error = 'The file is empty'; continue; }
-    const ctl = new AbortController();
-    f.abort = () => ctl.abort();
-    api.upload(file, ctl.signal).then((res) => {
-      Object.assign(f, { status: 'ready', id: res.upload.id, mediaType: res.upload.mediaType });
-    }, (e) => {
-      if (ctl.signal.aborted) return;
-      Object.assign(f, { status: 'error', error: errorText(e) });
-    }).finally(() => { f.abort = null; emit(); });
+    queueUpload(f, (signal) => api.upload(file, signal));
   }
   emit();
+}
+
+// attachWorkspaceFile adds a file the place's folders hold to the draft. The
+// server reads it, so its bytes never pass through the browser.
+export function attachWorkspaceFile(r, file, place) {
+  if (fileRoomFull(r)) return false;
+  const f = { key: newRequestId(), name: file.name, size: file.size, mediaType: '', status: 'uploading' };
+  r.files.push(f);
+  queueUpload(f, (signal) => api.uploadFromFile(file.path, place, signal), (u) => ({ name: u.name, size: u.size }));
+  emit();
+  return true;
 }
 
 // annotate adds a mark made on the live page to the draft. It rides the
@@ -2086,6 +2160,7 @@ function onFrame(f) {
       if (drained) readQueuedRoom(id, { force: true });
       return;
     }
+    case 'plan.usage': return upsertUsage(f.payload);
     case 'turn.opened': return onOpened(f);
     case 'error': return onError(f);
     case 'conversation.activity': return onActivity(f);
@@ -2197,7 +2272,7 @@ function onOpened(f) {
   if (!r.id) {
     // A fresh view just got its server-minted id: move it under that key.
     // minted keeps what a failed first send must hand back to the home view.
-    const moved = { ...r, key: f.conversationId, id: f.conversationId, info: null, infoStatus: 'loading', minted: { projectId: state.newProjectId } };
+    const moved = { ...r, key: f.conversationId, id: f.conversationId, info: null, infoStatus: 'loading', draftBrowserId: '', minted: { projectId: state.newProjectId, browserId: r.draftBrowserId || '' } };
     state.rooms[f.conversationId] = moved;
     noteRooms([f.conversationId]);
     state.rooms[FRESH] = blankRoom(FRESH, null);
@@ -2223,6 +2298,7 @@ function onOpened(f) {
   r.live.userRecording = req.kind === 'send' || req.kind === 'edit' ? r.pendingOpen?.recording || null : null;
   r.live.editOf = req.kind === 'edit' ? r.pendingOpen?.messageId : null;
   r.pendingOpen = null;
+  r.failureDismissed = null;
   if (req.kind === 'resume') {
     r.failed = null;
     r.held = false;
@@ -2335,6 +2411,7 @@ function onActivity(f) {
   const r = state.rooms[f.conversationId];
   if (!r) return;
   const p = f.payload || {};
+  if (p.state === 'opened') r.failureDismissed = null;
   // Whatever the state change, the room's stored answers may have moved
   // — a turn opening or ending writes the record and usually history.
   r.infoStale = true;
@@ -2416,6 +2493,8 @@ async function onTerminal(r, f) {
       if (req) req.key = home.key;
     }
     state.newProjectId = r.minted.projectId;
+    if (!home.draftBrowserId && r.minted.browserId) home.draftBrowserId = r.minted.browserId;
+    if (home.pane === undefined) home.pane = r.pane;
     delete state.rooms[r.id];
     // The address, not the route: the route follows the address one task
     // later, and a failure can land in between.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,8 +69,9 @@ type Session struct {
 	// identity is what the tab presents, fixed at attach.
 	identity tabIdentity
 	// tabID is the tab's id in its thread; targetID its page target.
-	tabID    string
-	targetID target.ID
+	tabID     string
+	targetID  target.ID
+	mainFrame cdp.FrameID
 	// tabs is the thread's tab list, set on the active tab only; guarded by mu.
 	tabs []dservice.BrowserTab
 	// onPageChange runs after the page's URL or title moved, never under mu.
@@ -93,6 +95,10 @@ type Session struct {
 	initScripts []*initScript
 	wsRoutes    []*wsRoute
 	wsShimID    page.ScriptIdentifier
+	// pasteMu guards pasteDir, the private files a pasted file input uses
+	// until this tab closes.
+	pasteMu  sync.Mutex
+	pasteDir string
 	// recCap is the live recording's capture, nil while not recording.
 	recCap *recCapture
 	rec    dservice.RecordingSink
@@ -105,8 +111,8 @@ type Session struct {
 
 var _ dservice.BrowserSession = (*Session)(nil)
 
-func newSession(id, profile string, tabCtx context.Context, cancel context.CancelFunc, log *slog.Logger, onLoad func() func(dservice.BrowserLoaded), onPageChange func()) *Session {
-	s := &Session{id: id, profile: profile, ctx: tabCtx, cancel: cancel, log: log.With("conversation", id),
+func newSession(id, profile string, tabCtx context.Context, cancel context.CancelFunc, mainFrame cdp.FrameID, log *slog.Logger, onLoad func() func(dservice.BrowserLoaded), onPageChange func()) *Session {
+	s := &Session{id: id, profile: profile, ctx: tabCtx, cancel: cancel, mainFrame: mainFrame, log: log.With("conversation", id),
 		page: dservice.BrowserPage{URL: "about:blank"}, used: time.Now(), onPageChange: onPageChange,
 		watchers: map[chan dservice.BrowserFrame]struct{}{}, netPending: map[network.RequestID]*NetEntry{},
 		detach: make(chan struct{})}
@@ -117,20 +123,23 @@ func newSession(id, profile string, tabCtx context.Context, cancel context.Cance
 
 func newID(prefix string) string { return prefix + "_" + strings.ToLower(rand.Text()[:10]) }
 
-// reload reloads the page and waits for it to load.
-func (s *Session) reload(ctx context.Context) error {
-	c, cancel := s.call(ctx, navWait+5*time.Second)
+// Reload reloads the page. Loading progress is the navigation events' state,
+// so the command returns as soon as Chromium accepts it.
+func (s *Session) Reload(ctx context.Context) error {
+	c, cancel := s.call(ctx, callWait)
 	defer cancel()
-	sub, unsub := context.WithTimeout(c, navWait)
-	defer unsub()
-	loaded := chromedp.Events(sub, page.LoadEventFired)
-	if _, err := chromedp.Call(c, page.Reload, page.ReloadParams{}); err != nil {
+	_, err := chromedp.Call(c, page.Reload, page.ReloadParams{})
+	return s.fail(err)
+}
+
+// StopLoading stops the page's current load.
+func (s *Session) StopLoading(ctx context.Context) error {
+	c, cancel := s.call(ctx, callWait)
+	defer cancel()
+	if _, err := chromedp.Call(c, page.StopLoading, cdp.Empty{}); err != nil {
 		return s.fail(err)
 	}
-	for range loaded {
-		break
-	}
-	s.refresh()
+	s.setLoading(false)
 	return nil
 }
 
@@ -386,7 +395,16 @@ func (s *Session) Done() <-chan struct{} { return s.ctx.Done() }
 
 func (s *Session) ended() bool { return s.ctx.Err() != nil }
 
-func (s *Session) close() { s.cancel() }
+func (s *Session) close() {
+	s.cancel()
+	s.pasteMu.Lock()
+	dir := s.pasteDir
+	s.pasteDir = ""
+	s.pasteMu.Unlock()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+}
 
 func (s *Session) touch() {
 	s.mu.Lock()
@@ -422,6 +440,12 @@ func (s *Session) fail(err error) error {
 	if s.ctx.Err() != nil {
 		return apperror.New(410, "the browser session ended", err)
 	}
+	// s.call bounds each CDP wait inside the tool's own deadline. A parent
+	// cancellation arrives as context.Canceled through the AfterFunc, so a
+	// DeadlineExceeded here is the browser failing to answer in time.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &dservice.ToolTimeout{What: "the browser", Wait: callWait, Err: err}
+	}
 	return err
 }
 
@@ -432,17 +456,40 @@ func (s *Session) Page() dservice.BrowserPage {
 	return s.page
 }
 
+// mainFrameLoading reports whether id is the tab's top frame.
+func (s *Session) mainFrameLoading(id cdp.FrameID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return id == s.mainFrame
+}
+
+// setLoading records the main frame's load state and tells viewers only
+// when it flips.
+func (s *Session) setLoading(on bool) {
+	s.mu.Lock()
+	if s.page.Loading == on {
+		s.mu.Unlock()
+		return
+	}
+	s.page.Loading = on
+	s.mu.Unlock()
+	s.changed()
+}
+
 // followNavigation keeps Page current when the page moves on its own (a
 // click that navigates) and tells viewers; each finished load is reported
 // to onLoad's handler.
 func (s *Session) followNavigation(onLoad func() func(dservice.BrowserLoaded)) {
 	nav := chromedp.Events(s.ctx, page.FrameNavigated)
 	load := chromedp.Events(s.ctx, page.LoadEventFired)
+	started := chromedp.Events(s.ctx, page.FrameStartedLoading)
+	stopped := chromedp.Events(s.ctx, page.FrameStoppedLoading)
 	go func() {
 		for _, err := range load {
 			if err != nil {
 				return
 			}
+			s.setLoading(false)
 			if !s.refresh() {
 				continue
 			}
@@ -452,12 +499,33 @@ func (s *Session) followNavigation(onLoad func() func(dservice.BrowserLoaded)) {
 			}
 		}
 	}()
+	go func() {
+		for ev, err := range started {
+			if err != nil {
+				return
+			}
+			if s.mainFrameLoading(ev.FrameID) {
+				s.setLoading(true)
+			}
+		}
+	}()
+	go func() {
+		for ev, err := range stopped {
+			if err != nil {
+				return
+			}
+			if s.mainFrameLoading(ev.FrameID) {
+				s.setLoading(false)
+			}
+		}
+	}()
 	for ev, err := range nav {
 		if err != nil {
 			return
 		}
 		if ev.Frame != nil && ev.Frame.ParentID == "" {
 			s.mu.Lock()
+			s.mainFrame = ev.Frame.ID
 			s.page.URL = ev.Frame.URL
 			s.mu.Unlock()
 			s.note("browser", "navigate", map[string]any{"url": ev.Frame.URL})
@@ -482,8 +550,12 @@ func (s *Session) refresh() bool {
 		return false
 	}
 	s.mu.Lock()
+	same := s.page.URL == p.URL && s.page.Title == p.Title
 	s.page.URL, s.page.Title = p.URL, p.Title
 	s.mu.Unlock()
+	if same {
+		return true
+	}
 	s.changed()
 	s.pageChanged()
 	return true
@@ -542,6 +614,7 @@ func (s *Session) Navigate(ctx context.Context, url string) error {
 		return s.fail(err)
 	}
 	if res.ErrorText != "" {
+		s.setLoading(false)
 		return fmt.Errorf("navigation failed: %s", res.ErrorText)
 	}
 	if res.LoaderID != "" {

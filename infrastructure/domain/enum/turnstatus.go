@@ -12,6 +12,9 @@ const (
 	// TurnStatusCompacting marks the harness summarizing history to fit the
 	// context window before the model is called.
 	TurnStatusCompacting TurnStatus = "compacting"
+	// TurnStatusOffline marks that the provider could not be reached and
+	// neither could the network; the turn waits for the connection to return.
+	TurnStatusOffline TurnStatus = "offline"
 )
 
 func (s TurnStatus) String() string {

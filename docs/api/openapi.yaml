@@ -109,6 +109,8 @@ tags:
     description: Projects group threads that work on the same folders; deleting one can be undone.
   - name: agents
     description: ACP agents, their sign-in, and what a running agent asks the owner.
+  - name: usage
+    description: Cached subscription-plan usage of agents and API providers.
   - name: automations
     description: Prompts run on a schedule, with their run history.
   - name: channels
@@ -1466,6 +1468,92 @@ paths:
                 properties:
                   data: { type: array, items: { $ref: "#/components/schemas/Agent" } }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/usage:
+    get:
+      operationId: listUsage
+      tags: [usage]
+      summary: Cached subscription-plan usage readings
+      description: |
+        Cached readings for configured ACP agents and API providers whose
+        usage can be read. A failed refresh keeps the last successful windows
+        and `readAt` and reports the failure in `error`; `stale` marks that
+        state.
+      responses:
+        "200":
+          description: The cached readings.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [readings]
+                properties:
+                  readings: { type: array, items: { $ref: "#/components/schemas/PlanUsage" } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+
+  /api/usage/provider/{id}/icon:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: providerUsageIcon
+      tags: [usage]
+      summary: Provider favicon for an unmapped API host
+      description: |
+        Answers the favicon discovered for the provider endpoint host. The
+        server caches successful discoveries for 24 hours and negative results
+        for one hour. The response is the original image bytes with the sniffed
+        image content type; SVG responses are sandboxed. A missing provider or
+        a host with no acceptable image is `404`, including fetch failures.
+      responses:
+        "200":
+          description: The provider icon bytes.
+          headers:
+            Cache-Control:
+              schema: { type: string, example: "private, max-age=86400" }
+            X-Content-Type-Options:
+              schema: { type: string, example: nosniff }
+            Content-Security-Policy:
+              schema: { type: string, example: "default-src 'none'; style-src 'unsafe-inline'; sandbox" }
+              description: Present for SVG icons.
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/x-icon:
+              schema: { type: string, format: binary }
+            image/vnd.microsoft.icon:
+              schema: { type: string, format: binary }
+            image/gif:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            image/svg+xml:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/usage/{kind}/{id}/refresh:
+    parameters:
+      - { name: kind, in: path, required: true, schema: { type: string, enum: [agent, provider] } }
+      - { name: id, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: refreshUsage
+      tags: [usage]
+      summary: Force one usage read
+      description: Reads the subject now and answers the resulting cached reading.
+      responses:
+        "200":
+          description: The resulting reading.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlanUsage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/agents/detect:
@@ -2978,7 +3066,7 @@ paths:
       operationId: bossHeartbeat
       tags: [boss]
       summary: Run one heartbeat now
-      description: 'Delivers a heartbeat tick at once. While NusaBoss works the tick is dropped (`delivery: "dropped"`), never queued.'
+      description: 'Delivers a heartbeat tick at once. While NusaBoss works the tick is dropped (`delivery: "dropped"`), never queued. When the master switch is off the route answers 409 `NusaBoss is off`.'
       responses:
         "200":
           description: How the tick travelled, and the status after it.
@@ -2994,6 +3082,19 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /api/boss/deliveries/{deliveryId}/dismiss:
+    parameters:
+      - { name: deliveryId, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: dismissBossDelivery
+      tags: [boss]
+      summary: Drop one tracked report delivery
+      description: Removes the delivery record whether it is pending, in flight, or terminal.
+      responses:
+        "204": { description: Dismissed. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/boss/events:
     post:
       operationId: bossEvent
@@ -3005,7 +3106,7 @@ paths:
         escalation to urgent, is delivered; a repeat updates it silently.
         Idle NusaBoss starts a turn; busy, an urgent event steers the running
         turn (an agent runtime reads it as the prompt after the one in
-        flight) and a routine one waits as the next turn.
+        flight) and a routine one waits as the next turn. When the master switch is off the route answers 409 `NusaBoss is off`.
       requestBody:
         required: true
         content:
@@ -3552,7 +3653,11 @@ paths:
       operationId: uploadFile
       tags: [workspace]
       summary: Upload a file for a message
-      description: A multipart form with one `file` part, up to 25 MB. The returned id rides the next turn as an attachment (`payload.uploads`). A missing or generic media type is sniffed from the name, then the bytes.
+      description: A multipart form with one `file` part, up to 25 MB, or a JSON `{path}` naming an absolute readable path, or a relative one resolved in the place's primary folder. The server reads the file itself and stores it the same way, so the browser never re-uploads it. The returned id rides the next turn as an attachment (`payload.uploads`). A missing or generic media type is sniffed from the name, then the bytes.
+      parameters:
+        - $ref: "#/components/parameters/PlaceConversation"
+        - $ref: "#/components/parameters/PlaceProject"
+        - $ref: "#/components/parameters/PlaceWorkspace"
       requestBody:
         required: true
         content:
@@ -3562,6 +3667,12 @@ paths:
               required: [file]
               properties:
                 file: { type: string, format: binary }
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: { type: string, description: "An absolute readable path, or one relative to the place's primary folder." }
       responses:
         "201":
           description: The stored file.
@@ -3574,6 +3685,7 @@ paths:
                   upload: { $ref: "#/components/schemas/Upload" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "413": { $ref: "#/components/responses/InputTooLarge" }
 
   /api/references:
@@ -3804,8 +3916,9 @@ paths:
       description: |
         Upgrades to the WebSocket that streams the tab as JPEG frames with
         state updates (page, device, lease, profile) and takes the owner's
-        input once they take over: click, drag, scroll, type, paste, keys,
-        navigation, and a device preset. The agent can lock input
+        input once they take over: click, drag, scroll, type, paste (text or
+        files), keys, navigation, reload/stop, and a device preset. State
+        carries `page.loading` for the main frame. The agent can lock input
         (`browser_lock`); a takeover ends the lock. Same-origin rule as `/api/ws`.
       responses:
         "101": { description: Switching protocols. }
@@ -5824,8 +5937,9 @@ components:
         enabled: { type: boolean }
     BossStatus:
       type: object
-      required: [conversationId, workspace, heartbeat, incidents, deliveries, sources]
+      required: [enabled, conversationId, workspace, heartbeat, incidents, deliveries, sources]
       properties:
+        enabled: { type: boolean, description: Whether the `boss.enabled` master switch is on. }
         conversationId: { type: string, description: The NusaBoss room. }
         workspace: { type: string, description: The resolved folder NusaBoss works in (`boss.workspace`). }
         workspaceError: { type: string, description: Why that folder could not be bound, when it could not. }
@@ -5853,13 +5967,15 @@ components:
               since: { type: string, format: date-time }
               lastSeen: { type: string, format: date-time }
               count: { type: integer, minimum: 1, description: Samples the incident absorbed. }
+              occurrence: { type: boolean, description: A one-off event, not an ongoing condition; successful event turns resolve these. }
         deliveries:
           type: array
           description: 'Recent report trips to linked chats, newest first, kept across restarts. `pending` retries after 30s, 60s, 5m while the channel is not running, within 10 minutes of the report, and resumes after a restart inside that window; `sending` is an attempt in flight; `unknown` is a send that errored, or one the process died during, and may have arrived — never replayed. On shutdown the turn phase uses one 2s budget for turn terminals and ordered finished-turn listeners; once the NusaBoss hook runs it saves `pending` records before waking the delivery worker, an in-flight send restores as `unknown`, and pending records resume on the next start only within 10 minutes of creation.'
           items:
             type: object
-            required: [messageId, chat, channel, state, attempts, createdAt]
+            required: [id, messageId, chat, channel, state, attempts, createdAt]
             properties:
+              id: { type: string, description: "Used by POST /api/boss/deliveries/{id}/dismiss." }
               messageId: { type: string, description: 'The reported message: NusaBoss''s reply, or — for a report the harness wrote because NusaBoss failed — the event''s line; empty when there is none (the recovery note).' }
               chat: { type: string }
               channel: { type: string }
@@ -5995,6 +6111,17 @@ components:
           minimum: 0
           description: Jobs queued behind the room's running turn — the same number the conversation.queued notice carries. Present on detail and on list items so a tab that missed that notice still opens on the real count; omitted when nothing waits and never part of persisted state. A count, not a lifecycle. A running room may be waiting.
         lifecycle: { $ref: "#/components/schemas/ThreadLifecycle" }
+        failure:
+          type: object
+          nullable: true
+          description: Stored outcome behind lifecycle failed; null on every other lifecycle. This is turn metadata, never an assistant message in history.
+          required: [status, code, message, at]
+          properties:
+            status: { type: integer, minimum: 100, maximum: 599 }
+            code: { type: string, description: Stable machine code classified exactly as a terminal frame's code. }
+            message: { type: string }
+            at: { type: string, format: date-time }
+          additionalProperties: false
         agentClass: { $ref: "#/components/schemas/AgentClass" }
         retry:
           type: string
@@ -7011,6 +7138,44 @@ components:
         updatedAt: { type: string, format: date-time, description: "The `updatedAt` of the project the edit started from." }
       additionalProperties: false
 
+    PlanUsageWindow:
+      type: object
+      required: [label, usedPercent, windowMinutes, resetsAt]
+      properties:
+        label: { type: string, description: "Bucket name (`Auto`, `API`); empty for a time window." }
+        usedPercent: { type: number, minimum: 0, maximum: 100 }
+        windowMinutes: { type: [integer, "null"], minimum: 0, description: "Window length in minutes; null when the provider did not say." }
+        resetsAt: { type: [string, "null"], format: date-time, description: "When the window resets; null when unknown." }
+      additionalProperties: false
+
+    PlanUsage:
+      type: object
+      required: [kind, id, name, provider, plan, primary, secondary, others, readAt, error, stale]
+      properties:
+        kind: { type: string, enum: [agent, provider], description: "`agent` is an ACP agent; `provider` is a configured API provider." }
+        id: { type: string }
+        name: { type: string }
+        provider: { type: string, enum: [claude, codex, cursor, opencode, ""] }
+        plan: { type: string, description: "The provider's plan label; empty until a read succeeds or when the provider does not report one." }
+        primary:
+          description: "The short or headline window/bucket; null when the provider did not report one."
+          anyOf:
+            - { $ref: "#/components/schemas/PlanUsageWindow" }
+            - { type: "null" }
+        secondary:
+          description: "The long window/bucket; null when the provider did not report one."
+          anyOf:
+            - { $ref: "#/components/schemas/PlanUsageWindow" }
+            - { type: "null" }
+        others:
+          type: array
+          items: { $ref: "#/components/schemas/PlanUsageWindow" }
+          description: "Windows beyond the primary and secondary rings; empty when there are none."
+        readAt: { type: [string, "null"], format: date-time, description: "When the last successful read completed; null until one has." }
+        error: { type: string, description: "The latest read's failure; empty when it succeeded." }
+        stale: { type: boolean, description: "True when `error` is non-empty and an older successful reading is still shown." }
+      additionalProperties: false
+
     Agent:
       type: object
       required: [id, name, command, args, env, policy, autoStart, defaults]
@@ -7615,7 +7780,7 @@ components:
       required: [page, device, lease, profile]
       properties:
         tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "The thread's tabs, on the active tab's state only, and only when there is more than one." }
-        page: { type: object, properties: { url: { type: string }, title: { type: string }, width: { type: integer }, height: { type: integer } } }
+        page: { type: object, properties: { url: { type: string }, title: { type: string }, width: { type: integer }, height: { type: integer }, loading: { type: boolean, description: Whether the main frame is loading. } } }
         device: { type: object, description: preset, width, height, dpr, mobile, touch, and userAgent when set. }
         lease: { type: object, properties: { controller: { type: string }, agentLock: { type: boolean } } }
         profile: { type: string }

@@ -351,6 +351,9 @@ func (a *App) loadWatchers(ctx context.Context) {
 // runDueWatchers starts every due watcher that is not already running; each
 // runs on its own, so a slow check never holds the others.
 func (a *App) runDueWatchers(ctx context.Context) {
+	if !a.refreshEnabled(ctx) {
+		return
+	}
 	now := a.now()
 	a.watchMu.Lock()
 	var due []string

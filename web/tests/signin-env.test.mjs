@@ -85,6 +85,26 @@ const stub = (authMethods, extra = {}) => mockApi({
   ...extra.routes,
 });
 
+
+test('saving an agent reloads the full usage list after the mutation', async () => {
+  stub([], {
+    routes: {
+      'PUT /api/agents/claude': (call) => [200, { id: 'claude', ...call.body }],
+      'GET /api/agents/claude/models': { status: 'known', data: [] },
+      'GET /api/usage': { readings: [] },
+    },
+  });
+  mount();
+  await until(() => button(doc, 'Save'), 'Save missing');
+  calls.length = 0;
+  button(doc, 'Save').click();
+  await until(() => calls.some((c) => c.method === 'GET' && c.url === '/api/usage'), 'usage reload missing');
+  const write = calls.findIndex((c) => c.method === 'PUT' && c.url === '/api/agents/claude');
+  const list = calls.findIndex((c) => c.method === 'GET' && c.url === '/api/agents');
+  const usage = calls.findIndex((c) => c.method === 'GET' && c.url === '/api/usage');
+  assert.ok(write >= 0 && list > write && usage > list, `unexpected call order: ${calls.map((c) => `${c.method} ${c.url}`).join(', ')}`);
+});
+
 test('sensitive helpers match the closed set and keep masks masked', () => {
   assert.deepEqual([...SENSITIVE_ENV_KEYS], [
     'PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'NODE_OPTIONS',

@@ -34,6 +34,7 @@ function show(el, text) {
   bubble = document.createElement('div');
   bubble.setAttribute('role', 'tooltip');
   bubble.className = 'fixed z-[10002] pointer-events-none max-w-72 rounded-lg border border-line bg-raised px-2.5 py-1.5 text-xs text-fg shadow-pop break-words';
+  bubble.style.whiteSpace = 'pre-line';
   bubble.style.left = '0';
   bubble.style.top = '0';
   bubble.textContent = text;

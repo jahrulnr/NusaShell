@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,5 +84,59 @@ func TestTerminalAuthEnvProjectionAndLaunchValues(t *testing.T) {
 	}
 	if len(term.Command) != 3 || term.Command[0] != bin || term.Command[1] != "serve" || term.Command[2] != "--login" {
 		t.Fatalf("projected command = %v", term.Command)
+	}
+}
+
+// The sign-in command starts the agent's executable as the login PATH resolves
+// it. A bare command name is not left for the server's PATH to find, and the
+// server may not have that PATH at all.
+func TestSignInCommandResolvesAgentOnLoginPath(t *testing.T) {
+	bin := buildAuthEnvAgent(t)
+	t.Setenv("PATH", t.TempDir())
+	a, err := aggregate.NewAgent("auth-env", "Auth Env", filepath.Base(bin), []string{"serve"}, enum.ApprovalPolicyAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := New(Options{ClientName: "nusashell-test", ClientVersion: "0", LoginPath: func() string { return filepath.Dir(bin) }})
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	cmd, err := rt.SignInCommand(ctx, &a, "terminal-login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmd.Argv) != 3 || cmd.Argv[0] != bin || cmd.Argv[1] != "serve" || cmd.Argv[2] != "--login" {
+		t.Fatalf("argv = %v, want the resolved %s serve --login", cmd.Argv, bin)
+	}
+}
+
+// A terminal method that advertises PATH in another case still gives the
+// sign-in command exactly one PATH, carrying the method's value.
+func TestSignInMethodPathUsesCanonicalKey(t *testing.T) {
+	bin := buildAuthEnvAgent(t)
+	a, err := aggregate.NewAgent("auth-env", "Auth Env", bin, []string{"serve"}, enum.ApprovalPolicyAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetEnv(map[string]string{"AUTHENV_PATH_KEY": "Path"}); err != nil {
+		t.Fatal(err)
+	}
+	rt := New(Options{ClientName: "nusashell-test", ClientVersion: "0"})
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	cmd, err := rt.SignInCommand(ctx, &a, "terminal-login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Env["PATH"] != "/auth/bin:/usr/bin" {
+		t.Fatalf("PATH = %q, want the method's value", cmd.Env["PATH"])
+	}
+	for key := range cmd.Env {
+		if key != "PATH" && strings.EqualFold(key, "PATH") {
+			t.Fatalf("sign-in env keeps a second PATH spelling %q", key)
+		}
 	}
 }

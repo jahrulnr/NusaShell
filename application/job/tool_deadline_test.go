@@ -127,6 +127,63 @@ func TestToolDeadlineIsATimedOutResultNotACancel(t *testing.T) {
 	}
 }
 
+// internalTimeoutTool fails inside the turn's ceiling with its own typed
+// timeout — the browser's shape on a busy host, not a four-minute hang.
+type internalTimeoutTool struct{ schema valueobject.ToolSchema }
+
+func newInternalTimeoutTool(t *testing.T) *internalTimeoutTool {
+	t.Helper()
+	schema, err := valueobject.NewToolSchema("exec", "times out internally",
+		json.RawMessage(`{"type":"object"}`), true, enum.ToolPermissionAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &internalTimeoutTool{schema: schema}
+}
+
+func (x *internalTimeoutTool) Schema() valueobject.ToolSchema { return x.schema }
+
+func (x *internalTimeoutTool) Execute(context.Context, entity.ToolCall, dservice.ToolEmitter) (dservice.ToolResult, error) {
+	return dservice.ToolResult{}, &dservice.ToolTimeout{What: "the browser", Wait: 15 * time.Second, Err: context.DeadlineExceeded}
+}
+
+// A tool's own typed timeout is the readable outcome even though the turn's
+// four-minute ceiling never fired; failed stays true either way.
+func TestToolInternalTimeoutUsesReadableFailureText(t *testing.T) {
+	d := Deps{
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+	}
+	tool := newInternalTimeoutTool(t)
+	bundle := EnvironmentBundle{Tools: map[string]dservice.Tool{"exec": tool}}
+	d.Environments = map[enum.Environment]EnvironmentDriver{enum.EnvironmentLocal: bundle}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	svc := &hangThenAnswerSvc{}
+	if err := d.runTurn(t.Context(), "room", conv, bundle, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	var found *entity.ToolCall
+	for _, m := range conv.Messages() {
+		for i := range m.ToolCalls() {
+			c := m.ToolCalls()[i]
+			if c.ID() == "call_1" {
+				found = &c
+			}
+		}
+	}
+	if found == nil {
+		t.Fatal("the exec call is not in history")
+	}
+	want := "timed out: waited 15s for the browser to answer. The target or this host may be busy; try again, or give it more time first."
+	if found.Output() != want {
+		t.Fatalf("tool output = %q, want %q", found.Output(), want)
+	}
+	if !found.Failed() {
+		t.Fatal("an internal timeout is a failed call")
+	}
+}
+
 // quickSystemTool answers immediately — the control proving the build
 // reaches the tools after the stuck one.
 func quickSystemTool(t *testing.T) dservice.Tool {

@@ -484,11 +484,12 @@ function Status({ room }) {
   else if (live?.phase?.phase === 'retry_wait') {
     const left = Math.max(0, Math.ceil(((live.phase.at + (live.phase.retryAfterMs || 0)) - Date.now()) / 1000));
     text = `Provider busy — retrying in ${left}s`;
-  } else if (live?.phase?.phase === 'compacting') text = 'Compacting history to fit the context window';
+  } else if (live?.phase?.phase === 'offline') text = 'Waiting for internet connection';
+  else if (live?.phase?.phase === 'compacting') text = 'Compacting history to fit the context window';
   else if (live?.phase?.phase === 'reasoning') text = 'Thinking';
   const secs = live ? turnSeconds(live) : 0;
   return html`<div class="flex items-center gap-2 text-[13px] text-muted py-1" role="status">
-    <span class="orb live" style=${live?.phase?.phase === 'retry_wait' ? 'background:var(--bad)' : ''}></span>
+    <span class="orb live" style=${live?.phase?.phase === 'retry_wait' ? 'background:var(--bad)' : live?.phase?.phase === 'offline' ? 'background:var(--warn)' : ''}></span>
     <span class="shimmer">${text}…</span>
     ${secs === null ? html`<span class="text-faint text-xs">—</span>` : secs > 2 && html`<span class="text-faint text-xs">${secs >= 60 ? Math.floor(secs / 60) + 'm ' : ''}${secs % 60}s</span>`}
   </div>`;
@@ -513,8 +514,33 @@ function HonestyCard({ room }) {
   </div>`;
 }
 
+// failureKey identifies one failure occurrence for dismissal. Persisted
+// failures carry the server's time; live terminal frames may not, so their
+// outcome is the key.
+function failureKey(f) {
+  return f?.at || [f?.status, f?.code, f?.message].map((x) => String(x ?? '')).join('\n');
+}
+
+// failureFor is the card's source of truth: the live terminal frame while
+// this tab has it, otherwise the outcome the room projection persisted. A
+// dismissal marks that occurrence; the next one, even after a reload of the
+// same room state shape, shows again.
+function failureFor(room) {
+  const f = room.failed ?? (room.info?.lifecycle === 'failed' ? room.info.failure : null);
+  if (!f) return null;
+  return room.failureDismissed === failureKey(f) ? null : f;
+}
+
+function dismissFailure(room) {
+  const f = failureFor(room);
+  if (f) room.failureDismissed = failureKey(f);
+  room.failed = null;
+  emit();
+}
+
 export function FailedCard({ room }) {
-  const f = room.failed;
+  const f = failureFor(room);
+  if (!f) return null;
   // The missing stored agent (B-144) is its own card, triggered by the code
   // alone: the sentence is the design's, there is no Retry on the dead
   // binding, and nothing falls back to a provider. "Choose an agent" opens the
@@ -528,7 +554,7 @@ export function FailedCard({ room }) {
         </div>
       </div>
       <div class="flex justify-end gap-2 mt-2">
-        <${Button} kind="ghost" onClick=${() => { room.failed = null; emit(); }}>Dismiss</${Button}>
+        <${Button} kind="ghost" onClick=${() => dismissFailure(room)}>Dismiss</${Button}>
         <${Button} onClick=${() => { room.pickAgents = true; emit(); }}>Choose an agent</${Button}>
       </div>
     </div>`;
@@ -541,14 +567,14 @@ export function FailedCard({ room }) {
     <div class="flex items-start gap-2.5">
       <${Icon} name="alert" class="text-bad mt-0.5" />
       <div class="flex-1 min-w-0">
-        <div class="font-medium">Turn failed</div>
+        <div class="font-medium">${f.code === 'offline' ? 'No internet connection' : 'Turn failed'}</div>
         <div class="text-muted mt-0.5 break-words">${f.message || 'The frame carried no message — only the status below.'}</div>
         ${(f.status || f.code) && html`<div class="text-faint text-[11px] mt-1 font-mono">${[f.status, f.code].filter(Boolean).join(' · ')}</div>`}
         ${room.queue.length > 0 && html`<div class="text-faint mt-1">${room.queue.length} queued ${room.queue.length === 1 ? 'message is' : 'messages are'} on hold.</div>`}
       </div>
     </div>
     <div class="flex justify-end gap-2 mt-2">
-      <${Button} kind="ghost" onClick=${() => { room.failed = null; emit(); }}>Dismiss</${Button}>
+      <${Button} kind="ghost" onClick=${() => dismissFailure(room)}>Dismiss</${Button}>
       ${prompt && html`<${Button} onClick=${() => retry(room)}><${Icon} name="refresh" size=${14} /> Retry</${Button}>`}
     </div>
   </div>`;
@@ -759,6 +785,6 @@ export function Transcript({ room, scroller }) {
       </${Button}>
     </div>`}
     ${typeof r.agentTime === 'number' && !r.live && r.info?.runtime === 'agent' && html`<p class="text-xs text-faint">Agent time ${r.agentTime}s</p>`}
-    ${honestyCard(r) ? html`<${HonestyCard} room=${r} />` : r.failed && !r.failed.agentClass && !isBusy(r) && (r.failed.code === 'agent_unavailable' || waitingPrompt(r) || !r.messages.length) && html`<${FailedCard} room=${r} />`}
+    ${honestyCard(r) ? html`<${HonestyCard} room=${r} />` : failureFor(r) && !failureFor(r).agentClass && !isBusy(r) && (failureFor(r).code === 'agent_unavailable' || waitingPrompt(r) || !r.messages.length) && html`<${FailedCard} room=${r} />`}
   </div>`;
 }

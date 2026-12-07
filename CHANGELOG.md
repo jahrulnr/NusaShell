@@ -10,10 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Rerank memory search.** Assign a rerank model under Settings → Models, then turn on **Rerank memory search** in Settings → Memory to have a recall's matches reordered by it. Off by default; a failed or unsupported rerank keeps the search order.
+- **Subscription usage on every agent and provider.** The sidebar shows one provider icon per configured ACP agent or API provider, ringed by its primary and secondary quota windows; the ring changes tone at 70% and 90%, and the label carries the exact figures. Readings come from the sign-in state already on the host — NusaShell never refreshes or writes a credential — and are cached. A failed read keeps the last good windows and marks them stale instead of blanking them. `GET /api/usage` lists the readings, and `POST /api/usage/{kind}/{id}/refresh` forces one.
+- **Provider icons for hosts NusaShell does not map.** An API provider whose brand is unknown gets the favicon of its endpoint host, served by `GET /api/usage/provider/{id}/icon`. Successful lookups are cached for a day and failed ones for an hour; SVG icons are served sandboxed.
+- **Live browser view takes pasted files, and can reload or stop a page.** While the owner holds the lease, pasting files into the view sends them to the page (at most four files and 20 MB), and `reload` and `stop` act on the main frame. The view shows when the page is loading.
+- **Uploads can name a file on disk.** `POST /api/uploads` accepts `{ "path" }` as well as multipart: the server reads an absolute path, or one relative to the place's primary folder, so the browser never has to fetch the bytes.
+- **NusaBoss can be switched off without closing its room.** `boss.enabled` (`on` by default) stops the watching and heartbeat while the resident room stays usable. A report delivery can be dismissed with `POST /api/boss/deliveries/{id}/dismiss`.
+- **A failed turn keeps its outcome on the thread.** Thread projections carry `failure` (`{status, code, message, at}`) for a room whose last turn failed, and history gains no assistant line for it.
 
 ### Fixed
 
 - **Studio rooms no longer feed skill suggestions.** An image, video, or speech room makes one direct generation, so its turns no longer run skill observation or suggestion, and its edits no longer capture skill evidence. Only harness and agent rooms are observed.
+- **A turn that cannot reach the provider waits for the network instead of failing at once.** When the host has no route — no output, and neither the public network anchors nor the provider endpoint accept TCP — the turn enters an `offline` phase and polls. It ends as `503 offline` after ten minutes if the network does not come back.
+- **A tool that times out says so in plain words.** A tool wait that runs out reports how long it waited and what it was waiting for, and suggests trying again or giving it more time, instead of a bare deadline error. A browser that does not open in time is reported the same way.
 
 ## [0.1.8] - 2026-12-03
 

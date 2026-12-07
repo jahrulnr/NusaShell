@@ -106,6 +106,7 @@ class FakeWebSocket {
     sockets.push(this);
   }
   send(data) { this.sent.push(JSON.parse(data)); }
+  close() { this.readyState = 3; this.onclose?.(); }
   // open and serve are the test's side of the wire.
   open() { this.readyState = 1; this.onopen?.(); }
   serve(frame) { this.onmessage?.({ data: JSON.stringify(frame) }); }

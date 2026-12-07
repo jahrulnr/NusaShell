@@ -120,14 +120,14 @@ test('the percent is the ratio, and past the window it says over', () => {
   assert.equal(view.text.includes('100%'), false);
 });
 
-test('an agent report uses live, names the agent, and says quota is not reported', () => {
+test('an agent report uses live and names the agent', () => {
   state.agents.items = [];
   const view = contextRing(room(
     { runtime: 'agent', agentId: 'devin', modelId: 'gpt' },
     { estimate: 0, live: 106_000, total: 200_000, cost: { amount: 12.5, currency: 'credits' } },
   ));
   assert.equal(view.pct, 53);
-  assert.equal(view.text, '53% (106K / 200K) context used · live · session cost 12.5 credits · Quota not reported by devin');
+  assert.equal(view.text, '53% (106K / 200K) context used · live · session cost 12.5 credits');
   const named = contextRing(room(
     { runtime: 'agent', agentId: 'devin' },
     { live: 0, total: 200_000, cost: { amount: 0.04, currency: 'USD' } },
@@ -138,9 +138,8 @@ test('an agent report uses live, names the agent, and says quota is not reported
     { live: 0, total: 200_000, cost: { amount: 0.04, currency: 'USD' } },
   ));
   const money = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 4 }).format(0.04);
-  assert.equal(withName.text, `0% (0 / 200K) context used · live · session cost ${money} · Quota not reported by Devin`);
+  assert.equal(withName.text, `0% (0 / 200K) context used · live · session cost ${money}`);
   assert.equal(named.text.includes('gpt'), false);
-  assert.equal(named.text.includes('Quota not reported by devin'), true);
 });
 
 test('the ring\'s name and tooltip are the same words, and a hollow ring has no arc', () => {

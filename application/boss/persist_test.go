@@ -97,7 +97,7 @@ func TestSendIsSavedAsSendingFirst(t *testing.T) {
 	withState(t, r, st, nil, time.Time{})
 	var during string
 	r.sender.onSend = func() { during = st.st.Deliveries[0].State }
-	finishWith(t, r, enum.EventRoutine, "report")
+	notifyOwner(t, r, "report")
 	if during != DeliverySending {
 		t.Fatalf("saved state during the send = %q, want sending", during)
 	}

@@ -19,7 +19,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -39,7 +38,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
-	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // cancelGrace is how long a cancelled prompt may take to settle after
@@ -309,14 +307,16 @@ func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, er
 	// advertise a terminal method at all, so the surface we do serve was
 	// invisible to it.
 	caps.Auth.Terminal = true
-	command := a.Command()
-	if resolved, err := lookPathInLogin(command, r.opts.LoginPath()); err == nil {
-		command = resolved
+	env := r.launchEnv(a)
+	command, err := agentExecutable(a, env)
+	if err != nil {
+		r.noteFailure(a.ID(), err)
+		return nil, apperror.New(502, "agent failed to start", err)
 	}
 	client, err := acp.Start(ctx, acp.ClientConfig{
 		Command:      command,
 		Args:         a.Args(),
-		Env:          r.launchEnv(a),
+		Env:          env,
 		Log:          r.log.With("agent", a.ID()),
 		ClientInfo:   acp.Implementation{Name: r.opts.ClientName, Title: r.opts.ClientTitle, Version: r.opts.ClientVersion},
 		Capabilities: &caps,
@@ -354,33 +354,41 @@ func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, er
 	return p, nil
 }
 
-// launchEnv is the environment an agent starts with: its own, plus a PATH
-// that reaches a Node binary when the server's does not. Many adapters are
-// "#!/usr/bin/env node" scripts, and a server started by a service manager
-// has not been through the shell setup that puts nvm's Node on PATH. The
-// base is the current login PATH rather than the service's start-time
-// snapshot; Windows always receives it explicitly because the process's own
-// PATH key may use a different case and because Task Scheduler cannot refresh
-// a running service's environment.
+// launchEnv is the environment an agent process starts with: its own
+// variables, with PATH set to the login PATH whole. A "#!/usr/bin/env node"
+// launcher finds node through the child's PATH, and the server's PATH is a
+// start-time snapshot that may predate the runtimes the owner installed since,
+// so PATH is always passed explicitly. A PATH the agent configures is its own.
 func (r *Runtime) launchEnv(a *aggregate.Agent) map[string]string {
-	env := a.Env()
-	for name := range env {
+	return withPath(a.Env(), r.opts.LoginPath())
+}
+
+// withPath returns a copy of env with one PATH entry under the canonical
+// spelling. A variable whose name matches PATH in any case supplies the value,
+// empty included; when several spellings are configured, the last in sorted
+// order wins. Without one, PATH is fallback.
+func withPath(env map[string]string, fallback string) map[string]string {
+	out := make(map[string]string, len(env)+1)
+	path := fallback
+	for _, name := range slices.Sorted(maps.Keys(env)) {
 		if strings.EqualFold(name, "PATH") {
-			return env
+			path = env[name]
+			continue
 		}
+		out[name] = env[name]
 	}
-	dir := system.NodeDir()
-	path := r.opts.LoginPath()
-	if dir != "" && !slices.Contains(filepath.SplitList(path), dir) {
-		path = dir + string(os.PathListSeparator) + path
-	} else if runtime.GOOS != "windows" {
-		return env
+	out["PATH"] = path
+	return out
+}
+
+// agentExecutable resolves the agent's command on the PATH its process is
+// launched with, so the server's own PATH never decides which executable runs.
+func agentExecutable(a *aggregate.Agent, env map[string]string) (string, error) {
+	resolved, err := lookPathInLogin(a.Command(), env["PATH"])
+	if err != nil {
+		return "", fmt.Errorf("agent command %q: %w", a.Command(), err)
 	}
-	if env == nil {
-		env = map[string]string{}
-	}
-	env["PATH"] = path
-	return env
+	return resolved, nil
 }
 
 // begin marks one operation in flight on the process; the function it
@@ -1346,11 +1354,12 @@ func (r *Runtime) SignInCommand(ctx context.Context, a *aggregate.Agent, methodI
 			return dservice.ShellCommand{}, apperror.New(400, "that sign-in method does not run in a terminal", nil)
 		}
 		env := r.launchEnv(a)
-		if env == nil {
-			env = map[string]string{}
+		command, err := agentExecutable(a, env)
+		if err != nil {
+			return dservice.ShellCommand{}, apperror.New(502, "agent failed to start", err)
 		}
-		maps.Copy(env, m.Env)
-		argv := append(append([]string{a.Command()}, a.Args()...), m.Args...)
+		maps.Copy(env, withPath(m.Env, env["PATH"]))
+		argv := append(append([]string{command}, a.Args()...), m.Args...)
 		return dservice.ShellCommand{Argv: argv, Env: env}, nil
 	}
 	return dservice.ShellCommand{}, apperror.New(400, "the agent does not offer that sign-in method", nil)

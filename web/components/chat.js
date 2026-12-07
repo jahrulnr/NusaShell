@@ -4,7 +4,7 @@ import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navi
 import { BossStrip } from './boss.js';
 import { useCommands } from '../lib/commands.js';
 import { Icon, Logo } from './icons.js';
-import { Popover, IconButton, Dialog, Button, ErrorBlock, Spinner } from './ui.js';
+import { cx, Popover, IconButton, Dialog, Button, ErrorBlock, Spinner } from './ui.js';
 import { Transcript, RoomLine } from './transcript.js';
 import { useFollow } from '../lib/follow.js';
 import { SetupWizard, needsSetup } from './setup.js';
@@ -211,14 +211,24 @@ export function HomeView() {
   // fresh install does not flash it before the wizard.
   const waiting = !setup && !s.providers.items.length && !s.agents.items.length
     && (s.providers.status === 'loading' || s.agents.status === 'loading');
+  const controls = !setup && !waiting;
+  const pane = controls ? r.pane || null : null;
+  const setPane = (p) => { r.pane = p; emit(); };
+  const browser = useBrowser(r, pane, setPane);
   const kind = studioKind(r);
   const headings = { image: 'What should we draw?', video: 'What should we film?', speech: 'What should it say?' };
   const modes = [
     { id: '', label: 'Agent' }, { id: 'image', label: 'Image' },
     { id: 'video', label: 'Video' }, { id: 'speech', label: 'Speech' },
   ];
-  return html`<div class="flex flex-col h-full">
-    <header class="flex items-center h-12 px-2 md:hidden"><${MenuButton} /></header>
+  return html`<div class="flex h-full min-w-0">
+    <div class="flex-1 min-w-0 flex flex-col h-full">
+      <header class=${cx('flex items-center gap-1 h-12 px-2 sm:px-3 shrink-0', controls && 'border-b border-line', !controls && 'md:hidden')}>
+        <${MenuButton} />
+        <div class="flex-1"></div>
+        ${controls && html`<${BrowserButton} browser=${browser} />
+        <${PaneButtons} pane=${pane} setPane=${setPane} />`}
+      </header>
     <div class="flex-1 min-h-0 overflow-y-auto">
       <div class="min-h-full flex flex-col justify-center mx-auto w-full max-w-2xl px-3 sm:px-4 py-10">
         ${setup ? html`<${SetupWizard} onHold=${() => setHeld(true)} onDone=${() => setHeld(false)} />`
@@ -267,5 +277,7 @@ export function HomeView() {
         </div>`}
       </div>
     </div>
+    </div>
+    <${SidePane} room=${r} browser=${browser} pane=${pane} setPane=${setPane} />
   </div>`;
 }

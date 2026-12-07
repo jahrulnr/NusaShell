@@ -7,10 +7,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // List and detail both write lifecycle. An interrupted terminal and a
@@ -66,6 +68,41 @@ func TestListAndDetailDoNotMapInterruptedOrUnreadableToIdle(t *testing.T) {
 	r.ServeHTTP(detail, httptest.NewRequest(http.MethodGet, "/api/conversations/c_cut", nil))
 	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `"lifecycle":"interrupted"`) {
 		t.Fatalf("detail = %d %s", detail.Code, detail.Body.String())
+	}
+}
+
+// A failed room carries its stored outcome on the wire, classified with the
+// same machine code a terminal frame would use; other states carry null.
+func TestFailedLifecycleProjectsStoredFailure(t *testing.T) {
+	at := time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC)
+	room := &liveRoom{
+		extra: []drepo.ConversationInfo{
+			{ID: "c_fail", Terminal: "failed", Failure: &valueobject.TurnFailure{Status: 503, Code: "offline", Message: "no internet connection", At: at}},
+			{ID: "c_done", Terminal: "completed"},
+		},
+	}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	Register(r.Group("/api"), Deps{Reads: room, Writes: room})
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/conversations", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list = %d %s", rec.Code, rec.Body.String())
+	}
+	rows := listRowsByID(t, rec)
+	var failure struct {
+		Status  int    `json:"status"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(rows["c_fail"]["failure"], &failure); err != nil {
+		t.Fatalf("failure did not decode: %s", rows["c_fail"]["failure"])
+	}
+	if failure.Status != 503 || failure.Code != "offline" || failure.Message != "no internet connection" {
+		t.Fatalf("failure = %+v", failure)
+	}
+	if string(rows["c_done"]["failure"]) != "null" {
+		t.Fatalf("completed failure = %s, want null", rows["c_done"]["failure"])
 	}
 }
 

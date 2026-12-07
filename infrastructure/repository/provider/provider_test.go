@@ -299,8 +299,14 @@ func TestApiKeyEnvUnset(t *testing.T) {
 	if err := repo.Save(t.Context(), &g); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.Load(t.Context(), "g"); err == nil {
+	_, err := repo.Load(t.Context(), "g")
+	if err == nil {
 		t.Fatal("unset env ref must fail, not resolve to empty key")
+	}
+	// The owner reads this refusal on the turn: a 409 naming the variable,
+	// never the 500 "internal error" a plain error becomes.
+	if ae := apperror.As(err); ae.StatusCode() != 409 || !strings.Contains(ae.Error(), "DEFINITELY_UNSET_VAR_XYZ") {
+		t.Fatalf("unset env ref = %d %q, want a 409 naming the variable", ae.StatusCode(), ae.Error())
 	}
 }
 

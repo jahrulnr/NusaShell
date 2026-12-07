@@ -369,6 +369,14 @@ func finishWith(t *testing.T, r *rig, sev enum.EventSeverity, reply string) {
 	r.worker()
 }
 
+func notifyOwner(t *testing.T, r *rig, text string) {
+	t.Helper()
+	if _, err := r.app.NotifyOwner(context.Background(), r.app.ConversationID(), text, false); err != nil {
+		t.Fatal(err)
+	}
+	r.worker()
+}
+
 // worker is one turn of the delivery worker Start runs: it attempts what is
 // due only when a report woke it, so a report that forgot to wake it sends
 // nothing here either.
@@ -403,14 +411,18 @@ func TestQuietReplyGoesNowhere(t *testing.T) {
 	}
 }
 
-func TestReportAlertsAndReachesLinkedChat(t *testing.T) {
+func TestEventReplyAlertsButDoesNotReportItselfToChats(t *testing.T) {
 	r := newRig(t, link(t))
 	finishWith(t, r, enum.EventUrgent, "Disk is full")
 	if len(r.alerts.reports) != 1 || !r.alerts.reports[0] {
 		t.Fatalf("alerts = %v, want one urgent", r.alerts.reports)
 	}
+	if len(r.sender.sent) != 0 || len(r.app.Status().Deliveries) != 0 {
+		t.Fatalf("automatic chat report: sent %v deliveries %+v", r.sender.sent, r.app.Status().Deliveries)
+	}
+	notifyOwner(t, r, "Disk is full")
 	d := r.app.Status().Deliveries
-	if len(r.sender.sent) != 1 || len(d) != 1 || d[0].State != DeliverySent {
+	if len(r.sender.sent) != 1 || len(d) != 1 || d[0].State != DeliverySent || d[0].ID == "" {
 		t.Fatalf("sent %v deliveries %+v", r.sender.sent, d)
 	}
 }
@@ -427,7 +439,7 @@ func TestTransientlyUnavailableChannelRetriesThenSends(t *testing.T) {
 	r := newRig(t, link(t))
 	r.sender.up = false
 	ctx := context.Background()
-	finishWith(t, r, enum.EventUrgent, "report")
+	notifyOwner(t, r, "report")
 	d := r.app.Status().Deliveries[0]
 	if d.State != DeliveryPending || d.Attempts != 1 || !d.NextAt.Equal(r.now.Add(30*time.Second)) || d.Reason == "" {
 		t.Fatalf("first transient attempt = %+v; want pending with a retry in 30s", d)
@@ -449,7 +461,7 @@ func TestConcurrentDeliveryRetriesSendOnce(t *testing.T) {
 	sender := newContendedSender()
 	r.app.sender = sender
 	ctx := context.Background()
-	finishWith(t, r, enum.EventUrgent, "report")
+	notifyOwner(t, r, "report")
 	d := r.app.Status().Deliveries[0]
 	if d.State != DeliveryPending || d.Attempts != 1 {
 		t.Fatalf("initial unavailable attempt = %+v; want one pending retry", d)
@@ -726,7 +738,7 @@ func TestUnavailableChannelRetriesOnTheLadderThenFails(t *testing.T) {
 	r := newRig(t, link(t))
 	r.sender.up = false
 	ctx := context.Background()
-	finishWith(t, r, enum.EventRoutine, "report")
+	notifyOwner(t, r, "report")
 	for _, wait := range []time.Duration{30 * time.Second, 60 * time.Second, 5 * time.Minute} {
 		d := r.app.Status().Deliveries[0]
 		if d.State != DeliveryPending || !d.NextAt.Equal(r.now.Add(wait)) {
@@ -744,7 +756,7 @@ func TestUnavailableChannelRetriesOnTheLadderThenFails(t *testing.T) {
 func TestAmbiguousSendIsUnknownAndNeverReplayed(t *testing.T) {
 	r := newRig(t, link(t))
 	r.sender.err = errors.New("timeout")
-	finishWith(t, r, enum.EventRoutine, "report")
+	notifyOwner(t, r, "report")
 	*r.now = r.now.Add(time.Minute)
 	r.app.retryDeliveries(context.Background())
 	d := r.app.Status().Deliveries[0]

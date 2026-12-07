@@ -578,7 +578,6 @@ export function contextRing(room) {
   const qualifier = pct > 100 ? 'over' : agent ? 'live' : 'estimated';
   let text = `${pct}% (${fmtTokens(used)} / ${fmtTokens(total)}) context used · ${qualifier}`;
   text += costClause(c.cost);
-  if (agent) text += ` · Quota not reported by ${who}`;
   return { hollow: false, pct, text };
 }
 

@@ -114,6 +114,9 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 		c.RefuseSymbolMap(meta.SymbolMapRefusedAt)
 	}
 	c.SetTerminal(meta.Terminal)
+	if meta.Terminal == "failed" && meta.Failure != nil {
+		c.Fail(valueobject.TurnFailure{Status: meta.Failure.Status, Code: meta.Failure.Code, Message: meta.Failure.Message, At: meta.Failure.At})
+	}
 	if err := c.SetLabel(meta.Label); err != nil {
 		return nil, err
 	}

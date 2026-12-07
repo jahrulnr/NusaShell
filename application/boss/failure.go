@@ -2,11 +2,13 @@ package appboss
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -65,7 +67,7 @@ func reportable(err error) bool {
 
 // eventFailed is the harness's answer to an event NusaBoss could not handle.
 // messageID is the event's line in the room, "" when it never got one.
-func (a *App) eventFailed(ctx context.Context, ev valueobject.SystemEvent, messageID string, err error) {
+func (a *App) eventFailed(ctx context.Context, ev valueobject.SystemEvent, _ string, err error) {
 	if !reportable(err) {
 		return
 	}
@@ -107,7 +109,10 @@ func (a *App) eventFailed(ctx context.Context, ev valueobject.SystemEvent, messa
 	default:
 		return
 	}
-	a.report(ctx, a.ConversationID(), messageID, text, urgent)
+	a.writeHarnessNote(ctx, text)
+	if a.alerts != nil {
+		a.alerts.Report(a.ConversationID(), firstLine(text), urgent)
+	}
 }
 
 // eventSucceeded closes the failing incident once an event turn works, and
@@ -125,7 +130,33 @@ func (a *App) eventSucceeded(ctx context.Context, convID string) {
 	a.mu.Unlock()
 	a.save(ctx)
 	if reported {
-		a.report(ctx, convID, "", fmt.Sprintf("✅ NusaBoss works again, after %d failed event(s).", count), false)
+		text := fmt.Sprintf("✅ NusaBoss works again, after %d failed event(s).", count)
+		a.writeHarnessNote(ctx, text)
+		if a.alerts != nil {
+			a.alerts.Report(convID, fmt.Sprintf("NusaBoss works again, after %d failed event(s).", count), false)
+		}
+	}
+}
+
+// writeHarnessNote leaves the harness's fixed failure message in the resident
+// room. It is deliberately an assistant line: the owner reads it where the
+// missed analysis would have appeared, but it never goes to a chat by itself.
+func (a *App) writeHarnessNote(ctx context.Context, text string) {
+	id := a.ConversationID()
+	if id == "" {
+		return
+	}
+	conv, err := a.rooms.Load(ctx, id)
+	if err != nil {
+		return
+	}
+	m, err := entity.NewMessage(enum.RoleAssistant, text)
+	if err != nil {
+		return
+	}
+	conv.Append(m)
+	if err := a.rooms.Save(ctx, conv); err != nil {
+		a.log.Warn("could not write the harness report in the NusaBoss room", "error", err)
 	}
 }
 
@@ -171,7 +202,7 @@ func (a *App) report(ctx context.Context, convID, messageID, text string, urgent
 	now := a.now()
 	var fresh []*drepo.BossDelivery
 	for _, l := range links {
-		fresh = append(fresh, &drepo.BossDelivery{MessageID: messageID, Chat: l.Chat(), Display: l.Display(),
+		fresh = append(fresh, &drepo.BossDelivery{ID: rand.Text()[:12], MessageID: messageID, Chat: l.Chat(), Display: l.Display(),
 			State: DeliveryPending, Urgent: urgent, CreatedAt: now, NextAt: now, Text: text})
 	}
 	a.mu.Lock()
@@ -243,6 +274,9 @@ func (a *App) threadFinished(ctx context.Context, convID string, origin valueobj
 // AutomationRan watches how automation runs end: one failing
 // threadFailingAfter runs in a row is an incident NusaBoss is told about.
 func (a *App) AutomationRan(name string, status enum.RunStatus, note string) {
+	if !a.refreshEnabled(context.Background()) {
+		return
+	}
 	key := "automation.failing." + slug(name)
 	switch status {
 	case enum.RunCompleted:

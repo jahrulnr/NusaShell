@@ -125,17 +125,25 @@ func TestRunTurnRetryExhaustion(t *testing.T) {
 	if want := int32(1 + len(sendRetryBackoff)); svc.calls != want {
 		t.Fatalf("calls = %d, want %d", svc.calls, want)
 	}
-	// Exhaustion leaves the refusal once. The retries did not each append a
-	// line, and the sentence is the one the thread shows.
-	if got := assistantLines(conv.Messages()); len(got) != 1 || got[0].Content() != "upstream unreachable" {
-		t.Fatalf("in-memory assistants = %d, want the one refusal", len(got))
+	// Exhaustion is a turn outcome, not an answer: history still ends on the
+	// user line, while the failure survives the same reload a Retry button does.
+	if got := assistantLines(conv.Messages()); len(got) != 0 {
+		t.Fatalf("in-memory assistants = %d, want none", len(got))
+	}
+	failure, ok := conv.Failure()
+	if !ok || failure.Status != 503 || failure.Message != "upstream unreachable" || failure.At.IsZero() {
+		t.Fatalf("in-memory failure = %+v, %v", failure, ok)
 	}
 	loaded, lerr := d.Convs.Load(t.Context(), "room")
 	if lerr != nil {
 		t.Fatal(lerr)
 	}
-	if got := assistantLines(loaded.Messages()); len(got) != 1 || got[0].Content() != "upstream unreachable" {
-		t.Fatalf("stored assistants = %d, want the one refusal", len(got))
+	if got := assistantLines(loaded.Messages()); len(got) != 0 {
+		t.Fatalf("stored assistants = %d, want none", len(got))
+	}
+	failure, ok = loaded.Failure()
+	if !ok || failure.Status != 503 || failure.Message != "upstream unreachable" || failure.At.IsZero() {
+		t.Fatalf("stored failure = %+v, %v", failure, ok)
 	}
 }
 
@@ -149,6 +157,119 @@ func assistantLines(msgs []entity.Message) []entity.Message {
 		}
 	}
 	return out
+}
+
+// scriptProbe answers the connectivity script in order, then keeps the last
+// answer. It lets a turn prove the offline wait without touching the network.
+type scriptProbe struct {
+	calls  int32
+	online []bool
+}
+
+func (p *scriptProbe) Online(context.Context, string) bool {
+	call := atomic.AddInt32(&p.calls, 1)
+	idx := int(call) - 1
+	if idx >= len(p.online) {
+		idx = len(p.online) - 1
+	}
+	return p.online[idx]
+}
+
+func shrinkOffline(t *testing.T, poll, cap time.Duration) {
+	t.Helper()
+	prevPoll, prevCap := offlinePoll, offlineCap
+	offlinePoll, offlineCap = poll, cap
+	t.Cleanup(func() { offlinePoll, offlineCap = prevPoll, prevCap })
+}
+
+// Offline once is not a retry: the turn waits, announces the wait once, and
+// then takes the same provider attempt again when connectivity returns.
+func TestRunTurnWaitsOfflineThenRetries(t *testing.T) {
+	shrinkOffline(t, time.Millisecond, 20*time.Millisecond)
+	d := Deps{
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+		Network:     &scriptProbe{online: []bool{false, true}},
+	}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	svc := &flakySvc{fails: 1, status: 503}
+	var statuses []enum.TurnStatus
+	onEvent := func(e event.TurnEvent) {
+		if e.Kind() == enum.TurnEventStatus {
+			statuses = append(statuses, e.Status())
+		}
+	}
+	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	if svc.calls != 2 {
+		t.Fatalf("calls = %d, want the failed attempt plus its immediate retry", svc.calls)
+	}
+	offline := 0
+	for _, status := range statuses {
+		if status == enum.TurnStatusOffline {
+			offline++
+		}
+		if status == enum.TurnStatusRetryWait {
+			t.Fatal("an offline wait must not consume or announce a provider retry")
+		}
+	}
+	if offline != 1 {
+		t.Fatalf("offline announcements = %d, want 1", offline)
+	}
+}
+
+// The offline cap ends the wait as its own stable failure, in memory and in
+// the record a reloaded client reads.
+func TestRunTurnOfflineCapFailsWithOfflineCode(t *testing.T) {
+	shrinkOffline(t, time.Millisecond, 2*time.Millisecond)
+	d := Deps{
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+		Network:     &scriptProbe{online: []bool{false}},
+	}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, &flakySvc{fails: 9, status: 503}, nil, nil, valueobject.TurnOrigin{})
+	if apperror.As(err).Code() != "offline" || apperror.As(err).StatusCode() != 503 {
+		t.Fatalf("offline cap error = %v code %q", err, apperror.As(err).Code())
+	}
+	failure, ok := conv.Failure()
+	if !ok || failure.Code != "offline" || failure.Message != "no internet connection" {
+		t.Fatalf("failure = %+v, %v", failure, ok)
+	}
+	loaded, lerr := d.Convs.Load(t.Context(), "room")
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	failure, ok = loaded.Failure()
+	if !ok || failure.Code != "offline" {
+		t.Fatalf("stored failure = %+v, %v", failure, ok)
+	}
+}
+
+// The stop button is stronger than the offline wait: cancellation ends the
+// turn immediately instead of sitting out the cap.
+func TestRunTurnCancelDuringOfflineWait(t *testing.T) {
+	shrinkOffline(t, 20*time.Millisecond, time.Minute)
+	d := Deps{
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+		Network:     &scriptProbe{online: []bool{false}},
+	}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	ctx, cancel := context.WithCancel(t.Context())
+	onEvent := func(e event.TurnEvent) {
+		if e.Kind() == enum.TurnEventStatus && e.Status() == enum.TurnStatusOffline {
+			cancel()
+		}
+	}
+	err := d.runTurn(ctx, "room", conv, EnvironmentBundle{}, nil, entity.Model{}, &flakySvc{fails: 9, status: 503}, onEvent, nil, valueobject.TurnOrigin{})
+	if apperror.As(err).StatusCode() != 408 {
+		t.Fatalf("cancel during offline wait = %v (status %d), want 408", err, apperror.As(err).StatusCode())
+	}
 }
 
 // emitThenFailSvc streams a delta, then fails mid-read — output already

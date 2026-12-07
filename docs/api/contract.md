@@ -237,6 +237,9 @@ Full schemas, typed errors, and examples live in
 | `POST /api/auth/logout` | Ends the session and clears the cookie; `204`. |
 | `POST /api/owner/password` | Body `{current, new}`: sets the owner password. Behind the session and CSRF check like any other route; `current` must match the password set now (`403 wrong_password`, counted with failed logins, `429 too_many_attempts` after five) and is ignored while none is set; a new one outside 4 characters to 72 bytes is `400`. Every session ends; when logins are required the caller gets a new session cookie and answers `{ required, authenticated, csrfToken, hasPassword }`. |
 | `GET /api/agents` · `GET /api/agents/{id}` | Agent projections: `id`, `name`, `command`, `args`, `env` (`[{name, ref}]`, never values), `policy`. |
+| `GET /api/usage` | Cached subscription-plan usage readings for every configured agent and provider — `{ "readings": [{ kind, id, name, provider, plan, primary, secondary, others, readAt, error, stale }] }`. `kind` is `agent` for an ACP agent or `provider` for an API provider. Each window is `{ label, usedPercent, windowMinutes, resetsAt }`; `primary` is the short/headline window or bucket and `secondary` the long one, either may be `null`, `others` is an array of additional windows, and `windowMinutes`/`resetsAt`/`readAt` are `null` when unknown. A failed read keeps the last successful windows and `readAt` and sets `error`; `stale` marks that state. A subject with no usage meter is listed with its brand in `provider`, no windows, `readAt` `null`, and an empty `error`. |
+| `GET /api/usage/provider/{id}/icon` | Favicon bytes for a provider endpoint host whose brand is otherwise unmapped — sniffed `png`, `ico`, `gif`, `jpeg`, `webp`, or `svg`; `Cache-Control: private, max-age=86400`, `X-Content-Type-Options: nosniff`, and SVG adds a sandboxing CSP. A missing provider or no acceptable discovered image is `404`; fetch failures are negative-cached and are not `500`. |
+| `POST /api/usage/{kind}/{id}/refresh` | Forces one usage read and answers the same reading object. An unknown kind is `400`; an unknown subject is `404`; a subject with no usage meter answers its empty reading (its brand, no windows, no error) with `200`. |
 | `PUT /api/agents/{id}` · `DELETE /api/agents/{id}` | Full-replace upsert (body `{name, command, args, env, policy, autoStart, defaults}`; an env value that is a stored ref is kept, anything else is vaulted) and removal. `defaults` is an ordered array of `{id,value}` entries. Session-option ids are checked against the options the agent offers; the reserved `model` id is the agent default model and is checked against its model catalog. |
 | `GET /api/agents/detect` · `POST /api/agents/import` | Known agent CLIs found on `PATH`, and registering the ones not configured yet. |
 | `GET /api/agents/{id}/models` | The agent's stored model catalog (`ModelCatalog`). The route reads that record and does not start the agent. `status` is `known` or `unknown` and is always written. `known` carries `data` (empty means the stored list is empty; `current` marks the one the agent is on). Every `data[].id` is an id the agent runtime accepts when selecting the model for a turn ([Agent model ids](#agent-model-ids)) — never a composite with `[`. `unknown` omits `data` and carries `default` (`by: agent`, `id` the stored current id or `""` when none was stored) plus `reason`. A missing catalog, or one that never reported a model list, stays `unknown`. An unknown agent is `404`; the catalog store being unavailable is `503`. Neither is `200` with `data: []`. |
@@ -248,12 +251,12 @@ Full schemas, typed errors, and examples live in
 | `GET /api/conversations/{id}/elicitations` · `POST /api/conversations/{id}/elicitations/{elicitationId}` | Open requests for input from the room's agent (`[{id, mode, message, schema, url, expiresAt}]`, `mode` is `form` or `url`), and answering one with body `{action, content}`: `action` is `accept`, `decline`, or `cancel`; `content` (accept only) must match the form's schema — a missing required field, an unknown field, or a wrong type, length, range, pattern, or choice is `400` and the request stays open. `204`; `404` when nothing waits under that id. An open request carries a deadline — fifteen minutes — and one that runs out resolves itself as `cancel` marked `expired`, not as a refusal by the owner; `expiresAt` is absent when a request has no deadline. |
 | `GET /api/conversations/{id}/agent-options` · `PUT /api/conversations/{id}/agent-options` | The agent's session options for the room — `{ "data": [{ id, name, description, category, type, current, choices: [{value, name, description}] }], "status": "ready" | "empty", "source": "session" | "catalog" | "agent-default" }` — and setting one with body `{id, value}`: `200` when the pick applies now, `202` with the same list plus `pending` when a turn is running and the pick waits for the next one. `source` says where the list came from: only `session` is the room's live session and may be presented as the options in force now; `catalog` is the stored list a real session last reported, and `agent-default` is the agent's probe/default answer. The latter two are fallback evidence for an idle room and must be labelled as such, never as the live session's options. `status` says what the list means: `ready` is definitive (an empty list is the agent truly offering no session options) while `empty` is transient — the agent reports nothing right now and a later read may fill it, so a client offers a refresh and never writes the permanent "no options" line; a failure answers the HTTP error, never a `status` value. The room keeps its picks and applies them before each turn. |
 | `GET /api/commands?conversationId=` | The composer's slash-command catalog — `{ "data": [{ name, description, hint, source, enabled, reason }] }`. A harness room carries the native commands (`compact`, `clear`, `fork`). An agent room carries the thread commands NusaShell owns (`clear`, `fork`) plus exactly the commands its agent session reports; context operations are never invented for it, so `compact` exists there only as an agent-reported row, and an agent-reported name wins a collision with a native thread command. `enabled`/`reason` are the server's verdict for this room; a live turn turns rows off with `reason: "Wait for the turn to finish"`. Without `conversationId` it answers the native set with every row off and `reason: "Send a message first"`. |
-| `GET /api/conversations?offset&limit` · `?projectId=` | List projections: **pinned first**, then newest `updatedAt`, with a stable tiebreak. The same total order applies to every page (`offset`/`limit`) and when `projectId` narrows to one project's threads — a pinned room stays ahead of unpinned ones on later pages too, so paging cannot push it off the first page. Every item carries `lifecycle` (`ThreadLifecycle`, the same value `conversation_list` uses), `runtime` (`harness`, `agent`, or `studio`; clients read `runtime`, never infer it from `agentId`), and `bindingStatus` ([Binding health](#binding-health-bl-35)). When an agent hold applies, the same item also carries `agentClass`, `retry`, `retryAt`, and `agentMessage` (Agent honesty). Items also include `activeTurnId` / `activeTurnKind` while a transport turn is in progress, `waiting` while jobs queue behind it, and `pending` while a pick waits for the next turn. Optional `bindingFallback` when a same-kind role would cover an interactive send and origin is unambiguous (no channel links). `limit` default 30, max 100. |
-| `GET /api/conversations/{id}` | One projection, with the same `lifecycle`, `runtime`, `bindingStatus`, and — when a hold applies — the same `agentClass`, `retry`, `retryAt`, and `agentMessage`. Detail adds `canCompact`, `activeTurnId` / `activeTurnKind` while a transport turn is in progress, `waiting` for the jobs queued behind it, and `pending` while a pick waits for the next turn. |
+| `GET /api/conversations?offset&limit` · `?projectId=` | List projections: **pinned first**, then newest `updatedAt`, with a stable tiebreak. The same total order applies to every page (`offset`/`limit`) and when `projectId` narrows to one project's threads — a pinned room stays ahead of unpinned ones on later pages too, so paging cannot push it off the first page. Every item carries `lifecycle` (`ThreadLifecycle`, the same value `conversation_list` uses), `runtime` (`harness`, `agent`, or `studio`; clients read `runtime`, never infer it from `agentId`), and `bindingStatus` ([Binding health](#binding-health-bl-35)). When an agent hold applies, the same item also carries `agentClass`, `retry`, `retryAt`, and `agentMessage` (Agent honesty). Items also include `activeTurnId` / `activeTurnKind` while a transport turn is in progress, `waiting` while jobs queue behind it, and `pending` while a pick waits for the next turn. `failure` is null except on `lifecycle: "failed"`, where it is the stored turn outcome `{status, code, message, at}`; it is not an assistant message. Optional `bindingFallback` when a same-kind role would cover an interactive send and origin is unambiguous (no channel links). `limit` default 30, max 100. |
+| `GET /api/conversations/{id}` | One projection, with the same `lifecycle`, `runtime`, `bindingStatus`, and — when a hold applies — the same `agentClass`, `retry`, `retryAt`, and `agentMessage`. Detail adds `canCompact`, `activeTurnId` / `activeTurnKind` while a transport turn is in progress, `waiting` for the jobs queued behind it, `pending` while a pick waits for the next turn, and the same `failure` outcome. |
 | `GET /api/conversations/{id}/messages?start&limit` | Ranged history; `start >= 0` absolute, negative counts back from the end. `limit` max 100. |
 | `PATCH /api/conversations/{id}` | Any of `title`, `projectId` (`""` takes the room out of its project; an unknown id is `400`), `pinned`, `label`, `routing` (`null` returns to the defaults), and a runtime binding. A harness binding is `{providerId, modelId}`, an agent binding `{agentId, modelId}`, and a studio binding `{providerId, modelId, studio}` where `studio` is `image`, `video`, or `speech`; agent and provider/studio ids together are `400`. Absent fields keep their value. Queued on the room's worker, so it lands after a running turn. A studio room projection also carries `studio`, `studioOptions` (`{endpoint, options, providerOptions}`), and `studioParams` (`{aspectRatio, size, resolution, count, duration, generateAudio}`) when set. |
 | `GET /api/conversations/{id}/export` | The whole thread as one JSON download (`Content-Disposition: attachment; filename=nusashell-<id>.json`): `{ exportedAt, conversation, messages }`, in the shapes the projection and messages routes serve. |
-| `POST /api/uploads` | Multipart `file`: keeps one file for the next message — `201 { "upload": { id, name, mediaType, size } }`. At most 25 MB (`413`); empty `400`. A missing or generic media type is sniffed from the name, then the bytes. `turn.send` names it in `payload.uploads`. |
+| `POST /api/uploads` | Multipart `file`, or JSON `{ "path" }` naming an absolute readable path, or a relative one resolved in the place's primary folder (the place is the query's `conversationId`, `projectId`, or `workspace`). The server reads the path itself and stores it like a multipart upload, so the browser never fetches its bytes. Keeps one file for the next message — `201 { "upload": { id, name, mediaType, size } }`. At most 25 MB (`413`); empty `400`; a missing or unreadable path `404`. A missing or generic media type is sniffed from the name, then the bytes. `turn.send` names it in `payload.uploads`. |
 | `POST /api/transcriptions` | Speech to text for the composer's voice input, on the model Settings assigns to transcription. Multipart `audio` (an audio type, or `video/webm`) and optional `language` (ISO-639-1). `200 { "text" }`. Missing or unreadable `400`; not audio `415`; over 25 MB `413`. |
 | `GET /api/references?q=&conversationId=&projectId=&workspace=` | Composer `@`/`/` choices for the place the draft belongs to — `{ "data": [{ kind, id, name, detail }] }`: threads, projects, skills, MCP servers, and the files and folders of the place's folders (the thread's or project's, else the workspace; `.gitignore` respected, `.git` skipped). At most 25 per kind and 100 in all, names starting with `q` first. |
 | `GET /api/roots?conversationId=&projectId=&workspace=` | The place's folders, primary first — `{ "data": ["/abs/dir", …] }`. |
@@ -286,16 +289,17 @@ Full schemas, typed errors, and examples live in
 | `GET /api/notifications` | Desktop notifications on the server's machine — `{ enabled, available, backend, reason? }`; `reason` says why they cannot show (for example a headless host). |
 | `POST /api/notifications/test` | Shows a test notification whatever `notifications.desktop` says. `204`; `409` when unavailable, `502` when the backend failed. |
 | `GET /api/profile` · `PUT /api/profile` | The owner's profile — `{user, soul, dir, clipped[], maxBytes}`: `user.md` (who the owner is) and `soul.md` (the assistant they want), kept beside the config file. `PUT` changes the fields given (absent keeps, `""` empties and removes the file); text is trimmed, and one over `maxBytes` (8 KiB) is `400`. See [Owner profile](#owner-profile). |
-| `GET /api/boss` | NusaBoss status — `BossStatus`: `conversationId`, `workspace`, optional `workspaceError`, `heartbeat{on,interval,lastAt?,lastOutcome?,lastError?,nextAt?}`, `incidents[]`, `deliveries[]`, `sources[]`. See [NusaBoss](#nusaboss). |
+| `GET /api/boss` | NusaBoss status — `BossStatus`: `conversationId`, `workspace`, optional `workspaceError`, `heartbeat{on,interval,lastAt?,lastOutcome?,lastError?,nextAt?}`, `enabled`, `incidents[]`, `deliveries[]`, `sources[]`. See [NusaBoss](#nusaboss). |
 | `POST /api/boss/heartbeat` | Run one heartbeat now ("Check now"). Answers `{delivery, status}` with `delivery` `turn` or `dropped` (busy — never queued) and the status after the tick. |
 | `GET /api/boss/watchers/catalog` | The code-declared safe check catalog (`{data: BossWatcherCheck[]}`); V1 returns only `tcp` and `url`. |
 | `GET /api/boss/watchers` · `POST /api/boss/watchers` | List the owner's watchers (`{data: BossWatcher[]}`) · add one (`BossWatcherCreate`; `name`, `check`, `target` required; `check` is `tcp` or `url`) → `201 BossWatcher`. See [Watchers](#nusaboss). |
 | `GET` · `PATCH` · `DELETE /api/boss/watchers/{ref}` | One watcher by id or name · edit (`BossWatcherInput`, only the fields given) · delete (`204`, closes its incidents). Legacy `command` records are read/delete only. |
 | `POST /api/boss/watchers/{ref}/run` | Run its check now and answer the watcher after the run; `409` while it already runs or the record is unsupported. |
+| `POST /api/boss/deliveries/{id}/dismiss` | Drop one tracked report delivery (`204`); unknown id `404`. |
 | `POST /api/boss/events` | Report a system event (or close one with `resolved: true`). Body `{key?, source?, severity?, title?, body?, resolved?}`. `200 {delivery:"resolved"}` when closed; `202 {delivery}` with `turn`, `steer`, `after_prompt`, `queued`, or `coalesced` when accepted. |
-| `GET /api/conversations/{id}/browser` | The thread's browser — `{ open: false }`, or `{ open: true, page: { url, title, width, height }, device: { preset, width, height, dpr, mobile, touch, userAgent? }, lease: { controller?, agentLock }, profile }`. |
+| `GET /api/conversations/{id}/browser` | The thread's browser — `{ open: false }`, or `{ open: true, page: { url, title, width, height, loading }, device: { preset, width, height, dpr, mobile, touch, userAgent? }, lease: { controller?, agentLock }, profile }`. |
 | `POST /api/conversations/{id}/browser` | Opens the thread's browser for its owner, body `{url}` — on that address when one is given, a blank tab otherwise — and answers as the status read does. A bare host gets `https://`; only `http` and `https` are accepted, anything else is `400` before a browser starts. The agent's browser tools open the same session. When no Chrome or Chromium can be found the call fails; `GET /api/browser/install` says how to get one. |
-| `GET /api/conversations/{id}/browser/ws` | Live view WebSocket (same Origin rule as `/api/ws`; `404` before the upgrade when no session runs — watching never starts one). The server sends `{type:"hello", viewer}`, `{type:"state", page, device, lease, profile, agentPointer?}` when the state changes (`agentPointer {x, y, action, seq}` is where the agent last acted — `click`, `hover`, or `scroll` — sent just before it acts; `seq` grows with each action) (slow viewers may skip intermediate snapshots; `device.preset` is `responsive`, `desktop`, `mobile`, `tablet`, or `custom`), binary JPEG frames (a screenshot first), `{type:"refused", message}`, `{type:"keyboard", editable}` after a touch, and `{type:"closed"}`. The viewer sends `takeover` / `release`, then while it holds the lease (and the agent has not locked input): `move {x,y,buttons}`, `down`/`up`/`click {x,y,button,clickCount}`, `wheel {x,y,deltaX,deltaY}`, `touch {phase,x,y}`, `key {key,modifiers}`, `text {text}`, `navigate {url}`, `back`, `forward`, `emulate {preset}` (`responsive`, `desktop`, `mobile`, or `tablet`). Separately, `fit {width,height}` sizes a responsive tab to the sender's pane: it needs no lease — a watching pane reports while no other viewer drives, and the driver, if any, owns the size. Coordinates are CSS pixels of the emulated viewport. A viewer that disconnects releases the lease. |
+| `GET /api/conversations/{id}/browser/ws` | Live view WebSocket (same Origin rule as `/api/ws`; `404` before the upgrade when no session runs — watching never starts one). The server sends `{type:"hello", viewer}`, `{type:"state", page, device, lease, profile, agentPointer?}` when the state changes (`page.loading` is the main frame loading; `agentPointer {x, y, action, seq}` is where the agent last acted — `click`, `hover`, or `scroll` — sent just before it acts; `seq` grows with each action) (slow viewers may skip intermediate snapshots; `device.preset` is `responsive`, `desktop`, `mobile`, `tablet`, or `custom`), binary JPEG frames (a screenshot first), `{type:"refused", message}`, `{type:"keyboard", editable}` after a touch, and `{type:"closed"}`. The viewer sends `takeover` / `release`, then while it holds the lease (and the agent has not locked input): `move {x,y,buttons}`, `down`/`up`/`click {x,y,button,clickCount}`, `wheel {x,y,deltaX,deltaY}`, `touch {phase,x,y}`, `key {key,modifiers}`, `text {text}`, `paste_files {files:[{name,mime,data}]}` (`data` base64; at most 4 files and 20 MB before encoding), `navigate {url}`, `back`, `forward`, `reload`, `stop`, `emulate {preset}` (`responsive`, `desktop`, `mobile`, or `tablet`). Separately, `fit {width,height}` sizes a responsive tab to the sender's pane: it needs no lease — a watching pane reports while no other viewer drives, and the driver, if any, owns the size. Coordinates are CSS pixels of the emulated viewport. A viewer that disconnects releases the lease. |
 | `POST /api/conversations/{id}/browser/annotate` | Marks the live page for the next message: body `{kind, x, y, width, height, marker}` — `element` (default) at `x,y`, `region` with a positive size, or `page`; coordinates are CSS pixels of the emulated viewport and `marker` is the badge number (≥1). Paints the badge, keeps a full-viewport PNG with it as an upload, removes the badge, and answers `201 { pickId, marker, descriptor, upload }`. The descriptor holds the selector, tag, role, accessible name, text, opening tag, rect, frame path, page URL and title, viewport, scroll, and resolved style. No element at the point `422`; another mark in flight `409`; no running session `409`. `turn.send` names the pick in `payload.annotations`. |
 | `POST /api/conversations/{id}/browser/annotate/preview` · `…/annotate/clear` | The element under `{x, y}` for a hover outline — `{ missed, skipped?, rect?, tagName?, name?, selector? }` (`skipped` while a mark is in flight) — and removing a badge left on the page (`204`). |
 | `GET /api/browser/profiles` | The browser profiles — `{ "data": [{ name, settings, running, tabs }] }`, the default one first. `settings` is the profile's `BrowserProfileSettings` (exec, window, userAgent, locale, timezone, proxy, extensions, args, headers, and the import `source` when imported); `running` is its browser process being up, `tabs` the threads' tabs open in it. |
@@ -468,7 +472,7 @@ projected to leaves that are safe to show a browser: `server.*`
 (`server.{port,bind,hosts,public_url}` — listen port, listen address, accepted host
 aliases, and the public URL a reverse proxy answers at; the URL opens no
 listener, and its host is folded into the accepted aliases), `conversation.*`, `service.*`, `log.*`, `notifications.desktop`,
-`skills.improvement`, `memory.{enabled,consolidation,rerank}`, `boss.workspace`, `boss.heartbeat`,
+`skills.improvement`, `memory.{enabled,consolidation,rerank}`, `boss.enabled`, `boss.workspace`, `boss.heartbeat`,
 `boss.heartbeat_interval`, and
 `models.*` (`models.{threads,chat}.{agent,provider,model}` — `threads` is what a new WebUI thread starts on;
 `models.{utility,embedding,rerank,transcription,image,video,speech}.{provider,model}`). `memory.enabled` is `on` or `off`, `memory.consolidation` is `suggest` or `off`, and `memory.rerank` is a JSON boolean that defaults to `false`; each is read on use, so a PATCH applies at once. `server.hosts` is a JSON
@@ -496,7 +500,7 @@ sections, but `application/conversation` re-reads the conversation
 section on every job post (`reloadConfig`), so `conversation.*` changes
 apply to the *next submitted job*, `notifications.desktop` applies to
 the next notification, `models.*` to the next chat thread or title it
-picks a model for, `boss.workspace`, `boss.heartbeat`, and
+picks a model for, `boss.enabled` applies at once when NusaBoss state is next read or an entry point runs; `boss.workspace`, `boss.heartbeat`, and
 `boss.heartbeat_interval` on the next NusaBoss tick (not only the status
 display; a new interval recalculates `nextAt` from "now" on that step),
 while `server.*`, `service.*`, `log.*`, `storage.dir`, and
@@ -640,6 +644,7 @@ successful non-2xx and has no body.)
 | 500 | `update_failed` | An update install could not start for an unexpected reason. |
 | 502 | `upstream_error` | The provider call failed at the wire. |
 | 503 | `unavailable` | The application is shutting down. |
+| 503 | `offline` | A provider-unreachable turn waited for the host network until its ten-minute cap. |
 | 504 | `upstream_timeout` | The provider did not answer inside its deadline. |
 
 `agent_unavailable` is only for an agent binding that cannot resolve to a
@@ -728,7 +733,12 @@ shape in brief:
   succeeds and a client drops that attempt's streamed tail when the status
   arrives; a `turn.watch` snapshot taken during or after the pause carries
   only the surviving attempt's output. Withdrawn output is not counted as
-  partial recovery (`dropped`).
+  partial recovery (`dropped`). When a `502`/`503`/`504` attempt produced
+  no output and neither the public network anchors nor the provider endpoint
+  accept TCP, the turn instead enters `phase: "offline"` and polls for
+  connectivity without spending retry attempts, for at most ten minutes;
+  exhaustion ends in `turn.failed` status `503`, code `offline`, message
+  `no internet connection`.
 - Disconnecting the socket never aborts a turn — sends run under a
   server-scoped context, and `userMessagePersisted` tells the truth
   about whether the user line committed.
@@ -842,7 +852,7 @@ First match:
 2. `running` — a live turn is not waiting on the owner.
 3. `unknown` — no live turn, and the last terminal cannot be read, or no terminal is stored. A room whose first turn was never admitted is `unknown`, not `idle`.
 4. `interrupted` — the last terminal was an interruption: a stop, a restart cut, or a stored `finishReason` of `interrupted`. A later turn that completed replaces it.
-5. `failed` — the last terminal failed and was not an interruption.
+5. `failed` — the last terminal failed and was not an interruption. Its outcome is the projection's `failure` object; history does not gain an assistant refusal line for it.
 6. `idle` — the last terminal completed. This is the only `idle`.
 
 A restart that leaves `finishReason: interrupted` shows `interrupted` on the list call. The caller does not open the room to learn that. Mapping `interrupted` to `idle`, or an unreadable terminal to `idle`, is wrong.
@@ -1068,6 +1078,7 @@ second resident; `Ensure` demotes duplicates.
 
 **Status.** `GET /api/boss` answers `BossStatus`:
 
+- `enabled` — whether the master switch `boss.enabled` is on.
 - `conversationId` — the resident room.
 - `workspace` — resolved folder from `boss.workspace` (Linux default
   `~/nusashell/workspace`, created when missing). `workspaceError` when
@@ -1076,7 +1087,7 @@ second resident; `Ensure` demotes duplicates.
   `lastAt` / `lastOutcome` (`ran` | `skipped_busy` | `failed`) /
   `lastError` / `nextAt`.
 - `incidents[]` — open incidents (`key`, `source`, `severity`, `title`,
-  `since`, `lastSeen`, `count`), kept across restarts. Sources include
+  `since`, `lastSeen`, `count`, optional `occurrence`), kept across restarts. `occurrence` marks a one-off event rather than an ongoing condition; a successful event turn resolves the occurrence incidents it carried. Sources include
   `disk`, `crash` (host crash log), `nusashell` (previous process
   exited without shutting down), `threads` (`runtime.failing.provider.<id>`
   / `runtime.failing.agent.<id>`), `automation`
@@ -1088,6 +1099,8 @@ second resident; `Ensure` demotes duplicates.
 - `sources[]` — what NusaBoss watches unprompted: `name`, `kind`
   (`disk` | `crash` | `turns`), `state` (`watching` | `limited` |
   `unavailable`), optional `detail`.
+
+**Master switch.** `boss.enabled` is `on` by default. `off` gates the step loop, watcher ticker, finished-turn and automation listeners, event submission, `notify_owner`, `POST /api/boss/events`, and `POST /api/boss/heartbeat` (`409 NusaBoss is off` for the HTTP entries). Switching off clears open incidents and undelivered deliveries and writes the run marker cleanly stopped; switching on starts a fresh running marker. Booting while off writes no marker and skips the unclean-exit check. The resident room remains an ordinary chat.
 
 **Heartbeat.** The first tick after start (or after a new interval) is
 one full interval from now — a restart does **not** advance the schedule;
@@ -1108,6 +1121,8 @@ waits as the next turn (`queued`). Closing uses `resolved: true` →
 `200 {delivery:"resolved"}`. Event messages use `userType: "event"` with
 an `event{key,source,severity,title}` record; clients render from those
 fields, not from the body text.
+
+**Chat notification.** Non-quiet event replies stay in the resident room. The resident alone can call the built-in chat tool `notify_owner` (`chat_notify_owner` to the API model runtime) with `{text, urgent}`; it creates one tracked delivery per linked chat. Other rooms are refused. No linked chat leaves the message only in the thread.
 
 **Watchers.** The owner's own sources, kept in
 `<storage>/boss/watchers.json`: a check the server runs every `every`
@@ -1160,7 +1175,7 @@ means the source cannot be read (no journal, container without access).
 **macOS DiagnosticReports and Windows Event Log were not exercised in
 QA on the Linux host; do not treat them as verified.**
 
-**Delivery.** States: `pending`, `sending`, `sent`, `failed`, `unknown`.
+**Delivery.** Each record has an `id` used by `POST /api/boss/deliveries/{id}/dismiss`. States: `pending`, `sending`, `sent`, `failed`, `unknown`.
 A channel is available only when it can accept a send — registered but
 disconnected is **not** available. While unavailable, `pending` retries
 after **30 s**, then **60 s**, then **5 m**, at most **three** retries,
@@ -1197,8 +1212,8 @@ does not lose a delivery record that the hook had written.
 **When NusaBoss itself fails.** A failed event turn of the resident room
 — or an event that never became one (no model bound, a turn refused
 before it opened) — is reported by the harness, not a model: a fixed
-message through the same desktop alert and chat delivery, anchored on the
-event's line (`messageId`) when it has one. An urgent event is reported
+message written in the resident room and shown as a desktop alert; it is
+not sent to linked chats automatically. An urgent event is reported
 every time; routine ones once, at the third failure in a row. The owner's
 stop, a restart, and a caller going away are not failures. The count is
 the `nusaboss.failing` incident; the first event turn that succeeds closes

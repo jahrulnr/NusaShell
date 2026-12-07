@@ -91,7 +91,7 @@ func chatCatalog(index drepo.ChatIndex, loc *time.Location) Catalog {
 	app := appchannel.New(nil, nil, nil, nil, nil, nil, nil, nil)
 	app.UseChatIndex(index)
 	app.Register(stubChannel{})
-	return Chat(app, loc)
+	return Chat(app, nil, loc)
 }
 
 // chatCall calls the chat catalog over index, in loc, and returns each
@@ -281,5 +281,41 @@ func TestChatCatalogRefusesAnUnknownTool(t *testing.T) {
 	call := chatCall(t, &fakeChatIndex{}, time.UTC)
 	if _, err := call("delete", nil); err == nil {
 		t.Fatal("an unknown tool must error")
+	}
+}
+
+func TestNotifyOwnerNoLinkedChatSaysNothingWasSent(t *testing.T) {
+	app := appchannel.New(nil, nil, nil, nil, nil, nil, nil, nil)
+	cat := Chat(app, func(context.Context, string, string, bool) (int, error) { return 0, nil }, time.UTC)
+	res, err := cat.Call(context.Background(), "resident-room", "notify_owner", json.RawMessage(`{"text":"disk is full"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "no chat is linked to NusaBoss, so nothing was sent — put it in your reply to this thread instead"
+	if res.Text() != want {
+		t.Fatalf("result = %q, want %q", res.Text(), want)
+	}
+}
+
+func TestNotifyOwnerToolCallsTheResidentNotifier(t *testing.T) {
+	app := appchannel.New(nil, nil, nil, nil, nil, nil, nil, nil)
+	var gotConv, gotText string
+	var gotUrgent bool
+	cat := Chat(app, func(_ context.Context, convID, text string, urgent bool) (int, error) {
+		gotConv, gotText, gotUrgent = convID, text, urgent
+		return 2, nil
+	}, time.UTC)
+	if !cat.Has("notify_owner") {
+		t.Fatal("chat catalog lacks notify_owner")
+	}
+	res, err := cat.Call(context.Background(), "resident-room", "notify_owner", json.RawMessage(`{"text":"disk is full","urgent":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotConv != "resident-room" || gotText != "disk is full" || !gotUrgent {
+		t.Fatalf("notify call = %q %q %v", gotConv, gotText, gotUrgent)
+	}
+	if res.Text() != "sent to 2 linked chat(s); delivery is tracked in NusaBoss" {
+		t.Fatalf("result = %q", res.Text())
 	}
 }

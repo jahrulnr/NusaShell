@@ -5,7 +5,7 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, state, emit, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { loadAgents, loadAgentModels, navigate, agentOptionList } from '../lib/chat.js';
+import { loadAgents, loadAgentModels, loadUsage, navigate, agentOptionList } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { Button, Dialog, Select, ErrorBlock, Spinner, TabIntro, Toggle } from './ui.js';
 import { useXterm } from './terminal.js';
@@ -66,6 +66,7 @@ function Detected({ configured }) {
     try {
       const r = await api.importAgents();
       await loadAgents();
+      await loadUsage();
       toast(`Added ${r.data.length} agent${r.data.length === 1 ? '' : 's'}.`);
     } catch (e) { toast('Could not add agents: ' + errorText(e), 'error'); }
     setBusy(false);
@@ -131,6 +132,7 @@ function AgentDialog({ agent, onClose }) {
       const doc = { name: f.name.trim(), command: f.command.trim(), args: parseArgs(f.args), env: parseEnv(f.env), policy: f.policy, autoStart: f.autoStart, defaults: f.defaults };
       const saved = await api.saveAgent(f.id, doc);
       await loadAgents();
+      await loadUsage();
       // The definition changed; its model list may have too.
       delete state.agentModels[saved.id];
       emit();
@@ -145,6 +147,7 @@ function AgentDialog({ agent, onClose }) {
     try {
       await api.deleteAgent(f.id);
       await loadAgents();
+      await loadUsage();
       delete state.agentModels[f.id];
       toast(`Removed ${f.name || f.id}.`);
       onClose();

@@ -160,6 +160,9 @@ type Deps struct {
 	ApprovalRules drepo.ApprovalRule
 	// Elicitations holds agents' requests for input; nil declines them.
 	Elicitations *Elicitations
+	// Network probes host connectivity before a provider-unreachable turn
+	// burns its retries; nil keeps the retry loop's old blindness.
+	Network dservice.NetworkProbe
 }
 
 // Base is the shared machinery for room jobs: the bound conversation id,

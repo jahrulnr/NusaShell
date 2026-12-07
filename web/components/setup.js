@@ -4,7 +4,7 @@
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, setPref, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { loadProviders, loadAgents, loadAgentModels } from '../lib/chat.js';
+import { loadProviders, loadAgents, loadAgentModels, loadUsage } from '../lib/chat.js';
 import { Icon, Logo } from './icons.js';
 import { cx, Button, ErrorBlock, Select, Spinner } from './ui.js';
 import { API_STYLES } from '../lib/providers.js';
@@ -101,6 +101,7 @@ function ApiStep({ onBack, onSaved }) {
     try {
       const res = await api.saveProvider(id, doc);
       await loadProviders();
+      await loadUsage();
       const models = (res.models || []).filter((m) => m.listed !== false);
       if (!models.length) {
         // Saved, but nothing to pick: almost always a wrong key or endpoint.
@@ -167,6 +168,7 @@ function AcpStep({ onBack, onSaved }) {
     try {
       const saved = await api.saveAgent(id, { env: {}, policy: 'ask', ...doc });
       await loadAgents();
+      await loadUsage();
       onSaved({ id: saved.id, name: saved.name || saved.id });
     } catch (e) { setErr(errorText(e)); setBusy(''); }
   };

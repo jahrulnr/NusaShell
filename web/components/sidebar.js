@@ -13,6 +13,7 @@ import { editProject } from './projects.js';
 import { bindingFact } from '../lib/binding.js';
 import { slug } from '../lib/references.js';
 import { roomAvatar } from '../lib/thread-avatar.js';
+import { UsageRings } from './usage-rings.js';
 import { setDrag, readDrag, dragKind } from '../lib/dnd.js';
 
 const DAY = 864e5;
@@ -64,6 +65,8 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
   const searchInput = useRef(null);
   // A search opened from the rail expands the sidebar first; its input takes focus once shown.
   const reveal = useRef(false);
+  const threadsHeading = useRef(null);
+  const focusThreads = useRef(false);
   const desktop = !!onToggleCompact;
   // The drop target under a thread drag: a project id, '' for the loose list, or null.
   const [over, setOver] = useState(null);
@@ -135,12 +138,19 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
       searchInput.current.focus();
     }
   });
+  useEffect(() => {
+    if (focusThreads.current && threadsHeading.current) {
+      focusThreads.current = false;
+      threadsHeading.current.focus();
+    }
+  });
 
   const thread = (x, nested) => html`<${ThreadRow} key=${x.id} thread=${x} active=${x.id === activeId} compact=${nested}
     projects=${projects} onDelete=${() => setConfirm(x)} />`;
 
   // From the rail, search expands the sidebar and keeps any query it had; expanded,
   // it toggles and clears the query as it always has.
+  const revealThreads = () => { focusThreads.current = true; onToggleCompact(); };
   const openSearch = () => {
     if (!compact) { setSearching(!searching); setQ(''); return; }
     reveal.current = true;
@@ -157,6 +167,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
       <div class=${cx('flex shrink-0', compact ? 'flex-col items-center gap-1' : 'ml-auto')}>
         <${IconButton} icon="search" label="Search threads and projects" active=${searching} onClick=${openSearch}
           class=${desktop && !compact ? 'md:max-lg:w-7' : ''} />
+        ${desktop && compact && html`<${IconButton} icon="message" label="Conversations" aria-controls="thread-list" onClick=${revealThreads} />`}
         ${desktop && html`<${IconButton} icon="sidebar" label=${compact ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded=${!compact}
           aria-controls="thread-list" onClick=${onToggleCompact} class=${!compact ? 'md:max-lg:w-7' : ''} />`}
       </div>
@@ -207,7 +218,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
       <div data-drop-project="" onDragEnter=${(e) => aimThread(e, '')} onDragOver=${(e) => aimThread(e, '')}
         onDragLeave=${leaveTarget} onDrop=${(e) => dropThread(e, '')}>
       <div class=${cx('flex items-center justify-between px-2 pt-5 pb-1 text-xs text-faint', over === '' && DROP_TARGET)}>
-        <span>Threads</span>
+        <h2 ref=${threadsHeading} tabindex="-1" class="m-0 text-xs font-normal">Threads</h2>
         ${c.total > 0 && html`<span title="Loaded threads of total">${c.items.length}/${c.total}</span>`}
       </div>
       ${c.status === 'loading' && html`<div class="flex flex-col gap-2 px-2 pt-1">
@@ -234,6 +245,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
     </a>`}
 
     <div class=${cx('shrink-0 border-t border-line px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]', compact && 'mt-auto')}>
+      <${UsageRings} compact=${compact} />
       <a href="#/settings" aria-label=${compact ? 'Settings' : undefined} data-tip=${compact ? 'Settings' : undefined}
         class=${cx('flex items-center rounded-lg hover:bg-hover text-muted hover:text-fg', compact ? 'mx-auto size-8 justify-center' : 'gap-2.5 h-8 px-2.5', s.route.view === 'settings' && 'bg-hover text-fg')}>
         <${Icon} name="settings" /><span class=${compact ? 'hidden' : undefined}>Settings</span>
@@ -276,6 +288,7 @@ function ProjectRow({ project: p, open, count, onToggle, target, dropOver }) {
 // bossLine is the one line under NusaBoss's name: what most needs the owner
 // first — an urgent incident, then work in progress, then the heartbeat.
 export function bossLine(boss, row, now = Date.now()) {
+  if (boss?.enabled === false) return { tone: 'faint', text: 'Off' };
   const urgent = (boss?.incidents || []).filter((i) => i.severity === 'urgent').length;
   if (urgent) return { tone: 'bad', text: urgent === 1 ? '1 urgent incident' : `${urgent} urgent incidents` };
   if (row && watching(row)) return { tone: 'muted', text: 'Working…' };

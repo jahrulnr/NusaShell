@@ -9,7 +9,8 @@ room-wide worker interrupt); `turn.watch` replays the bounded journal
 under the hub lock and attaches for live frames, answering
 `turn.resync_required` when the journal can't satisfy the window. A
 `conversation.activity` notice is broadcast to every socket when a
-room gains or loses a live turn. The
+room gains or loses a live turn; `plan.usage` is broadcast when a
+subject's cached subscription-usage reading changes. The
 OpenAPI spec in [`openapi.yaml`](./openapi.yaml) covers only the HTTP
 upgrade — it does not define frames.
 
@@ -38,8 +39,11 @@ upgrade — it does not define frames.
   turn: it carries no `seq` and never appears in a `turn.watch` replay,
   so it is a nudge, not the record: a tab that missed it reads the
   current depth from the room projection (`waiting` on detail and list
-  items) rather than replaying old counts. Neither notice makes a tab
-  observe the turn's stream; it sees persisted state through HTTP reads.
+  items) rather than replaying old counts. `plan.usage` is likewise
+  unsequenced, but belongs to no room either: it carries the changed
+  usage reading as its payload, and a tab that missed it reads
+  `GET /api/usage`. Neither notice makes a tab observe the
+  turn's stream; it sees persisted state through HTTP reads.
 - **Reloading a room.** `GET /api/conversations/{id}` and each item of
   `GET /api/conversations` include
   `activeTurnId` and `activeTurnKind` (`send` or `edit`) while this
@@ -686,6 +690,46 @@ reproduces it.
   its turn runs, and a server that stops first loses it. The sender's tool
   reply says the same.
 
+### Plan usage
+
+`plan.usage` — a server-level notice **broadcast to every connected
+socket** when a subject's cached subscription-usage reading changes: after
+a boot or post-turn read, after a manual refresh, or when a read failure
+first makes the reading stale. It carries no `conversationId`, no `seq`,
+and is never journaled; late sockets read the current set with
+`GET /api/usage` instead of replaying frames.
+
+```json
+{
+  "type": "plan.usage",
+  "payload": {
+    "kind": "agent",
+    "id": "claude",
+    "name": "Claude Agent",
+    "provider": "claude",
+    "plan": "pro",
+    "primary": {
+      "label": "",
+      "usedPercent": 16,
+      "windowMinutes": 300,
+      "resetsAt": "2026-12-06T17:40:00Z"
+    },
+    "secondary": null,
+    "others": [],
+    "readAt": "2026-12-07T01:00:00Z",
+    "error": "",
+    "stale": false
+  }
+}
+```
+
+The payload is the same reading object as the HTTP usage routes. `primary`
+is the short or headline window/bucket and `secondary` the long one; either
+may be `null`. `others` lists windows beyond those two rings. `label` is
+empty for a time window and names a bucket such as `Auto` or `API`.
+`windowMinutes`, `resetsAt`, and `readAt` are `null` when unknown. `stale` is true only when the latest read failed (`error` non-empty)
+and an older successful reading (`readAt` non-null) is still being shown.
+
 ### Stream frames
 
 One turn's frames, in order. Every stream frame carries `conversationId`,
@@ -708,7 +752,9 @@ model produces reasoning: one marker per reasoning stretch, no matter how
 many chunks the provider streams. It is `"retry_wait"` while the harness
 pauses before retrying a transient provider failure (rate limit or upstream
 5xx), and the same `"retry_wait"` while an agent room retries `rate_limited`
-before the first agent update (Agent honesty). It is `"compacting"` while
+before the first agent update (Agent honesty). It is `"offline"` while a
+provider-unreachable turn waits for this host's network to return; that
+wait does not spend retry attempts. It is `"compacting"` while
 the harness folds history to fit the context window before a model call,
 and `"clock"` when an agent turn's `clock` word changes (payload also
 carries `clock`, and `promptedAt` once the prompt is written). A

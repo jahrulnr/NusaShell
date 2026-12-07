@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
@@ -73,6 +74,20 @@ const (
 func Unbounded(name string) bool {
 	return name == ToolSidekick || name == ToolSidekickWait
 }
+
+// ToolTimeout is what a tool returns when its own wait on something it
+// drives ran out before the call's deadline. What names that thing for the
+// reader, e.g. "the browser".
+type ToolTimeout struct {
+	What string
+	Wait time.Duration
+	Err  error
+}
+
+func (e *ToolTimeout) Error() string {
+	return fmt.Sprintf("timed out after %s waiting for %s", e.Wait, e.What)
+}
+func (e *ToolTimeout) Unwrap() error { return e.Err }
 
 // ToolCallTimeoutText is the tool-result text recorded when the deadline
 // fires — one wording at every seam so a slow tool reads as its own

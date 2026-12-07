@@ -64,7 +64,7 @@ var targetSets = map[string][]target{
 		{"infrastructure/service/mcp/client.go", "Client"},
 		{"infrastructure/config/agents.go", "AgentsConfig"},
 		{"infrastructure/worker/worker.go", "Job"},
-		{"infrastructure/system/node.go", "NodeDir"},
+		{"infrastructure/system/node.go", "nodeDirIn"},
 		{"infrastructure/delivery/http/agent/agent.go", "Service"},
 		{"infrastructure/delivery/cli/admin/admin.go", "Boot"},
 		{"infrastructure/error/error.go", "IAppError"},

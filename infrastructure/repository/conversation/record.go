@@ -52,6 +52,15 @@ type metaRecord struct {
 	// Terminal is the last turn's outcome. Absent on rooms written before
 	// the field existed, which is "nothing stored", not a completed turn.
 	Terminal string `json:"terminal,omitempty"`
+	// Failure is the outcome behind a failed terminal; omitted otherwise.
+	Failure *turnFailureRecord `json:"failure,omitempty"`
+}
+
+type turnFailureRecord struct {
+	Status  int       `json:"status"`
+	Code    string    `json:"code,omitempty"`
+	Message string    `json:"message"`
+	At      time.Time `json:"at"`
 }
 
 // mediaOptionsRecord stores a studio room's generation options in the same
@@ -113,6 +122,9 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		Terminal:           conv.Terminal(),
 		// SystemPrompt is deliberately absent: the prompt ships embedded in
 		// the binary, so it is applied in memory, never persisted.
+	}
+	if f, ok := conv.Failure(); ok {
+		m.Failure = &turnFailureRecord{Status: f.Status, Code: f.Code, Message: f.Message, At: f.At}
 	}
 	if o := conv.StudioOptions(); !o.IsZero() {
 		m.StudioOptions = &mediaOptionsRecord{Endpoint: o.Endpoint(), Options: o.Values(), ProviderOptions: o.ProviderOptions()}

@@ -45,24 +45,17 @@ func TestFailedUrgentEventTurnIsReportedByTheHarness(t *testing.T) {
 	r := newRig(t, link(t))
 	ev := valueobject.NewSystemEvent("disk.data", "disk", enum.EventUrgent, "Data disk almost full")
 	lineID := failWith(t, r, ev, apperror.New(401, "provider p: invalid api key", nil))
-	if len(r.sender.sent) != 1 {
-		t.Fatalf("sent = %v; want one harness report", r.sender.sent)
-	}
-	msg := r.sender.sent[0]
-	if !strings.Contains(msg, "Data disk almost full") || !strings.Contains(msg, "invalid api key") {
-		t.Fatalf("report = %q; want the event title and the model's error", msg)
+	if len(r.sender.sent) != 0 || len(r.app.Status().Deliveries) != 0 {
+		t.Fatalf("sent = %v deliveries %+v; harness failures no longer go to chats", r.sender.sent, r.app.Status().Deliveries)
 	}
 	if len(r.alerts.reports) != 1 || !r.alerts.reports[0] {
 		t.Fatalf("alerts = %v; want one urgent alert", r.alerts.reports)
 	}
-	d := r.app.Status().Deliveries
-	if len(d) != 1 || d[0].MessageID != lineID || d[0].State != DeliverySent {
-		t.Fatalf("deliveries = %+v; want one sent record anchored on the event line %s", d, lineID)
-	}
-	// Every urgent event is news, even while NusaBoss is known broken.
+	_ = lineID
+	// Every urgent event is news on the desktop, even while NusaBoss is known broken.
 	failWith(t, r, valueobject.NewSystemEvent("crash.oom", "crash", enum.EventUrgent, "OOM kill"), errors.New("boom"))
-	if len(r.sender.sent) != 2 || !strings.Contains(r.sender.sent[1], "OOM kill") {
-		t.Fatalf("sent = %v; want the second urgent event reported too", r.sender.sent)
+	if len(r.alerts.reports) != 2 {
+		t.Fatalf("alerts = %v; want the second urgent event alerted too", r.alerts.reports)
 	}
 	if in := incident(r, failingKey); in == nil || in.Count != 2 || in.Severity != enum.EventUrgent {
 		t.Fatalf("failing incident = %+v; want urgent with 2 samples", in)
@@ -79,16 +72,16 @@ func TestRoutineFailuresReportOnceThenRecovery(t *testing.T) {
 		t.Fatalf("after %d routine failures sent %v alerts %v; want silence", failingRoutineReport-1, r.sender.sent, r.alerts.reports)
 	}
 	failWith(t, r, beat, errors.New("429 rate limited"))
-	if len(r.sender.sent) != 1 || !strings.Contains(r.sender.sent[0], fmt.Sprintf("failed %d checks in a row", failingRoutineReport)) {
-		t.Fatalf("sent = %v; want one report at the threshold", r.sender.sent)
+	if len(r.alerts.reports) != 1 {
+		t.Fatalf("alerts = %v; want one desktop report at the threshold", r.alerts.reports)
 	}
 	failWith(t, r, beat, errors.New("429 rate limited"))
-	if len(r.sender.sent) != 1 {
-		t.Fatalf("sent = %v; the report must not repeat", r.sender.sent)
+	if len(r.alerts.reports) != 1 {
+		t.Fatalf("alerts = %v; the report must not repeat", r.alerts.reports)
 	}
 	finishWith(t, r, enum.EventRoutine, valueobject.QuietReply)
-	if len(r.sender.sent) != 2 || !strings.Contains(r.sender.sent[1], "works again") {
-		t.Fatalf("sent = %v; want a recovery note after the first success", r.sender.sent)
+	if len(r.alerts.reports) != 2 || len(r.sender.sent) != 0 {
+		t.Fatalf("alerts = %v sent %v; want a recovery desktop note and no chat sends", r.alerts.reports, r.sender.sent)
 	}
 	if in := incident(r, failingKey); in != nil {
 		t.Fatalf("failing incident still open after recovery: %+v", in)
@@ -132,8 +125,8 @@ func TestEventThatCannotBeHandedOverIsReported(t *testing.T) {
 		t.Fatal("Deliver on an unbound room succeeded")
 	}
 	r.worker()
-	if len(r.sender.sent) != 1 || !strings.Contains(r.sender.sent[0], "Disk full") || !strings.Contains(r.sender.sent[0], "no model") {
-		t.Fatalf("sent = %v; want the harness to report the event it could not hand over", r.sender.sent)
+	if len(r.alerts.reports) != 1 || len(r.sender.sent) != 0 || len(r.app.Status().Deliveries) != 0 {
+		t.Fatalf("alerts = %v sent %v; want a desktop harness report and no chat delivery", r.alerts.reports, r.sender.sent)
 	}
 }
 
@@ -148,16 +141,16 @@ func TestTurnRefusedBeforeItOpenedIsReported(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		r.worker()
-		if d := r.app.Status().Deliveries; len(d) == 1 && d[0].State == DeliverySent {
+		if len(r.alerts.reports) == 1 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no harness report for a refused turn; deliveries %+v", r.app.Status().Deliveries)
+			t.Fatalf("no harness alert for a refused turn; deliveries %+v", r.app.Status().Deliveries)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !strings.Contains(r.sender.sent[0], "too many active turns") {
-		t.Fatalf("report = %q; want the refusal named", r.sender.sent[0])
+	if len(r.sender.sent) != 0 || len(r.app.Status().Deliveries) != 0 {
+		t.Fatalf("sent %v deliveries %+v; refused turns no longer go to chats", r.sender.sent, r.app.Status().Deliveries)
 	}
 }
 
@@ -350,14 +343,9 @@ func TestHeldChatSendDoesNotHoldTheNextFinishedTurns(t *testing.T) {
 	r.app.Start(ctx)
 
 	resident := r.app.ConversationID()
-	line, _ := entity.NewUserMessage(valueobject.UserInput{Text: "body"})
-	line.SetUserType(enum.LLMUserTypeEvent)
-	line.SetEvent(valueobject.NewSystemEvent("disk.data", "disk", enum.EventUrgent, "Data disk almost full"))
-	r.rooms.mu.Lock()
-	r.rooms.convs[resident].Append(line)
-	r.rooms.mu.Unlock()
-	_, seal := hub.Open(resident, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "disk"})
-	seal(true, apperror.New(401, "invalid api key", nil))
+	if _, err := r.app.NotifyOwner(ctx, resident, "urgent report", true); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case <-entered:
 	case <-time.After(3 * time.Second):
@@ -381,7 +369,7 @@ func TestHeldChatSendDoesNotHoldTheNextFinishedTurns(t *testing.T) {
 	close(release)
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		if d := r.app.Status().Deliveries; len(d) == 1 && d[0].State == DeliverySent && d[0].MessageID == line.ID() {
+		if d := r.app.Status().Deliveries; len(d) == 1 && d[0].State == DeliverySent {
 			break
 		}
 		if time.Now().After(deadline) {

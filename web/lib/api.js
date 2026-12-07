@@ -222,6 +222,7 @@ export const api = {
     form.append('file', file, file.name || 'upload');
     return request('POST', '/api/uploads', { body: form, timeout: LONG_TIMEOUT_MS, signal });
   },
+  uploadFromFile: (path, place, signal) => request('POST', '/api/uploads' + q(place), { body: { path }, timeout: LONG_TIMEOUT_MS, signal }),
   // transcribe turns a voice recording into text on the speech-to-text role.
   transcribe: (audio, signal) => {
     const form = new FormData();
@@ -306,6 +307,8 @@ export const api = {
   deleteFusion: (fid) => request('DELETE', `/api/fusions/${id(fid)}`),
   saveProfile: (body) => request('PUT', '/api/profile', { body }),
   bossHeartbeat: () => request('POST', '/api/boss/heartbeat'),
+  bossEvent: (body) => request('POST', '/api/boss/events', { body }),
+  dismissBossDelivery: (delivery) => request('POST', `/api/boss/deliveries/${id(delivery)}/dismiss`),
   watchers: () => request('GET', '/api/boss/watchers'),
   watcherCatalog: () => request('GET', '/api/boss/watchers/catalog'),
   createWatcher: (body) => request('POST', '/api/boss/watchers', { body }),
@@ -326,6 +329,8 @@ export const api = {
   browse: (path) => request('GET', '/api/fs/browse' + q({ path })),
   list: (path) => request('GET', '/api/fs/list' + q({ path })),
 
+  usage: () => request('GET', '/api/usage'),
+  refreshUsage: (kind, subjectId) => request('POST', `/api/usage/${id(kind)}/${id(subjectId)}/refresh`, { timeout: 60_000 }),
   update: () => request('GET', '/api/update'),
   checkUpdate: () => request('POST', '/api/update/check', { timeout: 60_000 }),
   installUpdate: () => request('POST', '/api/update/install'),

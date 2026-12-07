@@ -2,7 +2,7 @@
 // all-clear is never a message, the sidebar line leads with what needs
 // the owner, and a failed /api/boss read is an ErrorBlock — not a skeleton
 // forever.
-import { mockApi, sleep } from './env.mjs';
+import { calls, mockApi, sleep } from './env.mjs';
 import { installDOM, doc } from './dom.mjs';
 
 installDOM();
@@ -14,6 +14,7 @@ import { state } from '../lib/store.js';
 import { loadBoss } from '../lib/chat.js';
 import { bossLine } from '../components/sidebar.js';
 import { BossStrip, intervalLabel } from '../components/boss.js';
+import { SettingsView } from '../components/settings.js';
 
 const event = { key: 'disk.data', source: 'disk', severity: 'urgent', title: 'Disk full' };
 
@@ -196,4 +197,83 @@ test('BossStrip Retry calls loadBoss and paints the strip when it succeeds', asy
   assert.equal(host.querySelector('[role="alert"]'), null);
   render(null, host);
   host.remove();
+});
+
+
+test('the sidebar and strip show only the off state while NusaBoss is off', async () => {
+  const offBoss = { ...sampleBoss, enabled: false, incidents: [{ severity: 'urgent' }] };
+  assert.deepEqual(bossLine(offBoss, null), { tone: 'faint', text: 'Off' });
+  state.boss = offBoss;
+  state.bossLoad = { status: 'ready', error: null };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BossStrip} room=${{ id: 'c_boss' }} />`, host);
+  await sleep(0);
+  assert.match(host.textContent, /NusaBoss is off/);
+  const link = [...host.querySelectorAll('a')].find((a) => a.textContent.includes('Turn on in Settings'));
+  assert.equal(link?.getAttribute('href'), '#/settings/boss');
+  assert.equal(host.textContent.includes('Check now'), false);
+  assert.equal(host.textContent.includes('urgent'), false);
+  render(null, host);
+  host.remove();
+});
+
+test('incident and delivery chip dismiss buttons call their routes', async () => {
+  state.boss = {
+    ...sampleBoss,
+    incidents: [{ key: 'disk.data', severity: 'urgent', title: 'Disk full', since: '2026-11-29T10:00:00Z', count: 1 }],
+    deliveries: [{ id: 'd1', messageId: 'm1', chat: 'Owner', channel: 'telegram', state: 'failed', attempts: 4, createdAt: '2026-11-29T10:00:00Z' }],
+  };
+  state.bossLoad = { status: 'ready', error: null };
+  mockApi({
+    'POST /api/boss/events': { delivery: 'resolved' },
+    'POST /api/boss/deliveries/d1/dismiss': [204, null],
+    'GET /api/boss': sampleBoss,
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BossStrip} room=${{ id: 'c_boss' }} />`, host);
+  await sleep(0);
+  const buttons = [...host.querySelectorAll('button')].filter((b) => b.getAttribute('aria-label') === 'Dismiss');
+  assert.equal(buttons.length, 2);
+  buttons[0].click();
+  await sleep(10);
+  assert.ok(calls.some((c) => c.method === 'POST' && c.url === '/api/boss/events' && c.body.key === 'disk.data' && c.body.resolved === true));
+  buttons[1].click();
+  await sleep(10);
+  assert.ok(calls.some((c) => c.method === 'POST' && c.url === '/api/boss/deliveries/d1/dismiss'));
+  render(null, host);
+  host.remove();
+});
+
+
+test('the NusaBoss master switch writes boss.enabled and disables the rest while off', async () => {
+  state.route = { view: 'settings', section: 'boss' };
+  const settings = { boss: { enabled: 'off', workspace: '~/nusashell/workspace', heartbeat: 'on', heartbeat_interval: '30m' } };
+  mockApi({
+    'GET /api/settings': settings,
+    'PATCH /api/settings': { ...settings, boss: { ...settings.boss, enabled: 'on' } },
+    'GET /api/boss/watchers/catalog': { data: [] },
+    'GET /api/boss/watchers': { data: [] },
+    'GET /api/boss': { ...sampleBoss, enabled: false },
+    'GET /api/skills': { data: [] },
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${SettingsView} />`, host);
+  const end = Date.now() + 1000;
+  let master;
+  while (!(master = [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'NusaBoss'))) {
+    if (Date.now() > end) assert.fail('master switch did not render');
+    await sleep(10);
+  }
+  assert.equal(master.getAttribute('aria-checked'), 'false');
+  assert.ok(host.querySelector('fieldset[disabled]'), 'dependent settings are disabled while off');
+  master.click();
+  await sleep(10);
+  const write = calls.find((c) => c.method === 'PATCH' && c.url === '/api/settings');
+  assert.deepEqual(write?.body, { values: { 'boss.enabled': 'on' } });
+  render(null, host);
+  host.remove();
+  state.route = { view: 'home' };
 });

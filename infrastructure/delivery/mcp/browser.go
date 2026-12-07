@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	appbrowser "github.com/jahrulnr/nusashell/application/browser"
+	appjob "github.com/jahrulnr/nusashell/application/job"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/mcp"
 )
@@ -150,7 +151,7 @@ func Browser(app *appbrowser.App) Catalog {
 			app.NoteTool(convID, tool, args)
 			res, err := callBrowser(ctx, app, convID, tool, args)
 			if err != nil {
-				return mcp.Result{}, fmt.Errorf("%s", app.Mask(convID, err.Error()))
+				return mcp.Result{}, fmt.Errorf("%s", app.Mask(convID, appjob.ToolFailureText(err)))
 			}
 			// Every browser tool's answer names the tabs when there are several,
 			// so the agent sees which one the next call acts on. This is the one

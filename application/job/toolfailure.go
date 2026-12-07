@@ -1,0 +1,51 @@
+package job
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"syscall"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+)
+
+// ToolFailureText is the owner- and model-readable shape of a tool failure.
+// The raw error stays in diagnostics; this text says what the failure means
+// without Go type or package noise. The first matching class wins.
+func ToolFailureText(err error) string {
+	var timeout *dservice.ToolTimeout
+	if errors.As(err, &timeout) {
+		return fmt.Sprintf("timed out: waited %s for %s to answer. The target or this host may be busy; try again, or give it more time first.", timeout.Wait, timeout.What)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timed out: the tool's own time limit ran out before it finished. The target or this host may be busy; try again."
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled before it finished"
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) && dns.Name != "" {
+		return "could not resolve " + dns.Name
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		var op *net.OpError
+		if errors.As(err, &op) && op.Addr != nil {
+			return "connection refused (" + op.Addr.String() + ")"
+		}
+		return "connection refused"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "the network timed out"
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return "the connection closed before the answer finished"
+	}
+	if appErr, ok := errors.AsType[apperror.IAppError](err); ok && appErr.Error() != "" {
+		return "error: " + appErr.Error()
+	}
+	return "error: " + err.Error()
+}

@@ -15,44 +15,93 @@ import { openPreview } from './preview.js';
 
 // useBrowser follows the thread's browser session: often while a turn
 // runs or its tab shows, rarely otherwise. pane/setPane is the thread's
-// side pane; a session a running turn opens brings its tab up once.
+// side pane; a session a running turn opens brings its tab up once. A draft
+// has no thread yet, so its browser is named by draftBrowserId, the
+// conversation id its first send carries.
 export function useBrowser(r, pane, setPane) {
+  const id = r.id || r.draftBrowserId || '';
   const [st, setSt] = useState({ open: false, page: null });
   const seen = useRef(false);
   // claimed: the owner just started this session from the panel, so they
   // take the input over as soon as the live view connects.
   const claimed = useRef(false);
+  // latest is the browser this view shows now; an answer for another is dropped.
+  const latest = useRef(id);
+  latest.current = id;
+  // epoch moves on every start, so a status read issued before one cannot
+  // answer after it; reads wait while a start is in flight.
+  const epoch = useRef(0);
+  const starting = useRef(0);
   const busy = isBusy(r);
+  // A draft's browser must be the id its first send carries: one opened while
+  // that send is in flight would name a different thread.
+  const startBlocked = !r.id && busy;
   const panel = pane === 'browser';
+  const apply = (res) => {
+    setSt((x) => (x.open === !!res.open && same(x.page, res.page || null) ? x : { open: !!res.open, page: res.page || null }));
+    seen.current = !!res.open;
+  };
   // fromTurn: a turn is running or just ended, so a session that appeared
   // now is the turn's doing and worth showing once.
   const load = async (fromTurn) => {
-    if (!r.id) return;
+    if (!id || starting.current) return;
+    const at = epoch.current;
     try {
-      const res = await api.browser(r.id);
-      setSt((x) => (x.open === !!res.open && same(x.page, res.page || null) ? x : { open: !!res.open, page: res.page || null }));
+      const res = await api.browser(id);
+      if (latest.current !== id || at !== epoch.current || starting.current) return;
       if (res.open && !seen.current && fromTurn) setPane('browser');
       // A session that ended leaves the panel on its start form.
-      seen.current = !!res.open;
+      apply(res);
     } catch { /* status is best effort */ }
+  };
+  // start opens the browser on to. A draft names its browser before the
+  // request, so the request and the thread's first send carry one id.
+  const start = async (to) => {
+    if (!r.id && isBusy(r)) return false;
+    let target = r.id || r.draftBrowserId;
+    if (!target) {
+      target = 'c_' + Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+      r.draftBrowserId = target;
+      latest.current = target;
+      emit();
+    }
+    epoch.current++;
+    starting.current++;
+    let res;
+    try {
+      res = await api.startBrowser(target, to);
+    } finally {
+      starting.current--;
+    }
+    if (latest.current === target) {
+      claimed.current = true;
+      apply(res);
+    }
+    return true;
   };
   // liveConnected is set by the panel while its live-view socket is open:
   // that socket already pushes a `state` frame on every change (page,
   // device, lease, profile), so polling the status route on top of it is
   // asking the same question twice.
   const liveConnected = useRef(false);
-  useEffect(() => { seen.current = false; setSt({ open: false, page: null }); load(busy); }, [r.id]);
+  const prevId = useRef(id);
+  useEffect(() => {
+    if (prevId.current && prevId.current !== id) { seen.current = false; setSt({ open: false, page: null }); }
+    prevId.current = id;
+    load(busy);
+  }, [id]);
   const ran = useRef(false);
   useEffect(() => {
     if (busy) ran.current = true;
     else if (ran.current) { ran.current = false; load(true); }
+    if (!id) return undefined;
     const t = setInterval(() => {
       if (panel && liveConnected.current) return;
       load(busy);
     }, busy || panel ? 2500 : 15000);
     return () => clearInterval(t);
-  }, [r.id, busy, panel]);
-  return { ...st, panel, claimed, liveConnected, setPanel: (v) => setPane(v ? 'browser' : null), reload: () => load(false) };
+  }, [id, busy, panel]);
+  return { ...st, id, panel, claimed, liveConnected, start, startBlocked, setPanel: (v) => setPane(v ? 'browser' : null), reload: () => load(false) };
 }
 
 export function BrowserButton({ browser: b }) {
@@ -140,12 +189,11 @@ function BrowserStart({ room: r, browser: b }) {
   useEffect(() => { checkOffer(); }, []);
   const missing = !!offer?.missing;
   const open = async (to) => {
+    if (b.startBlocked) return;
     setBusy(true);
     setError('');
     try {
-      await api.startBrowser(r.id, to.trim());
-      b.claimed.current = true;
-      b.reload();
+      await b.start(to.trim());
     } catch (err) {
       setError(errorText(err));
       checkOffer();
@@ -162,8 +210,9 @@ function BrowserStart({ room: r, browser: b }) {
       <form noValidate onSubmit=${(e) => { e.preventDefault(); open(url); }} class="mt-4 flex gap-2">
         <${AddressInput} value=${url} onInput=${setUrl} onGo=${(u) => { setUrl(u); open(u); }} aria-label="Address" placeholder="example.com" autofocus
           class="w-full h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent" />
-        <${Button} kind="primary" type="submit" busy=${busy} disabled=${missing}>${url.trim() ? 'Open' : 'Open blank'}</${Button}>
+        <${Button} kind="primary" type="submit" busy=${busy} disabled=${missing || b.startBlocked}>${url.trim() ? 'Open' : 'Open blank'}</${Button}>
       </form>
+      ${b.startBlocked && html`<p class="mt-3 text-[13px] text-muted">The browser opens once this message has started.</p>`}
       ${error && html`<${ErrorBlock} class="mt-4 text-left" title="Could not open the browser" message=${error} />`}
     </div>
   </div>`;
@@ -228,6 +277,28 @@ function useLiveView(convID, on, onClosed) {
 
 const MOD = (e) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
 const BUTTON = ['left', 'middle', 'right'];
+const PASTE_MAX_FILES = 4;
+const PASTE_MAX_BYTES = 20 * 1024 * 1024;
+
+// pastePlan chooses the clipboard payload: files win over text, bounded so
+// one paste cannot turn the live-view socket into an unbounded file pipe.
+function pastePlan(data) {
+  const files = Array.from(data?.files || []);
+  if (!files.length) {
+    const text = data?.getData('text/plain') || '';
+    return text ? { text } : {};
+  }
+  const total = files.reduce((n, f) => n + (f.size || 0), 0);
+  if (files.length > PASTE_MAX_FILES || total > PASTE_MAX_BYTES) return { tooLarge: true };
+  return { files };
+}
+
+const base64 = async (file) => {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+};
 
 // The viewport choices. Responsive makes the tab as large as this panel and
 // follows it, so the page fills the panel; the presets pin one device. The
@@ -243,7 +314,7 @@ const MIN_SIDE = 200;
 const MAX_SIDE = 4096;
 
 export function BrowserPanel({ room: r, browser: b }) {
-  const live = useLiveView(r.id, b.open && b.panel, () => b.reload());
+  const live = useLiveView(b.id, b.open && b.panel, () => b.reload());
   // Tell the status poll it can stand down: while this socket is open it
   // is the source of truth for the page, device, lease, and profile.
   useEffect(() => {
@@ -272,7 +343,7 @@ export function BrowserPanel({ room: r, browser: b }) {
   const [fillKey, setFillKey] = useState(0);
   useEffect(() => {
     if (!b.open || !b.panel || !page.url) return;
-    api.pageLogins(r.id).then((res) => setLogins(res.data || []), () => setLogins([]));
+    api.pageLogins(b.id).then((res) => setLogins(res.data || []), () => setLogins([]));
   }, [page.url, st?.profile, st?.loginOffer?.id, b.open, b.panel]);
   useEffect(() => {
     if (!b.open || !b.panel || profiles) return;
@@ -333,7 +404,7 @@ export function BrowserPanel({ room: r, browser: b }) {
   const chooseDevice = (v) => live.send({ type: 'emulate', preset: v });
   const navigate = (to) => { setEditingUrl(false); typing.current?.focus({ preventScroll: true }); live.send({ type: 'navigate', url: to }); };
   const end = async () => {
-    try { await api.closeBrowser(r.id); b.reload(); } catch (e) { toast(errorText(e), 'error'); }
+    try { await api.closeBrowser(b.id); b.reload(); } catch (e) { toast(errorText(e), 'error'); }
   };
   // Tabs: the strip lists the server's tabs, or the one page when there is a
   // single session. Closing the only tab ends the session, as End session does.
@@ -342,17 +413,17 @@ export function BrowserPanel({ room: r, browser: b }) {
   const linked = live.conn === 'open';
   const newTab = async () => {
     try {
-      await api.newBrowserTab(r.id);
+      await api.newBrowserTab(b.id);
       setTimeout(() => document.getElementById('browser-address')?.focus(), 0);
     } catch (e) { toast(errorText(e), 'error'); }
   };
   const selectTab = async (t) => {
     if (t.active || !t.id) return;
-    try { await api.selectBrowserTab(r.id, t.id); } catch (e) { toast(errorText(e), 'error'); }
+    try { await api.selectBrowserTab(b.id, t.id); } catch (e) { toast(errorText(e), 'error'); }
   };
   const closeTab = async (t) => {
     if (single) return end();
-    try { await api.closeBrowserTab(r.id, t.id); } catch (e) { toast(errorText(e), 'error'); }
+    try { await api.closeBrowserTab(b.id, t.id); } catch (e) { toast(errorText(e), 'error'); }
   };
   // Arrow keys move between tabs, as they do in a tab list.
   const tabKeys = (e) => {
@@ -369,7 +440,7 @@ export function BrowserPanel({ room: r, browser: b }) {
       const yes = await askConfirm({ title: `Switch to ${name}?`, body: `Switching to ${name} closes the other ${others} tab${others === 1 ? '' : 's'}.`, confirm: 'Switch profile', danger: true });
       if (!yes) return;
     }
-    try { await api.switchBrowserProfile(r.id, name); } catch (e) { toast(errorText(e), 'error'); }
+    try { await api.switchBrowserProfile(b.id, name); } catch (e) { toast(errorText(e), 'error'); }
   };
   const profileOptions = [...new Set([...(profiles || []), st?.profile].filter(Boolean))].map((n) => ({ value: n, text: n }));
   const pointer = mark.on ? mark.pointer(point) : {
@@ -387,12 +458,29 @@ export function BrowserPanel({ room: r, browser: b }) {
   // the rest (Enter, arrows, shortcuts) as key presses.
   const onKeyDown = (e) => {
     if (!driving || e.isComposing) return;
+    // Ctrl/Cmd+V must reach the paste event; preventing default here would
+    // make the remote page paste this WebView's empty clipboard instead.
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'v') return;
     if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) return; // arrives as input
     e.preventDefault();
     live.send({ type: 'key', key: e.key, modifiers: MOD(e) });
   };
   const onInput = (e) => { if (driving && e.target.value) live.send({ type: 'text', text: e.target.value }); e.target.value = ''; };
-  const onPaste = (e) => { if (!driving) return; e.preventDefault(); const t = e.clipboardData.getData('text'); if (t) live.send({ type: 'text', text: t }); };
+  const onPaste = async (e) => {
+    if (!driving) return;
+    e.preventDefault();
+    const plan = pastePlan(e.clipboardData);
+    if (plan.tooLarge) { toast('That paste is too large: at most 4 files and 20 MB total.', 'error'); return; }
+    if (plan.text) { live.send({ type: 'text', text: plan.text }); return; }
+    if (!plan.files) return;
+    try {
+      const files = await Promise.all(plan.files.map(async (f) => ({ name: f.name || 'paste', mime: f.type || 'application/octet-stream', data: await base64(f) })));
+      live.send({ type: 'paste_files', files });
+      toast(`Pasted ${files.length} file${files.length === 1 ? '' : 's'}`);
+    } catch {
+      toast('The pasted files could not be read.', 'error');
+    }
+  };
 
   return html`<div class="browser-split-view flex-1 min-h-0 flex flex-col">
     <div class="flex items-center justify-end gap-2 h-9 px-3 border-b border-line shrink-0 min-w-0">
@@ -420,9 +508,12 @@ export function BrowserPanel({ room: r, browser: b }) {
       <button type="button" aria-label="New tab" title="New tab" disabled=${!linked} onClick=${newTab}
         class="h-7 px-2 mb-0.5 rounded-md text-[13px] text-muted hover:text-fg hover:bg-hover shrink-0 disabled:opacity-50">+</button>
     </div>
-    <div class="browser-toolbar flex items-center gap-1 px-2 h-10 border-b border-line shrink-0">
+    <div class="browser-toolbar relative flex items-center gap-1 px-2 h-10 border-b border-line shrink-0">
       <${IconButton} icon="arrowLeft" size=${15} label="Back" disabled=${!driving} onClick=${() => live.send({ type: 'back' })} />
       <${IconButton} icon="arrowLeft" size=${15} label="Forward" class="rotate-180" disabled=${!driving} onClick=${() => live.send({ type: 'forward' })} />
+      <${IconButton} icon=${page.loading ? 'x' : 'refresh'} size=${15} label=${page.loading ? 'Stop loading' : 'Reload'} disabled=${!driving}
+        onClick=${() => live.send({ type: page.loading ? 'stop' : 'reload' })} />
+      ${page.loading && html`<span class="browser-loading" aria-hidden="true"></span>`}
       <form noValidate class="flex-1 min-w-0 flex" onSubmit=${(e) => { e.preventDefault(); navigate(url); }}>
         <${AddressInput} id="browser-address" value=${url} readOnly=${!driving} aria-label="Address" profile=${st?.profile}
           onFocus=${() => driving && setEditingUrl(true)} onBlur=${() => setEditingUrl(false)} onInput=${setUrl}
@@ -446,16 +537,16 @@ export function BrowserPanel({ room: r, browser: b }) {
       </span>
       ${mark.on && html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50" disabled=${mark.picking || !!mark.pending}
         onClick=${mark.page} title="Annotate the whole page">Whole page</button>`}
-      <button type="button" aria-pressed=${mark.on} disabled=${live.conn !== 'open' || !!st?.recording}
+      ${!!r.id && html`<button type="button" aria-pressed=${mark.on} disabled=${live.conn !== 'open' || !!st?.recording}
         title=${st?.recording ? 'Stop recording to annotate' : 'Mark elements, regions or the page for your next message'}
         onClick=${() => mark.set(!mark.on)}
         class=${cx('h-6 px-2 rounded-md border inline-flex items-center gap-1 disabled:opacity-50', mark.on ? 'border-accent bg-accent/15 text-accent' : 'border-line hover:bg-hover')}>
-        <${Icon} name="pin" size=${12} /> Annotate</button>
+        <${Icon} name="pin" size=${12} /> Annotate</button>`}
       ${mark.on ? null : driving
         ? html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover" onClick=${() => live.send({ type: 'release' })}>Release</button>`
         : html`<button type="button" class="h-6 px-2 rounded-md bg-accent text-accent-fg hover:opacity-90" onClick=${() => live.send({ type: 'takeover' })}>Take over</button>`}
     </div>
-    <${RecordingBar} room=${r} rec=${st?.recording} send=${live.send} disabled=${mark.on} />
+    ${!!r.id && html`<${RecordingBar} room=${r} rec=${st?.recording} send=${live.send} disabled=${mark.on} />`}
     ${st?.loginOffer && html`<div class="flex items-center gap-2 px-3 py-2 border-b border-line bg-accent/10 text-[12px] shrink-0" role="alert">
       <${Icon} name="key" size=${14} class="text-accent shrink-0" />
       <span class="flex-1 min-w-0">Save the login${st.loginOffer.username ? html` for <b>${st.loginOffer.username}</b>` : ''} at <span class="font-mono">${st.loginOffer.origin}</span> in the ${st.profile} profile?</span>
@@ -473,7 +564,7 @@ export function BrowserPanel({ room: r, browser: b }) {
         onKeyDown=${onKeyDown} onInput=${onInput} onPaste=${onPaste}
         class="absolute left-0 bottom-0 w-px h-px opacity-0 pointer-events-none"></textarea>
     </div>
-    ${consoleOpen && html`<${ConsolePanel} room=${r} page=${page} onClose=${() => setConsoleOpen(false)} />`}
+    ${consoleOpen && html`<${ConsolePanel} id=${b.id} page=${page} onClose=${() => setConsoleOpen(false)} />`}
   </div>`;
 }
 
@@ -505,7 +596,7 @@ function AgentPointer({ pointer: p, onView }) {
 // loaded, and a prompt that runs JavaScript in it. A new page starts a new
 // log; what the owner ran stays until they clear it.
 const LEVEL_CLASS = { error: 'text-bad bg-bad/5', warn: 'text-warn bg-warn/5', result: 'text-fg', input: 'text-muted' };
-function ConsolePanel({ room: r, page, onClose }) {
+function ConsolePanel({ id, page, onClose }) {
   const [logged, setLogged] = useState([]);
   const [ran, setRan] = useState([]);
   const [since, setSince] = useState(0);
@@ -517,13 +608,13 @@ function ConsolePanel({ room: r, page, onClose }) {
   const stick = useRef(true);
   useEffect(() => {
     let live = true;
-    const read = () => api.browserConsole(r.id).then(
+    const read = () => api.browserConsole(id).then(
       (res) => { if (live) { setLogged((x) => (same(x, res.data || []) ? x : res.data || [])); setError(''); } },
       (e) => { if (live) setError(errorText(e)); });
     read();
     const t = setInterval(read, 2000);
     return () => { live = false; clearInterval(t); };
-  }, [r.id, page.url]);
+  }, [id, page.url]);
   const lines = [...logged.filter((l) => l.ts > since), ...ran].sort((a, b) => a.ts - b.ts);
   useEffect(() => { if (stick.current && list.current) list.current.scrollTop = list.current.scrollHeight; }, [lines.length]);
   const run = async () => {
@@ -537,7 +628,7 @@ function ConsolePanel({ room: r, page, onClose }) {
     const at = Date.now();
     let line;
     try {
-      const res = await api.browserEval(r.id, expr);
+      const res = await api.browserEval(id, expr);
       line = { level: 'result', text: JSON.stringify(res.value, null, 2) ?? 'undefined' };
     } catch (e) {
       line = { level: 'error', text: errorText(e) };

@@ -32,6 +32,7 @@ import (
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	appmcp "github.com/jahrulnr/nusashell/application/mcp"
 	appnotify "github.com/jahrulnr/nusashell/application/notify"
+	appplanusage "github.com/jahrulnr/nusashell/application/planusage"
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/application/setting"
 	appupdate "github.com/jahrulnr/nusashell/application/update"
@@ -44,6 +45,7 @@ import (
 	wsconversation "github.com/jahrulnr/nusashell/infrastructure/delivery/websocket/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoappicon "github.com/jahrulnr/nusashell/infrastructure/repository/appicon"
@@ -220,6 +222,19 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	hub.UseAgentRoom(eng.conversations.AgentRoom)
 	eng.conversations.OnQueueChanged(hub.QueueChanged)
 	hub.UsePlanEvents(eng.planEvents)
+	planUsage := newPlanUsage(ctx, eng.agentRepo, eng.providerRepo, hub.PlanUsage)
+	go planUsage.RefreshAll(ctx)
+	hub.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error) {
+		info, err := eng.conversations.Info(ctx, convID)
+		if err != nil {
+			return
+		}
+		if info.Kind() == enum.RuntimeAgent {
+			planUsage.AfterTurn(appplanusage.KindAgent, info.AgentID)
+		} else if info.ProviderID != "" {
+			planUsage.AfterTurn(appplanusage.KindProvider, info.ProviderID)
+		}
+	})
 	eng.conversations.UseShells(shell.Local{})
 	eng.agents.UseShells(shell.Local{})
 	eng.conversations.UseThreadViews(repothreadview.New(eng.db))
@@ -414,7 +429,13 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	if l, lerr := time.LoadLocation(system.LocalTimezone()); lerr == nil {
 		chatLoc = l
 	}
-	catalogs := []deliverymcp.Catalog{deliverymcp.Conversation(control), deliverymcp.Browser(browsers), deliverymcp.Memory(eng.memory), deliverymcp.Chat(chats, chatLoc), deliverymcp.Fusion(control)}
+	var boss *appboss.App
+	catalogs := []deliverymcp.Catalog{deliverymcp.Conversation(control), deliverymcp.Browser(browsers), deliverymcp.Memory(eng.memory), deliverymcp.Chat(chats, func(ctx context.Context, convID, text string, urgent bool) (int, error) {
+		if boss == nil {
+			return 0, errors.New("NusaBoss is not ready")
+		}
+		return boss.NotifyOwner(ctx, convID, text, urgent)
+	}, chatLoc), deliverymcp.Fusion(control)}
 	mcpPool := toolmcp.NewPool()
 	closeMCPPool := sync.OnceFunc(func() { mcpPool.Close() })
 	defer closeMCPPool()
@@ -509,7 +530,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// NusaBoss, the resident assistant: its room exists before anything can
 	// address it, and its heartbeat and probes run with the server.
 	appboss.UseDiskProbe(system.DiskSpace)
-	boss := appboss.New(appboss.Deps{
+	boss = appboss.New(appboss.Deps{
 		Rooms: eng.convs, Inbox: eng.conversations, Runner: hub, Chats: channelRepo,
 		Sender: bossSender{chats: chats}, Alerts: alerts, DataDir: eng.storageDir,
 		State: repoboss.New(filepath.Join(eng.storageDir, "boss", "state.json")),
@@ -675,6 +696,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Uploads:            eng.conversations,
 		Views:              eng.conversations,
 		Updates:            updates,
+		PlanUsage:          planUsage,
 		FileTree:           fileTree,
 		Skills:             learned.Page,
 		// Accepted delete/compaction jobs ride the server lifecycle —

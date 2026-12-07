@@ -81,6 +81,8 @@ type ConversationInfo struct {
 	// "interrupted", or empty when none was stored. A word outside those
 	// three cannot be read. It is room state, not a list lifecycle.
 	Terminal string
+	// Failure is the public outcome behind a failed terminal; nil otherwise.
+	Failure *valueobject.TurnFailure
 }
 
 // Kind is the room's runtime. A projection that already carries one wins,

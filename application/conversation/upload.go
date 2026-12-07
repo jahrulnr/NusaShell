@@ -3,6 +3,7 @@ package appconversation
 import (
 	"context"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -79,6 +80,26 @@ func (app *ConversationApp) Upload(ctx context.Context, name, mediaType string, 
 		return Upload{}, err
 	}
 	return Upload{ID: id, Name: a.Name(), MediaType: a.MediaType(), Size: len(data)}, nil
+}
+
+// UploadFromFile keeps a file for a message the owner is about to send: an
+// absolute readable path, or a path relative to the place's primary folder.
+// It is read through the opener the side pane previews the file with, and
+// then takes the same route to storage as an upload.
+func (app *ConversationApp) UploadFromFile(ctx context.Context, p Place, path string) (Upload, error) {
+	rc, info, resolved, err := app.OpenFile(ctx, p, path)
+	if err != nil {
+		return Upload{}, err
+	}
+	defer rc.Close()
+	if info.Size() > MaxUpload {
+		return Upload{}, apperror.New(413, "the file is larger than 25 MB", nil)
+	}
+	data, err := io.ReadAll(io.LimitReader(rc, MaxUpload+1))
+	if err != nil {
+		return Upload{}, apperror.New(400, "could not read the file", err)
+	}
+	return app.Upload(ctx, filepath.Base(resolved), "", data)
 }
 
 // Uploaded resolves the uploads a message names to its attachments.

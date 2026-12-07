@@ -9,6 +9,7 @@ package appboss
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -160,6 +161,7 @@ const (
 // Delivery is what the web shows of one report's trip to one chat; the
 // stored record also holds the chat and the text.
 type Delivery struct {
+	ID        string
 	MessageID string    `json:"messageId"`
 	Chat      string    `json:"chat"`
 	Channel   string    `json:"channel"`
@@ -184,6 +186,7 @@ type Source struct {
 
 // Status is what the web shows about NusaBoss.
 type Status struct {
+	Enabled        bool   `json:"enabled"`
 	ConversationID string `json:"conversationId"`
 	Workspace      string `json:"workspace"`
 	// WorkspaceError says why the configured workspace could not be bound.
@@ -242,6 +245,7 @@ type App struct {
 	// before, so a start that never got that far cannot erase it.
 	restored bool
 	closed   bool
+	enabled  bool
 	// unclean is the previous run's marker when that run did not shut down.
 	unclean *drepo.BossRun
 	// crashCursor is how far the host crash log was read; crashSeen holds
@@ -308,7 +312,7 @@ func New(d Deps) *App {
 		settings: d.Settings, route: d.Route, state: d.State, crashes: d.Crashes, bootTime: d.BootTime,
 		dataDir: d.DataDir, log: log.With("component", "boss"), now: time.Now, tick: time.Minute,
 		incidents: map[string]*Incident{}, crashSeen: map[string]time.Time{}, crashTimes: map[string][]time.Time{},
-		streaks: map[string]*failureStreak{}, wake: make(chan struct{}, 1),
+		streaks: map[string]*failureStreak{}, wake: make(chan struct{}, 1), enabled: true,
 		watchStore: d.Watchers, probe: d.Probe, watchRunning: map[string]bool{}}
 }
 
@@ -434,6 +438,66 @@ func (a *App) busy(id string) bool {
 	return a.runner.Busy(id) || a.inbox.TurnActive(id) || a.inbox.QueueDepth(id) > 0
 }
 
+// occurrenceEvent marks the one-off incidents: a crash or shutdown happened
+// once and is not a condition a later sample can still observe.
+func occurrenceEvent(ev valueobject.SystemEvent) bool {
+	return ev.Key == "nusashell.unclean_exit" || ev.Key == "host.unexpected_shutdown" || ev.Key == "host.kernel_panic" || ev.Key == "crash" ||
+		strings.HasPrefix(ev.Key, "crash.oom") || strings.HasPrefix(ev.Key, "crash.app.")
+}
+
+func bossOffError() error { return apperror.New(409, "NusaBoss is off", nil) }
+
+// configOn reads the live master switch. A settings read failure fails open:
+// it must not silence the watcher because the config file hiccupped.
+func (a *App) configOn() bool {
+	if a.settings == nil {
+		return true
+	}
+	cfg, err := a.settings()
+	return err != nil || cfg.EnabledOn()
+}
+
+// refreshEnabled applies the live master switch. Switching off persists a
+// clean marker and drops open incidents plus undelivered reports; switching
+// on starts a fresh running marker. It answers whether NusaBoss is on.
+func (a *App) refreshEnabled(ctx context.Context) bool {
+	on := a.configOn()
+	a.mu.Lock()
+	was := a.enabled
+	if was == on {
+		a.mu.Unlock()
+		return on
+	}
+	a.enabled = on
+	if on {
+		boot := time.Time{}
+		if a.bootTime != nil {
+			boot, _ = a.bootTime()
+		}
+		now := a.now()
+		a.run = drepo.BossRun{Running: true, PID: os.Getpid(), StartedAt: now, AliveAt: now, BootAt: boot}
+		a.mu.Unlock()
+		a.save(ctx)
+		return true
+	}
+	a.incidents = map[string]*Incident{}
+	kept := a.deliveries[:0]
+	for _, d := range a.deliveries {
+		if d.State != DeliveryPending && d.State != DeliverySending {
+			kept = append(kept, d)
+		}
+	}
+	a.deliveries = kept
+	a.run.Running = false
+	a.run.AliveAt = a.now()
+	a.mu.Unlock()
+	a.save(ctx)
+	return false
+}
+
+// Enabled reports the live master switch, applying the transition first.
+func (a *App) Enabled() bool { return a.refreshEnabled(context.Background()) }
+
 // Start restores the saved state and runs the loop until ctx ends: every
 // tick it rebinds the workspace, samples the disk, reads the host crash log,
 // retries deliveries, and fires the heartbeat when it is due. Beside it runs
@@ -527,11 +591,25 @@ func (a *App) restore(ctx context.Context) {
 	} else if now.Sub(a.crashCursor) > crashLookback {
 		a.crashCursor = now.Add(-crashLookback)
 	}
-	if st.Run.Running {
+	on := a.configOn()
+	a.enabled = on
+	if st.Run.Running && on {
 		prev := st.Run
 		a.unclean = &prev
 	}
-	a.run = drepo.BossRun{Running: true, PID: os.Getpid(), StartedAt: now, AliveAt: now, BootAt: boot}
+	if on {
+		a.run = drepo.BossRun{Running: true, PID: os.Getpid(), StartedAt: now, AliveAt: now, BootAt: boot}
+	} else {
+		// Off is a clean stop: no marker, no open incidents, no reports waiting.
+		a.run = drepo.BossRun{}
+		a.incidents = map[string]*Incident{}
+		a.deliveries = nil
+	}
+	for _, d := range a.deliveries {
+		if d.ID == "" {
+			d.ID = rand.Text()[:12]
+		}
+	}
 	a.restored = true
 	a.mu.Unlock()
 	a.save(ctx)
@@ -582,6 +660,9 @@ func (a *App) save(ctx context.Context) {
 }
 
 func (a *App) step(ctx context.Context) {
+	if !a.refreshEnabled(ctx) {
+		return
+	}
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
@@ -641,6 +722,9 @@ func (a *App) step(ctx context.Context) {
 // Heartbeat delivers one heartbeat tick now. A tick due while NusaBoss works
 // is dropped, never queued: the next one comes a full interval later.
 func (a *App) Heartbeat(ctx context.Context) (string, error) {
+	if !a.refreshEnabled(ctx) {
+		return "", bossOffError()
+	}
 	ev := valueobject.NewSystemEvent("heartbeat", valueobject.EventSourceHeartbeat, enum.EventRoutine, "Scheduled heartbeat check")
 	delivery, err := a.Deliver(ctx, ev, a.heartbeatBody())
 	outcome := HeartbeatRan
@@ -903,6 +987,9 @@ func (a *App) boundOrDefault(ctx context.Context, id string) bool {
 // delivers only the first sample of an incident or an escalation to urgent.
 // A repeated sample at the same severity updates the incident silently.
 func (a *App) Emit(ctx context.Context, ev valueobject.SystemEvent, body string) (string, error) {
+	if !a.refreshEnabled(ctx) {
+		return "", bossOffError()
+	}
 	fresh := a.note(ev)
 	a.save(ctx)
 	if !fresh {
@@ -925,7 +1012,7 @@ func (a *App) note(ev valueobject.SystemEvent) bool {
 	}
 	fresh := in == nil || (in.Severity != enum.EventUrgent && ev.Severity == enum.EventUrgent)
 	if in == nil {
-		in = &Incident{Key: ev.Key, Source: ev.Source, Since: now}
+		in = &Incident{Key: ev.Key, Source: ev.Source, Since: now, Occurrence: occurrenceEvent(ev)}
 		a.incidents[ev.Key] = in
 	}
 	in.Severity, in.Title, in.LastSeen = ev.Severity, ev.Title, now
@@ -1025,6 +1112,9 @@ func humanBytes(n uint64) string {
 // harness (eventFailed). Streaks count outcomes in a row, so calls must come
 // one at a time in the order turns ended — the hub's OnFinishedInOrder.
 func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, _ bool, err error) {
+	if !a.refreshEnabled(context.Background()) {
+		return
+	}
 	ctx := context.Background()
 	if convID != a.ConversationID() {
 		a.threadFinished(ctx, convID, origin, err)
@@ -1062,6 +1152,17 @@ func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, _
 		return
 	}
 	a.eventSucceeded(ctx, convID)
+	// TurnOrigin carries only the source, not the incident keys. The event
+	// line's acceptance time is the turn start; occurrences last seen at or
+	// before it are the ones this successful turn carried.
+	for _, m := range slices.Backward(msgs) {
+		if m.Role() == enum.RoleUser {
+			if m.Event().Set() {
+				a.resolveOccurrences(ctx, m.CreatedAt())
+			}
+			break
+		}
+	}
 	var reply *entity.Message
 	urgent := false
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -1083,7 +1184,75 @@ func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, _
 	if reply == nil || valueobject.IsQuietReply(reply.Content()) {
 		return
 	}
-	a.report(ctx, convID, reply.ID(), strings.TrimSpace(reply.Content()), urgent)
+	if a.alerts != nil {
+		a.alerts.Report(convID, firstLine(strings.TrimSpace(reply.Content())), urgent)
+	}
+}
+
+// resolveOccurrences closes one-off incidents whose latest sample the turn
+// could have seen: anything reported at or before the event line started it.
+func (a *App) resolveOccurrences(ctx context.Context, started time.Time) {
+	a.mu.Lock()
+	changed := false
+	for key, in := range a.incidents {
+		if in.Occurrence && !in.LastSeen.After(started) {
+			delete(a.incidents, key)
+			changed = true
+		}
+	}
+	a.mu.Unlock()
+	if changed {
+		a.save(ctx)
+	}
+}
+
+// NotifyOwner is the resident room's explicit report to linked chats. The
+// desktop alert follows the same urgency, while chat delivery is tracked and
+// retried as every other report. It answers how many linked chats accepted a
+// delivery record.
+func (a *App) NotifyOwner(ctx context.Context, convID, text string, urgent bool) (int, error) {
+	if !a.refreshEnabled(ctx) {
+		return 0, bossOffError()
+	}
+	if convID != a.ConversationID() {
+		return 0, errors.New("only NusaBoss can notify the owner's chats")
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0, errors.New("text is required")
+	}
+	if len([]rune(text)) > 2000 {
+		return 0, errors.New("text must be at most 2000 characters")
+	}
+	count := 0
+	if a.chats != nil {
+		if links, err := a.chats.ListByConversation(ctx, convID); err == nil {
+			count = len(links)
+		}
+	}
+	a.report(ctx, convID, "", text, urgent)
+	return count, nil
+}
+
+// DismissDelivery drops one tracked delivery, however it ended.
+func (a *App) DismissDelivery(ctx context.Context, id string) error {
+	a.mu.Lock()
+	found := false
+	kept := a.deliveries[:0]
+	for _, d := range a.deliveries {
+		if d.ID == id {
+			found = true
+			continue
+		}
+		kept = append(kept, d)
+	}
+	a.deliveries = kept
+	a.mu.Unlock()
+	if !found {
+		return apperror.NewNotFoundError("delivery", nil)
+	}
+	a.save(ctx)
+	return nil
 }
 
 func firstLine(s string) string {
@@ -1196,6 +1365,7 @@ func (a *App) deliveryByKeyLocked(key deliveryKey) *drepo.BossDelivery {
 
 // Status answers the state the web shows.
 func (a *App) Status() Status {
+	enabled := a.refreshEnabled(context.Background())
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	ws := ""
@@ -1209,11 +1379,11 @@ func (a *App) Status() Status {
 			beat.NextAt = time.Time{}
 		}
 	}
-	out := Status{ConversationID: a.convID, Workspace: ws, WorkspaceError: a.wsError, Heartbeat: beat,
+	out := Status{Enabled: enabled, ConversationID: a.convID, Workspace: ws, WorkspaceError: a.wsError, Heartbeat: beat,
 		Incidents: a.openIncidentsLocked(), Deliveries: []Delivery{}, Sources: []Source{}}
 	for _, d := range slices.Backward(a.deliveries) {
 
-		out.Deliveries = append(out.Deliveries, Delivery{MessageID: d.MessageID, Chat: d.Display, Channel: d.Chat.Channel(),
+		out.Deliveries = append(out.Deliveries, Delivery{ID: d.ID, MessageID: d.MessageID, Chat: d.Display, Channel: d.Chat.Channel(),
 			State: d.State, Attempts: d.Attempts, Reason: d.Reason, CreatedAt: d.CreatedAt, NextAt: d.NextAt})
 	}
 	for _, src := range []Source{a.diskSource, a.crashSource} {

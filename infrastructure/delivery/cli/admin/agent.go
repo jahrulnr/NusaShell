@@ -15,7 +15,7 @@ import (
 	serviceagent "github.com/jahrulnr/nusashell/infrastructure/service/agent"
 )
 
-const agentUsage = `Usage: nusashell agent <subcommand> [flags]
+const agentCommandUsage = `Usage: nusashell agent <subcommand> [flags]
 
 External agents are CLIs that speak the Agent Client Protocol over stdio.
 A running server picks up changes on the agent's next turn.
@@ -51,12 +51,12 @@ func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 // Agent is the `nusashell agent <sub>` handler.
 func Agent(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, agentUsage)
+		fmt.Fprint(stderr, agentCommandUsage)
 		return 2
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
-		fmt.Fprint(stdout, agentUsage)
+		fmt.Fprint(stdout, agentCommandUsage)
 		return 0
 	}
 	b, err := LoadBoot(false)
@@ -84,7 +84,7 @@ func Agent(args []string, stdout, stderr io.Writer) int {
 		}
 	case "show":
 		if len(args) != 2 {
-			fmt.Fprint(stderr, agentUsage)
+			fmt.Fprint(stderr, agentCommandUsage)
 			return 2
 		}
 		v, err := app.Get(ctx, args[1])
@@ -133,7 +133,7 @@ func Agent(args []string, stdout, stderr io.Writer) int {
 		return agentWrite(ctx, app, args[0] == "set", args[1:], stdout, stderr)
 	case "remove":
 		if len(args) != 2 {
-			fmt.Fprint(stderr, agentUsage)
+			fmt.Fprint(stderr, agentCommandUsage)
 			return 2
 		}
 		if err := app.Delete(ctx, args[1]); err != nil {
@@ -143,7 +143,7 @@ func Agent(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "removed agent %s\n", args[1])
 	default:
 		fmt.Fprintf(stderr, "%s: unknown agent subcommand %q\n", CLIName, args[0])
-		fmt.Fprint(stderr, agentUsage)
+		fmt.Fprint(stderr, agentCommandUsage)
 		return 2
 	}
 	return 0
@@ -168,7 +168,7 @@ func printAgent(w io.Writer, v appagent.View) {
 
 func agentWrite(ctx context.Context, app *appagent.AgentApp, update bool, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		fmt.Fprint(stderr, agentUsage)
+		fmt.Fprint(stderr, agentCommandUsage)
 		return 2
 	}
 	id := args[0]

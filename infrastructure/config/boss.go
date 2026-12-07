@@ -13,6 +13,9 @@ import (
 // string, since an explicit false would read as unset and fall back to the
 // default.
 type BossConfig struct {
+	// Enabled switches the resident assistant's watching on or off. The room
+	// itself stays usable while it is off.
+	Enabled string `json:"enabled" default:"on"`
 	// Workspace is the folder NusaBoss works in. A leading "~" is the
 	// owner's home directory.
 	Workspace string `json:"workspace" default:"~/nusashell/workspace"`
@@ -35,6 +38,11 @@ func (c *BossConfig) Normalize() {
 }
 
 func (c BossConfig) validate() error {
+	switch c.Enabled {
+	case "on", "off":
+	default:
+		return fmt.Errorf("boss.enabled must be on or off, got %q", c.Enabled)
+	}
 	switch c.Heartbeat {
 	case "on", "off":
 	default:
@@ -48,6 +56,9 @@ func (c BossConfig) validate() error {
 	}
 	return nil
 }
+
+// EnabledOn reports whether NusaBoss watches at all.
+func (c BossConfig) EnabledOn() bool { return c.Enabled != "off" }
 
 // HeartbeatOn reports whether periodic heartbeat ticks are wanted.
 func (c BossConfig) HeartbeatOn() bool { return c.Heartbeat != "off" }

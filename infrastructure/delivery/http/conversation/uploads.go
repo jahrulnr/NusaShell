@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -17,11 +18,17 @@ import (
 // *appconversation.ConversationApp satisfies it.
 type Uploader interface {
 	Upload(ctx context.Context, name, mediaType string, data []byte) (appconversation.Upload, error)
+	UploadFromFile(ctx context.Context, p appconversation.Place, path string) (appconversation.Upload, error)
 }
 
-// upload takes one multipart "file" and answers 201 with its id.
+// upload takes one multipart "file", or a JSON {path} naming a file in the
+// place's folders, and answers 201 with its id.
 func upload(svc Uploader) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if mt, _, _ := mime.ParseMediaType(c.GetHeader("Content-Type")); mt == "application/json" {
+			uploadPath(svc, c)
+			return
+		}
 		const slack = 1 << 20 // multipart framing around the file
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, appconversation.MaxUpload+slack)
 		file, header, err := c.Request.FormFile("file")
@@ -46,4 +53,25 @@ func upload(svc Uploader) gin.HandlerFunc {
 		}
 		c.JSON(http.StatusCreated, gin.H{"upload": up})
 	}
+}
+
+// uploadPath keeps the file a JSON {path} names. The place says which folders
+// a relative path resolves in; the transport decoder bounds the body.
+func uploadPath(svc Uploader, c *gin.Context) {
+	var body struct {
+		Path string `json:"path"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	p, ok := place(c)
+	if !ok {
+		return
+	}
+	up, err := svc.UploadFromFile(c.Request.Context(), p, body.Path)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"upload": up})
 }

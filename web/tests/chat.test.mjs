@@ -132,6 +132,35 @@ test('a first message the server never saved returns to the home composer', asyn
   assert.equal(chat.isBusy(home), false);
 });
 
+test('a first send carries the draft browser id, and the thread it opens keeps that id', async () => {
+  serveThread('c_bx', { infoFails: 99 });
+  chat.freshRoom().draftBrowserId = 'c_bx';
+  const cmd = firstSend('hello');
+  assert.equal(cmd.conversationId, 'c_bx');
+  opened(cmd, 'c_bx');
+  await sleep(10);
+  const r = state.rooms.c_bx;
+  assert.equal(r.id, 'c_bx');
+  assert.equal(r.draftBrowserId, '');
+  assert.equal(r.minted.browserId, 'c_bx');
+  assert.equal(chat.freshRoom().draftBrowserId, undefined);
+});
+
+test('a first message the server never saved returns its browser id and pane to the home composer', async () => {
+  serveThread('c_bx', { infoFails: 99 });
+  chat.freshRoom().draftBrowserId = 'c_bx';
+  const cmd = firstSend('hello');
+  opened(cmd, 'c_bx');
+  await sleep(10);
+  state.rooms.c_bx.pane = 'browser';
+  terminal(cmd, 'turn.failed', 'c_bx', { status: 404, code: 'not_found', message: 'model missing not found', userMessagePersisted: false });
+  await sleep(300);
+  const home = chat.freshRoom();
+  assert.equal(state.rooms.c_bx, undefined);
+  assert.equal(home.draftBrowserId, 'c_bx');
+  assert.equal(home.pane, 'browser');
+});
+
 test('a first message canceled before it was saved comes back without an error toast', async () => {
   serveThread('c_1', { infoFails: 99 });
   const cmd = firstSend('hello');

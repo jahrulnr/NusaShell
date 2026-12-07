@@ -11,6 +11,9 @@ import { BrowserPanel } from './browser.js';
 import { TerminalPane } from './terminal.js';
 import { openPreview } from './preview.js';
 import { setDrag } from '../lib/dnd.js';
+import { placeParams } from './references.js';
+import { attachWorkspaceFile, studioKind } from '../lib/chat.js';
+import { mediaKind } from '../lib/mdlinks.js';
 
 const TABS = [
   { id: 'browser', icon: 'globe', label: 'Browser' },
@@ -18,16 +21,30 @@ const TABS = [
   { id: 'terminal', icon: 'terminal', label: 'Terminal' },
 ];
 
-// useRoots loads the folders the thread works in, primary first.
-export function useRoots(r) {
-  const [roots, setRoots] = useState({ status: 'loading', list: [] });
+// useRoots lists the folders the place works in, primary first. The place is
+// the thread, or a draft's project or folder. The list loads while a tab that
+// shows folders is open, and reloads when the place or the thread's folder or
+// project changes; a reply for a place the owner has left is dropped.
+const scopeKey = (r) => JSON.stringify([placeParams(r), r.info?.workspace || '', r.info?.projectId || '']);
+
+export function useRoots(r, needed) {
+  const place = placeParams(r);
+  const key = scopeKey(r);
+  const [got, setGot] = useState({ key: '', status: 'loading', list: [] });
+  const gen = useRef(0);
+  const seen = useRef('');
   const load = () => {
-    setRoots((x) => ({ ...x, status: 'loading' }));
-    api.roots(r.id ? { conversationId: r.id } : {}).then((res) => setRoots({ status: 'ready', list: res.roots || [] }),
-      (e) => setRoots({ status: 'error', list: [], error: errorText(e) }));
+    const n = ++gen.current;
+    setGot({ key, status: 'loading', list: [] });
+    api.roots(place).then((res) => { if (n === gen.current) setGot({ key, status: 'ready', list: res.roots || [] }); },
+      (e) => { if (n === gen.current) setGot({ key, status: 'error', list: [], error: errorText(e) }); });
   };
-  useEffect(load, [r.id, r.info?.workspace, r.info?.projectId]);
-  return { ...roots, reload: load };
+  useEffect(() => {
+    if (seen.current !== key) { seen.current = key; gen.current++; }
+    if (needed && got.key !== key) load();
+  }, [needed, key]);
+  useEffect(() => () => { gen.current++; }, []);
+  return { ...(got.key === key ? got : { status: 'loading', list: [] }), reload: load };
 }
 
 export function PaneButtons({ pane, setPane }) {
@@ -36,11 +53,13 @@ export function PaneButtons({ pane, setPane }) {
 }
 
 export function SidePane({ room: r, browser, pane, setPane }) {
-  const [mounted, setMounted] = useState({});
+  const [mounted, setMounted] = useState({ scope: '', tabs: {} });
   const aside = useRef();
-  const roots = useRoots(r);
-  useEffect(() => { if (pane && !mounted[pane]) setMounted((m) => ({ ...m, [pane]: true })); }, [pane]);
-  useEffect(() => { setMounted({}); }, [r.id]);
+  const place = placeParams(r);
+  const scope = scopeKey(r);
+  const tabs = mounted.scope === scope ? mounted.tabs : {};
+  const roots = useRoots(r, pane === 'files' || pane === 'terminal');
+  useEffect(() => { if (pane) setMounted((m) => ({ scope, tabs: { ...(m.scope === scope ? m.tabs : {}), [pane]: true } })); }, [pane, scope]);
   if (!pane) return null;
   return html`<aside id="thread-sidepane" ref=${aside} aria-label="Side pane"
     style=${{ '--pane-width': state.prefs.threadSidePaneWidth ? `${state.prefs.threadSidePaneWidth}px` : undefined }}
@@ -56,10 +75,13 @@ export function SidePane({ room: r, browser, pane, setPane }) {
       <${IconButton} icon="x" label="Close the side pane" onClick=${() => setPane(null)} />
     </div>
     ${pane === 'browser' && html`<${BrowserPanel} room=${r} browser=${browser} />`}
-    ${(mounted.files || pane === 'files') && html`<div class=${cx('flex-1 min-h-0 flex-col', pane === 'files' ? 'flex' : 'hidden')}><${FilesPane} room=${r} roots=${roots} /></div>`}
-    ${(mounted.terminal || pane === 'terminal') && html`<div class=${cx('flex-1 min-h-0 flex-col', pane === 'terminal' ? 'flex' : 'hidden')}><${TerminalPane} room=${r} roots=${roots} active=${pane === 'terminal'} /></div>`}
+    ${(tabs.files || pane === 'files') && html`<div key=${'files' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'files' ? 'flex' : 'hidden')}><${FilesPane} room=${r} place=${place} roots=${roots} /></div>`}
+    ${(tabs.terminal || pane === 'terminal') && html`<div key=${'terminal' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'terminal' ? 'flex' : 'hidden')}><${TerminalPane} room=${r} place=${place} roots=${roots} active=${pane === 'terminal'} /></div>`}
   </aside>`;
 }
+
+const ATTACHES = { image: ['image'], video: ['image', 'audio'] };
+const attachable = (r, f) => !r.id && (ATTACHES[studioKind(r)] || []).includes(mediaKind(f.path));
 
 const fmtSize = (n) => (n < 1024 ? n + ' B' : n < 1 << 20 ? (n / 1024).toFixed(1) + ' KB' : (n / (1 << 20)).toFixed(1) + ' MB');
 
@@ -88,19 +110,26 @@ export function RootPicker({ roots, path, onPick }) {
   </span>`;
 }
 
-function FilesPane({ room: r, roots }) {
+function FilesPane({ room: r, place, roots }) {
   const [path, setPath] = useState('');
   const [dir, setDir] = useState({ status: 'idle' });
   const [hidden, setHidden] = useState(false);
+  const latest = useRef(0);
   useEffect(() => { if (!path && roots.list[0]) setPath(roots.list[0]); }, [roots.list[0]]);
   const load = async (p = path) => {
     if (!p) return;
-    setDir((d) => ({ ...d, status: 'loading', path: p }));
-    try { setDir({ status: 'ready', ...(await api.list(p)) }); }
-    catch (e) { setDir({ status: 'error', path: p, error: errorText(e) }); }
+    const n = ++latest.current;
+    setDir((d) => (d.path === p ? { ...d, status: 'loading' } : { status: 'loading', path: p }));
+    try {
+      const res = await api.list(p);
+      if (n === latest.current) setDir({ status: 'ready', ...res });
+    } catch (e) {
+      if (n === latest.current) setDir({ status: 'error', path: p, error: errorText(e) });
+    }
   };
   useEffect(() => { load(path); }, [path]);
-  const preview = (f) => openPreview(r.id ? fileURL(r.id, f.path) : '/api/files?path=' + encodeURIComponent(f.path), f.name);
+  useEffect(() => () => { latest.current++; }, []);
+  const preview = (f) => openPreview(r.id ? fileURL(r.id, f.path) : '/api/files?' + new URLSearchParams({ ...place, path: f.path }), f.name);
   const visible = (x) => hidden || !x.name.startsWith('.');
   if (roots.status === 'loading' && !path) return html`<div class="flex items-center gap-2 p-4 text-muted text-[13px]"><${Spinner} size=${12} /> Finding the thread's folders…</div>`;
   if (roots.status === 'error') return html`<div class="p-3"><${ErrorBlock} title="Could not find the thread's folders" message=${roots.error} onRetry=${roots.reload} /></div>`;
@@ -119,9 +148,12 @@ function FilesPane({ room: r, roots }) {
         ${dir.dirs.filter(visible).map((d) => html`<button key=${d.path} type="button" onClick=${() => setPath(d.path)} title=${d.path}
           draggable=${true} onDragStart=${(e) => setDrag(e, fileCandidate(roots, 'folder', d))} data-file-row=${d.path}
           class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left"><${Icon} name="folder" size=${14} class="text-muted shrink-0" /><span class="truncate">${d.name}</span></button>`)}
-        ${dir.files.filter(visible).map((f) => html`<button key=${f.path} type="button" onClick=${() => preview(f)} title=${f.path}
-          draggable=${true} onDragStart=${(e) => setDrag(e, fileCandidate(roots, 'file', f))} data-file-row=${f.path}
-          class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left"><${Icon} name="file" size=${14} class="text-faint shrink-0" /><span class="flex-1 truncate">${f.name}</span><span class="text-xs text-faint shrink-0">${fmtSize(f.size)}</span></button>`)}
+        ${dir.files.filter(visible).map((f) => html`<div key=${f.path} class="flex items-center min-w-0">
+          <button type="button" onClick=${() => preview(f)} title=${f.path}
+            draggable=${true} onDragStart=${(e) => setDrag(e, fileCandidate(roots, 'file', f))} data-file-row=${f.path}
+            class="flex-1 min-w-0 flex items-center gap-2 px-3 h-8 hover:bg-hover text-left"><${Icon} name="file" size=${14} class="text-faint shrink-0" /><span class="flex-1 truncate">${f.name}</span><span class="text-xs text-faint shrink-0">${fmtSize(f.size)}</span></button>
+          ${attachable(r, f) && html`<${IconButton} icon="paperclip" size=${14} label=${'Attach ' + f.name} class="size-8 mr-1 shrink-0" onClick=${() => attachWorkspaceFile(r, f, place)} />`}
+        </div>`)}
         ${!dir.dirs.filter(visible).length && !dir.files.filter(visible).length && html`<p class="px-3 py-3 text-muted">This folder is empty.</p>`}
         ${dir.truncated && html`<p class="px-3 py-2 text-xs text-faint">Showing the first 1000 entries.</p>`}`}
     </div>`;

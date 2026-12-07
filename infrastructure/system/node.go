@@ -2,29 +2,12 @@ package system
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 )
-
-// NodeDir is the directory holding a Node binary an agent launched from a
-// script may use: the one on PATH, else one of nvm's. Many agent adapters
-// are scripts that start with "#!/usr/bin/env node", and a server started
-// by a service manager has a PATH that lacks the shell's nvm setup. Empty
-// means none was found.
-func NodeDir() string {
-	if p, err := exec.LookPath("node"); err == nil {
-		return filepath.Dir(p)
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return nodeDirIn(home)
-}
 
 // nodeDirIn looks for nvm's default Node under home, then its newest.
 func nodeDirIn(home string) string {

@@ -1921,3 +1921,25 @@ func TestLaterToolCallReplacesSubagentKeys(t *testing.T) {
 		t.Fatalf("tool rows = %d, want the same row", tools)
 	}
 }
+
+// Plan usage belongs to no room and no turn: every socket hears the
+// changed reading as an unsequenced payload-only notice.
+func TestPlanUsageBroadcastsServerLevelNotice(t *testing.T) {
+	h := newHub(t, stubSender{})
+	ws := dial(t, h)
+	h.PlanUsage(map[string]any{"kind": "agent", "id": "claude"})
+	f := readFrame(t, ws)
+	if f.Type != "plan.usage" || f.ConversationID != "" || f.TurnID != "" || f.Seq != nil {
+		t.Fatalf("plan usage frame = %+v", f)
+	}
+	var payload struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	}
+	if err := json.Unmarshal(f.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Kind != "agent" || payload.ID != "claude" {
+		t.Fatalf("payload = %+v", payload)
+	}
+}

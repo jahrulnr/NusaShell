@@ -90,12 +90,13 @@ export function useXterm(box, path, params, gen, failed) {
   return { st, term };
 }
 
-export function TerminalPane({ room: r, roots, active }) {
+export function TerminalPane({ room: r, place, roots, active }) {
   const box = useRef();
   const [cwd, setCwd] = useState('');
   const [gen, setGen] = useState(0);
   const path = r.id ? `/api/conversations/${encodeURIComponent(r.id)}/terminal` : '/api/terminal';
-  const { st, term } = useXterm(box, path, cwd ? { cwd } : {}, gen,
+  const params = r.id ? (cwd ? { cwd } : {}) : { ...place, ...(cwd ? { cwd } : {}) };
+  const { st, term } = useXterm(box, path, params, gen,
     'Could not start the terminal here. The thread may work on another machine or have no folder.');
   useEffect(() => { if (active && term.current) { fit(term.current, box.current); term.current.focus(); } }, [active]);
 

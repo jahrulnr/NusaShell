@@ -619,20 +619,21 @@ func (a *App) Lock(ctx context.Context, convID string, on bool) (Result, error) 
 // Input is one thing a viewer does in the live view. Coordinates are CSS
 // pixels in the viewport.
 type Input struct {
-	Type       string  `json:"type"` // takeover, release, move, down, up, click, wheel, touch, key, text, navigate, back, forward, emulate, fit
-	X          float64 `json:"x"`
-	Y          float64 `json:"y"`
-	Button     string  `json:"button"`
-	ClickCount int     `json:"clickCount"`
-	Buttons    int     `json:"buttons"`
-	DeltaX     float64 `json:"deltaX"`
-	DeltaY     float64 `json:"deltaY"`
-	Phase      string  `json:"phase"`
-	Key        string  `json:"key"`
-	Modifiers  int     `json:"modifiers"`
-	Text       string  `json:"text"`
-	URL        string  `json:"url"`
-	Preset     string  `json:"preset"`
+	Type       string                `json:"type"` // takeover, release, move, down, up, click, wheel, touch, key, text, paste_files, navigate, back, forward, reload, stop, emulate, fit
+	X          float64               `json:"x"`
+	Y          float64               `json:"y"`
+	Button     string                `json:"button"`
+	ClickCount int                   `json:"clickCount"`
+	Buttons    int                   `json:"buttons"`
+	DeltaX     float64               `json:"deltaX"`
+	DeltaY     float64               `json:"deltaY"`
+	Phase      string                `json:"phase"`
+	Key        string                `json:"key"`
+	Modifiers  int                   `json:"modifiers"`
+	Text       string                `json:"text"`
+	Files      []dservice.PastedFile `json:"files"`
+	URL        string                `json:"url"`
+	Preset     string                `json:"preset"`
 	// Width and Height are the viewport a "fit" asks for: the viewer's pane.
 	Width  int `json:"width"`
 	Height int `json:"height"`
@@ -729,6 +730,12 @@ func (a *App) drive(ctx context.Context, convID string, s dservice.BrowserSessio
 			step = 1
 		}
 		err = s.History(ctx, step)
+	case "reload":
+		err = s.Reload(ctx)
+	case "stop":
+		err = s.StopLoading(ctx)
+	case "paste_files":
+		err = s.PasteFiles(ctx, in.Files)
 	case "emulate":
 		err = applyDevicePatch(ctx, s, DevicePatch{Preset: in.Preset})
 	case "autofill":

@@ -31,6 +31,9 @@ type probeTurn struct {
 	// turn's calls then pass through instead of absorbing blockOn.
 	needsArm bool
 	armed    bool
+	// blockFinal makes the held call the turn's final answer instead of a tool
+	// step, so input arriving while it is held can no longer fold.
+	blockFinal bool
 	// releaseOnce lets the test and its cleanup release the turn exactly once.
 	releaseOnce sync.Once
 }
@@ -58,7 +61,7 @@ func (p *probeTurn) handler(w http.ResponseWriter, r *http.Request) {
 		close(p.entered)
 		<-p.release
 	}
-	if n <= p.blockOn {
+	if n < p.blockOn || (n == p.blockOn && !p.blockFinal) {
 		// Ask for a tool the room does not have: the loop records the failed
 		// call and runs another step, which is where a steered prompt folds.
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -444,5 +447,27 @@ func TestFoldedRelaySteerNamesItsLine(t *testing.T) {
 	}
 	if rows[0].InputID() != rows[0].ID() {
 		t.Fatalf("the line carries inputId %q, want its own id %q", rows[0].InputID(), rows[0].ID())
+	}
+}
+
+// The owner's steer that lands after the turn's last fold point — while the
+// final answer streams — is handed to the room as its next turn. The rescue
+// runs on the room's own worker, so admitting that turn must not be refused as
+// a reentrant post: it waits for nothing and cannot deadlock.
+func TestLateSteerBecomesTheNextTurn(t *testing.T) {
+	p := newProbeTurn(t, 1)
+	p.blockFinal = true
+	app, _ := fixture(t, p.handler)
+	done := startTurn(t, app, p, "c_final", "owner question")
+	taken, _, err := app.SteerInput(t.Context(), "c_final", valueobject.UserInput{Text: "also say BANANA"})
+	if err != nil || !taken {
+		t.Fatalf("steer = %v, %v", taken, err)
+	}
+	release(t, app, p, done, "c_final")
+	waitFor(t, "the late steer answered as its own turn", func() bool {
+		return len(userRowsWithText(t, app, "c_final", "also say BANANA")) == 1 && !app.running("c_final") && app.QueueDepth("c_final") == 0
+	})
+	if n := strings.Count(p.lastBody(), "also say BANANA"); n != 1 {
+		t.Fatalf("the model read the late steer %d times: %s", n, p.lastBody())
 	}
 }

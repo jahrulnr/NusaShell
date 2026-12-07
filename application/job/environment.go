@@ -197,7 +197,7 @@ func (b EnvironmentBundle) ToolContexts(ctx context.Context, skip map[string]boo
 		if deadlineCtx.Err() == context.DeadlineExceeded {
 			result.Text = dservice.ToolCallTimeoutText
 		} else if err != nil {
-			result.Text = "error: " + err.Error()
+			result.Text = ToolFailureText(err)
 		}
 		record := ToolContext{Name: name, Input: call.Input(), Output: result.Text}
 		if deduper, ok := tool.(ToolDeduper); ok {

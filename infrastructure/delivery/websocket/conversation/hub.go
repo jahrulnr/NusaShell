@@ -841,6 +841,11 @@ func (h *Hub) sealTurn(t *turn, persisted bool, err error) {
 		}
 	default:
 		status, code, message := classifyError(err)
+		if status >= http.StatusInternalServerError && code == "internal" {
+			// The tab is told only "internal error"; the cause has to land
+			// somewhere the owner can read it.
+			slog.Error("turn failed with an internal error", "conversation", t.conversationID, "turn", t.id, "error", err)
+		}
 		typ = "turn.failed"
 		p = terminalPayload{
 			Status:         status,
@@ -1187,6 +1192,14 @@ func (h *Hub) RoomChanged(conversationID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.broadcastLocked(serverFrame{Type: "conversation.updated", ConversationID: conversationID})
+}
+
+// PlanUsage tells every socket that one subject's plan-usage reading changed.
+// It belongs to no room, so the frame carries no conversation id or sequence.
+func (h *Hub) PlanUsage(payload any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(serverFrame{Type: "plan.usage", Payload: payload})
 }
 
 // broadcastLocked delivers one unsequenced, unjournaled room-level

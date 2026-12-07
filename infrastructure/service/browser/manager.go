@@ -246,6 +246,9 @@ func (m *Manager) newTarget(ctx context.Context, browserCtx context.Context) (ta
 	defer callCancel()
 	created, err := chromedp.CallBrowser(callCtx, target.CreateTarget, target.CreateTargetParams{URL: "about:blank", NewWindow: new(true)})
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			err = &dservice.ToolTimeout{What: "the browser", Wait: openWait, Err: err}
+		}
 		return "", apperror.New(503, "the browser could not open a tab", err)
 	}
 	return created.TargetID, nil
@@ -393,7 +396,11 @@ func (m *Manager) attachTab(ctx context.Context, browserCtx context.Context, tar
 		discardTarget(browserCtx, tabCancel, targetID)
 		return nil, apperror.New(503, "the browser tab did not start", err)
 	}
-	s := newSession(conversationID, profile, tabCtx, tabCancel, m.log, m.loadHandler, func() { m.refreshTabs(conversationID) })
+	var mainFrame cdp.FrameID
+	if tree, err := chromedp.Call(setupCtx, page.GetFrameTree, cdp.Empty{}); err == nil && tree.FrameTree != nil && tree.FrameTree.Frame != nil {
+		mainFrame = tree.FrameTree.Frame.ID
+	}
+	s := newSession(conversationID, profile, tabCtx, tabCancel, mainFrame, m.log, m.loadHandler, func() { m.refreshTabs(conversationID) })
 	s.identity, s.targetID = id, targetID
 	go s.watchLogins(m.loginHandler)
 	go s.watchTitles()

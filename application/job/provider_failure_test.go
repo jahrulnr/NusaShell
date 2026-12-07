@@ -21,7 +21,7 @@ func (refuseSvc) Send(context.Context, *aggregate.Conversation, *aggregate.Provi
 	return apperror.New(500, "qa upstream refused the turn", nil)
 }
 
-func TestProviderRefusalIsAnAssistantMessage(t *testing.T) {
+func TestProviderRefusalIsAStoredTurnFailure(t *testing.T) {
 	d := Deps{
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
@@ -54,9 +54,12 @@ func TestProviderRefusalIsAnAssistantMessage(t *testing.T) {
 		t.Fatalf("terminal = %q, want failed", loaded.Terminal())
 	}
 	for _, m := range loaded.Messages() {
-		if m.Role() == enum.RoleAssistant && m.Content() == "qa upstream refused the turn" {
-			return
+		if m.Role() == enum.RoleAssistant {
+			t.Fatalf("the refusal became an assistant message: %q", m.Content())
 		}
 	}
-	t.Fatal("the refusal is not an assistant message in the thread")
+	failure, ok := loaded.Failure()
+	if !ok || failure.Status != 500 || failure.Message != "qa upstream refused the turn" {
+		t.Fatalf("stored failure = %+v, %v", failure, ok)
+	}
 }

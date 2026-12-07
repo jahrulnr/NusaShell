@@ -31,6 +31,10 @@ func (r *ConversationRepository) Info(ctx context.Context, convID string) (drepo
 // infoForMeta projects one metadata record. Info and the indexed sidekick
 // lookup share it so both read the same storage contract.
 func infoForMeta(meta metaRecord) drepo.ConversationInfo {
+	var failure *valueobject.TurnFailure
+	if meta.Terminal == "failed" && meta.Failure != nil {
+		failure = &valueobject.TurnFailure{Status: meta.Failure.Status, Code: meta.Failure.Code, Message: meta.Failure.Message, At: meta.Failure.At}
+	}
 	return drepo.ConversationInfo{
 		ID:             meta.ID,
 		Title:          meta.Title,
@@ -61,6 +65,7 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		ActiveCount:    meta.ActiveCount,
 		SealedSegments: meta.SealedSegments,
 		Terminal:       meta.Terminal,
+		Failure:        failure,
 		CreatedAt:      meta.CreatedAt,
 		UpdatedAt:      meta.UpdatedAt,
 	}

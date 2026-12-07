@@ -131,7 +131,7 @@ export class Element extends Node {
       getPropertyValue(name) { return this[name] || ''; },
     };
     this.scrollTop = 0;
-    this.classList = new ClassList(this); this.onclick = null; this.oninput = null; this.onchange = null; this.onkeydown = null; this.onscroll = null;
+    this.classList = new ClassList(this); this.onclick = null; this.oninput = null; this.onchange = null; this.onkeydown = null; this.onscroll = null; this.onpaste = null;
   }
   setAttribute(name, v) {
     this.attributes[name] = String(v);

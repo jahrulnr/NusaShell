@@ -37,6 +37,11 @@ var toolCallDeadline = dservice.ToolCallDeadline
 // surfaces to the user, whose own retry or provider change decides.
 const maxRateLimitWait = 60 * time.Second
 
+// Offline waits poll lightly but cap the total silence one turn will sit
+// out. They are variables so tests can prove the wait without minutes.
+var offlinePoll = 5 * time.Second
+var offlineCap = 10 * time.Minute
+
 // runTurn is the agent loop shared by send, edit, and resume: provider
 // call → persist → execute pending tool calls → provider call — until
 // the model stops requesting tools or the step cap is hit. A resume
@@ -282,7 +287,8 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				"conversation carries %d images but model %q accepts at most %d per request — compact the conversation to seal earlier images",
 				conv.MediaCount(enum.ModalityImage), model.ID(), limit))
 		}
-		for attempt := 0; ; attempt++ {
+		offlineBudget := offlineCap
+		for attempt := 0; ; {
 			// Output capture resets per attempt: a retried call rebuilds
 			// parts from its own stream, so nothing the failed attempt
 			// showed can splice into the answer this one commits.
@@ -298,7 +304,56 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// Only a message the call already appended blocks the retry:
 			// streamed output alone is not persistence, and the client
 			// discards its segment on the retry_wait this loop announces.
-			if !transient || attempt == len(sendRetryBackoff) || len(added) > 0 {
+			if !transient || len(added) > 0 {
+				break
+			}
+			// A provider that cannot be reached while the host itself is
+			// offline is a wait, not a provider failure to burn retries on.
+			// Streamed output excludes the probe: once upstream answered,
+			// the failure is the provider's even when the network then drops.
+			if (status == 502 || status == 503 || status == 504) && len(parts) == 0 && d.Network != nil {
+				endpoint := ""
+				if prov != nil {
+					endpoint = prov.Endpoint()
+				}
+				if !d.Network.Online(ctx, endpoint) {
+					if onEvent != nil {
+						onEvent(event.NewStatusEvent(enum.TurnStatusOffline, 0))
+					}
+					started := time.Now()
+					for {
+						spent := time.Since(started)
+						if ctx.Err() != nil {
+							return apperror.New(408, "turn canceled", ctx.Err())
+						}
+						remaining := offlineBudget - spent
+						if remaining <= 0 {
+							err = apperror.NewCoded(503, "offline", "no internet connection", nil)
+							break
+						}
+						wait := min(offlinePoll, remaining)
+						timer := time.NewTimer(wait)
+						select {
+						case <-ctx.Done():
+							timer.Stop()
+							return apperror.New(408, "turn canceled", ctx.Err())
+						case <-timer.C:
+						}
+						if d.Network.Online(ctx, endpoint) {
+							offlineBudget -= time.Since(started)
+							break
+						}
+					}
+					if apperror.As(err).Code() == "offline" {
+						break
+					}
+					// The wait is outside the retry budget: the next provider
+					// call is still the same attempt, taken the moment the
+					// network answers.
+					continue
+				}
+			}
+			if attempt == len(sendRetryBackoff) {
 				break
 			}
 			// A provider-asked wait (Retry-After) wins over our own
@@ -323,6 +378,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				return apperror.New(408, "turn canceled", ctx.Err())
 			case <-time.After(wait):
 			}
+			attempt++
 		}
 		// A canceled stream may already have appended the text and
 		// reasoning that arrived, plus tool calls whose argument deltas
@@ -379,19 +435,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				}
 			}
 			if conv.Terminal() != "interrupted" {
-				// The user line is already history. The refusal has to be
-				// one too: a system pin and the provider log are not a
-				// message the thread shows.
-				if !assistantIn(added) {
-					text := apperror.As(err).Error()
-					if msg, merr := entity.NewMessage(enum.RoleAssistant, text); merr == nil {
-						conv.Append(msg)
-						if _, perr := d.Convs.AppendMessage(context.WithoutCancel(ctx), convID, msg); perr != nil {
-							return perr
-						}
-					}
-				}
-				conv.SetTerminal("failed")
+				failConversation(conv, err)
 				_ = d.Convs.Save(context.WithoutCancel(ctx), conv)
 			}
 			return err
@@ -480,9 +524,10 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// adapter dropped it. Fail the turn loudly instead of
 			// letting an empty assistant reply settle the room.
 			if last.FinishReason() == enum.FinishReasonToolCalls {
-				conv.SetTerminal("failed")
+				err := apperror.New(502, "provider requested tool calls but sent none", fmt.Errorf("finish_reason=tool_calls with zero calls"))
+				failConversation(conv, err)
 				_ = d.Convs.Save(context.WithoutCancel(ctx), conv)
-				return apperror.New(502, "provider requested tool calls but sent none", fmt.Errorf("finish_reason=tool_calls with zero calls"))
+				return err
 			}
 			// The turn ends with images withheld and the history still
 			// at the cap — fold now so the next user turn replays under
@@ -498,9 +543,10 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		if step == ccfg.MaxTurnStep-1 {
 			// The unanswered pending calls stay in history — a retry
 			// replays them, which is honest: the model did ask.
-			conv.SetTerminal("failed")
+			err := apperror.New(500, "tool loop limit reached", fmt.Errorf("%d steps without a final answer", ccfg.MaxTurnStep))
+			failConversation(conv, err)
 			_ = d.Convs.Save(context.WithoutCancel(ctx), conv)
-			return apperror.New(500, "tool loop limit reached", fmt.Errorf("%d steps without a final answer", ccfg.MaxTurnStep))
+			return err
 		}
 		var perr error
 		hitMediaLimit, perr = d.finishPending(ctx, convID, conv, driver, model, last, onEvent, hitMediaLimit)
@@ -511,14 +557,12 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	return nil
 }
 
-// assistantIn reports whether this attempt already kept an assistant line.
-func assistantIn(msgs []entity.Message) bool {
-	for _, m := range msgs {
-		if m.Role() == enum.RoleAssistant {
-			return true
-		}
-	}
-	return false
+// failConversation stores a failed turn outcome beside its terminal word.
+// The failure is not an assistant message: history ends on the input the
+// turn could not answer, so a resume replays the honest boundary.
+func failConversation(conv *aggregate.Conversation, err error) {
+	ae := apperror.As(err)
+	conv.Fail(valueobject.TurnFailure{Status: ae.StatusCode(), Code: ae.Code(), Message: ae.Error(), At: time.Now()})
 }
 
 // finishPending runs origin calls that still have no output and patches
@@ -609,7 +653,10 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				case deadlineCtx.Err() == context.DeadlineExceeded:
 					out, failed = dservice.ToolCallTimeoutText, true
 				default:
-					out, failed = "error: "+err.Error(), true
+					out, failed = ToolFailureText(err), true
+					if d.Log != nil {
+						d.Log.Warn("tool call failed", "tool", call.Name(), "error", err)
+					}
 				}
 			}
 			// The serving's per-request image cap counts every image
@@ -694,7 +741,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				}
 				return hitMediaLimit, apperror.New(408, "turn canceled", ctx.Err())
 			}
-			conv.SetTerminal("failed")
+			failConversation(conv, err)
 			_ = d.Convs.Save(context.WithoutCancel(ctx), conv)
 			return hitMediaLimit, err
 		}

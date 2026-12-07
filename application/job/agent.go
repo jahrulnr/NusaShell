@@ -260,7 +260,11 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 		}
 		// The stored word is what a later list reads. A refusal must say
 		// failed, and a stop must say interrupted — neither is a completed turn.
-		conv.SetTerminal(turnTerminal(err, conv, before))
+		if turnTerminal(err, conv, before) == "failed" {
+			failConversation(conv, err)
+		} else {
+			conv.SetTerminal(turnTerminal(err, conv, before))
+		}
 		// The runtime appends the reply even when the turn broke off —
 		// partial output is history the owner already watched stream.
 		persistCtx := ctx

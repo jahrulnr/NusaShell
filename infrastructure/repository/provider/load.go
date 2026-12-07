@@ -42,7 +42,11 @@ func (r *ProviderRepository) resolveKey(ctx context.Context, id, stored string) 
 	key := stored
 	if name, ok := strings.CutPrefix(key, valueobject.KeyRefEnv); ok {
 		if key = os.Getenv(name); key == "" {
-			return "", fmt.Errorf("provider %q: apiKey references env %q which is unset", id, name)
+			// The owner's fix is outside the record — set the variable or
+			// store another key — so the refusal names both, never a 500.
+			return "", apperror.New(apperror.StatusConflict,
+				fmt.Sprintf("%s has no API key: the environment variable %s is not set — set it, or enter the key in Settings → Providers", id, name),
+				fmt.Errorf("provider %q: apiKey references env %q which is unset", id, name))
 		}
 	} else if sk, ok := strings.CutPrefix(key, valueobject.KeyRefSecret); ok {
 		if r.secrets == nil {

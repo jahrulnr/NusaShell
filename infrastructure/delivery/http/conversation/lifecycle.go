@@ -3,6 +3,9 @@ package conversation
 import (
 	"context"
 
+	dtransport "github.com/jahrulnr/nusashell/infrastructure/delivery/transport"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -26,6 +29,18 @@ func (s *server) applyLifecycle(ctx context.Context, info drepo.ConversationInfo
 	}
 	terminal, readable := s.readTerminal(ctx, info)
 	dto.Lifecycle = appconversation.Lifecycle(live, waiting, readable, terminal)
+	dto.Failure = nil
+	if dto.Lifecycle == appconversation.LifecycleFailed && info.Failure != nil {
+		// Turn failures are provider-facing outcomes, so a 429 keeps the same
+		// upstream classification the terminal frame would have had.
+		_, code, _ := dtransport.ClassifyError(&apperror.AppError{
+			Status:   info.Failure.Status,
+			CodeName: info.Failure.Code,
+			Message:  info.Failure.Message,
+			Upstream: true,
+		})
+		dto.Failure = &failureDTO{Status: info.Failure.Status, Code: code, Message: info.Failure.Message, At: info.Failure.At}
+	}
 	if hold, ok := appjob.CurrentAgentHold(info.ID); ok {
 		dto.AgentClass = hold.Class
 		dto.Retry = hold.Retry

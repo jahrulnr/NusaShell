@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -618,37 +619,27 @@ func TestDiscardDeletesTheAgentsSession(t *testing.T) {
 	}
 }
 
-// A server started by a service manager has no nvm on its PATH; an agent
-// that is a Node script still has to find node.
-func TestLaunchEnvReachesNode(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("HOME-based nvm layout")
-	}
-	home := t.TempDir()
-	bin := filepath.Join(home, ".nvm", "versions", "node", "v22.1.0", "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bin, "node"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", t.TempDir())
-
-	a, _ := aggregate.NewAgent("claude", "Claude", "claude-agent-acp", nil, enum.ApprovalPolicyAsk)
-	base := `C:\Program Files\nodejs;C:\Users\Test User\AppData\Roaming\npm`
+// The child is started with the login PATH whole: launchEnv adds nothing of
+// its own, so the node directory already on the login PATH is not rewritten.
+// A PATH the agent configures, in any case, is its own value under the one
+// spelling, empty included.
+func TestLaunchEnvCarriesLoginPath(t *testing.T) {
+	base := "/home/owner/.nvm/versions/node/v22.1.0/bin:/usr/local/bin:/usr/bin"
 	rt := New(Options{ClientName: "nusashell-test", ClientVersion: "0", LoginPath: func() string { return base }})
 	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
-	got := rt.launchEnv(&a)["PATH"]
-	want := bin + string(os.PathListSeparator) + base
-	if got != want {
-		t.Fatalf("PATH = %q, want %q", got, want)
+	a, _ := aggregate.NewAgent("claude", "Claude", "claude-agent-acp", nil, enum.ApprovalPolicyAsk)
+	if got := rt.launchEnv(&a); !maps.Equal(got, map[string]string{"PATH": base}) {
+		t.Fatalf("launch env = %v, want only PATH=%q", got, base)
 	}
 
-	// An agent that sets its own PATH keeps it, whatever the key's case.
-	_ = a.SetEnv(map[string]string{"Path": "/custom"})
-	if got := rt.launchEnv(&a)["Path"]; got != "/custom" {
-		t.Fatalf("PATH = %q", got)
+	_ = a.SetEnv(map[string]string{"Path": "/custom", "HOME": "/home/owner"})
+	if got := rt.launchEnv(&a); !maps.Equal(got, map[string]string{"PATH": "/custom", "HOME": "/home/owner"}) {
+		t.Fatalf("launch env = %v, want the configured PATH under PATH", got)
+	}
+
+	_ = a.SetEnv(map[string]string{"PATH": ""})
+	if got := rt.launchEnv(&a); !maps.Equal(got, map[string]string{"PATH": ""}) {
+		t.Fatalf("launch env = %v, want the empty configured PATH kept", got)
 	}
 }
 
@@ -670,15 +661,64 @@ func TestAgentProcessLaunchUsesLoginPath(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", t.TempDir())
-	base := `C:\Program Files\nodejs;C:\Users\Test User\AppData\Roaming\npm`
+	// The login PATH carries nvm's bin; the server's own PATH has none, so only
+	// the launch environment can supply it.
+	base := bin + string(os.PathListSeparator) + "/usr/local/bin:/usr/bin:/bin"
 	rt, in := setupWith(t, "hello", Options{ClientName: "nusashell-test", ClientVersion: "0", LoginPath: func() string { return base }})
 	trace := traceTo(t, in.Agent, map[string]string{"FAKE_ACP_REPORT_PATH": "1"})
 	if err := rt.Prompt(timeout(t), in, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	want := "path " + bin + string(os.PathListSeparator) + base
+	want := "path " + base
 	if !strings.Contains(readTrace(t, trace), want) {
 		t.Fatalf("trace missing %q:\n%s", want, readTrace(t, trace))
+	}
+}
+
+// A "#!/usr/bin/env node" agent starts from the login PATH alone. nvm's bin
+// directory is on that PATH, while the server's own PATH has no node for the
+// child to inherit. The launcher is started by absolute path and by bare name,
+// which resolves on the same login PATH.
+func TestNodeScriptAgentStartsOnLoginPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shebang launchers are a Unix convention")
+	}
+	fake := buildFake(t)
+	home := t.TempDir()
+	bin := filepath.Join(home, ".nvm", "versions", "node", "v22.1.0", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The fixture node runs the script it is given (argv[1]) by exec'ing the fake agent.
+	node := "#!/bin/sh\nshift\nexec '" + fake + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "node"), []byte(node), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(bin, "fake-launcher")
+	if err := os.WriteFile(launcher, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	approve := func(_ context.Context, req valueobject.ApprovalRequest) (string, error) {
+		opt, _ := req.Option("allow-once")
+		return opt.ID, nil
+	}
+	for name, command := range map[string]string{"absolute launcher": launcher, "bare launcher": "fake-launcher"} {
+		t.Run(name, func(t *testing.T) {
+			rt, in := setupWith(t, "please inspect", Options{ClientName: "nusashell-test", ClientVersion: "0", LoginPath: func() string { return bin }})
+			launched, err := aggregate.NewAgent("fake", "Fake", command, nil, enum.ApprovalPolicyAsk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			*in.Agent = launched
+			if err := rt.Prompt(timeout(t), in, nil, approve); err != nil {
+				t.Fatal(err)
+			}
+			if got := in.Conversation.Last().Content(); !strings.Contains(got, "README.md and AGENTS.md") {
+				t.Fatalf("answer = %q", got)
+			}
+		})
 	}
 }
 

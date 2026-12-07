@@ -312,6 +312,13 @@ func (app *ConversationApp) UseMCPServers(fn func(convID string) []dservice.MCPS
 // Option configures optional collaborators at construction.
 type Option func(*ConversationApp)
 
+// WithNetworkProbe registers host connectivity probing for provider turns.
+func WithNetworkProbe(network dservice.NetworkProbe) Option {
+	return func(app *ConversationApp) {
+		app.deps.Network = network
+	}
+}
+
 // WithAgents registers the agent runtime: rooms bound to a configured
 // agent run their turns through it, and their permission requests wait in
 // a broker the owner answers through Approve.
@@ -360,8 +367,20 @@ func (app *ConversationApp) depsSnapshot() appjob.Deps {
 // submit racing a worker's teardown gets ErrClosed — respawn and retry.
 // post enqueues a job on the room's worker and answers the refusal, if any:
 // nil means the worker accepted it. A job accepted here may still fail later —
-// post only reports admission, never the turn's outcome.
+// post only reports admission, never the turn's outcome. Its caller waits on
+// the job, so a post from the room's own running job is refused.
 func (app *ConversationApp) post(convID string, j queuedJob) (int, error) {
+	return app.submit(convID, j, false)
+}
+
+// admit enqueues a job its caller never waits on. Queuing behind the running
+// job cannot deadlock, so the room's own turn may hand work onward — the
+// steer its final answer never reached becomes the next turn this way.
+func (app *ConversationApp) admit(convID string, j queuedJob) (int, error) {
+	return app.submit(convID, j, true)
+}
+
+func (app *ConversationApp) submit(convID string, j queuedJob, detached bool) (int, error) {
 	app.refreshConfig()
 	for {
 		app.mu.Lock()
@@ -437,8 +456,8 @@ func (app *ConversationApp) post(convID string, j queuedJob) (int, error) {
 		// synchronous same-room post from inside it would queue behind
 		// the very job hosting the handler and deadlock until the
 		// caller's ctx dies. Refuse instead; the handler must defer the
-		// intent to its own goroutine.
-		if w.OnWorkerGoroutine() {
+		// intent to its own goroutine. A detached job has no waiter.
+		if !detached && w.OnWorkerGoroutine() {
 			app.mu.Unlock()
 			refusal := apperror.New(409, "cannot post to a conversation from inside its own turn", fmt.Errorf("reentrant same-room post on %s", convID))
 			j.Reply(refusal)

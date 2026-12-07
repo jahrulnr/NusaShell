@@ -65,6 +65,7 @@ import (
 	textresponses "github.com/jahrulnr/nusashell/infrastructure/service/core/text/responses"
 	coretranscription "github.com/jahrulnr/nusashell/infrastructure/service/core/transcription"
 	corevideo "github.com/jahrulnr/nusashell/infrastructure/service/core/video"
+	servicenetwork "github.com/jahrulnr/nusashell/infrastructure/service/network"
 	"github.com/jahrulnr/nusashell/infrastructure/service/password"
 	serviceplugin "github.com/jahrulnr/nusashell/infrastructure/service/plugin"
 	toolcustom "github.com/jahrulnr/nusashell/infrastructure/service/tool/custom"
@@ -124,6 +125,8 @@ type engine struct {
 	planEvents *toolplan.Dispatcher
 	// agentRepo resolves an agent's saved environment.
 	agentRepo drepo.Agent
+	// providerRepo resolves provider credentials for plan usage.
+	providerRepo drepo.Provider
 	// agentCatalog is the model list the server negotiated with each agent.
 	// Spawn checks a named model against it; the same repository holds both.
 	agentCatalog drepo.AgentCatalogStore
@@ -556,6 +559,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	fusionRepo := repofusion.New(db)
 	conversations := appconversation.New(convs, providers, environments, cfg, repoconfig.NewLocal(), configPath, terminals, summaryTool,
 		appconversation.WithAgents(agentRepo, agentRepo, agentRuntime),
+		appconversation.WithNetworkProbe(servicenetwork.NewProbe()),
 		appconversation.WithProjects(projectRepo),
 		appconversation.WithPersonas(personaRepo),
 		appconversation.WithFusions(fusionRepo),
@@ -593,6 +597,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		mcpTools:      mcpTools,
 		planEvents:    planEvents,
 		agentRepo:     agentRepo,
+		providerRepo:  providers,
 		agentCatalog:  agentRepo,
 		skills:        skillStore,
 		skillBudget:   skillBudget,

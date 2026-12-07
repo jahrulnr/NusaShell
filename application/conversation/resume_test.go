@@ -105,6 +105,24 @@ func TestResumeRetriesWithNewModelSelection(t *testing.T) {
 	if _, err := app.Send(t.Context(), "room", "gw1", "m1", "hi", nil, appjob.SendOptions{}, nil); err == nil {
 		t.Fatal("m1 send must fail")
 	}
+	failed, err := app.deps.Convs.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastUser := -1
+	for i, m := range failed.Messages() {
+		if m.Role() == enum.RoleUser {
+			lastUser = i
+		}
+	}
+	if lastUser < 0 {
+		t.Fatal("the failed turn lost the user line")
+	}
+	for _, m := range failed.Messages()[lastUser+1:] {
+		if m.Role() == enum.RoleAssistant {
+			t.Fatalf("failed history has an assistant line after the user: %q", m.Content())
+		}
+	}
 	if err := app.Resume(t.Context(), "room", "gw1", "m2", appjob.SendOptions{}, nil); err != nil {
 		t.Fatalf("resume retry on m2: %v", err)
 	}
@@ -119,6 +137,9 @@ func TestResumeRetriesWithNewModelSelection(t *testing.T) {
 	}
 	if after.ModelID() != "m2" {
 		t.Fatalf("room binding = %q, want m2 after a successful resume", after.ModelID())
+	}
+	if last := after.Last(); last == nil || last.Role() != enum.RoleAssistant {
+		t.Fatalf("resumed history ends on %+v, want the assistant answer", after.Last())
 	}
 }
 

@@ -27,6 +27,8 @@ type Service interface {
 	UpdateWatcher(ctx context.Context, ref string, in appboss.WatcherInput) (appboss.WatcherView, error)
 	DeleteWatcher(ctx context.Context, ref string) error
 	RunWatcher(ctx context.Context, ref string) (appboss.WatcherView, error)
+	Enabled() bool
+	DismissDelivery(ctx context.Context, id string) error
 }
 
 type eventBody struct {
@@ -46,6 +48,10 @@ func Register(api *gin.RouterGroup, svc Service) {
 	}
 	api.GET("/boss", func(c *gin.Context) { c.JSON(200, svc.Status()) })
 	api.POST("/boss/heartbeat", func(c *gin.Context) {
+		if !svc.Enabled() {
+			transport.RespondError(c, apperror.New(409, "NusaBoss is off", nil))
+			return
+		}
 		delivery, err := svc.Heartbeat(c.Request.Context())
 		if err != nil {
 			transport.RespondError(c, err)
@@ -103,9 +109,20 @@ func Register(api *gin.RouterGroup, svc Service) {
 		}
 		c.JSON(200, v)
 	})
+	api.POST("/boss/deliveries/:id/dismiss", func(c *gin.Context) {
+		if err := svc.DismissDelivery(c.Request.Context(), c.Param("id")); err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.Status(204)
+	})
 	// A local producer — the owner's own script, a monitor — reports an
 	// event. Its source names it; "heartbeat" is the scheduler's alone.
 	api.POST("/boss/events", func(c *gin.Context) {
+		if !svc.Enabled() {
+			transport.RespondError(c, apperror.New(409, "NusaBoss is off", nil))
+			return
+		}
 		var in eventBody
 		if err := c.ShouldBindJSON(&in); err != nil {
 			transport.RespondError(c, apperror.New(400, "invalid event", err))

@@ -18,6 +18,7 @@ const at = new Date().toISOString();
 const byAttr = (root, name, value) => [...root.querySelectorAll(`[${name}]`)].find((el) => el.getAttribute(name) === value);
 const buttonWithText = (root, text) => [...root.querySelectorAll('button')].find((b) => b.textContent.trim() === text);
 const hasClass = (el, cls) => el.classList.contains(cls);
+const toggleOf = (root) => [...root.querySelectorAll('[aria-controls="thread-list"]')].find((el) => el.getAttribute('aria-expanded') !== null);
 
 function seed({ boss = false } = {}) {
   state.route = { view: 'home' };
@@ -75,11 +76,11 @@ test('folded, the actions are named icons, the list folds, and the same control 
   const p = desktop(false);
   try {
     await sleep(20);
-    const collapse = byAttr(p.host, 'aria-controls', 'thread-list');
+    const collapse = toggleOf(p.host);
     collapse.click();
     await sleep(20);
     assert.equal(p.toggles, 1);
-    assert.equal(byAttr(p.host, 'aria-controls', 'thread-list'), collapse, 'the control was rebuilt, so keyboard focus would be lost');
+    assert.ok(toggleOf(p.host) === collapse, 'the control was rebuilt, so keyboard focus would be lost');
     assert.equal(collapse.getAttribute('aria-label'), 'Expand sidebar');
     assert.equal(collapse.getAttribute('aria-expanded'), 'false');
     assert.ok(hasClass(byAttr(p.host, 'id', 'thread-list'), 'hidden'), 'the list is still in view on the rail');
@@ -147,10 +148,10 @@ test('a search open before folding keeps its query, and a hand expand does not s
     input.value = 'parser';
     input.dispatchEvent(new Ev('input'));
     await sleep(20);
-    byAttr(p.host, 'aria-controls', 'thread-list').click();
+    toggleOf(p.host).click();
     await sleep(20);
     assert.equal(p.host.querySelector('input'), null, 'the search input stayed on the folded rail');
-    byAttr(p.host, 'aria-controls', 'thread-list').click();
+    toggleOf(p.host).click();
     await sleep(20);
     const again = p.host.querySelector('input');
     assert.ok(again, 'the search did not come back when the sidebar expanded');
@@ -168,7 +169,7 @@ test('a folded rail does not load the threads of its open projects', async () =>
   try {
     await sleep(30);
     assert.equal(state.projectThreads.p1, undefined, 'a folded rail loaded a project it does not show');
-    byAttr(p.host, 'aria-controls', 'thread-list').click();
+    toggleOf(p.host).click();
     await sleep(30);
     assert.ok(state.projectThreads.p1, 'an expanded sidebar did not load its open project');
   } finally { p.end(); }
@@ -187,6 +188,27 @@ test('the mobile drawer keeps the full list: no rail control, no list id, names 
     assert.ok(list && !hasClass(list, 'hidden'), 'the drawer list is folded');
     assert.equal(buttonWithText(host, 'New thread').getAttribute('aria-label'), null);
   } finally { render(null, host); host.remove(); }
+});
+
+test('folded, Conversations expands the list and moves focus to the Threads heading', async () => {
+  seed();
+  const p = desktop(true);
+  try {
+    await sleep(20);
+    const conversations = byAttr(p.host, 'aria-label', 'Conversations');
+    assert.ok(conversations, 'the folded rail has no Conversations action');
+    assert.equal(conversations.getAttribute('aria-controls'), 'thread-list');
+    conversations.click();
+    await sleep(20);
+    assert.equal(p.toggles, 1, 'Conversations did not expand the sidebar');
+    assert.equal(p.folded, false);
+    assert.ok(!hasClass(byAttr(p.host, 'id', 'thread-list'), 'hidden'), 'the thread list is still folded');
+    const heading = byAttr(p.host, 'tabindex', '-1');
+    assert.equal(heading?.tagName, 'H2');
+    assert.equal(heading?.textContent, 'Threads');
+    assert.ok(doc.activeElement === heading, 'focus did not move to the Threads heading');
+    assert.equal(byAttr(p.host, 'aria-label', 'Conversations'), undefined, 'an expanded sidebar still offers Conversations');
+  } finally { p.end(); }
 });
 
 test('each room row shows its animal or a title letter, without the ACP robot or the label', async () => {

@@ -147,7 +147,7 @@ func (h *BrowserHandler) Serve(c *gin.Context) {
 			}
 		}
 	}()
-	ws.SetReadLimit(64 << 10)
+	ws.SetReadLimit(32 << 20) // 20 MB of pasted files plus base64 and JSON overhead
 	for {
 		_, raw, err := ws.ReadMessage()
 		if err != nil {
@@ -157,6 +157,18 @@ func (h *BrowserHandler) Serve(c *gin.Context) {
 		}
 		var in appbrowser.Input
 		if json.Unmarshal(raw, &in) != nil {
+			continue
+		}
+		// Stopping a load cannot wait behind the serialized worker: a slow
+		// navigate or reload is exactly the input it must interrupt. The drive
+		// still owns the lease check; only the queue is bypassed.
+		if in.Type == "stop" {
+			if _, err := drive(ctx, viewer, in); err != nil {
+				select {
+				case out <- browserMessage{Type: "refused", Message: apperror.As(err).Error()}:
+				default:
+				}
+			}
 			continue
 		}
 		select {
