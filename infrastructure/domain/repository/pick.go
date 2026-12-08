@@ -16,4 +16,8 @@ type Picks interface {
 	// Purge removes every stored pick — called only once the threads
 	// that owned them are gone.
 	Purge(ctx context.Context) error
+	// DeleteConversation removes every pick owned by the conversation and
+	// returns the removed records. Picks of other conversations stay
+	// untouched.
+	DeleteConversation(ctx context.Context, conversationID string) ([]valueobject.Pick, error)
 }

@@ -301,6 +301,32 @@ func (r *Repository) ResumeReason(ctx context.Context, roomID, generation string
 	return resumed, tx.Commit()
 }
 
+// HoldInput holds one record under the failed reason — a waiting
+// acceptance keeps its place, a claimed one is released under its claim
+// first. The owner can still retry or cancel it.
+func (r *Repository) HoldInput(ctx context.Context, inputID, claimID string, at time.Time) error {
+	rec, err := r.load(ctx, r.db, inputID)
+	if err != nil {
+		return err
+	}
+	prior := rec.Status()
+	if claimID != "" {
+		if rec.ClaimID() != claimID {
+			return entity.ErrInputTransition
+		}
+		if err := rec.ReleaseClaim(); err != nil {
+			return err
+		}
+	}
+	if err := rec.Hold(at, enum.InputHoldReasonFailed); err != nil {
+		return err
+	}
+	if claimID != "" {
+		return saveTransition(ctx, r.db, rec, prior, " AND claim_id = ?", claimID)
+	}
+	return saveTransition(ctx, r.db, rec, prior, "", nil)
+}
+
 // ReleaseClaim returns an interrupted claim to waiting — only while
 // claimID still owns it, so a stale recovery cannot free a newer claim.
 func (r *Repository) ReleaseClaim(ctx context.Context, inputID, claimID string) error {

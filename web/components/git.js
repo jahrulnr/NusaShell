@@ -12,6 +12,7 @@ import { diffSides } from '../lib/gitdiff.js';
 import { Icon } from './icons.js';
 import { cx, Button, IconButton, Spinner, ErrorBlock, Dialog } from './ui.js';
 import { RootPicker } from './pickers.js';
+import { Player } from './player.js';
 
 // revealCls keeps an action out of the way until the pointer rests on its row
 // or the keyboard reaches it; a touch screen has no hover, so there the
@@ -359,30 +360,94 @@ function DiffDialog({ place, root, target, onClose }) {
   useEffect(() => () => { gen.current++; }, []);
   const view = got.key === key ? got : { status: target ? 'loading' : 'idle', key, data: null, error: null };
   const sides = view.data ? diffSides(view.data.before?.text || '', view.data.after?.text || '') : null;
+  const beforeScroll = useRef(null);
+  const afterScroll = useRef(null);
   return html`<${Dialog} open=${!!target} onClose=${onClose} size="wide" title=${path || 'Diff'}
     footer=${html`<${Button} onClick=${onClose}>Close<//>`}>
     <p class="text-[12px] text-muted mb-3">${baseline(target)}</p>
     ${view.status === 'loading' && html`<div class="flex items-center gap-2 py-6 text-muted text-[13px]" role="status"><${Spinner} size=${12} /> Loading the diff…</div>`}
     ${view.status === 'error' && html`<${ErrorBlock} title="Could not read the diff" message=${view.error} onRetry=${() => load()} />`}
     ${view.status === 'ready' && sides && html`<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-      <${DiffPanel} title="Before" side=${view.data.before} rows=${sides.left} tone="del" />
-      <${DiffPanel} title="After" side=${view.data.after} rows=${sides.right} tone="add" />
+      <${DiffPanel} title="Before" side=${view.data.before} rows=${sides.left} tone="del" place=${place} root=${root} path=${path} staged=${target.staged} scrollRef=${beforeScroll} onScroll=${() => syncVerticalScroll(beforeScroll, afterScroll)} />
+      <${DiffPanel} title="After" side=${view.data.after} rows=${sides.right} tone="add" place=${place} root=${root} path=${path} staged=${target.staged} scrollRef=${afterScroll} onScroll=${() => syncVerticalScroll(afterScroll, beforeScroll)} />
     </div>`}
   <//>`;
 }
 
-function DiffPanel({ title, side, rows, tone }) {
+function syncVerticalScroll(source, target) {
+  if (source.current && target.current && source.current.scrollTop !== target.current.scrollTop) {
+    target.current.scrollTop = source.current.scrollTop;
+  }
+}
+
+function mediaKind(type = '') {
+  if (type.startsWith('image/')) return 'image';
+  if (type.startsWith('video/')) return 'video';
+  if (type.startsWith('audio/')) return 'audio';
+  return type === 'application/pdf' ? 'pdf' : '';
+}
+
+function DiffPanel({ title, side, rows, tone, place, root, path, staged, scrollRef, onScroll }) {
   const changed = tone === 'del' ? 'del' : 'add';
+  const kind = mediaKind(side?.mediaType);
+  let body;
+  if (side?.missing) body = html`<p class="px-3 py-6 text-[13px] text-muted italic">No file</p>`;
+  else if (kind) body = html`<${DiffMediaPanel} place=${place} root=${root} path=${path} staged=${staged} side=${title.toLowerCase()} name=${baseName(path)} kind=${kind} />`;
+  else if (side?.binary) body = html`<p class="px-3 py-6 text-[13px] text-muted">Binary file — nothing to show.</p>`;
+  else body = html`<pre ref=${scrollRef} onScroll=${onScroll} class="max-h-[55vh] overflow-auto px-0 py-1 text-[12px] leading-5 font-mono"><code>${rows.map((row, i) => html`<span key=${i}
+    class=${cx('flex', row.kind === changed && (tone === 'del' ? 'bg-bad/10' : 'bg-ok/10'))}><span class="w-9 shrink-0 pr-2 text-right text-faint select-none">${row.line || ''}</span><span class="whitespace-pre min-w-0">${row.text === '' ? ' ' : row.text}</span></span>`)}</code></pre>`;
   return html`<section class="min-w-0 rounded-lg border border-line overflow-hidden">
     <header class="flex items-center justify-between gap-2 px-2.5 h-7 border-b border-line bg-raised text-[11px] uppercase tracking-wide text-faint">
       <span>${title}</span>
     </header>
-    ${side?.missing
-      ? html`<p class="px-3 py-6 text-[13px] text-muted italic">No file</p>`
-      : side?.binary
-        ? html`<p class="px-3 py-6 text-[13px] text-muted">Binary file — nothing to show.</p>`
-        : html`<pre class="max-h-[55vh] overflow-auto px-0 py-1 text-[12px] leading-5 font-mono"><code>${rows.map((row, i) => html`<span key=${i}
-          class=${cx('flex', row.kind === changed && (tone === 'del' ? 'bg-bad/10' : 'bg-ok/10'))}><span class="w-9 shrink-0 pr-2 text-right text-faint select-none">${i + 1}</span><span class="whitespace-pre min-w-0">${row.text === '' ? ' ' : row.text}</span></span>`)}</code></pre>`}
-    ${side?.truncated && html`<p class="px-3 py-2 text-[11px] text-faint">Showing the first 256 KiB.</p>`}
+    ${body}
+    ${!kind && side?.truncated && html`<p class="px-3 py-2 text-[11px] text-faint">Showing the first 256 KiB.</p>`}
   </section>`;
+}
+
+function DiffMediaPanel({ place, root, path, staged, side, name, kind }) {
+  const [attempt, setAttempt] = useState(0);
+  const [view, setView] = useState({ status: 'loading', src: '', error: '' });
+  const url = api.gitDiffMediaURL(place, root, path, staged, side);
+  useEffect(() => {
+    setView({ status: 'loading', src: '', error: '' });
+    const ctl = new AbortController();
+    let objectURL = '';
+    const timer = setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), 20_000);
+    (async () => {
+      try {
+        const res = await fetch(url, { signal: ctl.signal });
+        if (!res.ok) {
+          let message = `Could not load the ${side} media preview (HTTP ${res.status}).`;
+          try {
+            const problem = await res.json();
+            message = problem.detail || problem.title || message;
+          } catch { /* response was not a problem document */ }
+          throw new Error(message);
+        }
+        const blob = await res.blob();
+        if (ctl.signal.aborted) return;
+        objectURL = URL.createObjectURL(blob);
+        setView({ status: 'ready', src: objectURL, error: '' });
+      } catch (e) {
+        if (ctl.signal.aborted && ctl.signal.reason?.name !== 'TimeoutError') return;
+        setView({ status: 'error', src: '', error: ctl.signal.aborted ? 'The media preview took too long to load.' : e.message || 'Could not load the media preview.' });
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+    return () => {
+      clearTimeout(timer);
+      ctl.abort();
+      if (objectURL) URL.revokeObjectURL(objectURL);
+    };
+  }, [url, attempt]);
+
+  if (view.status === 'loading') return html`<div class="flex items-center justify-center gap-2 min-h-40 max-h-[55vh] text-[13px] text-muted" role="status"><${Spinner} size=${13} /> Loading media preview…</div>`;
+  if (view.status === 'error') return html`<div class="px-3 py-5"><${ErrorBlock} title="Could not load this media" message=${view.error} onRetry=${() => setAttempt((n) => n + 1)} /></div>`;
+  if (kind === 'image') return html`<div class="flex items-center justify-center min-h-40 max-h-[55vh] overflow-auto bg-panel"><img src=${view.src} alt=${name}
+    onError=${() => { URL.revokeObjectURL(view.src); setView({ status: 'error', src: '', error: 'This image could not be displayed.' }); }}
+    class="max-w-full max-h-[55vh] object-contain" /></div>`;
+  if (kind === 'video' || kind === 'audio') return html`<div class="p-2"><${Player} key=${view.src} kind=${kind} src=${view.src} /></div>`;
+  return html`<iframe src=${view.src} title=${name} class="w-full h-[55vh] border-0 bg-white"></iframe>`;
 }

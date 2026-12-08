@@ -236,7 +236,10 @@ not-found view (`MissingView`).
   reading taken after it, so the pane never guesses a move. A row opens a
   before/after diff that says which two versions it compares (HEAD→index for
   a staged row, index→working tree otherwise, HEAD→working tree for a
-  conflict). Discarding asks first and names the file; discarding an
+  conflict). Text rows stay aligned with blank space where one side has no
+  line, and scrolling either side moves both vertically. Images (SVG
+  included), audio, video, and PDFs load from the selected revision into the
+  two panels; each media side is bounded to 25 MiB. Discarding asks first and names the file; discarding an
   untracked path deletes it, and the question says so. The message box is
   one rounded field with **Generate** as an icon inside it — it asks the
   utility model for a message from the staged diff and only fills the box

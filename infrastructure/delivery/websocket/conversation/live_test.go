@@ -384,13 +384,16 @@ func TestLiveTurnWritesSteerableEvenWhenFalse(t *testing.T) {
 	editID := activityTurn(t, ws, "c_edit")
 	sendCommand(t, ws, `{"type":"turn.watch","requestId":"w-edit","conversationId":"c_edit","turnId":"`+editID+`","afterSeq":-1}`)
 	editOpened := readUntilTurn(t, ws, "turn.opened", editID)
-	if !strings.Contains(string(editOpened.Payload), `"steerable":false`) {
-		t.Fatalf("edit opened %s, want steerable false written", editOpened.Payload)
+	// The kind is not the question: an edit turn is owned by the same worker
+	// and folds input at the same safe point, so the wired forward makes it
+	// steerable exactly as a send is.
+	if !strings.Contains(string(editOpened.Payload), `"steerable":true`) {
+		t.Fatalf("edit opened %s, want steerable true — the forward is wired", editOpened.Payload)
 	}
 	sendCommand(t, ws, `{"type":"turn.watch","requestId":"w-edit2","conversationId":"c_edit","turnId":"`+editID+`","afterSeq":1000}`)
 	editResync := readUntilTurn(t, ws, "turn.resync_required", editID)
-	if !strings.Contains(string(editResync.Payload), `"steerable":false`) {
-		t.Fatalf("active edit resync %s, want steerable false written", editResync.Payload)
+	if !strings.Contains(string(editResync.Payload), `"steerable":true`) {
+		t.Fatalf("active edit resync %s, want steerable true", editResync.Payload)
 	}
 
 	bare := newHub(t, stubSender{})

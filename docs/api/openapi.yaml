@@ -125,6 +125,8 @@ tags:
     description: The owner's profile — user.md and soul.md, read by every thread.
   - name: persona
     description: Personas — how a thread's assistant works, picked per thread.
+  - name: contacts
+    description: Who may talk to the assistant on WhatsApp and Telegram — contacts, groups, stranger rules, and senders turned away (ADR-0015).
   - name: fusion
     description: Fusions — a lead runtime and one persistent sidekick runtime working one thread together.
   - name: browser
@@ -2524,7 +2526,7 @@ paths:
       operationId: listChannels
       tags: [channels]
       summary: Chat channel status
-      description: WhatsApp and Telegram, with their state, account, whether a pairing QR is waiting, and the senders refused since the last allowlist change.
+      description: WhatsApp and Telegram, with their state, account, and whether a pairing QR is waiting. Senders turned away are `GET /api/contact-requests`.
       responses:
         "200":
           description: One entry per channel.
@@ -2545,7 +2547,7 @@ paths:
       operationId: getChannelSettings
       tags: [channels]
       summary: A channel's settings document
-      description: Allowlists, group policy, and for WhatsApp `retentionDays`, `sendPacing`, `queueCap`, and `ownerNumber` — on Telegram `ownerUserId`. WhatsApp `ownerNumber` is the sender phone number the owner writes from, not the number of the WhatsApp account paired with NusaShell; self-chat from that paired account is not owner recognition and carries no warning. The owner marker is a convenience label, not authentication. Secrets show only as `tokenSet`. The document differs per channel; see `contract.md`.
+      description: How the channel answers — `enabled`, `groupPolicy`, and for WhatsApp `ingestOnly`, `readReceipts`, `sendTyping`, `retentionDays`, `sendPacing`, `queueCap`. Who may talk is not here; it is the contacts (`/api/contacts`). Secrets show only as `tokenSet`. The document differs per channel; see `contract.md`.
       responses:
         "200":
           description: The settings document.
@@ -2560,16 +2562,10 @@ paths:
       tags: [channels]
       summary: Change a channel's settings
       description: |
-        Changes the fields given and answers the stored document. The
-        allowlists also take `addNumbers`/`removeNumbers`/`addGroups`/
-        `removeGroups` (WhatsApp) and `addUserIds`/`removeUserIds`/
-        `addGroupIds`/`removeGroupIds` (Telegram) to change a list in place;
-        an entry that is not a valid id is `400`. Telegram's `token` is
-        write-only: absent keeps it, `""` deletes it, a value replaces it.
-        WhatsApp `ownerNumber` accepts digits with country code: 8–15
-        digits, no leading zero; `+`, spaces, and hyphens are stripped when
-        stored. Any other shape is `400` with the expected form in `detail`
-        (`0812…` is rejected); `""` clears it.
+        Changes the fields given and answers the stored document; an
+        unknown field — including the removed allowlist and owner keys — is
+        `400`. Telegram's `token` is write-only: absent keeps it, `""`
+        deletes it, a value replaces it.
       requestBody:
         required: true
         content:
@@ -2664,7 +2660,7 @@ paths:
       operationId: listChannelGroups
       tags: [channels]
       summary: Groups the account is in
-      description: For channels that have groups (WhatsApp); `404` on the others. The account must be connected.
+      description: "For channels that have groups (WhatsApp): `{ data: [{ jid, name, participants }] }`, for picking contact groups; `404` on the others. The account must be connected."
       responses:
         "200":
           description: The groups.
@@ -3251,17 +3247,20 @@ paths:
 
   /api/mcp/{server}:
     parameters:
-      - { name: server, in: path, required: true, schema: { type: string, enum: [conversation, browser] }, description: A built-in tool server. }
+      - { name: server, in: path, required: true, schema: { type: string, enum: [conversation, browser, memory, chat, board, fusion] }, description: A built-in tool server. }
     get:
       operationId: listBuiltinMcpTools
       tags: [mcp]
       summary: A built-in MCP server's tools
       description: |
         The relay `nusashell mcp run <server>` uses for ACP agents, so they
-        reach the built-in `conversation` and `browser` tool servers. It
-        needs no owner session: a per-thread token, sent as `Authorization:
-        Bearer <token>`, identifies the thread; a missing or unknown token is
-        `401`.
+        reach the built-in `conversation`, `browser`, `memory`, `chat`,
+        `board`, and `fusion` tool servers. It needs no owner session: a
+        per-thread token, sent as `Authorization: Bearer <token>`,
+        identifies the thread; a missing or unknown token is `401`. A
+        restricted contact turn's expiring token is checked against the
+        turn's server grant on both listing and calling — `403 mcp_access`
+        for a server outside the grant.
       security: []
       parameters:
         - { name: Authorization, in: header, required: true, schema: { type: string }, description: "`Bearer <thread token>`." }
@@ -3276,13 +3275,22 @@ paths:
                 properties:
                   name: { type: string }
                   tools: { type: array, items: { type: object, additionalProperties: true } }
-        "401": { description: "Unknown thread token., content: { application/problem+json: { schema: { $ref: \"#/components/schemas/Problem\" } } }" }
+        "401":
+          description: Unknown, expired, or suspended MCP token.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "403":
+          description: "`mcp_access` — the token's grant does not cover this server."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "404": { $ref: "#/components/responses/NotFound" }
     post:
       operationId: callBuiltinMcpTool
       tags: [mcp]
       summary: Call a built-in MCP tool
-      description: Runs one tool for the thread the token names. A tool that fails answers `200` with an error result, as MCP does.
+      description: Runs one tool for the thread the token names, under the same per-room filtering and scoped-grant check as listing. A tool that fails answers `200` with an error result, as MCP does.
       security: []
       parameters:
         - { name: Authorization, in: header, required: true, schema: { type: string }, description: "`Bearer <thread token>`." }
@@ -3304,7 +3312,16 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
         "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { description: "Unknown thread token., content: { application/problem+json: { schema: { $ref: \"#/components/schemas/Problem\" } } }" }
+        "401":
+          description: Unknown, expired, or suspended MCP token.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "403":
+          description: "`mcp_access` — the token's grant does not cover this server."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /api/notifications:
@@ -3340,6 +3357,293 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/BossStatus" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/contacts:
+    get:
+      operationId: listContacts
+      tags: [contacts]
+      summary: Every contact
+      description: By name. A contact is one person with their identities on each channel and a policy.
+      responses:
+        "200":
+          description: The contacts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Contact" } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    post:
+      operationId: createContact
+      tags: [contacts]
+      summary: Add a contact
+      description: Adding a contact dismisses the requests of the identities it holds. An identity another contact holds is `409 identity_taken`; a second owner is `409 owner_exists`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContactInput" }
+      responses:
+        "201":
+          description: The stored contact.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Contact" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/contacts/{contactId}:
+    parameters:
+      - { name: contactId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: getContact
+      tags: [contacts]
+      summary: One contact
+      responses:
+        "200":
+          description: The contact.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Contact" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      operationId: updateContact
+      tags: [contacts]
+      summary: Change a contact
+      description: Changes the fields given; `identities` replaces the set. Same conflicts as creating one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContactPatch" }
+      responses:
+        "200":
+          description: The stored contact.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Contact" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    delete:
+      operationId: deleteContact
+      tags: [contacts]
+      summary: Delete a contact
+      description: The person's messages follow the stranger rule again. The owner's contact cannot be deleted (`409 owner_contact`).
+      responses:
+        "204": { description: Deleted. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/contacts/{contactId}/merge:
+    parameters:
+      - { name: contactId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: mergeContact
+      tags: [contacts]
+      summary: Merge another contact into this one
+      description: Moves `from`'s identities into this contact and deletes `from`; this contact keeps its name, notes, and policy. Merging the owner's contact away, or a contact into itself, is `400`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from]
+              properties:
+                from: { type: string }
+      responses:
+        "200":
+          description: The merged contact.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Contact" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/contact-suggestions:
+    get:
+      operationId: listContactSuggestions
+      tags: [contacts]
+      summary: Contacts that may be one person
+      description: Contacts with the same name, folded for case and spacing. Nothing is merged on its own.
+      responses:
+        "200":
+          description: The suggestions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [contacts, reason]
+                      properties:
+                        contacts: { type: array, items: { $ref: "#/components/schemas/Contact" } }
+                        reason: { type: string, enum: [same_name] }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/contact-groups:
+    get:
+      operationId: listContactGroups
+      tags: [contacts]
+      summary: Groups the assistant may answer in
+      description: A group with no record is refused, the owner's messages too.
+      responses:
+        "200":
+          description: The groups.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/ContactGroup" } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    put:
+      operationId: saveContactGroup
+      tags: [contacts]
+      summary: Add or change a group
+      description: Creates or updates the group named by `channel` and `chatId`. A `blocked` ceiling is `400`; refuse its members with `memberDefault` instead.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContactGroup" }
+      responses:
+        "200":
+          description: The stored group.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContactGroup" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    delete:
+      operationId: deleteContactGroup
+      tags: [contacts]
+      summary: Stop answering in a group
+      parameters:
+        - { name: channel, in: query, required: true, schema: { type: string } }
+        - { name: chatId, in: query, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Removed. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/contact-rules/{channel}:
+    parameters:
+      - { name: channel, in: path, required: true, schema: { type: string, example: whatsapp } }
+    get:
+      operationId: getContactRule
+      tags: [contacts]
+      summary: What a stranger's direct chat gets
+      responses:
+        "200":
+          description: The channel's rule; `refuse` when never set.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContactRule" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    put:
+      operationId: setContactRule
+      tags: [contacts]
+      summary: Set what a stranger's direct chat gets
+      description: "`refuse` turns them away; `ask` turns them away and tells the owner, at most once a day per sender; `guest` answers them as a guest."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [unknownSender]
+              properties:
+                unknownSender: { type: string, enum: [refuse, ask, guest] }
+      responses:
+        "200":
+          description: The stored rule.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContactRule" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/contact-requests:
+    get:
+      operationId: listContactRequests
+      tags: [contacts]
+      summary: Senders recently turned away
+      description: Newest first; the newest 200 are kept. A request in a group names the group in `chatId`.
+      responses:
+        "200":
+          description: The requests.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/ContactRequest" } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    delete:
+      operationId: dismissContactRequests
+      tags: [contacts]
+      summary: Forget a turned-away sender
+      description: Removes every request of that identity, in any chat.
+      parameters:
+        - { name: channel, in: query, required: true, schema: { type: string } }
+        - { name: externalId, in: query, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Forgotten. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/access-policies:
+    get:
+      operationId: listAccessPolicies
+      tags: [contacts]
+      summary: Every access policy
+      description: The four built-ins first, then the owner's custom policies by id. A policy's `rules` are its grant set — see `AccessRules`.
+      responses:
+        "200":
+          description: The policies.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/AccessPolicy" } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/access-policies/{policyId}:
+    parameters:
+      - { name: policyId, in: path, required: true, schema: { $ref: "#/components/schemas/AccessPolicyId" } }
+    put:
+      operationId: putAccessPolicy
+      tags: [contacts]
+      summary: Create or replace a custom policy
+      description: The body is the policy's `rules` object. A built-in id is `400` — built-ins cannot be replaced.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AccessRules" }
+      responses:
+        "200":
+          description: The stored policy.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccessPolicy" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
   /api/personas:
@@ -4369,6 +4673,39 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "408": { $ref: "#/components/responses/Interrupted" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
+
+  /api/git/diff/media:
+    get:
+      operationId: getGitDiffMedia
+      tags: [git]
+      summary: One media side of a changed path
+      description: |
+        Reads the selected `before` or `after` side from the same live baseline
+        as `/api/git/diff`. The response is bounded to 25 MiB; an oversized
+        side is `413`, a missing side is `404`, and a path no longer held by
+        the live status is `409`.
+      parameters:
+        - { name: root, in: query, required: true, schema: { type: string } }
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: staged, in: query, schema: { type: string, enum: ["1", "0", "true", "false"] }, description: "`1` (or `true`) for the staged diff; absent, `0`, or `false` for the unstaged one." }
+        - { name: side, in: query, required: true, schema: { type: string, enum: [before, after] } }
+        - $ref: "#/components/parameters/PlaceConversation"
+        - $ref: "#/components/parameters/PlaceProject"
+        - $ref: "#/components/parameters/PlaceWorkspace"
+      responses:
+        "200":
+          description: Raw content of the selected side with its detected media type.
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
         "500": { $ref: "#/components/responses/Internal" }
         "504": { $ref: "#/components/responses/UpstreamTimeout" }
 
@@ -6162,6 +6499,7 @@ components:
       required: [text]
       properties:
         text: { type: string }
+        mediaType: { type: string, description: "Detected content type for the side, used to render supported media inline." }
         missing: { type: boolean, description: "The revision does not hold the path." }
         binary: { type: boolean, description: "The content is not text; text is empty." }
         truncated: { type: boolean }
@@ -6691,6 +7029,149 @@ components:
         source: { type: string, description: 'Producer, e.g. `heartbeat` or `disk`.' }
         severity: { type: string, enum: [routine, urgent], description: Set by the producer from source facts; missing or unknown reads as routine. }
         title: { type: string, description: The event in one line. }
+    ContactIdentity:
+      type: object
+      required: [channel, externalId]
+      properties:
+        channel: { type: string, example: whatsapp }
+        externalId: { type: string, description: "A WhatsApp JID without its device part (`…@s.whatsapp.net`, `…@lid`, `…@hosted`, `…@hosted.lid`) or a Telegram user id.", example: "6281234567890@s.whatsapp.net" }
+    Contact:
+      type: object
+      required: [id, name, notes, policy, accessOverride, identities, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        notes: { type: string }
+        policy: { $ref: "#/components/schemas/AccessPolicyId" }
+        accessOverride: { $ref: "#/components/schemas/AccessOverride", description: "The contact's per-field deviation from its policy; an omitted field inherits, a present empty list removes every grant for that field." }
+        identities: { type: array, items: { $ref: "#/components/schemas/ContactIdentity" } }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ContactInput:
+      type: object
+      required: [name, policy]
+      properties:
+        name: { type: string, maxLength: 120 }
+        notes: { type: string, maxLength: 4000 }
+        policy: { $ref: "#/components/schemas/AccessPolicyId" }
+        accessOverride: { $ref: "#/components/schemas/AccessOverride" }
+        identities: { type: array, items: { $ref: "#/components/schemas/ContactIdentity" } }
+    ContactPatch:
+      type: object
+      properties:
+        name: { type: string, maxLength: 120 }
+        notes: { type: string, maxLength: 4000 }
+        policy: { $ref: "#/components/schemas/AccessPolicyId" }
+        accessOverride:
+          oneOf:
+            - $ref: "#/components/schemas/AccessOverride"
+            - type: "null"
+          description: "Replaces the whole override when supplied — `{}` clears it; `null` or absent leaves it alone."
+        identities: { type: array, items: { $ref: "#/components/schemas/ContactIdentity" }, description: Replaces the set. }
+    ContactGroup:
+      type: object
+      required: [channel, chatId, ceiling, memberDefault]
+      properties:
+        channel: { type: string }
+        chatId: { type: string, example: "120363000000000000@g.us" }
+        name: { type: string }
+        ceiling:
+          allOf:
+            - $ref: "#/components/schemas/AccessPolicyId"
+            - not: { const: blocked }
+          description: The most a member who is a contact gets here — it can only narrow grants, never widen them.
+        memberDefault: { type: string, enum: [refuse, ask, guest], description: What a member who is not a contact gets. }
+        createdAt: { type: string, format: date-time, readOnly: true }
+    ContactRule:
+      type: object
+      required: [channel, unknownSender]
+      properties:
+        channel: { type: string }
+        unknownSender: { type: string, enum: [refuse, ask, guest] }
+    ContactRequest:
+      type: object
+      required: [channel, externalId, chatId, name, group, firstAt, lastAt, count]
+      properties:
+        channel: { type: string }
+        externalId: { type: string }
+        chatId: { type: string, description: The group, for a message in one; empty in a direct chat. }
+        name: { type: string }
+        group: { type: boolean }
+        firstAt: { type: string, format: date-time }
+        lastAt: { type: string, format: date-time }
+        count: { type: integer }
+    AccessPolicyId:
+      type: string
+      pattern: '^[a-z][a-z0-9-]{0,79}$'
+      description: 1–80 lowercase letters, digits, or hyphens, starting with a letter. The four built-ins are `owner`, `trusted`, `guest`, and `blocked`.
+    AccessCategory:
+      type: string
+      enum: [read_workspace, write_workspace, exec, network_egress, send_files, browser, memory]
+    AccessRuntime:
+      type: string
+      enum: [harness, agent, studio]
+    AccessRules:
+      type: object
+      description: A policy's grant set. Omitted or empty lists grant nothing. The mcpServers, folders, and projects lists accept `*` for every entry of their kind. Folders are clean absolute workspace roots; projects are project ids.
+      properties:
+        tools:
+          type: [array, "null"]
+          items: { $ref: "#/components/schemas/AccessCategory" }
+        mcpServers:
+          type: [array, "null"]
+          items: { type: string }
+          description: Built-in server names or the owner's configured server names; `*` grants every server the turn may attach.
+        folders:
+          type: [array, "null"]
+          items: { type: string }
+        projects:
+          type: [array, "null"]
+          items: { type: string }
+        runtimes:
+          type: [array, "null"]
+          items: { $ref: "#/components/schemas/AccessRuntime" }
+        memoryScope:
+          type: string
+          enum: [none, owner]
+          default: none
+          description: Only the `owner` policy can carry `owner` scope, which also needs the `memory` tool category.
+        turnsPerDay:
+          type: integer
+          minimum: 0
+          default: 0
+          description: 0 is unlimited; the limit is shared across a contact's channels and rooms and resets at local midnight.
+    AccessOverride:
+      type: object
+      description: A contact's per-field deviation from its policy. An absent or null field inherits; a present one replaces — an explicit empty list removes every grant for that field.
+      properties:
+        tools:
+          type: [array, "null"]
+          items: { $ref: "#/components/schemas/AccessCategory" }
+        mcpServers:
+          type: [array, "null"]
+          items: { type: string }
+        folders:
+          type: [array, "null"]
+          items: { type: string }
+        projects:
+          type: [array, "null"]
+          items: { type: string }
+        runtimes:
+          type: [array, "null"]
+          items: { $ref: "#/components/schemas/AccessRuntime" }
+        memoryScope:
+          type: [string, "null"]
+          enum: [none, owner, null]
+        turnsPerDay:
+          type: [integer, "null"]
+          minimum: 0
+    AccessPolicy:
+      type: object
+      required: [id, builtIn, rules]
+      properties:
+        id: { $ref: "#/components/schemas/AccessPolicyId" }
+        builtIn: { type: boolean }
+        rules: { $ref: "#/components/schemas/AccessRules" }
     Persona:
       type: object
       required: [id, name, icon, description, instructions, builtin, modified, agentOptions, updatedAt]
@@ -7395,7 +7876,7 @@ components:
       properties:
         channel: { type: string, description: 'The channel that delivered it — `whatsapp` or `telegram`.' }
         sender: { type: string, description: The sender's display name in a group; empty in a private chat. }
-        owner: { type: boolean, description: 'The channel recognized the owner as the sender (`ownerNumber` / `ownerUserId`). A hint, not authentication.' }
+        owner: { type: boolean, description: "The sender resolved to the owner's contact. A hint for the model, not authentication." }
         quote: { type: string, description: 'The message this one replies to, on one line, at most 120 runes; empty when it replies to nothing.' }
         lost: { type: integer, description: Files the sender attached that could not be passed on. }
       additionalProperties: false
@@ -8611,7 +9092,7 @@ components:
 
     ChannelStatus:
       type: object
-      required: [name, label, enabled, connected, state, blocked, updatedAt]
+      required: [name, label, enabled, connected, state, updatedAt]
       properties:
         name: { type: string, example: "whatsapp" }
         label: { type: string, example: "WhatsApp" }
@@ -8621,18 +9102,7 @@ components:
         detail: { type: string }
         account: { type: string }
         hasQr: { type: boolean, description: "A pairing QR is waiting at `GET /api/channels/{channel}/qr`." }
-        blocked:
-          type: array
-          description: Senders refused by the allowlists, so they can be let in.
-          items:
-            type: object
-            required: [senderId, chatId, at]
-            properties:
-              senderId: { type: string }
-              chatId: { type: string }
-              name: { type: string }
-              group: { type: boolean }
-              at: { type: string, format: date-time }
+        ingestOnly: { type: boolean, description: "WhatsApp keeps every message for search and answers none." }
         updatedAt: { type: string, format: date-time }
     ChatMessage:
       type: object

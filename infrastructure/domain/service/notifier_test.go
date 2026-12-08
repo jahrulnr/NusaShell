@@ -14,9 +14,9 @@ func TestNotificationCategoryPolicy(t *testing.T) {
 		{CategoryReplyReady, true, false},
 		{CategoryApproval, false, true},
 		{CategoryTurnFailed, false, true},
-		{CategoryAutomation, false, false},
-		{CategoryUpdate, false, false},
-		{CategoryBossReport, false, false},
+		{CategoryAutomation, true, false},
+		{CategoryUpdate, true, false},
+		{CategoryBossReport, true, false},
 		{CategoryBossUrgent, false, true},
 		{CategoryTest, false, false},
 	}
@@ -34,12 +34,12 @@ func TestNotificationCategoryPolicy(t *testing.T) {
 
 func TestNotificationValidation(t *testing.T) {
 	valid := []Notification{
-		{Category: CategoryReplyReady, Key: "reply-ready:c_1"},
+		{Category: CategoryReplyReady, Key: "reply-ready"},
 		{Category: CategoryApproval, Key: "approval:apr_1:epoch:1"},
 		{Category: CategoryTurnFailed, Key: "turn-failed:c_1:epoch:2"},
-		{Category: CategoryAutomation, Key: "automation:epoch:3"},
-		{Category: CategoryUpdate, Key: "update:1.2.3:epoch:4"},
-		{Category: CategoryBossReport, Key: "boss-report:epoch:5"},
+		{Category: CategoryAutomation, Key: "automation"},
+		{Category: CategoryUpdate, Key: "update"},
+		{Category: CategoryBossReport, Key: "boss-report"},
 		{Category: CategoryBossUrgent, Key: "boss-urgent:epoch:6"},
 		{Category: CategoryTest, Key: "test:epoch:7"},
 	}
@@ -54,10 +54,10 @@ func TestNotificationValidation(t *testing.T) {
 		{Category: NotificationCategory("reply-ready"), Key: "test:epoch:1"},
 		{Category: CategoryReplyReady, Key: ""},
 		{Category: CategoryApproval, Key: " \t\n"},
-		{Category: CategoryReplyReady, Key: "reply-ready:"},
-		{Category: CategoryReplyReady, Key: "reply-ready: \t"},
-		{Category: CategoryReplyReady, Key: "reply_ready:c_1"},
-		{Category: CategoryReplyReady, Key: "prefix:reply-ready:c_1"},
+		{Category: CategoryReplyReady, Key: "reply-ready:c_1"},
+		{Category: CategoryAutomation, Key: "automation:epoch:3"},
+		{Category: CategoryUpdate, Key: "update:1.2.3"},
+		{Category: CategoryBossReport, Key: "boss-report:epoch:5"},
 	}
 	for _, n := range invalid {
 		if err := n.Validate(); !errors.Is(err, ErrInvalidNotification) {
@@ -69,9 +69,9 @@ func TestNotificationValidation(t *testing.T) {
 func TestPresentationDoesNotDetermineNotificationPolicy(t *testing.T) {
 	n := Notification{
 		Title: "Approval needed", Body: "reply-ready:c_1", Urgency: UrgencyCritical,
-		Icon: "dialog-error", Category: CategoryAutomation, Key: "automation:epoch:1",
+		Icon: "dialog-error", Category: CategoryAutomation, Key: "automation",
 	}
-	if n.Category.Replaceable() || n.Category.Protected() {
+	if !n.Category.Replaceable() || n.Category.Protected() {
 		t.Fatalf("presentation changed category policy: %+v", n)
 	}
 	if err := n.Validate(); err != nil {

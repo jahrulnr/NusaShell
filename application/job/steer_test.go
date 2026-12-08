@@ -108,6 +108,14 @@ func TestRunTurnFoldsSteerAfterToolResult(t *testing.T) {
 	if msgs[3].Role() != enum.RoleUser || msgs[3].Content() != "also handle X" {
 		t.Fatalf("steer message = %v %q", msgs[3].Role(), msgs[3].Content())
 	}
+	// The record says how the line arrived: the fold marks it, and the prompt
+	// the turn started from is no steer.
+	if !msgs[3].Steer() {
+		t.Fatal("the folded steer line is not marked as a steer")
+	}
+	if msgs[0].Steer() {
+		t.Fatal("the turn's own prompt was marked as a steer")
+	}
 	if !msgs[2].ToolCalls()[0].HasOutput() {
 		t.Fatal("the tool result must be recorded before the steer folded")
 	}
@@ -126,6 +134,35 @@ func TestRunTurnFoldsSteerAfterToolResult(t *testing.T) {
 	}
 	if len(stored.Messages()) != 5 || stored.Messages()[3].Content() != "also handle X" {
 		t.Fatalf("persisted history missing the fold: %d msgs", len(stored.Messages()))
+	}
+}
+
+// The mailbox a resume or an edit reads is the one the caller bound, not a
+// private one: a steer the transport submitted before the job ran is folded by
+// the turn, and the job's own mailbox stays untouched.
+func TestResumeAndEditReadTheCallerBoundMailbox(t *testing.T) {
+	box := NewSteeringInput()
+	resume := &Resume{Opts: SendOptions{Steering: box}}
+	if _, err := resume.SteerInput(valueobject.UserInput{Text: "early", InputID: "st-1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !box.RecallID("st-1") {
+		t.Fatal("the resume did not buffer into the mailbox the caller bound")
+	}
+	if entries := resume.steers.seal(); len(entries) != 0 {
+		t.Fatalf("the resume kept a private mailbox: %+v", entries)
+	}
+
+	editBox := NewSteeringInput()
+	edit := &Edit{Opts: SendOptions{Steering: editBox}}
+	if _, err := edit.SteerInput(valueobject.UserInput{Text: "early", InputID: "st-2"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !editBox.RecallID("st-2") {
+		t.Fatal("the edit did not buffer into the mailbox the caller bound")
+	}
+	if entries := edit.steers.seal(); len(entries) != 0 {
+		t.Fatalf("the edit kept a private mailbox: %+v", entries)
 	}
 }
 

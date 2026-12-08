@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
@@ -49,12 +50,22 @@ type outbound struct {
 // (media). A link that does not resolve stays in the text.
 func (a *App) prepare(ctx context.Context, convID, text string, media []valueobject.Attachment) outbound {
 	out := outbound{text: text, stripped: text}
+	// A contact whose access rules withhold file delivery gets the reply's
+	// text only — links stay in it rather than becoming attachments.
+	if access, ok := dservice.ContactAccessFrom(ctx); ok && !access.AllowsTool(valueobject.AccessSendFiles) {
+		return out
+	}
 	if len(media) == 0 && !strings.Contains(text, "file://") && !strings.Contains(text, "](") {
 		return out
 	}
 	ws, roots, err := a.rooms.Roots(ctx, appconversation.Place{ConversationID: convID})
 	if err != nil || ws == nil {
 		return out
+	}
+	// Scoped contacts only ever receive files from folders their rules
+	// name; an unscoped turn keeps every room root.
+	if access, ok := dservice.ContactAccessFrom(ctx); ok {
+		roots = slices.DeleteFunc(roots, func(root string) bool { return !access.AllowsFolder(root) })
 	}
 	base := ""
 	if len(roots) > 0 {

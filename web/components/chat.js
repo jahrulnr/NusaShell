@@ -136,6 +136,15 @@ export function ChatView({ id }) {
     </div>`;
   }
 
+  if (state.deleting.includes(r.id)) {
+    return html`<div class="flex flex-col h-full min-w-0">
+      <${Header} room=${r} browser=${browser} pane=${pane} setPane=${setPane} />
+      <div class="flex-1 grid place-items-center p-6 text-center">
+        <div class="flex items-center gap-2 text-muted"><${Spinner} /> Deleting thread…</div>
+      </div>
+    </div>`;
+  }
+
   return html`<div class="flex h-full min-w-0">
   <div class="flex-1 flex flex-col h-full min-w-0">
     <${Header} room=${r} browser=${browser} pane=${pane} setPane=${setPane} />

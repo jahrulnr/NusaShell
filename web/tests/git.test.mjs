@@ -154,27 +154,48 @@ test('repoChoices keeps the served folders in the place order', () => {
 test('diffSides marks what changed on each side', () => {
   const same = diffSides('a\nb\n', 'a\nb\n');
   assert.equal(same.compared, true);
-  assert.deepEqual(same.left.map((r) => r.kind), ['same', 'same']);
-  assert.deepEqual(same.right.map((r) => r.kind), ['same', 'same']);
+  assert.deepEqual(same.left, [
+    { text: 'a', kind: 'same', line: 1 }, { text: 'b', kind: 'same', line: 2 },
+  ]);
+  assert.deepEqual(same.right, same.left);
 
   const added = diffSides('a\n', 'a\nb\n');
-  assert.deepEqual(added.right, [{ text: 'a', kind: 'same' }, { text: 'b', kind: 'add' }]);
-  assert.deepEqual(added.left, [{ text: 'a', kind: 'same' }]);
+  assert.deepEqual(added.right, [
+    { text: 'a', kind: 'same', line: 1 }, { text: 'b', kind: 'add', line: 2 },
+  ]);
+  assert.deepEqual(added.left, [
+    { text: 'a', kind: 'same', line: 1 }, { text: '', kind: 'pad', line: null },
+  ]);
 
   const removed = diffSides('a\nb\n', 'a\n');
-  assert.deepEqual(removed.left, [{ text: 'a', kind: 'same' }, { text: 'b', kind: 'del' }]);
+  assert.deepEqual(removed.left, [
+    { text: 'a', kind: 'same', line: 1 }, { text: 'b', kind: 'del', line: 2 },
+  ]);
+  assert.deepEqual(removed.right, [
+    { text: 'a', kind: 'same', line: 1 }, { text: '', kind: 'pad', line: null },
+  ]);
 
   const replaced = diffSides('a\n', 'b\n');
-  assert.deepEqual(replaced.left, [{ text: 'a', kind: 'del' }]);
-  assert.deepEqual(replaced.right, [{ text: 'b', kind: 'add' }]);
+  assert.deepEqual(replaced.left, [{ text: 'a', kind: 'del', line: 1 }]);
+  assert.deepEqual(replaced.right, [{ text: 'b', kind: 'add', line: 1 }]);
+
+  const changedHunk = diffSides('a\nb\nc\nd\n', 'a\nx\nd\n');
+  assert.deepEqual(changedHunk.left.map((r) => [r.text, r.kind, r.line]), [
+    ['a', 'same', 1], ['b', 'del', 2], ['c', 'del', 3], ['d', 'same', 4],
+  ]);
+  assert.deepEqual(changedHunk.right.map((r) => [r.text, r.kind, r.line]), [
+    ['a', 'same', 1], ['x', 'add', 2], ['', 'pad', null], ['d', 'same', 3],
+  ]);
 });
 
 test('diffSides gives up on a pair too large to compare and keeps the text', () => {
   const big = Array.from({ length: 12 }, (_, i) => 'line ' + i).join('\n');
   const out = diffSides(big, big + '\nadded', 10);
   assert.equal(out.compared, false);
-  assert.ok(out.left.length === 12 && out.right.length === 13);
-  assert.ok(out.left.every((r) => r.kind === 'same') && out.right.every((r) => r.kind === 'same'));
+  assert.ok(out.left.length === 13 && out.right.length === 13);
+  assert.ok(out.left.slice(0, 12).every((r) => r.kind === 'same'));
+  assert.deepEqual(out.left[12], { text: '', kind: 'pad', line: null });
+  assert.ok(out.right.every((r) => r.kind === 'same'));
 });
 
 // ---------- the tab ----------
@@ -688,7 +709,9 @@ test('an untracked file’s dialog says there is no file before it', async () =>
   const host = mountPane();
   await until(() => labelled(host, 'Open the diff of notes.md'));
   labelled(host, 'Open the diff of notes.md').click();
-  await until(() => host.textContent.includes('No file'));
+  // 'No file' alone is the baseline line, which renders while the diff is
+  // still loading; wait for the After text only a ready dialog shows.
+  await until(() => host.textContent.includes('TODO') && host.textContent.includes('No file → working tree (untracked)'), 'the untracked diff did not render');
   assert.ok(host.textContent.includes('No file → working tree (untracked)'));
   assert.ok(host.textContent.includes('TODO'));
   host.remove();

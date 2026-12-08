@@ -132,6 +132,7 @@ func (r *Registry) Load(ctx context.Context, list []External) {
 				r.log.Warn("MCP tool skipped", "server", e.cfg.Name, "tool", t.Name, "error", err)
 				continue
 			}
+			sch = sch.WithExternalMCPServer(e.cfg.Name, e.cfg.Transport)
 			tools[name] = &externalTool{reg: r, server: e.cfg.Name, name: t.Name, schema: sch}
 			e.tools++
 		}

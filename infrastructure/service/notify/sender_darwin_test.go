@@ -19,7 +19,7 @@ func TestMacOSStaysStandaloneAndReportsUnsupported(t *testing.T) {
 	})
 	for range 2 {
 		receipt, err := sender.Notify(context.Background(), dservice.Notification{
-			Title: "Reply ready", Body: "room", Category: dservice.CategoryReplyReady, Key: "reply-ready:c_1",
+			Title: "Reply ready", Body: "room", Category: dservice.CategoryReplyReady, Key: "reply-ready",
 		})
 		if err != nil || receipt.OSID != 0 || receipt.Replacement != dservice.ReplacementUnsupported {
 			t.Fatalf("macOS receipt/error = %+v / %v", receipt, err)

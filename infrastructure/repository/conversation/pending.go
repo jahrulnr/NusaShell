@@ -287,6 +287,9 @@ type chatRecord struct {
 	Owner   bool   `json:"owner,omitempty"`
 	Quote   string `json:"quote,omitempty"`
 	Lost    int    `json:"lost,omitempty"`
+	// Actor is the verified sender identity the channel asserted. It is
+	// authorization input for a later turn, never display data.
+	Actor *valueobject.ChannelActor `json:"actor,omitempty"`
 }
 
 // chatOf answers the record for a message's chat source, nil when it carries
@@ -295,7 +298,7 @@ func chatOf(c valueobject.ChatSource) *chatRecord {
 	if !c.Set() {
 		return nil
 	}
-	return &chatRecord{Channel: c.Channel, Sender: c.Sender, Owner: c.Owner, Quote: c.Quote, Lost: c.Lost}
+	return &chatRecord{Channel: c.Channel, Sender: c.Sender, Owner: c.Owner, Quote: c.Quote, Lost: c.Lost, Actor: c.Actor}
 }
 
 // bindingEndpointRecord is one endpoint inside the fallback notice record.

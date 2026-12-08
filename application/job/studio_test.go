@@ -314,3 +314,71 @@ func TestStudioEditRegeneratesAndResumeRefuses(t *testing.T) {
 		t.Fatalf("resume = %v, want the 409 studio refusal", err)
 	}
 }
+
+// A scoped contact on a studio room is authorized before resolve touches
+// the filesystem: a grant without workspace write is refused at bind, and
+// a grant whose folders miss the studio output dir is refused before the
+// directory is created. An allowed grant runs the turn.
+func TestStudioContactAccessOrdering(t *testing.T) {
+	// Missing write: the bind refuses before resolve — no directory, no
+	// generation, no quota spend beyond the claim the send already made.
+	f := newStudioFixture(t)
+	writeLess := contactRules(f.root)
+	writeLess.Tools = []valueobject.AccessCategory{
+		valueobject.AccessReadWorkspace, valueobject.AccessNetwork,
+	}
+	writeLess.Runtimes = []enum.Runtime{enum.RuntimeStudio}
+	contacts := &fakeContactAccess{adm: admittedContact(writeLess)}
+	f.deps.Contacts = contacts
+	params := studioParams(t)
+	opts := channelOpts()
+	opts.Studio, opts.StudioParams = enum.ModelTypeImage, &params
+	if err := sendStudioModel(t, f.deps, "studio", "img", "draw", nil, opts); err == nil ||
+		apperror.As(err).StatusCode() != 403 || apperror.As(err).Code() != "channel_access" {
+		t.Fatalf("missing write = %v, want a channel_access 403", err)
+	}
+	if entries, _ := os.ReadDir(f.root); len(entries) != 0 {
+		t.Fatalf("studio root gained %v on a refused turn", entries)
+	}
+	if len(f.images.reqs) != 0 {
+		t.Fatal("media generated on a refused turn")
+	}
+
+	// Disallowed root: write is granted but the grant's folders point
+	// elsewhere — refused inside resolve before OpenAnchor/MkdirAll.
+	f = newStudioFixture(t)
+	elsewhere := contactRules(t.TempDir())
+	elsewhere.Runtimes = []enum.Runtime{enum.RuntimeStudio}
+	contacts = &fakeContactAccess{adm: admittedContact(elsewhere)}
+	f.deps.Contacts = contacts
+	opts = channelOpts()
+	opts.Studio, opts.StudioParams = enum.ModelTypeImage, &params
+	if err := sendStudioModel(t, f.deps, "studio", "img", "draw", nil, opts); err == nil ||
+		apperror.As(err).StatusCode() != 403 || apperror.As(err).Code() != "channel_access" {
+		t.Fatalf("disallowed root = %v, want a channel_access 403", err)
+	}
+	if entries, _ := os.ReadDir(f.root); len(entries) != 0 {
+		t.Fatalf("studio root gained %v on a refused turn", entries)
+	}
+	if len(f.images.reqs) != 0 {
+		t.Fatal("media generated on a refused turn")
+	}
+
+	// Allowed: write plus a folder naming the studio output dir runs the
+	// turn — folder grants are exact, so the grant names root/image.
+	f = newStudioFixture(t)
+	allowed := contactRules(t.TempDir())
+	allowed.Folders = []string{filepath.Join(f.root, "image")}
+	allowed.Runtimes = []enum.Runtime{enum.RuntimeStudio}
+	contacts = &fakeContactAccess{adm: admittedContact(allowed)}
+	f.deps.Contacts = contacts
+	opts = channelOpts()
+	opts.Studio, opts.StudioParams = enum.ModelTypeImage, &params
+	if err := sendStudioModel(t, f.deps, "studio", "img", "draw", nil, opts); err != nil {
+		t.Fatalf("allowed studio turn = %v", err)
+	}
+	if len(f.images.reqs) != 1 {
+		t.Fatalf("image requests = %d, want 1", len(f.images.reqs))
+	}
+
+}

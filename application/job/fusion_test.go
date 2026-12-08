@@ -77,3 +77,35 @@ func mustSchema(t *testing.T, name string) valueobject.ToolSchema {
 	}
 	return s
 }
+
+// conversation_delete reaches the model only in the resident room: the
+// static catalog offers it to every probe, so RoomTools is what keeps it
+// out of ordinary rooms' call surface.
+func TestRoomToolsHidesConversationDeleteFromNonResidents(t *testing.T) {
+	driver := EnvironmentBundle{Tools: map[string]dservice.Tool{
+		"read_file":            quickTool{mustSchema(t, "read_file")},
+		conversationDeleteTool: quickTool{mustSchema(t, conversationDeleteTool)},
+	}}
+	names := func(conv *aggregate.Conversation) []string {
+		var out []string
+		for _, s := range RoomTools(conv, driver) {
+			out = append(out, s.Name())
+		}
+		return out
+	}
+	plain, _ := aggregate.NewConversation("")
+	for _, name := range names(plain) {
+		if name == conversationDeleteTool {
+			t.Fatalf("non-resident room offered %s: %v", conversationDeleteTool, names(plain))
+		}
+	}
+	resident, _ := aggregate.NewConversation("")
+	resident.SetResident(true)
+	found := false
+	for _, name := range names(resident) {
+		found = found || name == conversationDeleteTool
+	}
+	if !found {
+		t.Fatalf("resident room lost %s: %v", conversationDeleteTool, names(resident))
+	}
+}

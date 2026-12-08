@@ -73,6 +73,8 @@ func main() {
 			os.Exit(admin.Browser(args[1:], os.Stdout, os.Stderr))
 		case "channel":
 			os.Exit(admin.Channel(args[1:], os.Stdin, os.Stdout, os.Stderr))
+		case "contacts":
+			os.Exit(admin.Contacts(args[1:], os.Stdout, os.Stderr))
 		case "skill":
 			os.Exit(admin.Skill(args[1:], os.Stdout, os.Stderr))
 		case "automation":
@@ -156,6 +158,7 @@ Usage:
   ` + admin.CLIName + ` plugin <...>     install plugins packaged for other agent harnesses
   ` + admin.CLIName + ` browser <...>    find or install the Chrome the threads' browser runs — status/install
   ` + admin.CLIName + ` channel <...>    WhatsApp/Telegram through the running server — list/show/set/send/search/contacts/groups/user
+  ` + admin.CLIName + ` contacts <...>   who may talk on WhatsApp/Telegram — contacts, groups, stranger rules, requests
   ` + admin.CLIName + ` automation <...> scheduled prompts through the running server — list/get/add/set/pause/resume/remove/history/run
   ` + admin.CLIName + ` watcher <...>    NusaBoss's checks that run without a model — list/get/add/set/enable/disable/remove/run
   ` + admin.CLIName + ` migrate <...>    migrate an offline source through read-only preflight (nusamation)

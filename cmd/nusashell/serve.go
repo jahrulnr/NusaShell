@@ -265,6 +265,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		return c, err
 	}
 	channelRepo := repochannel.New(eng.db)
+	// eng.contacts is composed in wire.go beside the conversation app it
+	// serves; channels admit through it and jobs re-resolve through it.
 	chats := appchannel.New(channelRepo, channelRepo, eng.uploads, eng.projectRepo, eng.conversations, hub, appchannel.ConfiguredCatalog{
 		Agents: eng.agents, Providers: b.Providers(),
 		Preferred: func() appchannel.Runtime {
@@ -273,9 +275,10 @@ func serve(args []string, svc system.Service) (serveErr error) {
 				return appchannel.Runtime{}
 			}
 			r := c.Models.Chat
-			return appchannel.Runtime{AgentID: r.Agent, ProviderID: r.Provider, ModelID: r.Model, Effort: r.Effort}
+			return appchannel.Runtime{Kind: r.Kind(), AgentID: r.Agent, ProviderID: r.Provider, ModelID: r.Model, Effort: r.Effort}
 		},
 	}, slog.Default())
+	chats.UseContacts(eng.contacts)
 	chats.Register(telegram.New(channelRepo, b.Secrets(), slog.Default()))
 	chatIndex := repochatindex.New(eng.db)
 	chats.UseChatIndex(chatIndex)
@@ -443,7 +446,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	eng.conversations.UseRecordings(recordings)
 	browsers.UseInstaller(browserMgr)
 	browsers.UseHistory(repobrowserhistory.New(eng.db))
-	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo)
+	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo)
 	control.UseFusions(eng.fusionRepo, eng.conversations)
 	// The board needs the control app as its waker, so it is built here, and
 	// everything that calls it is registered only once it exists: a hook or
@@ -556,9 +559,25 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	} else {
 		slog.Warn("agents get no built-in tools: this binary's path is unknown", "error", err)
 	}
-	eng.conversations.UseMCPServers(func(convID string) []dservice.MCPServer {
+	eng.conversations.UseMCPServers(func(ctx context.Context, convID string) ([]dservice.MCPServer, func()) {
+		rules, scoped := dservice.ContactAccessFrom(ctx)
+		restricted := scoped && !rules.Unrestricted()
 		var out []dservice.MCPServer
-		if launch.Exec != "" {
+		var done func()
+		if restricted {
+			// The turn's servers ride a scoped token: while it lives the
+			// room's owner token resolves to nothing, and the relay's
+			// calls re-check the contact's rules per request.
+			token, release := grants.ScopedToken(ctx, convID)
+			done = release
+			if launch.Exec != "" {
+				for _, name := range serverNames {
+					if rules.AllowsMCPServer(name, true, "") {
+						out = append(out, launch.ServerWithToken(name, token))
+					}
+				}
+			}
+		} else if launch.Exec != "" {
 			out = launch.For(convID)
 			// The fusion server is attached while the thread leads a fusion
 			// and detached once it does not: a changed server list reopens
@@ -567,7 +586,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 				out = append(out, launch.Server(convID, deliverymcp.FusionServer))
 			}
 		}
-		return append(out, mcpServers.ForAgents(context.Background())...)
+		for _, s := range mcpServers.ForAgents(ctx) {
+			if !restricted || rules.AllowsMCPServer(s.Name, false, s.Transport) {
+				out = append(out, s)
+			}
+		}
+		return out, done
 	})
 	eng.conversations.UseReferenceSources(eng.skills, func(ctx context.Context) []string {
 		var names []string
@@ -604,6 +628,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}, eng.conversations, admin.ProductName, slog.Default())
 	hub.OnFinished(alerts.TurnFinished)
 	hub.OnEvent(alerts.TurnEvent)
+	chats.UseAskOwner(alerts.ContactRequest)
 	// NusaBoss, the resident assistant: its room exists before anything can
 	// address it, and its heartbeat and probes run with the server.
 	appboss.UseDiskProbe(system.DiskSpace)
@@ -757,6 +782,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Boss:               boss,
 		Profile:            eng.profile,
 		Personas:           eng.personas,
+		Contacts:           eng.contacts,
 		Fusions:            eng.fusions,
 		Browser:            browsers,
 		BrowserWS:          wsdelivery.NewBrowserHandler(browsers, authorities).Serve,

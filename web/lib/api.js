@@ -158,6 +158,20 @@ export const api = {
   channelAction: (name, action) => request('POST', `/api/channels/${id(name)}/${action}`, { timeout: 60_000 }),
   channelGroups: (name) => request('GET', `/api/channels/${id(name)}/groups`),
   channelQR: (name) => `/api/channels/${id(name)}/qr`,
+  contacts: () => request('GET', '/api/contacts'),
+  createContact: (body) => request('POST', '/api/contacts', { body }),
+  saveContact: (cid, body) => request('PATCH', `/api/contacts/${id(cid)}`, { body }),
+  deleteContact: (cid) => request('DELETE', `/api/contacts/${id(cid)}`),
+  mergeContact: (into, from) => request('POST', `/api/contacts/${id(into)}/merge`, { body: { from } }),
+  contactSuggestions: () => request('GET', '/api/contact-suggestions'),
+  contactGroups: () => request('GET', '/api/contact-groups'),
+  saveContactGroup: (body) => request('PUT', '/api/contact-groups', { body }),
+  deleteContactGroup: (channel, chatId) => request('DELETE', `/api/contact-groups?${new URLSearchParams({ channel, chatId })}`),
+  contactRule: (channel) => request('GET', `/api/contact-rules/${id(channel)}`),
+  saveContactRule: (channel, unknownSender) => request('PUT', `/api/contact-rules/${id(channel)}`, { body: { unknownSender } }),
+  accessPolicies: () => request('GET', '/api/access-policies'),
+  contactRequests: () => request('GET', '/api/contact-requests'),
+  dismissContactRequest: (channel, externalId) => request('DELETE', `/api/contact-requests?${new URLSearchParams({ channel, externalId })}`),
   chats: () => request('GET', '/api/chats'),
   memories: (f) => request('GET', '/api/memories' + q(f || {})),
   createMemory: (doc) => request('POST', '/api/memories', { body: doc }),
@@ -370,6 +384,7 @@ export const api = {
   // staged reads a staged record's own sides — HEAD against the index — instead
   // of the working tree's.
   gitDiff: (place, root, path, staged) => request('GET', '/api/git/diff' + q({ ...place, root, path, staged: staged ? 1 : undefined }), { timeout: GIT_TIMEOUT_MS }),
+  gitDiffMediaURL: (place, root, path, staged, side) => '/api/git/diff/media' + q({ ...place, root, path, staged: staged ? 1 : undefined, side }),
   gitStage: (place, body) => request('POST', '/api/git/stage' + q(place), { body, timeout: GIT_TIMEOUT_MS }),
   gitUnstage: (place, body) => request('POST', '/api/git/unstage' + q(place), { body, timeout: GIT_TIMEOUT_MS }),
   // untracked:true deletes an untracked file or folder; false restores a

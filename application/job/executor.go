@@ -166,7 +166,7 @@ func (harnessExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Co
 		}
 	}
 	j.fact.dispatched(providerID, modelID, fallback != nil)
-	if err := d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, &j.steers, j.Opts.Origin); err != nil {
+	if err := d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, j.mailbox(), j.Opts.Origin); err != nil {
 		return err
 	}
 	if fallback == nil {
@@ -187,28 +187,13 @@ func (harnessExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregat
 	if err := d.applySelection(ctx, &model, conv, j.Opts); err != nil {
 		return err
 	}
-	if j.Opts.Workspace != "" {
-		if driver.Workspace() == nil {
-			return apperror.New(500, "environment workspace unavailable", nil)
-		}
-		root, err := driver.Workspace().CheckRoot(j.Opts.Workspace)
-		if err != nil {
-			return apperror.New(400, "invalid conversation workspace", err)
-		}
-		conv.SetWorkspace(root)
-	}
-	extra, err := d.applyProject(ctx, conv)
-	if err != nil {
-		return err
-	}
-	ctx = dservice.WithExtraFolders(ctx, extra)
 	if fallback != nil {
 		if err := d.appendBindingFallbackNotice(ctx, convID, conv, *fallback); err != nil {
 			return err
 		}
 	}
 	j.fact.dispatched(providerID, modelID, fallback != nil)
-	if err := d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, &j.steers, j.Opts.Origin); err != nil {
+	if err := d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, j.mailbox(), j.Opts.Origin); err != nil {
 		return err
 	}
 	if fallback == nil {
@@ -275,7 +260,7 @@ func (agentExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conv
 		}
 	}
 	j.fact.dispatched("", "", false)
-	err := d.runAgentTurn(ctx, convID, conv, driver, *conv.Last(), onEvent, &j.steers, j.Opts.Origin, "")
+	err := d.runAgentTurn(ctx, convID, conv, driver, *conv.Last(), onEvent, j.mailbox(), j.Opts.Origin, "")
 	d.retireAgentSession(convID, prevAgent, prevSession, conv)
 	if err != nil {
 		return err
@@ -285,11 +270,11 @@ func (agentExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conv
 
 func (agentExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.Conversation, driver EnvironmentDriver, onEvent event.TurnEventHandler) error {
 	last := conv.Last()
-	if last.Role() != enum.RoleUser || !last.Editable() {
+	if last.Role() != enum.RoleUser || !(last.Editable() || last.Chat().Set()) {
 		return apperror.New(409, "nothing to retry — send a new message to the agent", nil)
 	}
 	j.fact.dispatched("", "", false)
-	if err := d.runAgentTurn(releasePause(ctx), j.ConvID(), conv, driver, *last, onEvent, &j.steers, j.Opts.Origin, ""); err != nil {
+	if err := d.runAgentTurn(releasePause(ctx), j.ConvID(), conv, driver, *last, onEvent, j.mailbox(), j.Opts.Origin, ""); err != nil {
 		return err
 	}
 	return d.Convs.Save(ctx, conv)

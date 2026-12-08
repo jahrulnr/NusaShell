@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/config"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -71,6 +72,15 @@ type EditEvidence interface {
 // fresh one on the fusion then in force.
 type SidekickLifecycle interface {
 	ResetSidekick(ctx context.Context, leadID string) error
+}
+
+// ContactAccess re-resolves a channel turn's asserted sender into a fresh
+// admission and spends its daily quota. AuthorizeTurn runs before a turn
+// dispatches; ClaimTurn runs once per started job, after the durable input
+// claim, before model dispatch.
+type ContactAccess interface {
+	AuthorizeTurn(ctx context.Context, source valueobject.ChatSource) (aggregate.Admission, error)
+	ClaimTurn(ctx context.Context, source valueobject.ChatSource, admission aggregate.Admission) error
 }
 
 type Deps struct {
@@ -166,9 +176,10 @@ type Deps struct {
 	// EditEvidence hears each owner rewrite. Nil — skills.improvement off —
 	// means Edit captures nothing; the mode is read at boot.
 	EditEvidence EditEvidence
-	// MCPServers are the tool servers an agent gets in a room; nil means
-	// none.
-	MCPServers func(convID string) []dservice.MCPServer
+	// MCPServers are the tool servers an agent gets in a room; the release
+	// func, when non-nil, ends any scoped grant the call minted and must
+	// run when the turn that took the servers returns. Nil means none.
+	MCPServers func(ctx context.Context, convID string) ([]dservice.MCPServer, func())
 	// ApprovalRules remember rooms' "always allow" answers; nil keeps
 	// none.
 	ApprovalRules drepo.ApprovalRule
@@ -178,6 +189,9 @@ type Deps struct {
 	// Network probes host connectivity before a provider-unreachable turn
 	// burns its retries; nil keeps the retry loop's old blindness.
 	Network dservice.NetworkProbe
+	// Contacts re-resolves and quotas channel-carried turns. Nil refuses
+	// them: a channel input without contact access cannot be verified.
+	Contacts ContactAccess
 }
 
 // Base is the shared machinery for room jobs: the bound conversation id,

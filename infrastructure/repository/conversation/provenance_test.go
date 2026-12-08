@@ -1,6 +1,7 @@
 package repoconversation
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -46,5 +47,52 @@ func TestHandoffAndChatRoundTrip(t *testing.T) {
 	}
 	if c := msgs[1].Chat(); c != chat || msgs[1].Content() != "yes" {
 		t.Fatalf("chat line = %q %+v, want %+v", msgs[1].Content(), c, chat)
+	}
+}
+
+// The verified sender identities a channel asserted ride the stored line
+// beside the display provenance: a reload restores them for the job's
+// re-resolution, while the rendered head keeps only the public fields.
+func TestChatActorRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	repo := NewConversationRepository(dir)
+	room := newConv(t, "c_actor")
+	if err := repo.Save(t.Context(), room); err != nil {
+		t.Fatal(err)
+	}
+	chat := valueobject.NewChatSource("telegram", "Ana", false, "", 0)
+	chat.Actor = &valueobject.ChannelActor{
+		ChatID: "chat-9",
+		Group:  true,
+		Identities: []valueobject.ContactIdentity{
+			{Channel: "telegram", ExternalID: "ana"},
+			{Channel: "telegram", ExternalID: "ana-alt"},
+		},
+	}
+	line, err := entity.NewUserMessage(valueobject.UserInput{Text: "hi", Chat: &chat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AppendMessage(t.Context(), room.ID(), line); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := NewConversationRepository(dir).Load(t.Context(), room.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := loaded.Messages()
+	if len(msgs) != 1 {
+		t.Fatalf("history = %d messages, want 1", len(msgs))
+	}
+	got := msgs[0].Chat()
+	if got.Actor == nil || got.Actor.ChatID != "chat-9" || !got.Actor.Group || len(got.Actor.Identities) != 2 {
+		t.Fatalf("actor = %+v", got.Actor)
+	}
+	if got.Actor.Identities[0].ExternalID != "ana" || got.Actor.Identities[1].ExternalID != "ana-alt" {
+		t.Fatalf("identities = %+v", got.Actor.Identities)
+	}
+	// The actor never renders: the head the model reads is unchanged.
+	if head := msgs[0].Chat().Head(); strings.Contains(head, "ana-alt") || strings.Contains(head, "chat-9") {
+		t.Fatalf("actor leaked into head %q", head)
 	}
 }

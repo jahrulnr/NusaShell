@@ -271,3 +271,59 @@ func (s *Store) Purge(ctx context.Context) error {
 	}
 	return os.MkdirAll(s.root, 0o700)
 }
+
+// DeleteConversation finalizes the conversation's live recorders, then
+// removes every recording directory whose meta names it — live or
+// finished. The count covers directories actually removed; a failure
+// returns the partial count with the first error. Ids come from the
+// store's own listing and registry, never from caller input, so the
+// directory join cannot leave the root.
+func (s *Store) DeleteConversation(ctx context.Context, conversationID string) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	var live []*Recorder
+	for _, r := range s.live {
+		if r.Meta().ConversationID == conversationID {
+			live = append(live, r)
+		}
+	}
+	s.mu.Unlock()
+	ids := map[string]bool{}
+	for _, r := range live {
+		ids[r.id] = true
+	}
+	for _, m := range listRecMetas(s.root) {
+		if m.ConversationID == conversationID {
+			ids[m.ID] = true
+		}
+	}
+	for _, r := range live {
+		_, _ = r.Stop()
+		select {
+		case <-r.Done():
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	// As in Purge, drop the stopped ids ourselves: the Done-watcher that
+	// would remove them is scheduled, not awaited.
+	s.mu.Lock()
+	for _, r := range live {
+		delete(s.live, r.id)
+	}
+	s.mu.Unlock()
+	removed := 0
+	var firstErr error
+	for id := range ids {
+		if err := os.RemoveAll(filepath.Join(s.root, id)); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		removed++
+	}
+	return removed, firstErr
+}

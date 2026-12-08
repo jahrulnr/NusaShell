@@ -54,6 +54,10 @@ type Turns interface {
 	Run(ctx context.Context, convID, providerID, modelID, content string, attachments []valueobject.Attachment, opts appjob.SendOptions, observe event.TurnEventHandler) (string, appconversation.SendResult, error)
 	Cancel(convID string) bool
 	Busy(convID string) bool
+	// ActiveTurn names the room's oldest live transport turn — the one a
+	// client that loaded the room should watch — so a delete can report
+	// what force interrupted. ok is false when no turn runs.
+	ActiveTurn(conversationID string) (turnID, kind string, ok bool)
 }
 
 // ProjectCreator creates a project through the project management use case.
@@ -104,10 +108,11 @@ const (
 
 // App is the cross-thread use case.
 type App struct {
-	rooms  Rooms
-	turns  Turns
-	queue  Queue
-	steers Steers
+	rooms   Rooms
+	turns   Turns
+	deleter RoomDeleter
+	queue   Queue
+	steers  Steers
 	// uploads stores a copy for a target whose filesystem this sender cannot
 	// address; nil refuses that form instead of half-sending it.
 	uploads        drepo.Uploads
@@ -156,11 +161,11 @@ type ModelCatalog interface {
 	Catalog(ctx context.Context, agentID string) (drepo.AgentCatalog, error)
 }
 
-func New(ctx context.Context, rooms Rooms, turns Turns, queue Queue, steers Steers, uploads drepo.Uploads, projects drepo.Project, projectCreator ProjectCreator, chats Chats, outputs drepo.ToolOutput, log *slog.Logger, models ModelCatalog, personas drepo.Persona) *App {
+func New(ctx context.Context, rooms Rooms, turns Turns, deleter RoomDeleter, queue Queue, steers Steers, uploads drepo.Uploads, projects drepo.Project, projectCreator ProjectCreator, chats Chats, outputs drepo.ToolOutput, log *slog.Logger, models ModelCatalog, personas drepo.Persona) *App {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &App{rooms: rooms, turns: turns, queue: queue, steers: steers, uploads: uploads, projects: projects, projectCreator: projectCreator, chats: chats, outputs: outputs,
+	return &App{rooms: rooms, turns: turns, deleter: deleter, queue: queue, steers: steers, uploads: uploads, projects: projects, projectCreator: projectCreator, chats: chats, outputs: outputs,
 		log: log.With("component", "control"), ctx: ctx, reported: map[string]time.Time{}, models: models, personas: personas}
 }
 

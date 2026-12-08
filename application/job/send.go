@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -219,6 +221,8 @@ type Send struct {
 	// could claim it. The send ended without a turn and without a failure —
 	// the input waits for the owner's decision (ADR-0006 §3 as amended).
 	Deferred bool
+	// ChannelReply is read by the caller only after Result is ready.
+	ChannelReply *valueobject.ChannelTurnFact
 
 	steers SteeringInput
 }
@@ -313,7 +317,40 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		factTurnID = liveID
 	}
 	fact := newTurnFact(d.TurnSurface, factTurnID, convID, "send", j.Opts.Origin, d.Log)
+	// A channel acceptance carries its origin on the fact: the turn that
+	// drains it (or its caller, through ChannelReply) delivers this turn's
+	// exact reply when it finishes. External finish hooks return early on
+	// the fact, so a socket-admitted turn never double-delivers.
+	if j.Opts.Chat != nil && j.Opts.Chat.Actor != nil {
+		fact.fact.Channel = &valueobject.ChannelTurnFact{Source: *j.Opts.Chat}
+	}
 	defer fact.publish()
+	// A pre-dispatch policy or quota refusal holds only this acceptance —
+	// never a silent redrain — and keeps its text for the owner's retry
+	// or cancel. The hold runs before the Live seal like the fact does.
+	var claimID string
+	var accessRefused bool
+	defer func() {
+		if !accessRefused || j.InputID == "" || d.Inputs == nil {
+			return
+		}
+		err := d.Inputs.HoldInput(context.WithoutCancel(ctx), j.InputID, claimID, time.Now())
+		if err == nil {
+			if d.InputQueueChanged != nil {
+				d.InputQueueChanged(convID)
+			}
+			return
+		}
+		// The owner may have recalled the record, or a fresh room's first
+		// acceptance was never stored — both are expected. Anything else
+		// is logged; the turn's own error stands.
+		if errors.Is(err, entity.ErrInputTransition) || apperror.As(err).StatusCode() == apperror.StatusNotFound {
+			return
+		}
+		if d.Log != nil {
+			d.Log.Warn("accepted input hold failed", "conversation", convID, "input", j.InputID, "error", err)
+		}
+	}()
 	err = func() error {
 		if err := ctx.Err(); err != nil {
 			return apperror.New(408, "send canceled", err)
@@ -421,10 +458,6 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if err := ex.rejectEnvironment(conv); err != nil {
 			return err
 		}
-		rt, err := ex.resolve(ctx, d, convID, conv, driver, j.ProviderID, j.ModelID, &j.Opts)
-		if err != nil {
-			return err
-		}
 		if j.Opts.Workspace != "" {
 			if driver.Workspace() == nil {
 				return apperror.New(500, "environment workspace unavailable", nil)
@@ -457,6 +490,48 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		}
 		// File tools reach the project's other folders by absolute path.
 		ctx = dservice.WithExtraFolders(ctx, extra)
+
+		// A channel-carried turn re-resolves its asserted sender now, before
+		// anything is written: the runtime, project, and reachable folders
+		// must sit inside the contact's grant. The quota claim waits for the
+		// durable input claim below — one spend per started job.
+		source := valueobject.ChatSource{}
+		if j.Opts.Chat != nil {
+			source = *j.Opts.Chat
+		}
+		channelTurn := source.Set() || j.Opts.Origin.Kind == enum.TurnOriginChannel
+		var adm aggregate.Admission
+		if channelTurn {
+			var bound context.Context
+			bound, adm, err = d.bindContactAccess(ctx, conv, driver, source, extra)
+			if err != nil {
+				// Any bind failure — policy or storage — would redrain
+				// forever; hold the acceptance instead.
+				accessRefused = true
+				return err
+			}
+			ctx = bound
+			if f := fact.fact.Channel; f != nil {
+				f.Access = adm.Access
+				f.Routing = valueobject.DefaultRouting()
+				if routing := conv.Routing(); routing != nil {
+					f.Routing = *routing
+				}
+			}
+		}
+
+		// Route resolution runs only after the contact's grant is bound:
+		// a scoped turn must not pay resolve's side effects (workspace
+		// folders opened, anchors resolved) before authorization refuses.
+		rt, err := ex.resolve(ctx, d, convID, conv, driver, j.ProviderID, j.ModelID, &j.Opts)
+		if err != nil {
+			if channelTurn && apperror.As(err).Code() == "channel_access" {
+				// A scoped refusal holds like a bind refusal — never a
+				// silent redrain of the same denied acceptance.
+				accessRefused = true
+			}
+			return err
+		}
 
 		// The durable acceptance this turn runs — ADR-0006. The app set it
 		// when it committed the record; a deferred accept (fresh room) set
@@ -577,11 +652,12 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 					d.InputQueueChanged(convID)
 				}
 			}
-			claimID, err := valueobject.NewID("cl", "")
+			id, err := valueobject.NewID("cl", "")
 			if err != nil {
 				return err
 			}
-			if _, err := d.Inputs.Claim(ctx, inputID, claimID.String(), time.Now()); err != nil {
+			claimID = id.String()
+			if _, err := d.Inputs.Claim(ctx, inputID, claimID, time.Now()); err != nil {
 				// A record that is no longer claimable — held by a failed
 				// turn, recalled by the owner, or already resolved — ends
 				// the job quietly: no turn runs, nothing fails visibly,
@@ -605,6 +681,16 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				if apperror.As(err).StatusCode() == apperror.StatusNotFound {
 					return apperror.NewCoded(400, "agent_unavailable", "conversation agent unavailable", err)
 				}
+				return err
+			}
+		}
+		// The turn is authorized and its input claimed — spend the contact's
+		// daily quota once, before the user line commits and the model is
+		// dispatched. A refusal ends the job with the record already claimed,
+		// so the durable queue never refills an unauthorized input.
+		if channelTurn {
+			if err := d.Contacts.ClaimTurn(ctx, source, adm); err != nil {
+				accessRefused = true
 				return err
 			}
 		}
@@ -668,6 +754,23 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if !ex.retireUnconditionally() {
 			ex.retire(d, convID, prevAgent, prevSession, conv)
 		}
+		// The fact carries this turn's own reply — the last assistant line
+		// with text or media after the input — so the channel delivers the
+		// answer that ran, never a later room tail.
+		if f := fact.fact.Channel; f != nil {
+			for _, m := range slices.Backward(conv.Messages()) {
+				if m.Role() == enum.RoleUser && m.UserType().OwnerInput() {
+					break
+				}
+				if m.Role() == enum.RoleAssistant && (strings.TrimSpace(m.Content()) != "" || len(m.Media()) > 0) {
+					f.ReplyID = m.ID()
+					f.ReplyText = m.Content()
+					f.ReplyMedia = slices.Clone(m.Media())
+					break
+				}
+			}
+		}
+		j.ChannelReply = fact.fact.Channel
 		return nil
 	}()
 	return err

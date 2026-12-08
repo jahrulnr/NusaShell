@@ -53,6 +53,21 @@ func (a *App) command(ctx context.Context, in dservice.InboundMessage, convID, c
 		}
 		return true
 	}
+	// In a private chat the same owner-only commands refuse a non-owner
+	// sender: linking the chat elsewhere or answering the owner's prompts
+	// are the owner's calls, not any admitted contact's.
+	if !in.Group && !in.FromOwner {
+		switch cmd {
+		case "room":
+			if len(args) > 0 {
+				a.reply(ctx, in.Chat, "Only the owner can use /room to link another thread.")
+				return true
+			}
+		case "approve", "deny":
+			a.reply(ctx, in.Chat, "Only the owner can answer approvals.")
+			return true
+		}
+	}
 	chat := in.Chat
 	switch cmd {
 	case "help", "start":

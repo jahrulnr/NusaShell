@@ -566,9 +566,42 @@ func TestContent(t *testing.T) {
 		write(t, dir, "blob.bin", "head\x00tail")
 		commitAll(t, dir, "base")
 		for _, rev := range []dservice.GitRevision{dservice.GitHead, dservice.GitWorktree} {
-			if f := readContent(t, dir, "blob.bin", rev, 1000); !f.Binary || f.Text != "" {
+			if f := readContent(t, dir, "blob.bin", rev, 1000); !f.Binary || f.Text != "" || string(f.Bytes) != "head\x00tail" || f.MediaType != "application/octet-stream" {
 				t.Fatalf("%s: %+v, want Binary without text", rev, f)
 			}
+		}
+	})
+
+	t.Run("media content keeps its bytes and detected type", func(t *testing.T) {
+		dir := repo(t)
+		png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 16))
+		writeBytes(t, dir, "picture.png", png)
+		commitAll(t, dir, "base")
+		f := readContent(t, dir, "picture.png", dservice.GitHead, 1000)
+		if !f.Binary || f.Text != "" || string(f.Bytes) != string(png) || f.MediaType != "image/png" {
+			t.Fatalf("media content = %+v, want binary image/png with original bytes", f)
+		}
+	})
+
+	t.Run("an SVG is text that previews as an image", func(t *testing.T) {
+		dir := repo(t)
+		svg := `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#dc3344"/></svg>`
+		write(t, dir, "icon.svg", svg)
+		commitAll(t, dir, "base")
+		f := readContent(t, dir, "icon.svg", dservice.GitHead, 1000)
+		if f.Binary || f.Text != svg || f.MediaType != "image/svg+xml" {
+			t.Fatalf("svg content = %+v, want text image/svg+xml with the source", f)
+		}
+	})
+
+	t.Run("a .svg that is really a PNG keeps the type its bytes report", func(t *testing.T) {
+		dir := repo(t)
+		png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 16))
+		writeBytes(t, dir, "mislabelled.svg", png)
+		commitAll(t, dir, "base")
+		f := readContent(t, dir, "mislabelled.svg", dservice.GitHead, 1000)
+		if !f.Binary || f.MediaType != "image/png" {
+			t.Fatalf("mislabelled svg = %+v, want binary image/png", f)
 		}
 	})
 
@@ -1017,6 +1050,15 @@ func write(t *testing.T, dir, rel, content string) {
 	full := filepath.Join(dir, filepath.FromSlash(rel))
 	mkdir(t, filepath.Dir(full))
 	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeBytes(t *testing.T, dir, rel string, content []byte) {
+	t.Helper()
+	full := filepath.Join(dir, filepath.FromSlash(rel))
+	mkdir(t, filepath.Dir(full))
+	if err := os.WriteFile(full, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

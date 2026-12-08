@@ -263,9 +263,24 @@ func TestDifferentExplicitOverrideDoesNotFallBack(t *testing.T) {
 	}
 }
 
+// openContacts stands in for the contact use case a channel turn
+// re-resolves through: every asserted sender admits with the owner's
+// unrestricted rules, so the turn under test runs exactly as an owner
+// DM would.
+type openContacts struct{}
+
+func (openContacts) AuthorizeTurn(context.Context, valueobject.ChatSource) (aggregate.Admission, error) {
+	p, _ := aggregate.BuiltinAccessPolicy(valueobject.ContactPolicyOwner)
+	return aggregate.Admission{Admit: true, Reason: aggregate.AdmitContact, Access: p.Rules()}, nil
+}
+
+func (openContacts) ClaimTurn(context.Context, valueobject.ChatSource, aggregate.Admission) error {
+	return nil
+}
+
 func TestChannelOriginUsesChatRole(t *testing.T) {
 	role := config.ModelRole{Provider: "gw-fallback", Model: "m-fallback"}
-	app2, providers2, _, _ := fallbackFixtureRoles(t, config.ModelRole{}, role)
+	app2, providers2, _, _ := fallbackFixtureRoles(t, config.ModelRole{}, role, WithContacts(openContacts{}))
 	ctx := context.Background()
 	if _, err := app2.Send(ctx, "chan", "gw-old", "m-old", "first", nil, appjob.SendOptions{}, nil); err != nil {
 		t.Fatal(err)

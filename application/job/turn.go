@@ -58,6 +58,14 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// Directory-aware tools work under the turn's resolved workspace —
 	// the room's binding, else the driver's default root.
 	dir := TurnWorkspace(conv, driver)
+	accessRules, accessScoped := dservice.ContactAccessFrom(ctx)
+	confined := accessScoped && !accessRules.Unrestricted()
+	// A confined contact never inherits the driver's home fallback: when
+	// the resolved root is outside its grant the turn works with no
+	// directory at all, and file tools refuse rather than reach it.
+	if confined && !accessRules.AllowsFolder(dir) {
+		dir = ""
+	}
 	ctx = dservice.WithWorkspaceDir(ctx, dir)
 	// The model's declared input modalities ride the context: a file tool
 	// attaches what this model can read and reads it for the model when it
@@ -80,7 +88,16 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// model invents names it was never offered. The catalog already
 	// carries the harness's ToolPermissionSystem tools (e.g. workspace)
 	// so the pin's call name resolves — they stay off the wire's list.
-	conv.SetTools(RoomTools(conv, driver))
+	// A scoped contact sees only the slice its rules allow; the driver's
+	// own slice is never mutated.
+	conv.SetTools(slices.DeleteFunc(RoomTools(conv, driver), func(s valueobject.ToolSchema) bool {
+		return !restrictedToolAllowed(ctx, s)
+	}))
+	// Owner memory stays out of a confined turn's replay when the grant
+	// does not carry it — the live history keeps every record. The view is
+	// per-turn state: refresh it every run so a scoped turn's filter never
+	// leaks into the owner's next turn.
+	conv.SetToolReplayFilter(contactReplayFilter(ctx))
 	// The system prompt is code plus the room's persona, never persisted: it
 	// is applied to the live aggregate every turn, after any parked pick, so
 	// a template upgrade or a persona switch reaches the room on its next
@@ -241,6 +258,9 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				if err != nil {
 					return err
 				}
+				// The line arrived as mid-turn steering input: the record says
+				// so, and a client never has to infer it from the input id.
+				user.SetSteer(true)
 				conv.Append(user)
 				committed, err := d.Convs.AppendMessage(ctx, convID, user)
 				if input.receipt != nil && committed {
@@ -270,16 +290,20 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			}
 			compacted = true
 		}
-		if last := conv.Last(); last != nil && (last.Editable() || compacted) {
+		if last := conv.Last(); last != nil && (last.Editable() || last.Chat().Set() || compacted) {
 			// The pin follows an editable line — the submitted message
 			// or a folded steer — or a just-run fold: after compaction
 			// the tail can end on a non-editable message and any
 			// earlier workspace record may be sealed inside the
 			// checkpoint, so re-pin the current path for the rest of
 			// the turn. The record the provider reads cites the current
-			// path, while the system prompt stays untouched.
-			if err := d.appendWorkspaceContext(ctx, convID, conv, dir); err != nil {
-				return err
+			// path, while the system prompt stays untouched. A confined
+			// turn with no usable root pins nothing — there is no
+			// directory to cite.
+			if !confined || (dir != "" && accessRules.AllowsTool(valueobject.AccessReadWorkspace)) {
+				if err := d.appendWorkspaceContext(ctx, convID, conv, dir); err != nil {
+					return err
+				}
 			}
 			pinnedID = conv.Last().ID()
 		}
@@ -460,9 +484,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// end on a non-editable message the pin check skips —
 			// re-pin the workspace for the retry unless the tail
 			// already carries this turn's record.
-			if last := conv.Last(); last != nil && !last.Editable() && last.ID() != pinnedID {
-				if err := d.appendWorkspaceContext(ctx, convID, conv, dir); err != nil {
-					return err
+			if last := conv.Last(); last != nil && !(last.Editable() || last.Chat().Set()) && last.ID() != pinnedID {
+				if !confined || (dir != "" && accessRules.AllowsTool(valueobject.AccessReadWorkspace)) {
+					if err := d.appendWorkspaceContext(ctx, convID, conv, dir); err != nil {
+						return err
+					}
 				}
 				pinnedID = conv.Last().ID()
 			}
@@ -736,7 +762,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			var outAtts []valueobject.Attachment
 			permitted := false
 			for _, s := range conv.Tools() {
-				if s.Name() == call.Name() && s.CallableByAgent() {
+				if s.Name() == call.Name() && s.CallableByAgent() && restrictedToolAllowed(ctx, s) {
 					permitted = true
 					break
 				}
@@ -768,8 +794,12 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				}
 			}
 			tool, registered := driver.Tool(call.Name())
+			// The registered executor's own schema is the last word: an
+			// extra MCP tool hot-swapped after the turn's catalog was
+			// filtered still answers to its server's grant.
+			execDenied := registered && !restrictedToolAllowed(ctx, tool.Schema())
 			switch {
-			case !permitted:
+			case !permitted || execDenied:
 				out, failed = "error: tool not permitted", true
 			case call.Name() == dservice.ToolAskOwner:
 				// Harness-owned: the question parks on the elicitation

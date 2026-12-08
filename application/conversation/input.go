@@ -22,8 +22,14 @@ import (
 // not — a parked input must not wake a held backlog.
 func ownerLiveSend(opts appjob.SendOptions) bool {
 	switch opts.Origin.Kind {
-	case enum.TurnOriginWeb, enum.TurnOriginChannel:
+	case enum.TurnOriginWeb:
 		return true
+	case enum.TurnOriginChannel:
+		// Only the owner's own private-chat message releases the room's
+		// failure holds: a verified owner actor on a non-group chat. A
+		// contact's channel send waits behind the hold like any queued
+		// input — it must not wake a backlog it does not own.
+		return opts.Chat != nil && opts.Chat.Actor != nil && opts.Chat.Owner && !opts.Chat.Actor.Group
 	}
 	return false
 }

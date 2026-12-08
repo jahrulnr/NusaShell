@@ -83,7 +83,11 @@ func (r mediaRoute) attachOrRead(ctx context.Context, call entity.ToolCall, path
 	var f io.ReadCloser
 	var info fs.FileInfo
 	var uri string
-	if filepath.IsAbs(path) {
+	// A confined contact's absolute path goes through the same os.Root
+	// session relative paths do — the kernel resolves symlinks and `..`
+	// inside the granted root. OpenHost's bare host open is the unscoped
+	// path's privilege.
+	if filepath.IsAbs(path) && !dservice.ConfinedWorkspace(ctx) {
 		file, stat, err := r.workspace.OpenHost(ctx, path)
 		if err != nil {
 			return dservice.ToolResult{}, fmt.Errorf("%q is not a readable regular file: %w", path, err)

@@ -37,6 +37,14 @@ func (app *ConversationApp) Edit(
 		return apperror.New(400, "empty edit", fmt.Errorf("edit has no replacement text"))
 	}
 	res := make(chan error, 1)
+	// The app owns the turn's mailbox, exactly as it does for a send: it exists
+	// before the job is posted, so a steer naming this turn lands on it while
+	// the job is still queued, and the job reads the same mailbox once it runs.
+	// A regenerated turn is a turn: the owner can steer it like any other.
+	if opts.Steering == nil {
+		opts.Steering = appjob.NewSteeringInput()
+	}
+	defer app.bindSteering(convID, opts.LiveTurn, opts.Steering)()
 	j := &appjob.Edit{
 		Ctx:        ctx,
 		MsgID:      msgID,

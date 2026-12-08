@@ -692,3 +692,55 @@ func TestRewriteFromKeepsPatchForSealedCall(t *testing.T) {
 		t.Fatalf("rewrite dropped the patch for a sealed call: %+v", got)
 	}
 }
+
+// A verified channel contact's line is not the owner's to rewrite: the
+// stored tuple carries the actor, so rewriteCut refuses it before
+// hydration — the same rule the aggregate applies to a live message.
+func TestRewriteFromRefusesChannelActorRecord(t *testing.T) {
+	repo := newRepo(t)
+	if err := repo.Save(t.Context(), newConv(t, "c1")); err != nil {
+		t.Fatal(err)
+	}
+	chat := valueobject.ChatSource{
+		Channel: "telegram",
+		Actor: &valueobject.ChannelActor{
+			ChatID:     "42",
+			Identities: []valueobject.ContactIdentity{{Channel: "telegram", ExternalID: "ana"}},
+		},
+	}
+	contact, err := entity.NewUserMessage(valueobject.UserInput{Text: "contact words", Chat: &chat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AppendMessage(t.Context(), "c1", contact); err != nil {
+		t.Fatal(err)
+	}
+	// A channel line recorded before actors were verified carries the
+	// chat provenance but no actor — it is still not the owner's words.
+	plain := valueobject.NewChatSource("telegram", "", false, "", 0)
+	legacy, err := entity.NewUserMessage(valueobject.UserInput{Text: "legacy channel words", Chat: &plain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AppendMessage(t.Context(), "c1", legacy); err != nil {
+		t.Fatal(err)
+	}
+	appendMsgs(t, repo, "c1", "owner words")
+	ids := msgIDs(t, repo, "c1")
+
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[0], "rewritten"); err == nil {
+		t.Fatal("rewrite of a channel contact's record succeeded")
+	} else if apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("rewrite err = %v, want 400", err)
+	}
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], "rewritten"); err == nil {
+		t.Fatal("rewrite of an actorless channel record succeeded")
+	} else if apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("rewrite err = %v, want 400", err)
+	}
+	// The owner line behind them still rewrites — the refusal is the
+	// channel provenance, not the position.
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[2], "owner words*"); err != nil {
+		t.Fatalf("owner rewrite = %v", err)
+	}
+}

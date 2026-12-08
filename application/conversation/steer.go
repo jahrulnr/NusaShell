@@ -290,6 +290,10 @@ func (app *ConversationApp) persistAcceptedLine(ctx context.Context, convID stri
 	if steer && msg.InputID() == "" {
 		msg.SetInputID(msg.ID())
 	}
+	// The line arrived as mid-turn steering input. The record says so, so a
+	// client never infers it from the input id — which every durable
+	// acceptance carries, steer or not.
+	msg.SetSteer(steer)
 	// The acceptance outlives the caller's turn, so its reads do too: a
 	// canceled sender must not sneak a line past the agent check.
 	deps := app.depsSnapshot()

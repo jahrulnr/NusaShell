@@ -148,6 +148,23 @@ type inbox struct {
 	got      []dservice.InboundMessage
 	mentions []dservice.ChannelMention
 	queries  []string
+	asked    []dservice.AdmitQuery
+}
+
+// refusedSender is the one user the test contacts turn away.
+const refusedSender = "7"
+
+func (i *inbox) Admit(_ context.Context, q dservice.AdmitQuery) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.asked = append(i.asked, q)
+	return len(q.Sender) == 0 || q.Sender[0].ExternalID != refusedSender
+}
+
+func (i *inbox) admitQueries() []dservice.AdmitQuery {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return append([]dservice.AdmitQuery(nil), i.asked...)
 }
 
 func (i *inbox) HandleInbound(_ context.Context, in dservice.InboundMessage) {
@@ -230,7 +247,7 @@ func TestConcurrentSettingsUpdatesKeepBothFields(t *testing.T) {
 	gated := newOverlappingSettings(repo)
 	ch := New(gated, secrets, nil)
 	errs := make(chan error, 2)
-	go func() { errs <- ch.UpdateSettings(ctx, json.RawMessage(`{"ownerUserId":"99"}`)) }()
+	go func() { errs <- ch.UpdateSettings(ctx, json.RawMessage(`{"enabled":false}`)) }()
 	select {
 	case <-gated.firstPut:
 	case <-time.After(2 * time.Second):
@@ -245,8 +262,8 @@ func TestConcurrentSettingsUpdatesKeepBothFields(t *testing.T) {
 		}
 	}
 	raw, _ := ch.Settings(ctx)
-	if !strings.Contains(string(raw), `"ownerUserId":"99"`) || !strings.Contains(string(raw), `"groupPolicy":"all"`) {
-		t.Fatalf("settings after concurrent updates = %s; want ownerUserId 99 and groupPolicy all", raw)
+	if !strings.Contains(string(raw), `"enabled":false`) || !strings.Contains(string(raw), `"groupPolicy":"all"`) {
+		t.Fatalf("settings after concurrent updates = %s; want enabled false and groupPolicy all", raw)
 	}
 }
 
@@ -274,7 +291,7 @@ func TestTelegramGatesAndReplies(t *testing.T) {
 	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"token":"not-a-token"}`)); err == nil {
 		t.Fatal("a malformed token must be refused")
 	}
-	doc := `{"token":"123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ","allowedUserIds":["42"],"allowedGroupIds":["-100"],"groupPolicy":"mention"}`
+	doc := `{"token":"123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ","groupPolicy":"mention"}`
 	if err := ch.UpdateSettings(ctx, json.RawMessage(doc)); err != nil {
 		t.Fatal(err)
 	}
@@ -291,9 +308,9 @@ func TestTelegramGatesAndReplies(t *testing.T) {
 	api.mu.Lock()
 	api.queue = []tgUpdate{
 		tgUpd(1, private, 42, "hello"),
-		tgUpd(2, tgChat{ID: 7, Type: "private"}, 7, "let me in"), // not allowlisted
+		tgUpd(2, tgChat{ID: 7, Type: "private"}, 7, "let me in"), // refused by contacts
 		tgUpd(3, group, 42, "chatter without a mention"),
-		tgUpd(4, group, 55, "@nusa_bot summarize this"), // allowlisted group, any member
+		tgUpd(4, group, 55, "@nusa_bot summarize this"), // a member contacts admit
 		tgUpd(10, group, 55, "/stop@OtherBot"),
 		tgUpd(11, group, 55, "/stop@NUSA_BOT"),
 		reply,
@@ -313,8 +330,21 @@ func TestTelegramGatesAndReplies(t *testing.T) {
 	if got[3].Text != "sure" || !got[3].Addressed {
 		t.Fatalf("reply to bot = %+v", got[3])
 	}
-	if b := ch.Status().Blocked; len(b) != 1 || b[0].SenderID != "7" {
-		t.Fatalf("blocked = %+v", b)
+	// Contacts were asked for each sender the gates let through, with the
+	// sender's identity and the chat; the adapter never marks an owner.
+	var refused *dservice.AdmitQuery
+	for _, q := range in.admitQueries() {
+		if q.Sender[0].ExternalID == refusedSender {
+			refused = &q
+		}
+	}
+	if refused == nil || refused.ChatID != "7" || refused.Group || refused.Sender[0].Channel != "telegram" {
+		t.Fatalf("admit queries = %+v", in.admitQueries())
+	}
+	for _, m := range got {
+		if m.FromOwner || len(m.Sender) != 1 || m.Sender[0].ExternalID != m.SenderID {
+			t.Fatalf("message identity = %+v", m)
+		}
 	}
 
 	chat, _ := valueobject.NewChatRef("telegram", "42", "")
@@ -330,36 +360,8 @@ func TestTelegramGatesAndReplies(t *testing.T) {
 	if sent["text"] != "<b>Done</b> with <code>a &lt; b</code>" || sent["parse_mode"] != "HTML" {
 		t.Fatalf("sent = %v", sent)
 	}
-	// Add and remove change the allowlists in place; junk is refused.
-	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"addUserIds":[" 43 "],"removeUserIds":["42"],"removeGroupIds":["-100"]}`)); err != nil {
-		t.Fatal(err)
-	}
-	if raw, _ = ch.Settings(ctx); !strings.Contains(string(raw), `"allowedUserIds":["43"]`) || !strings.Contains(string(raw), `"allowedGroupIds":[]`) {
-		t.Fatalf("after add/remove: %s", raw)
-	}
-	// The owner is known by user id: always let in, and marked as the
-	// owner's; an allowlisted sender is let in unmarked.
-	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"ownerUserId":" 99 "}`)); err != nil {
-		t.Fatal(err)
-	}
-	api.mu.Lock()
-	api.queue = []tgUpdate{
-		tgUpd(5, tgChat{ID: 99, Type: "private"}, 99, "from the owner"),
-		tgUpd(6, tgChat{ID: 43, Type: "private"}, 43, "from a colleague"),
-	}
-	api.mu.Unlock()
-	waitFor(t, func() bool { return len(in.messages()) == 6 })
-	got = in.messages()
-	if got[0].FromOwner || got[1].FromOwner || got[2].FromOwner || got[3].FromOwner || !got[4].FromOwner || got[4].Text != "from the owner" || got[5].FromOwner {
-		t.Fatalf("owner marks = %v; want only the owner's message marked", got)
-	}
-	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"ownerUserId":""}`)); err != nil {
-		t.Fatal(err)
-	}
-	if raw, _ = ch.Settings(ctx); !strings.Contains(string(raw), `"ownerUserId":""`) {
-		t.Fatalf("owner after clear: %s", raw)
-	}
-	for _, bad := range []string{`{"addUserIds":["@someone"]}`, `{"addGroupIds":["100"]}`, `{"groupPolicy":"never"}`, `{"ownerUserId":"@me"}`, `{"ownerUserId":"*"}`} {
+	// Who may talk is the contacts': the old allowlist fields are refused.
+	for _, bad := range []string{`{"groupPolicy":"never"}`, `{"allowedUserIds":["43"]}`, `{"ownerUserId":"99"}`} {
 		if err := ch.UpdateSettings(ctx, json.RawMessage(bad)); err == nil {
 			t.Fatalf("%s must be refused", bad)
 		}
@@ -438,7 +440,7 @@ func TestMentionPolicyAlbumsCarryTheAddressedDecision(t *testing.T) {
 	if err := ch.Start(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	doc := `{"token":"123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ","allowedGroupIds":["-100"],"groupPolicy":"mention"}`
+	doc := `{"token":"123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ","groupPolicy":"mention"}`
 	if err := ch.UpdateSettings(ctx, json.RawMessage(doc)); err != nil {
 		t.Fatal(err)
 	}

@@ -81,6 +81,21 @@ When changing an existing implementation:
 
 Unless explicitly instructed otherwise, assume that backward compatibility is not a requirement.
 
+### Released data is migrated, not dropped
+
+NusaShell has real installs. The policy above is about code — no shims, no
+dual paths — not about the owner's data. When a change breaks the shape of
+data that a **released** version wrote (a tagged schema, a `channel_settings`
+document, a file format), the same change ships a migration that carries
+that data forward into the new shape. Every such migration is a numbered SQL
+file in `migration/` — a stored JSON document is rewritten there too, with
+SQLite's `json_each` / `json_extract` / `json_set`, never by a conversion in
+Go code at load. The migration must
+exist before the next version bump, and the CHANGELOG names it. A breaking
+change to something that only exists in `[Unreleased]` needs no migration.
+To tell which is which, check `git tag` and whether the old shape is in the
+last tag.
+
 For bugs and other issues, identify the root cause before choosing a fix. If
 the cause is a flawed design, contract, or ownership boundary, prefer a clean
 breaking refactor and update its consumers over adding a patch that merely

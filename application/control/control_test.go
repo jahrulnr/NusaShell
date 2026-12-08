@@ -176,6 +176,8 @@ type fakeTurns struct {
 	fail error
 	// cancelled lists the rooms Cancel was asked to stop.
 	cancelled []string
+	// active maps a room to its live transport turn for ActiveTurn.
+	active map[string][2]string
 	// spawnLabel is the @label the fake store assigns a spawned room; empty
 	// leaves it unlabelled, the state SpawnThread refuses.
 	spawnLabel string
@@ -244,6 +246,16 @@ func (f *fakeTurns) Busy(convID string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.busy[convID] || f.held[convID]
+}
+
+func (f *fakeTurns) ActiveTurn(convID string) (string, string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.active[convID]
+	if !ok {
+		return "", "", false
+	}
+	return t[0], t[1], true
 }
 
 // setBusy stages a room as one whose turn is still running. The hold is the
@@ -370,7 +382,7 @@ func setupSteer(t *testing.T, queue Queue, uploads drepo.Uploads, steers Steers)
 		}
 		q.canStart = func(convID string) bool { return !turns.Busy(convID) }
 	}
-	return New(context.Background(), rooms, turns, queue, steers, uploads, fakeProjects{}, nil, nil, nil, nil, nil, nil), rooms, turns
+	return New(context.Background(), rooms, turns, nil, queue, steers, uploads, fakeProjects{}, nil, nil, nil, nil, nil, nil), rooms, turns
 }
 
 type fakeChats struct {
@@ -422,7 +434,7 @@ func TestSearchExportReport(t *testing.T) {
 	}
 	chat, _ := valueobject.NewChatRef("telegram", "42", "")
 	chats := &fakeChats{origin: map[string]valueobject.ChatRef{"c_self": chat}}
-	app := New(context.Background(), rooms, turns, &fakeQueue{}, &fakeSteers{}, nil, fakeProjects{}, nil, chats, outputs, nil, nil, nil)
+	app := New(context.Background(), rooms, turns, nil, &fakeQueue{}, &fakeSteers{}, nil, fakeProjects{}, nil, chats, outputs, nil, nil, nil)
 	ctx := context.Background()
 
 	out, err := app.Search(ctx, "c_self", SearchInput{Query: "BUILT"})

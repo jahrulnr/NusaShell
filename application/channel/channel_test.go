@@ -3,6 +3,7 @@ package appchannel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -189,6 +191,11 @@ type fakeRunner struct {
 	during  func()                      // runs after the events, while the turn is open
 	shape   func(reply *entity.Message) // shapes each reply, an agent's media for one
 	fail    error
+	// runAccess overrides the reply fact's grant snapshot; lateReply appends
+	// a different assistant line after the real reply, so a room-tail read
+	// would answer with the wrong text.
+	runAccess *valueobject.AccessRules
+	lateReply string
 }
 
 func (f *fakeRunner) Run(_ context.Context, convID, providerID, modelID, content string, attachments []valueobject.Attachment, opts appjob.SendOptions, observe event.TurnEventHandler) (string, appconversation.SendResult, error) {
@@ -220,8 +227,32 @@ func (f *fakeRunner) Run(_ context.Context, convID, providerID, modelID, content
 	}
 	f.rooms.infos[convID] = info
 	f.rooms.history[convID] = append(f.rooms.history[convID], user, reply)
+	if f.lateReply != "" {
+		late, _ := entity.NewMessage(enum.RoleAssistant, f.lateReply)
+		f.rooms.history[convID] = append(f.rooms.history[convID], late)
+	}
 	f.rooms.mu.Unlock()
-	return convID, appconversation.SendResult{UserMessagePersisted: true}, nil
+	result := appconversation.SendResult{UserMessagePersisted: true}
+	if opts.Chat != nil && opts.Chat.Actor != nil {
+		policy, _ := aggregate.BuiltinAccessPolicy(valueobject.ContactPolicyOwner)
+		access := policy.Rules()
+		if f.runAccess != nil {
+			access = *f.runAccess
+		}
+		routing := valueobject.DefaultRouting()
+		if info.Routing != nil {
+			routing = *info.Routing
+		}
+		result.ChannelReply = &valueobject.ChannelTurnFact{
+			Source:     *opts.Chat,
+			Access:     access,
+			Routing:    routing,
+			ReplyID:    reply.ID(),
+			ReplyText:  reply.Content(),
+			ReplyMedia: reply.Media(),
+		}
+	}
+	return convID, result, nil
 }
 func (f *fakeRunner) Steer(convID string, in valueobject.UserInput) bool {
 	f.mu.Lock()
@@ -245,6 +276,53 @@ func (f *fakeRunner) Busy(convID string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.busy[convID]
+}
+
+// fakeContacts admits every identified sender and recognizes the owner by
+// the owner external id, as application/contact would.
+type fakeContacts struct {
+	mu      sync.Mutex
+	queries []appcontact.ResolveInput
+	refuse  bool
+	ask     bool
+	err     error
+}
+
+func ownerIdentity() valueobject.ContactIdentity {
+	return valueobject.ContactIdentity{Channel: "telegram", ExternalID: "owner"}
+}
+
+func senderIdentity() valueobject.ContactIdentity {
+	return valueobject.ContactIdentity{Channel: "telegram", ExternalID: "ana"}
+}
+
+func (f *fakeContacts) Resolve(_ context.Context, in appcontact.ResolveInput) (aggregate.Admission, error) {
+	f.mu.Lock()
+	f.queries = append(f.queries, in)
+	f.mu.Unlock()
+	if f.err != nil {
+		return aggregate.Admission{}, f.err
+	}
+	if f.refuse || len(in.Sender) == 0 {
+		return aggregate.Admission{Reason: aggregate.RefuseUnknown, AskOwner: f.ask}, nil
+	}
+	owner := false
+	for _, id := range in.Sender {
+		if id.ExternalID == "owner" {
+			owner = true
+		}
+	}
+	// The fixture stands in for real policy resolution: the owner's
+	// builtin grant for the owner, trusted for anyone else admitted.
+	policy := valueobject.ContactPolicyTrusted
+	if owner {
+		policy = valueobject.ContactPolicyOwner
+	}
+	access := valueobject.AccessRules{}
+	if p, ok := aggregate.BuiltinAccessPolicy(policy); ok {
+		access = p.Rules()
+	}
+	return aggregate.Admission{Admit: true, Reason: aggregate.AdmitContact, Owner: owner, Access: access}, nil
 }
 
 type fakeCatalog struct{ runtime Runtime }
@@ -278,6 +356,7 @@ func setupCatalog(t *testing.T, catalog fakeCatalog) (*App, *fakeChannel, *fakeR
 		t.Fatal(err)
 	}
 	app := New(repo, repo, uploads, repoproject.New(db), rooms, runner, catalog, nil)
+	app.UseContacts(&fakeContacts{})
 	ch := &fakeChannel{}
 	app.Register(ch)
 	return app, ch, runner, rooms, repo
@@ -285,7 +364,14 @@ func setupCatalog(t *testing.T, catalog fakeCatalog) (*App, *fakeChannel, *fakeR
 
 func msg(chatID, id, text string) dservice.InboundMessage {
 	chat, _ := valueobject.NewChatRef("telegram", chatID, "")
-	return dservice.InboundMessage{Chat: chat, MessageID: id, SenderName: "Ana", ChatName: "Ana", Text: text}
+	return dservice.InboundMessage{Chat: chat, MessageID: id, SenderName: "Ana", ChatName: "Ana", Text: text, Sender: []valueobject.ContactIdentity{senderIdentity()}}
+}
+
+// ownerMsg is msg from the verified owner identity.
+func ownerMsg(chatID, id, text string) dservice.InboundMessage {
+	in := msg(chatID, id, text)
+	in.Sender = []valueobject.ContactIdentity{ownerIdentity()}
+	return in
 }
 
 func TestFirstMessageOpensALinkedThread(t *testing.T) {
@@ -325,21 +411,43 @@ func TestBusyRoomSteersAndCommandsStayLocal(t *testing.T) {
 	ch.take()
 
 	runner.busy[convID] = true
+	// A non-owner's message never folds into the running turn: it queues
+	// its own turn in the same room, authorized when it runs.
 	app.process(ctx, msg("42", "2", "actually, use Go"))
-	if len(runner.steers) != 1 || runner.steers[0] != "actually, use Go" || len(runner.calls) != 1 {
-		t.Fatalf("steers = %q runs = %d", runner.steers, len(runner.calls))
+	if len(runner.steers) != 0 || len(runner.calls) != 2 || runner.calls[1].convID != convID {
+		t.Fatalf("steers = %q runs = %+v", runner.steers, runner.calls)
 	}
+	// The owner's unrestricted private-chat message still steers.
+	ownerMsg := msg("42", "2b", "owner note")
+	ownerMsg.Sender = []valueobject.ContactIdentity{ownerIdentity()}
+	app.process(ctx, ownerMsg)
+	if len(runner.steers) != 1 || !strings.HasSuffix(runner.steers[0], "owner note") {
+		t.Fatalf("owner steers = %q", runner.steers)
+	}
+	// The non-owner's queued turn already replied; drain it so /stop's
+	// reply is the only one pending.
+	ch.take()
 	app.process(ctx, msg("42", "3", "/stop"))
 	if got := ch.take(); len(got) != 1 || !strings.Contains(got[0], "Stopping") {
 		t.Fatalf("stop reply = %q", got)
 	}
 	runner.busy[convID] = false
 
-	// Approvals: a lone request is answered without naming it.
+	// Approvals: a non-owner's private chat cannot answer the owner's
+	// prompts; the owner's can, a lone request without naming it.
 	req, _ := valueobject.NewApprovalRequest("apr_ABCDEF123", "c1", "Run tests", "", enum.ToolActionExecute, []valueobject.ApprovalOption{
 		{ID: "yes", Name: "Allow once", Choice: enum.ApprovalAllowOnce}, {ID: "no", Name: "Reject", Choice: enum.ApprovalRejectOnce}})
 	rooms.pending[convID] = []valueobject.ApprovalRequest{req}
 	app.process(ctx, msg("42", "4", "/deny"))
+	if got := ch.take(); len(got) != 1 || !strings.Contains(got[0], "Only the owner can answer approvals.") {
+		t.Fatalf("non-owner deny reply = %q", got)
+	}
+	if len(rooms.approved) != 0 {
+		t.Fatalf("non-owner answered: %q", rooms.approved)
+	}
+	ownerDeny := msg("42", "4b", "/deny")
+	ownerDeny.Sender = []valueobject.ContactIdentity{ownerIdentity()}
+	app.process(ctx, ownerDeny)
 	if len(rooms.approved) != 1 || rooms.approved[0] != "apr_ABCDEF123=no" {
 		t.Fatalf("approved = %q", rooms.approved)
 	}
@@ -492,7 +600,8 @@ func TestGroupOwnerCommandsStayWithOwner(t *testing.T) {
 	}
 
 	owner := msg("-200", "owner-stop", "/stop")
-	owner.Group, owner.Addressed, owner.FromOwner = true, true, true
+	owner.Group, owner.Addressed = true, true
+	owner.Sender = []valueobject.ContactIdentity{ownerIdentity()}
 	owner.SenderID = "owner1"
 	app.process(ctx, owner)
 	if got := ch.take(); len(got) != 1 || !strings.Contains(got[0], "Stopping") {
@@ -523,20 +632,20 @@ func TestRoomCommandAndNewRelinkTheChat(t *testing.T) {
 	app, ch, runner, rooms, repo := setup(t)
 	ctx := context.Background()
 	rooms.infos["c_other"] = drepo.ConversationInfo{ID: "c_other", Title: "Release notes", Label: "fox"}
-	app.process(ctx, msg("42", "1", "/room @FOX"))
+	app.process(ctx, ownerMsg("42", "1", "/room @FOX"))
 	chat, _ := valueobject.NewChatRef("telegram", "42", "")
 	if l, err := repo.Find(ctx, chat); err != nil || l.ConversationID() != "c_other" {
 		t.Fatalf("link after /room = %+v, %v", l, err)
 	}
-	app.process(ctx, msg("42", "2", "status of the notes?"))
+	app.process(ctx, ownerMsg("42", "2", "status of the notes?"))
 	if runner.calls[0].convID != "c_other" {
 		t.Fatalf("run went to %q", runner.calls[0].convID)
 	}
-	app.process(ctx, msg("42", "3", "/new"))
+	app.process(ctx, ownerMsg("42", "3", "/new"))
 	if _, err := repo.Find(ctx, chat); apperror.As(err).StatusCode() != 404 {
 		t.Fatalf("/new must unlink, got %v", err)
 	}
-	app.process(ctx, msg("42", "4", "fresh start"))
+	app.process(ctx, ownerMsg("42", "4", "fresh start"))
 	if c := runner.calls[len(runner.calls)-1].convID; c == "c_other" || c == "" {
 		t.Fatalf("after /new the chat must open a new thread, got %q", c)
 	}
@@ -655,7 +764,9 @@ func TestReplyFiles(t *testing.T) {
 	}
 	text := "see [the notes](" + filepath.Join(root, "notes.txt") + ") and file://" + filepath.Join(root, "notes.txt") +
 		" but not [that](" + filepath.Join(outside, "secret.txt") + ")"
-	app.process(context.Background(), msg("42", "1", text))
+	in := msg("42", "1", text)
+	in.Sender = []valueobject.ContactIdentity{ownerIdentity()}
+	app.process(context.Background(), in)
 	got := ch.take()
 	if len(got) != 2 {
 		t.Fatalf("sent = %q", got)
@@ -703,7 +814,9 @@ func TestReplyFilesRelativeAndTyped(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "out", "frame.png"), []byte("not really a png"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	app.process(context.Background(), msg("42", "1", "here ![Frame 1](out/frame.png) and ![](https://x.dev/a.png) and [gone](out/missing.png)"))
+	in := msg("42", "1", "here ![Frame 1](out/frame.png) and ![](https://x.dev/a.png) and [gone](out/missing.png)")
+	in.Sender = []valueobject.ContactIdentity{ownerIdentity()}
+	app.process(context.Background(), in)
 	got := ch.take()
 	if len(got) != 2 {
 		t.Fatalf("sent = %q", got)
@@ -726,7 +839,9 @@ func TestReplyFilesLineSuffix(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	app.process(context.Background(), msg("42", "1", "see [rel](notes.txt:2) and [abs]("+filepath.Join(root, "notes.txt")+":2)"))
+	in := msg("42", "1", "see [rel](notes.txt:2) and [abs]("+filepath.Join(root, "notes.txt")+":2)")
+	in.Sender = []valueobject.ContactIdentity{ownerIdentity()}
+	app.process(context.Background(), in)
 	got := ch.take()
 	if len(got) != 2 {
 		t.Fatalf("sent = %q", got)
@@ -770,13 +885,41 @@ func TestAgentMediaGoesToTheChat(t *testing.T) {
 		reply.SetContent("")
 		reply.SetParts([]entity.MessagePart{entity.NewMediaPart(kept), entity.NewMediaPart(tampered), entity.NewMediaPart(inFolder)})
 	}
-	app.process(context.Background(), msg("42", "1", "draw something"))
+	in := msg("42", "1", "draw something")
+	in.Sender = []valueobject.ContactIdentity{ownerIdentity()}
+	app.process(context.Background(), in)
 	got := ch.take()
 	// A reply of media alone sends no text; the file that no longer matches
 	// what was kept stays home.
 	if len(got) != 2 || !strings.HasPrefix(got[0], "42: file pixel.txt") || !strings.HasSuffix(got[0], " kept bytes") ||
 		!strings.HasPrefix(got[1], "42: file chart.txt") || !strings.HasSuffix(got[1], " in the folder") {
 		t.Fatalf("sent = %q", got)
+	}
+}
+
+// A direct turn's reply is the exact answer the job captured — a later
+// assistant line already in the room is never read back, and a narrowed
+// grant snapshot withholds the reply's file while keeping its text.
+func TestDirectChannelReplyUsesExactTurnAnswer(t *testing.T) {
+	app, ch, runner, _, _ := setup(t)
+	uploads, err := repoupload.New(filepath.Join(t.TempDir(), "uploads"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, kept, err := uploads.Save(context.Background(), "pixel.txt", "text/plain", []byte("kept bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	narrow := valueobject.AccessRules{}
+	runner.runAccess = &narrow
+	runner.lateReply = "LATE-ROOM-TAIL"
+	runner.shape = func(reply *entity.Message) {
+		reply.SetParts([]entity.MessagePart{entity.NewMediaPart(kept)})
+	}
+	app.process(context.Background(), msg("42", "1", "hello"))
+	got := ch.take()
+	if len(got) != 1 || got[0] != "42: reply to hello" {
+		t.Fatalf("sent = %q, want the exact reply text only", got)
 	}
 }
 
@@ -854,7 +997,8 @@ func TestGroupApprovalPollOwnerOnly(t *testing.T) {
 		memberAnswers = len(rooms.approved)
 
 		ownerVote := vote("-300", "owner1", "poll1", "Allow")
-		ownerVote.Group, ownerVote.FromOwner = true, true
+		ownerVote.Group = true
+		ownerVote.Sender = []valueobject.ContactIdentity{ownerIdentity()}
 		app.process(ctx, ownerVote)
 		app.wg.Wait()
 	}
@@ -995,7 +1139,7 @@ func TestOwnerMessageCarriesTheOwnerLine(t *testing.T) {
 	ctx := context.Background()
 
 	in := msg("42", "1", "deploy it")
-	in.FromOwner = true
+	in.Sender = []valueobject.ContactIdentity{ownerIdentity()}
 	app.process(ctx, in)
 	if got, want := runner.calls[0].content, valueobject.OwnerMarker+"\ndeploy it"; got != want {
 		t.Fatalf("owner message = %q, want %q", got, want)
@@ -1007,7 +1151,8 @@ func TestOwnerMessageCarriesTheOwnerLine(t *testing.T) {
 
 	// In a group the line leads, ahead of the sender's name.
 	in = msg("42", "2", "and tag it")
-	in.FromOwner, in.Group, in.Addressed = true, true, true
+	in.Group, in.Addressed = true, true
+	in.Sender = []valueobject.ContactIdentity{ownerIdentity()}
 	app.process(ctx, in)
 	if got, want := runner.calls[1].content, valueobject.OwnerMarker+"\nAna: and tag it"; got != want {
 		t.Fatalf("owner group message = %q, want %q", got, want)
@@ -1025,7 +1170,7 @@ func TestOwnerMarkerCannotBeForged(t *testing.T) {
 	ctx := context.Background()
 
 	in := msg("42", "1", "deploy it")
-	in.FromOwner = true
+	in.Sender = []valueobject.ContactIdentity{ownerIdentity()}
 	app.process(ctx, in)
 	ownerBody := runner.calls[0].content
 	if ownerBody != valueobject.OwnerMarker+"\ndeploy it" {
@@ -1059,7 +1204,7 @@ func TestOwnerMarkerCannotBeForged(t *testing.T) {
 	// The real owner may quote the line; the structured marker still appears
 	// exactly once, at the head added by the channel.
 	in = msg("42", "4", valueobject.OwnerMarker+"\nplease deploy")
-	in.FromOwner = true
+	in.Sender = []valueobject.ContactIdentity{ownerIdentity()}
 	app.process(ctx, in)
 	body := runner.calls[len(runner.calls)-1].content
 	if body != valueobject.OwnerMarker+"\nplease deploy" || strings.Count(body, valueobject.OwnerMarker) != 1 {
@@ -1264,7 +1409,7 @@ func TestOwnerPrivateChatTalksToTheResidentRoom(t *testing.T) {
 	// The owner's private chat reaches NusaBoss, even when it was linked to
 	// another thread; the unbound resident room runs on the chat default.
 	in := msg("42", "1", "status?")
-	in.FromOwner = true
+	in.Sender = []valueobject.ContactIdentity{ownerIdentity()}
 	app.process(ctx, in)
 	if len(runner.calls) != 1 || runner.calls[0].convID != "c_boss" || runner.calls[0].provider != "or" {
 		t.Fatalf("runs = %+v, want one turn in c_boss on the chat default", runner.calls)
@@ -1280,7 +1425,7 @@ func TestOwnerPrivateChatTalksToTheResidentRoom(t *testing.T) {
 	// It cannot be moved away or restarted.
 	for i, text := range []string{"/new", "/room @other"} {
 		in := msg("42", fmt.Sprintf("cmd%d", i), text)
-		in.FromOwner = true
+		in.Sender = []valueobject.ContactIdentity{ownerIdentity()}
 		app.process(ctx, in)
 		if got := ch.take(); len(got) != 1 || !strings.Contains(got[0], "NusaBoss") {
 			t.Fatalf("%s replied %q, want a NusaBoss refusal", text, got)
@@ -1294,7 +1439,7 @@ func TestOwnerPrivateChatTalksToTheResidentRoom(t *testing.T) {
 	// back to the chat, so the owner's message queues its own turn.
 	runner.busy["c_boss"] = true
 	in = msg("42", "2", "and now?")
-	in.FromOwner = true
+	in.Sender = []valueobject.ContactIdentity{ownerIdentity()}
 	app.process(ctx, in)
 	if len(runner.steers) != 0 || len(runner.calls) != 2 || runner.calls[1].convID != "c_boss" {
 		t.Fatalf("steers = %q runs = %+v; want a queued turn in c_boss", runner.steers, runner.calls)
@@ -1303,12 +1448,226 @@ func TestOwnerPrivateChatTalksToTheResidentRoom(t *testing.T) {
 
 	// A group the owner writes in, and anyone else, keep threads of their own.
 	in = msg("77", "3", "team update")
-	in.FromOwner, in.Group, in.Addressed = true, true, true
+	in.Group, in.Addressed = true, true
+	in.Sender = []valueobject.ContactIdentity{ownerIdentity()}
 	app.process(ctx, in)
 	app.process(ctx, msg("88", "4", "hi"))
 	for _, c := range runner.calls[2:] {
 		if c.convID == "c_boss" {
 			t.Fatalf("runs = %+v; only the owner's private chat reaches c_boss", runner.calls)
 		}
+	}
+}
+
+func TestContactAdmissionGate(t *testing.T) {
+	app, ch, runner, _, _ := setup(t)
+	contacts := &fakeContacts{refuse: true}
+	app.UseContacts(contacts)
+	ctx := context.Background()
+
+	app.process(ctx, msg("42", "r1", "hello"))
+	app.process(ctx, msg("42", "r2", "/new"))
+	if len(runner.calls) != 0 {
+		t.Fatalf("refused sender reached turns %+v", runner.calls)
+	}
+	if got := ch.take(); len(got) != 0 {
+		t.Fatalf("refused sender got command replies %q", got)
+	}
+
+	contacts.refuse = false
+	contacts.err = errors.New("contact store is down")
+	app.process(ctx, msg("42", "r3", "hello"))
+	if len(runner.calls) != 0 {
+		t.Fatalf("resolve error reached turns %+v", runner.calls)
+	}
+}
+
+func TestAskOwnerHookIsThrottledFor24Hours(t *testing.T) {
+	app, _, _, _, _ := setup(t)
+	contacts := &fakeContacts{refuse: true, ask: true}
+	app.UseContacts(contacts)
+	calls := 0
+	var lastChannel, lastName string
+	app.UseAskOwner(func(channel, name string) {
+		calls++
+		lastChannel, lastName = channel, name
+	})
+	q := dservice.AdmitQuery{Channel: "telegram", Sender: []valueobject.ContactIdentity{senderIdentity()}, SenderName: "Ana"}
+	if app.Admit(context.Background(), q) {
+		t.Fatal("asking refusal admitted the sender")
+	}
+	app.Admit(context.Background(), q)
+	if calls != 1 || lastChannel != "telegram" || lastName != "Ana" {
+		t.Fatalf("ask calls = %d %q %q", calls, lastChannel, lastName)
+	}
+	app.mu.Lock()
+	app.asked[askedSender{channel: "telegram", externalID: "ana"}] = time.Now().Add(-25 * time.Hour)
+	app.mu.Unlock()
+	app.Admit(context.Background(), q)
+	if calls != 2 {
+		t.Fatalf("ask calls after 25h = %d", calls)
+	}
+}
+
+func TestAdapterOwnerClaimWithoutOwnerIdentityIsOverwritten(t *testing.T) {
+	app, _, runner, _, _ := setup(t)
+	in := msg("42", "owner-claim", "hello")
+	in.FromOwner = true // an adapter may still set this until slice 2; it must not survive
+	app.process(context.Background(), in)
+	if len(runner.calls) != 1 {
+		t.Fatalf("runs = %+v", runner.calls)
+	}
+	if strings.HasPrefix(runner.calls[0].content, valueobject.OwnerMarker) || runner.calls[0].chat.Owner {
+		t.Fatalf("forged owner state survived: content %q chat %+v", runner.calls[0].content, runner.calls[0].chat)
+	}
+}
+
+// A busy room never folds a group message into the running turn — not
+// the owner's, not a member's: group turns may be contact-authorized, so
+// every group text queues its own turn in the same room.
+func TestGroupMessageNeverSteersBusyRoom(t *testing.T) {
+	app, _, runner, _, repo := setup(t)
+	ctx := context.Background()
+	groupChat, _ := valueobject.NewChatRef("telegram", "-200", "")
+	link, _ := newLink(groupChat, "c_room")
+	if err := repo.Save(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+
+	ownerIn := msg("-200", "g1", "status?")
+	ownerIn.Group, ownerIn.Addressed = true, true
+	ownerIn.Sender = []valueobject.ContactIdentity{ownerIdentity()}
+	app.process(ctx, ownerIn)
+	convID := runner.calls[0].convID
+
+	runner.busy[convID] = true
+	for i, sender := range [][]valueobject.ContactIdentity{senderIdentities(), {ownerIdentity()}} {
+		in := msg("-200", fmt.Sprintf("g%d", i+2), "following up")
+		in.Group, in.Addressed = true, true
+		in.Sender = sender
+		app.process(ctx, in)
+	}
+	if len(runner.steers) != 0 {
+		t.Fatalf("group messages steered: %q", runner.steers)
+	}
+	if len(runner.calls) != 3 {
+		t.Fatalf("runs = %+v, want two queued turns", runner.calls)
+	}
+	for _, c := range runner.calls[1:] {
+		if c.convID != convID {
+			t.Fatalf("queued turn opened %q, want %q", c.convID, convID)
+		}
+	}
+}
+
+func senderIdentities() []valueobject.ContactIdentity {
+	return []valueobject.ContactIdentity{senderIdentity()}
+}
+
+// A contact whose grant withholds file delivery gets the reply's text
+// with its links intact — the file is never read, never sent.
+func TestSendFilesDeniedLeavesTextOnly(t *testing.T) {
+	app, ch, _, rooms, _ := setup(t)
+	root := t.TempDir()
+	rooms.roots = []string{root}
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("secret contents"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := msg("42", "1", "see [the notes]("+filepath.Join(root, "notes.txt")+")")
+	app.process(context.Background(), in)
+	got := ch.take()
+	if len(got) != 1 {
+		t.Fatalf("sent = %q, want the text alone", got)
+	}
+	if !strings.Contains(got[0], "[the notes](") || strings.Contains(got[0], "secret contents") {
+		t.Fatalf("text = %q, want the link preserved and no file bytes", got[0])
+	}
+}
+
+// A queued channel acceptance's turn seals with the exact reply it
+// produced on the fact: TurnFinished delivers that reply — never the
+// room's current tail — to the origin chat its routing names, once.
+func TestTask36QueuedReplySendsExactAnswer(t *testing.T) {
+	app, ch, _, rooms, repo := setup(t)
+	ctx := context.Background()
+	convID := "c_queued"
+	topic, _ := valueobject.NewChatRef("telegram", "topic-1", "7")
+	link, err := newLink(topic, convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Save(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	// A second linked chat proves mirroring does not leak the exact reply
+	// anywhere the routing did not name.
+	other, _ := valueobject.NewChatRef("telegram", "77", "")
+	link2, _ := newLink(other, convID)
+	if err := repo.Save(ctx, link2); err != nil {
+		t.Fatal(err)
+	}
+	// The room's tail already holds a different, newer reply.
+	stale, _ := entity.NewMessage(enum.RoleAssistant, "a newer room reply")
+	rooms.history[convID] = []entity.Message{stale}
+	p, _ := aggregate.BuiltinAccessPolicy(valueobject.ContactPolicyTrusted)
+	rules := p.Rules()
+	src := valueobject.ChatSource{
+		Channel: "telegram",
+		Sender:  "Ana",
+		Actor: &valueobject.ChannelActor{
+			ChatID:     "topic-1",
+			Thread:     "7",
+			Identities: []valueobject.ContactIdentity{senderIdentity()},
+		},
+	}
+	fact := valueobject.TurnFact{Channel: &valueobject.ChannelTurnFact{
+		Source:    src,
+		Access:    rules,
+		Routing:   valueobject.Routing{ReplyToOrigin: true, MirrorFinal: true},
+		ReplyID:   "msg_queued",
+		ReplyText: "the exact queued answer",
+	}}
+	// The external seal of the same turn delivers nothing here.
+	app.TurnFinished(convID, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel}, true, nil, fact)
+	if got := ch.take(); len(got) != 0 {
+		t.Fatalf("external seal sent %q", got)
+	}
+	app.TurnFinished(convID, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel}, false, nil, fact)
+	got := ch.take()
+	if len(got) != 2 {
+		t.Fatalf("sent = %q, want the exact reply to origin and mirror", got)
+	}
+	if got[0] != "topic-1: the exact queued answer" {
+		t.Fatalf("origin reply = %q", got[0])
+	}
+	if got[1] != "77: the exact queued answer" {
+		t.Fatalf("mirror reply = %q", got[1])
+	}
+	// The stale room tail was never the payload.
+	for _, s := range got {
+		if strings.Contains(s, "a newer room reply") {
+			t.Fatalf("room tail leaked into the queued reply: %q", got)
+		}
+	}
+	// Both routing bits off: the reply goes nowhere.
+	quiet := fact
+	quiet.Channel = &valueobject.ChannelTurnFact{Source: src, Access: rules, Routing: valueobject.Routing{}, ReplyID: "msg_q2", ReplyText: "nowhere"}
+	app.TurnFinished(convID, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel}, false, nil, quiet)
+	if got := ch.take(); len(got) != 0 {
+		t.Fatalf("routing-off reply sent %q", got)
+	}
+	// A failed turn reports to the origin chat only — mirrors stay silent.
+	app.TurnFinished(convID, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel}, false,
+		apperror.New(403, "this contact cannot use the room's runtime", nil), fact)
+	got = ch.take()
+	if len(got) != 1 || !strings.HasPrefix(got[0], "topic-1: That did not go through:") {
+		t.Fatalf("failure replies = %q, want one to the origin", got)
+	}
+	// A lost fact publishes nothing.
+	lost := fact
+	lost.FactsLost = true
+	app.TurnFinished(convID, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel}, false, nil, lost)
+	if got := ch.take(); len(got) != 0 {
+		t.Fatalf("lost fact sent %q", got)
 	}
 }

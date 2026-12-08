@@ -14,6 +14,15 @@ const OwnerMarker = "[This message comes from the owner]"
 // chatQuoteRunes bounds the quoted message a reply carries.
 const chatQuoteRunes = 120
 
+// ChannelActor is server-asserted authorization input. It never renders in
+// Head or public DTOs.
+type ChannelActor struct {
+	ChatID     string            `json:"chatId"`
+	Thread     string            `json:"thread,omitempty"`
+	Group      bool              `json:"group,omitempty"`
+	Identities []ContactIdentity `json:"identities"`
+}
+
 // ChatSource is the provenance of a message a linked chat (WhatsApp, Telegram)
 // delivered: which channel, who wrote it in a group, whether the channel
 // recognized the owner, what it replies to, and how many attached files could
@@ -22,6 +31,10 @@ const chatQuoteRunes = 120
 // head a model reads is rendered at request time, never stored.
 type ChatSource struct {
 	Channel string `json:"channel"`
+	// Actor is the verified sender identity a channel asserted for this
+	// line. The channel sets it; it is authorization input for the job,
+	// never display data.
+	Actor *ChannelActor `json:"actor,omitempty"`
 	// Sender is the sender's display name in a group; empty in a private chat.
 	Sender string `json:"sender,omitempty"`
 	// Owner says the channel recognized the owner as the sender.

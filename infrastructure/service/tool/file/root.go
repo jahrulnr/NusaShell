@@ -49,11 +49,15 @@ func placeOf(ctx context.Context, fallback, path string) (string, string, error)
 		return "", "", err
 	}
 	path = expanded
+	confined := service.ConfinedWorkspace(ctx)
 	dir := service.WorkspaceDir(ctx)
-	if dir == "" {
+	if dir == "" && !confined {
 		dir = fallback
 	}
 	if !filepath.IsAbs(path) {
+		if confined && dir == "" {
+			return "", "", errors.New("path is outside this contact's workspace")
+		}
 		return dir, path, nil
 	}
 	clean := filepath.Clean(path)
@@ -63,6 +67,11 @@ func placeOf(ctx context.Context, fallback, path string) (string, string, error)
 			continue
 		}
 		return root, rel, nil
+	}
+	// A confined call never anchors outside the granted roots — the
+	// deepest-existing-folder walk is the unscoped path's privilege.
+	if confined {
+		return "", "", errors.New("path is outside this contact's workspace")
 	}
 	return anchorOf(clean)
 }

@@ -1,0 +1,198 @@
+// Package contact is the WebUI boundary for contacts: the people who may
+// talk to the assistant on a chat channel, the groups it may answer in, what
+// a stranger gets, and the senders recently turned away (ADR-0015).
+package contact
+
+import (
+	"context"
+
+	"github.com/gin-gonic/gin"
+
+	appcontact "github.com/jahrulnr/nusashell/application/contact"
+	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+)
+
+// Service is the contact use case. *appcontact.App satisfies it.
+type Service interface {
+	List(ctx context.Context) ([]appcontact.View, error)
+	Get(ctx context.Context, id string) (appcontact.View, error)
+	Create(ctx context.Context, in appcontact.CreateInput) (appcontact.View, error)
+	Update(ctx context.Context, id string, in appcontact.UpdateInput) (appcontact.View, error)
+	Delete(ctx context.Context, id string) error
+	Merge(ctx context.Context, intoID, fromID string) (appcontact.View, error)
+	Suggestions(ctx context.Context) ([]appcontact.Suggestion, error)
+	Groups(ctx context.Context) ([]appcontact.GroupView, error)
+	SaveGroup(ctx context.Context, in appcontact.GroupView) (appcontact.GroupView, error)
+	DeleteGroup(ctx context.Context, channel, chatID string) error
+	UnknownRule(ctx context.Context, channel string) (string, error)
+	SetUnknownRule(ctx context.Context, channel, rule string) error
+	Requests(ctx context.Context) ([]valueobject.ContactRequest, error)
+	DismissRequests(ctx context.Context, channel, externalID string) error
+	Policies(ctx context.Context) ([]appcontact.PolicyView, error)
+	SavePolicy(ctx context.Context, id string, rules valueobject.AccessRules) (appcontact.PolicyView, error)
+}
+
+// Register mounts the routes under /api. A nil service registers nothing.
+func Register(api *gin.RouterGroup, svc Service) {
+	if svc == nil {
+		return
+	}
+	api.GET("/contacts", func(c *gin.Context) {
+		v, err := svc.List(c.Request.Context())
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, gin.H{"items": v})
+	})
+	api.POST("/contacts", func(c *gin.Context) {
+		var in appcontact.CreateInput
+		if !transport.DecodeJSON(c, &in) {
+			return
+		}
+		v, err := svc.Create(c.Request.Context(), in)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(201, v)
+	})
+	api.GET("/contacts/:id", func(c *gin.Context) {
+		v, err := svc.Get(c.Request.Context(), c.Param("id"))
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, v)
+	})
+	api.PATCH("/contacts/:id", func(c *gin.Context) {
+		var in appcontact.UpdateInput
+		if !transport.DecodeJSON(c, &in) {
+			return
+		}
+		v, err := svc.Update(c.Request.Context(), c.Param("id"), in)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, v)
+	})
+	api.DELETE("/contacts/:id", func(c *gin.Context) {
+		if err := svc.Delete(c.Request.Context(), c.Param("id")); err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.Status(204)
+	})
+	// Merge moves the other contact's identities into this one and removes
+	// the other; this one keeps its name, notes, and policy.
+	api.POST("/contacts/:id/merge", func(c *gin.Context) {
+		var in struct {
+			From string `json:"from"`
+		}
+		if !transport.DecodeJSON(c, &in) {
+			return
+		}
+		v, err := svc.Merge(c.Request.Context(), c.Param("id"), in.From)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, v)
+	})
+	api.GET("/contact-suggestions", func(c *gin.Context) {
+		v, err := svc.Suggestions(c.Request.Context())
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, gin.H{"items": v})
+	})
+	api.GET("/contact-groups", func(c *gin.Context) {
+		v, err := svc.Groups(c.Request.Context())
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, gin.H{"items": v})
+	})
+	// PUT creates or updates the group named by channel and chatId.
+	api.PUT("/contact-groups", func(c *gin.Context) {
+		var in appcontact.GroupView
+		if !transport.DecodeJSON(c, &in) {
+			return
+		}
+		v, err := svc.SaveGroup(c.Request.Context(), in)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, v)
+	})
+	api.DELETE("/contact-groups", func(c *gin.Context) {
+		if err := svc.DeleteGroup(c.Request.Context(), c.Query("channel"), c.Query("chatId")); err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.Status(204)
+	})
+	api.GET("/access-policies", func(c *gin.Context) {
+		v, err := svc.Policies(c.Request.Context())
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, gin.H{"items": v})
+	})
+	// PUT creates or replaces the owner-defined policy named by id;
+	// built-in ids are read-only.
+	api.PUT("/access-policies/:id", func(c *gin.Context) {
+		var rules valueobject.AccessRules
+		if !transport.DecodeJSON(c, &rules) {
+			return
+		}
+		v, err := svc.SavePolicy(c.Request.Context(), c.Param("id"), rules)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, v)
+	})
+	api.GET("/contact-rules/:channel", func(c *gin.Context) {
+		rule, err := svc.UnknownRule(c.Request.Context(), c.Param("channel"))
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, gin.H{"channel": c.Param("channel"), "unknownSender": rule})
+	})
+	api.PUT("/contact-rules/:channel", func(c *gin.Context) {
+		var in struct {
+			UnknownSender string `json:"unknownSender"`
+		}
+		if !transport.DecodeJSON(c, &in) {
+			return
+		}
+		if err := svc.SetUnknownRule(c.Request.Context(), c.Param("channel"), in.UnknownSender); err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, gin.H{"channel": c.Param("channel"), "unknownSender": in.UnknownSender})
+	})
+	api.GET("/contact-requests", func(c *gin.Context) {
+		v, err := svc.Requests(c.Request.Context())
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, gin.H{"items": v})
+	})
+	api.DELETE("/contact-requests", func(c *gin.Context) {
+		if err := svc.DismissRequests(c.Request.Context(), c.Query("channel"), c.Query("externalId")); err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.Status(204)
+	})
+}

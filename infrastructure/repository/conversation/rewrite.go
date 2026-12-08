@@ -214,7 +214,7 @@ func rewriteCut(lines [][]byte, msgID, content string) (cut [][]byte, found bool
 		if lr.Type != lineMessage || lr.Data == nil || lr.Data.ID != msgID {
 			continue
 		}
-		if !entity.EditableMessage(enum.Role(lr.Data.Role), enum.LLMUserType(lr.Data.UserType)) {
+		if !entity.EditableMessage(enum.Role(lr.Data.Role), enum.LLMUserType(lr.Data.UserType), lr.Data.Chat != nil && lr.Data.Chat.Channel != "") {
 			return nil, false, apperror.New(400, "only user messages are editable",
 				fmt.Errorf("message %s has role %s userType %s", msgID, lr.Data.Role, lr.Data.UserType))
 		}

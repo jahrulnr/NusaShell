@@ -1,0 +1,459 @@
+// Package appcontact owns contacts, their identities, access policies and
+// overrides, groups, the unknown-sender rule, and turning a channel's
+// sender into an admission.
+package appcontact
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+)
+
+// App is the contacts and admission use case.
+type App struct {
+	contacts drepo.Contact
+	access   drepo.ContactAccess
+	now      func() time.Time
+	log      *slog.Logger
+	mu       sync.Mutex
+}
+
+// New wires the use case.
+func New(contacts drepo.Contact, access drepo.ContactAccess, log *slog.Logger) *App {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &App{contacts: contacts, access: access, now: time.Now, log: log}
+}
+
+// View is the contact projection.
+type View struct {
+	ID             string                        `json:"id"`
+	Name           string                        `json:"name"`
+	Notes          string                        `json:"notes"`
+	Policy         string                        `json:"policy"`
+	AccessOverride valueobject.AccessOverride    `json:"accessOverride"`
+	Identities     []valueobject.ContactIdentity `json:"identities"`
+	CreatedAt      time.Time                     `json:"createdAt"`
+	UpdatedAt      time.Time                     `json:"updatedAt"`
+}
+
+// GroupView is a contact group projection.
+type GroupView struct {
+	Channel       string    `json:"channel"`
+	ChatID        string    `json:"chatId"`
+	Name          string    `json:"name"`
+	Ceiling       string    `json:"ceiling"`
+	MemberDefault string    `json:"memberDefault"`
+	CreatedAt     time.Time `json:"createdAt"`
+}
+
+// CreateInput is a new contact as the owner submits it.
+type CreateInput struct {
+	Name           string                        `json:"name"`
+	Notes          string                        `json:"notes"`
+	Policy         string                        `json:"policy"`
+	AccessOverride valueobject.AccessOverride    `json:"accessOverride"`
+	Identities     []valueobject.ContactIdentity `json:"identities"`
+}
+
+// UpdateInput patches a contact; a nil field leaves it unchanged. A present
+// accessOverride replaces the whole override — {} clears it.
+type UpdateInput struct {
+	Name           *string                        `json:"name"`
+	Notes          *string                        `json:"notes"`
+	Policy         *string                        `json:"policy"`
+	AccessOverride *valueobject.AccessOverride    `json:"accessOverride"`
+	Identities     *[]valueobject.ContactIdentity `json:"identities"`
+}
+
+// Suggestion is a possible duplicate-contact group; it never merges by itself.
+type Suggestion struct {
+	Contacts []View `json:"contacts"`
+	Reason   string `json:"reason"`
+}
+
+// ResolveInput is the sender shape a channel asserts for one message.
+type ResolveInput struct {
+	Channel    string
+	Sender     []valueobject.ContactIdentity
+	ChatID     string
+	Group      bool
+	SenderName string
+}
+
+func view(c *aggregate.Contact) View {
+	ids := c.Identities()
+	if ids == nil {
+		ids = []valueobject.ContactIdentity{}
+	}
+	return View{ID: c.ID(), Name: c.Name(), Notes: c.Notes(), Policy: c.Policy().String(), AccessOverride: c.AccessOverride(), Identities: ids, CreatedAt: c.CreatedAt(), UpdatedAt: c.UpdatedAt()}
+}
+
+func groupView(g *aggregate.ContactGroup) GroupView {
+	return GroupView{Channel: g.Channel(), ChatID: g.ChatID(), Name: g.Name(), Ceiling: string(g.Ceiling()), MemberDefault: string(g.MemberDefault()), CreatedAt: g.CreatedAt()}
+}
+
+func bad(err error) error {
+	if err == nil {
+		return nil
+	}
+	return apperror.New(400, err.Error(), err)
+}
+
+func cleanIDs(ids []valueobject.ContactIdentity) ([]valueobject.ContactIdentity, error) {
+	out := make([]valueobject.ContactIdentity, 0, len(ids))
+	for _, x := range ids {
+		v, err := valueobject.NewContactIdentity(x.Channel, x.ExternalID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// List answers contacts by name.
+func (a *App) List(ctx context.Context) ([]View, error) {
+	cs, err := a.contacts.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]View, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, view(c))
+	}
+	return out, nil
+}
+
+// Get answers one contact.
+func (a *App) Get(ctx context.Context, id string) (View, error) {
+	c, err := a.contacts.Get(ctx, id)
+	if err != nil {
+		return View{}, err
+	}
+	return view(c), nil
+}
+
+func (a *App) dismiss(ctx context.Context, ids []valueobject.ContactIdentity) {
+	for _, id := range ids {
+		if err := a.access.DeleteRequests(ctx, id.Channel, id.ExternalID); err != nil {
+			a.log.Warn("could not dismiss a contact request", "channel", id.Channel, "externalId", id.ExternalID, "error", err)
+		}
+	}
+}
+
+// Create adds a contact and dismisses requests for its identities.
+func (a *App) Create(ctx context.Context, in CreateInput) (View, error) {
+	ids, err := cleanIDs(in.Identities)
+	if err != nil {
+		return View{}, bad(err)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p, err := a.policyID(ctx, in.Policy)
+	if err != nil {
+		return View{}, err
+	}
+	c, err := aggregate.NewContact("", in.Name, p, ids, a.now())
+	if err != nil {
+		return View{}, bad(err)
+	}
+	if err := c.SetAccess(p, in.AccessOverride, a.now()); err != nil {
+		return View{}, bad(err)
+	}
+	if err := c.SetNotes(in.Notes, a.now()); err != nil {
+		return View{}, bad(err)
+	}
+	if err := a.contacts.Create(ctx, c); err != nil {
+		return View{}, err
+	}
+	a.dismiss(ctx, c.Identities())
+	return view(c), nil
+}
+
+// Update patches one contact.
+func (a *App) Update(ctx context.Context, id string, in UpdateInput) (View, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c, err := a.contacts.Get(ctx, id)
+	if err != nil {
+		return View{}, err
+	}
+	now := a.now()
+	if in.Name != nil {
+		if err := c.Rename(*in.Name, now); err != nil {
+			return View{}, bad(err)
+		}
+	}
+	if in.Notes != nil {
+		if err := c.SetNotes(*in.Notes, now); err != nil {
+			return View{}, bad(err)
+		}
+	}
+	policy := c.Policy()
+	if in.Policy != nil {
+		p, err := a.policyID(ctx, *in.Policy)
+		if err != nil {
+			return View{}, err
+		}
+		policy = p
+	}
+	override := c.AccessOverride()
+	if in.AccessOverride != nil {
+		override = *in.AccessOverride
+	}
+	if in.Policy != nil || in.AccessOverride != nil {
+		if err := c.SetAccess(policy, override, now); err != nil {
+			return View{}, bad(err)
+		}
+	}
+	if in.Identities != nil {
+		ids, err := cleanIDs(*in.Identities)
+		if err != nil {
+			return View{}, bad(err)
+		}
+		for _, old := range c.Identities() {
+			c.RemoveIdentity(old, now)
+		}
+		c.AddIdentities(now, ids...)
+	}
+	if err := a.contacts.Save(ctx, c); err != nil {
+		return View{}, err
+	}
+	a.dismiss(ctx, c.Identities())
+	return view(c), nil
+}
+
+// Delete removes a non-owner contact.
+func (a *App) Delete(ctx context.Context, id string) error {
+	c, err := a.contacts.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if c.Owner() {
+		return apperror.NewCoded(apperror.StatusConflict, "owner_contact", "the owner contact cannot be deleted", nil)
+	}
+	return a.contacts.Delete(ctx, id)
+}
+
+// Merge moves one contact's identities into another and deletes the source.
+func (a *App) Merge(ctx context.Context, intoID, fromID string) (View, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	into, err := a.contacts.Get(ctx, intoID)
+	if err != nil {
+		return View{}, err
+	}
+	from, err := a.contacts.Get(ctx, fromID)
+	if err != nil {
+		return View{}, err
+	}
+	if err := into.Absorb(from, a.now()); err != nil {
+		return View{}, bad(err)
+	}
+	if err := a.contacts.Merge(ctx, into, fromID); err != nil {
+		return View{}, err
+	}
+	a.dismiss(ctx, into.Identities())
+	return view(into), nil
+}
+
+// Suggestions groups likely duplicate contacts by normalized name.
+func (a *App) Suggestions(ctx context.Context) ([]Suggestion, error) {
+	cs, err := a.contacts.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	groups := map[string][]View{}
+	for _, c := range cs {
+		key := strings.ToLower(strings.Join(strings.Fields(c.Name()), " "))
+		groups[key] = append(groups[key], view(c))
+	}
+	out := []Suggestion{}
+	for _, vs := range groups {
+		if len(vs) >= 2 {
+			out = append(out, Suggestion{Contacts: vs, Reason: "same_name"})
+		}
+	}
+	slices.SortFunc(out, func(a, b Suggestion) int { return strings.Compare(a.Contacts[0].ID, b.Contacts[0].ID) })
+	return out, nil
+}
+
+// Groups answers every contact group.
+func (a *App) Groups(ctx context.Context) ([]GroupView, error) {
+	gs, err := a.access.Groups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]GroupView, 0, len(gs))
+	for _, g := range gs {
+		out = append(out, groupView(g))
+	}
+	return out, nil
+}
+
+// SaveGroup creates or updates a contact group.
+func (a *App) SaveGroup(ctx context.Context, in GroupView) (GroupView, error) {
+	ceiling, err := a.policyID(ctx, in.Ceiling)
+	if err != nil {
+		return GroupView{}, err
+	}
+	r, ok := enum.ParseUnknownSenderRule(in.MemberDefault)
+	if !ok {
+		return GroupView{}, apperror.New(400, "unknown contact group member default", nil)
+	}
+	created := a.now()
+	if old, err := a.access.Group(ctx, in.Channel, in.ChatID); err == nil {
+		created = old.CreatedAt()
+	}
+	g, err := aggregate.NewContactGroup(in.Channel, in.ChatID, in.Name, ceiling, r, created)
+	if err != nil {
+		return GroupView{}, bad(err)
+	}
+	if err := a.access.SaveGroup(ctx, g); err != nil {
+		return GroupView{}, err
+	}
+	return groupView(g), nil
+}
+
+// DeleteGroup removes a contact group.
+func (a *App) DeleteGroup(ctx context.Context, channel, chatID string) error {
+	return a.access.DeleteGroup(ctx, channel, chatID)
+}
+
+// UnknownRule answers a channel's unknown-sender rule.
+func (a *App) UnknownRule(ctx context.Context, channel string) (string, error) {
+	r, err := a.access.UnknownRule(ctx, channel)
+	return string(r), err
+}
+
+// SetUnknownRule changes a channel's unknown-sender rule.
+func (a *App) SetUnknownRule(ctx context.Context, channel, rule string) error {
+	r, ok := enum.ParseUnknownSenderRule(rule)
+	if !ok {
+		return apperror.New(400, "unknown sender rule", nil)
+	}
+	return a.access.SetUnknownRule(ctx, channel, r)
+}
+
+// Requests answers senders recently turned away.
+func (a *App) Requests(ctx context.Context) ([]valueobject.ContactRequest, error) {
+	return a.access.Requests(ctx)
+}
+
+// DismissRequests forgets requests for one sender identity.
+func (a *App) DismissRequests(ctx context.Context, channel, externalID string) error {
+	return a.access.DeleteRequests(ctx, channel, externalID)
+}
+
+// Resolve turns the channel's sender identities into an admission, linking
+// every asserted identity to the one contact they name.
+// Resolve turns a channel sender into an admission.
+func (a *App) Resolve(ctx context.Context, in ResolveInput) (aggregate.Admission, error) {
+	ids := make([]valueobject.ContactIdentity, 0, len(in.Sender))
+	for _, x := range in.Sender {
+		if x.Channel != "" && x.ExternalID != "" {
+			ids = append(ids, x)
+		}
+	}
+	if len(ids) == 0 {
+		return aggregate.Admission{Reason: aggregate.RefuseUnknown}, nil
+	}
+	a.mu.Lock()
+	var c *aggregate.Contact
+	found, err := a.contacts.FindByIdentities(ctx, ids)
+	if err != nil {
+		a.mu.Unlock()
+		return aggregate.Admission{}, err
+	}
+	if len(found) > 1 {
+		a.mu.Unlock()
+		list := make([]string, 0, len(found))
+		for _, x := range found {
+			list = append(list, x.ID())
+		}
+		a.log.Warn("sender identities name more than one contact", "channel", in.Channel, "identities", ids, "contacts", list)
+		return aggregate.Admission{Reason: aggregate.RefuseAmbiguous}, nil
+	}
+	if len(found) == 1 {
+		c = found[0]
+		if added := c.AddIdentities(a.now(), ids...); len(added) > 0 {
+			if err := a.contacts.Save(ctx, c); err != nil {
+				a.log.Warn("could not link a sender identity", "contact", c.ID(), "error", err)
+			}
+		}
+	}
+	a.mu.Unlock()
+	var group *aggregate.ContactGroup
+	if in.Group {
+		g, err := a.access.Group(ctx, in.Channel, in.ChatID)
+		if err != nil && apperror.As(err).StatusCode() != 404 {
+			return aggregate.Admission{}, err
+		}
+		if err == nil {
+			group = g
+		}
+	}
+	rule, err := a.access.UnknownRule(ctx, in.Channel)
+	if err != nil {
+		return aggregate.Admission{}, err
+	}
+	adm := aggregate.AdmitSender(c, in.Group, group, rule)
+	if adm.Admit {
+		access, err := a.effectiveAccess(ctx, c, group)
+		if err != nil {
+			return aggregate.Admission{}, err
+		}
+		adm.Access = access
+	}
+	if !adm.Admit && (adm.Reason == aggregate.RefuseUnknown || adm.Reason == aggregate.RefuseGroupNotAdded) {
+		now := a.now()
+		chat := ""
+		if in.Group {
+			chat = in.ChatID
+		}
+		err := a.access.RecordRequest(ctx, valueobject.ContactRequest{Channel: in.Channel, ExternalID: ids[0].ExternalID, ChatID: chat,
+			Name: in.SenderName, Group: in.Group, FirstAt: now, LastAt: now, Count: 1})
+		if err != nil {
+			a.log.Warn("could not record a contact request", "channel", in.Channel, "externalId", ids[0].ExternalID, "error", err)
+		}
+	}
+	return adm, nil
+}
+
+// effectiveAccess resolves an admitted sender's grant set: the guest
+// policy for a sender with no contact, else the contact's policy with its
+// overrides applied. In a group the ceiling intersects the result — a
+// group only narrows, and no override exempts a member from it. A policy
+// that cannot be resolved is an error; the caller refuses the message.
+func (a *App) effectiveAccess(ctx context.Context, c *aggregate.Contact, group *aggregate.ContactGroup) (valueobject.AccessRules, error) {
+	id := valueobject.ContactPolicyGuest
+	var override valueobject.AccessOverride
+	if c != nil {
+		id = c.Policy()
+		override = c.AccessOverride()
+	}
+	p, err := a.policy(ctx, id)
+	if err != nil {
+		return valueobject.AccessRules{}, err
+	}
+	rules := override.Apply(p.Rules())
+	if group != nil {
+		ceiling, err := a.policy(ctx, group.Ceiling())
+		if err != nil {
+			return valueobject.AccessRules{}, err
+		}
+		rules = rules.Intersect(ceiling.Rules())
+	}
+	return rules, nil
+}

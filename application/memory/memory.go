@@ -170,6 +170,9 @@ type place struct {
 }
 
 func (a *App) place(ctx context.Context, convID string) (place, error) {
+	if access, scoped := dservice.ContactAccessFrom(ctx); scoped && !access.AllowsOwnerMemory() {
+		return place{}, apperror.NewCoded(403, "memory_scope", "owner memory is not available to this contact", nil)
+	}
 	if convID == "" {
 		return place{}, apperror.New(400, "memory needs the thread it serves", nil)
 	}

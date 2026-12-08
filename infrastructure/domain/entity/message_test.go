@@ -203,12 +203,15 @@ func TestEditableMessageOwnerInputOnly(t *testing.T) {
 		{enum.LLMUserTypeRelay, false},
 		{enum.LLMUserTypeHarness, false},
 	} {
-		if got := EditableMessage(enum.RoleUser, tc.userType); got != tc.want {
+		if got := EditableMessage(enum.RoleUser, tc.userType, false); got != tc.want {
 			t.Fatalf("EditableMessage(user, %q) = %v, want %v", tc.userType, got, tc.want)
 		}
 	}
-	if EditableMessage(enum.RoleAssistant, "") {
+	if EditableMessage(enum.RoleAssistant, "", false) {
 		t.Fatal("an assistant line is never editable")
+	}
+	if EditableMessage(enum.RoleUser, enum.LLMUserTypeOrigin, true) {
+		t.Fatal("a verified channel contact's line is never the owner's to edit")
 	}
 }
 

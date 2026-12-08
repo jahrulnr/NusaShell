@@ -16,10 +16,12 @@ import (
 	domain "github.com/jahrulnr/nusashell/infrastructure/domain/migration"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoapprovalrule "github.com/jahrulnr/nusashell/infrastructure/repository/approvalrule"
 	repoautomation "github.com/jahrulnr/nusashell/infrastructure/repository/automation"
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
 	repochatindex "github.com/jahrulnr/nusashell/infrastructure/repository/chatindex"
+	repocontact "github.com/jahrulnr/nusashell/infrastructure/repository/contact"
 )
 
 func sha256Of(data []byte) string {
@@ -122,11 +124,22 @@ func (r *Repository) importSetting(ctx context.Context, record domain.SettingRec
 	switch record.Key {
 	case "channel.whatsapp.settings", "channel.telegram.settings":
 		channelName := strings.TrimSuffix(strings.TrimPrefix(record.Key, "channel."), ".settings")
-		var probe map[string]any
-		if err := json.Unmarshal([]byte(record.Value), &probe); err != nil {
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(record.Value), &doc); err != nil {
 			return fmt.Errorf("%w: malformed channel document", errItemFailure)
 		}
-		return repochannel.New(r.db).Put(ctx, channelName, json.RawMessage(record.Value))
+		keys := channelPeopleKeys[channelName]
+		if err := r.importChannelPeople(ctx, channelName, keys, doc); err != nil {
+			return err
+		}
+		delete(doc, keys.owner)
+		delete(doc, keys.people)
+		delete(doc, keys.groups)
+		clean, err := json.Marshal(doc)
+		if err != nil {
+			return err
+		}
+		return repochannel.New(r.db).Put(ctx, channelName, clean)
 	case "channel.telegram.token":
 		if err := r.secrets.Set(ctx, drepo.ChannelSecretKey("telegram", "token"), record.Value); err != nil {
 			return err
@@ -156,6 +169,132 @@ func (r *Repository) importSetting(ctx context.Context, record domain.SettingRec
 		return r.agents.ImportDefaults(ctx, targetAgent, valid)
 	}
 	return errSettingExcluded
+}
+
+// channelPeopleKeys name where a source channel document kept who may
+// talk: the owner's id, the allowed people ("*" for everyone), and the
+// allowed groups. Contacts hold them in the target (ADR-0015).
+var channelPeopleKeys = map[string]struct{ owner, people, groups string }{
+	"whatsapp": {"ownerNumber", "allowedNumbers", "allowedGroups"},
+	"telegram": {"ownerUserId", "allowedUserIds", "allowedGroupIds"},
+}
+
+// importChannelPeople carries a source document's owner id and allowlists
+// into contacts, the way migration 0028_contacts.sql carried them forward
+// for an installation that kept them: the owner id joins the owner contact,
+// each allowed person becomes a trusted contact, "*" becomes the guest rule
+// for strangers, and each allowed group admits its members as guests. Who
+// is already a contact, and a group already kept, stay as they are. It is a
+// phase of its own because a NusaMation source still has the old shape after
+// the schema migration has run.
+func (r *Repository) importChannelPeople(ctx context.Context, channel string, keys struct{ owner, people, groups string }, doc map[string]json.RawMessage) error {
+	contacts := repocontact.New(r.db)
+	now := time.Now().UTC()
+	identity := func(raw string) (valueobject.ContactIdentity, bool) {
+		raw = strings.TrimSpace(raw)
+		if channel == "whatsapp" {
+			raw = strings.Map(func(c rune) rune {
+				if c >= '0' && c <= '9' {
+					return c
+				}
+				return -1
+			}, raw)
+			if raw != "" {
+				raw += "@s.whatsapp.net"
+			}
+		}
+		id, err := valueobject.NewContactIdentity(channel, raw)
+		return id, err == nil
+	}
+	held := func(id valueobject.ContactIdentity) (bool, error) {
+		found, err := contacts.FindByIdentities(ctx, []valueobject.ContactIdentity{id})
+		return len(found) > 0, err
+	}
+	var owner string
+	_ = json.Unmarshal(doc[keys.owner], &owner)
+	if id, ok := identity(owner); ok {
+		taken, err := held(id)
+		if err != nil {
+			return err
+		}
+		if !taken {
+			all, err := contacts.List(ctx)
+			if err != nil {
+				return err
+			}
+			var existing *aggregate.Contact
+			for _, c := range all {
+				if c.Owner() {
+					existing = c
+				}
+			}
+			if existing != nil {
+				existing.AddIdentities(now, id)
+				err = contacts.Save(ctx, existing)
+			} else {
+				var c *aggregate.Contact
+				if c, err = aggregate.NewContact("", "Owner", valueobject.ContactPolicyOwner, []valueobject.ContactIdentity{id}, now); err == nil {
+					err = contacts.Create(ctx, c)
+				}
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	var people []string
+	_ = json.Unmarshal(doc[keys.people], &people)
+	for _, raw := range people {
+		if strings.TrimSpace(raw) == "*" {
+			if err := contacts.SetUnknownRule(ctx, channel, enum.UnknownSenderGuest); err != nil {
+				return err
+			}
+			continue
+		}
+		id, ok := identity(raw)
+		if !ok {
+			continue
+		}
+		taken, err := held(id)
+		if err != nil {
+			return err
+		}
+		if taken {
+			continue
+		}
+		name := id.ExternalID
+		if channel == "whatsapp" {
+			name = "+" + strings.TrimSuffix(name, "@s.whatsapp.net")
+		}
+		c, err := aggregate.NewContact("", name, valueobject.ContactPolicyTrusted, []valueobject.ContactIdentity{id}, now)
+		if err != nil {
+			return err
+		}
+		if err := contacts.Create(ctx, c); err != nil {
+			return err
+		}
+	}
+	var groups []string
+	_ = json.Unmarshal(doc[keys.groups], &groups)
+	for _, chatID := range groups {
+		chatID = strings.TrimSpace(chatID)
+		if chatID == "" {
+			continue
+		}
+		if _, err := contacts.Group(ctx, channel, chatID); err == nil {
+			continue
+		} else if apperror.As(err).StatusCode() != apperror.StatusNotFound {
+			return err
+		}
+		g, err := aggregate.NewContactGroup(channel, chatID, "", valueobject.ContactPolicyTrusted, enum.UnknownSenderGuest, now)
+		if err != nil {
+			continue
+		}
+		if err := contacts.SaveGroup(ctx, g); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // settingDigestByID recomputes a setting object's digest from target state

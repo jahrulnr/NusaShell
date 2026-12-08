@@ -25,6 +25,9 @@ type SendResult struct {
 	Queued bool
 	// InputID is the durable acceptance's id when one was committed.
 	InputID string
+	// ChannelReply is the channel turn's exact assistant reply — set only
+	// when the job's result is ready; internal, never a wire frame.
+	ChannelReply *valueobject.ChannelTurnFact `json:"-"`
 }
 
 // Send delivers one user turn and returns the conversation id it landed
@@ -141,6 +144,7 @@ func (app *ConversationApp) Send(
 	case err := <-res:
 		result.UserMessagePersisted = receipt.UserMessagePersisted()
 		result.Queued = j.Deferred
+		result.ChannelReply = j.ChannelReply
 		return result, err
 	case <-ctx.Done():
 		// A queued send has not appended its user line — return now so

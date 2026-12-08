@@ -4,10 +4,14 @@
 //
 // Segment kinds: text | reasoning | tool | steer | user | approval | plan | elicitation | resync.
 
-// STEER_INPUT is the DTO field a steered input's user message carries: the
-// inputId of the turn.steer command that wrote it (the contract the backend
-// settled on). One constant, so a different final name is a one-line change.
+// STEER_INPUT is the DTO field a user message carries when a client request
+// submitted it: the inputId of the turn.steer command that wrote it, or the
+// durable acceptance id an ordinary send carries. It is the join key between a
+// reloaded history line and the live steering bubble the journal replays — it
+// is NOT a claim that the line was steered. STEER is that claim, and only the
+// server writes it.
 export const STEER_INPUT = 'inputId';
+export const STEER = 'steer';
 
 // turnSeconds is how long a live turn has run on the server's clock: null until the
 // server has said when it started (turn.opened), because a tab never invents a start.
@@ -673,7 +677,11 @@ export function historyItems(messages, cwd = '') {
         // calm row and is never read from the message text.
         id: m.id, kind: m.bindingFallback ? 'fallback' : isPrompt(m) ? 'user' : m.userType === 'compaction' ? 'compaction' : m.userType === 'event' && m.event ? 'event' : 'note', msg: m,
         fallback: m.bindingFallback,
+        // The join key to the live bubble, and the server's own word on
+        // whether this line arrived as mid-turn steering. Every durable
+        // acceptance carries an inputId, so the id alone says nothing.
         steerInput: m[STEER_INPUT] || '',
+        steer: m[STEER] === true,
         // Who the line came from is the server's to say — another thread, a
         // system event, the lead's brief, a linked chat — never something the
         // transcript guesses from the text: the header reads these records,

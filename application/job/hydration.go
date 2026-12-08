@@ -54,9 +54,25 @@ func (d Deps) appendToolContexts(ctx context.Context, convID string, conv *aggre
 		}
 	}
 
+	// A schema the turn's contact access denies never renders context:
+	// its name joins the skip set before the one-shot cadence can probe
+	// or build anything for it.
+	skip := map[string]bool{}
+	for _, schema := range driver.ToolSchemas() {
+		if !restrictedToolAllowed(ctx, schema) {
+			skip[schema.Name()] = true
+		}
+	}
 	// The one-shot slots this binding already filled. The record's own
 	// input is the evidence, so a rebind voids the slot.
 	oneshot := oneShotNames(driver)
+	allowed := oneshot[:0]
+	for _, name := range oneshot {
+		if !skip[name] {
+			allowed = append(allowed, name)
+		}
+	}
+	oneshot = allowed
 	filled := map[string]bool{}
 	for _, name := range oneshot {
 		if input, ok := newest[name]; ok && citesWorkspace(input, root, dservice.ExtraFolders(ctx)) {
@@ -70,7 +86,6 @@ func (d Deps) appendToolContexts(ctx context.Context, convID string, conv *aggre
 	// uses, and the room remembers the refusal for that root, so the step
 	// pays neither a probe nor a build for a map it must not show.
 	gated := len(oneshot) > len(filled) && !d.hydrateGate(ctx, conv, driver, root)
-	skip := map[string]bool{}
 	for _, name := range oneshot {
 		if gated || filled[name] {
 			skip[name] = true

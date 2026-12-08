@@ -100,3 +100,47 @@ func (s *Store) Purge(ctx context.Context) error {
 	}
 	return os.MkdirAll(s.root, 0o700)
 }
+
+// DeleteConversation removes every pick file whose record names the
+// conversation and returns the removed picks. A file that does not decode
+// or belongs to another conversation is left alone; a removal failure is
+// reported with the picks already removed.
+func (s *Store) DeleteConversation(ctx context.Context, conversationID string) ([]valueobject.Pick, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(s.root)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var removed []valueobject.Pick
+	var firstErr error
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(s.root, e.Name()))
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		var r record
+		if err := json.Unmarshal(raw, &r); err != nil || r.ConversationID != conversationID {
+			continue
+		}
+		p := valueobject.Pick{ID: r.ID, ConversationID: r.ConversationID, Marker: r.Marker, Upload: r.Upload, Descriptor: r.Descriptor}
+		if err := os.Remove(filepath.Join(s.root, e.Name())); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		removed = append(removed, p)
+	}
+	return removed, firstErr
+}

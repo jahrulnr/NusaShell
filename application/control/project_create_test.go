@@ -25,7 +25,7 @@ func (f *fakeProjectCreator) Create(_ context.Context, name string, folders []st
 func newCreateProjectApp(t *testing.T, creator ProjectCreator) *App {
 	t.Helper()
 	_, rooms, turns := setup(t)
-	return New(context.Background(), rooms, turns, &fakeQueue{}, &fakeSteers{}, nil, fakeProjects{}, creator, nil, nil, nil, nil, nil)
+	return New(context.Background(), rooms, turns, nil, &fakeQueue{}, &fakeSteers{}, nil, fakeProjects{}, creator, nil, nil, nil, nil, nil)
 }
 
 // Creation is a delegate, not a second project validator: the arguments reach

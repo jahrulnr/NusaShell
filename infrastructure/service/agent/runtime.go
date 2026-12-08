@@ -167,6 +167,10 @@ type session struct {
 	// tools keys the MCP servers the session was opened with; a change
 	// reopens the session.
 	tools string
+	// alwaysAsk marks a contact-scoped session: it never resumes the
+	// owner's, the turn's fs and terminal requests pass the contact's
+	// access rules, and its options cannot change mid-turn.
+	alwaysAsk bool
 	// profileSeen is the owner profile record this session last read.
 	profileSeen string
 	// personaSeen is the room persona this session last read; "" = none, so
@@ -430,7 +434,7 @@ type opened struct{ fresh, recovered bool }
 
 // ensureSession returns the conversation's session inside p, restoring the
 // stored one when the agent can, else opening a fresh one.
-func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Conversation, cwd string, extra []string, servers []dservice.MCPServer, instructionOverride string) (s *session, how opened, err error) {
+func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Conversation, cwd string, extra []string, servers []dservice.MCPServer, instructionOverride string, alwaysAsk bool) (s *session, how opened, err error) {
 	client := p.client
 	// The project's other folders go to every agent that takes them; an
 	// agent that does not is told about them in the session's instructions.
@@ -471,8 +475,11 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 	// Agents that take a system prompt get NusaShell's guidance appended
 	// to their own once per session, with the folders the room works in;
 	// the others get the same text ahead of their first input.
-	instructions := prompt.SystemPrompt("agent-session") + workspaceNote(cwd, listed) + builtinSkillsNote(r.opts.BuiltinSkillsDir)
-	if conv.Resident() {
+	instructions := prompt.SystemPrompt("agent-session") + workspaceNote(cwd, listed)
+	if !alwaysAsk {
+		instructions += builtinSkillsNote(r.opts.BuiltinSkillsDir)
+	}
+	if conv.Resident() && !alwaysAsk {
 		// The resident assistant's role rides the same standing
 		// instructions; the flag never changes for a room, so a reused
 		// session already carries it.
@@ -483,21 +490,21 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 	}
 	replaced := false
 	r.mu.Lock()
-	if s := r.sessions[conv.ID()]; s != nil {
-		if s.proc == p && s.acpID == conv.AgentSession() && slices.Equal(s.folders, folders) && s.tools == tools && s.instructions == instructions {
+	if old := r.sessions[conv.ID()]; old != nil {
+		if !alwaysAsk && !old.alwaysAsk && old.proc == p && old.acpID == conv.AgentSession() && slices.Equal(old.folders, folders) && old.tools == tools && old.instructions == instructions {
 			r.mu.Unlock()
-			return s, opened{}, nil
+			return old, opened{}, nil
 		}
 		// The room's folders changed (its project was edited or it moved
-		// project), its tool servers did, or a one-off task replaced the
-		// standing instructions: restore the same session under the new
-		// setup below. A room that forgot its session (a history rewrite)
-		// opens a new one.
+		// project), its tool servers did, a one-off task replaced the
+		// standing instructions, or a contact turn needs its own session:
+		// detach the old one from both live maps below. A room that forgot
+		// its session (a history rewrite) opens a new one.
 		replaced = true
 		delete(r.sessions, conv.ID())
-		s.proc.mu.Lock()
-		delete(s.proc.sessions, s.acpID)
-		s.proc.mu.Unlock()
+		old.proc.mu.Lock()
+		delete(old.proc.sessions, old.acpID)
+		old.proc.mu.Unlock()
 	}
 	r.mu.Unlock()
 
@@ -507,7 +514,12 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 		system = &acp.SystemPrompt{Mode: "append", Content: []acp.ContentBlock{{Type: "text", Text: instructions}}}
 	}
 	var state acp.SessionState
-	stored := conv.AgentSession()
+	stored := ""
+	if !alwaysAsk {
+		// A contact turn never resumes the owner's session: it opens fresh
+		// so nothing the owner said or allowed reaches it.
+		stored = conv.AgentSession()
+	}
 	restored := false
 	if stored != "" {
 		switch {
@@ -552,6 +564,11 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 		}
 	}
 
+	if alwaysAsk && state.SessionID == conv.AgentSession() {
+		// The agent answered a contact turn with the owner's own session
+		// id: whatever it resumes would carry the owner's context.
+		return nil, opened{}, apperror.NewCoded(502, "agent_contact_session", "the agent reused the owner's session for a contact turn", nil)
+	}
 	// The response is the newest wire position: it stamps the seqs of the
 	// state it carries so the pre-response updates replayed from early
 	// below lose to it. A field the response did not carry stays at zero,
@@ -564,7 +581,7 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 		modesSeq = state.WireSeq
 	}
 	catalogModels, catalogCurrent, catalogModelsKnown := sessionCatalogModels(&state)
-	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, folders: folders, tools: tools, configs: state.ConfigOptions, modes: state.Modes,
+	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, folders: folders, tools: tools, alwaysAsk: alwaysAsk, configs: state.ConfigOptions, modes: state.Modes,
 		configSeq: configSeq, modesSeq: modesSeq, catalogModels: catalogModels, catalogModelsKnown: catalogModelsKnown, catalogCurrent: catalogCurrent,
 		instructions: instructions, warned: map[string]bool{}, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced)}}
 	p.mu.Lock()
@@ -653,11 +670,18 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 	}
 	end := p.begin()
 	defer end()
-	s, how, err := r.ensureSession(ctx, p, in.Conversation, in.Workspace, in.ExtraFolders, in.MCPServers, in.Instructions)
+	s, how, err := r.ensureSession(ctx, p, in.Conversation, in.Workspace, in.ExtraFolders, in.MCPServers, in.Instructions, in.AlwaysAsk)
 	if err != nil {
 		return err
 	}
-	in.Conversation.SetAgentSession(s.acpID)
+	if !in.AlwaysAsk {
+		in.Conversation.SetAgentSession(s.acpID)
+	} else {
+		// The contact's session is this turn's alone: it is released when
+		// the turn ends so the owner's stored handle — untouched above —
+		// is what the next owner turn resumes.
+		defer r.Release(context.WithoutCancel(ctx), in.Conversation.ID())
+	}
 	if how.recovered && onEvent != nil {
 		onEvent(event.NewNoticeEvent(enum.NoticeInfo, "Session recovered",
 			"The agent could not restore this thread's earlier session, so it started a new one and was given a recap of the thread."))
@@ -665,122 +689,132 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 	if err := r.selectModel(ctx, s, in.Model); err != nil {
 		return err
 	}
-	// An explicit turn model has already been applied; a session-option
-	// default must not switch it back before the prompt. Without an explicit
-	// model, the model option still goes first to materialize its dependents.
-	s.mu.Lock()
-	modelOptID, _, _ := modelOption(s.configs)
-	s.mu.Unlock()
-	picks := make(valueobject.ConfigSelections, 0, len(in.Options))
-	if in.Model == "" {
+	if in.AlwaysAsk {
+		// A contact turn replays no stored option picks — an opaque bypass
+		// config included — and the session must prove its always-ask
+		// mode before anything is dispatched. Failure ends the turn here,
+		// before a sink or a prompt exists.
+		if err := r.requireAlwaysAsk(ctx, s); err != nil {
+			return err
+		}
+	} else {
+		// An explicit turn model has already been applied; a session-option
+		// default must not switch it back before the prompt. Without an explicit
+		// model, the model option still goes first to materialize its dependents.
+		s.mu.Lock()
+		modelOptID, _, _ := modelOption(s.configs)
+		s.mu.Unlock()
+		picks := make(valueobject.ConfigSelections, 0, len(in.Options))
+		if in.Model == "" {
+			for _, pick := range in.Options {
+				if pick.ID == "model" || pick.ID == modelOptID {
+					picks = append(picks, pick)
+				}
+			}
+		}
 		for _, pick := range in.Options {
-			if pick.ID == "model" || pick.ID == modelOptID {
+			if pick.ID != "model" && pick.ID != modelOptID {
 				picks = append(picks, pick)
 			}
 		}
-	}
-	for _, pick := range in.Options {
-		if pick.ID != "model" && pick.ID != modelOptID {
-			picks = append(picks, pick)
-		}
-	}
-	// Applying a pick can materialize the options another pick waits for
-	// (the effort a model pick publishes, for one): re-read the offered
-	// list after every SetConfig — applyOption already reads the fresh
-	// configs — and retry what was deferred, bounded and stopping when a
-	// round makes no progress. Picks already at their value recheck too:
-	// a later set may have reset them. What stays unoffered is deferred,
-	// never counted as applied.
-	pending := picks
-	// verdict is the last thing the rounds did with each pick. The journal
-	// below reads it: a pick that applied in any round is named nowhere.
-	verdict := make(map[string]pickVerdict, len(picks))
-	for round := 0; round < applyOptionMaxRounds && len(pending) > 0; round++ {
-		next := make(valueobject.ConfigSelections, 0, len(pending))
-		progressed := false
-		for _, pick := range pending {
-			outcome, err := r.applyOption(ctx, s, pick.ID, pick.Value)
-			switch {
-			case err != nil:
-				// The room's stored picks are applied before every turn. One
-				// the agent's options no longer list is stale — the agent
-				// narrowed its choices since — so the turn runs on the
-				// session's current value instead of failing on a record
-				// nothing here can fix.
-				if errors.Is(err, errOptionValueNotOffered) {
-					verdict[pick.ID] = pickValueNotOffered
-					continue
-				}
-				if errors.Is(err, errOptionRefused) {
-					// The setting failed, not the prompt. Drop the stored pick so
-					// later turns do not fail the same way, tell the owner, and
-					// continue on the session's current value.
-					_ = in.Conversation.SetAgentOption(pick.ID, "")
-					if onEvent != nil {
-						onEvent(event.NewNoticeEvent(enum.NoticeWarning, "Option not applied",
-							fmt.Sprintf("the agent refused `%s`; it was not applied", pick.ID)))
+		// Applying a pick can materialize the options another pick waits for
+		// (the effort a model pick publishes, for one): re-read the offered
+		// list after every SetConfig — applyOption already reads the fresh
+		// configs — and retry what was deferred, bounded and stopping when a
+		// round makes no progress. Picks already at their value recheck too:
+		// a later set may have reset them. What stays unoffered is deferred,
+		// never counted as applied.
+		pending := picks
+		// verdict is the last thing the rounds did with each pick. The journal
+		// below reads it: a pick that applied in any round is named nowhere.
+		verdict := make(map[string]pickVerdict, len(picks))
+		for round := 0; round < applyOptionMaxRounds && len(pending) > 0; round++ {
+			next := make(valueobject.ConfigSelections, 0, len(pending))
+			progressed := false
+			for _, pick := range pending {
+				outcome, err := r.applyOption(ctx, s, pick.ID, pick.Value)
+				switch {
+				case err != nil:
+					// The room's stored picks are applied before every turn. One
+					// the agent's options no longer list is stale — the agent
+					// narrowed its choices since — so the turn runs on the
+					// session's current value instead of failing on a record
+					// nothing here can fix.
+					if errors.Is(err, errOptionValueNotOffered) {
+						verdict[pick.ID] = pickValueNotOffered
+						continue
 					}
-					r.log.Warn("agent option pick refused; dropping it", "conversation", in.Conversation.ID(), "option", pick.ID, "error", err)
-					continue
+					if errors.Is(err, errOptionRefused) {
+						// The setting failed, not the prompt. Drop the stored pick so
+						// later turns do not fail the same way, tell the owner, and
+						// continue on the session's current value.
+						_ = in.Conversation.SetAgentOption(pick.ID, "")
+						if onEvent != nil {
+							onEvent(event.NewNoticeEvent(enum.NoticeWarning, "Option not applied",
+								fmt.Sprintf("the agent refused `%s`; it was not applied", pick.ID)))
+						}
+						r.log.Warn("agent option pick refused; dropping it", "conversation", in.Conversation.ID(), "option", pick.ID, "error", err)
+						continue
+					}
+					return err
+				case outcome == optionApplied:
+					progressed = true
+					verdict[pick.ID] = pickApplied
+				case outcome == optionAlreadyCurrent:
+					// Rechecked in case a later set (a resetting parent) moved the
+					// value underneath it.
+					verdict[pick.ID] = pickAlreadyCurrent
+					next = append(next, pick)
+				default:
+					// Waits for a set to publish the option it names.
+					verdict[pick.ID] = pickNotOffered
+					next = append(next, pick)
 				}
-				return err
-			case outcome == optionApplied:
-				progressed = true
-				verdict[pick.ID] = pickApplied
-			case outcome == optionAlreadyCurrent:
-				// Rechecked in case a later set (a resetting parent) moved the
-				// value underneath it.
-				verdict[pick.ID] = pickAlreadyCurrent
-				next = append(next, pick)
-			default:
-				// Waits for a set to publish the option it names.
-				verdict[pick.ID] = pickNotOffered
-				next = append(next, pick)
+			}
+			pending = next
+			if !progressed {
+				break
 			}
 		}
-		pending = next
-		if !progressed {
-			break
+		// The journal names what the session cannot take, once per session per
+		// option. An agent default the model does not offer (Fast mode on a model
+		// without it) is a fact to state once, not a failure to repeat every turn.
+		// An option already at its value is not a failure and must not read as one:
+		// it is a Debug line, and an applied pick is named nowhere. A refused pick
+		// has its own line above.
+		pairs := func(ps valueobject.ConfigSelections) string {
+			out := make([]string, 0, len(ps))
+			for _, p := range ps {
+				out = append(out, p.ID+"="+p.Value)
+			}
+			return strings.Join(out, " ")
 		}
-	}
-	// The journal names what the session cannot take, once per session per
-	// option. An agent default the model does not offer (Fast mode on a model
-	// without it) is a fact to state once, not a failure to repeat every turn.
-	// An option already at its value is not a failure and must not read as one:
-	// it is a Debug line, and an applied pick is named nowhere. A refused pick
-	// has its own line above.
-	pairs := func(ps valueobject.ConfigSelections) string {
-		out := make([]string, 0, len(ps))
-		for _, p := range ps {
-			out = append(out, p.ID+"="+p.Value)
+		var unoffered, current valueobject.ConfigSelections
+		for _, pick := range picks {
+			switch verdict[pick.ID] {
+			case pickNotOffered, pickValueNotOffered:
+				unoffered = append(unoffered, pick)
+			case pickAlreadyCurrent:
+				current = append(current, pick)
+			}
 		}
-		return strings.Join(out, " ")
-	}
-	var unoffered, current valueobject.ConfigSelections
-	for _, pick := range picks {
-		switch verdict[pick.ID] {
-		case pickNotOffered, pickValueNotOffered:
-			unoffered = append(unoffered, pick)
-		case pickAlreadyCurrent:
-			current = append(current, pick)
+		s.mu.Lock()
+		var fresh valueobject.ConfigSelections
+		for _, pick := range unoffered {
+			if !s.warned[pick.ID] {
+				s.warned[pick.ID] = true
+				fresh = append(fresh, pick)
+			}
 		}
-	}
-	s.mu.Lock()
-	var fresh valueobject.ConfigSelections
-	for _, pick := range unoffered {
-		if !s.warned[pick.ID] {
-			s.warned[pick.ID] = true
-			fresh = append(fresh, pick)
+		s.mu.Unlock()
+		if len(fresh) > 0 {
+			r.log.Warn("agent option picks the session does not take: the turn runs on its current value for them",
+				"conversation", in.Conversation.ID(), "picks", pairs(fresh))
 		}
-	}
-	s.mu.Unlock()
-	if len(fresh) > 0 {
-		r.log.Warn("agent option picks the session does not take: the turn runs on its current value for them",
-			"conversation", in.Conversation.ID(), "picks", pairs(fresh))
-	}
-	if len(current) > 0 {
-		r.log.Debug("agent option picks already at their value",
-			"conversation", in.Conversation.ID(), "picks", pairs(current))
+		if len(current) > 0 {
+			r.log.Debug("agent option picks already at their value",
+				"conversation", in.Conversation.ID(), "picks", pairs(current))
+		}
 	}
 
 	sink := newTurnSink(ctx, onEvent, approve)
@@ -1112,7 +1146,17 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: recap})
 		}
 	}
-	if record, ok := r.profileRecord(ctx, s); ok && !command && in.Instructions == "" {
+	// The owner profile is the owner's: a scoped contact turn sends it only
+	// when its rules grant owner memory, and the check runs before the read
+	// so a denied turn never touches the profile at all.
+	access, scoped := dservice.ContactAccessFrom(ctx)
+	profileOK := !scoped || access.AllowsOwnerMemory()
+	var record string
+	var hasRecord bool
+	if profileOK {
+		record, hasRecord = r.profileRecord(ctx, s)
+	}
+	if hasRecord && !command && in.Instructions == "" {
 		taken.profile = record
 		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Owner profile from NusaShell — soul.md and user.md, written by the owner. " +
 			"Standing context, not part of the owner's message; it is sent again only when the owner changes it.\n\n" + record})
@@ -1816,6 +1860,19 @@ func (h *handler) OnRequest(ctx context.Context, method string, params json.RawM
 		if s == nil {
 			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "unknown session"}
 		}
+		if s.alwaysAsk {
+			// The local terminal has no workspace confinement: a contact
+			// turn reaches it only when its grant covers the whole host.
+			turn := s.activeTurn()
+			var access valueobject.AccessRules
+			var scoped bool
+			if turn != nil {
+				access, scoped = dservice.ContactAccessFrom(turn.ctx)
+			}
+			if turn == nil || turn.ctx.Err() != nil || !scoped || !access.AllowsHostExec() {
+				return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "terminals are not available to contacts"}
+			}
+		}
 		return h.runtime.terms.Handle(ctx, method, params, s.folders, func(u TerminalUpdate) {
 			if t := s.activeTurn(); t != nil {
 				t.terminal(u)
@@ -1877,6 +1934,22 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 	if write && sensitivePath(clean) {
 		return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "writing secret or execution-control files is refused; do it outside the agent"}
 	}
+	if s.alwaysAsk {
+		// A contact turn's file access is the contact's policy, checked
+		// against the live turn's rules — before any workspace open.
+		turn := s.activeTurn()
+		if turn == nil || turn.ctx.Err() != nil {
+			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "files need an active contact turn"}
+		}
+		access, ok := dservice.ContactAccessFrom(turn.ctx)
+		cat := valueobject.AccessReadWorkspace
+		if write {
+			cat = valueobject.AccessWriteWorkspace
+		}
+		if !ok || !access.AllowsTool(cat) || !access.AllowsPath(s.folders[0], s.folders, clean) {
+			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "file operation not permitted by contact policy"}
+		}
+	}
 	// A path inside a session folder is opened from that folder itself, so
 	// symlinks cannot walk out of it. Outside the folders the same absolute
 	// path is still regular file evidence: the repository anchors the root at
@@ -1899,6 +1972,11 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 		break
 	}
 	if ws == nil {
+		if s.alwaysAsk {
+			// A contact turn never reaches outside its session folders —
+			// the anchored fallback exists for the owner's convenience.
+			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "file operation not permitted by contact policy"}
+		}
 		var err error
 		ws, rel, err = h.runtime.opts.Workspace.OpenAnchor(ctx, clean)
 		if err != nil {
@@ -1912,7 +1990,7 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 	if write {
 		s.mu.Lock()
 		t = s.turn
-		if t != nil {
+		if t != nil && !s.alwaysAsk {
 			approval.AgentBypassesPermissions = slices.ContainsFunc(sessionOptions(s.configs, s.modes), func(o dservice.AgentOption) bool {
 				return o.Category == "mode" && (o.Current == "bypass" || o.Current == "bypassPermissions") && o.Offers(o.Current)
 			})
@@ -1923,9 +2001,14 @@ func (h *handler) file(ctx context.Context, method string, params json.RawMessag
 		}
 	}
 	if write && approval.Required() {
+		// The synthetic ask names the absolute path it writes, so the
+		// contact policy can place it against the session's folders.
+		locations, _ := json.Marshal([]struct {
+			Path string `json:"path"`
+		}{{Path: clean}})
 		ask := acp.PermissionRequest{
 			SessionID: req.SessionID,
-			ToolCall:  json.RawMessage(fmt.Sprintf(`{"title":%q,"kind":"edit","rawInput":%q}`, "Write "+name, string(req.Content[:min(len(req.Content), 200)]))),
+			ToolCall:  json.RawMessage(fmt.Sprintf(`{"title":%q,"kind":"edit","locations":%s,"rawInput":%q}`, "Write "+name, string(locations), string(req.Content[:min(len(req.Content), 200)]))),
 			Options: []acp.PermissionOption{
 				{OptionID: "allow-once", Name: "Allow once", Kind: "allow_once"},
 				{OptionID: "reject-once", Name: "Reject", Kind: "reject_once"},
@@ -2035,6 +2118,11 @@ func (r *Runtime) SetOption(ctx context.Context, conversationID, id, value strin
 	r.mu.Unlock()
 	if s == nil || s.proc.isDead() {
 		return nil
+	}
+	if s.alwaysAsk {
+		// A contact turn's mode is pinned for its duration; changing it
+		// mid-turn could drop the asks the turn relies on.
+		return apperror.NewCoded(409, "agent_contact_turn", "agent options cannot change during a contact turn", nil)
 	}
 	_, err := r.applyOption(ctx, s, id, value)
 	return err

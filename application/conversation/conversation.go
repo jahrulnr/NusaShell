@@ -254,6 +254,12 @@ func WithInputs(q drepo.InputQueue) Option {
 	return func(app *ConversationApp) { app.deps.Inputs = q }
 }
 
+// WithContacts wires the contact access use case channel turns re-resolve
+// and quota against at execution time.
+func WithContacts(contacts appjob.ContactAccess) Option {
+	return func(app *ConversationApp) { app.deps.Contacts = contacts }
+}
+
 // OnDeleted adds fn to run after a room is deleted. Use cases built
 // after the broker (chat channels) register here to drop what they keep
 // about the room.
@@ -335,8 +341,9 @@ func (app *ConversationApp) DeleteApprovalRule(ctx context.Context, convID, id s
 	return deps.ApprovalRules.Delete(ctx, convID, id)
 }
 
-// UseMCPServers sets the tool servers an agent gets in each room.
-func (app *ConversationApp) UseMCPServers(fn func(convID string) []dservice.MCPServer) {
+// UseMCPServers sets the tool servers an agent gets in each room. The
+// release func, when non-nil, ends any scoped grant the call minted.
+func (app *ConversationApp) UseMCPServers(fn func(ctx context.Context, convID string) ([]dservice.MCPServer, func())) {
 	app.mu.Lock()
 	app.deps.MCPServers = fn
 	app.mu.Unlock()

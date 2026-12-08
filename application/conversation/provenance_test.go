@@ -35,9 +35,13 @@ func TestHandoffUpdateSteersTheLeadsLine(t *testing.T) {
 		t.Fatalf("the update reads as %q %+v %s editable=%v; want the lead's brief with its record",
 			row.Content(), row.Handoff(), row.UserType(), row.Editable())
 	}
-	// Steered: the line pairs with its live bubble by its own id.
+	// Steered: the line pairs with its live bubble by its own id, and the
+	// record says it arrived mid-turn.
 	if row.InputID() != row.ID() {
 		t.Fatalf("a steered line carries inputId %q, want its own id %q", row.InputID(), row.ID())
+	}
+	if !row.Steer() {
+		t.Fatal("the steered line is not marked as a steer")
 	}
 	body := p.bodyAfter(1)
 	if !strings.Contains(body, "The lead sent an update") || !strings.Contains(body, "lead_update") {
@@ -70,8 +74,9 @@ func TestQueuedHandoffIsNotASteer(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("the queued brief has %d lines, want one", len(rows))
 	}
-	if rows[0].Handoff().Kind != enum.HandoffNext || rows[0].InputID() != "" {
-		t.Fatalf("queued brief = %+v inputId %q; want its handoff and no inputId", rows[0].Handoff(), rows[0].InputID())
+	if rows[0].Handoff().Kind != enum.HandoffNext || rows[0].InputID() != "" || rows[0].Steer() {
+		t.Fatalf("queued brief = %+v inputId %q steer %v; want its handoff, no inputId, no steer",
+			rows[0].Handoff(), rows[0].InputID(), rows[0].Steer())
 	}
 	close(hold.release)
 	waitIdle(t, app, "c_next")

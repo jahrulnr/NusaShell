@@ -13,14 +13,16 @@ package http
 
 import (
 	"context"
-	httpboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/board"
-	httpboss "github.com/jahrulnr/nusashell/infrastructure/delivery/http/boss"
-	httpfusion "github.com/jahrulnr/nusashell/infrastructure/delivery/http/fusion"
-	httppersona "github.com/jahrulnr/nusashell/infrastructure/delivery/http/persona"
-	httpprofile "github.com/jahrulnr/nusashell/infrastructure/delivery/http/profile"
 	"io/fs"
 	"net/http"
 	"strings"
+
+	httpboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/board"
+	httpboss "github.com/jahrulnr/nusashell/infrastructure/delivery/http/boss"
+	httpcontact "github.com/jahrulnr/nusashell/infrastructure/delivery/http/contact"
+	httpfusion "github.com/jahrulnr/nusashell/infrastructure/delivery/http/fusion"
+	httppersona "github.com/jahrulnr/nusashell/infrastructure/delivery/http/persona"
+	httpprofile "github.com/jahrulnr/nusashell/infrastructure/delivery/http/profile"
 
 	"github.com/gin-gonic/gin"
 
@@ -107,6 +109,9 @@ type Deps struct {
 	Profile httpprofile.Service
 	// Personas manages personas; nil registers nothing.
 	Personas httppersona.Service
+	// Contacts manages who may talk to the assistant on a chat channel;
+	// nil registers nothing.
+	Contacts httpcontact.Service
 	// Fusions manages lead–sidekick pairs; nil registers nothing.
 	Fusions httpfusion.Service
 	// Browser shows threads' browser sessions; nil leaves the routes
@@ -233,6 +238,7 @@ func NewHandler(d Deps) *gin.Engine {
 		httpboss.Register(api, d.Boss)
 	}
 	httppersona.Register(api, d.Personas)
+	httpcontact.Register(api, d.Contacts)
 	httpfusion.Register(api, d.Fusions)
 	if d.Profile != nil {
 		httpprofile.Register(api, d.Profile)

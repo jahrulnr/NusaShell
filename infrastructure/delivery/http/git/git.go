@@ -5,7 +5,9 @@
 package git
 
 import (
+	"mime"
 	"net/http"
+	"path"
 
 	"github.com/gin-gonic/gin"
 
@@ -28,6 +30,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	api.GET("/git", s.repos)
 	api.GET("/git/status", s.status)
 	api.GET("/git/diff", s.diff)
+	api.GET("/git/diff/media", s.diffMedia)
 	api.POST("/git/stage", s.stage)
 	api.POST("/git/unstage", s.unstage)
 	api.POST("/git/discard", s.discard)
@@ -106,6 +109,29 @@ func (s *server) diff(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, view)
+}
+
+func (s *server) diffMedia(c *gin.Context) {
+	p, ok := transport.Place(c)
+	if !ok {
+		return
+	}
+	staged, ok := boolQuery(c, "staged")
+	if !ok {
+		return
+	}
+	data, mediaType, err := s.app.DiffMedia(c.Request.Context(), p, c.Query("root"), c.Query("path"), staged, c.Query("side"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.Header("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": path.Base(c.Query("path"))}))
+	c.Header("Cache-Control", "no-cache")
+	c.Header("X-Content-Type-Options", "nosniff")
+	if mediaType != "application/pdf" {
+		c.Header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox")
+	}
+	c.Data(http.StatusOK, mediaType, data)
 }
 
 func (s *server) stage(c *gin.Context) {

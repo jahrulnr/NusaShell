@@ -12,14 +12,14 @@ const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { Channels } = await import('../components/channels.js');
 
 const waSettings = (over = {}) => ({
-  enabled: true, ingestOnly: false, allowedNumbers: [], allowedGroups: [], ownerNumber: '', groupPolicy: 'mention',
+  enabled: true, ingestOnly: false, groupPolicy: 'mention',
   readReceipts: true, sendTyping: true, retentionDays: 0, sendPacing: 5, queueCap: 20, ...over,
 });
 const tgSettings = {
-  enabled: false, tokenSet: false, botUsername: '', allowedUserIds: [], allowedGroupIds: [], ownerUserId: '', groupPolicy: 'mention',
+  enabled: false, tokenSet: false, botUsername: '', groupPolicy: 'mention',
 };
-const waStatus = (over = {}) => ({ name: 'whatsapp', label: 'WhatsApp', enabled: true, connected: false, state: 'offline', blocked: [], ...over });
-const tgStatus = { name: 'telegram', label: 'Telegram', enabled: false, connected: false, state: 'unpaired', blocked: [] };
+const waStatus = (over = {}) => ({ name: 'whatsapp', label: 'WhatsApp', enabled: true, connected: false, state: 'offline', ...over });
+const tgStatus = { name: 'telegram', label: 'Telegram', enabled: false, connected: false, state: 'unpaired' };
 
 const mount = (node) => {
   const host = doc.createElement('div');

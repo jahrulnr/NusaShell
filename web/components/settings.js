@@ -13,6 +13,7 @@ import { cx, Button, Checkbox, Dialog, Select, TabIntro, Tabs, Toggle, ErrorBloc
 import { MenuButton } from './chat.js';
 import { Agents } from './agents.js';
 import { Channels } from './channels.js';
+import { Contacts } from './contacts.js';
 import { Automations } from './automations.js';
 import { Watchers } from './watchers.js';
 import { Memory } from './memory.js';
@@ -47,6 +48,7 @@ export const SECTION_GROUPS = [
   ] },
   { label: 'Reach', items: [
     { id: 'channels', label: 'Channels', icon: 'message', desc: 'WhatsApp, Telegram' },
+    { id: 'contacts', label: 'Contacts', icon: 'book', desc: 'Who may talk on WhatsApp and Telegram' },
     { id: 'automations', label: 'Automations', icon: 'clock', desc: 'Scheduled prompts' },
   ] },
   { label: 'App', items: [
@@ -135,6 +137,7 @@ export function SettingsView() {
         ${section === 'models' && html`<${Models} arg=${s.route.arg} />`}
         ${section === 'fusions' && html`<${Fusions} arg=${s.route.arg} />`}
         ${section === 'channels' && html`<${Channels} />`}
+        ${section === 'contacts' && html`<${Contacts} />`}
         ${section === 'automations' && html`<${Automations} arg=${s.route.arg} />`}
         ${section === 'memory' && html`<${Memory} />`}
         ${!hidden && section === 'skills' && html`<${Skills} />`}

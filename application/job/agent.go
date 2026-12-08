@@ -48,6 +48,29 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	if hasSide {
 		picks = side.Options()
 	}
+	// A channel contact's turn runs under the rules admission bound: the
+	// approval callback answers from them before the agent's own policy,
+	// stored rules, or the owner broker ever see the request.
+	rules, scoped := dservice.ContactAccessFrom(ctx)
+	restricted := scoped && !rules.Unrestricted()
+	// The replay view is per-turn state: refresh it every agent run so a
+	// scoped turn's filter never leaks into the owner's next turn and an
+	// owner-memory grant restores full replay.
+	conv.SetToolReplayFilter(contactReplayFilter(ctx))
+	var extra []string
+	if scoped {
+		// Admission already resolved and authorized the project's folders;
+		// re-running applyProject mid-turn could move the room's binding.
+		extra = dservice.ExtraFolders(ctx)
+	} else {
+		var err error
+		extra, err = d.applyProject(ctx, conv)
+		if err != nil {
+			return err
+		}
+	}
+	dir := TurnWorkspace(conv, driver)
+	roots := append([]string{dir}, extra...)
 	// The runtime calls back from its own goroutines; subscribers expect
 	// one ordered stream. The callback only records the events that would
 	// write the room — usage, the agent's context report, its title — and
@@ -74,6 +97,9 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 		}
 	}
 	approve := func(actx context.Context, req valueobject.ApprovalRequest) (string, error) {
+		if restricted {
+			return rules.ApprovalAnswer(req, dir, roots)
+		}
 		if opt, ok := req.AutoAnswer(agent.Policy()); ok {
 			return opt.ID, nil
 		}
@@ -101,19 +127,18 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	// A request reaches the owner only where an answer surface exists;
 	// an automation run has none, so its requests decline at once.
 	var elicit dservice.Elicitor
-	if d.Elicitations != nil && origin.Kind != enum.TurnOriginAutomation {
+	if !restricted && d.Elicitations != nil && origin.Kind != enum.TurnOriginAutomation {
 		elicit = func(ectx context.Context, e valueobject.Elicitation) (valueobject.ElicitationAnswer, error) {
 			return d.Elicitations.ask(ectx, convID, e, emit)
 		}
 	}
-	extra, err := d.applyProject(ctx, conv)
-	if err != nil {
-		return err
-	}
-	dir := TurnWorkspace(conv, driver)
 	var servers []dservice.MCPServer
+	var releaseMCP func()
 	if d.MCPServers != nil {
-		servers = d.MCPServers(convID)
+		servers, releaseMCP = d.MCPServers(ctx, convID)
+	}
+	if releaseMCP != nil {
+		defer releaseMCP()
 	}
 	// model is what this turn asks for. Empty keeps the room's stored id.
 	// Composite wire ids are normalized before either is used: the base id
@@ -239,13 +264,13 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 		}
 		attempted := conv.ModelID()
 		var writeTranscript func(context.Context) (dservice.ThreadTranscript, error)
-		if d.ToolOutputs != nil {
+		if !restricted && d.ToolOutputs != nil {
 			inputID := input.ID()
 			writeTranscript = func(tctx context.Context) (dservice.ThreadTranscript, error) {
 				return d.writeThreadTranscript(tctx, conv, inputID)
 			}
 		}
-		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin}, emit, approve)
+		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted}, emit, approve)
 		stopLive()
 		steering.Wait()
 		mu.Lock()
@@ -566,6 +591,9 @@ func followUpMessage(_, plain []steeringEntry) (*entity.Message, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The follow-up carries input the running turn accepted as steering: the
+	// line says so, exactly as a folded steer does.
+	next.SetSteer(true)
 	return &next, nil
 }
 

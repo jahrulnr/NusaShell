@@ -22,8 +22,12 @@ import (
 // often ship gdbus but not libnotify.
 type unixSender struct {
 	bin, probe, kind, app, icon string
-	state                       *unixState
-	run                         commandRunner
+	// printID says the backend reports the notification ID, so a later send
+	// can replace it. gdbus always does; notify-send only from libnotify 0.8,
+	// which added --print-id and --replace-id together.
+	printID bool
+	state   *unixState
+	run     commandRunner
 }
 
 type routineIdentity struct {
@@ -47,9 +51,9 @@ const unixFailCooldown = 60 * time.Second
 
 var gdbusNotifyID = regexp.MustCompile(`^\(\s*uint32\s+([0-9]+)\s*,\s*\)$`)
 
-func newUnixSender(bin, probe, kind, app, icon string, runner ...commandRunner) unixSender {
+func newUnixSender(bin, probe, kind, app, icon string, printID bool, runner ...commandRunner) unixSender {
 	s := unixSender{
-		bin: bin, probe: probe, kind: kind, app: app, icon: icon,
+		bin: bin, probe: probe, kind: kind, app: app, icon: icon, printID: printID,
 		state: &unixState{routines: make(map[string]routineIdentity), locks: make(map[string]*sync.Mutex)},
 		run:   runSessionCommand,
 	}
@@ -59,15 +63,43 @@ func newUnixSender(bin, probe, kind, app, icon string, runner ...commandRunner) 
 	return s
 }
 
+// platformSender picks the backend. notify-send is preferred when the
+// installed libnotify advertises --print-id/--replace-id; an older one
+// rejects those flags and would fail every send, so gdbus takes over when it
+// exists, and a host with only the old binary keeps basic sends working
+// without identity.
 func platformSender(app, icon string) dservice.Notifier {
-	if bin, err := exec.LookPath("notify-send"); err == nil {
-		probe, _ := exec.LookPath("gdbus")
-		return newUnixSender(bin, probe, "notify-send", app, icon)
+	notifySend, notifyErr := exec.LookPath("notify-send")
+	gdbus, gdbusErr := exec.LookPath("gdbus")
+	if notifyErr == nil && notifySendPrintsID(notifySend) {
+		probe := ""
+		if gdbusErr == nil {
+			probe = gdbus
+		}
+		return newUnixSender(notifySend, probe, "notify-send", app, icon, true)
 	}
-	if bin, err := exec.LookPath("gdbus"); err == nil {
-		return newUnixSender(bin, bin, "gdbus", app, icon)
+	if gdbusErr == nil {
+		return newUnixSender(gdbus, gdbus, "gdbus", app, icon, true)
+	}
+	if notifyErr == nil {
+		return newUnixSender(notifySend, "", "notify-send", app, icon, false)
 	}
 	return none{reason: "no notifier found (install libnotify-bin or glib's gdbus)"}
+}
+
+// notifySendPrintsID reports whether the installed notify-send accepts
+// --print-id and --replace-id. libnotify 0.8 added both together; 0.7.x
+// (Ubuntu 22.04, Debian 12) rejects them, and passing one fails every send.
+// The binary is asked rather than a version parsed, because a distribution
+// may backport either. An answer that cannot be read counts as unsupported:
+// the caller then prefers gdbus, or keeps basic sends working without the
+// flags.
+func notifySendPrintsID(bin string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(ctx, bin, "--help").CombinedOutput()
+	help := string(out)
+	return strings.Contains(help, "--print-id") && strings.Contains(help, "--replace-id")
 }
 
 func (s unixSender) Name() string { return s.kind }
@@ -110,7 +142,7 @@ func (s unixSender) Notify(ctx context.Context, n dservice.Notification) (dservi
 		if err != nil {
 			return dservice.NotificationReceipt{Replacement: dservice.ReplacementUnknown}, err
 		}
-		if s.kind == "gdbus" || s.probe != "" {
+		if s.printID && (s.kind == "gdbus" || s.probe != "") {
 			return dservice.NotificationReceipt{OSID: id, Replacement: dservice.ReplacementFresh}, nil
 		}
 		return dservice.NotificationReceipt{Replacement: dservice.ReplacementUnsupported}, nil
@@ -180,7 +212,9 @@ func (s unixSender) clearRoutine(key string) {
 }
 
 func (s unixSender) daemonOwner(ctx context.Context) (string, bool) {
-	if s.probe == "" {
+	// Without an ID there is nothing to verify, so the probe is not worth a
+	// process.
+	if s.probe == "" || !s.printID {
 		return "", false
 	}
 	out, err := s.run(ctx, s.probe,
@@ -208,9 +242,10 @@ func (s unixSender) send(ctx context.Context, n dservice.Notification, title, ic
 		return 0, s.failure(fmt.Errorf("%s: %w (%s)", s.kind, err, strings.TrimSpace(string(out))))
 	}
 	var id uint32
-	if s.kind == "gdbus" {
+	switch {
+	case s.kind == "gdbus":
 		id, err = parseGdbusNotifyID(out)
-	} else {
+	case s.printID:
 		id, err = parseNotifySendID(out)
 	}
 	if err != nil {
@@ -239,10 +274,12 @@ func (s unixSender) notifySendArgs(n dservice.Notification, title, icon string, 
 	if icon != "" {
 		args = append(args, "--icon="+icon)
 	}
-	if replacesID > 0 {
-		args = append(args, "--replace-id="+strconv.FormatUint(uint64(replacesID), 10))
+	if s.printID {
+		if replacesID > 0 {
+			args = append(args, "--replace-id="+strconv.FormatUint(uint64(replacesID), 10))
+		}
+		args = append(args, "--print-id")
 	}
-	args = append(args, "--print-id")
 	if n.Category.Protected() || n.Urgency == dservice.UrgencyCritical {
 		args = append(args, "--expire-time=0") // protected items stay until dismissed
 	}

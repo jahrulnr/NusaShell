@@ -284,6 +284,9 @@ function RoleCard({ role, value, onSaved }) {
           ...(am?.list || []).map((m) => ({ value: m.id, text: m.name || m.id }))]}
         onChange=${(m) => save({ agent: agentId, provider: '', model: m }, (am?.list || []).find((x) => x.id === m)?.name || m || 'Agent’s default model')} />`}
     </div>
+    ${role.id === 'chat' && agentId && html`<p class="text-xs text-warn sm:pl-11">
+      <strong>ACP permissions:</strong> For contacts other than the owner, NusaShell requires always-ask mode and answers reported requests using the contact's access policy. This can be slower. ACP agents run their own tools and can act without asking; NusaShell cannot control what they do not report.
+    </p>`}
     ${!agentId && takesEffort && effortUnsupported && html`<p class="text-xs text-warn sm:pl-11">
       ${value.model} does not declare “${effort}”, so the provider may ignore it.
       <button type="button" class="underline" onClick=${() => saveEffort('')}>Use the provider default</button>.

@@ -23,7 +23,11 @@ export function diffSides(before, after, max = diffMaxLines) {
   const a = lines(before);
   const b = lines(after);
   if (a.length > max || b.length > max || a.length * b.length > diffMaxPairs) {
-    return { left: a.map((text) => ({ text, kind: 'same' })), right: b.map((text) => ({ text, kind: 'same' })), compared: false };
+    const left = a.map((text, i) => ({ text, kind: 'same', line: i + 1 }));
+    const right = b.map((text, i) => ({ text, kind: 'same', line: i + 1 }));
+    while (left.length < right.length) left.push({ text: '', kind: 'pad', line: null });
+    while (right.length < left.length) right.push({ text: '', kind: 'pad', line: null });
+    return { left, right, compared: false };
   }
   // table[i][j] is the LCS length of a[i:] against b[j:].
   const width = b.length + 1;
@@ -37,23 +41,36 @@ export function diffSides(before, after, max = diffMaxLines) {
   }
   const left = [];
   const right = [];
+  const removed = [];
+  const added = [];
+  const pad = () => ({ text: '', kind: 'pad', line: null });
+  const flushChanges = () => {
+    for (let k = 0, n = Math.max(removed.length, added.length); k < n; k++) {
+      left.push(removed[k] || pad());
+      right.push(added[k] || pad());
+    }
+    removed.length = 0;
+    added.length = 0;
+  };
   let i = 0;
   let j = 0;
   while (i < a.length && j < b.length) {
     if (a[i] === b[j]) {
-      left.push({ text: a[i], kind: 'same' });
-      right.push({ text: b[j], kind: 'same' });
+      flushChanges();
+      left.push({ text: a[i], kind: 'same', line: i + 1 });
+      right.push({ text: b[j], kind: 'same', line: j + 1 });
       i++;
       j++;
     } else if (table[(i + 1) * width + j] >= table[i * width + j + 1]) {
-      left.push({ text: a[i], kind: 'del' });
+      removed.push({ text: a[i], kind: 'del', line: i + 1 });
       i++;
     } else {
-      right.push({ text: b[j], kind: 'add' });
+      added.push({ text: b[j], kind: 'add', line: j + 1 });
       j++;
     }
   }
-  while (i < a.length) left.push({ text: a[i++], kind: 'del' });
-  while (j < b.length) right.push({ text: b[j++], kind: 'add' });
+  while (i < a.length) removed.push({ text: a[i], kind: 'del', line: ++i });
+  while (j < b.length) added.push({ text: b[j], kind: 'add', line: ++j });
+  flushChanges();
   return { left, right, compared: true };
 }

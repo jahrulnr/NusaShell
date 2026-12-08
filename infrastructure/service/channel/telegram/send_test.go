@@ -33,7 +33,7 @@ func sendTestChannel(t *testing.T) (*Channel, *botAPI) {
 	if err := ch.Start(t.Context(), &inbox{}); err != nil {
 		t.Fatal(err)
 	}
-	doc := `{"token":"123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ","allowedUserIds":["42"]}`
+	doc := `{"token":"123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ"}`
 	if err := ch.UpdateSettings(t.Context(), json.RawMessage(doc)); err != nil {
 		t.Fatal(err)
 	}

@@ -244,9 +244,16 @@ type messageRecord struct {
 	// own record, never text inside Content.
 	BindingFallback *bindingFallbackRecord `json:"bindingFallback,omitempty"`
 	// InputID names the client request that submitted the message — a steer's
-	// requestId. Absent on every other message, and on records written before
-	// the field existed.
-	InputID      string        `json:"inputId,omitempty"`
+	// requestId, or the durable acceptance id an ordinary send carries. It is
+	// the join key to the live steering bubble, never a claim about how the
+	// line arrived; Steer says that. Absent on records written before the
+	// field existed.
+	InputID string `json:"inputId,omitempty"`
+	// Steer marks a line a running turn folded from its steering mailbox.
+	// Absent on every other message, and on records written before the field
+	// existed — those render as ordinary messages, which is what the server
+	// can honestly say about them.
+	Steer        bool          `json:"steer,omitempty"`
 	Author       *authorRecord `json:"author,omitempty"`
 	FinishReason string        `json:"finishReason,omitempty"`
 	// InterruptCause is why the harness cut this reply; present only on an
@@ -372,6 +379,7 @@ func encodeMessage(m entity.Message) messageRecord {
 		Chat:            chatOf(m.Chat()),
 		BindingFallback: bindingFallbackOf(m),
 		InputID:         m.InputID(),
+		Steer:           m.Steer(),
 		FinishReason:    m.FinishReason().String(),
 		InterruptCause:  m.InterruptCause().String(),
 		CreatedAt:       m.CreatedAt(),
@@ -470,6 +478,7 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 	}
 	m.SetID(r.ID)
 	m.SetInputID(r.InputID)
+	m.SetSteer(r.Steer)
 	if a := r.Author; a != nil {
 		m.SetAuthor(valueobject.Author{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID})
 	}
@@ -497,7 +506,9 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 		m.SetHandoff(valueobject.Handoff{Kind: kind})
 	}
 	if r.Chat != nil {
-		m.SetChat(valueobject.NewChatSource(r.Chat.Channel, r.Chat.Sender, r.Chat.Owner, r.Chat.Quote, r.Chat.Lost))
+		source := valueobject.NewChatSource(r.Chat.Channel, r.Chat.Sender, r.Chat.Owner, r.Chat.Quote, r.Chat.Lost)
+		source.Actor = r.Chat.Actor
+		m.SetChat(source)
 	}
 	if r.BindingFallback != nil {
 		reason, ok := enum.ParseBindingStatus(r.BindingFallback.Reason)

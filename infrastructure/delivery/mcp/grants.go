@@ -1,6 +1,7 @@
 package deliverymcp
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"sync"
@@ -14,17 +15,38 @@ const (
 	EnvToken = "NUSASHELL_MCP_TOKEN"
 )
 
+// Grant is what one MCP token resolves to: the thread it serves and, for a
+// contact-scoped token, the turn context carrying that contact's access
+// rules. A nil Scope is the owner's standing token.
+type Grant struct {
+	ConversationID string
+	Scope          context.Context
+}
+
 // Grants maps per-thread tokens to threads. A token lets an agent's relay
 // call the built-in servers as that thread and nothing else. Tokens live
 // in memory: agents are children of this process and die with it.
 type Grants struct {
 	mu     sync.Mutex
 	byConv map[string]string
-	byTok  map[string]string
+	byTok  map[string]Grant
+	// active counts the live scoped tokens per thread; while one runs, the
+	// thread's owner token resolves to nothing so a stale relay cannot
+	// keep owner reach beside a contact's.
+	active map[string]int
 }
 
 // NewGrants returns an empty grant table.
-func NewGrants() *Grants { return &Grants{byConv: map[string]string{}, byTok: map[string]string{}} }
+func NewGrants() *Grants {
+	return &Grants{byConv: map[string]string{}, byTok: map[string]Grant{}, active: map[string]int{}}
+}
+
+// mint returns a fresh token; callers hold the lock.
+func mint() string {
+	raw := make([]byte, 32)
+	_, _ = rand.Read(raw)
+	return hex.EncodeToString(raw)
+}
 
 // Token is the thread's token, minted on first use.
 func (g *Grants) Token(convID string) string {
@@ -33,23 +55,75 @@ func (g *Grants) Token(convID string) string {
 	if tok, ok := g.byConv[convID]; ok {
 		return tok
 	}
-	raw := make([]byte, 32)
-	_, _ = rand.Read(raw)
-	tok := hex.EncodeToString(raw)
+	tok := mint()
 	g.byConv[convID] = tok
-	g.byTok[tok] = convID
+	g.byTok[tok] = Grant{ConversationID: convID}
 	return tok
 }
 
-// Thread resolves a token.
-func (g *Grants) Thread(token string) (string, bool) {
+// ScopedToken mints a token bound to the turn context ctx carries: its
+// contact's access rules ride the grant's scope, and releasing the token —
+// when the turn ends — revokes it. While any scoped token for the thread
+// is live, the owner token does not resolve.
+func (g *Grants) ScopedToken(ctx context.Context, convID string) (string, func()) {
+	scoped, cancel := context.WithCancel(ctx)
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	id, ok := g.byTok[token]
-	return id, ok
+	tok := mint()
+	g.byTok[tok] = Grant{ConversationID: convID, Scope: scoped}
+	g.active[convID]++
+	g.mu.Unlock()
+	return tok, sync.OnceFunc(func() {
+		cancel()
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if _, ok := g.byTok[tok]; ok {
+			delete(g.byTok, tok)
+			// The counter belongs to this token's registration: after a
+			// revoke or a reused conversation id the entry may already
+			// belong to a newer scoped token, which this release must
+			// not clear.
+			if g.active[convID] > 0 {
+				g.active[convID]--
+				if g.active[convID] == 0 {
+					delete(g.active, convID)
+				}
+			}
+		}
+	})
 }
 
-// Revoke drops a deleted thread's token.
+// Bind ties a request's context to the grant's lifetime: the contact's
+// rules ride it for the call's duration, and the grant ending cancels the
+// request. An owner grant binds nothing.
+func (g Grant) Bind(ctx context.Context) (context.Context, func()) {
+	if g.Scope == nil {
+		return ctx, func() {}
+	}
+	rules, ok := dservice.ContactAccessFrom(g.Scope)
+	if !ok {
+		return ctx, func() {}
+	}
+	bctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(g.Scope, cancel)
+	return dservice.WithContactAccess(bctx, rules), func() { stop(); cancel() }
+}
+
+// Resolve answers what a presented token is good for: its thread and,
+// when scoped, the live turn context. A scoped token whose turn ended, an
+// unknown token, and the owner token while a scoped token runs all fail.
+func (g *Grants) Resolve(token string) (Grant, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	grant, ok := g.byTok[token]
+	if !ok || (grant.Scope == nil && g.active[grant.ConversationID] > 0) || (grant.Scope != nil && grant.Scope.Err() != nil) {
+		return Grant{}, false
+	}
+	return grant, true
+}
+
+// Revoke drops every credential a deleted thread holds — its owner token
+// and any live scoped tokens. Scoped releases still own their cancel; the
+// counter is only cleared, never driven negative.
 func (g *Grants) Revoke(convID string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -57,6 +131,12 @@ func (g *Grants) Revoke(convID string) {
 		delete(g.byTok, tok)
 		delete(g.byConv, convID)
 	}
+	for tok, grant := range g.byTok {
+		if grant.ConversationID == convID {
+			delete(g.byTok, tok)
+		}
+	}
+	delete(g.active, convID)
 }
 
 // Launch tells agents how to start the built-in servers: this binary, run
@@ -80,8 +160,14 @@ func (l Launch) For(convID string) []dservice.MCPServer {
 
 // Server is how an agent in a thread starts one built-in server.
 func (l Launch) Server(convID, name string) dservice.MCPServer {
+	return l.ServerWithToken(name, l.Grants.Token(convID))
+}
+
+// ServerWithToken is how an agent starts one built-in server under an
+// already-minted token — a contact turn's scoped one, never the owner's.
+func (l Launch) ServerWithToken(name, token string) dservice.MCPServer {
 	return dservice.MCPServer{
 		Name: name, Command: l.Exec, Args: []string{"mcp", "run", name},
-		Env: map[string]string{EnvURL: l.URL, EnvToken: l.Grants.Token(convID)},
+		Env: map[string]string{EnvURL: l.URL, EnvToken: token},
 	}
 }

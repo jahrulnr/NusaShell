@@ -24,72 +24,9 @@ import (
 	"github.com/jahrulnr/nusashell/migration"
 )
 
-func TestAllowlist(t *testing.T) {
-	s := Settings{AllowedNumbers: []string{"+62 812-3456-7890", "62812 3456 7890"}, AllowedGroups: []string{"120363@g.us", "120363@G.US:3"}}
-	if err := s.normalize(); err != nil {
-		t.Fatal(err)
-	}
-	if len(s.AllowedNumbers) != 1 || s.AllowedNumbers[0] != "6281234567890" {
-		t.Fatalf("numbers = %q", s.AllowedNumbers)
-	}
-	if len(s.AllowedGroups) != 1 || s.AllowedGroups[0] != "120363@g.us" {
-		t.Fatalf("groups = %q", s.AllowedGroups)
-	}
-	if !s.allows([]string{"6281234567890@s.whatsapp.net"}, []string{"6281234567890@s.whatsapp.net"}) {
-		t.Fatal("an allowed number must pass")
-	}
-	if !s.allows([]string{"999@s.whatsapp.net"}, []string{"120363@g.us"}) {
-		t.Fatal("any member of an allowed group must pass")
-	}
-	if s.allows([]string{"999@s.whatsapp.net"}, []string{"999@s.whatsapp.net"}) {
-		t.Fatal("an unknown sender must not pass")
-	}
-	if (Settings{}).allows([]string{"1"}, []string{"1"}) {
-		t.Fatal("an empty allowlist must allow nobody")
-	}
-	for _, bad := range []Settings{{AllowedNumbers: []string{"abc"}}, {AllowedGroups: []string{"12345"}}} {
-		if bad.normalize() == nil {
-			t.Fatalf("%+v must be refused", bad)
-		}
-	}
-	bad := defaults()
-	bad.AllowedNumbers = []string{"*", "62812"}
-	_ = bad.normalize()
-	if bad.validate() == nil {
-		t.Fatal("* combined with numbers must be refused")
-	}
-}
-
-func TestOwnerNumberIsRecognizedAndAllowed(t *testing.T) {
-	s := Settings{OwnerNumber: "+62 811-2222-333"}
-	if err := s.normalize(); err != nil {
-		t.Fatal(err)
-	}
-	// The owner is known by any alias of the sender: a device JID, the
-	// plain JID, or the bare user part.
-	for _, alias := range []string{"628112222333:12@s.whatsapp.net", "628112222333@s.whatsapp.net", "628112222333"} {
-		if !s.owns([]string{"1234@lid", alias}) {
-			t.Fatalf("%q was not recognized as the owner", alias)
-		}
-	}
-	if s.owns([]string{"6281234567890@s.whatsapp.net"}) || (Settings{}).owns([]string{""}) {
-		t.Fatal("another sender, or no owner number, must not be the owner")
-	}
-	if s.owns([]string{"628112222333@lid"}) || s.owns([]string{"628112222333:4@lid"}) {
-		t.Fatal("raw LID digits are opaque identifiers, not the owner's phone number")
-	}
-	// The allowlist is empty, yet the owner gets through — nobody else does.
-	if !s.allows([]string{"628112222333@s.whatsapp.net"}, []string{"628112222333@s.whatsapp.net"}) {
-		t.Fatal("the owner must always be allowed")
-	}
-	if s.allows([]string{"6281234567890@s.whatsapp.net"}, []string{"6281234567890@s.whatsapp.net"}) {
-		t.Fatal("an owner number must not open the allowlist to others")
-	}
-}
-
 // overlappingSettings holds the first settings write until the concurrent
 // writer has had its chance to read the same old document. It is the
-// interleaving that used to drop one owner's field.
+// interleaving that used to drop one writer's field.
 type overlappingSettings struct {
 	inner interface {
 		Get(context.Context, string) (json.RawMessage, error)
@@ -138,7 +75,7 @@ func TestConcurrentSettingsUpdatesKeepBothFields(t *testing.T) {
 	gated := newOverlappingSettings(repo)
 	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", gated, repochatindex.New(db), nil)
 	errs := make(chan error, 2)
-	go func() { errs <- ch.UpdateSettings(ctx, json.RawMessage(`{"ownerNumber":"+62 811-2222-333"}`)) }()
+	go func() { errs <- ch.UpdateSettings(ctx, json.RawMessage(`{"groupPolicy":"all"}`)) }()
 	select {
 	case <-gated.firstPut:
 	case <-time.After(2 * time.Second):
@@ -155,44 +92,23 @@ func TestConcurrentSettingsUpdatesKeepBothFields(t *testing.T) {
 		}
 	}
 	got := ch.current()
-	if got.OwnerNumber != "628112222333" || got.QueueCap != 4 {
-		t.Fatalf("settings after concurrent updates = %+v; want owner 628112222333 and queueCap 4", got)
+	if got.GroupPolicy != "all" || got.QueueCap != 4 {
+		t.Fatalf("settings after concurrent updates = %+v; want group policy all and queueCap 4", got)
 	}
 }
 
-func TestAliasesKeepLIDDigitsInTheirOwnNamespace(t *testing.T) {
+// A sender's identities are full JIDs in their own namespace: a phone
+// number first, then a LID, never the LID's digits as a bare number, and
+// never a group or broadcast address.
+func TestIdentitiesKeepEachJIDInItsNamespace(t *testing.T) {
 	ch := New("", "test", nil, nil, nil)
 	lid := types.NewJID("628112222333", types.HiddenUserServer)
-	got := ch.aliases(context.Background(), lid)
-	if !slices.Contains(got, lid.ToNonAD().String()) {
-		t.Fatalf("aliases = %q, want the full LID", got)
-	}
-	if slices.Contains(got, lid.User) {
-		t.Fatalf("aliases = %q emitted raw LID digits as a bare phone-number-shaped user", got)
-	}
-	pn := types.NewJID("628112222333", types.DefaultUserServer)
-	got = ch.aliases(context.Background(), pn)
-	if !slices.Contains(got, pn.User) {
-		t.Fatalf("PN aliases = %q, want the bare phone-number user", got)
-	}
-}
-
-func TestOwnerNumberValidationRequiresInternationalDigits(t *testing.T) {
-	for _, good := range []string{"628112222333", "+62 811-2222-333", "+1 555 0100"} {
-		s := Settings{OwnerNumber: good}
-		if err := s.normalize(); err != nil {
-			t.Fatalf("%q must be accepted: %v", good, err)
-		}
-	}
-	for _, bad := range []string{"08112222333", "0628112222333", "1234567", "1234567890123456", "me", "*", "+62 abc"} {
-		s := Settings{OwnerNumber: bad}
-		err := s.normalize()
-		if err == nil {
-			t.Fatalf("%q must be refused", bad)
-		}
-		if !strings.Contains(err.Error(), "8-15 digits") || !strings.Contains(err.Error(), "country code") {
-			t.Fatalf("%q error must name the expected shape, got %v", bad, err)
-		}
+	pn := types.NewJID("6281234567890", types.DefaultUserServer)
+	pn.Device = 12
+	got := ch.identities(context.Background(), lid, pn, types.NewJID("120363", types.GroupServer), types.EmptyJID)
+	want := []valueobject.ContactIdentity{{Channel: "whatsapp", ExternalID: "6281234567890@s.whatsapp.net"}, {Channel: "whatsapp", ExternalID: "628112222333@lid"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("identities = %+v, want %+v", got, want)
 	}
 }
 
@@ -219,48 +135,31 @@ func TestUnpairedDeviceStartsAndRefusesToSend(t *testing.T) {
 	if _, err := ch.Send(ctx, chat, "hi"); err == nil {
 		t.Fatal("sending without a connection must fail")
 	}
-	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"allowedNumbers":["+62 812 3456 7890"],"groupPolicy":"all"}`)); err != nil {
+	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"groupPolicy":"all"}`)); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := ch.Settings(ctx)
 	var got Settings
 	_ = json.Unmarshal(raw, &got)
-	if got.GroupPolicy != "all" || len(got.AllowedNumbers) != 1 || got.AllowedNumbers[0] != "6281234567890" {
+	if got.GroupPolicy != "all" {
 		t.Fatalf("settings = %+v", got)
+	}
+	if strings.Contains(string(raw), "allowed") || strings.Contains(string(raw), "owner") {
+		t.Fatalf("settings carry who may talk, which contacts own now: %s", raw)
 	}
 	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"bogus":1}`)); err == nil {
 		t.Fatal("unknown fields must be refused")
 	}
 
-	// Add and remove compare canonical forms; the pacing fields are kept.
-	err = ch.UpdateSettings(ctx, json.RawMessage(`{"addNumbers":["+1 555 0100"],"removeNumbers":["62-812-3456-7890"],
-		"addGroups":["120363@G.US"],"sendPacing":0,"queueCap":3,"retentionDays":30}`))
-	if err != nil {
+	// A partial change keeps the other fields.
+	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"sendPacing":0,"queueCap":3,"retentionDays":30}`)); err != nil {
 		t.Fatal(err)
 	}
-	if got = ch.current(); len(got.AllowedNumbers) != 1 || got.AllowedNumbers[0] != "15550100" || len(got.AllowedGroups) != 1 ||
-		got.SendPacing != 0 || got.QueueCap != 3 || got.RetentionDays != 30 {
-		t.Fatalf("after add/remove = %+v", got)
+	if got = ch.current(); got.GroupPolicy != "all" || got.SendPacing != 0 || got.QueueCap != 3 || got.RetentionDays != 30 {
+		t.Fatalf("after a partial change = %+v", got)
 	}
-	// The owner's number is stored canonical, kept by an unrelated change,
-	// and cleared by "".
-	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"ownerNumber":"+62 811-2222-333"}`)); err != nil {
-		t.Fatal(err)
-	}
-	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"queueCap":4}`)); err != nil {
-		t.Fatal(err)
-	}
-	if got = ch.current(); got.OwnerNumber != "628112222333" {
-		t.Fatalf("owner = %q, want 628112222333", got.OwnerNumber)
-	}
-	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"ownerNumber":""}`)); err != nil {
-		t.Fatal(err)
-	}
-	if got = ch.current(); got.OwnerNumber != "" {
-		t.Fatalf("owner after clear = %q", got.OwnerNumber)
-	}
-	for _, bad := range []string{`{"addNumbers":["abc"]}`, `{"addGroups":["12345"]}`, `{"queueCap":0}`, `{"sendPacing":61}`,
-		`{"groupPolicy":"sometimes"}`, `{"addNumbers":["*"]}`, `{"ownerNumber":"me"}`, `{"ownerNumber":"*"}`} {
+	for _, bad := range []string{`{"queueCap":0}`, `{"sendPacing":61}`, `{"groupPolicy":"sometimes"}`,
+		`{"allowedNumbers":["62812"]}`, `{"ownerNumber":"628112222333"}`} {
 		if err := ch.UpdateSettings(ctx, json.RawMessage(bad)); err == nil {
 			t.Fatalf("%s must be refused", bad)
 		}
@@ -442,8 +341,17 @@ func TestIngestOnlyStillIndexesTheMessage(t *testing.T) {
 }
 
 type waInbox struct {
-	mu  sync.Mutex
-	got []dservice.InboundMessage
+	mu     sync.Mutex
+	got    []dservice.InboundMessage
+	asked  []dservice.AdmitQuery
+	refuse bool
+}
+
+func (i *waInbox) Admit(_ context.Context, q dservice.AdmitQuery) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.asked = append(i.asked, q)
+	return !i.refuse
 }
 
 func (i *waInbox) HandleInbound(_ context.Context, in dservice.InboundMessage) {
@@ -474,7 +382,7 @@ func setupWhatsAppGate(t *testing.T) (*Channel, *waInbox, types.JID, types.JID, 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ch.Stop(); db.Close() })
-	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"allowedGroups":["120363@g.us"],"groupPolicy":"mention","readReceipts":false}`)); err != nil {
+	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"groupPolicy":"mention","readReceipts":false}`)); err != nil {
 		t.Fatal(err)
 	}
 	own := types.NewJID("628111222333", types.DefaultUserServer)
@@ -586,5 +494,36 @@ func TestMentionPolicyUsesMessagesThisDeviceSent(t *testing.T) {
 	got = inbox.messages()
 	if len(got) != 4 || got[3].Addressed || got[3].Text != "/foo" {
 		t.Fatalf("unaddressed slash command = %+v", got)
+	}
+}
+
+// Contacts decide who gets through: the adapter asks with the sender's
+// identities and the group chat, passes the identities on, and drops a
+// refused sender before anything else.
+func TestAdmissionComesFromTheHandler(t *testing.T) {
+	ctx := t.Context()
+	ch, inbox, group, own, friend := setupWhatsAppGate(t)
+	ch.indexSent(ctx, group, whatsmeow.SendResponse{ID: "own1", Sender: own, Timestamp: time.Now()}, &waE2E.Message{Conversation: new("hi")}, false)
+
+	inbox.mu.Lock()
+	inbox.refuse = true
+	inbox.mu.Unlock()
+	ch.handleMessage(waGroupEvent(group, friend, "r1", waReply("yes", own.User, "own1")))
+	if got := inbox.messages(); len(got) != 0 {
+		t.Fatalf("a refused sender reached the room: %+v", got)
+	}
+	inbox.mu.Lock()
+	asked := slices.Clone(inbox.asked)
+	inbox.refuse = false
+	inbox.mu.Unlock()
+	want := []valueobject.ContactIdentity{{Channel: "whatsapp", ExternalID: friend.String()}}
+	if len(asked) != 1 || !slices.Equal(asked[0].Sender, want) || asked[0].ChatID != group.String() || !asked[0].Group || asked[0].SenderName != "Ana" {
+		t.Fatalf("admit query = %+v", asked)
+	}
+
+	ch.handleMessage(waGroupEvent(group, friend, "r2", waReply("yes", own.User, "own1")))
+	got := inbox.messages()
+	if len(got) != 1 || !slices.Equal(got[0].Sender, want) || got[0].FromOwner {
+		t.Fatalf("admitted message = %+v", got)
 	}
 }

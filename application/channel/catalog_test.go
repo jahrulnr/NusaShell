@@ -18,9 +18,9 @@ type catalogProviders []appprovider.ProviderInfo
 
 func (p catalogProviders) List(context.Context) ([]appprovider.ProviderInfo, error) { return p, nil }
 
-// The Chat channels setting stores fields without the runtime kind; Default
-// derives what they mean before falling back to the first configured choice.
-func TestConfiguredCatalogDefaultDerivesPreferredRuntimeKind(t *testing.T) {
+// The Chat channels setting wins over the first configured choice; a
+// preference that names no runtime falls back to it.
+func TestConfiguredCatalogDefaultPrefersChatSetting(t *testing.T) {
 	ctx := context.Background()
 	model, err := entity.NewModel("deepseek-v4.1-flash")
 	if err != nil {
@@ -32,7 +32,7 @@ func TestConfiguredCatalogDefaultDerivesPreferredRuntimeKind(t *testing.T) {
 	}
 
 	catalog.Preferred = func() Runtime {
-		return Runtime{ProviderID: "opencode", ModelID: "deepseek-v4.1-flash", Effort: enum.EffortMax}
+		return Runtime{Kind: enum.RuntimeHarness, ProviderID: "opencode", ModelID: "deepseek-v4.1-flash", Effort: enum.EffortMax}
 	}
 	got, err := catalog.Default(ctx)
 	if err != nil {
@@ -43,7 +43,7 @@ func TestConfiguredCatalogDefaultDerivesPreferredRuntimeKind(t *testing.T) {
 		t.Fatalf("provider preference = %+v, want %+v; the first agent must not win", got, want)
 	}
 
-	catalog.Preferred = func() Runtime { return Runtime{AgentID: "devin"} }
+	catalog.Preferred = func() Runtime { return Runtime{Kind: enum.RuntimeAgent, AgentID: "devin"} }
 	got, err = catalog.Default(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -53,10 +53,8 @@ func TestConfiguredCatalogDefaultDerivesPreferredRuntimeKind(t *testing.T) {
 	}
 
 	for name, preferred := range map[string]Runtime{
-		"zero":           {},
-		"provider only":  {ProviderID: "opencode"},
-		"model only":     {ModelID: "deepseek-v4.1-flash"},
-		"unknown effort": {Effort: enum.EffortMax},
+		"zero":        {},
+		"effort only": {Effort: enum.EffortMax},
 	} {
 		catalog.Preferred = func() Runtime { return preferred }
 		got, err = catalog.Default(ctx)

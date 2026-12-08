@@ -9,15 +9,18 @@ import (
 )
 
 // InboundMessage is one message an external chat sent that the channel let
-// through its own gates (enabled, allowlist, group policy).
+// through its own gates (enabled and group policy).
 type InboundMessage struct {
 	Chat valueobject.ChatRef
 	// MessageID is unique per channel; it deduplicates redeliveries.
 	MessageID  string
 	SenderID   string
 	SenderName string
-	// FromOwner says the channel recognized the sender as the owner, by the
-	// owner's own number or id in its settings.
+	// Sender are the identities the channel asserts are this sender,
+	// preferred first (a WhatsApp phone-number JID before its LID).
+	Sender []valueobject.ContactIdentity
+	// FromOwner is set by the application from the sender's contact
+	// (ADR-0015); a channel never sets it, and the application overwrites it.
 	FromOwner bool
 	// ChatName is the group's name, or the sender's for a direct chat.
 	ChatName string
@@ -76,9 +79,21 @@ type ChannelMention struct {
 	Title string
 }
 
+// AdmitQuery is a sender a channel is about to take a message from.
+type AdmitQuery struct {
+	Channel    string
+	Sender     []valueobject.ContactIdentity
+	ChatID     string
+	Group      bool
+	SenderName string
+}
+
 // InboundHandler takes messages from channels. HandleInbound must return
 // quickly; the work it starts runs on its own.
 type InboundHandler interface {
+	// Admit is an early gate: a channel asks it before downloading media or
+	// doing other work for a message; HandleInbound still decides on its own.
+	Admit(ctx context.Context, q AdmitQuery) bool
 	HandleInbound(ctx context.Context, in InboundMessage)
 	// Mentions are the threads and projects matching query, best first.
 	Mentions(ctx context.Context, query string) []ChannelMention
@@ -107,16 +122,6 @@ type CommandMenu interface {
 	SyncCommands(ctx context.Context, chat valueobject.ChatRef, cmds []AgentCommand)
 }
 
-// BlockedSender is a recent sender the channel's allowlist turned away, so
-// the owner can allow them with one action.
-type BlockedSender struct {
-	SenderID string    `json:"senderId"`
-	ChatID   string    `json:"chatId"`
-	Name     string    `json:"name,omitempty"`
-	Group    bool      `json:"group,omitempty"`
-	At       time.Time `json:"at"`
-}
-
 // ChannelStatus is what the owner sees about a channel.
 type ChannelStatus struct {
 	Name    string `json:"name"`
@@ -128,17 +133,17 @@ type ChannelStatus struct {
 	Connected  bool `json:"connected"`
 	// State is the channel's own word: unpaired, pairing, connecting,
 	// connected, disconnected, error, …
-	State     string          `json:"state"`
-	Detail    string          `json:"detail,omitempty"`
-	Account   string          `json:"account,omitempty"`
-	HasQR     bool            `json:"hasQr,omitempty"`
-	Blocked   []BlockedSender `json:"blocked"`
-	UpdatedAt time.Time       `json:"updatedAt"`
+	State     string    `json:"state"`
+	Detail    string    `json:"detail,omitempty"`
+	Account   string    `json:"account,omitempty"`
+	HasQR     bool      `json:"hasQr,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // Channel is an external chat surface the owner can reach their rooms from.
-// Adapters own their wire, identity, allowlist, and text format: Send takes
-// Markdown and renders it for the surface.
+// Adapters own their wire, text format, and the identities they report for
+// a sender; who may talk is the contacts' decision, asked through
+// InboundHandler.Admit. Send takes Markdown and renders it for the surface.
 type Channel interface {
 	Name() string
 	// Start begins work in the background and returns at once; messages

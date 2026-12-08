@@ -509,8 +509,8 @@ Expected exclusions do not make a complete migration partial; counts/reasons rem
 
 | Source key | Target behavior |
 |---|---|
-| `channel.whatsapp.settings` | target channel settings; common fields exact; absent `ownerNumber` empty + `CHANNEL_OWNER_UNMAPPED` |
-| `channel.telegram.settings` | target settings; common fields exact; absent `ownerUserId` empty + warning |
+| `channel.whatsapp.settings` | target channel settings; common fields exact. `ownerNumber`, `allowedNumbers`, and `allowedGroups` become contacts as migration `0028_contacts.sql` carries them (owner contact, trusted contacts, `*` → guest stranger rule, groups admitting members as guests; existing contacts and groups kept) and leave the stored document; absent `ownerNumber` + `CHANNEL_OWNER_UNMAPPED` |
+| `channel.telegram.settings` | target settings; common fields exact. `ownerUserId`, `allowedUserIds`, and `allowedGroupIds` become contacts the same way; absent `ownerUserId` + warning |
 | `channel.telegram.token` | decrypt to `channel/telegram/token` |
 | `agent.defaults` | mapped agent ID/selections to target defaults |
 | `channel.telegram.offset` | excluded runtime cursor |

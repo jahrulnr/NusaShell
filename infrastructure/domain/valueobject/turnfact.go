@@ -46,4 +46,18 @@ type TurnFact struct {
 	// assistant text — the partial answer stays in history, so the failure
 	// surface must not pretend the turn produced nothing.
 	AfterText bool `json:"afterText,omitempty"`
+	// Channel is the origin and exact assistant reply of a channel turn
+	// — internal hand-off data, never a wire frame.
+	Channel *ChannelTurnFact `json:"-"`
+}
+
+// ChannelTurnFact is the origin and exact assistant reply of a channel
+// turn.
+type ChannelTurnFact struct {
+	Source     ChatSource
+	Access     AccessRules
+	Routing    Routing
+	ReplyID    string
+	ReplyText  string
+	ReplyMedia []Attachment
 }

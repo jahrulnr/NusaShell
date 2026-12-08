@@ -4,11 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	appcontrol "github.com/jahrulnr/nusashell/application/control"
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appproject "github.com/jahrulnr/nusashell/application/project"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/service/mcp"
 )
 
 type createProjectStub struct {
@@ -24,7 +32,7 @@ func (s *createProjectStub) Create(_ context.Context, name string, folders []str
 }
 
 func conversationCatalogForCreateProject(creator *createProjectStub) Catalog {
-	app := appcontrol.New(context.Background(), nil, nil, nil, nil, nil, nil, creator, nil, nil, nil, nil, nil)
+	app := appcontrol.New(context.Background(), nil, nil, nil, nil, nil, nil, nil, creator, nil, nil, nil, nil, nil)
 	return Conversation(app)
 }
 
@@ -84,5 +92,139 @@ func TestCreateProjectCallDelegatesAndAnswersTheProject(t *testing.T) {
 	}
 	if out.ID != "p_new" || out.Name != "Site" || len(out.Folders) != 1 || out.Folders[0] != "/tmp/site" || !out.Pinned {
 		t.Fatalf("project = %+v", out)
+	}
+}
+
+// stubRooms answers Info/List for the resident gate; every other Rooms
+// method is unused by delete and returns its zero value.
+type stubRooms struct{ infos map[string]bool }
+
+func (s stubRooms) List(context.Context) ([]drepo.ConversationInfo, error) {
+	out := make([]drepo.ConversationInfo, 0, len(s.infos))
+	for id, resident := range s.infos {
+		out = append(out, drepo.ConversationInfo{ID: id, Resident: resident})
+	}
+	return out, nil
+}
+func (s stubRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
+	if resident, ok := s.infos[id]; ok {
+		return drepo.ConversationInfo{ID: id, Resident: resident}, nil
+	}
+	return drepo.ConversationInfo{}, apperror.NewNotFoundError("conversation "+id, nil)
+}
+func (s stubRooms) History(context.Context, string, int, int) ([]entity.Message, error) {
+	return nil, nil
+}
+func (s stubRooms) PendingApprovals(string) []valueobject.ApprovalRequest { return nil }
+func (s stubRooms) PendingElicitations(string) []valueobject.Elicitation  { return nil }
+func (s stubRooms) AnswerElicitation(string, string, valueobject.ElicitationAnswer) error {
+	return nil
+}
+func (s stubRooms) Annotate(context.Context, string, appconversation.Annotation) (bool, error) {
+	return false, nil
+}
+func (s stubRooms) Environment(context.Context, string) (enum.Environment, error) {
+	return enum.EnvironmentLocal, nil
+}
+func (s stubRooms) Workspace(context.Context, string) (string, error) { return "", nil }
+
+type stubDeleter struct {
+	mu     sync.Mutex
+	calls  []stubDeleteCall
+	report appconversation.DeleteReport
+}
+
+type stubDeleteCall struct {
+	convID      string
+	requireIdle bool
+}
+
+func (s *stubDeleter) DeleteReport(_ context.Context, convID string, requireIdle bool) (appconversation.DeleteReport, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, stubDeleteCall{convID, requireIdle})
+	return s.report, nil
+}
+
+func catalogWithRooms(t *testing.T, rooms stubRooms, deleter *stubDeleter) Catalog {
+	t.Helper()
+	app := appcontrol.New(context.Background(), rooms, nil, deleter, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	return Conversation(app)
+}
+
+func toolNames(tools []mcp.Tool) []string {
+	out := make([]string, 0, len(tools))
+	for _, t := range tools {
+		out = append(out, t.Name)
+	}
+	return out
+}
+
+// delete is registered statically but filtered per room: the resident sees
+// it, everyone else does not — and a direct call by name still hits the
+// use case's own gate.
+func TestDeleteToolVisibilityAndGate(t *testing.T) {
+	deleter := &stubDeleter{report: appconversation.DeleteReport{Messages: 4}}
+	cat := catalogWithRooms(t, stubRooms{infos: map[string]bool{"c_user": false, "c_boss": true, "c_x": false}}, deleter)
+
+	var sawDelete bool
+	for _, tool := range cat.Tools {
+		if tool.Name == "delete" {
+			sawDelete = true
+		}
+	}
+	if !sawDelete {
+		t.Fatal("delete missing from the static catalog")
+	}
+
+	userTools, err := cat.FilterTools(t.Context(), "c_user", cat.Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range toolNames(userTools) {
+		if name == "delete" {
+			t.Fatalf("non-resident list still offers delete: %v", toolNames(userTools))
+		}
+	}
+	bossTools, err := cat.FilterTools(t.Context(), "c_boss", cat.Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, name := range toolNames(bossTools) {
+		found = found || name == "delete"
+	}
+	if !found {
+		t.Fatalf("resident list lost delete: %v", toolNames(bossTools))
+	}
+	// An unknown caller — the probe's empty self — is not resident either.
+	anonTools, err := cat.FilterTools(t.Context(), "", cat.Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range toolNames(anonTools) {
+		if name == "delete" {
+			t.Fatal("empty self must not see delete")
+		}
+	}
+
+	if _, err := cat.Call(t.Context(), "c_user", "delete", json.RawMessage(`{"thread":"c_x"}`)); err == nil {
+		t.Fatal("non-resident delete call must fail")
+	} else if apperror.As(err).StatusCode() != 403 {
+		t.Fatalf("non-resident delete = %v, want 403", err)
+	}
+	if len(deleter.calls) != 0 {
+		t.Fatal("a refused delete reached the deleter")
+	}
+
+	res, err := cat.Call(t.Context(), "c_boss", "delete", json.RawMessage(`{"thread":"c_x"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Text(), `"deleted": true`) || !strings.Contains(res.Text(), `"id": "c_x"`) {
+		t.Fatalf("delete result = %s", res.Text())
+	}
+	if len(deleter.calls) != 1 || deleter.calls[0].convID != "c_x" || !deleter.calls[0].requireIdle {
+		t.Fatalf("deleter calls = %+v", deleter.calls)
 	}
 }

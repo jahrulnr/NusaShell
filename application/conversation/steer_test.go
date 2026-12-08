@@ -32,7 +32,13 @@ func (g *gatedTool) Schema() valueobject.ToolSchema {
 }
 
 func (g *gatedTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservice.ToolEmitter) (dservice.ToolResult, error) {
-	close(g.entered)
+	// Buffered and non-blocking: a turn that runs the tool twice — a resume
+	// finishing the call an interrupted send left behind — must not panic on
+	// a second close, and the first entry is the one the test waits for.
+	select {
+	case g.entered <- struct{}{}:
+	default:
+	}
 	select {
 	case <-g.release:
 		return dservice.ToolResult{Text: "tool output"}, nil
@@ -76,7 +82,7 @@ func (s *gatedScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _
 // and recall a live turn to act on.
 func gatedStack(t *testing.T) (*ConversationApp, *repoconversation.ConversationRepository, *gatedTool, *gatedScriptSvc) {
 	t.Helper()
-	entered := make(chan struct{})
+	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	tool := &gatedTool{entered: entered, release: release}
 	svc := &gatedScriptSvc{}
@@ -192,6 +198,137 @@ func TestRecallSteer(t *testing.T) {
 	}
 	if _, ok := app.RecallSteer("room"); ok {
 		t.Fatal("nothing pending must report no recall")
+	}
+}
+
+// parkedSvc blocks its first provider call until released and ignores
+// cancellation — a call already in flight when the owner preempts the turn.
+// The second call answers and records the tail it saw.
+type parkedSvc struct {
+	entered  chan struct{}
+	release  chan struct{}
+	calls    atomic.Int32
+	lastSeen string
+}
+
+func (s *parkedSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+	if s.calls.Add(1) == 1 {
+		select {
+		case s.entered <- struct{}{}:
+		default:
+		}
+		<-s.release
+		m, _ := entity.NewMessage(enum.RoleAssistant, "first answer")
+		m.SetFinishReason(enum.FinishReasonStop)
+		conv.Append(m)
+		return nil
+	}
+	msgs := conv.Messages()
+	s.lastSeen = msgs[len(msgs)-1].Content()
+	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
+	m.SetFinishReason(enum.FinishReasonStop)
+	conv.Append(m)
+	return nil
+}
+
+// parkedStack wires a room whose provider call parks until released — the
+// window in which a preempting resume waits behind the turn it cut.
+func parkedStack(t *testing.T) (*ConversationApp, *repoconversation.ConversationRepository, *parkedSvc) {
+	t.Helper()
+	svc := &parkedSvc{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	prov, _ := aggregate.NewProvider("gw1", "stub", "http://unused", enum.StyleCompletion)
+	prov.DisableStream()
+	m, _ := entity.NewModel("m1")
+	prov.SetModels([]entity.Model{m})
+	providers := repoprovider.NewProviderRepository(t.TempDir(), nil)
+	if err := providers.Save(t.Context(), &prov); err != nil {
+		t.Fatal(err)
+	}
+	convs := repoconversation.NewConversationRepository(t.TempDir())
+	app := New(convs, providers,
+		map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: appjob.EnvironmentBundle{
+			Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: svc},
+		}},
+		config.NewConfig(), nil, "", nil, nil)
+	seed, _ := aggregate.NewConversation("room")
+	seed.SetProviderID("gw1")
+	seed.SetModelID("m1")
+	if err := convs.Save(t.Context(), seed); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		select {
+		case <-svc.release:
+		default:
+			close(svc.release)
+		}
+	})
+	return app, convs, svc
+}
+
+// A resume the transport named is steerable before it runs: the app binds its
+// mailbox to that turn id, so a steer naming the turn lands on the resume —
+// not on the job the worker is still unwinding, and not on the room queue.
+func TestResumeTurnBindsItsMailboxBeforeItRuns(t *testing.T) {
+	app, convs, svc := parkedStack(t)
+
+	sent := make(chan error, 1)
+	go func() {
+		_, err := app.Send(t.Context(), "room", "gw1", "m1", "run it", nil, appjob.SendOptions{}, nil)
+		sent <- err
+	}()
+	<-svc.entered // the send is inside its provider call: the worker is busy
+
+	resumed := make(chan error, 1)
+	go func() {
+		resumed <- app.Resume(t.Context(), "room", "gw1", "m1", appjob.SendOptions{LiveTurn: "t_resume"}, nil)
+	}()
+	// The binding is written before the job is posted, so it exists while the
+	// resume still waits behind the send it preempted. Without it a steer
+	// naming the turn falls through to the worker's running job — the
+	// unwinding send — and is refused, which is the composer's "Add to queue"
+	// only.
+	waitFor(t, "the resume's mailbox binding", func() bool {
+		box, _ := app.steeringFor("room", "t_resume")
+		return box != nil
+	})
+	receipt, ok := app.AcceptSteer(t.Context(), "room", "t_resume", valueobject.UserInput{Text: "also X", InputID: "st-1"})
+	if !ok || receipt == nil {
+		t.Fatal("the queued resume refused a steer naming its turn")
+	}
+
+	close(svc.release)
+	select {
+	case err := <-sent:
+		if err == nil {
+			t.Fatal("the preempted send reported success")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the preempted send never finished")
+	}
+	select {
+	case err := <-resumed:
+		if err != nil {
+			t.Fatalf("resume: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the resume never finished")
+	}
+	conv, err := convs.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	folded := false
+	for _, m := range conv.Messages() {
+		if m.Role() == enum.RoleUser && m.Content() == "also X" {
+			folded = true
+		}
+	}
+	if !folded {
+		t.Fatalf("the steer never folded into the resumed turn: %d msgs", len(conv.Messages()))
+	}
+	if svc.lastSeen != "also X" {
+		t.Fatalf("the resumed provider call saw %q, want the folded steer", svc.lastSeen)
 	}
 }
 

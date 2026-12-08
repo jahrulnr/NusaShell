@@ -105,8 +105,12 @@ state — accounts and sessions today; channels, projects, and automations
 as they arrive — lives in `nusashell.db`.
 
 Uploads, picks, recordings, and thread views are shared roots, not
-per-conversation directories, so deleting one thread leaves them until
-their retention or their owner removes them. Deleting **every** thread
+per-conversation directories. Deleting one thread removes what is safely
+attributable to the room — its pick records and the screenshot uploads
+those picks own, its recordings (live ones finalized first), its thread
+views, and its media descriptions — while ordinary message uploads stay:
+drafts and other rooms may still reference them, so they leave only with
+their retention or a safe global purge. Deleting **every** thread
 (`DELETE /api/conversations`) first deletes each room (preempting a
 running turn), then purges all four stores — finalizing live recorders
 first — so no artifact is left behind; a room that fails to delete aborts
@@ -571,7 +575,12 @@ new numbered file; a shipped file never changes.
 | `projects` | projects: id, name, `folders` (JSON array of absolute paths, first = primary), pinned, created / updated times (unix nanoseconds, compared exactly to refuse stale edits) |
 | `channel_links` | which room a chat talks to: key (`channel`, `chat_id`, `thread_id`) → `conversation_id`, display name, group flag. A chat has one room; a room may have many chats |
 | `channel_inbound` | (`channel`, `message_id`) of messages already taken, so a redelivered message runs once; pruned after a week |
-| `channel_settings` | one JSON document per key: each channel's settings (allowlists, group policy, receipts) and the Telegram update offset (`telegram.offset`) |
+| `channel_settings` | one JSON document per key: each channel's settings (group policy, receipts, pacing) and the Telegram update offset (`telegram.offset`). Who may talk is not here; it is the contact tables below |
+| `contacts` | one person each (ADR-0015): `id`, `name`, `notes`, `policy` (`owner`/`trusted`/`guest`/`blocked`; one `owner` at most), created / updated times (unix seconds) |
+| `contact_identities` | (`channel`, `external_id`) → `contact_id`: a person's address on a channel — a WhatsApp JID without its device part, a Telegram user id; one contact per address. Deleting a contact deletes its addresses |
+| `contact_groups` | (`channel`, `chat_id`) of each group the assistant may answer in: `name`, `ceiling` (a policy), `member_default` (`refuse`/`ask`/`guest`), created time |
+| `contact_channel_rules` | per channel, what a stranger's direct chat gets (`unknown_sender`); no row is `refuse` |
+| `contact_requests` | senders turned away: (`channel`, `external_id`, `chat_id`), `name`, `is_group`, first / last time, `count`; the newest 200 are kept |
 | `automations` | scheduled prompts: name, prompt, runtime (`agent_id` or `provider_id` + `model_id`), schedule (`schedule_kind` `once`/`cron`, `cron`, `run_at`, `timezone`), `thread` (`new`/`same`) and the kept `conversation_id`, `project_id`, result chat (`notify_channel`, `notify_chat`, `notify_thread`), `expires_at`, `enabled`, `next_run_at`, `version`, created / updated times. Times are unix nanoseconds, `0` = unset. `version` grows on every write and guards claims and saves against each other; `updated_at` changes only on owner edits and refuses an edit based on a stale read |
 | `browser_logins` | logins saved in a browser profile: `profile`, `origin`, `username` (unique together), created / updated times. Passwords live in `secrets.db` under `browser-login/<id>` |
 | `mcp_servers` | the owner's MCP servers: `name` (unique), `transport`, `command`, `args` (JSON), `url`, `enabled`, created / updated times. Environment and header values live in `secrets.db` under `mcp/<id>` |

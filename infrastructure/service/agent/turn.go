@@ -777,6 +777,7 @@ func (t *turnSink) permission(ctx context.Context, req acp.PermissionRequest) ac
 	if err != nil {
 		return cancelledPermission()
 	}
+	request = request.WithPaths(approvalPaths(tool, input))
 	// The request's ctx ends with the process; the turn's ends with the
 	// owner's cancel. Either one withdraws the question.
 	askCtx, cancel := context.WithCancel(ctx)
@@ -790,6 +791,11 @@ func (t *turnSink) permission(ctx context.Context, req acp.PermissionRequest) ac
 	t.mu.Lock()
 	t.asking--
 	t.mu.Unlock()
+	if askCtx.Err() != nil {
+		// A canceled turn never gets an answer selected — the request is
+		// withdrawn even when the approver returned one anyway.
+		return cancelledPermission()
+	}
 	if _, ok := request.Option(optionID); err != nil || !ok {
 		optionID = ""
 	}
@@ -1052,4 +1058,47 @@ func (t *turnSink) recordApproval(r valueobject.ApprovalRequest, optionID string
 	if !t.done {
 		t.parts = append(t.parts, entity.MessagePart{Kind: entity.MessagePartApproval, Text: string(raw)})
 	}
+}
+
+// approvalPathKeys are the input fields a permission request may name its
+// actionable files under, across the agents' dialects.
+var approvalPathKeys = []string{"path", "file_path", "filePath", "from", "to", "source", "destination"}
+
+// approvalPaths normalizes the locations a permission request acts on:
+// the ACP locations array's {path} entries, the recognized string keys of
+// the call's effective raw input, and a string-list "paths". Distinct
+// non-blank spellings only — the policy answer decides what they mean.
+func approvalPaths(tool acp.ToolCall, input string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if p = strings.TrimSpace(p); p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	var locs []struct {
+		Path string `json:"path"`
+	}
+	if json.Unmarshal(tool.Locations, &locs) == nil {
+		for _, l := range locs {
+			add(l.Path)
+		}
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(input), &fields) == nil {
+		for _, key := range approvalPathKeys {
+			var p string
+			if json.Unmarshal(fields[key], &p) == nil {
+				add(p)
+			}
+		}
+		var list []string
+		if json.Unmarshal(fields["paths"], &list) == nil {
+			for _, p := range list {
+				add(p)
+			}
+		}
+	}
+	return out
 }

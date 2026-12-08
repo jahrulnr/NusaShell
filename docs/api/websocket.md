@@ -2,7 +2,7 @@
 
 **Status: implemented.** All six commands are live: `turn.send` and
 `turn.edit`/`turn.resume` open server-scoped turns on the hub's own context;
-`turn.steer` submits steering input into an exact send turn's mailbox
+`turn.steer` submits steering input into an exact live turn's mailbox
 and `turn.steer_recall` withdraws one still-pending input;
 `turn.cancel` cancels an exact live turn by `turnId` (never the
 room-wide worker interrupt); `turn.watch` replays the bounded journal
@@ -223,7 +223,10 @@ Common envelope fields:
 - The message's acceptance is **durable** (ADR-0006): before the turn
   runs, the input commits to the room's stored queue, and the committed
   user line carries `inputId` — the acceptance's dedupe identity,
-  visible in message history. A server that stops first does not lose
+  visible in message history. That id is a join key, not a claim about
+  how the line arrived: `steer: true` on the message is, and only a
+  line a running turn folded from its steering mailbox carries it. A
+  server that stops first does not lose
   it: the record drains in FIFO order once the room is idle, and an
   input that waits twelve hours turns `held`, blocking the queue head
   until the owner resumes or recalls it (`GET`/`POST
@@ -352,13 +355,14 @@ Common envelope fields:
 
 - Submits `content` into the **steering path of the exact `turnId`
   named** — never implicitly "the current turn". The turn must be a
-  live `turn.send` turn the server declared `steerable`: unknown,
+  live turn the server declared `steerable` — a send, an edit, or a
+  resume, which all fold input at the same inference safe point; unknown,
   finished, or foreign-conversation ids answer `error`/`not_found`.
   When the room's worker owns the job the input is forwarded through
   the same job-control path a cross-room steer takes. The forward
   carries the full user input and this command's `requestId`; text
   alone is not this command, and the ack names that id. A turn declared
-  not steerable (an edit, a compact, a resume) and a worker that
+  not steerable (a compact, a fork, a finished turn) and a worker that
   refuses the forward both answer `error`/`invalid_argument`
   (`"that turn does not take steering"`) and store nothing — a
   declared no is honest; a guessed maybe is not offered at all.
@@ -496,7 +500,11 @@ adopts it. `startedAt` is admission only. The clock is `clock`,
 It also carries `steerable`, the server's steering
 capability declaration for this exact turn: `true` when the turn takes
 `turn.steer` — one path, forward to the worker that owns the job —
-and `false` when it never will (an edit, a compact, a resume).
+and `false` when it never will (a compact, a fork, a finished turn).
+Every turn the room worker runs — a send, an edit, a resume — takes
+steering, because all three fold input at the same inference safe
+point; a resume continues the same unanswered prompt, so steering means
+there exactly what it means in a send.
 A client never derives the capability from the turn's kind: `kind`
 says what the turn is doing, `steerable` says what the server accepts.
 The server writes `true` or
@@ -1054,7 +1062,10 @@ or `reject_always`.
 `turn.approval_resolved` — a question closed. `optionId` is the chosen
 answer, or `""` when the turn ended or was cancelled before an answer.
 Requests the agent's approval policy or a room's approval rule answers
-itself never reach the owner and produce neither frame.
+itself never reach the owner and produce neither frame. A restricted
+contact turn does not use the owner's approval broker, saved approval
+rules, or elicitation surface; its access policy answers reported
+permission requests.
 
 `turn.elicitation` — the running agent asks the owner for input: a form
 (`mode: "form"`, `schema` a JSON schema object of flat fields), a page to

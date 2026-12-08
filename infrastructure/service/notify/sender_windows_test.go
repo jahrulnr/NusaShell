@@ -38,7 +38,7 @@ func TestWindowsSenderSetsProcessGroupAndKeyTagBeforeShow(t *testing.T) {
 		scripts = append(scripts, decodedWindowsCommand(t, args[len(args)-1]))
 		return nil, nil
 	})
-	keys := []string{"reply-ready:c_1", "reply-ready:c_1", "approval:apr_1:epoch:1"}
+	keys := []string{"reply-ready", "reply-ready", "approval:apr_1:epoch:1"}
 	for i, key := range keys {
 		category := dservice.CategoryReplyReady
 		if i == 2 {

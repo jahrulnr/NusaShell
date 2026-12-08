@@ -16,8 +16,8 @@ import (
 	"github.com/jahrulnr/nusashell/migration"
 )
 
-// connected starts a channel against api with one allowed user, 42, and an
-// allowed group, -100, that answers mentions only.
+// connected starts a channel against api whose groups answer mentions
+// only; the inbox admits everyone but user 7.
 func connected(t *testing.T, api *botAPI, in *inbox) *Channel {
 	t.Helper()
 	ctx := t.Context()
@@ -35,7 +35,7 @@ func connected(t *testing.T, api *botAPI, in *inbox) *Channel {
 	if err := ch.Start(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	doc := `{"token":"123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ","allowedUserIds":["42"],"allowedGroupIds":["-100"],"groupPolicy":"mention"}`
+	doc := `{"token":"123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ","groupPolicy":"mention"}`
 	if err := ch.UpdateSettings(ctx, json.RawMessage(doc)); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestTelegramInlineMode(t *testing.T) {
 	api.mu.Lock()
 	api.queue = []tgUpdate{
 		{UpdateID: 1, InlineQuery: &tgInlineQuery{ID: "q1", From: &tgUser{ID: 42}, Query: "rel  check it"}},
-		{UpdateID: 2, InlineQuery: &tgInlineQuery{ID: "q2", From: &tgUser{ID: 7}, Query: "rel"}}, // not allowlisted
+		{UpdateID: 2, InlineQuery: &tgInlineQuery{ID: "q2", From: &tgUser{ID: 7}, Query: "rel"}}, // refused by contacts
 		{UpdateID: 3, Message: &tgMessage{MessageID: 3, Chat: group, From: &tgUser{ID: 42, FirstName: "Ana"}, Date: time.Now().Unix(),
 			Text: "@release  check it", ViaBot: bot}},
 	}

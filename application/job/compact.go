@@ -97,6 +97,15 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 		return apperror.New(500, "compaction sanitizer changed history length",
 			fmt.Errorf("got %d messages, want %d", len(prefix), len(conv.Messages())))
 	}
+	// The handoff is a second provider request: a scoped turn's replay
+	// filter applies here too, or memory and workspace records the primary
+	// replay hid would be written into the checkpoint.
+	if allow := contactReplayFilter(ctx); allow != nil {
+		prefix = slices.Clone(prefix)
+		for i, message := range prefix {
+			prefix[i] = message.WithoutToolCalls(allow)
+		}
+	}
 	instruction, err := entity.NewMessage(enum.RoleUser, prompt.UserPrompt("compaction"))
 	if err != nil {
 		return err

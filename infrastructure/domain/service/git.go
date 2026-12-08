@@ -88,10 +88,13 @@ const (
 )
 
 // GitFile is one path's content at one revision. Missing reports a revision
-// that does not hold the path, Binary content that is not text (Text is
-// then empty), Truncated content over the caller's limit.
+// that does not hold the path, Binary or previewable media content has Bytes
+// (bounded by the caller's limit), MediaType is the detected file type, and
+// Truncated reports content over the caller's limit.
 type GitFile struct {
 	Text      string
+	Bytes     []byte
+	MediaType string
 	Binary    bool
 	Missing   bool
 	Truncated bool

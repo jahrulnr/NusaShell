@@ -121,6 +121,20 @@ func (k turnKind) String() string {
 	}
 }
 
+// takesSteering reports whether a turn of this kind accepts turn.steer. Every
+// turn the room worker runs folds input at its own inference safe point, so a
+// resume — which continues the same unanswered prompt — and an edit — which
+// regenerates it — take steering exactly as a send does. The list is explicit
+// so a kind added later is a declared no until someone decides otherwise.
+func (k turnKind) takesSteering() bool {
+	switch k {
+	case turnSend, turnEdit, turnResume:
+		return true
+	default:
+		return false
+	}
+}
+
 // turn is one admitted command: its bounded frame journal, the live
 // subscriber set, and the job's own server-scoped context — disconnected
 // sockets never cancel it.
@@ -293,11 +307,12 @@ func (h *Hub) UseJobControl(cancel func(convID string) bool, steer func(convID, 
 }
 
 // steerableLocked reports whether this live turn accepts turn.steer. It is a
-// property of the turn, not of where its input lives: every send turn is owned
-// by the room worker, so the forward being wired is the whole answer. Anything
-// else — edit, resume, a finished turn — is a declared no. Callers hold h.mu.
+// property of the turn, not of where its input lives: every turn the room
+// worker runs — send, edit, resume — is owned by that worker, so the forward
+// being wired is the whole answer. A finished turn is a declared no. Callers
+// hold h.mu.
 func (h *Hub) steerableLocked(t *turn) bool {
-	if t == nil || t.terminal || t.kind != turnSend {
+	if t == nil || t.terminal || !t.kind.takesSteering() {
 		return false
 	}
 	return h.jobControlSteer != nil

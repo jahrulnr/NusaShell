@@ -176,13 +176,28 @@ func (t *Tool) run(ctx context.Context, st service.WebSearchSettings, args json.
 	}
 	key := st
 	key.Enabled, key.Backend, key.Provider = false, "", service.WebProvider{}
-	t.searcherMu.Lock()
-	if t.searcher == nil || t.searcherFor != key {
-		t.searcher = searchwire.New(cfg)
-		t.searcherFor = key
+	var searcher *searchwire.Searcher
+	if service.ConfinedWorkspace(ctx) {
+		// A scoped contact's web calls reach only public addresses through
+		// the dedicated transport — never the owner's proxy or a searcher
+		// another scope cached — and GitHub issue search (an ambient
+		// token) stays off.
+		timeout := st.Timeout
+		if timeout <= 0 {
+			timeout = LibraryDefaults.Timeout
+		}
+		cfg.HTTPClient = &http.Client{Transport: contactWebTransport, Timeout: timeout}
+		cfg.GitHub = searchwire.GitHubConfig{Enabled: new(bool)}
+		searcher = searchwire.New(cfg)
+	} else {
+		t.searcherMu.Lock()
+		if t.searcher == nil || t.searcherFor != key {
+			t.searcher = searchwire.New(cfg)
+			t.searcherFor = key
+		}
+		searcher = t.searcher
+		t.searcherMu.Unlock()
 	}
-	searcher := t.searcher
-	t.searcherMu.Unlock()
 	for _, def := range searcher.Tools() {
 		if def.Name == t.name {
 			return def.Run(ctx, args)
@@ -224,7 +239,10 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 	}
 	args := json.RawMessage(call.Input())
 	// The backend policy decides which provider, if any, may serve the
-	// call natively; the provider's own kind decides whether it can.
+	// call natively; the provider's own kind decides whether it can. A
+	// confined contact never reaches a provider-native path — its endpoint
+	// could be the installation's own loopback service.
+	confined := service.ConfinedWorkspace(ctx)
 	var (
 		p  service.WebProvider
 		ok bool
@@ -241,6 +259,11 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 	}
 	var fallbackNote string
 	if st.Backend == service.WebBackendACP && t.name == searchwire.ToolSearch && t.agents != nil && t.fixed == nil {
+		if confined {
+			// The ACP backend launches another agent that would run
+			// outside this contact's policy; there is no safe fallback.
+			return service.ToolResult{}, apperror.New(403, "this contact cannot run the ACP web search backend", nil)
+		}
 		var input struct {
 			Query string `json:"query"`
 			Limit int    `json:"limit"`
@@ -264,7 +287,7 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 		}
 		fallbackNote = "acp failed: " + boundedErrorText(agentErr)
 	}
-	if ok && p.Endpoint != "" {
+	if !confined && ok && p.Endpoint != "" {
 		var (
 			out     json.RawMessage
 			err     error

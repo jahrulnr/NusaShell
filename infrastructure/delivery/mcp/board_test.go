@@ -127,7 +127,7 @@ func TestBoardNewAgentAssigneePassthrough(t *testing.T) {
 	if !strings.Contains(spawner.calls[0].Prompt, "ticket #1: Delegate") {
 		t.Fatalf("prompt = %q", spawner.calls[0].Prompt)
 	}
-	out, err = callBoard(t, cat, "c_a", "update", `{"ref":"#1","assignee":"new"}`)
+	_, err = callBoard(t, cat, "c_a", "update", `{"ref":"#1","assignee":"new"}`)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -48,3 +48,42 @@ func TestPurge(t *testing.T) {
 		t.Fatalf("stopped recorder status = %q", m.Status)
 	}
 }
+
+// DeleteConversation finalizes the room's live recording, removes its
+// directory and a finished one, and leaves another room's recording.
+func TestDeleteConversation(t *testing.T) {
+	root := t.TempDir() + "/recordings"
+	store := NewStore(root, slog.Default())
+	defer store.Shutdown()
+
+	live, err := store.Start("s1", "c1", "default", "local", func(s string) string { return s })
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := store.Start("s2", "c2", "default", "local", func(s string) string { return s })
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveID := live.Meta().ID
+	otherID := other.Meta().ID
+
+	removed, err := store.DeleteConversation(t.Context(), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 1 {
+		t.Fatalf("removed = %d, want 1", removed)
+	}
+	if _, err := store.Get(liveID); err == nil {
+		t.Fatal("the room's recording must be gone")
+	}
+	if _, err := store.Get(otherID); err != nil {
+		t.Fatalf("the other room's recording must stay: %v", err)
+	}
+	if got := store.List("c1"); len(got) != 0 {
+		t.Fatalf("c1 recordings = %d, want 0", len(got))
+	}
+	if m := live.Meta(); m.Status == "recording" {
+		t.Fatalf("live recorder was not finalized: %q", m.Status)
+	}
+}

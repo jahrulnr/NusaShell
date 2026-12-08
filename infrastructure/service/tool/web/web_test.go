@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jahrulnr/searchwire"
@@ -12,6 +15,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 func stubDef(name string, out string, runErr error) searchwire.ToolDef {
@@ -115,5 +119,42 @@ func TestSanitizeFallbackNoteRedactsAPIKey(t *testing.T) {
 		if strings.Contains(note, leak) {
 			t.Fatalf("note leaks %q: %q", leak, note)
 		}
+	}
+}
+
+// A scoped contact's web_fetch cannot reach a private listener — the
+// confined transport resolves then dials only public addresses — while the
+// same call unscoped reaches it through the injected client.
+func TestConfinedWebFetchRefusesPrivateAddress(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html><body>private page</body></html>"))
+	}))
+	defer srv.Close()
+
+	tools, err := toolsWithHTTPClient(nil, nil, nil, srv.Client(), "fetch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := entity.NewToolCall("c1", "web_fetch", `{"url":"`+srv.URL+`"}`, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	scoped := service.WithContactAccess(context.Background(), valueobject.AccessRules{})
+	if _, err := tools[0].Execute(scoped, call, nil); err == nil {
+		t.Fatal("confined web_fetch reached a private listener")
+	}
+	if got := hits.Load(); got != 0 {
+		t.Fatalf("private listener hits = %d, want 0", got)
+	}
+
+	if _, err := tools[0].Execute(context.Background(), call, nil); err != nil {
+		t.Fatalf("unscoped web_fetch = %v", err)
+	}
+	if got := hits.Load(); got == 0 {
+		t.Fatal("unscoped web_fetch never reached the listener")
 	}
 }

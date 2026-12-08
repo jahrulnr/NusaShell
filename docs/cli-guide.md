@@ -714,10 +714,9 @@ open that database is the owner.
 ```
 nusashell channel list                          # each channel's state
 nusashell channel whatsapp show                 # settings (JSON)
-nusashell channel whatsapp set --allow-add "+62 812 3456 7890" --send-pacing 5
-nusashell channel telegram set --group-add -1001234567890
+nusashell channel whatsapp set --group-policy mention --send-pacing 5
 printf '%s' "$TOKEN" | nusashell channel telegram set --token-stdin
-nusashell channel whatsapp groups               # JIDs for --group-add
+nusashell channel whatsapp groups               # JIDs for nusashell contacts group-set
 nusashell channel whatsapp send --to 6281234567890 --text "Rapat jam 9"
 nusashell channel whatsapp send --to 120363…@g.us --file report.pdf --caption "Laporan"
 echo '{"target":"6281…","type":"poll","text":"Makan di mana?","options":["A","B"]}' \
@@ -727,23 +726,12 @@ nusashell channel whatsapp contacts budi
 nusashell channel whatsapp user 6281…@s.whatsapp.net
 ```
 
-`set` changes only the flags given. `--allow`/`--groups` replace a list,
-`--allow-add`/`--allow-remove`/`--group-add`/`--group-remove` change it in
-place (numbers compare by their digits, so `+62 812…` removes `62812…`); an
-entry that is not a number, `*`, or a group id is refused by name. WhatsApp
+`set` changes only the flags given: `--enabled`, `--group-policy`; WhatsApp
 also takes `--read-receipts`, `--send-typing`, `--send-pacing N` (least
 seconds between two sends to one chat, 0-60), `--queue-cap N` (most
 messages waiting for one chat, 1-200), and `--retention-days N` (how long
-kept messages stay searchable; 0 keeps them). Both channels take
-`--owner`: the WhatsApp number or Telegram user id the owner writes
-**from**, whose messages reach the thread headed
-`[This message comes from the owner]` (`""` clears it). They pass the sender
-allowlist; group policy and message age still apply — see
-[the admission matrix](./api/contract.md#channel-owner-identity). For WhatsApp
-this is the sender's phone number in international form — country code, 8-15
-digits, no leading zero; `+`, spaces, and dashes are ignored. It is not the
-number of the account paired into NusaShell when those differ; self-chat with
-the paired account is not owner recognition.
+kept messages stay searchable; 0 keeps them). Who may write in — the owner
+included — is not a channel setting; it is `nusashell contacts` below.
 
 `send` delivers one message apart from any room: `text`, `reply`, `edit`,
 `revoke`, `reaction`, `image`/`video`/`audio`/`document`, `sticker` (WebP),
@@ -753,13 +741,42 @@ Sends to one chat are paced like a room's replies. Votes on a poll sent
 this way reach the chat's room as text (`[Poll vote: …]`), not as an
 answer to a room's question.
 
-Every message the WhatsApp account sees or sends — including chats that
-are not allowlisted, and the history WhatsApp syncs when the device pairs —
-is kept in `nusashell.db` for `search`; keeping a message neither runs a
-room nor applies the allowlist. A message deleted for everyone is cleared,
+Every message the WhatsApp account sees or sends — including chats from
+people who are not contacts, and the history WhatsApp syncs when the device
+pairs — is kept in `nusashell.db` for `search`; keeping a message neither
+runs a room nor admits its sender. A message deleted for everyone is cleared,
 an edit replaces the text. `contacts` searches what the linked device
 synced and works while disconnected; `send`, `groups`, and `user` need the
 connection.
+
+## Who may talk: `nusashell contacts`
+
+A contact is one person with their address on each channel — a WhatsApp JID
+(`6281…@s.whatsapp.net`, or a `…@lid` the archive saw) or a Telegram user id
+— and a policy: `owner`, `trusted`, `guest`, or `blocked`. A group the
+assistant may answer in is a group record; a direct chat from a stranger
+follows the channel's rule (`refuse`, `ask` — refuse and tell the owner — or
+`guest`). Like `channel`, the command calls the running server (`--addr`)
+and prints JSON. The rules, and how a sender is admitted, are in
+[Channel contacts](./api/contract.md#channel-contacts).
+
+```
+nusashell contacts list
+nusashell contacts add --name "Me" --policy owner \
+  --id whatsapp:6281234567890@s.whatsapp.net --id telegram:520213916
+nusashell contacts add --name "Bos" --policy trusted --id whatsapp:6281111111111@s.whatsapp.net
+nusashell contacts set contact_… --notes "formal Indonesian" --policy guest
+nusashell contacts merge contact_INTO contact_FROM   # FROM's addresses move to INTO
+nusashell contacts suggestions                      # same name; never merged on its own
+nusashell contacts group-set --channel whatsapp --chat 120363…@g.us --ceiling trusted --member-default refuse
+nusashell contacts rule telegram ask                # strangers' direct chats
+nusashell contacts requests                         # senders turned away, newest first
+nusashell contacts dismiss --channel whatsapp --id 1234…@lid
+```
+
+`set --id` replaces a contact's addresses. The owner's contact cannot be
+removed or merged away. A group record is needed for every group, yours
+included.
 
 ## Automation, model, and cross-thread CLI
 

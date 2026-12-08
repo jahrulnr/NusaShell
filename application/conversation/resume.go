@@ -24,6 +24,15 @@ func (app *ConversationApp) Resume(
 	onEvent event.TurnEventHandler,
 ) error {
 	res := make(chan error, 1)
+	// The app owns the turn's mailbox, exactly as it does for a send: it exists
+	// before the job is posted, so a steer naming this turn lands on it while
+	// the job is still queued, and the job reads the same mailbox once it runs.
+	// A resume continues the same unanswered prompt, so steering means the same
+	// thing there as in a send.
+	if opts.Steering == nil {
+		opts.Steering = appjob.NewSteeringInput()
+	}
+	defer app.bindSteering(convID, opts.LiveTurn, opts.Steering)()
 	j := &appjob.Resume{
 		Ctx:        ctx,
 		ProviderID: providerID,

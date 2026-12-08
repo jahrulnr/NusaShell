@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -92,6 +93,17 @@ type Choice struct {
 	Name    string
 }
 
+// Contacts turns a sender into an admission (application/contact).
+type Contacts interface {
+	Resolve(ctx context.Context, in appcontact.ResolveInput) (aggregate.Admission, error)
+}
+
+type askedSender struct{ channel, externalID string }
+
+// askOwnerEvery is the least gap between two prompts to the owner about the
+// same sender.
+const askOwnerEvery = 24 * time.Hour
+
 // Catalog answers which runtimes exist and which one a new chat starts on.
 type Catalog interface {
 	// Default is the runtime for a room opened from a chat.
@@ -106,14 +118,18 @@ type App struct {
 	index drepo.ChatIndex
 	// resident names the resident room (NusaBoss), "" while there is none.
 	// The owner's private chats talk to it instead of a thread of their own.
-	resident func() string
-	inbound  drepo.InboundLog
-	uploads  drepo.Uploads
-	projects drepo.Project
-	rooms    Rooms
-	runner   Runner
-	catalog  Catalog
-	log      *slog.Logger
+	resident       func() string
+	inbound        drepo.InboundLog
+	uploads        drepo.Uploads
+	projects       drepo.Project
+	rooms          Rooms
+	runner         Runner
+	catalog        Catalog
+	contacts       Contacts
+	askOwner       func(channel, name string)
+	asked          map[askedSender]time.Time
+	contactsWarned bool
+	log            *slog.Logger
 
 	mu       sync.Mutex
 	channels map[string]dservice.Channel
@@ -216,6 +232,79 @@ func New(links drepo.ChannelLink, inbound drepo.InboundLog, uploads drepo.Upload
 	return &App{links: links, inbound: inbound, uploads: uploads, projects: projects, rooms: rooms, runner: runner, catalog: catalog,
 		log: log.With("component", "channels"), channels: map[string]dservice.Channel{}, next: map[string]Runtime{},
 		origins: map[string]valueobject.ChatRef{}, polls: map[string]*pollWaiter{}, sent: map[string]*sentReply{}}
+}
+
+// UseContacts sets the contact resolver. It must be set before Start; nil
+// refuses every message.
+func (a *App) UseContacts(c Contacts) {
+	a.mu.Lock()
+	a.contacts = c
+	a.asked = map[askedSender]time.Time{}
+	a.contactsWarned = false
+	a.mu.Unlock()
+}
+
+// UseAskOwner sets the hook told when a refusal asks the owner.
+func (a *App) UseAskOwner(fn func(channel, name string)) {
+	a.mu.Lock()
+	a.askOwner = fn
+	a.mu.Unlock()
+}
+
+// Admit is the channel's early gate; HandleInbound resolves again before use.
+func (a *App) Admit(ctx context.Context, q dservice.AdmitQuery) bool {
+	return a.admission(ctx, q).Admit
+}
+
+// admission resolves a sender fail-closed and throttles owner prompts.
+func (a *App) admission(ctx context.Context, q dservice.AdmitQuery) aggregate.Admission {
+	a.mu.Lock()
+	contacts, hook := a.contacts, a.askOwner
+	a.mu.Unlock()
+	if contacts == nil {
+		a.mu.Lock()
+		warned := a.contactsWarned
+		a.contactsWarned = true
+		a.mu.Unlock()
+		if !warned {
+			a.log.Warn("channel messages refused: contacts are not wired", "channel", q.Channel)
+		}
+		return aggregate.Admission{Reason: aggregate.RefuseUnknown}
+	}
+	adm, err := contacts.Resolve(ctx, appcontact.ResolveInput{Channel: q.Channel, Sender: q.Sender, ChatID: q.ChatID, Group: q.Group, SenderName: q.SenderName})
+	if err != nil {
+		a.log.Warn("could not resolve a channel sender", "channel", q.Channel, "error", err)
+		return aggregate.Admission{Reason: aggregate.RefuseUnknown}
+	}
+	if adm.AskOwner && hook != nil && len(q.Sender) > 0 {
+		key := askedSender{channel: q.Channel, externalID: q.Sender[0].ExternalID}
+		now := time.Now()
+		a.mu.Lock()
+		last, seen := a.asked[key]
+		if !seen || now.Sub(last) >= askOwnerEvery {
+			if a.asked == nil {
+				a.asked = map[askedSender]time.Time{}
+			}
+			// Forget senders whose quiet period is over, so the map holds at
+			// most a day of askers.
+			for k, at := range a.asked {
+				if now.Sub(at) >= askOwnerEvery {
+					delete(a.asked, k)
+				}
+			}
+			a.asked[key] = now
+			seen = false
+		}
+		a.mu.Unlock()
+		if !seen {
+			name := strings.TrimSpace(q.SenderName)
+			if name == "" {
+				name = q.Sender[0].ExternalID
+			}
+			hook(q.Channel, name)
+		}
+	}
+	return adm
 }
 
 // UseResident sets how the resident room is found. The owner's private chat
@@ -359,6 +448,11 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 			return
 		}
 	}
+	adm := a.admission(ctx, dservice.AdmitQuery{Channel: chat.Channel(), Sender: in.Sender, ChatID: chat.ChatID(), Group: in.Group, SenderName: in.SenderName})
+	if !adm.Admit {
+		return
+	}
+	in.FromOwner = adm.Owner
 	if in.Vote != nil {
 		a.vote(ctx, in)
 		return
@@ -426,6 +520,10 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 		files = append(files, att)
 	}
 	source := valueobject.NewChatSource(chat.Channel(), sender, in.FromOwner, in.Quote, lost)
+	// The verified sender identities ride the line as authorization input:
+	// the job re-resolves them at execution, so a grant narrowed after
+	// acceptance still applies. Display fields above stay untrusted.
+	source.Actor = &valueobject.ChannelActor{ChatID: chat.ChatID(), Thread: chat.Thread(), Group: in.Group, Identities: slices.Clone(in.Sender)}
 	var refs []valueobject.Reference
 	if in.Inline {
 		refs = a.inlineReferences(ctx, text)
@@ -435,19 +533,25 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 	// files or references queues its own turn. In the resident room only a
 	// turn a chat started is joined: its reply comes back here, where an
 	// event turn's (a heartbeat's) does not, so the message queues instead.
-	steerable := convID != resident
-	if !steerable {
+	// Only the owner's unrestricted private-chat messages may fold into a
+	// running turn — a restricted contact's text queues as its own turn,
+	// authorized when it runs, never mixed into an already-authorized one.
+	ownerUnrestricted := adm.Owner && !in.Group && adm.Access.Unrestricted()
+	steerable := ownerUnrestricted && convID != resident
+	if convID == resident && ownerUnrestricted {
 		_, steerable = a.Origin(convID)
 	}
 	if convID != "" && steerable && len(files) == 0 && len(refs) == 0 && a.runner.Busy(convID) && a.runner.Steer(convID, valueobject.UserInput{Text: text, Chat: &source}) {
 		return
 	}
-	a.runTurn(ctx, in, convID, text, source, files, refs)
+	a.runTurn(ctx, in, convID, text, source, files, refs, adm.Access)
 }
 
 // runTurn opens (or continues) the chat's room and runs one turn there,
-// then routes the final reply.
-func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, body string, source valueobject.ChatSource, files []valueobject.Attachment, refs []valueobject.Reference) {
+// then routes the final reply. access is the sender's admission-time grant
+// snapshot; it scopes outbound file delivery only — the turn itself
+// re-resolves the asserted identities when it executes.
+func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, body string, source valueobject.ChatSource, files []valueobject.Attachment, refs []valueobject.Reference, access valueobject.AccessRules) {
 	chat := in.Chat
 	fresh := convID == ""
 	rt := a.takeNext(convID)
@@ -517,7 +621,7 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 	a.mu.Lock()
 	a.origins[convID] = chat
 	a.mu.Unlock()
-	_, _, err := a.runner.Run(ctx, convID, rt.ProviderID, rt.ModelID, body, files, opts, observe)
+	_, result, err := a.runner.Run(ctx, convID, rt.ProviderID, rt.ModelID, body, files, opts, observe)
 	a.mu.Lock()
 	if a.origins[convID] == chat {
 		delete(a.origins, convID)
@@ -525,20 +629,58 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 	a.mu.Unlock()
 	a.dropPolls(func(w *pollWaiter) bool { return w.convID == convID })
 	stopTyping()
-	if fresh && err == nil {
+	if err != nil {
+		a.replyTurnError(ctx, chat, err)
+		return
+	}
+	// A queued acceptance has not run a turn: the room's final reply is
+	// still the previous turn's, so there is nothing new to deliver. The
+	// turn that drains the queue delivers its own reply when it finishes.
+	if result.Queued {
+		return
+	}
+	if fresh {
 		title := chatTitle(in)
 		_, _ = a.rooms.Annotate(ctx, convID, appconversation.Annotation{Title: &title})
 	}
-	if err != nil {
-		if apperror.As(err).StatusCode() == 408 {
-			a.reply(ctx, chat, "Stopped.")
-			return
+	// The reply is the turn's own exact answer — captured on the job's
+	// result, never a later room tail. Outbound delivery re-resolves the
+	// sender's admission and takes the narrower of the snapshots: a
+	// contact restricted while the turn ran loses file delivery, and one
+	// whose admission no longer resolves gets text only.
+	if answer := result.ChannelReply; answer != nil && answer.ReplyID != "" {
+		if link, err := a.links.Find(ctx, chat); err == nil && link.ConversationID() == convID {
+			current := a.admission(ctx, dservice.AdmitQuery{Channel: chat.Channel(), Sender: in.Sender, ChatID: chat.ChatID(), Group: in.Group, SenderName: in.SenderName})
+			out := valueobject.AccessRules{}
+			if current.Admit {
+				out = access.Intersect(answer.Access).Intersect(current.Access)
+			}
+			a.deliverAnswer(dservice.WithContactAccess(ctx, out), convID, chat, answer.Routing, answer.ReplyID, answer.ReplyText, answer.ReplyMedia)
 		}
-		a.reply(ctx, chat, "That did not go through: "+apperror.As(err).Error())
+	}
+	a.syncMenus(ctx, convID)
+}
+
+// replyTurnError is the chat's answer to a turn that failed: a stop reads
+// as a stop, anything else names the failure.
+func (a *App) replyTurnError(ctx context.Context, chat valueobject.ChatRef, err error) {
+	if apperror.As(err).StatusCode() == 408 {
+		a.reply(ctx, chat, "Stopped.")
 		return
 	}
-	a.deliver(ctx, convID, chat, routing)
-	a.syncMenus(ctx, convID)
+	a.reply(ctx, chat, "That did not go through: "+apperror.As(err).Error())
+}
+
+// deliverAnswer sends one exact reply — the one a queued turn produced —
+// through the room's routing, under the access scope the caller resolved.
+func (a *App) deliverAnswer(ctx context.Context, convID string, origin valueobject.ChatRef, routing valueobject.Routing, replyID, text string, media []valueobject.Attachment) {
+	chats := a.replyChats(ctx, convID, origin, routing)
+	if len(chats) == 0 {
+		return
+	}
+	if err := a.sendAnswer(ctx, convID, replyID, text, media, chats); err != nil {
+		a.log.Warn("could not deliver a channel reply", "conversation", convID, "error", err)
+	}
 }
 
 // link points the chat at a room.
@@ -558,6 +700,14 @@ func (a *App) link(ctx context.Context, in dservice.InboundMessage, convID strin
 // origin chat, and to the room's other chats when mirroring. origin may be
 // the zero value for a turn that came from the web.
 func (a *App) deliver(ctx context.Context, convID string, origin valueobject.ChatRef, routing valueobject.Routing) {
+	if chats := a.replyChats(ctx, convID, origin, routing); len(chats) > 0 {
+		_ = a.sendFinal(ctx, convID, chats)
+	}
+}
+
+// replyChats is the chat set a finished reply goes to: the origin when the
+// room answers it, every other linked chat when the room mirrors.
+func (a *App) replyChats(ctx context.Context, convID string, origin valueobject.ChatRef, routing valueobject.Routing) []valueobject.ChatRef {
 	var chats []valueobject.ChatRef
 	if origin.Channel() != "" && routing.ReplyToOrigin {
 		chats = append(chats, origin)
@@ -571,9 +721,7 @@ func (a *App) deliver(ctx context.Context, convID string, origin valueobject.Cha
 			}
 		}
 	}
-	if len(chats) > 0 {
-		_ = a.sendFinal(ctx, convID, chats)
-	}
+	return chats
 }
 
 // sendFinal sends the room's final reply to chats and notes the trip on
@@ -585,7 +733,15 @@ func (a *App) sendFinal(ctx context.Context, convID string, chats []valueobject.
 	if !ok {
 		return apperror.New(409, "the thread has no reply to send", nil)
 	}
-	out := a.prepare(ctx, convID, strings.TrimSpace(msg.Content()), msg.Media())
+	return a.sendAnswer(ctx, convID, msg.ID(), msg.Content(), msg.Media(), chats)
+}
+
+// sendAnswer sends one known reply — id, text, media — to chats and notes
+// the trip on it: the files that went with it, kept as uploads so the web
+// shows them, and the ids receipts will name. It fails when every chat
+// failed.
+func (a *App) sendAnswer(ctx context.Context, convID, replyID, text string, media []valueobject.Attachment, chats []valueobject.ChatRef) error {
+	out := a.prepare(ctx, convID, strings.TrimSpace(text), media)
 	sent := map[string]dservice.ChannelFile{}
 	var errs []error
 	for _, chat := range chats {
@@ -594,7 +750,7 @@ func (a *App) sendFinal(ctx context.Context, convID string, chats []valueobject.
 			a.log.Warn("could not reply on channel", "channel", chat.Channel(), "error", err)
 			errs = append(errs, err)
 		}
-		a.rememberSent(chat.Channel(), ids, convID, msg.ID())
+		a.rememberSent(chat.Channel(), ids, convID, replyID)
 		for _, f := range files {
 			sent[f.Name] = f
 		}
@@ -612,7 +768,7 @@ func (a *App) sendFinal(ctx context.Context, convID string, chats []valueobject.
 		atts = append(atts, att)
 	}
 	if len(atts) > 0 {
-		if err := a.rooms.RecordDelivery(ctx, convID, msg.ID(), atts, valueobject.ReceiptNone); err != nil {
+		if err := a.rooms.RecordDelivery(ctx, convID, replyID, atts, valueobject.ReceiptNone); err != nil {
 			a.log.Warn("could not note the files a reply sent", "conversation", convID, "error", err)
 		}
 	}
@@ -708,13 +864,52 @@ func (a *App) Unlink(ctx context.Context, convID, key string) error {
 
 // TurnFinished mirrors the final reply of a send turn that did not come
 // from a chat (the web) to the room's linked chats, when the room mirrors.
-// Edit and resume turns regenerate replies, not new answers — they are
-// not mirrored.
-func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact) {
+// A queued channel acceptance instead delivers the exact reply its own
+// turn produced — the room tail may already hold a newer answer. Edit and
+// resume turns regenerate replies, not new answers — they are not
+// mirrored.
+func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact) {
 	if external {
 		return
 	}
 	ctx := context.Background()
+	if origin.Kind == enum.TurnOriginChannel || fact.Channel != nil {
+		if kind != "send" || fact.Channel == nil || fact.FactsLost {
+			return
+		}
+		result := fact.Channel
+		src := result.Source
+		if src.Actor == nil {
+			return
+		}
+		chat, cerr := valueobject.NewChatRef(src.Channel, src.Actor.ChatID, src.Actor.Thread)
+		if cerr != nil {
+			return
+		}
+		link, lerr := a.links.Find(ctx, chat)
+		if lerr != nil || link.ConversationID() != convID {
+			return
+		}
+		if err != nil {
+			a.replyTurnError(ctx, chat, err)
+			return
+		}
+		if result.ReplyID == "" {
+			return
+		}
+		// Outbound delivery re-resolves the sender's admission and takes
+		// the narrower of the turn's snapshot and the current one — a
+		// contact restricted while the turn ran loses what it may not
+		// have, and one whose admission no longer resolves gets text only.
+		current := a.admission(ctx, dservice.AdmitQuery{Channel: src.Channel, Sender: src.Actor.Identities, ChatID: src.Actor.ChatID, Group: src.Actor.Group, SenderName: src.Sender})
+		access := valueobject.AccessRules{}
+		if current.Admit {
+			access = result.Access.Intersect(current.Access)
+		}
+		a.deliverAnswer(dservice.WithContactAccess(ctx, access), convID, chat, result.Routing, result.ReplyID, result.ReplyText, result.ReplyMedia)
+		a.syncMenus(ctx, convID)
+		return
+	}
 	a.syncMenus(ctx, convID)
 	if kind != "send" || err != nil {
 		return
@@ -745,7 +940,7 @@ func (a *App) finalReply(ctx context.Context, convID string) (entity.Message, bo
 		return entity.Message{}, false
 	}
 	for _, m := range slices.Backward(msgs) {
-		if m.Role() == enum.RoleUser && m.Editable() {
+		if m.Role() == enum.RoleUser && m.UserType().OwnerInput() {
 			return entity.Message{}, false
 		}
 		if m.Role() == enum.RoleAssistant && (strings.TrimSpace(m.Content()) != "" || len(m.Media()) > 0) {

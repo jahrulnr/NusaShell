@@ -37,6 +37,10 @@ type ApprovalRequest struct {
 	input   string
 	action  enum.ToolAction
 	options []ApprovalOption
+	// paths are the actionable locations the request normalized from the
+	// tool call — the files a read, write, or move would touch. A scoped
+	// contact's policy answer reads them; nothing else does.
+	paths []string
 }
 
 // NewApprovalRequest validates the request: it needs an id and at least
@@ -68,6 +72,14 @@ func (r ApprovalRequest) Title() string             { return r.title }
 func (r ApprovalRequest) Input() string             { return r.input }
 func (r ApprovalRequest) Action() enum.ToolAction   { return r.action }
 func (r ApprovalRequest) Options() []ApprovalOption { return slices.Clone(r.options) }
+func (r ApprovalRequest) Paths() []string           { return slices.Clone(r.paths) }
+
+// WithPaths returns the request carrying the actionable locations its
+// tool call named. The request is immutable; callers build it once.
+func (r ApprovalRequest) WithPaths(paths []string) ApprovalRequest {
+	r.paths = slices.Clone(paths)
+	return r
+}
 
 // Option finds an offered option by id.
 func (r ApprovalRequest) Option(id string) (ApprovalOption, bool) {

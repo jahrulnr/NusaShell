@@ -28,6 +28,85 @@ function useOpen(id, initial = false) {
   return [open, (v) => { opened.set(id, v); set(v); }];
 }
 
+// Rows outside the transcript's reading margin are held as measured
+// placeholders instead of keeping their Markdown, media, and tool DOM alive.
+const ROW_MARGIN = 1200;
+const START_ROWS = 8;
+const rowObservers = new WeakMap();
+
+function sharedRowObserver(root) {
+  let rec = rowObservers.get(root);
+  if (!rec) {
+    rec = { calls: new Map(), io: null };
+    rec.io = new IntersectionObserver((entries) => {
+      for (const entry of entries) rec.calls.get(entry.target)?.(entry);
+    }, { root, rootMargin: ROW_MARGIN + 'px 0px' });
+    rowObservers.set(root, rec);
+  }
+  return rec;
+}
+
+function observeRow(root, el, call) {
+  const rec = sharedRowObserver(root);
+  rec.calls.set(el, call);
+  rec.io.observe(el);
+  return () => { rec.calls.delete(el); rec.io.unobserve(el); };
+}
+
+const clamp = (n, min, max) => Math.max(min, Math.min(max, Math.ceil(n)));
+
+function estimateRowHeight(it) {
+  const text = it.text || it.msg?.content || '';
+  const media = (it.attachments || it.files || []).length;
+  switch (it.kind) {
+    case 'text': return clamp(56 + text.length / 2, 48, 6000);
+    case 'user': case 'steer': return clamp(40 + text.length / 5 + media * 112, 40, 1800);
+    case 'event': case 'note': return clamp(64 + text.length / 4, 56, 2400);
+    case 'activity': return 48;
+    case 'heartbeats': return 40;
+    case 'heartbeatCut': return 96;
+    case 'subagent': return 132;
+    case 'approval': case 'elicitation': return 148;
+    case 'plan': return 96;
+    case 'media': case 'delivery': return clamp(64 + media * 128, 64, 900);
+    default: return 48;
+  }
+}
+
+function rowProtected(el) {
+  if (el.contains(document.activeElement)) return true;
+  if (el.querySelector('textarea,[contenteditable=true]')) return true;
+  const sel = window.getSelection?.();
+  if (!sel || sel.isCollapsed) return false;
+  try {
+    for (let i = 0; i < sel.rangeCount; i++) if (sel.getRangeAt(i).intersectsNode(el)) return true;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+function RecycledRow({ scroller, estimate, initiallyMounted, children }) {
+  const ref = useRef();
+  const size = useRef({ px: estimate, measured: false });
+  const [mounted, setMounted] = useState(initiallyMounted);
+  useEffect(() => { if (!size.current.measured) size.current.px = estimate; }, [estimate]);
+  useEffect(() => {
+    const el = ref.current;
+    const root = scroller.current;
+    if (!el || !root) return;
+    if (typeof IntersectionObserver === 'undefined') { setMounted(true); return; }
+    return observeRow(root, el, (entry) => {
+      if (entry.isIntersecting) { setMounted(true); return; }
+      const height = el.getBoundingClientRect().height;
+      if (height > 0) size.current = { px: Math.ceil(height), measured: true };
+      if (!rowProtected(el)) setMounted(false);
+    });
+  }, [scroller]);
+  const held = !mounted;
+  return html`<div ref=${ref} class="flex flex-col" data-recycled-row data-held=${held ? '' : undefined} style=${held ? `height:${size.current.px}px` : ''}>${mounted ? children : null}</div>`;
+}
+
 // HarnessResolution is the transcript's row for the one harness line the
 // server injects when a non-blocking owner question resolves — a compact
 // record, never an owner bubble and never raw JSON. Collapsed it names the
@@ -800,9 +879,9 @@ export function Transcript({ room, scroller }) {
     return md === undefined ? node : html`${node}<div key=${it.id + ':copy'} class="flex -mt-2 -ml-1.5"><${CopyButton} text=${md} label="Copy response" /></div>`;
   };
 
-  // Older pages load as the reader nears the top. The distance from the
-  // bottom is tracked on every scroll and re-applied after a prepend, so
-  // the line being read stays put.
+  // Older pages load as the reader nears the top, one page for one crossing
+  // or click. The distance from the bottom is tracked on every scroll and
+  // re-applied after a prepend, so the line being read stays put.
   const fromBottom = useRef(0);
   const sentinel = useRef();
   const first = r.messages[0]?.id;
@@ -824,14 +903,14 @@ export function Transcript({ room, scroller }) {
   useEffect(() => {
     const el = sentinel.current;
     if (!el || !canLoad) return;
-    // Re-observing after each page fires again if the sentinel is still in
-    // view, so a short page keeps filling until the screen is covered.
+    // One crossing is one page. Re-observing here would cascade through the
+    // whole history whenever the sentinel stayed visible after a prepend.
     const io = new IntersectionObserver((entries) => {
       if (entries.some((e) => e.isIntersecting)) loadEarlier(r);
     }, { root: scroller.current, rootMargin: '600px 0px 0px 0px' });
     io.observe(el);
     return () => io.disconnect();
-  }, [canLoad, first, r.hist.loadingEarlier]);
+  }, [canLoad]);
 
   if (r.hist.status === 'loading') {
     return html`<div class="flex flex-col gap-5 pt-6" aria-busy="true" aria-label="Loading messages">
@@ -849,8 +928,10 @@ export function Transcript({ room, scroller }) {
     switch (it.kind) {
       // The record of a steer carries the inputId of the command that wrote
       // it, so the row that wins over the journal replay is drawn as what it
-      // is — steered, dashed, no edit — with its annotations and uploads.
-      case 'user': return html`<${UserMessage} key=${it.id} room=${r} msg=${it.msg} text=${it.msg.content} steer=${!!it.steerInput} origin=${provenance(it)} />`;
+      // is — steered, dashed, no edit — with its annotations and uploads. The
+      // server's steer flag decides that, never the inputId: every durable
+      // acceptance carries one.
+      case 'user': return html`<${UserMessage} key=${it.id} room=${r} msg=${it.msg} text=${it.msg.content} steer=${!!it.steer} origin=${provenance(it)} />`;
       // A steered input is a prompt sent mid-turn, so it renders as the same
       // bubble a sent message does, marked steered. Its provenance comes only
       // from the frame — the same records the history row carries — never
@@ -948,19 +1029,27 @@ export function Transcript({ room, scroller }) {
             <span>Could not load earlier messages.</span>
             <${Button} kind="ghost" onClick=${() => loadEarlier(r)}>Retry</${Button}>
           </div>`
-        : html`<div class="flex flex-col gap-4">
+        : r.hist.loadingEarlier ? html`<div class="flex flex-col gap-4">
             <div class="flex flex-col gap-2"><div class="skeleton h-4 w-3/4"></div><div class="skeleton h-4 w-1/2"></div></div>
             <div class="skeleton h-9 w-2/5 self-end rounded-2xl"></div>
             <div class="flex flex-col gap-2"><div class="skeleton h-4 w-4/5"></div><div class="skeleton h-4 w-3/5"></div></div>
-          </div>`}
+          </div>`
+        : html`<div class="flex justify-center py-3"><${Button} kind="ghost" onClick=${() => loadEarlier(r)}>Load earlier messages</${Button}></div>`}
     </div>`}
     ${empty && r.infoStatus === 'ready' && (isBossRoom({ id: r.id, ...r.info })
       ? html`<${BossIntro} />`
       : html`<p class="text-center text-faint text-[13px] py-10">This thread has no messages yet.</p>`)}
-    ${items.map((it, i) => (moved.has(it.id) ? null : withCopy(histEnds)(it, i, false)))}
+    ${items.map((it, i) => {
+      if (moved.has(it.id)) return null;
+      return html`<${RecycledRow} key=${'hist:' + it.id} scroller=${scroller} estimate=${estimateRowHeight(it)} initiallyMounted=${i >= items.length - START_ROWS}>
+        ${withCopy(histEnds)(it, i, false)}
+      </${RecycledRow}>`;
+    })}
     ${!!(r.pendingOpen?.text || r.pendingOpen?.files?.length || r.pendingOpen?.recording) && r.pendingOpen.kind === 'send' && html`<${UserMessage} room=${r} text=${r.pendingOpen.text} refs=${r.pendingOpen.references} files=${r.pendingOpen.files} recording=${r.pendingOpen.recording} pending />`}
     ${!!(r.live?.userText || r.live?.userFiles?.length || r.live?.userAnnotations?.length || r.live?.userRecording) && html`<${UserMessage} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} annotations=${r.live.userAnnotations} recording=${r.live.userRecording} pending=${!r.live.terminal} />`}
-    ${liveGroups.map((it, i) => withCopy(liveEnds)(it, i, !r.live.terminal && i === liveGroups.length - 1))}
+    ${liveGroups.map((it, i) => html`<${RecycledRow} key=${'live:' + it.id} scroller=${scroller} estimate=${estimateRowHeight(it)} initiallyMounted=${i >= liveGroups.length - START_ROWS}>
+      ${withCopy(liveEnds)(it, i, !r.live.terminal && i === liveGroups.length - 1)}
+    </${RecycledRow}>`)}
     ${(r.live && !r.live.terminal) || r.pendingOpen || r.settling ? html`<${Status} room=${r} />` : null}
     ${canRegenerate && html`<div class="flex justify-center pt-1">
       <${Button} kind="ghost" onClick=${regenerate} title="Run the last prompt again with the current generation settings">

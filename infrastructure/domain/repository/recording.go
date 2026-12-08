@@ -79,4 +79,8 @@ type Recordings interface {
 	// Purge finalizes every live recorder, then removes all recordings
 	// — called only once the threads that made them are gone.
 	Purge(ctx context.Context) error
+	// DeleteConversation finalizes live recordings owned by the
+	// conversation, removes their directories, and returns how many
+	// recordings were removed.
+	DeleteConversation(ctx context.Context, conversationID string) (int, error)
 }

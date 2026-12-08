@@ -77,6 +77,12 @@ type AgentPrompt struct {
 	// Elicit asks the owner for input the agent requests; nil declines
 	// every request.
 	Elicit Elicitor
+	// AlwaysAsk marks a contact-scoped turn: the runtime opens a fresh
+	// session that cannot resume the owner's, requires the agent's
+	// advertised always-ask mode before prompting, and answers every
+	// permission request from the contact's access rules instead of the
+	// owner's policy or broker.
+	AlwaysAsk bool
 
 	// OnStarted runs once, after the current prompt is sent to the agent.
 	// It must not block. Nil skips the notification.

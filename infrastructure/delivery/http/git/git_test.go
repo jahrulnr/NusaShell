@@ -242,6 +242,51 @@ func TestRoutesAnswerTheirShapes(t *testing.T) {
 		}
 	})
 
+	t.Run("GET /git/diff/media answers the selected revision's bytes", func(t *testing.T) {
+		png := []byte("\x89PNG\r\n\x1a\nmedia")
+		g := &fakeGit{
+			statuses: []dservice.GitStatus{{Root: folder, Changes: []dservice.GitChange{{Path: "a.png", Index: "M"}}}},
+			content: map[dservice.GitRevision]dservice.GitFile{
+				dservice.GitHead: {Bytes: png, Binary: true, MediaType: "image/png"},
+			},
+		}
+		rec := do(router(g, []string{folder}), http.MethodGet,
+			"/api/git/diff/media?"+place+"&root="+folder+"&path=a.png&staged=1&side=before", "")
+		if rec.Code != http.StatusOK || rec.Body.String() != string(png) {
+			t.Fatalf("status=%d body=%q, want 200 raw PNG bytes", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Content-Type"); got != "image/png" {
+			t.Fatalf("Content-Type = %q, want image/png", got)
+		}
+		if got := rec.Header().Get("Content-Disposition"); got != `inline; filename=a.png` {
+			t.Fatalf("Content-Disposition = %q", got)
+		}
+		if got := rec.Header().Get("Content-Security-Policy"); got == "" {
+			t.Fatal("media response has no sandbox policy")
+		}
+	})
+
+	t.Run("GET /git/diff/media serves an SVG as an image", func(t *testing.T) {
+		svg := `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>`
+		g := &fakeGit{
+			statuses: []dservice.GitStatus{{Root: folder, Changes: []dservice.GitChange{{Path: "icon.svg", Worktree: "M"}}}},
+			content: map[dservice.GitRevision]dservice.GitFile{
+				dservice.GitWorktree: {Text: svg, MediaType: "image/svg+xml"},
+			},
+		}
+		rec := do(router(g, []string{folder}), http.MethodGet,
+			"/api/git/diff/media?"+place+"&root="+folder+"&path=icon.svg&side=after", "")
+		if rec.Code != http.StatusOK || rec.Body.String() != svg {
+			t.Fatalf("status=%d body=%q, want 200 with the SVG source", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Content-Type"); got != "image/svg+xml" {
+			t.Fatalf("Content-Type = %q, want image/svg+xml", got)
+		}
+		if got := rec.Header().Get("Content-Security-Policy"); got == "" {
+			t.Fatal("an SVG response has no sandbox policy")
+		}
+	})
+
 	post := func(name, route, body string, statuses []dservice.GitStatus, extra func(*fakeGit)) {
 		t.Run(name, func(t *testing.T) {
 			g := &fakeGit{statuses: statuses}

@@ -1,0 +1,48 @@
+package repository
+
+import (
+	"context"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+)
+
+// Contact stores people and their channel identities.
+type Contact interface {
+	Create(ctx context.Context, c *aggregate.Contact) error
+	Save(ctx context.Context, c *aggregate.Contact) error
+	Get(ctx context.Context, id string) (*aggregate.Contact, error)
+	List(ctx context.Context) ([]*aggregate.Contact, error)
+	Delete(ctx context.Context, id string) error
+	// FindByIdentities answers every distinct contact holding any of ids.
+	FindByIdentities(ctx context.Context, ids []valueobject.ContactIdentity) ([]*aggregate.Contact, error)
+	// Merge saves into and deletes fromID in one transaction.
+	Merge(ctx context.Context, into *aggregate.Contact, fromID string) error
+}
+
+// ContactAccess stores group admission, access policies, per-channel
+// unknown-sender rules, and requests from senders recently turned away.
+type ContactAccess interface {
+	Group(ctx context.Context, channel, chatID string) (*aggregate.ContactGroup, error)
+	Groups(ctx context.Context) ([]*aggregate.ContactGroup, error)
+	SaveGroup(ctx context.Context, g *aggregate.ContactGroup) error
+	DeleteGroup(ctx context.Context, channel, chatID string) error
+	// Policy answers a stored access policy; built-ins never reach storage.
+	Policy(ctx context.Context, id valueobject.PolicyID) (aggregate.AccessPolicy, error)
+	// Policies lists every stored access policy by id.
+	Policies(ctx context.Context) ([]aggregate.AccessPolicy, error)
+	SavePolicy(ctx context.Context, p aggregate.AccessPolicy) error
+	// ClaimTurn spends one turn of actor's daily quota for day ("2006-01-02"
+	// local) and reports whether the claim fit under limit; a zero limit is
+	// unbounded but still counted, so a lowered limit applies the same day.
+	// Exactly one claim per started job — provider retries never reach it.
+	ClaimTurn(ctx context.Context, actor, day string, limit int) (bool, error)
+	UnknownRule(ctx context.Context, channel string) (enum.UnknownSenderRule, error)
+	SetUnknownRule(ctx context.Context, channel string, rule enum.UnknownSenderRule) error
+	// RecordRequest upserts by (channel, externalId, chatId): count+1,
+	// last_at, name refreshed when non-empty; keeps the newest 200 rows overall.
+	RecordRequest(ctx context.Context, r valueobject.ContactRequest) error
+	Requests(ctx context.Context) ([]valueobject.ContactRequest, error)
+	DeleteRequests(ctx context.Context, channel, externalID string) error
+}

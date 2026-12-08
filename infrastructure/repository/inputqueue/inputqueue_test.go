@@ -383,3 +383,60 @@ func TestAcceptedInputSurvivesReopen(t *testing.T) {
 		t.Fatalf("reopened claim: %+v found=%v err=%v", rec, found, err)
 	}
 }
+
+// HoldInput parks one acceptance under the failed reason without draining
+// the room: a waiting record keeps its place and text, a claimed one is
+// released under its own claim first, a wrong claim is refused, and a
+// younger pending input is untouched.
+func TestHoldInputHoldsOneRecordAndKeepsFIFO(t *testing.T) {
+	r := open(t)
+	ctx := context.Background()
+	accept(t, r, input(t, "in_1", "c_1", "g_1", "one"))
+	accept(t, r, input(t, "in_2", "c_1", "g_1", "two"))
+	accept(t, r, input(t, "in_3", "c_1", "g_1", "three"))
+
+	// A waiting head holds alone; the younger pendings stay waiting.
+	if err := r.HoldInput(ctx, "in_1", "", t0); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := r.Get(ctx, "in_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Status() != enum.InputStatusHeld || rec.HoldReason() != enum.InputHoldReasonFailed || rec.Text() != "one" {
+		t.Fatalf("held record = %+v", rec)
+	}
+	if err := r.HoldInput(ctx, "in_1", "", t0); !errors.Is(err, entity.ErrInputTransition) {
+		t.Fatalf("re-hold = %v, want transition refusal", err)
+	}
+	// The held head blocks strict FIFO: nothing behind it claims.
+	head, found, err := r.ClaimNext(ctx, "c_1", "g_1", "w_1", t0)
+	if err != nil || !found || head.Status() != enum.InputStatusHeld || head.InputID() != "in_1" {
+		t.Fatalf("held head must block unclaimed: %+v found=%v err=%v", head, found, err)
+	}
+	if younger, err := r.Get(ctx, "in_3"); err != nil || younger.Status() != enum.InputStatusWaiting {
+		t.Fatalf("younger pending = %+v err=%v, want untouched waiting", younger, err)
+	}
+	// The owner retries: resume returns it to waiting at its position.
+	if err := r.Resume(ctx, "in_1"); err != nil {
+		t.Fatal(err)
+	}
+	claimed, found, err := r.ClaimNext(ctx, "c_1", "g_1", "w_1", t0)
+	if err != nil || !found || claimed.InputID() != "in_1" || claimed.Status() != enum.InputStatusClaimed {
+		t.Fatalf("claim after resume: %+v found=%v err=%v", claimed, found, err)
+	}
+	// A claimed record holds only under its own claim id.
+	if err := r.HoldInput(ctx, "in_1", "w_wrong", t0); !errors.Is(err, entity.ErrInputTransition) {
+		t.Fatalf("wrong claim hold = %v, want transition refusal", err)
+	}
+	if err := r.HoldInput(ctx, "in_1", "w_1", t0); err != nil {
+		t.Fatal(err)
+	}
+	rec, err = r.Get(ctx, "in_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Status() != enum.InputStatusHeld || rec.ClaimID() != "" || rec.Text() != "one" {
+		t.Fatalf("claimed-then-held record = %+v", rec)
+	}
+}

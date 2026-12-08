@@ -107,6 +107,7 @@ func Tools(ctx context.Context, s Server, pool *Pool, outputs drepo.ToolOutput) 
 		if err != nil {
 			return nil, fmt.Errorf("mcp server %s tool %s: %w", s.Name, t.Name, err)
 		}
+		sch = sch.WithMCPServer(s.Name)
 		tools = append(tools, &tool{server: s, name: t.Name, schema: sch, pool: pool, outputs: outputs})
 	}
 	return tools, nil

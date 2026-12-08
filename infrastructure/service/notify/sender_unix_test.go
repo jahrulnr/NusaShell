@@ -22,9 +22,18 @@ import (
 const testIcon = "/data/nusashell.png"
 
 func routine(key string) dservice.Notification {
+	category := dservice.CategoryReplyReady
+	switch key {
+	case "automation":
+		category = dservice.CategoryAutomation
+	case "update":
+		category = dservice.CategoryUpdate
+	case "boss-report":
+		category = dservice.CategoryBossReport
+	}
 	return dservice.Notification{
-		Title: "Reply ready", Body: key, Urgency: dservice.UrgencyNormal,
-		Category: dservice.CategoryReplyReady, Key: key,
+		Title: "Routine", Body: key, Urgency: dservice.UrgencyNormal,
+		Category: category, Key: key,
 	}
 }
 
@@ -35,8 +44,23 @@ func standalone(category dservice.NotificationCategory, key string) dservice.Not
 	}
 }
 
+func notificationTestKey(category dservice.NotificationCategory) string {
+	switch category {
+	case dservice.CategoryReplyReady:
+		return "reply-ready"
+	case dservice.CategoryAutomation:
+		return "automation"
+	case dservice.CategoryUpdate:
+		return "update"
+	case dservice.CategoryBossReport:
+		return "boss-report"
+	default:
+		return string(category) + ":epoch:1"
+	}
+}
+
 func TestNotifySendCarriesTheAppIcon(t *testing.T) {
-	s := newUnixSender("notify-send", "", "notify-send", "NusaShell", testIcon)
+	s := newUnixSender("notify-send", "", "notify-send", "NusaShell", testIcon, true)
 	n := standalone(dservice.CategoryTurnFailed, "turn-failed:c_1:epoch:1")
 	args := s.notifySendArgs(n, "Turn failed", s.icon, 0)
 	if !slices.Contains(args, "--icon="+testIcon) {
@@ -53,8 +77,8 @@ func TestNotifySendCarriesTheAppIcon(t *testing.T) {
 }
 
 func TestNotificationIconOverridesTheAppIcon(t *testing.T) {
-	s := newUnixSender("notify-send", "", "notify-send", "NusaShell", testIcon)
-	n := standalone(dservice.CategoryUpdate, "update:1.2.3:epoch:1")
+	s := newUnixSender("notify-send", "", "notify-send", "NusaShell", testIcon, true)
+	n := standalone(dservice.CategoryUpdate, "update")
 	args := s.notifySendArgs(n, "Update available", "system-software-update", 0)
 	if !slices.Contains(args, "--icon=system-software-update") {
 		t.Fatalf("per-notification icon missing from %v", args)
@@ -65,7 +89,7 @@ func TestNotificationIconOverridesTheAppIcon(t *testing.T) {
 }
 
 func TestNotifySendWithoutAnIconLeavesItToTheSystem(t *testing.T) {
-	s := newUnixSender("notify-send", "", "notify-send", "NusaShell", "")
+	s := newUnixSender("notify-send", "", "notify-send", "NusaShell", "", true)
 	n := standalone(dservice.CategoryApproval, "approval:apr_1:epoch:1")
 	for _, a := range s.notifySendArgs(n, "t", s.icon, 0) {
 		if len(a) >= 6 && a[:6] == "--icon" {
@@ -75,7 +99,7 @@ func TestNotifySendWithoutAnIconLeavesItToTheSystem(t *testing.T) {
 }
 
 func TestGdbusCarriesTheAppIconAsAppIcon(t *testing.T) {
-	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", testIcon)
+	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", testIcon, true)
 	n := standalone(dservice.CategoryApproval, "approval:apr_1:epoch:1")
 	n.Urgency = dservice.UrgencyCritical
 	args := s.gdbusArgs(n, "Approval needed", s.icon, 0)
@@ -91,8 +115,8 @@ func TestGdbusCarriesTheAppIconAsAppIcon(t *testing.T) {
 }
 
 func TestGdbusNotificationIconOverridesTheAppIcon(t *testing.T) {
-	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", testIcon)
-	n := standalone(dservice.CategoryUpdate, "update:1.2.3:epoch:1")
+	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", testIcon, true)
+	n := standalone(dservice.CategoryUpdate, "update")
 	n.Urgency = dservice.UrgencyLow
 	args := s.gdbusArgs(n, "Update available", "system-software-update", 0)
 	i := slices.Index(args, "--")
@@ -107,7 +131,7 @@ func TestGdbusNotificationIconOverridesTheAppIcon(t *testing.T) {
 
 func TestInvalidNotificationNeverCallsTheBackend(t *testing.T) {
 	var calls atomic.Int32
-	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", func(context.Context, string, ...string) ([]byte, error) {
+	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", true, func(context.Context, string, ...string) ([]byte, error) {
 		calls.Add(1)
 		return nil, errors.New("must not run")
 	})
@@ -131,7 +155,7 @@ func TestGdbusUsesReturnedIDOnlyForTheObservedOwner(t *testing.T) {
 	ids := []uint32{7, 7, 8, 8}
 	var replaces []uint32
 	var ownerCalls, notifyCalls int
-	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", func(_ context.Context, _ string, args ...string) ([]byte, error) {
+	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", true, func(_ context.Context, _ string, args ...string) ([]byte, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if slices.Contains(args, "org.freedesktop.DBus.GetNameOwner") {
@@ -149,7 +173,7 @@ func TestGdbusUsesReturnedIDOnlyForTheObservedOwner(t *testing.T) {
 		dservice.ReplacementFresh, dservice.ReplacementReplaced,
 	}
 	for i, outcome := range wantOutcomes {
-		receipt, err := s.Notify(context.Background(), routine("reply-ready:c_1"))
+		receipt, err := s.Notify(context.Background(), routine("reply-ready"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -165,20 +189,43 @@ func TestGdbusUsesReturnedIDOnlyForTheObservedOwner(t *testing.T) {
 	}
 }
 
+func TestEveryRoutineCategoryUsesTheReplacementCache(t *testing.T) {
+	for _, key := range []string{"reply-ready", "automation", "update", "boss-report"} {
+		t.Run(key, func(t *testing.T) {
+			var replaces []uint32
+			s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", true, func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if slices.Contains(args, "org.freedesktop.DBus.GetNameOwner") {
+					return []byte("(':1.40',)"), nil
+				}
+				replaces = append(replaces, notifyReplacesID(args))
+				return []byte("(uint32 42,)"), nil
+			})
+			for range 2 {
+				if _, err := s.Notify(context.Background(), routine(key)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !slices.Equal(replaces, []uint32{0, 42}) {
+				t.Fatalf("%s replacement sequence = %v, want [0 42]", key, replaces)
+			}
+		})
+	}
+}
+
 func TestGdbusDifferentReturnedIDIsFresh(t *testing.T) {
 	var calls int
-	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", func(_ context.Context, _ string, args ...string) ([]byte, error) {
+	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", true, func(_ context.Context, _ string, args ...string) ([]byte, error) {
 		if slices.Contains(args, "org.freedesktop.DBus.GetNameOwner") {
 			return []byte("(':1.40',)"), nil
 		}
 		calls++
 		return []byte(fmt.Sprintf("(uint32 %d,)", calls+10)), nil
 	})
-	first, err := s.Notify(context.Background(), routine("reply-ready:c_1"))
+	first, err := s.Notify(context.Background(), routine("reply-ready"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.Notify(context.Background(), routine("reply-ready:c_1"))
+	second, err := s.Notify(context.Background(), routine("reply-ready"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +236,7 @@ func TestGdbusDifferentReturnedIDIsFresh(t *testing.T) {
 
 func TestUnknownDaemonOwnerNeverReusesAnID(t *testing.T) {
 	var replaces []uint32
-	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", func(_ context.Context, _ string, args ...string) ([]byte, error) {
+	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", true, func(_ context.Context, _ string, args ...string) ([]byte, error) {
 		if slices.Contains(args, "org.freedesktop.DBus.GetNameOwner") {
 			return nil, errors.New("daemon disappeared")
 		}
@@ -197,7 +244,7 @@ func TestUnknownDaemonOwnerNeverReusesAnID(t *testing.T) {
 		return []byte("(uint32 21,)"), nil
 	})
 	for range 2 {
-		receipt, err := s.Notify(context.Background(), routine("reply-ready:c_1"))
+		receipt, err := s.Notify(context.Background(), routine("reply-ready"))
 		if err != nil || receipt.OSID != 21 || receipt.Replacement != dservice.ReplacementFresh {
 			t.Fatalf("unknown-owner receipt/error = %+v / %v", receipt, err)
 		}
@@ -210,7 +257,7 @@ func TestUnknownDaemonOwnerNeverReusesAnID(t *testing.T) {
 func TestRoutineFailureClearsCachedIdentity(t *testing.T) {
 	var replaces []uint32
 	var notifyCalls int
-	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", func(_ context.Context, _ string, args ...string) ([]byte, error) {
+	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", true, func(_ context.Context, _ string, args ...string) ([]byte, error) {
 		if slices.Contains(args, "org.freedesktop.DBus.GetNameOwner") {
 			return []byte("(':1.40',)"), nil
 		}
@@ -221,13 +268,13 @@ func TestRoutineFailureClearsCachedIdentity(t *testing.T) {
 		}
 		return []byte("(uint32 31,)"), nil
 	})
-	if _, err := s.Notify(context.Background(), routine("reply-ready:c_1")); err != nil {
+	if _, err := s.Notify(context.Background(), routine("reply-ready")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Notify(context.Background(), routine("reply-ready:c_1")); err == nil {
+	if _, err := s.Notify(context.Background(), routine("reply-ready")); err == nil {
 		t.Fatal("replacement failure was hidden")
 	}
-	receipt, err := s.Notify(context.Background(), routine("reply-ready:c_1"))
+	receipt, err := s.Notify(context.Background(), routine("reply-ready"))
 	if err != nil || receipt.Replacement != dservice.ReplacementFresh {
 		t.Fatalf("post-error receipt/error = %+v / %v", receipt, err)
 	}
@@ -241,7 +288,7 @@ func TestMalformedOrZeroLinuxIDIsAnErrorAndClearsIdentity(t *testing.T) {
 		t.Run(malformed, func(t *testing.T) {
 			var replaces []uint32
 			var notifyCalls int
-			s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", true, func(_ context.Context, _ string, args ...string) ([]byte, error) {
 				if slices.Contains(args, "org.freedesktop.DBus.GetNameOwner") {
 					return []byte("(':1.40',)"), nil
 				}
@@ -252,13 +299,13 @@ func TestMalformedOrZeroLinuxIDIsAnErrorAndClearsIdentity(t *testing.T) {
 				}
 				return []byte("(uint32 41,)"), nil
 			})
-			if _, err := s.Notify(context.Background(), routine("reply-ready:c_1")); err != nil {
+			if _, err := s.Notify(context.Background(), routine("reply-ready")); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Notify(context.Background(), routine("reply-ready:c_1")); err == nil {
+			if _, err := s.Notify(context.Background(), routine("reply-ready")); err == nil {
 				t.Fatalf("malformed ID %q was accepted", malformed)
 			}
-			if _, err := s.Notify(context.Background(), routine("reply-ready:c_1")); err != nil {
+			if _, err := s.Notify(context.Background(), routine("reply-ready")); err != nil {
 				t.Fatal(err)
 			}
 			if !slices.Equal(replaces, []uint32{0, 41, 0}) {
@@ -272,7 +319,7 @@ func TestNotifySendReplacementRequiresOwnerProbe(t *testing.T) {
 	var mu sync.Mutex
 	var replaces []uint32
 	var ownerCalls, notifyCalls int
-	s := newUnixSender("notify-send", "gdbus", "notify-send", "NusaShell", "", func(_ context.Context, _ string, args ...string) ([]byte, error) {
+	s := newUnixSender("notify-send", "gdbus", "notify-send", "NusaShell", "", true, func(_ context.Context, _ string, args ...string) ([]byte, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if slices.Contains(args, "org.freedesktop.DBus.GetNameOwner") {
@@ -286,11 +333,11 @@ func TestNotifySendReplacementRequiresOwnerProbe(t *testing.T) {
 		notifyCalls++
 		return []byte(strconv.Itoa(50 + notifyCalls)), nil
 	})
-	first, err := s.Notify(context.Background(), routine("reply-ready:c_1"))
+	first, err := s.Notify(context.Background(), routine("reply-ready"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.Notify(context.Background(), routine("reply-ready:c_1"))
+	second, err := s.Notify(context.Background(), routine("reply-ready"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +352,7 @@ func TestNotifySendReplacementRequiresOwnerProbe(t *testing.T) {
 func TestNotifySendWithoutProbeStaysStandalone(t *testing.T) {
 	var replaces []uint32
 	var ownerCalls int
-	s := newUnixSender("notify-send", "", "notify-send", "NusaShell", "", func(_ context.Context, _ string, args ...string) ([]byte, error) {
+	s := newUnixSender("notify-send", "", "notify-send", "NusaShell", "", true, func(_ context.Context, _ string, args ...string) ([]byte, error) {
 		if slices.Contains(args, "org.freedesktop.DBus.GetNameOwner") {
 			ownerCalls++
 		}
@@ -313,7 +360,7 @@ func TestNotifySendWithoutProbeStaysStandalone(t *testing.T) {
 		return []byte("61\n"), nil
 	})
 	for range 2 {
-		receipt, err := s.Notify(context.Background(), routine("reply-ready:c_1"))
+		receipt, err := s.Notify(context.Background(), routine("reply-ready"))
 		if err != nil || receipt.OSID != 0 || receipt.Replacement != dservice.ReplacementUnsupported {
 			t.Fatalf("unsupported receipt/error = %+v / %v", receipt, err)
 		}
@@ -328,7 +375,7 @@ func TestProtectedUnixNotificationsBypassRoutineCache(t *testing.T) {
 	var replaces []uint32
 	var expires []string
 	var ownerCalls int
-	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", func(_ context.Context, _ string, args ...string) ([]byte, error) {
+	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", true, func(_ context.Context, _ string, args ...string) ([]byte, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if slices.Contains(args, "org.freedesktop.DBus.GetNameOwner") {
@@ -339,7 +386,7 @@ func TestProtectedUnixNotificationsBypassRoutineCache(t *testing.T) {
 		expires = append(expires, args[len(args)-1])
 		return []byte(fmt.Sprintf("(uint32 %d,)", 70+len(replaces))), nil
 	})
-	if _, err := s.Notify(context.Background(), routine("reply-ready:c_1")); err != nil {
+	if _, err := s.Notify(context.Background(), routine("reply-ready")); err != nil {
 		t.Fatal(err)
 	}
 	approval := standalone(dservice.CategoryApproval, "approval:apr_1:epoch:1")
@@ -347,11 +394,11 @@ func TestProtectedUnixNotificationsBypassRoutineCache(t *testing.T) {
 	if _, err := s.Notify(context.Background(), approval); err != nil {
 		t.Fatal(err)
 	}
-	automation := standalone(dservice.CategoryAutomation, "automation:epoch:2")
-	if _, err := s.Notify(context.Background(), automation); err != nil {
+	testNotification := standalone(dservice.CategoryTest, "test:epoch:2")
+	if _, err := s.Notify(context.Background(), testNotification); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Notify(context.Background(), routine("reply-ready:c_1")); err != nil {
+	if _, err := s.Notify(context.Background(), routine("reply-ready")); err != nil {
 		t.Fatal(err)
 	}
 	if ownerCalls != 2 {
@@ -374,12 +421,12 @@ func TestNewSenderDoesNotReusePriorProcessIdentity(t *testing.T) {
 		replaces = append(replaces, notifyReplacesID(args))
 		return []byte("(uint32 80,)"), nil
 	}
-	first := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", runner)
-	if _, err := first.Notify(context.Background(), routine("reply-ready:c_1")); err != nil {
+	first := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", true, runner)
+	if _, err := first.Notify(context.Background(), routine("reply-ready")); err != nil {
 		t.Fatal(err)
 	}
-	second := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", runner)
-	if _, err := second.Notify(context.Background(), routine("reply-ready:c_1")); err != nil {
+	second := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", true, runner)
+	if _, err := second.Notify(context.Background(), routine("reply-ready")); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(replaces, []uint32{0, 0}) {
@@ -409,8 +456,8 @@ func TestUnixAdapterSerializesSameKeyButNotDifferentKeys(t *testing.T) {
 		}
 		return []byte("(uint32 90,)"), nil
 	}
-	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", runner)
-	one := routine("reply-ready:c_1")
+	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", true, runner)
+	one := routine("reply-ready")
 	one.Title = "one"
 	done := make(chan error, 1)
 	go func() {
@@ -435,7 +482,7 @@ func TestUnixAdapterSerializesSameKeyButNotDifferentKeys(t *testing.T) {
 	default:
 	}
 
-	two := routine("reply-ready:c_2")
+	two := routine("automation")
 	two.Title = "two"
 	otherDone := make(chan error, 1)
 	go func() {
@@ -469,22 +516,90 @@ func TestUnixSenderParsesStdoutWithoutStderr(t *testing.T) {
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	s := newUnixSender(script, script, "gdbus", "NusaShell", "")
-	receipt, err := s.Notify(context.Background(), routine("reply-ready:c_1"))
+	s := newUnixSender(script, script, "gdbus", "NusaShell", "", true)
+	receipt, err := s.Notify(context.Background(), routine("reply-ready"))
 	if err != nil || receipt.OSID != 99 {
 		t.Fatalf("stdout/stderr parsing receipt/error = %+v / %v", receipt, err)
+	}
+}
+
+// fakeBinary writes an executable stand-in for a notification binary.
+func fakeBinary(t *testing.T, dir, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fakeNotifySend writes a notify-send whose --help prints help and whose
+// sends print id. It uses shell builtins only, so it runs with PATH pointing
+// at nothing but the temp directory.
+func fakeNotifySend(t *testing.T, dir, help, id string) {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString("if [ \"$1\" = \"--help\" ]; then\n:\n")
+	for _, line := range strings.Split(strings.TrimSuffix(help, "\n"), "\n") {
+		if line != "" {
+			b.WriteString("echo '" + line + "'\n")
+		}
+	}
+	b.WriteString("else\necho " + id + "\nfi\n")
+	fakeBinary(t, dir, "notify-send", b.String())
+}
+
+// fakeOldNotifySend mimics libnotify 0.7.9: --help lists no ID flags, and a
+// send that carries one is rejected the way the real binary rejects it.
+func fakeOldNotifySend(t *testing.T, dir string) {
+	t.Helper()
+	fakeBinary(t, dir, "notify-send",
+		"case \"$*\" in\n"+
+			"  *--print-id*|*--replace-id*) echo 'Unknown option' >&2; exit 1 ;;\n"+
+			"esac\n"+
+			"if [ \"$1\" = \"--help\" ]; then\n:\n"+
+			"echo 'Usage:'\n"+
+			"echo '  notify-send [OPTION…] <SUMMARY> [BODY]'\n"+
+			"echo '  -u, --urgency=LEVEL  Specifies the urgency level.'\n"+
+			"else\necho 77\nfi\n")
+}
+
+// What each libnotify generation prints for --help. 0.8 added --print-id and
+// --replace-id; 0.7.x (Ubuntu 22.04, Debian 12) has neither.
+const (
+	oldNotifySendHelp = "Usage:\n  notify-send [OPTION…] <SUMMARY> [BODY]\n\nApplication Options:\n  -u, --urgency=LEVEL  Specifies the urgency level.\n  -t, --expire-time=TIME  Specifies the timeout.\n"
+	newNotifySendHelp = "Usage:\n  notify-send [OPTION…] <SUMMARY> [BODY]\n\nApplication Options:\n  -u, --urgency=LEVEL  Specifies the urgency level.\n  -p, --print-id  Print the notification ID.\n  -r, --replace-id=REPLACE_ID  The ID of the notification to replace.\n"
+)
+
+func TestNotifySendProbeReadsTheHelpText(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		help string
+		want bool
+	}{
+		{"libnotify 0.7", oldNotifySendHelp, false},
+		{"libnotify 0.8", newNotifySendHelp, true},
+		{"print-id only", "  -p, --print-id  Print the notification ID.\n", false},
+		{"replace-id only", "  -r, --replace-id=REPLACE_ID  The ID to replace.\n", false},
+		{"no help at all", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			fakeNotifySend(t, dir, tc.help, "77")
+			if got := notifySendPrintsID(filepath.Join(dir, "notify-send")); got != tc.want {
+				t.Fatalf("probe = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if notifySendPrintsID(filepath.Join(t.TempDir(), "missing")) {
+		t.Fatal("a missing binary reported ID support")
 	}
 }
 
 func TestDetectUsesProductionPlatformWiring(t *testing.T) {
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/fake/session-bus")
 	dir := t.TempDir()
-	for _, name := range []string{"notify-send", "gdbus"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	t.Setenv("PATH", dir)
+	fakeNotifySend(t, dir, newNotifySendHelp, "77")
+	fakeBinary(t, dir, "gdbus", "exit 0\n")
 	if got := Detect("NusaShell", testIcon).Name(); got != "notify-send" {
 		t.Fatalf("Detect with both binaries = %q", got)
 	}
@@ -502,20 +617,102 @@ func TestDetectUsesProductionPlatformWiring(t *testing.T) {
 	}
 }
 
+func TestDetectPrefersGdbusWhenNotifySendCannotPrintIDs(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/fake/session-bus")
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	fakeOldNotifySend(t, dir)
+	fakeBinary(t, dir, "gdbus", "exit 0\n")
+	if got := Detect("NusaShell", testIcon).Name(); got != "gdbus" {
+		t.Fatalf("Detect with an old notify-send and gdbus = %q", got)
+	}
+}
+
+func TestDetectKeepsAnOldNotifySendSendingWithoutIDs(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/fake/session-bus")
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	fakeOldNotifySend(t, dir)
+	notifier := Detect("NusaShell", testIcon)
+	if notifier.Name() != "notify-send" {
+		t.Fatalf("Detect with only an old notify-send = %q", notifier.Name())
+	}
+	receipt, err := notifier.Notify(context.Background(), routine("reply-ready"))
+	if err != nil {
+		t.Fatalf("an old notify-send could not send: %v", err)
+	}
+	if receipt.OSID != 0 || receipt.Replacement != dservice.ReplacementUnsupported {
+		t.Fatalf("old notify-send receipt = %+v", receipt)
+	}
+}
+
+func TestNotifySendWithoutIDSupportOmitsTheFlags(t *testing.T) {
+	s := newUnixSender("notify-send", "", "notify-send", "NusaShell", testIcon, false)
+	n := standalone(dservice.CategoryTurnFailed, "turn-failed:c_1:epoch:1")
+	args := s.notifySendArgs(n, "Turn failed", s.icon, 0)
+	for _, a := range args {
+		if a == "--print-id" || strings.HasPrefix(a, "--replace-id=") {
+			t.Fatalf("old notify-send was given %q: %v", a, args)
+		}
+	}
+	if !slices.Contains(args, "--icon="+testIcon) {
+		t.Fatalf("no app icon in %v", args)
+	}
+}
+
+func TestNotifySendWithoutIDSupportIgnoresStdout(t *testing.T) {
+	var calls int
+	s := newUnixSender("notify-send", "", "notify-send", "NusaShell", "", false, func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		calls++
+		if slices.Contains(args, "--print-id") {
+			t.Error("old notify-send was given --print-id")
+		}
+		return []byte("not an id"), nil
+	})
+	receipt, err := s.Notify(context.Background(), routine("reply-ready"))
+	if err != nil || receipt.OSID != 0 || receipt.Replacement != dservice.ReplacementUnsupported {
+		t.Fatalf("receipt/error = %+v / %v", receipt, err)
+	}
+	if calls != 1 {
+		t.Fatalf("backend calls = %d", calls)
+	}
+}
+
+func TestNotifySendWithoutIDSupportSkipsTheOwnerProbe(t *testing.T) {
+	var ownerCalls, sends int
+	s := newUnixSender("notify-send", "gdbus", "notify-send", "NusaShell", "", false, func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if slices.Contains(args, "org.freedesktop.DBus.GetNameOwner") {
+			ownerCalls++
+			return []byte("(':1.40',)"), nil
+		}
+		sends++
+		return nil, nil
+	})
+	for range 2 {
+		receipt, err := s.Notify(context.Background(), routine("reply-ready"))
+		if err != nil || receipt.Replacement != dservice.ReplacementUnsupported {
+			t.Fatalf("receipt/error = %+v / %v", receipt, err)
+		}
+	}
+	if ownerCalls != 0 || sends != 2 {
+		t.Fatalf("owner/send calls = %d/%d", ownerCalls, sends)
+	}
+}
+
 func TestNotifySendSameOwnerAndIDIsReplaced(t *testing.T) {
 	var replaces []uint32
-	s := newUnixSender("notify-send", "gdbus", "notify-send", "NusaShell", "", func(_ context.Context, _ string, args ...string) ([]byte, error) {
+	s := newUnixSender("notify-send", "gdbus", "notify-send", "NusaShell", "", true, func(_ context.Context, _ string, args ...string) ([]byte, error) {
 		if slices.Contains(args, "org.freedesktop.DBus.GetNameOwner") {
 			return []byte("(':1.40',)"), nil
 		}
 		replaces = append(replaces, notifyReplacesID(args))
 		return []byte("55"), nil
 	})
-	first, err := s.Notify(context.Background(), routine("reply-ready:c_1"))
+	first, err := s.Notify(context.Background(), routine("reply-ready"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.Notify(context.Background(), routine("reply-ready:c_1"))
+	second, err := s.Notify(context.Background(), routine("reply-ready"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +724,7 @@ func TestNotifySendSameOwnerAndIDIsReplaced(t *testing.T) {
 
 func TestNotifySendFailedOwnerProbeDoesNotCacheID(t *testing.T) {
 	var replaces []uint32
-	s := newUnixSender("notify-send", "gdbus", "notify-send", "NusaShell", "", func(_ context.Context, _ string, args ...string) ([]byte, error) {
+	s := newUnixSender("notify-send", "gdbus", "notify-send", "NusaShell", "", true, func(_ context.Context, _ string, args ...string) ([]byte, error) {
 		if slices.Contains(args, "org.freedesktop.DBus.GetNameOwner") {
 			return nil, errors.New("owner unavailable")
 		}
@@ -535,7 +732,7 @@ func TestNotifySendFailedOwnerProbeDoesNotCacheID(t *testing.T) {
 		return []byte("56"), nil
 	})
 	for range 2 {
-		receipt, err := s.Notify(context.Background(), routine("reply-ready:c_1"))
+		receipt, err := s.Notify(context.Background(), routine("reply-ready"))
 		if err != nil || receipt.OSID != 0 || receipt.Replacement != dservice.ReplacementUnsupported {
 			t.Fatalf("failed-probe receipt/error = %+v / %v", receipt, err)
 		}
@@ -549,7 +746,10 @@ func TestProtectedCategoryAloneRequestsZeroUnixTimeout(t *testing.T) {
 	for _, kind := range []string{"gdbus", "notify-send"} {
 		t.Run(kind, func(t *testing.T) {
 			var expires [][]string
-			s := newUnixSender(kind, kind, kind, "NusaShell", "", func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			s := newUnixSender(kind, kind, kind, "NusaShell", "", true, func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if slices.Contains(args, "org.freedesktop.DBus.GetNameOwner") {
+					return []byte("(':1.40',)"), nil
+				}
 				expires = append(expires, args)
 				if kind == "gdbus" {
 					return []byte("(uint32 57,)"), nil
@@ -560,7 +760,7 @@ func TestProtectedCategoryAloneRequestsZeroUnixTimeout(t *testing.T) {
 				dservice.CategoryApproval, dservice.CategoryTurnFailed, dservice.CategoryBossUrgent,
 				dservice.CategoryAutomation, dservice.CategoryBossReport,
 			} {
-				n := standalone(category, string(category)+":epoch:1")
+				n := standalone(category, notificationTestKey(category))
 				n.Urgency = dservice.UrgencyNormal
 				if _, err := s.Notify(context.Background(), n); err != nil {
 					t.Fatal(err)
@@ -592,10 +792,10 @@ func TestProtectedCategoryAloneRequestsZeroUnixTimeout(t *testing.T) {
 func TestNotifySendMalformedOrZeroIDIsAnError(t *testing.T) {
 	for _, output := range []string{"0", "malformed", "58\n59"} {
 		t.Run(output, func(t *testing.T) {
-			s := newUnixSender("notify-send", "", "notify-send", "NusaShell", "", func(context.Context, string, ...string) ([]byte, error) {
+			s := newUnixSender("notify-send", "", "notify-send", "NusaShell", "", true, func(context.Context, string, ...string) ([]byte, error) {
 				return []byte(output), nil
 			})
-			if _, err := s.Notify(context.Background(), routine("reply-ready:c_1")); err == nil {
+			if _, err := s.Notify(context.Background(), routine("reply-ready")); err == nil {
 				t.Fatalf("notify-send ID %q was accepted", output)
 			}
 		})
@@ -619,10 +819,10 @@ func notifyReplacesID(args []string) uint32 {
 
 func TestUnixFailureTripsAvailabilityBreaker(t *testing.T) {
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/fake/session-bus")
-	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", func(context.Context, string, ...string) ([]byte, error) {
+	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", "", true, func(context.Context, string, ...string) ([]byte, error) {
 		return nil, errors.New("no daemon")
 	})
-	if _, err := s.Notify(context.Background(), routine("reply-ready:c_1")); err == nil {
+	if _, err := s.Notify(context.Background(), routine("reply-ready")); err == nil {
 		t.Fatal("send failure was hidden")
 	}
 	if s.Available() || !strings.Contains(s.Reason(), "no daemon") {

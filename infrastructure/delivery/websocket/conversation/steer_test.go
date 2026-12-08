@@ -628,6 +628,47 @@ func TestSteerTargetsQueuedTurn(t *testing.T) {
 	}
 }
 
+// A resume continues the same unanswered prompt, so it takes steering exactly
+// as a send does: turn.opened declares it, and the forward names the resume
+// turn — the turn the owner is watching, not whatever the worker runs.
+func TestResumeTurnTakesSteering(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	var forwarded atomic.Value
+	h := newHub(t, stubSender{
+		rfn: func(ctx context.Context, _, _, _ string, _ appjob.SendOptions, _ event.TurnEventHandler) error {
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return nil
+		},
+	})
+	h.UseJobControl(nil, func(_, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
+		forwarded.Store(turnID)
+		return appjob.NewSteeringInput().Submit(in), true
+	}, nil)
+	ws := dial(t, h)
+	sendCommand(t, ws, `{"type":"turn.resume","requestId":"r1","conversationId":"c_resume","payload":{}}`)
+	opened := readUntil(t, ws, "turn.opened")
+	if !strings.Contains(string(opened.Payload), `"steerable":true`) {
+		t.Fatalf("resume opened %s, want steerable true", opened.Payload)
+	}
+	<-started
+	sendCommand(t, ws, fmt.Sprintf(`{"type":"turn.steer","requestId":"st-1","conversationId":%q,"turnId":%q,"payload":{"content":"also X"}}`,
+		opened.ConversationID, opened.TurnID))
+	ack := readUntil(t, ws, "turn.steer_ack")
+	if ack.TurnID != opened.TurnID || inputIDOf(t, ack) != "st-1" {
+		t.Fatalf("resume steer ack %+v, want st-1 on %s", ack, opened.TurnID)
+	}
+	if got, _ := forwarded.Load().(string); got != opened.TurnID {
+		t.Fatalf("forwarded turn = %q, want the resume turn %q", got, opened.TurnID)
+	}
+	close(release)
+	readUntil(t, ws, "turn.completed")
+}
+
 // One owner: a live send turn takes steering only through the worker that owns
 // it. With no forward wired the hub refuses — it has no mailbox of its own to
 // fall back to — and turn.opened says so. A second lane growing back (a local

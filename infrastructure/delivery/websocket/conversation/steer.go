@@ -137,7 +137,7 @@ func boundSnapshot(p *resyncPayload, durable int) {
 	}
 }
 
-// turnSteer submits one input into the exact send turn's mailbox. The
+// turnSteer submits one input into the exact turn's mailbox. The
 // command's requestId becomes the input's inputId. The hub keeps no mailbox:
 // the input goes to the worker that owns the turn — by the turn id, so it
 // lands on this turn whether it is queued or already running — and the ack
@@ -256,14 +256,14 @@ func (h *Hub) turnSteer(c *conn, cmd command) {
 	h.mu.Unlock()
 }
 
-// steerTargetLocked resolves the turn a steering command names: a live send
-// turn of this room that the worker can still reach. Callers hold h.mu.
+// steerTargetLocked resolves the turn a steering command names: a live turn of
+// this room that the worker can still reach. Callers hold h.mu.
 func (h *Hub) steerTargetLocked(convID, turnID string) (*turn, serverFrame, bool) {
 	t, found := h.turns[turnID]
 	if !found || t.terminal || t.conversationID != convID {
 		return nil, errorFrame("", "not_found", "no live turn with that id"), true
 	}
-	if t.kind != turnSend || h.jobControlSteer == nil {
+	if !t.kind.takesSteering() || h.jobControlSteer == nil {
 		return nil, errorFrame("", "invalid_argument", "that turn does not take steering"), true
 	}
 	return t, serverFrame{}, false

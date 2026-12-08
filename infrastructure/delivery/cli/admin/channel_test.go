@@ -67,19 +67,23 @@ func TestChannelCommands(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 
-	code, out, errOut := runChannel(t, srv, "", "whatsapp", "set", "--allow-add", "+62 812", "--allow-add", "1", "--groups", "",
+	code, out, errOut := runChannel(t, srv, "", "whatsapp", "set", "--group-policy", "all",
 		"--send-pacing", "0", "--enabled=false", "--retention-days", "30")
 	if code != 0 || f.method != "PUT" || f.path != "/api/channels/whatsapp/settings" || !strings.Contains(out, `"ok": true`) {
 		t.Fatalf("set: %d %q %q %s %s", code, out, errOut, f.method, f.path)
 	}
-	want := map[string]any{"addNumbers": []any{"+62 812", "1"}, "allowedGroups": []any{}, "sendPacing": float64(0),
-		"enabled": false, "retentionDays": float64(30)}
+	want := map[string]any{"enabled": false, "groupPolicy": "all", "retentionDays": float64(30), "sendPacing": float64(0)}
 	if got, _ := json.Marshal(f.body); string(got) != string(must(json.Marshal(want))) {
 		t.Fatalf("set body = %s", got)
 	}
-	if code, _, _ = runChannel(t, srv, "123:tok\n", "telegram", "set", "--group-remove", "-100", "--token-stdin"); code != 0 ||
-		f.body["removeGroupIds"].([]any)[0] != "-100" || f.body["token"] != "123:tok" {
+	if code, _, _ = runChannel(t, srv, "123:tok\n", "telegram", "set", "--token-stdin"); code != 0 || f.body["token"] != "123:tok" {
 		t.Fatalf("telegram set body = %v", f.body)
+	}
+	// Who may talk is set on contacts now, not on a channel.
+	for _, gone := range []string{"--allow-add", "--owner", "--groups"} {
+		if code, _, _ = runChannel(t, srv, "", "whatsapp", "set", gone, "1"); code != 2 {
+			t.Fatalf("%s must be an unknown flag", gone)
+		}
 	}
 	if code, _, _ = runChannel(t, srv, "", "whatsapp", "set"); code != 2 {
 		t.Fatal("set without flags must be a usage error")

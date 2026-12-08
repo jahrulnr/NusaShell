@@ -18,6 +18,13 @@ type ToolSchema struct {
 	parameters  json.RawMessage
 	enabled     bool
 	permission  enum.ToolPermission
+	// mcpServer names the MCP server an external tool belongs to; "" for
+	// every other tool. Access policy classifies MCP tools by it, so it is
+	// declared here rather than parsed back out of the name.
+	mcpServer string
+	// mcpTransport is how an external MCP server is reached; "" marks a
+	// built-in server, whose transport the local relay owns.
+	mcpTransport enum.MCPTransport
 }
 
 // defaultParameters is the schema a declaration with no parameters
@@ -57,6 +64,33 @@ func (s ToolSchema) validate() error {
 	}
 	return nil
 }
+
+// WithMCPServer marks the schema as served by the named MCP server and
+// answers the copy — schemas are values, so the caller keeps its own.
+func (s ToolSchema) WithMCPServer(name string) ToolSchema {
+	s.mcpServer = name
+	return s
+}
+
+// MCPServer is the MCP server this schema was declared under, "" when the
+// tool is not an MCP tool.
+func (s ToolSchema) MCPServer() string { return s.mcpServer }
+
+// WithExternalMCPServer marks the schema as served by the named external
+// MCP server over the given transport — both declared, so access policy
+// never parses them back out of a name. An empty transport is stdio.
+func (s ToolSchema) WithExternalMCPServer(name string, kind enum.MCPTransport) ToolSchema {
+	s.mcpServer = name
+	if kind == "" {
+		kind = enum.MCPStdio
+	}
+	s.mcpTransport = kind
+	return s
+}
+
+// MCPTransport is how the external MCP server this schema belongs to is
+// reached; "" for built-in servers, which carry no transport of their own.
+func (s ToolSchema) MCPTransport() enum.MCPTransport { return s.mcpTransport }
 
 func (s ToolSchema) Name() string                { return s.name }
 func (s ToolSchema) Description() string         { return s.description }

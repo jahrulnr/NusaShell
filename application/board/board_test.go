@@ -70,8 +70,6 @@ func (w *fakeWaker) clear() {
 	w.calls = nil
 }
 
-type spawnCall struct{ in ThreadSpawn }
-
 // fakeSpawner records each spawn request and answers a canned room.
 type fakeSpawner struct {
 	mu     sync.Mutex

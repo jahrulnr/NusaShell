@@ -4,11 +4,13 @@ import (
 	"context"
 	"net/http"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoinputqueue "github.com/jahrulnr/nusashell/infrastructure/repository/inputqueue"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
@@ -181,4 +183,104 @@ func TestWaitingRecordSurvivesReopen(t *testing.T) {
 		rec, err := app.deps.Inputs.Get(ctx, inputID)
 		return err == nil && rec.Status() == enum.InputStatusPersisted
 	})
+}
+
+// tightenedContacts stands in for the contact use case whose grant
+// tightened after the acceptance committed: while allow holds the sender
+// admits with the owner's rules; once it drops, the turn's re-resolution
+// refuses and the queued acceptance must hold — not redrain.
+type tightenedContacts struct {
+	allow atomic.Bool
+}
+
+func (c *tightenedContacts) AuthorizeTurn(context.Context, valueobject.ChatSource) (aggregate.Admission, error) {
+	if !c.allow.Load() {
+		return aggregate.Admission{Admit: false, Reason: aggregate.RefuseBlocked}, nil
+	}
+	p, _ := aggregate.BuiltinAccessPolicy(valueobject.ContactPolicyOwner)
+	return aggregate.Admission{Admit: true, Reason: aggregate.AdmitContact, Access: p.Rules()}, nil
+}
+
+func (c *tightenedContacts) ClaimTurn(context.Context, valueobject.ChatSource, aggregate.Admission) error {
+	return nil
+}
+
+// An enqueued channel turn the live policy now refuses holds its own
+// acceptance — text kept, FIFO place kept — before the worker can drain
+// it again, and no provider is ever called for it.
+func TestQueuedChannelTurnHeldOnTighterPolicy(t *testing.T) {
+	var calls atomic.Int32
+	app, _, _ := durableFixtureAt(t, t.TempDir(), func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		okHandler(w, r)
+	})
+	contacts := &tightenedContacts{}
+	contacts.allow.Store(true)
+	WithContacts(contacts)(app)
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "c_pol", "gw1", "m1", "seed", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	hold := newWedgeJob()
+	app.post("c_pol", hold)
+	select {
+	case <-hold.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the holding job never started")
+	}
+	chat := &valueobject.ChatSource{
+		Channel: "telegram",
+		Actor: &valueobject.ChannelActor{
+			ChatID:     "topic-1",
+			Thread:     "7",
+			Identities: []valueobject.ContactIdentity{{Channel: "telegram", ExternalID: "u1"}},
+		},
+	}
+	opts := appjob.SendOptions{
+		Chat:   chat,
+		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "telegram"},
+	}
+	if _, err := app.Enqueue(ctx, "c_pol", "", "", "contact words", nil, opts); err != nil {
+		t.Fatal(err)
+	}
+	// The contact's grant tightened while the acceptance waited.
+	contacts.allow.Store(false)
+	close(hold.release)
+	gen, err := app.deps.Convs.RoomGeneration(ctx, "c_pol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inputID string
+	waitForWithin(t, 20*time.Second, "the refused channel turn holding its acceptance", func() bool {
+		open, err := app.deps.Inputs.Queue(ctx, "c_pol", gen, time.Now())
+		if err != nil {
+			return false
+		}
+		for _, rec := range open {
+			if rec.Text() == "contact words" {
+				inputID = rec.InputID()
+				return rec.Status() == enum.InputStatusHeld && rec.HoldReason() == enum.InputHoldReasonFailed
+			}
+		}
+		return false
+	})
+	if inputID == "" {
+		t.Fatal("the channel acceptance vanished instead of holding")
+	}
+	rec, err := app.deps.Inputs.Get(ctx, inputID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Text() != "contact words" {
+		t.Fatalf("held record lost its text: %q", rec.Text())
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("provider calls = %d, want only the seed's — the refused turn never dispatched", got)
+	}
+	// The held head blocks the room's FIFO: the worker does not drain it
+	// again, and no second attempt reaches the provider.
+	time.Sleep(300 * time.Millisecond)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("provider calls after settle = %d, want 1", got)
+	}
 }

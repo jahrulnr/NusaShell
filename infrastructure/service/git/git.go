@@ -398,7 +398,7 @@ func (l Local) blob(ctx context.Context, root, rel string, rev dservice.GitRevis
 	if err != nil {
 		return dservice.GitFile{}, err
 	}
-	return fileOf(data, limit), nil
+	return fileOf(rel, data, limit), nil
 }
 
 // worktreeFile reads a path from the work tree. A symbolic link reads as its
@@ -422,7 +422,7 @@ func worktreeFile(root, rel string, limit int) (dservice.GitFile, error) {
 		if err != nil {
 			return dservice.GitFile{}, err
 		}
-		return fileOf([]byte(target), limit), nil
+		return fileOf(rel, []byte(target), limit), nil
 	case !info.Mode().IsRegular():
 		// A FIFO or device would block the read; git has no content for it either.
 		return dservice.GitFile{}, fmt.Errorf("%s is not a regular file", rel)
@@ -436,7 +436,7 @@ func worktreeFile(root, rel string, limit int) (dservice.GitFile, error) {
 	if err != nil {
 		return dservice.GitFile{}, err
 	}
-	return fileOf(data, limit), nil
+	return fileOf(rel, data, limit), nil
 }
 
 // worktreePath maps a repository-relative path to its place in the work tree,
@@ -470,20 +470,32 @@ func worktreePath(root, rel, command string) (string, string, error) {
 }
 
 // fileOf turns the bytes of one revision or of the work tree into a GitFile.
-// A NUL inside git's sniff window makes it binary; otherwise it is text, cut
-// to limit when it is longer.
-func fileOf(data []byte, limit int) dservice.GitFile {
+// Content the domain's sniffer calls text is text, cut to limit when it is
+// longer; anything else — a NUL inside git's sniff window, an image, a PDF —
+// keeps its bytes for a preview. MediaType comes from that same sniffer, so a
+// preview and a tool that reads the file never disagree about what it is. The
+// one exception is an SVG: the sniffer reads it as XML text, a browser draws
+// it as an image, and the diff preview shows the drawing while Text keeps the
+// source. Only text content is renamed, so a .svg that is really a PNG keeps
+// the type its bytes report.
+func fileOf(name string, data []byte, limit int) dservice.GitFile {
+	truncated := len(data) > limit
+	if truncated {
+		data = data[:limit]
+	}
 	sniff := data
 	if len(sniff) > binarySniff {
 		sniff = sniff[:binarySniff]
 	}
-	if bytes.IndexByte(sniff, 0) >= 0 {
-		return dservice.GitFile{Binary: true}
+	mediaType := dservice.SniffMediaType(sniff, name)
+	text := strings.HasPrefix(mediaType, "text/") && bytes.IndexByte(sniff, 0) < 0
+	if text && strings.EqualFold(filepath.Ext(name), ".svg") {
+		mediaType = "image/svg+xml"
 	}
-	if len(data) > limit {
-		return dservice.GitFile{Text: string(data[:limit]), Truncated: true}
+	if !text {
+		return dservice.GitFile{Bytes: data, MediaType: mediaType, Binary: true, Truncated: truncated}
 	}
-	return dservice.GitFile{Text: string(data)}
+	return dservice.GitFile{Text: string(data), MediaType: mediaType, Truncated: truncated}
 }
 
 // parseStatus reads porcelain v2 records. Every record ends in NUL, so the

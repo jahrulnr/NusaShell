@@ -21,6 +21,12 @@ type Catalog struct {
 	// Purpose is a one-line description for whoever lists the servers.
 	Purpose string
 	Tools   []mcp.Tool
+	// FilterTools, when set, narrows the tools one room may see. The HTTP
+	// relay's list path applies it per caller; Tools itself stays the
+	// full static catalog the in-process probe connection serves, which
+	// is not model exposure. A call is never filtered here — the use
+	// case's own gate decides.
+	FilterTools func(ctx context.Context, self string, tools []mcp.Tool) ([]mcp.Tool, error)
 	// Call runs a tool for the thread convID.
 	Call func(ctx context.Context, convID, tool string, args json.RawMessage) (mcp.Result, error)
 }

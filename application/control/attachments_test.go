@@ -122,6 +122,70 @@ func TestSendCopiesForARemoteTarget(t *testing.T) {
 	}
 }
 
+// A stored upload's own file:// path is never pinned into another room: the
+// upload's lifecycle belongs to the artifact that owns it, so relaying it —
+// even to a local target — stores an independent copy the source room's
+// delete cannot take.
+func TestSendCopiesAStoredUploadEvenToALocalTarget(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "uploads")
+	uploads, err := repoupload.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, rooms, _ := setupWith(t, &fakeQueue{}, uploads)
+	rooms.env = enum.EnvironmentLocal
+	dir := t.TempDir()
+	ctx := service.WithWorkspaceDir(t.Context(), dir)
+
+	// Land a file in the store the way an owner upload or a pick screenshot
+	// does, then hand its exact stored URI to the relay.
+	srcPath := fileWith(t, dir, "shot.png", 64)
+	data, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcID, srcAtt, err := uploads.Save(ctx, "shot.png", "image/png", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	atts, created, err := app.relayAttachments(ctx, "c_self", drepo.ConversationInfo{ID: "c_other"}, []string{srcAtt.URI()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(atts) != 1 || len(created) != 1 {
+		t.Fatalf("relay = %d attachments, %d created; want 1 and 1", len(atts), len(created))
+	}
+	if atts[0].URI() == srcAtt.URI() {
+		t.Fatalf("uri = %q, want a fresh copy, not the source upload's %q", atts[0].URI(), srcAtt.URI())
+	}
+	if !strings.HasPrefix(atts[0].URI(), "file://"+root+string(filepath.Separator)) {
+		t.Fatalf("uri = %q, want a copy under the upload store", atts[0].URI())
+	}
+	if created[0] == srcID || created[0] == "" {
+		t.Fatalf("created = %q, want the copy's own id (source %q)", created[0], srcID)
+	}
+
+	// Both stored files exist; deleting the source upload leaves the copy's
+	// bytes readable — the surviving room keeps its picture.
+	if _, _, err := uploads.Read(ctx, srcID); err != nil {
+		t.Fatalf("source upload unreadable before delete: %v", err)
+	}
+	if _, _, err := uploads.Read(ctx, created[0]); err != nil {
+		t.Fatalf("copy unreadable: %v", err)
+	}
+	if err := uploads.Delete(ctx, srcID); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := uploads.Read(ctx, created[0])
+	if err != nil {
+		t.Fatalf("copy lost with its source: %v", err)
+	}
+	if string(got) != string(data) {
+		t.Fatal("the copy's bytes differ from the source's")
+	}
+}
+
 // A remote reference is the provider's to fetch: copying it would duplicate
 // content NusaShell does not own.
 func TestSendPassesARemoteUrlThrough(t *testing.T) {
@@ -422,6 +486,12 @@ func (u *recordingUploads) saved(id string) valueobject.Attachment {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.stored[id]
+}
+
+// StoredRef answers not-found: this fake's URIs are not real store paths, so
+// nothing it hands out resolves back to a live upload.
+func (u *recordingUploads) StoredRef(context.Context, string) (drepo.StoredRef, bool, error) {
+	return drepo.StoredRef{}, false, nil
 }
 
 // New wires both the queue and the upload store it is given: the name of the

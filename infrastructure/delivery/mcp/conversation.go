@@ -100,6 +100,33 @@ func Conversation(app *appcontrol.App) Catalog {
 				InputSchema: schema(map[string]any{"prompt": str("The first prompt"), "title": str("Thread title"),
 					"agent": str("Agent id"), "provider": str("Provider id"), "model": str("Model id"),
 					"project": str("Project id or name"), "persona": str("Persona id or name, from personas")}, "prompt")},
+			{Name: "delete", Description: oneLine(`Delete one disposable thread and its room-scoped artifacts. Only the resident
+				assistant may call it; every other thread is refused. A busy thread is refused unless force is set, which
+				interrupts its running turn first. The answer counts what was removed — messages, pick screenshots, pick
+				records, and browser recordings; ordinary uploads stay. The resident room itself cannot be deleted.`),
+				InputSchema: schema(map[string]any{
+					"thread": thread,
+					"force":  map[string]any{"type": "boolean", "default": false, "description": "Interrupt the thread's running turn and delete anyway"},
+				}, "thread")},
+		},
+		// delete is resident-only: the relay's list hides it from every
+		// other room, and the call itself is gated in the use case, so a
+		// stale tool list cannot reach it either.
+		FilterTools: func(ctx context.Context, self string, tools []mcp.Tool) ([]mcp.Tool, error) {
+			resident, err := app.IsResident(ctx, self)
+			if err != nil {
+				return nil, err
+			}
+			if resident {
+				return tools, nil
+			}
+			out := make([]mcp.Tool, 0, len(tools))
+			for _, t := range tools {
+				if t.Name != "delete" {
+					out = append(out, t)
+				}
+			}
+			return out, nil
 		},
 		Call: func(ctx context.Context, self, tool string, args json.RawMessage) (mcp.Result, error) {
 			switch tool {
@@ -181,6 +208,12 @@ func Conversation(app *appcontrol.App) Catalog {
 					return mcp.Result{}, err
 				}
 				return jsonResult(app.Spawn(ctx, self, in))
+			case "delete":
+				var in appcontrol.DeleteInput
+				if err := decode(args, &in); err != nil {
+					return mcp.Result{}, err
+				}
+				return jsonResult(app.Delete(ctx, self, in))
 			}
 			return mcp.Result{}, fmt.Errorf("unknown tool %q", tool)
 		},

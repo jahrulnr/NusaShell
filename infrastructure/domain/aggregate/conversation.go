@@ -84,6 +84,11 @@ type Conversation struct {
 	// starts allowed again. The provider call that met the rejection sets it,
 	// and later calls in the same turn omit the object.
 	promptCacheRejected bool
+	// toolReplayFilter scopes which tool calls the model replay may show —
+	// a confined contact's turn hides records its grant does not cover.
+	// Turn-scoped like promptCacheRejected: never persisted, never applied
+	// to the live history, only to the ModelReplay view.
+	toolReplayFilter func(entity.ToolCall) bool
 }
 
 // MarkPromptCacheRejected records that the provider refused the prompt-cache
@@ -93,6 +98,13 @@ func (c *Conversation) MarkPromptCacheRejected() { c.promptCacheRejected = true 
 // PromptCacheRejected reports whether this turn already had the TTL object
 // refused. A new turn loads a fresh aggregate, so it is false again.
 func (c *Conversation) PromptCacheRejected() bool { return c.promptCacheRejected }
+
+// SetToolReplayFilter binds the predicate ModelReplay applies to every
+// message's tool calls. It is turn-scoped and never persisted: the stored
+// history keeps every record, only the replay view is scoped.
+func (c *Conversation) SetToolReplayFilter(allow func(entity.ToolCall) bool) {
+	c.toolReplayFilter = allow
+}
 
 // DefaultEnvironment is the execution binding every room starts with —
 // local until SetEnvironment rebinds it.
@@ -1016,7 +1028,11 @@ func (c Conversation) ModelReplay() []entity.Message {
 			i = end
 			continue
 		}
-		out = append(out, c.messages[i].AsModelReplay())
+		m := c.messages[i]
+		if c.toolReplayFilter != nil {
+			m = m.WithoutToolCalls(c.toolReplayFilter)
+		}
+		out = append(out, m.AsModelReplay())
 	}
 	return out
 }

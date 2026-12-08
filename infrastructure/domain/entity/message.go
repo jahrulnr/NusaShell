@@ -48,11 +48,17 @@ type Message struct {
 	sentFiles []valueobject.Attachment
 	receipt   valueobject.Receipt
 	// inputID is the client request that submitted this message, when the
-	// transport issued one — a steer input's id. It lets a reloaded history
+	// transport issued one — a steer input's id, or the durable acceptance
+	// id an ordinary send carries (ADR-0006). It lets a reloaded history
 	// line be matched against the live steering bubble the journal replays,
-	// so one submission renders once. Empty for every message a steer did
-	// not write.
+	// so one submission renders once. It is a join key, never a claim about
+	// how the line arrived: steer says that.
 	inputID string
+	// steer marks a line a running turn folded from its steering mailbox —
+	// a prompt sent mid-turn. It is the server's own record of how the line
+	// arrived, so a client never infers it from inputID, which every durable
+	// acceptance carries.
+	steer bool
 	// author is the runtime that wrote an assistant reply; unset = not
 	// recorded.
 	author valueobject.Author
@@ -239,15 +245,15 @@ func (m Message) Content() string { return m.content }
 // carry userType=system) are not the user's words; rewriting one would
 // forge user intent.
 func (m Message) Editable() bool {
-	return EditableMessage(m.role, m.userType)
+	return EditableMessage(m.role, m.userType, m.chat.Set())
 }
 
 // EditableMessage is the same rule on the storage tuple — wire records
 // (repository rewrite) hold role/userType before hydration. Only the
-// owner's own words are rewritable here: a system payload, a relayed
-// prompt, and a harness line are not the owner's words in this room.
-func EditableMessage(role enum.Role, userType enum.LLMUserType) bool {
-	return role == enum.RoleUser && userType.OwnerInput()
+// owner's own words in this room are rewritable, not system payloads,
+// relay or harness lines, or channel input.
+func EditableMessage(role enum.Role, userType enum.LLMUserType, channelInput bool) bool {
+	return role == enum.RoleUser && userType.OwnerInput() && !channelInput
 }
 
 // SetContent replaces the message text — the edit primitive. Only the
@@ -470,11 +476,20 @@ func (m *Message) SetCreatedAt(t time.Time) { m.createdAt = t }
 func (m *Message) SetID(id string) { m.id = id }
 
 // SetInputID records the id of the client request that submitted this
-// message — a steer's requestId. Only a steer sets one: an ordinary send or
-// an edit submits through the client itself, so its message carries none. The
-// id travels no further than the stored record and the owner-facing history
-// projection; a model replay never sees it.
+// message — a steer's requestId, or the durable acceptance id an ordinary send
+// carries. It is the join key between a reloaded history line and the live
+// steering bubble the journal replays; it says nothing about how the line
+// arrived. The id travels no further than the stored record and the
+// owner-facing history projection; a model replay never sees it.
 func (m *Message) SetInputID(id string) { m.inputID = id }
+
+// SetSteer records that a running turn folded this line from its steering
+// mailbox — a prompt sent mid-turn. Only the fold sets it: an ordinary send,
+// an edit, and a queued input are turns of their own, never steers.
+func (m *Message) SetSteer(steer bool) { m.steer = steer }
+
+// Steer reports whether this line arrived as mid-turn steering input.
+func (m Message) Steer() bool { return m.steer }
 
 // SetAuthor records which runtime wrote this reply. The body stays what
 // the model produced; readers that show the thread to another runtime
@@ -679,6 +694,41 @@ func (m Message) AsModelReplay() Message {
 	}
 	if selected != "" {
 		out.content = strings.TrimSpace(out.content + "\n\n" + selected)
+	}
+	return out
+}
+
+// WithoutToolCalls returns the message with the tool calls keep rejects
+// removed, and the tool-call parts that named them — a replay view scoped
+// to what this turn may see. The receiver is unchanged; a message with no
+// rejected call returns as-is.
+func (m Message) WithoutToolCalls(keep func(ToolCall) bool) Message {
+	if len(m.toolCalls) == 0 {
+		return m
+	}
+	dropped := map[string]bool{}
+	calls := make([]ToolCall, 0, len(m.toolCalls))
+	for _, tc := range m.toolCalls {
+		if keep != nil && !keep(tc) {
+			dropped[tc.id] = true
+			continue
+		}
+		calls = append(calls, tc)
+	}
+	if len(dropped) == 0 {
+		return m
+	}
+	out := m.clone()
+	out.toolCalls = calls
+	if len(out.parts) > 0 {
+		parts := make([]MessagePart, 0, len(out.parts))
+		for _, p := range out.parts {
+			if p.Kind == MessagePartToolCall && dropped[p.ToolCallID] {
+				continue
+			}
+			parts = append(parts, p)
+		}
+		out.parts = parts
 	}
 	return out
 }

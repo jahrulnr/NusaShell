@@ -33,7 +33,6 @@ const (
 	maxMessageAge      = 2 * time.Hour
 	maxMessageUnits    = 4096
 	typingEvery        = 4 * time.Second
-	blockedLimit       = 12
 	tokenTimeout       = 15 * time.Second
 )
 
@@ -65,7 +64,6 @@ type Channel struct {
 	detail     string
 	cancelPoll context.CancelFunc
 	flow       uint64
-	blocked    []dservice.BlockedSender
 	updated    time.Time
 	life       context.Context
 
@@ -282,8 +280,10 @@ func (c *Channel) handle(ctx context.Context, m *tgMessage) {
 	chatID := strconv.FormatInt(m.Chat.ID, 10)
 	senderID := strconv.FormatInt(m.From.ID, 10)
 	sender := displayName(m.From)
-	if !cfg.allows(senderID, chatID) {
-		c.recordBlocked(senderID, chatID, sender, group)
+	// Contacts decide who may talk to the bot; ask before any media is
+	// downloaded for a sender who may be turned away.
+	senders := []valueobject.ContactIdentity{{Channel: name, ExternalID: senderID}}
+	if !handler.Admit(ctx, dservice.AdmitQuery{Channel: name, Sender: senders, ChatID: chatID, Group: group, SenderName: sender}) {
 		return
 	}
 	if me != nil && me.Username != "" {
@@ -321,7 +321,7 @@ func (c *Channel) handle(ctx context.Context, m *tgMessage) {
 	}
 	in := dservice.InboundMessage{
 		Chat: chat, MessageID: chatID + ":" + strconv.FormatInt(m.MessageID, 10),
-		SenderID: senderID, SenderName: sender, ChatName: chatName, FromOwner: cfg.owns(senderID),
+		SenderID: senderID, SenderName: sender, ChatName: chatName, Sender: senders,
 		Text: text, Quote: quoteOf(m.ReplyToMessage), Group: group, Addressed: addressed, Files: files, At: time.Unix(m.Date, 0),
 		// A pick from this bot's inline mode: its @tokens name rooms and
 		// projects.
@@ -442,24 +442,6 @@ func displayName(u *tgUser) string {
 		n = strconv.FormatInt(u.ID, 10)
 	}
 	return n
-}
-
-func (c *Channel) recordBlocked(senderID, chatID, sender string, group bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := c.blocked[:0]
-	for _, b := range c.blocked {
-		if b.SenderID != senderID || b.ChatID != chatID {
-			out = append(out, b)
-		}
-	}
-	out = append(out, dservice.BlockedSender{SenderID: senderID, ChatID: chatID, Name: sender, Group: group, At: time.Now()})
-	if len(out) > blockedLimit {
-		out = out[len(out)-blockedLimit:]
-	}
-	c.blocked = out
-	c.updated = time.Now()
-	c.log.Info("ignored a Telegram message from a sender not on the allowlist", "sender", senderID, "chat", chatID)
 }
 
 func parseChat(chat valueobject.ChatRef) (chatID, threadID int64, err error) {
@@ -601,7 +583,7 @@ func (c *Channel) Status() dservice.ChannelStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	st := dservice.ChannelStatus{Name: name, Label: "Telegram", Enabled: c.cfg.Enabled, State: c.state, Detail: c.detail,
-		Connected: c.state == "connected", Blocked: append([]dservice.BlockedSender{}, c.blocked...), UpdatedAt: c.updated}
+		Connected: c.state == "connected", UpdatedAt: c.updated}
 	if c.me != nil {
 		st.Account = "@" + c.me.Username
 	}

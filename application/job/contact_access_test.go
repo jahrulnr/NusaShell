@@ -1,0 +1,548 @@
+package job
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
+)
+
+// fakeContactAccess stands in for the contact use case: it hands back a
+// fixed admission and counts authorizations and quota claims.
+type fakeContactAccess struct {
+	adm        aggregate.Admission
+	err        error
+	claimErr   error
+	authorized int
+	claims     int
+}
+
+func (f *fakeContactAccess) AuthorizeTurn(context.Context, valueobject.ChatSource) (aggregate.Admission, error) {
+	f.authorized++
+	return f.adm, f.err
+}
+
+func (f *fakeContactAccess) ClaimTurn(context.Context, valueobject.ChatSource, aggregate.Admission) error {
+	f.claims++
+	return f.claimErr
+}
+
+// channelSource is the Chat a channel turn carries: display fields plus
+// the verified actor the job re-resolves.
+func channelSource() *valueobject.ChatSource {
+	s := valueobject.NewChatSource("telegram", "Ana", false, "", 0)
+	s.Actor = &valueobject.ChannelActor{
+		ChatID:     "42",
+		Identities: []valueobject.ContactIdentity{{Channel: "telegram", ExternalID: "ana"}},
+	}
+	return &s
+}
+
+func channelOpts() SendOptions {
+	return SendOptions{
+		Chat:   channelSource(),
+		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "telegram"},
+	}
+}
+
+// contactRules is a restricted grant: read/write inside dir on the
+// harness runtime, no exec, no memory, one named MCP server.
+func contactRules(dir string) valueobject.AccessRules {
+	return valueobject.AccessRules{
+		Tools: []valueobject.AccessCategory{
+			valueobject.AccessReadWorkspace, valueobject.AccessWriteWorkspace,
+			valueobject.AccessNetwork, valueobject.AccessBrowser,
+		},
+		MCPServers: []string{"browser"},
+		Folders:    []string{dir},
+		Projects:   []string{"*"},
+		Runtimes:   []enum.Runtime{enum.RuntimeHarness},
+	}
+}
+
+func admittedContact(rules valueobject.AccessRules) aggregate.Admission {
+	return aggregate.Admission{Admit: true, Reason: aggregate.AdmitContact, Access: rules}
+}
+
+func testSchema(t *testing.T, name string) valueobject.ToolSchema {
+	t.Helper()
+	s, err := valueobject.NewToolSchema(name, "", json.RawMessage(`{}`), true, enum.ToolPermissionAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// The gate is the whole call surface's one classifier: unscoped and
+// unrestricted contexts allow everything; a scoped grant allows exactly
+// the categories it names inside the folders it names, and every
+// unclassified name — exec, plan, unknown — fails closed.
+func TestRestrictedToolAllowedGateTable(t *testing.T) {
+	dir := t.TempDir()
+	ctx := dservice.WithWorkspaceDir(context.Background(), dir)
+
+	if !restrictedToolAllowed(ctx, testSchema(t, "exec")) {
+		t.Fatal("unscoped context must allow every tool")
+	}
+	unrestricted := valueobject.AccessRules{
+		Tools: []valueobject.AccessCategory{
+			valueobject.AccessReadWorkspace, valueobject.AccessWriteWorkspace, valueobject.AccessExec,
+			valueobject.AccessNetwork, valueobject.AccessSendFiles, valueobject.AccessBrowser, valueobject.AccessMemory,
+		},
+		MCPServers: []string{"*"}, Folders: []string{"*"}, Projects: []string{"*"},
+		Runtimes:    []enum.Runtime{enum.RuntimeHarness, enum.RuntimeAgent, enum.RuntimeStudio},
+		MemoryScope: valueobject.MemoryScopeOwner,
+	}
+	scoped := dservice.WithContactAccess(ctx, unrestricted)
+	if !restrictedToolAllowed(scoped, testSchema(t, "exec")) {
+		t.Fatal("an unrestricted grant must allow every tool")
+	}
+
+	rules := contactRules(dir)
+	limited := dservice.WithContactAccess(ctx, rules)
+	for name, want := range map[string]bool{
+		"read_file":      true, // read_workspace + allowed dir
+		"write_file":     true, // write_workspace + allowed dir
+		"apply_patch":    true,
+		"search":         true,
+		"web_search":     true, // network_egress
+		"web_fetch":      true,
+		"web_answer":     true,
+		"memory":         false, // no owner memory scope
+		"owner":          false,
+		"update_plan":    false,
+		"exec":           false, // unsandboxed local exec never delegates
+		"exec_session":   false,
+		"skills":         false,
+		"custom_tools":   false,
+		"transcribe":     false, // media generation accepts host paths
+		"media_models":   false,
+		"project_denied": false,
+	} {
+		if got := restrictedToolAllowed(limited, testSchema(t, name)); got != want {
+			t.Errorf("restrictedToolAllowed(%q) = %v, want %v", name, got, want)
+		}
+	}
+
+	// MCP tools classify by declared server origin first. The browser
+	// server exposes the owner's persistent profiles, vault fill, and
+	// evaluate — a named grant with browser+network alone fails closed;
+	// only a full-host grant (quota narrowing aside) delegates it.
+	browser := testSchema(t, "browser_navigate").WithMCPServer("browser")
+	if restrictedToolAllowed(limited, browser) {
+		t.Fatal("browser+network without host exec must not reach the browser server")
+	}
+	hostQuota := unrestricted
+	hostQuota.TurnsPerDay = 5
+	if !restrictedToolAllowed(dservice.WithContactAccess(ctx, hostQuota), browser) {
+		t.Fatal("full-host grant with only quota narrowing must allow browser")
+	}
+	memory := testSchema(t, "memory_search").WithMCPServer("memory")
+	if restrictedToolAllowed(limited, memory) {
+		t.Fatal("memory MCP server without owner memory must fail")
+	}
+	conv := testSchema(t, "conv_search").WithMCPServer("conversation")
+	if restrictedToolAllowed(limited, conv) {
+		t.Fatal("ambient-privilege MCP servers must fail closed")
+	}
+	other := testSchema(t, "other_tool").WithMCPServer("other")
+	if restrictedToolAllowed(limited, other) {
+		t.Fatal("an MCP server the grant does not name must fail")
+	}
+
+	// A workspace outside the grant denies every folder-bound tool even
+	// when its category is allowed.
+	foreign := dservice.WithContactAccess(
+		dservice.WithWorkspaceDir(context.Background(), t.TempDir()),
+		contactRules("/nonexistent-grant"))
+	if restrictedToolAllowed(foreign, testSchema(t, "read_file")) {
+		t.Fatal("read_file outside the granted folders must fail")
+	}
+}
+
+// scriptedTurn asks for one named tool call on its first provider call
+// and answers plainly on the second.
+type scriptedTurn struct {
+	calls int
+	tool  string
+}
+
+func (s *scriptedTurn) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+	s.calls++
+	if s.calls == 1 && s.tool != "" {
+		m, err := entity.NewMessage(enum.RoleAssistant, "calling "+s.tool)
+		if err != nil {
+			return err
+		}
+		call, err := entity.NewToolCall("call_1", s.tool, `{}`, enum.TooltypeOrigin)
+		if err != nil {
+			return err
+		}
+		if err := m.AddToolCall(call); err != nil {
+			return err
+		}
+		m.SetFinishReason(enum.FinishReasonToolCalls)
+		conv.Append(m)
+		return nil
+	}
+	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
+	m.SetFinishReason(enum.FinishReasonStop)
+	conv.Append(m)
+	return nil
+}
+
+// spyTool records whether the executor ran and answers with fixed text.
+type spyTool struct {
+	name string
+	ran  *bool
+}
+
+func (t spyTool) Schema() valueobject.ToolSchema {
+	s, err := valueobject.NewToolSchema(t.name, "", json.RawMessage(`{}`), true, enum.ToolPermissionAgent)
+	if err != nil {
+		panic(err)
+	}
+	return s
+}
+
+func (t spyTool) Execute(context.Context, entity.ToolCall, dservice.ToolEmitter) (dservice.ToolResult, error) {
+	*t.ran = true
+	return dservice.ToolResult{Text: "spy-ok"}, nil
+}
+
+// contactJobDeps wires a Send-runnable Deps plus a fake contact access and
+// a room bound to dir, so a channel-carried send exercises the real
+// authorize → quota → dispatch path.
+func contactJobDeps(t *testing.T, svc dservice.TextModelService, contacts *fakeContactAccess, dir string) Deps {
+	t.Helper()
+	d := hydrationDeps(t, svc)
+	bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
+	bundle.Tools = map[string]dservice.Tool{}
+	bundle.DefaultRoot = dir
+	d.Environments[enum.EnvironmentLocal] = bundle
+	if contacts != nil {
+		d.Contacts = contacts
+	}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	conv.SetWorkspace(dir)
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// A channel turn whose grant does not cover the room's runtime or
+// project is refused before the durable input commits and before any
+// provider call — and spends no quota.
+func TestSendContactAccessDeniesBeforeDispatch(t *testing.T) {
+	dir := t.TempDir()
+	for name, rules := range map[string]valueobject.AccessRules{
+		"runtime": contactRules(dir), // harness allowed; swap runtimes below
+		"folder":  contactRules(t.TempDir()),
+	} {
+		svc := &scriptedTurn{}
+		contacts := &fakeContactAccess{adm: admittedContact(rules)}
+		if name == "runtime" {
+			r := rules
+			r.Runtimes = []enum.Runtime{enum.RuntimeAgent}
+			contacts.adm = admittedContact(r)
+		}
+		d := contactJobDeps(t, svc, contacts, dir)
+		err := send(t, d, nil, channelOpts())
+		if err == nil || apperror.As(err).StatusCode() != 403 {
+			t.Fatalf("%s: send = %v, want a 403 refusal", name, err)
+		}
+		if svc.calls != 0 {
+			t.Fatalf("%s: provider called %d times on a refused turn", name, svc.calls)
+		}
+		if contacts.claims != 0 {
+			t.Fatalf("%s: quota claimed %d times on a refused turn", name, contacts.claims)
+		}
+	}
+}
+
+// The admitted path authorizes once, claims quota once, and dispatches;
+// a tool the grant allows reaches its executor while a denied name
+// records the standard refusal — the filtered catalog never offers it.
+func TestSendContactAccessDispatchAndToolGate(t *testing.T) {
+	dir := t.TempDir()
+
+	// Allowed: the turn runs, the spy executor fires, quota spent once.
+	ran := false
+	svc := &scriptedTurn{tool: "read_file"}
+	contacts := &fakeContactAccess{adm: admittedContact(contactRules(dir))}
+	d := contactJobDeps(t, svc, contacts, dir)
+	bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
+	bundle.Tools["read_file"] = spyTool{name: "read_file", ran: &ran}
+	bundle.Tools["exec"] = spyTool{name: "exec", ran: &ran}
+	d.Environments[enum.EnvironmentLocal] = bundle
+	if err := send(t, d, nil, channelOpts()); err != nil {
+		t.Fatal(err)
+	}
+	if contacts.authorized != 1 || contacts.claims != 1 {
+		t.Fatalf("authorized=%d claims=%d, want 1 each", contacts.authorized, contacts.claims)
+	}
+	if !ran {
+		t.Fatal("the granted read_file never reached its executor")
+	}
+
+	// Denied: the model asks for exec — filtered out of the catalog —
+	// and the recorded result is the standard not-permitted error.
+	ran = false
+	svc = &scriptedTurn{tool: "exec"}
+	contacts = &fakeContactAccess{adm: admittedContact(contactRules(dir))}
+	d = contactJobDeps(t, svc, contacts, dir)
+	bundle = d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
+	bundle.Tools["exec"] = spyTool{name: "exec", ran: &ran}
+	d.Environments[enum.EnvironmentLocal] = bundle
+	if err := send(t, d, nil, channelOpts()); err != nil {
+		t.Fatal(err)
+	}
+	if ran {
+		t.Fatal("a denied tool reached its executor")
+	}
+	conv, err := d.Convs.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range conv.Messages() {
+		for _, tc := range m.ToolCalls() {
+			if tc.Name() == "exec" && strings.Contains(tc.Output(), "tool not permitted") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("denied exec did not record 'error: tool not permitted'")
+	}
+}
+
+// A quota refusal and an authorization failure both stop the turn before
+// the provider runs; an unavailable contact service refuses the channel
+// turn outright.
+func TestSendContactAccessFailures(t *testing.T) {
+	dir := t.TempDir()
+
+	svc := &scriptedTurn{}
+	contacts := &fakeContactAccess{
+		adm:      admittedContact(contactRules(dir)),
+		claimErr: apperror.NewCoded(429, "contact_turn_quota", "daily limit", nil),
+	}
+	d := contactJobDeps(t, svc, contacts, dir)
+	if err := send(t, d, nil, channelOpts()); err == nil {
+		t.Fatal("quota refusal must fail the send")
+	}
+	if svc.calls != 0 {
+		t.Fatalf("provider called %d times after quota refusal", svc.calls)
+	}
+
+	svc = &scriptedTurn{}
+	contacts = &fakeContactAccess{err: apperror.NewCoded(403, "channel_access", "no longer admitted", nil)}
+	d = contactJobDeps(t, svc, contacts, dir)
+	if err := send(t, d, nil, channelOpts()); err == nil {
+		t.Fatal("authorization failure must fail the send")
+	}
+	if contacts.claims != 0 {
+		t.Fatal("quota claimed without an admission")
+	}
+
+	svc = &scriptedTurn{}
+	d = contactJobDeps(t, svc, nil, dir)
+	d.Contacts = nil
+	if err := send(t, d, nil, channelOpts()); err == nil || !strings.Contains(err.Error(), "contact access is unavailable") {
+		t.Fatalf("missing Contacts = %v, want unavailable refusal", err)
+	}
+}
+
+// A system tool the grant denies is never executed for hydration; one
+// the grant allows still renders its context.
+func TestContactAccessDeniesHydration(t *testing.T) {
+	dir := t.TempDir()
+	deniedRan, allowedRan := false, false
+
+	mkTool := func(name string, ran *bool) dservice.Tool {
+		s, err := valueobject.NewToolSchema(name, "", json.RawMessage(`{}`), true, enum.ToolPermissionSystem)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &hydrationSpy{schema: s, ran: ran, text: name + " context"}
+	}
+	svc := &scriptedTurn{}
+	contacts := &fakeContactAccess{adm: admittedContact(contactRules(dir))}
+	d := contactJobDeps(t, svc, contacts, dir)
+	bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
+	// "workspace" is a classified read tool — allowed by read_workspace.
+	// "mystery_probe" is unclassified — fails closed.
+	bundle.Tools["workspace"] = mkTool("workspace", &allowedRan)
+	bundle.Tools["mystery_probe"] = mkTool("mystery_probe", &deniedRan)
+	d.Environments[enum.EnvironmentLocal] = bundle
+
+	if err := send(t, d, nil, channelOpts()); err != nil {
+		t.Fatal(err)
+	}
+	if deniedRan {
+		t.Fatal("a denied tool ran during hydration")
+	}
+	if !allowedRan {
+		t.Fatal("an allowed tool never hydrated")
+	}
+}
+
+// A retry re-runs the authority of the input that started the turn, not
+// whatever user line is newest: a later owner steer must not launder a
+// contact turn back into owner reach — even after compaction sealed the
+// contact's line — and a workspace override is checked against the grant
+// before quota is spent. A genuinely newer owner input still resumes
+// unscoped.
+func TestResumeUsesOriginalContactAuthority(t *testing.T) {
+	dir := t.TempDir()
+
+	setup := func(t *testing.T, contact, steer, owner, sealed, workspace bool) (Deps, *fakeContactAccess, *scriptedTurn) {
+		t.Helper()
+		svc := &scriptedTurn{}
+		contacts := &fakeContactAccess{adm: admittedContact(contactRules(dir))}
+		d := contactJobDeps(t, svc, contacts, dir)
+		if workspace {
+			bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
+			bundle.WorkspaceStore = repoworkspace.NewLocal()
+			d.Environments[enum.EnvironmentLocal] = bundle
+		}
+		appendLine := func(m entity.Message) entity.Message {
+			t.Helper()
+			if _, err := d.Convs.AppendMessage(t.Context(), "room", m); err != nil {
+				t.Fatal(err)
+			}
+			return m
+		}
+		var steerMsg entity.Message
+		if contact {
+			c, err := entity.NewUserMessage(valueobject.UserInput{Text: "contact asks", Chat: channelSource()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			appendLine(c)
+		}
+		if steer {
+			s, err := entity.NewMessage(enum.RoleUser, "owner steer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.SetSteer(true)
+			steerMsg = appendLine(s)
+		}
+		if owner {
+			o, err := entity.NewUserMessage(valueobject.UserInput{Text: "owner follow-up"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			appendLine(o)
+		}
+		if sealed {
+			// room holds [seed owner, contact, steer]; sealing the first
+			// two leaves only the checkpoint and the steer live.
+			checkpoint, err := entity.NewMessage(enum.RoleUser, "sealed summary")
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkpoint.SetUserType(enum.LLMUserTypeCompaction)
+			if err := d.Convs.Compact(t.Context(), "room", checkpoint, 2, []entity.Message{steerMsg}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return d, contacts, svc
+	}
+
+	run := func(t *testing.T, d Deps, workspace string) error {
+		t.Helper()
+		j := &Resume{Deps: d, Ctx: t.Context(), ProviderID: "gw1", ModelID: "m1", Opts: SendOptions{Workspace: workspace}}
+		j.Bind("room", nil)
+		return j.Execute(t.Context())
+	}
+
+	t.Run("steer does not replace the contact", func(t *testing.T) {
+		d, contacts, svc := setup(t, true, true, false, false, false)
+		if err := run(t, d, ""); err != nil {
+			t.Fatal(err)
+		}
+		if contacts.authorized != 1 || contacts.claims != 1 || svc.calls != 1 {
+			t.Fatalf("authorized=%d claims=%d calls=%d, want 1 each", contacts.authorized, contacts.claims, svc.calls)
+		}
+	})
+
+	t.Run("sealed contact still re-authorizes", func(t *testing.T) {
+		d, contacts, svc := setup(t, true, true, false, true, false)
+		live, err := d.Convs.Load(t.Context(), "room")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range live.Messages() {
+			if m.Content() == "contact asks" {
+				t.Fatal("sealed contact line still in the live tail")
+			}
+		}
+		history, err := d.Convs.LoadAt(t.Context(), "room", 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed := false
+		for _, m := range history {
+			if m.Content() == "contact asks" {
+				sealed = true
+			}
+		}
+		if !sealed {
+			t.Fatal("LoadAt lost the sealed contact line")
+		}
+		if err := run(t, d, ""); err != nil {
+			t.Fatal(err)
+		}
+		if contacts.authorized != 1 || contacts.claims != 1 || svc.calls != 1 {
+			t.Fatalf("authorized=%d claims=%d calls=%d, want 1 each", contacts.authorized, contacts.claims, svc.calls)
+		}
+	})
+
+	t.Run("newer owner input resumes unscoped", func(t *testing.T) {
+		d, contacts, svc := setup(t, true, false, true, false, false)
+		if err := run(t, d, ""); err != nil {
+			t.Fatal(err)
+		}
+		if contacts.authorized != 0 || contacts.claims != 0 || svc.calls != 1 {
+			t.Fatalf("authorized=%d claims=%d calls=%d, want 0,0,1", contacts.authorized, contacts.claims, svc.calls)
+		}
+	})
+
+	t.Run("workspace override is checked before quota", func(t *testing.T) {
+		d, contacts, svc := setup(t, true, false, false, false, true)
+		err := run(t, d, t.TempDir())
+		if err == nil || apperror.As(err).Code() != "channel_access" || apperror.As(err).StatusCode() != 403 {
+			t.Fatalf("resume = %v, want a 403 channel_access refusal", err)
+		}
+		if contacts.authorized != 1 || contacts.claims != 0 || svc.calls != 0 {
+			t.Fatalf("authorized=%d claims=%d calls=%d, want 1,0,0", contacts.authorized, contacts.claims, svc.calls)
+		}
+	})
+}
+
+// hydrationSpy is a system tool whose Execute only records that it ran.
+type hydrationSpy struct {
+	schema valueobject.ToolSchema
+	ran    *bool
+	text   string
+}
+
+func (h *hydrationSpy) Schema() valueobject.ToolSchema { return h.schema }
+
+func (h *hydrationSpy) Execute(context.Context, entity.ToolCall, dservice.ToolEmitter) (dservice.ToolResult, error) {
+	*h.ran = true
+	return dservice.ToolResult{Text: h.text}, nil
+}

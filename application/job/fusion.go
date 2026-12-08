@@ -14,6 +14,12 @@ import (
 // names them. Only a room that leads a fusion is offered them.
 var FusionTools = []string{dservice.ToolSidekick, dservice.ToolSidekickWait, dservice.ToolSidekickStop, dservice.ToolSidekickAnswer}
 
+// conversationDeleteTool is the wire name the conversation server's delete
+// tool reaches the model under ("conversation" prefix + "delete"). Only the
+// resident room is offered it; the control gate stays the authority, so a
+// stale schema still cannot delete.
+const conversationDeleteTool = "conversation_delete"
+
 // ResetSidekickForFusionChange ends the sidekick a fusion change leaves
 // behind. The sidekick's context belongs to the fusion that opened it, not
 // to whatever fusion the room picks next; keeping it would silently answer
@@ -41,5 +47,8 @@ func RoomTools(conv *aggregate.Conversation, driver EnvironmentDriver) []valueob
 		all = slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool { return slices.Contains(FusionTools, s.Name()) })
 	}
 	all = slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool { return s.Name() == dservice.ToolAskOwner })
+	if !conv.Resident() {
+		all = slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool { return s.Name() == conversationDeleteTool })
+	}
 	return append(all, askOwnerSchema)
 }

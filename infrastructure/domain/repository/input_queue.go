@@ -62,6 +62,12 @@ type InputQueue interface {
 	// records resumed.
 	ResumeReason(ctx context.Context, roomID, generation string, reason enum.InputHoldReason) (int, error)
 
+	// HoldInput holds one record under the failed reason without
+	// draining the room: a waiting acceptance stays put, and a claimed
+	// one is released under its claimID first. The owner can still
+	// retry or cancel it — strict FIFO keeps its place.
+	HoldInput(ctx context.Context, inputID, claimID string, at time.Time) error
+
 	// ReleaseClaim recovers an interrupted claim — claimed back to
 	// waiting — only when claimID still owns it.
 	ReleaseClaim(ctx context.Context, inputID, claimID string) error

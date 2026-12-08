@@ -65,6 +65,8 @@ func New(o Options) *App {
 const (
 	// diffLimit bounds one side of a diff the owner reads.
 	diffLimit = 256 << 10
+	// diffMediaLimit bounds one side of a media preview.
+	diffMediaLimit = 25 << 20
 	// commitMessageLimit bounds a commit message the owner commits. git receives
 	// it as one argument, so an oversized one would fail the process start; the
 	// bound refuses it as the owner's own 400 before that.
@@ -117,6 +119,7 @@ type StatusView struct {
 // SideView is one panel of a diff: the revision's text or why there is none.
 type SideView struct {
 	Text      string `json:"text"`
+	MediaType string `json:"mediaType,omitempty"`
 	Missing   bool   `json:"missing,omitempty"`
 	Binary    bool   `json:"binary,omitempty"`
 	Truncated bool   `json:"truncated,omitempty"`
@@ -267,30 +270,78 @@ func (a *App) Discard(ctx context.Context, p appconversation.Place, root string,
 func (a *App) Diff(ctx context.Context, p appconversation.Place, root, path string, staged bool) (DiffView, error) {
 	ctx, cancel := context.WithTimeout(ctx, localTimeout)
 	defer cancel()
-	if strings.TrimSpace(path) == "" {
-		return DiffView{}, apperror.New(400, "a path is required", nil)
-	}
-	_, repo, err := a.locate(ctx, p, root)
+	repoRoot, before, after, err := a.diffRevisions(ctx, p, root, path, staged)
 	if err != nil {
 		return DiffView{}, err
 	}
-	live, err := a.git.Status(ctx, repo.Root)
+	left, err := a.git.Content(ctx, repoRoot, path, before, diffLimit)
 	if err != nil {
 		return DiffView{}, gitError(err)
 	}
-	before, after, ok := baseline(live.Changes, path, staged)
-	if !ok {
-		return DiffView{}, changed(path)
-	}
-	left, err := a.git.Content(ctx, repo.Root, path, before, diffLimit)
-	if err != nil {
-		return DiffView{}, gitError(err)
-	}
-	right, err := a.git.Content(ctx, repo.Root, path, after, diffLimit)
+	right, err := a.git.Content(ctx, repoRoot, path, after, diffLimit)
 	if err != nil {
 		return DiffView{}, gitError(err)
 	}
 	return DiffView{Path: path, Staged: staged, Before: sideView(left), After: sideView(right)}, nil
+}
+
+// DiffMedia reads one bounded side of the same live diff the dialog names.
+// The content is separate from Diff's JSON so opening a normal text diff does
+// not transfer binary media bytes.
+func (a *App) DiffMedia(ctx context.Context, p appconversation.Place, root, path string, staged bool, side string) ([]byte, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, localTimeout)
+	defer cancel()
+	if side != "before" && side != "after" {
+		return nil, "", apperror.New(400, "side must be before or after", nil)
+	}
+	repoRoot, before, after, err := a.diffRevisions(ctx, p, root, path, staged)
+	if err != nil {
+		return nil, "", err
+	}
+	revision := before
+	if side == "after" {
+		revision = after
+	}
+	file, err := a.git.Content(ctx, repoRoot, path, revision, diffMediaLimit)
+	if err != nil {
+		return nil, "", gitError(err)
+	}
+	if file.Missing {
+		return nil, "", apperror.New(404, "that side of the diff has no file", nil)
+	}
+	if file.Truncated {
+		return nil, "", apperror.New(413, "the media file is too large to preview", nil)
+	}
+	content := file.Bytes
+	if !file.Binary {
+		content = []byte(file.Text)
+	}
+	mediaType := file.MediaType
+	if mediaType == "" {
+		mediaType = "application/octet-stream"
+	}
+	return content, mediaType, nil
+}
+
+// diffRevisions is the shared use-case decision for which two live git
+// revisions the dialog compares.
+func (a *App) diffRevisions(ctx context.Context, p appconversation.Place, root, path string, staged bool) (string, dservice.GitRevision, dservice.GitRevision, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", "", "", apperror.New(400, "a path is required", nil)
+	}
+	_, repo, err := a.locate(ctx, p, root)
+	if err != nil {
+		return "", "", "", err
+	}
+	live, err := a.git.Status(ctx, repo.Root)
+	if err != nil {
+		return "", "", "", gitError(err)
+	}
+	before, after, ok := baseline(live.Changes, path, staged)
+	if !ok {
+		return "", "", "", changed(path)
+	}
+	return repo.Root, before, after, nil
 }
 
 // Commit records the staged changes under message, then answers the commit
@@ -531,7 +582,7 @@ func changed(path string) error {
 }
 
 func sideView(f dservice.GitFile) SideView {
-	return SideView{Text: f.Text, Missing: f.Missing, Binary: f.Binary, Truncated: f.Truncated}
+	return SideView{Text: f.Text, MediaType: f.MediaType, Missing: f.Missing, Binary: f.Binary, Truncated: f.Truncated}
 }
 
 // statusView projects one git reading onto the wire view, under the place's

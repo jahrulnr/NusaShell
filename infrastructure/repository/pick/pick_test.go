@@ -58,3 +58,59 @@ func TestPurge(t *testing.T) {
 		t.Fatalf("save after purge: %v", err)
 	}
 }
+
+// DeleteConversation removes only the named room's picks and hands them
+// back; another room's pick and an undecodable file stay on disk.
+func TestDeleteConversation(t *testing.T) {
+	root := t.TempDir()
+	store, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine1, err := store.Save(t.Context(), valueobject.Pick{ConversationID: "c1", Marker: 1, Upload: "u_1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine2, err := store.Save(t.Context(), valueobject.Pick{ConversationID: "c1", Marker: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, err := store.Save(t.Context(), valueobject.Pick{ConversationID: "c2", Marker: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root+"/broken.json", []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := store.DeleteConversation(t.Context(), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 2 {
+		t.Fatalf("removed = %d, want 2", len(removed))
+	}
+	got := map[string]valueobject.Pick{}
+	for _, p := range removed {
+		got[p.ID] = p
+	}
+	if got[mine1.ID].Upload != "u_1" || got[mine2.ID].ConversationID != "c1" {
+		t.Fatalf("removed picks = %+v", removed)
+	}
+	for _, id := range []string{mine1.ID, mine2.ID} {
+		if _, err := store.Get(t.Context(), id); apperror.As(err).StatusCode() != apperror.StatusNotFound {
+			t.Fatalf("pick %s must be gone: %v", id, err)
+		}
+	}
+	if _, err := store.Get(t.Context(), theirs.ID); err != nil {
+		t.Fatalf("other room's pick must stay: %v", err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// theirs.json + broken.json remain.
+	if len(entries) != 2 {
+		t.Fatalf("root holds %d entries, want 2: %v", len(entries), entries)
+	}
+}

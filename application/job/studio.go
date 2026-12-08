@@ -91,6 +91,9 @@ func (studioExec) resolve(ctx context.Context, d Deps, _ string, conv *aggregate
 			folder = "audio"
 		}
 		dir := filepath.Join(base, folder)
+		if scope, ok := dservice.ContactAccessFrom(ctx); ok && !scope.AllowsFolder(dir) {
+			return resolvedRoute{}, apperror.NewCoded(403, "channel_access", "this contact cannot use the studio workspace", nil)
+		}
 		if driver.Workspace() == nil {
 			return resolvedRoute{}, apperror.New(500, "environment workspace unavailable", nil)
 		}
@@ -106,6 +109,11 @@ func (studioExec) resolve(ctx context.Context, d Deps, _ string, conv *aggregate
 			return resolvedRoute{}, err
 		}
 		conv.SetWorkspace(dir)
+	}
+	// Whatever workspace the room ended on — pre-existing, caller-chosen,
+	// or the folder just created — a scoped contact must be allowed into it.
+	if scope, ok := dservice.ContactAccessFrom(ctx); ok && !scope.AllowsFolder(TurnWorkspace(conv, driver)) {
+		return resolvedRoute{}, apperror.NewCoded(403, "channel_access", "this contact cannot use the studio workspace", nil)
 	}
 	return resolvedRoute{prov: prov, model: model, providerID: providerID, modelID: modelID}, nil
 }
@@ -357,7 +365,7 @@ func (e studioExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.C
 		return apperror.New(409, "a studio edit needs a prompt to regenerate", nil)
 	}
 	j.fact.dispatched(rt.providerID, rt.modelID, rt.fallback != nil)
-	if err := e.run(ctx, d, convID, conv, driver, *last, rt, onEvent, &j.steers, j.Opts.Origin, j.ModelID); err != nil {
+	if err := e.run(ctx, d, convID, conv, driver, *last, rt, onEvent, j.mailbox(), j.Opts.Origin, j.ModelID); err != nil {
 		return err
 	}
 	e.commit(conv, rt, j.Opts)

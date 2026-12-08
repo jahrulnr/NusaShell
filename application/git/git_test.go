@@ -697,6 +697,65 @@ func assertDiff(t *testing.T, got, want DiffView) {
 	}
 }
 
+func TestDiffMedia(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("reads only the selected staged side within the media limit", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "picture.png", Index: "M"})}
+		r.git.contents[dservice.GitHead] = dservice.GitFile{Bytes: []byte("old image"), Binary: true, MediaType: "image/png"}
+		content, mediaType, err := r.app.DiffMedia(ctx, thread, folder, "picture.png", true, "before")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(content) != "old image" || mediaType != "image/png" {
+			t.Fatalf("media = %q %q, want old image image/png", content, mediaType)
+		}
+		if fmt.Sprint(r.git.contentLimits) != fmt.Sprint([]int{diffMediaLimit}) {
+			t.Fatalf("limits = %v, want %d", r.git.contentLimits, diffMediaLimit)
+		}
+		wantCalls(t, r.git.calls, "Locate "+folder, "Status "+folder, "Content "+folder+" picture.png head")
+	})
+
+	t.Run("reads the after side of an unstaged diff", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "picture.png", Worktree: "M"})}
+		r.git.contents[dservice.GitWorktree] = dservice.GitFile{Bytes: []byte("new image"), Binary: true, MediaType: "image/png"}
+		content, mediaType, err := r.app.DiffMedia(ctx, thread, folder, "picture.png", false, "after")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(content) != "new image" || mediaType != "image/png" {
+			t.Fatalf("media = %q %q, want new image image/png", content, mediaType)
+		}
+		wantCalls(t, r.git.calls, "Locate "+folder, "Status "+folder, "Content "+folder+" picture.png worktree")
+	})
+
+	t.Run("missing and oversized sides are explicit", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			file dservice.GitFile
+			code int
+			text string
+		}{{"missing", dservice.GitFile{Missing: true}, 404, "that side of the diff has no file"}, {"oversized", dservice.GitFile{Truncated: true}, 413, "too large to preview"}} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := newRig()
+				r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "picture.png", Worktree: "M"})}
+				r.git.contents[dservice.GitWorktree] = tc.file
+				_, _, err := r.app.DiffMedia(ctx, thread, folder, "picture.png", false, "after")
+				wantAppError(t, err, tc.code, tc.text)
+			})
+		}
+	})
+
+	t.Run("invalid side is rejected before a repository read", func(t *testing.T) {
+		r := newRig()
+		_, _, err := r.app.DiffMedia(ctx, thread, folder, "picture.png", false, "middle")
+		wantAppError(t, err, 400, "side must be before or after")
+		wantCalls(t, r.git.calls)
+	})
+}
+
 func TestCommit(t *testing.T) {
 	ctx := context.Background()
 

@@ -425,11 +425,16 @@ type messageDTO struct {
 	// Clients render the notice from this record, not by parsing content.
 	BindingFallback *valueobject.BindingFallbackNotice `json:"bindingFallback,omitempty"`
 	// InputID is the client request that submitted the message — a steer's
-	// requestId — so a reloaded history line can be matched against the live
-	// steering bubble the turn journal replays. Present on steer-written user
-	// messages only.
+	// requestId, or the durable acceptance id an ordinary send carries — so a
+	// reloaded history line can be matched against the live steering bubble
+	// the turn journal replays. It is a join key, never a claim about how the
+	// line arrived: Steer says that.
 	InputID string `json:"inputId,omitempty"`
-	Finish  string `json:"finishReason,omitempty"`
+	// Steer marks a line a running turn folded from its steering mailbox — a
+	// prompt sent mid-turn. The server's own record, so a client never infers
+	// it from inputId, which every durable acceptance carries.
+	Steer  bool   `json:"steer,omitempty"`
+	Finish string `json:"finishReason,omitempty"`
 	// InterruptCause is why the harness cut this reply; present only on an
 	// interrupted assistant message.
 	InterruptCause string          `json:"interruptCause,omitempty"`
@@ -482,6 +487,7 @@ func toMessage(m entity.Message) messageDTO {
 	if m.Role() == enum.RoleUser {
 		out.UserType = m.UserType().String()
 		out.InputID = m.InputID()
+		out.Steer = m.Steer()
 		if r := m.Relay(); r.ID != "" {
 			out.Relay = &relayDTO{ID: r.ID, Label: r.Label, Title: r.Title}
 		}

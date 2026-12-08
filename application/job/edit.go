@@ -26,8 +26,9 @@ type Edit struct {
 	// ProviderID/ModelID/Opts are the caller's per-turn selections — the same
 	// override contract as Send: "" keeps the room's stored binding, a
 	// successful regenerated turn re-binds the overrides to the room.
-	// Opts.Environment and Opts.Steering are send-only: the room's bound
-	// environment always applies, and steering rides the job's mailbox.
+	// Opts.Environment is send-only: the room's bound environment always
+	// applies. Opts.Steering binds the mailbox the transport names, exactly as
+	// it does for a send.
 	ProviderID string
 	ModelID    string
 	Opts       SendOptions
@@ -38,24 +39,33 @@ type Edit struct {
 	fact   *turnFact
 }
 
+// mailbox is the turn's input mailbox — the caller-supplied
+// Opts.Steering when bound, else the job's internal one.
+func (j *Edit) mailbox() *SteeringInput {
+	if j.Opts.Steering != nil {
+		return j.Opts.Steering
+	}
+	return &j.steers
+}
+
 // Steer buffers user input for the regenerated turn — same contract as
 // Send.Steer.
-func (j *Edit) Steer(text string) bool { return j.steers.push(text) }
+func (j *Edit) Steer(text string) bool { return j.mailbox().push(text) }
 
 func (j *Edit) SteerInput(in valueobject.UserInput, record *entity.Message) (any, error) {
-	return j.steers.SubmitBefore(in, j.Deps.Config.MailboxCap, record)
+	return j.mailbox().SubmitBefore(in, j.Deps.Config.MailboxCap, record)
 }
 
 // RecallInput withdraws the pending input submitted under inputID.
-func (j *Edit) RecallInput(inputID string) bool { return j.steers.RecallID(inputID) }
+func (j *Edit) RecallInput(inputID string) bool { return j.mailbox().RecallID(inputID) }
 
 // SteerInputAvailable reports whether the mailbox is open and has room right now.
 func (j *Edit) SteerInputAvailable() (open, available bool) {
-	return j.steers.available(j.Deps.Config.MailboxCap)
+	return j.mailbox().available(j.Deps.Config.MailboxCap)
 }
 
 // RecallSteer withdraws the newest un-fired steering input.
-func (j *Edit) RecallSteer() (string, bool) { return j.steers.popLast() }
+func (j *Edit) RecallSteer() (string, bool) { return j.mailbox().popLast() }
 
 // IsPreempt marks edit as a control job — it cuts the queue and
 // interrupts whatever is running.
@@ -69,7 +79,7 @@ func (*Edit) IsTurn() bool { return true }
 func (j *Edit) Execute(execCtx context.Context) (err error) {
 	defer j.finish(&err)
 	defer func() {
-		j.Deps.rescueSteers(j.ConvID(), &j.steers, j.Opts.Origin, j.exec != nil && j.exec.followUpRelay())
+		j.Deps.rescueSteers(j.ConvID(), j.mailbox(), j.Opts.Origin, j.exec != nil && j.exec.followUpRelay())
 	}()
 	ctx := j.Cancellable(execCtx, j.Ctx)
 	d := j.Deps

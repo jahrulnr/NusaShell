@@ -422,16 +422,24 @@ test('liveHistory trims history only where the live turn replaces it', () => {
 
 test('a steer already in history is not painted twice', () => {
   // The server writes a steered input as an ordinary user message that
-  // carries the inputId of the turn.steer command (STEER_INPUT), and the
-  // journal replays the same steer. A tab that reloads mid-turn holds both.
+  // carries the inputId of the turn.steer command (STEER_INPUT) and the
+  // server's own steer flag, and the journal replays the same steer. A tab
+  // that reloads mid-turn holds both.
   const messages = [
     { id: 'm1', role: 'user', content: 'start' },
-    { id: 'm2', role: 'user', content: 'tambahan', inputId: 'req-1', annotations: [{ marker: 1, comment: 'catatan' }] },
+    { id: 'm2', role: 'user', content: 'tambahan', inputId: 'req-1', steer: true, annotations: [{ marker: 1, comment: 'catatan' }] },
   ];
   const items = historyItems(messages);
   assert.deepEqual(items.map((x) => x.kind), ['user', 'user']);
   assert.equal(items[1].steerInput, 'req-1');
   assert.equal(items[0].steerInput, '');
+  // The id is a join key, not a claim: only the server's flag says steered.
+  assert.equal(items[1].steer, true);
+  assert.equal(items[0].steer, false);
+  // An ordinary send carries a durable acceptance id too — and is no steer.
+  const queued = historyItems([{ id: 'm3', role: 'user', content: 'kirim', inputId: 'in_abc' }]);
+  assert.equal(queued[0].steerInput, 'in_abc');
+  assert.equal(queued[0].steer, false, 'an inputId alone must never render as steered');
   const live = {
     segments: [
       { id: 't:1', kind: 'text', text: 'jalan' },

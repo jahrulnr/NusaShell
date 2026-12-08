@@ -171,11 +171,14 @@ following never leave the server on any endpoint or frame:
   `parts`: answer text, raw or summarized reasoning text, and tool-call
   positions. Live reasoning crosses in order as `turn.reasoning` chunks.
   Provider replay artifacts in `optionalContent` remain internal.
-- **A steer's submitting request id.** A user message a `turn.steer` wrote
-  carries `inputId` — the requestId that submitted it — at the message's top
-  level. It is the join key between a reloaded history line and the live
-  steering bubble the turn journal replays, so one submission renders once;
-  a message from `turn.send` or `turn.edit` carries none. The id is owner-side
+- **A steer's submitting request id, and whether a line was a steer.** A user
+  message a client request submitted carries `inputId` — a `turn.steer`'s
+  requestId, or the durable acceptance id an ordinary send carries (ADR-0006) —
+  at the message's top level. It is the join key between a reloaded history
+  line and the live steering bubble the turn journal replays, so one submission
+  renders once; it is **not** a claim that the line was steered. `steer: true`
+  is that claim, written only on a line a running turn folded from its steering
+  mailbox, so a client never infers it from `inputId`. Both are owner-side
   bookkeeping only: provider replay and agent prompts see the message content
   alone. A relay steer also carries `userType`/`relay` on the journaled
   `turn.steer` frame — same fields as the stored line; normative in
@@ -264,7 +267,8 @@ Full schemas, typed errors, and examples live in
 | `GET /api/files?path=&conversationId=&projectId=&download=` · `GET /api/conversations/{id}/files?path=` | Serves one file for preview: an absolute path, `~/…`, a `file:` URL, or a path relative to the place's primary folder (a trailing `:line` is tried off when the file is missing). Media and PDF open inline unless `download=1`; everything else downloads. `nosniff` and a sandboxing CSP (not on PDF); range requests work. Missing `404`. |
 | `GET /api/git?conversationId=&projectId=&workspace=` | The place's folders, primary first, each with whether the host's git serves it — `{ roots: [{ path, available, repoRoot?, reason?, detail? }] }`. `reason` is `git_missing`, `missing`, `not_a_repository`, or `error`; `detail` carries the reason's own words — git's for a refusal, the OS's or the executor's for `missing`, `git_missing`, and `error`. |
 | `GET /api/git/status?root=` | One repository's reading — `{ root, repoRoot, branch, detached?, upstream?, ahead, behind, truncated?, changes: [{ path, index?, worktree?, untracked?, conflict? }] }`. Every path is relative to `repoRoot`. |
-| `GET /api/git/diff?root=&path=&staged=1` | Both sides of one changed path — `{ path, staged, before, after }`, each side `{ text, missing?, binary?, truncated? }`. The sides follow the baseline table under *Source control*. |
+| `GET /api/git/diff?root=&path=&staged=1` | Both sides of one changed path — `{ path, staged, before, after }`, each side `{ text, mediaType?, missing?, binary?, truncated? }`. The sides follow the baseline table under *Source control*. An SVG side carries both its source in `text` and `mediaType: image/svg+xml`: the preview draws it, and the source stays readable. |
+| `GET /api/git/diff/media?root=&path=&staged=1&side=before` | The raw, bounded contents of one side of the same live diff, served with its detected media type for inline preview — an SVG is served as `image/svg+xml`. `side` is `before` or `after`; a missing side is `404`, a changed path `409`, and content over 25 MiB `413`. |
 | `POST /api/git/stage` | Body `{ root, paths: [...] }` (1–200 paths) or `{ root, all: true }` — the two are exclusive. Each path must still be stageable; `all` stages every work-tree change and is `409` while a conflict is unresolved. Answers the fresh status. |
 | `POST /api/git/unstage` | Body `{ root, paths: [...] }` or `{ root, all: true }`. Each path must hold an index change; `all` drops every index change. Answers the fresh status. |
 | `POST /api/git/discard` | Body `{ root, paths: [...], untracked }`. `untracked: false` restores tracked changes; `untracked: true` deletes untracked files or folders from disk. Answers the fresh status. |
@@ -276,11 +280,18 @@ Full schemas, typed errors, and examples live in
 | `GET /api/agents/{id}/sign-in?methodId=&cols=&rows=` | An agent's `terminal` sign-in method as a WebSocket terminal: the argv and env from that method (see Agents sign-in), in a pty in the owner's home folder. Same messages as the owner's terminal (`ready` has no `cwd`). When it exits the agent's process stops, so its next start reads the new login. An unknown or non-terminal method is `400`. Same Origin rule as `/api/ws`. The client opens this socket only after the owner has seen the method's program, args, and env (and approved any sensitive keys). |
 | `GET /api/conversations/{id}/view` · `PUT /api/conversations/{id}/view` · `GET /api/view` · `PUT /api/view` | What the owner left in a thread's view — the WebUI's own JSON object (the unsent draft, its references, quotes and ready attachments, the side pane, the browser's last page) — kept so a reload or another device opens the thread as it was; `/api/view` is the composer of a thread not started yet. `GET` answers `{ "view": { document, updatedAt } }` (`{}` and `0` when nothing is kept); `PUT` takes `{document}`, replaces it (`{}` forgets it), and answers the same. Not an object `400`; over 256 KB `413`; a thread that does not exist `404`. Deleting the thread deletes its view. |
 | `GET /api/conversations/{id}/links` · `DELETE /api/conversations/{id}/links?chat={key}` | Chats linked to the room — `{ "data": [{ "key", "channel", "chatId", "thread", "display", "group", "since" }] }` — and unlinking one by its `key` (`204`). |
-| `GET /api/channels` | Channel statuses — `{ "data": [{ name, label, enabled, connected, state, detail, account, hasQr, blocked: [{senderId, chatId, name, group, at}], updatedAt }] }`. |
-| `GET /api/channels/{name}/settings` · `PUT /api/channels/{name}/settings` | The channel's settings document (allowlists, group policy; WhatsApp also `retentionDays`, `sendPacing`, `queueCap`, and `ownerNumber` — the sender number configured as the owner's, `""` for none; Telegram has the same as `ownerUserId`, a user id; owner identity, admission, and validation are under [Channel owner identity](#channel-owner-identity); secrets show only as `tokenSet`). `PUT` changes the fields given and answers the stored document; `addNumbers`/`removeNumbers`/`addGroups`/`removeGroups` (WhatsApp) and `addUserIds`/`removeUserIds`/`addGroupIds`/`removeGroupIds` (Telegram) change a list in place, and an entry that is not a valid id is `400`; Telegram's `token` is tri-state write-only (absent keeps, `""` deletes, a value replaces). Unknown channel `404`. |
+| `GET /api/channels` | Channel statuses — `{ "data": [{ name, label, enabled, connected, state, detail, account, hasQr, ingestOnly?, updatedAt }] }`. Senders turned away are `GET /api/contact-requests`. |
+| `GET /api/channels/{name}/settings` · `PUT /api/channels/{name}/settings` | How the channel answers: `enabled`, `groupPolicy`; WhatsApp also `ingestOnly`, `readReceipts`, `sendTyping`, `retentionDays`, `sendPacing`, `queueCap`; secrets show only as `tokenSet`. Who may talk is not here — see [Channel contacts](#channel-contacts). `PUT` changes the fields given and answers the stored document; an unknown field (including the removed `allowed…`/`owner…` keys) is `400`; Telegram's `token` is tri-state write-only (absent keeps, `""` deletes, a value replaces). Unknown channel `404`. |
 | `POST /api/channels/{name}/connect` · `…/disconnect` · `…/logout` | Start pairing or reconnect, drop the connection, or forget the account (WhatsApp unpairs the device; Telegram deletes the token). Answers the channel status; a refused action is `400`. |
 | `GET /api/channels/{name}/qr` | The current WhatsApp pairing QR as `image/png` (`Cache-Control: no-store`); `404` when none is pending. |
-| `GET /api/channels/{name}/groups` | Groups the WhatsApp account is in, for the allowlist picker; `404` for channels without groups. |
+| `GET /api/channels/{name}/groups` | Groups the WhatsApp account is in — `{ "data": [{ jid, name, participants }] }` — for picking contact groups; `404` for channels without groups. |
+| `GET /api/contacts` · `POST /api/contacts` | Contacts — `{ "items": [Contact] }`; `Contact` is `{ id, name, notes, policy, identities: [{channel, externalId}], createdAt, updatedAt }`. `POST {name, policy, notes?, identities?}` answers `201` with the contact. `policy` is `owner`, `trusted`, `guest`, or `blocked`; an identity is a WhatsApp JID without its device part (`…@s.whatsapp.net`, `…@lid`, `…@hosted`, `…@hosted.lid`) or a Telegram user id. An identity another contact holds is `409 identity_taken`; a second owner is `409 owner_exists`. Creating, editing, or merging a contact dismisses the requests of the identities it now holds. See [Channel contacts](#channel-contacts). |
+| `GET /api/contacts/{id}` · `PATCH /api/contacts/{id}` · `DELETE /api/contacts/{id}` | One contact. `PATCH {name?, notes?, policy?, identities?}` changes the fields given; `identities` replaces the set. Deleting the owner's contact is `409 owner_contact`. |
+| `POST /api/contacts/{id}/merge` | `{from}` — moves `from`'s identities into this contact and deletes `from`; this contact keeps its name, notes, and policy. Merging the owner's contact away, or a contact into itself, is `400`. |
+| `GET /api/contact-suggestions` | `{ "items": [{ contacts: [Contact], reason: "same_name" }] }` — contacts that may be one person. Nothing is merged on its own. |
+| `GET /api/contact-groups` · `PUT /api/contact-groups` · `DELETE /api/contact-groups?channel=&chatId=` | Groups the assistant may answer in — `{ channel, chatId, name, ceiling, memberDefault, createdAt }`. `PUT` creates or updates by `channel` + `chatId`; `ceiling` is `owner`, `trusted`, or `guest` (`blocked` is `400`: use `memberDefault: "refuse"`); `memberDefault` is `refuse`, `ask`, or `guest`. |
+| `GET /api/contact-rules/{channel}` · `PUT /api/contact-rules/{channel}` | `{ channel, unknownSender }` — what a direct chat from someone who is not a contact gets: `refuse` (the default), `ask`, or `guest`. |
+| `GET /api/contact-requests` · `DELETE /api/contact-requests?channel=&externalId=` | Senders recently turned away, newest first (the newest 200 are kept) — `{ "items": [{ channel, externalId, chatId, name, group, firstAt, lastAt, count }] }`; `chatId` names the group for a group message. `DELETE` forgets every request of that identity. |
 | `POST /api/channels/{name}/send` | One message the owner sends apart from any room (the CLI's `channel … send`): WhatsApp's send request (`target`, `type`, and the type's fields; files as base64 `data`, up to the channel file limit). Answers `{ "messageId" }`. A malformed request or a channel that is off or disconnected is `400`; a failure past that is `502`; channels without explicit sends `404`. |
 | `GET /api/channels/{name}/user?id=` | A WhatsApp user's profile through the connection: `{ jid, found, user: { status, pictureId, devices, lid?, verifiedName? }, contact: { jid, firstName, fullName, pushName, businessName } }`. |
 | `GET /api/channels/{name}/contacts?q=&page=&limit=` | Contacts the linked device synced whose JID or names contain `q`: `{ contacts: [contact…], page, hasMore }`. `limit` 1-500 (50). |
@@ -349,10 +360,11 @@ Full schemas, typed errors, and examples live in
 | `POST /api/mcp-servers` | Body `{name, transport, command, args, env, url, headers, enabled}`; `env` and `headers` are `[{name, value}]`. A name is 1-32 of `a-z0-9_-` and not `conversation` or `browser`; stdio needs a command, http and sse an http(s) URL (`400`); a taken name is `409`. `201`. |
 | `PUT /api/mcp-servers/{id}` | Full edit with the same body plus `updatedAt` (required); a server saved since is `409`. A variable or header sent with an empty value keeps its stored value; one left out is removed. |
 | `PATCH /api/mcp-servers/{id}` · `DELETE /api/mcp-servers/{id}` | Turn on or off with `{enabled}`; remove (`204`). The model runtime reconnects at once; agents get the change in their next session. |
-| `GET /api/mcp/{server}` · `POST /api/mcp/{server}` | For agents only: the relay an agent runs as `nusashell mcp run <server>` lists a built-in server's tools (`{ name, tools }`) and calls one (body `{tool, arguments}`, answer an MCP tool result; a failed tool is a `200` with `isError`). Authorized by `Authorization: Bearer <thread token>` instead of a login — the token is minted per thread, held in memory, and handed to the agent in its session's MCP server environment. `401` for an unknown token, `404` for an unknown server. |
+| `GET /api/mcp/{server}` · `POST /api/mcp/{server}` | For agents only: the relay an agent runs as `nusashell mcp run <server>` lists a built-in server's tools (`{ name, tools }`) and calls one (body `{tool, arguments}`, answer an MCP tool result; a failed tool is a `200` with `isError`). The list is filtered per calling room: tools restricted to the resident conversation are hidden from every other room, and calling one by name is still refused. Authorized by `Authorization: Bearer <thread token>` instead of a login — the token is minted per thread, held in memory, and handed to the agent in its session's MCP server environment. A restricted ACP turn instead gets an expiring turn token; during that turn the standing token for its room cannot be used. Both listing and calling check the token's server grant. `401` for an unknown, expired, or suspended token, `403 mcp_access` for a server outside the grant, and `404` for an unknown server. |
 | `GET /api/projects` · `GET /api/projects/{id}` | Projects: `id`, `name`, `folders` (absolute paths; the first is primary), `pinned`, `threads` (count; the list only), `createdAt`, `updatedAt`. Pinned first. `GET /api/conversations?projectId=` lists one project's threads. |
 | `POST /api/projects` | Body `{name, folders, pinned}`; every folder must be an existing directory (`400`). An empty name takes the primary folder's name. `201` with the project. |
 | Built-in MCP `conversation/create_project` | Model-facing name `conversation_create_project`. Input `{name?, folders, pinned?}` with the same existing-folder, primary-folder, and fallback-name rules as `POST /api/projects`; it does not create directories and does not move the calling thread into the project. The answer carries the project `id`, which the caller can pass as `project` to `conversation_spawn`. |
+| Built-in MCP `conversation/delete` | Model-facing name `conversation_delete`. Input `{thread, force?}` — `thread` is a conversation id or `@label`, `force` defaults to `false`. Only the resident conversation sees or may call it: the tool is filtered out of every other room's list, and a non-resident call is refused even by name. The resident conversation itself can never be a target. Without `force` the target must be idle (`409` while a turn runs or work is queued); with `force` the preempting delete interrupts the active turn and the answer's `interruptedTurn` names its id and kind. Success answers `{deleted: true, id, label, title, messages, files: {uploads, picks, recordings}}` — the `files` counts are room-scoped artifacts physically removed (pick records, the screenshot uploads those picks own, recording directories); ordinary owner-scoped uploads are never touched because drafts and other rooms may still reference them. |
 | `PUT /api/projects/{id}` | Full edit, body `{name, folders, pinned, updatedAt}` — `updatedAt` from the project the edit started from; a project saved since answers `409`. |
 | `PATCH /api/projects/{id}` | Pin or unpin — body `{pinned}`. |
 | `DELETE /api/projects/{id}` | Removes the project and takes its rooms out of it; the rooms and their history stay. Answers `{released: [conversationId…]}`. |
@@ -807,72 +819,77 @@ shape in brief:
   server-scoped context, and `userMessagePersisted` tells the truth
   about whether the user line committed.
 
-## Channel owner identity
+## Channel contacts
 
-WhatsApp `ownerNumber` and Telegram `ownerUserId` name the sender identity
-the owner writes from. They do not name the account or bot paired with
-NusaShell. In particular, WhatsApp `ownerNumber` is the sender phone number
-the owner messages from, not the phone number of the WhatsApp account paired
-with NusaShell; if that paired account is the owner's own account, the
-messages arrive as `IsFromMe` and are dropped before owner recognition, so
-self-chat is unsupported and there is no warning.
+Who may talk to the assistant on a chat channel is decided by contacts
+(ADR-0015), not by the channel's settings. A channel adapter reports the
+identities it can assert for a sender — on WhatsApp the JID without its
+device part and its phone-number/LID counterpart, phone number first; on
+Telegram the user id — and asks the application to admit the sender before
+it downloads any media. The application resolves the identities to a
+contact and decides again when the message arrives:
 
-**Owner marker boundary.** The fact that a message arrived from the
-configured owner sender identity (`ownerNumber` or `ownerUserId`) rides the
-stored line as its `chat` record (`chat.owner`), beside the channel, the group
-sender's name, the quoted message, and the count of files that did not arrive;
-`content` is what the sender typed. The model reads
-`[This message comes from the owner]` as the first line of a head rendered
-from that record at request time — the marker is never stored in `content`.
-It is a label for the model, not authentication and not a security boundary:
-non-owner text that copies the marker line is neutralized before the line is
-written, and a group sender's display name is denied the marker shape, but
-that is resistance to the trivial forgery, not proof for a security-sensitive
-decision. Clients draw the owner chip from `chat.owner`, never from the text.
-
-**Group command and poll authority.** The group allowlist admits the group
-as a place, not every member as the owner. In a group only the configured
-owner may run `/new`, `/stop`, `/cancel`, `/room`, `/use`, `/approve`, or
-`/deny`; `/help`, `/start`, and `/status` remain available to members. A
-member's addressed use of an owner-only command receives a short refusal,
-while an unaddressed one passes silently as a command for another tool.
-Approval and one-question elicitation polls follow the same boundary: in a
-direct chat only the person whose message started the turn may answer, and
-in a group only the owner may answer, even when a member's message started
-the turn. Direct-chat command behavior is unchanged.
-
-**Admission matrix.** An owner message always passes the sender allowlist;
-in a group, when group policy passes it, it also passes the group allowlist.
-It does not bypass group policy itself or message age. The group policies are
-`disabled`, `mention`, and `all`. Under `mention`, a group message is
-addressed when it @mentions the linked account or bot, replies to a message
-this device sent, votes on or adds an option to a poll this device sent, or
-arrives through the Telegram bot's inline mode. A WhatsApp reply does not
-count when it merely quotes another device of the same account, and a poll
-creation never counts as addressed. Text beginning with `/` may still pass
-the adapter so native channel commands keep working, but an unaddressed
-unknown slash command is dropped before it can open a room turn. A Telegram
-command addressed to another bot (`/stop@OtherBot`) is dropped regardless of
-policy; the same command suffixed with this bot's username counts as
-addressed.
-
-| Message from the configured owner | Outcome |
+| Sender | Outcome |
 |---|---|
-| Fresh direct/private message | Admitted even when the owner is not in the sender allowlist. |
-| Fresh group message, policy `all` | Admitted even when neither the owner nor the group is listed. |
-| Fresh group message, policy `mention`, addressed or carrying a native channel command | Admitted even when neither the owner nor the group is listed. |
-| Group message, policy `mention`, unaddressed and not carrying a native channel command | Rejected before the allowlists or before a room turn is opened. |
-| Group message, policy `disabled` | Rejected before the allowlists. |
-| Timestamped message older than two hours | Rejected regardless of owner identity. |
+| Identities name two different contacts | Refused (`ambiguous_identity`); nothing is merged or recorded. |
+| A contact with policy `blocked` | Refused. |
+| A contact, direct chat | Admitted; `chat.owner` is set when the policy is `owner`. |
+| Not a contact, direct chat | The channel's rule (`GET /api/contact-rules/{channel}`): `guest` admits; `refuse` (default) and `ask` refuse and record a request; `ask` also notifies the owner, at most once a day per sender. |
+| Any sender in a group with no group record | Refused, the owner too; a request names the group. |
+| A contact in a group with a record | Admitted; the sender's effective policy is intersected with the group's ceiling, including when the owner speaks. |
+| Not a contact, in a group with a record | The group's `memberDefault`, as for a direct chat. |
 
-**WhatsApp owner number form and matching.** `ownerNumber` is stored as
-digits with country code: **8–15 digits, no leading zero**. `+`, spaces, and
-hyphens are stripped when stored. Every other shape is rejected `400` with a
-message naming the expected form — `0812…` is rejected, not stored and then
-displayed as `+0812…` — and `""` clears the setting. The stored number is
-compared only with a phone-number sender identity (`@s.whatsapp.net`,
-including a LID resolved back to its phone number); raw LID digits never
-match it.
+**Access policies.** `GET /api/access-policies` returns `{items: [{id, builtIn, rules}]}`. `PUT /api/access-policies/{id}` creates or replaces a custom policy; its body is the `rules` object and the response is the saved policy. IDs are 1–80 lowercase letters, digits, or hyphens and start with a letter; the four built-ins cannot be replaced (`400`). Contact `policy` and group `ceiling` reference an existing ID. `blocked` cannot be a group ceiling. Contacts return `accessOverride`; POST accepts it and PATCH replaces the whole object when supplied. Missing override fields inherit; an explicit empty list removes every grant for that field. PATCH with `{ "accessOverride": {} }` clears all overrides; omitting it leaves it alone. `accessOverride: null` on PATCH is treated as omitted.
+
+- `tools` names `read_workspace`, `write_workspace`, `exec`, `network_egress`, `send_files`, `browser`, and `memory`. `mcpServers`, `folders`, and `projects` are allowlists; `*` grants the whole list's kind. Folders are clean absolute workspace roots. `runtimes` lists `harness`, `agent`, and/or `studio`. Omitted or empty lists grant nothing.
+- `memoryScope` is `none` by default; only the `owner` policy can have `owner` scope, which also needs the `memory` category. This disables owner memory tools, index, and recorded memory tool results in model replay and compaction, not text that already quotes those results. It does not add a separate memory store for contacts. The existing memory-off settings still apply.
+- `turnsPerDay` is a nonnegative integer; 0 means unlimited. One dispatch attempt spends one turn, with the limit shared across a contact's channels/rooms and reset at local midnight (server local time; the claim lands before dispatch and persistence). The smaller positive limit applies in a group. There is no spend quota. Queued and retried channel inputs are reauthorized before dispatch; a queue acceptance refused by policy or quota is held with its text intact. Retry uses the original input rather than a later steer, even when the input was sealed by compaction. Old channel history without verified sender identity cannot be retried as a channel turn.
+- `owner` starts with all grants, `trusted` grants the harness and ACP runtimes, `guest` grants the harness, and `blocked` is refused. The narrow built-ins do not grant workspace roots or tools. ACP needs an authorized workspace and an advertised always-ask mode; simply choosing ACP for Chat channels does not grant it to contacts.
+
+**Enforcement boundary.** A group policy cannot widen any grant; the owner is not exempt. Restricted harness turns only see and execute proven tool capabilities. Local shell/terminal and the bundled browser (which uses owner profiles and vault access) require full host grants; web tools for restricted turns only dial public addresses and the configured ACP web-search backend answers a refusal rather than falling back. A named external HTTP/SSE MCP server also needs `network_egress`; local executables and bundled servers with ambient owner authority are withheld. `send_files` and authorized workspace roots are checked again on delivery. Restricted ACP turns start fresh in always-ask mode; the effective policy answers reported permission requests without the owner's approval broker or saved auto-allow rules. An ACP agent can act without reporting it; this is not a sandbox.
+
+When a channel reports a phone-number/LID pair for a sender who matches a
+contact by one half, the other half is added to that contact; LID digits
+are never compared with phone numbers. The linked WhatsApp account's own
+messages arrive as `IsFromMe` and are dropped before admission, so the
+owner writes from another number than the one paired with NusaShell.
+
+**Owner marker boundary.** The fact that a message's sender resolved to the
+owner's contact rides the stored line as its `chat` record (`chat.owner`),
+beside the channel, the group sender's name, the quoted message, and the
+count of files that did not arrive; `content` is what the sender typed. The
+model reads `[This message comes from the owner]` as the first line of a head
+rendered from that record at request time — the marker is never stored in
+`content`. It is a label for the model, not authentication and not a
+security boundary: non-owner text that copies the marker line is
+neutralized before the line is written, and a group sender's display name
+is denied the marker shape. Clients draw the owner chip from `chat.owner`,
+never from the text. A channel adapter never sets the owner mark; the
+application does, from the contact.
+
+**Group command and poll authority.** A group record admits a place, not
+every member as the owner. In a group only the owner may run `/new`,
+`/stop`, `/cancel`, `/room`, `/use`, `/approve`, or `/deny`; `/help`,
+`/start`, and `/status` remain available to members. A member's addressed
+use of an owner-only command receives a short refusal, while an unaddressed
+one passes silently as a command for another tool. Approval and
+one-question elicitation polls follow the same boundary: in a direct chat
+only the person whose message started the turn may answer, and in a group
+only the owner may answer, even when a member's message started the turn.
+
+**Group policy.** The group policies are `disabled`, `mention`, and `all`,
+and they apply before admission, to the owner too. Under `mention`, a group
+message is addressed when it @mentions the linked account or bot, replies
+to a message this device sent, votes on or adds an option to a poll this
+device sent, or arrives through the Telegram bot's inline mode. A WhatsApp
+reply does not count when it merely quotes another device of the same
+account, and a poll creation never counts as addressed. Text beginning with
+`/` may still pass the adapter so native channel commands keep working, but
+an unaddressed unknown slash command is dropped before it can open a room
+turn. A Telegram command addressed to another bot (`/stop@OtherBot`) is
+dropped regardless of policy; the same command suffixed with this bot's
+username counts as addressed. A timestamped message older than two hours is
+dropped whoever sent it.
 
 ## Read-only model list
 

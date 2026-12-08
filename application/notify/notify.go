@@ -61,6 +61,10 @@ type App struct {
 	log     *slog.Logger
 	muted   atomic.Bool
 
+	replies     replyRollup
+	bossReports reportRollup
+	automations automationRollup
+
 	mu       sync.Mutex
 	routines map[string]*routineState
 }
@@ -72,11 +76,119 @@ type routineState struct {
 }
 
 type delivery struct {
-	convID   string
 	category dservice.NotificationCategory
 	key      string
 	revision uint64
-	build    func(room string) dservice.Notification
+	present  func(context.Context) dservice.Notification
+	record   func()
+}
+
+type replyRollup struct {
+	mu     sync.Mutex
+	total  int
+	counts map[string]int
+	recent []string
+}
+
+type replyRollupSnapshot struct {
+	total  int
+	rooms  int
+	ids    []string
+	counts map[string]int
+}
+
+func (r *replyRollup) add(convID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.counts == nil {
+		r.counts = make(map[string]int)
+	}
+	r.total++
+	r.counts[convID]++
+	for i, id := range r.recent {
+		if id == convID {
+			r.recent = append(r.recent[:i], r.recent[i+1:]...)
+			break
+		}
+	}
+	r.recent = append([]string{convID}, r.recent...)
+}
+
+func (r *replyRollup) snapshot(limit int) replyRollupSnapshot {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := replyRollupSnapshot{total: r.total, rooms: len(r.counts), counts: make(map[string]int)}
+	if limit > len(r.recent) {
+		limit = len(r.recent)
+	}
+	out.ids = append([]string(nil), r.recent[:limit]...)
+	for _, id := range out.ids {
+		out.counts[id] = r.counts[id]
+	}
+	return out
+}
+
+type reportRollup struct {
+	mu     sync.Mutex
+	total  int
+	latest []string
+}
+
+func (r *reportRollup) add(body string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.total++
+	r.latest = append([]string{oneLine(body, 200)}, r.latest...)
+	if len(r.latest) > 3 {
+		r.latest = r.latest[:3]
+	}
+}
+
+func (r *reportRollup) snapshot() (int, []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.total, append([]string(nil), r.latest...)
+}
+
+type automationRollupEvent struct {
+	name   string
+	status enum.RunStatus
+	note   string
+}
+
+type automationRollup struct {
+	mu     sync.Mutex
+	total  int
+	failed int
+	latest []automationRollupEvent
+}
+
+type automationRollupSnapshot struct {
+	total  int
+	failed int
+	latest []automationRollupEvent
+}
+
+func (r *automationRollup) add(name string, status enum.RunStatus, note string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.total++
+	if status == enum.RunFailed {
+		r.failed++
+	}
+	r.latest = append([]automationRollupEvent{{name: oneLine(name, 120), status: status, note: oneLine(note, 200)}}, r.latest...)
+	if len(r.latest) > 3 {
+		r.latest = r.latest[:3]
+	}
+}
+
+func (r *automationRollup) snapshot() automationRollupSnapshot {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return automationRollupSnapshot{
+		total: r.total, failed: r.failed,
+		latest: append([]automationRollupEvent(nil), r.latest...),
+	}
 }
 
 // New wires the use case. enabled reads the owner's setting each time, so
@@ -128,27 +240,48 @@ func (a *App) Test(ctx context.Context) error {
 // restart should not raise alerts.
 func (a *App) Mute() { a.muted.Store(true) }
 
+// ContactRequest tells the owner someone the guard turned away wants to
+// talk. It always stands alone; the channel admission path throttles repeats.
+func (a *App) ContactRequest(channel, name string) {
+	label := strings.TrimSpace(channel)
+	switch label {
+	case "whatsapp":
+		label = "WhatsApp"
+	case "telegram":
+		label = "Telegram"
+	default:
+		if label != "" {
+			label = strings.ToUpper(label[:1]) + label[1:]
+		}
+	}
+	name = strings.TrimSpace(name)
+	body := name + " on " + label + " wants to talk to you — add them in Contacts."
+	a.send(dservice.CategoryContactRequest, "", func(context.Context) dservice.Notification {
+		return dservice.Notification{Title: "NusaShell", Body: body, Urgency: dservice.UrgencyNormal}
+	}, nil)
+}
+
 // Report tells the owner the resident assistant has something to say: a
 // result of a heartbeat or a system event that was not quiet. An urgent
 // event's report is critical and protected.
-func (a *App) Report(convID, body string, urgent bool) {
-	category := dservice.CategoryBossReport
+func (a *App) Report(_, body string, urgent bool) {
 	if urgent {
-		category = dservice.CategoryBossUrgent
+		a.send(dservice.CategoryBossUrgent, "", func(context.Context) dservice.Notification {
+			return dservice.Notification{Title: "NusaBoss", Body: body, Urgency: dservice.UrgencyCritical}
+		}, nil)
+		return
 	}
-	a.send(convID, category, "", func(room string) dservice.Notification {
-		urgency := dservice.UrgencyNormal
-		if urgent {
-			urgency = dservice.UrgencyCritical
-		}
-		return dservice.Notification{Title: "NusaBoss", Body: body, Urgency: urgency}
+	a.send(dservice.CategoryBossReport, "", func(context.Context) dservice.Notification {
+		return a.bossReportNotification()
+	}, func() {
+		a.bossReports.add(body)
 	})
 }
 
-// send classifies and admits one delivery before any title lookup or backend
+// send classifies and admits one delivery before any presentation or backend
 // work. Routine revisions share a per-key ordered lane; every standalone
 // delivery starts independently.
-func (a *App) send(convID string, category dservice.NotificationCategory, source string, build func(room string) dservice.Notification) {
+func (a *App) send(category dservice.NotificationCategory, source string, present func(context.Context) dservice.Notification, record func()) {
 	if a.muted.Load() || !a.sender.Available() || !a.enabled() {
 		return
 	}
@@ -159,9 +292,12 @@ func (a *App) send(convID string, category dservice.NotificationCategory, source
 	deliverySequence.next++
 	seq := deliverySequence.next
 	key := notificationKey(category, source, seq)
-	d := delivery{convID: convID, category: category, key: key, build: build}
+	d := delivery{category: category, key: key, present: present, record: record}
 	if category.Replaceable() {
 		a.mu.Lock()
+		if d.record != nil {
+			d.record()
+		}
 		state := a.routines[key]
 		if state == nil {
 			state = &routineState{}
@@ -188,8 +324,15 @@ func (a *App) send(convID string, category dservice.NotificationCategory, source
 }
 
 func notificationKey(category dservice.NotificationCategory, source string, seq uint64) string {
-	if category == dservice.CategoryReplyReady {
-		return "reply-ready:" + source
+	switch category {
+	case dservice.CategoryReplyReady:
+		return "reply-ready"
+	case dservice.CategoryAutomation:
+		return "automation"
+	case dservice.CategoryUpdate:
+		return "update"
+	case dservice.CategoryBossReport:
+		return "boss-report"
 	}
 	identity := fmt.Sprintf("%s:%d", processEpoch, seq)
 	switch category {
@@ -197,14 +340,10 @@ func notificationKey(category dservice.NotificationCategory, source string, seq 
 		return "approval:" + source + ":" + identity
 	case dservice.CategoryTurnFailed:
 		return "turn-failed:" + source + ":" + identity
-	case dservice.CategoryAutomation:
-		return "automation:" + identity
-	case dservice.CategoryUpdate:
-		return "update:" + source + ":" + identity
-	case dservice.CategoryBossReport:
-		return "boss-report:" + identity
 	case dservice.CategoryBossUrgent:
 		return "boss-urgent:" + identity
+	case dservice.CategoryContactRequest:
+		return "contact-request:" + identity
 	case dservice.CategoryTest:
 		return "test:" + identity
 	default:
@@ -244,18 +383,14 @@ func (a *App) deliver(d delivery) {
 	if a.muted.Load() || (d.revision != 0 && !a.current(d)) {
 		return
 	}
-	room := ""
-	if d.convID != "" {
-		titleCtx, cancel := context.WithTimeout(context.Background(), deliveryTimeout)
-		room = a.title(titleCtx, d.convID)
-		cancel()
-	}
-	// A queued routine may have been superseded during its title lookup. Once
+	presentationCtx, cancel := context.WithTimeout(context.Background(), deliveryTimeout)
+	out := d.present(presentationCtx)
+	cancel()
+	// A queued routine may have been superseded during its presentation. Once
 	// the backend call starts, however, its effect is uncertain until return.
 	if a.muted.Load() || (d.revision != 0 && !a.current(d)) {
 		return
 	}
-	out := d.build(room)
 	out.Category = d.category
 	out.Key = d.key
 	ctx, cancel := context.WithTimeout(context.Background(), deliveryTimeout)
@@ -265,12 +400,108 @@ func (a *App) deliver(d delivery) {
 	}
 }
 
+func (a *App) roomPresentation(convID string, build func(room string) dservice.Notification) func(context.Context) dservice.Notification {
+	return func(ctx context.Context) dservice.Notification {
+		room := ""
+		if convID != "" {
+			room = a.title(ctx, convID)
+		}
+		return build(room)
+	}
+}
+
 func (a *App) title(ctx context.Context, convID string) string {
 	info, err := a.rooms.Info(ctx, convID)
 	if err != nil || strings.TrimSpace(info.Title) == "" {
 		return "Untitled thread"
 	}
 	return oneLine(info.Title, 120)
+}
+
+func (a *App) replyNotification(ctx context.Context) dservice.Notification {
+	snapshot := a.replies.snapshot(3)
+	if snapshot.total <= 1 {
+		room := "Untitled thread"
+		if len(snapshot.ids) != 0 {
+			room = a.title(ctx, snapshot.ids[0])
+		}
+		return dservice.Notification{Title: "Reply ready", Body: room, Urgency: dservice.UrgencyNormal}
+	}
+
+	lines := make([]string, 0, len(snapshot.ids)+2)
+	for _, id := range snapshot.ids {
+		line := a.title(ctx, id)
+		if count := snapshot.counts[id]; count > 1 {
+			line += fmt.Sprintf(" ×%d", count)
+		}
+		lines = append(lines, line)
+	}
+	if more := snapshot.rooms - len(snapshot.ids); more > 0 {
+		lines = append(lines, fmt.Sprintf("+%d more rooms", more))
+	}
+	roomWord := "rooms"
+	if snapshot.rooms == 1 {
+		roomWord = "room"
+	}
+	lines = append(lines, fmt.Sprintf("%d replies across %d %s since startup", snapshot.total, snapshot.rooms, roomWord))
+	return dservice.Notification{
+		Title:   fmt.Sprintf("%d replies ready", snapshot.total),
+		Body:    strings.Join(lines, "\n"),
+		Urgency: dservice.UrgencyNormal,
+	}
+}
+
+func (a *App) bossReportNotification() dservice.Notification {
+	total, latest := a.bossReports.snapshot()
+	body := ""
+	if len(latest) != 0 {
+		body = latest[0]
+	}
+	if total > 1 {
+		body = fmt.Sprintf("%d routine reports since startup", total)
+		if len(latest) != 0 && latest[0] != "" {
+			body += "\n\nLatest: " + latest[0]
+		}
+	}
+	return dservice.Notification{Title: "NusaBoss", Body: body, Urgency: dservice.UrgencyNormal}
+}
+
+func (a *App) automationNotification() dservice.Notification {
+	snapshot := a.automations.snapshot()
+	if snapshot.total <= 1 && len(snapshot.latest) != 0 {
+		run := snapshot.latest[0]
+		body := run.name
+		if run.note != "" {
+			body += "\n" + run.note
+		}
+		if run.status == enum.RunFailed {
+			return dservice.Notification{Title: "Automation failed", Body: body, Urgency: dservice.UrgencyNormal}
+		}
+		return dservice.Notification{Title: "Automation finished", Body: body, Urgency: dservice.UrgencyNormal}
+	}
+
+	summary := fmt.Sprintf("%d automation runs since startup", snapshot.total)
+	if snapshot.failed == 1 {
+		summary += " · 1 failed"
+	} else if snapshot.failed > 1 {
+		summary += fmt.Sprintf(" · %d failed", snapshot.failed)
+	}
+	lines := []string{summary}
+	for _, run := range snapshot.latest {
+		status := "finished"
+		if run.status == enum.RunFailed {
+			status = "failed"
+		}
+		line := run.name + " " + status
+		if run.note != "" {
+			line += " — " + run.note
+		}
+		lines = append(lines, line)
+	}
+	if earlier := snapshot.total - len(snapshot.latest); earlier > 0 {
+		lines = append(lines, fmt.Sprintf("+%d earlier runs", earlier))
+	}
+	return dservice.Notification{Title: "Automation runs", Body: strings.Join(lines, "\n"), Urgency: dservice.UrgencyNormal}
 }
 
 // TurnFinished notifies when a turn started from the web ends, whatever
@@ -291,18 +522,20 @@ func (a *App) TurnFinished(convID, _ string, origin valueobject.TurnOrigin, exte
 		return
 	}
 	if err == nil {
-		a.send(convID, dservice.CategoryReplyReady, convID, func(room string) dservice.Notification {
-			return dservice.Notification{Title: "Reply ready", Body: room, Urgency: dservice.UrgencyNormal}
+		a.send(dservice.CategoryReplyReady, convID, func(ctx context.Context) dservice.Notification {
+			return a.replyNotification(ctx)
+		}, func() {
+			a.replies.add(convID)
 		})
 		return
 	}
 	if apperror.As(err).StatusCode() == 408 {
 		return
 	}
-	a.send(convID, dservice.CategoryTurnFailed, convID, func(room string) dservice.Notification {
+	a.send(dservice.CategoryTurnFailed, convID, a.roomPresentation(convID, func(room string) dservice.Notification {
 		return dservice.Notification{Title: "Turn failed", Body: room + "\n" + oneLine(apperror.As(err).Error(), 200),
 			Urgency: dservice.UrgencyNormal}
-	})
+	}), nil)
 }
 
 // TurnEvent notifies when an agent asks permission, in any thread — an
@@ -317,10 +550,10 @@ func (a *App) TurnEvent(convID string, ev event.TurnEvent) {
 	if what == "" {
 		what = r.Action().String()
 	}
-	a.send(convID, dservice.CategoryApproval, r.ID(), func(room string) dservice.Notification {
+	a.send(dservice.CategoryApproval, r.ID(), a.roomPresentation(convID, func(room string) dservice.Notification {
 		return dservice.Notification{Title: "Approval needed", Body: oneLine(what, 200) + "\n" + room,
 			Urgency: dservice.UrgencyCritical}
-	})
+	}), nil)
 }
 
 // AutomationRan notifies when an automation run completes or fails. A
@@ -328,28 +561,21 @@ func (a *App) TurnEvent(convID string, ev event.TurnEvent) {
 // not stack sticky notifications.
 func (a *App) AutomationRan(name string, status enum.RunStatus, note string) {
 	switch status {
-	case enum.RunCompleted:
-		a.send("", dservice.CategoryAutomation, "", func(string) dservice.Notification {
-			body := name
-			if note != "" {
-				body += "\n" + oneLine(note, 200)
-			}
-			return dservice.Notification{Title: "Automation finished", Body: body, Urgency: dservice.UrgencyNormal}
-		})
-	case enum.RunFailed:
-		a.send("", dservice.CategoryAutomation, "", func(string) dservice.Notification {
-			return dservice.Notification{Title: "Automation failed", Body: name + "\n" + oneLine(note, 200),
-				Urgency: dservice.UrgencyNormal}
+	case enum.RunCompleted, enum.RunFailed:
+		a.send(dservice.CategoryAutomation, "", func(context.Context) dservice.Notification {
+			return a.automationNotification()
+		}, func() {
+			a.automations.add(name, status, note)
 		})
 	}
 }
 
 // UpdateAvailable notifies once per release the update check newly sees.
 func (a *App) UpdateAvailable(version string) {
-	a.send("", dservice.CategoryUpdate, version, func(string) dservice.Notification {
+	a.send(dservice.CategoryUpdate, version, func(context.Context) dservice.Notification {
 		return dservice.Notification{Title: "Update available", Body: a.app + " " + version + " is ready to install — open Settings → About",
 			Urgency: dservice.UrgencyLow, Icon: "system-software-update"}
-	})
+	}, nil)
 }
 
 func oneLine(s string, max int) string {

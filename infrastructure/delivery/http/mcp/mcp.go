@@ -12,6 +12,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	deliverymcp "github.com/jahrulnr/nusashell/infrastructure/delivery/mcp"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/mcp"
 )
 
@@ -34,36 +35,61 @@ func Register(api *gin.RouterGroup, d Deps) {
 
 type server struct{ d Deps }
 
-// resolve finds the caller's thread and the server it asks for.
-func (s *server) resolve(c *gin.Context) (string, deliverymcp.Catalog, bool) {
+// resolve finds the caller's grant and the server it asks for. A
+// contact-scoped grant may name only the servers its rules delegate —
+// the same decision the turn's tool gate makes, checked per request.
+func (s *server) resolve(c *gin.Context) (deliverymcp.Grant, deliverymcp.Catalog, bool) {
 	token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
-	convID, known := s.d.Grants.Thread(strings.TrimSpace(token))
+	grant, known := s.d.Grants.Resolve(strings.TrimSpace(token))
 	if !ok || !known {
 		transport.WriteProblem(c, http.StatusUnauthorized, "unauthenticated", "unknown thread token")
-		return "", deliverymcp.Catalog{}, false
+		return deliverymcp.Grant{}, deliverymcp.Catalog{}, false
 	}
 	for _, cat := range s.d.Catalogs {
-		if cat.Name == c.Param("server") {
-			return convID, cat, true
+		if cat.Name != c.Param("server") {
+			continue
 		}
+		if grant.Scope != nil {
+			rules, scoped := dservice.ContactAccessFrom(grant.Scope)
+			if !scoped || !rules.AllowsMCPServer(cat.Name, true, "") {
+				transport.WriteProblem(c, http.StatusForbidden, "mcp_access", "this contact cannot use "+cat.Name)
+				return deliverymcp.Grant{}, deliverymcp.Catalog{}, false
+			}
+		}
+		return grant, cat, true
 	}
 	transport.WriteProblem(c, http.StatusNotFound, "not_found", "no MCP server "+c.Param("server"))
-	return "", deliverymcp.Catalog{}, false
+	return deliverymcp.Grant{}, deliverymcp.Catalog{}, false
 }
 
 func (s *server) list(c *gin.Context) {
-	if _, cat, ok := s.resolve(c); ok {
-		c.JSON(http.StatusOK, gin.H{"name": cat.Name, "tools": cat.Tools})
+	grant, cat, ok := s.resolve(c)
+	if !ok {
+		return
 	}
+	ctx, release := grant.Bind(c.Request.Context())
+	defer release()
+	tools := cat.Tools
+	if cat.FilterTools != nil {
+		filtered, err := cat.FilterTools(ctx, grant.ConversationID, cat.Tools)
+		if err != nil {
+			transport.WriteProblem(c, http.StatusInternalServerError, "internal", "could not list tools")
+			return
+		}
+		tools = filtered
+	}
+	c.JSON(http.StatusOK, gin.H{"name": cat.Name, "tools": tools})
 }
 
 // call runs one tool. A failed tool is a 200 with an error result, so the
 // agent reads why.
 func (s *server) call(c *gin.Context) {
-	convID, cat, ok := s.resolve(c)
+	grant, cat, ok := s.resolve(c)
 	if !ok {
 		return
 	}
+	ctx, release := grant.Bind(c.Request.Context())
+	defer release()
 	var body struct {
 		Tool      string          `json:"tool"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -72,7 +98,7 @@ func (s *server) call(c *gin.Context) {
 		transport.WriteProblem(c, http.StatusBadRequest, "invalid_request", "body needs tool and arguments")
 		return
 	}
-	res, err := cat.Call(c.Request.Context(), convID, body.Tool, body.Arguments)
+	res, err := cat.Call(ctx, grant.ConversationID, body.Tool, body.Arguments)
 	if err != nil {
 		res = mcp.ErrorResult(err.Error())
 	}

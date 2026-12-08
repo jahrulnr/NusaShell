@@ -32,7 +32,10 @@ const (
 //
 //   - a local target gets an absolute path with its sha256 pin — the sender
 //     pays a string, and the target pays the media tokens at its own provider
-//     call, re-reading the file there;
+//     call, re-reading the file there. A path inside the upload store is the
+//     exception: its bytes' lifecycle belongs to the upload and the artifact
+//     that owns it, so it is never pinned — sharing one stores a copy, same
+//     as a remote target;
 //   - a remote (or unknown) target gets a stored copy, because a path there
 //     names a file on another host;
 //   - an http(s) reference passes through, because the provider fetches it and
@@ -103,9 +106,22 @@ func (a *App) relayAttachments(ctx context.Context, self string, target drepo.Co
 
 // relayFile builds the attachment for one regular file — a pinned path for a
 // local target, a stored copy otherwise — and answers the copy's id so a
-// refused send can take it back.
+// refused send can take it back. A path that resolves to a live upload is
+// always copied, even for a local target: the stored bytes belong to the
+// upload's owner, and a pin would alias them into a room whose delete must
+// not break this one.
 func (a *App) relayFile(ctx context.Context, abs, mediaType string, local bool) (valueobject.Attachment, string, error) {
-	if local {
+	var stored *drepo.StoredRef
+	if a.uploads != nil {
+		ref, ok, err := a.uploads.StoredRef(ctx, "file://"+abs)
+		if err != nil {
+			return valueobject.Attachment{}, "", err
+		}
+		if ok {
+			stored = &ref
+		}
+	}
+	if local && stored == nil {
 		pin, err := fileSHA256(abs)
 		if err != nil {
 			return valueobject.Attachment{}, "", apperror.New(400, "cannot read "+abs, err)
@@ -128,7 +144,16 @@ func (a *App) relayFile(ctx context.Context, abs, mediaType string, local bool) 
 	if err != nil {
 		return valueobject.Attachment{}, "", apperror.New(400, "cannot read "+abs, err)
 	}
-	id, att, err := a.uploads.Save(ctx, filepath.Base(abs), mediaType, data)
+	name := filepath.Base(abs)
+	if stored != nil {
+		if stored.Name != "" {
+			name = stored.Name
+		}
+		if stored.MediaType != "" {
+			mediaType = stored.MediaType
+		}
+	}
+	id, att, err := a.uploads.Save(ctx, name, mediaType, data)
 	if err != nil {
 		return valueobject.Attachment{}, "", err
 	}

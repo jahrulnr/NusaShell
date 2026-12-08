@@ -59,6 +59,19 @@ func (r ModelRole) Assigned() bool {
 	return r.Agent != "" || (r.Provider != "" && r.Model != "")
 }
 
+// Kind is the runtime the role names: an agent, a provider model, or none
+// (empty) when it is unassigned. The stored role names fields only; this is
+// where they get their meaning.
+func (r ModelRole) Kind() enum.Runtime {
+	switch {
+	case r.Agent != "":
+		return enum.RuntimeAgent
+	case r.Provider != "" && r.Model != "":
+		return enum.RuntimeHarness
+	}
+	return ""
+}
+
 func (r *ModelRole) normalize() {
 	r.Agent = strings.TrimSpace(r.Agent)
 	r.Provider = strings.TrimSpace(r.Provider)

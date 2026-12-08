@@ -1,0 +1,206 @@
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+const contactsUsage = `usage: ` + CLIName + ` contacts <command> [flags]
+
+Who may talk to the assistant on a chat channel (ADR-0015), through the
+running server. Every command takes --addr HOST:PORT (default
+$` + EnvAddr + `, else the configured port) and prints JSON.
+
+  list                          every contact
+  show ID                       one contact
+  add --name S --policy P [--notes S] [--id CHANNEL:ID]...
+                                a new contact; --id repeats (a WhatsApp JID
+                                such as whatsapp:6281234567890@s.whatsapp.net,
+                                or telegram:123456789)
+  set ID [--name S] [--policy P] [--notes S] [--id CHANNEL:ID]...
+                                change a contact; --id replaces its identities
+  remove ID                     delete a contact (never the owner)
+  merge INTO FROM               move FROM's identities into INTO, delete FROM
+  suggestions                   contacts that may be one person (never merged)
+  groups                        groups the assistant may answer in
+  group-set --channel C --chat ID [--name S] --ceiling P --member-default R
+  group-remove --channel C --chat ID
+  rule CHANNEL [refuse|ask|guest]   what a stranger's direct chat gets
+  requests                      senders recently turned away
+  dismiss --channel C --id ID   forget a turned-away sender
+
+Policies: owner, trusted, guest, blocked (a group ceiling: owner, trusted,
+guest). Rules and member defaults: refuse, ask (also tells you), guest.
+`
+
+// Contacts is the `nusashell contacts` handler.
+func Contacts(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, contactsUsage)
+		return 2
+	}
+	op, rest := args[0], args[1:]
+	if op == "-h" || op == "--help" || op == "help" {
+		fmt.Fprint(stdout, contactsUsage)
+		return 0
+	}
+	fs := flag.NewFlagSet("contacts "+op, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, contactsUsage) }
+	addr := fs.String("addr", "", "the server's HOST:PORT")
+	var (
+		name, policy, notes, channel, chat, ceiling, memberDefault, externalID string
+		ids                                                                    repeated
+	)
+	switch op {
+	case "add", "set":
+		fs.StringVar(&name, "name", "", "")
+		fs.StringVar(&policy, "policy", "", "")
+		fs.StringVar(&notes, "notes", "", "")
+		fs.Var(&ids, "id", "")
+	case "group-set", "group-remove":
+		fs.StringVar(&channel, "channel", "", "")
+		fs.StringVar(&chat, "chat", "", "")
+		if op == "group-set" {
+			fs.StringVar(&name, "name", "", "")
+			fs.StringVar(&ceiling, "ceiling", "", "")
+			fs.StringVar(&memberDefault, "member-default", "", "")
+		}
+	case "dismiss":
+		fs.StringVar(&channel, "channel", "", "")
+		fs.StringVar(&externalID, "id", "", "")
+	case "list", "show", "remove", "merge", "suggestions", "groups", "rule", "requests":
+	default:
+		fmt.Fprintf(stderr, "%s: unknown contacts command %q\n", CLIName, op)
+		fmt.Fprint(stderr, contactsUsage)
+		return 2
+	}
+	pos, err := parseInterleaved(fs, rest)
+	if err != nil {
+		return 2
+	}
+	wantPos := map[string][2]int{"show": {1, 1}, "set": {1, 1}, "remove": {1, 1}, "merge": {2, 2}, "rule": {1, 2}}[op]
+	if len(pos) < wantPos[0] || len(pos) > wantPos[1] {
+		fmt.Fprintf(stderr, "%s: contacts %s takes %d-%d arguments, got %d\n", CLIName, op, wantPos[0], wantPos[1], len(pos))
+		return 2
+	}
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+
+	// Build the request before calling the server, so a usage mistake
+	// fails without one.
+	var identities []map[string]string
+	for _, raw := range ids {
+		ch, id, ok := strings.Cut(raw, ":")
+		if !ok || ch == "" || id == "" {
+			fmt.Fprintf(stderr, "%s: --id %q: expected CHANNEL:ID\n", CLIName, raw)
+			return 2
+		}
+		identities = append(identities, map[string]string{"channel": ch, "externalId": id})
+	}
+	var method, path string
+	var body any
+	q := url.Values{}
+	switch op {
+	case "list":
+		method, path = http.MethodGet, "/api/contacts"
+	case "show":
+		method, path = http.MethodGet, "/api/contacts/"+url.PathEscape(pos[0])
+	case "add":
+		if name == "" || policy == "" {
+			fmt.Fprintf(stderr, "%s: contacts add needs --name and --policy\n", CLIName)
+			return 2
+		}
+		if identities == nil {
+			identities = []map[string]string{}
+		}
+		method, path = http.MethodPost, "/api/contacts"
+		body = map[string]any{"name": name, "policy": policy, "notes": notes, "identities": identities}
+	case "set":
+		patch := map[string]any{}
+		for flagName, v := range map[string]string{"name": name, "policy": policy, "notes": notes} {
+			if given[flagName] {
+				patch[flagName] = v
+			}
+		}
+		if given["id"] {
+			patch["identities"] = identities
+		}
+		if len(patch) == 0 {
+			fmt.Fprintf(stderr, "%s: contacts set needs at least one flag\n", CLIName)
+			return 2
+		}
+		method, path, body = http.MethodPatch, "/api/contacts/"+url.PathEscape(pos[0]), patch
+	case "remove":
+		method, path = http.MethodDelete, "/api/contacts/"+url.PathEscape(pos[0])
+	case "merge":
+		method, path = http.MethodPost, "/api/contacts/"+url.PathEscape(pos[0])+"/merge"
+		body = map[string]string{"from": pos[1]}
+	case "suggestions":
+		method, path = http.MethodGet, "/api/contact-suggestions"
+	case "groups":
+		method, path = http.MethodGet, "/api/contact-groups"
+	case "group-set":
+		if channel == "" || chat == "" || ceiling == "" || memberDefault == "" {
+			fmt.Fprintf(stderr, "%s: contacts group-set needs --channel, --chat, --ceiling, and --member-default\n", CLIName)
+			return 2
+		}
+		method, path = http.MethodPut, "/api/contact-groups"
+		body = map[string]string{"channel": channel, "chatId": chat, "name": name, "ceiling": ceiling, "memberDefault": memberDefault}
+	case "group-remove":
+		if channel == "" || chat == "" {
+			fmt.Fprintf(stderr, "%s: contacts group-remove needs --channel and --chat\n", CLIName)
+			return 2
+		}
+		method, path = http.MethodDelete, "/api/contact-groups"
+		q.Set("channel", channel)
+		q.Set("chatId", chat)
+	case "rule":
+		path = "/api/contact-rules/" + url.PathEscape(pos[0])
+		method = http.MethodGet
+		if len(pos) == 2 {
+			method, body = http.MethodPut, map[string]string{"unknownSender": pos[1]}
+		}
+	case "requests":
+		method, path = http.MethodGet, "/api/contact-requests"
+	case "dismiss":
+		if channel == "" || externalID == "" {
+			fmt.Fprintf(stderr, "%s: contacts dismiss needs --channel and --id\n", CLIName)
+			return 2
+		}
+		method, path = http.MethodDelete, "/api/contact-requests"
+		q.Set("channel", channel)
+		q.Set("externalId", externalID)
+	}
+	var raw []byte
+	if body != nil {
+		raw, _ = json.Marshal(body)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	srv, err := dialServer(ctx, *addr)
+	if err != nil {
+		printErr(stderr, err)
+		return 1
+	}
+	defer srv.close()
+	var out []byte
+	if err := srv.call(ctx, method, path, q, raw, &out); err != nil {
+		printErr(stderr, err)
+		return 1
+	}
+	if len(strings.TrimSpace(string(out))) == 0 {
+		fmt.Fprintln(stdout, `{"ok": true}`)
+		return 0
+	}
+	printJSON(stdout, out, false)
+	return 0
+}

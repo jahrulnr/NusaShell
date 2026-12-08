@@ -126,6 +126,21 @@ func waitFor(t *testing.T, s *fakeSender, count int) []dservice.Notification {
 	return nil
 }
 
+func waitForMatch(t *testing.T, s *fakeSender, match func(dservice.Notification) bool) dservice.Notification {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, n := range s.take() {
+			if match(n) {
+				return n
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for matching notification; got %+v", s.take())
+	return dservice.Notification{}
+}
+
 func assertSilent(t *testing.T, senders ...*fakeSender) {
 	t.Helper()
 	time.Sleep(30 * time.Millisecond)
@@ -164,13 +179,13 @@ func TestSourceClassificationAndStandaloneKeyShapes(t *testing.T) {
 		t.Fatalf("got %d notifications, want 8: %+v", len(got), got)
 	}
 	patterns := map[dservice.NotificationCategory]*regexp.Regexp{
-		dservice.CategoryReplyReady: regexp.MustCompile(`^reply-ready:c_1$`),
+		dservice.CategoryReplyReady: regexp.MustCompile(`^reply-ready$`),
 		dservice.CategoryTurnFailed: regexp.MustCompile(`^turn-failed:c_1:[0-9a-f]{32}:[0-9]+$`),
 		dservice.CategoryApproval:   regexp.MustCompile(`^approval:apr_1:[0-9a-f]{32}:[0-9]+$`),
-		dservice.CategoryBossReport: regexp.MustCompile(`^boss-report:[0-9a-f]{32}:[0-9]+$`),
+		dservice.CategoryBossReport: regexp.MustCompile(`^boss-report$`),
 		dservice.CategoryBossUrgent: regexp.MustCompile(`^boss-urgent:[0-9a-f]{32}:[0-9]+$`),
-		dservice.CategoryAutomation: regexp.MustCompile(`^automation:[0-9a-f]{32}:[0-9]+$`),
-		dservice.CategoryUpdate:     regexp.MustCompile(`^update:1\.2\.3:[0-9a-f]{32}:[0-9]+$`),
+		dservice.CategoryAutomation: regexp.MustCompile(`^automation$`),
+		dservice.CategoryUpdate:     regexp.MustCompile(`^update$`),
 		dservice.CategoryTest:       regexp.MustCompile(`^test:[0-9a-f]{32}:[0-9]+$`),
 	}
 	seen := map[dservice.NotificationCategory]bool{}
@@ -217,8 +232,8 @@ func TestStandaloneSequenceIsUniqueAcrossAppInstances(t *testing.T) {
 	s2 := newFakeSender()
 	app1 := setupWithSender(t, true, s1)
 	app2 := setupWithSender(t, true, s2)
-	app1.Report("c_1", "one", false)
-	app2.Report("c_1", "two", false)
+	app1.Report("c_1", "one", true)
+	app2.Report("c_1", "two", true)
 	first := waitFor(t, s1, 1)[0]
 	second := waitFor(t, s2, 1)[0]
 	if first.Key == second.Key {
@@ -226,7 +241,7 @@ func TestStandaloneSequenceIsUniqueAcrossAppInstances(t *testing.T) {
 	}
 }
 
-func TestRoutineKeyIsStablePerRoom(t *testing.T) {
+func TestReplyRollupUsesOneStableKeyAcrossRooms(t *testing.T) {
 	app, s := setup(t, true)
 	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	first := waitFor(t, s, 1)[0]
@@ -234,11 +249,41 @@ func TestRoutineKeyIsStablePerRoom(t *testing.T) {
 	second := waitFor(t, s, 2)[1]
 	app.TurnFinished("c_2", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	third := waitFor(t, s, 3)[2]
-	if first.Key != "reply-ready:c_1" || second.Key != first.Key {
-		t.Fatalf("same-room routine keys = %q, %q", first.Key, second.Key)
+	if first.Key != "reply-ready" || second.Key != first.Key || third.Key != first.Key {
+		t.Fatalf("reply rollup keys = %q, %q, %q", first.Key, second.Key, third.Key)
 	}
-	if third.Key != "reply-ready:c_2" || third.Key == first.Key {
-		t.Fatalf("different-room routine keys = %q, %q", first.Key, third.Key)
+	if third.Title != "3 replies ready" || !strings.Contains(third.Body, "Other room") || !strings.Contains(third.Body, "3 replies across 2 rooms since startup") {
+		t.Fatalf("third rollup presentation = %+v", third)
+	}
+}
+
+func TestReplyRollupListsLatestRoomsAndCount(t *testing.T) {
+	s := newFakeSender()
+	rooms := &fakeRooms{titles: map[string]string{
+		"c_1": "First room", "c_2": "Second room", "c_3": "Third room", "c_4": "Fourth room",
+	}}
+	app := New(s, func() bool { return true }, rooms, "NusaShell", nil)
+	for _, id := range []string{"c_1", "c_2", "c_3", "c_4"} {
+		app.TurnFinished(id, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
+	}
+	rollup := waitForMatch(t, s, func(n dservice.Notification) bool {
+		return n.Category == dservice.CategoryReplyReady && n.Title == "4 replies ready"
+	})
+	if rollup.Key != "reply-ready" {
+		t.Fatalf("reply rollup key = %q", rollup.Key)
+	}
+	for _, part := range []string{"Fourth room", "Third room", "Second room", "+1 more rooms", "4 replies across 4 rooms since startup"} {
+		if !strings.Contains(rollup.Body, part) {
+			t.Fatalf("reply rollup body missing %q: %+v", part, rollup)
+		}
+	}
+	if strings.Contains(rollup.Body, "First room") {
+		t.Fatalf("older room was not bounded out of the visible list: %+v", rollup)
+	}
+	for _, n := range s.take() {
+		if n.Key != "reply-ready" {
+			t.Fatalf("reply burst used multiple logical keys: %+v", s.take())
+		}
 	}
 }
 
@@ -247,6 +292,7 @@ func TestMachineTurnsStaySilent(t *testing.T) {
 	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginCompletion}, false, nil, valueobject.TurnFact{})
 	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "nightly"}, false, nil, valueobject.TurnFact{})
 	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginEvent}, false, nil, valueobject.TurnFact{})
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginContinue}, false, nil, valueobject.TurnFact{})
 	app.TurnEvent("c_1", event.TurnEvent{})
 	assertSilent(t, s)
 }
@@ -307,25 +353,84 @@ func TestApprovalIsCriticalProtectedQuestion(t *testing.T) {
 	}
 }
 
-func TestAutomationOutcomes(t *testing.T) {
+func TestBossReportsRollUpWhileUrgentStaysProtected(t *testing.T) {
 	app, s := setup(t, true)
-	app.AutomationRan("Nightly", enum.RunCompleted, "")
+	app.Report("c_1", "first routine report", false)
+	app.Report("c_1", "second routine report", false)
+	app.Report("c_1", "urgent incident", true)
+
+	rollup := waitForMatch(t, s, func(n dservice.Notification) bool {
+		return n.Category == dservice.CategoryBossReport && strings.Contains(n.Body, "2 routine reports since startup")
+	})
+	if rollup.Key != "boss-report" || !strings.Contains(rollup.Body, "Latest: second routine report") {
+		t.Fatalf("boss report rollup = %+v", rollup)
+	}
+	urgent := waitForMatch(t, s, func(n dservice.Notification) bool {
+		return n.Category == dservice.CategoryBossUrgent
+	})
+	if urgent.Key == rollup.Key || !urgent.Category.Protected() || urgent.Body != "urgent incident" || urgent.Urgency != dservice.UrgencyCritical {
+		t.Fatalf("urgent boss notification was rolled up or changed: %+v", urgent)
+	}
+	for _, n := range s.take() {
+		if n.Category == dservice.CategoryBossReport && n.Key != "boss-report" {
+			t.Fatalf("routine boss reports used multiple logical keys: %+v", s.take())
+		}
+	}
+}
+
+func TestAutomationOutcomesRollIntoOneLogicalItem(t *testing.T) {
+	app, s := setup(t, true)
+	app.AutomationRan("Cleanup", enum.RunCompleted, "")
 	app.AutomationRan("Nightly", enum.RunFailed, "the agent died")
 	app.AutomationRan("Nightly", enum.RunInterrupted, "server stopped")
-	got := waitFor(t, s, 2)
-	if len(got) != 2 {
-		t.Fatalf("got %+v", got)
+	rollup := waitForMatch(t, s, func(n dservice.Notification) bool {
+		return n.Category == dservice.CategoryAutomation && strings.Contains(n.Body, "2 automation runs since startup")
+	})
+	if rollup.Key != "automation" || rollup.Title != "Automation runs" || rollup.Urgency != dservice.UrgencyNormal {
+		t.Fatalf("automation rollup identity/presentation = %+v", rollup)
 	}
-	byTitle := map[string]dservice.Notification{}
-	for _, n := range got {
-		byTitle[n.Title] = n
+	for _, part := range []string{"1 failed", "Nightly failed — the agent died", "Cleanup finished"} {
+		if !strings.Contains(rollup.Body, part) {
+			t.Fatalf("automation rollup body missing %q: %+v", part, rollup)
+		}
 	}
-	finished, failed := byTitle["Automation finished"], byTitle["Automation failed"]
-	if finished.Category != dservice.CategoryAutomation || finished.Urgency != dservice.UrgencyNormal {
-		t.Fatalf("completed = %+v", finished)
+	for _, n := range s.take() {
+		if n.Key != "automation" {
+			t.Fatalf("automation burst used multiple logical keys: %+v", s.take())
+		}
 	}
-	if failed.Category != dservice.CategoryAutomation || failed.Urgency != dservice.UrgencyNormal {
-		t.Fatalf("a failing schedule must not stack sticky notifications: %+v", failed)
+}
+
+func TestAutomationRollupReportsEarlierRunsBeyondTheVisibleList(t *testing.T) {
+	app, s := setup(t, true)
+	for _, name := range []string{"One", "Two", "Three", "Four"} {
+		app.AutomationRan(name, enum.RunCompleted, "")
+	}
+	rollup := waitForMatch(t, s, func(n dservice.Notification) bool {
+		return n.Category == dservice.CategoryAutomation && strings.Contains(n.Body, "4 automation runs since startup")
+	})
+	for _, part := range []string{"Four finished", "Three finished", "Two finished", "+1 earlier runs"} {
+		if !strings.Contains(rollup.Body, part) {
+			t.Fatalf("automation rollup body missing %q: %+v", part, rollup)
+		}
+	}
+	if strings.Contains(rollup.Body, "One finished") {
+		t.Fatalf("oldest automation should be bounded out of the visible list: %+v", rollup)
+	}
+}
+
+func TestGateRejectedRoutineEventsAreNotCounted(t *testing.T) {
+	enabled := false
+	s := newFakeSender()
+	rooms := &fakeRooms{titles: map[string]string{"c_1": "Refactor the hub", "c_2": "Other room"}}
+	app := New(s, func() bool { return enabled }, rooms, "NusaShell", nil)
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
+	assertSilent(t, s)
+	enabled = true
+	app.TurnFinished("c_2", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
+	got := waitFor(t, s, 1)
+	if got[0].Title != "Reply ready" || strings.Contains(got[0].Body, "since startup") {
+		t.Fatalf("gate-rejected event leaked into the rollup count: %+v", got[0])
 	}
 }
 
@@ -367,13 +472,30 @@ func TestUpdateAvailableNotifies(t *testing.T) {
 	}
 }
 
+func TestUpdateNotificationsUseOneLogicalItemWithTheLatestVersion(t *testing.T) {
+	app, s := setup(t, true)
+	app.UpdateAvailable("1.2.3")
+	app.UpdateAvailable("1.2.4")
+	latest := waitForMatch(t, s, func(n dservice.Notification) bool {
+		return n.Category == dservice.CategoryUpdate && strings.Contains(n.Body, "1.2.4")
+	})
+	if latest.Key != "update" {
+		t.Fatalf("update key = %q", latest.Key)
+	}
+	for _, n := range s.take() {
+		if n.Key != "update" {
+			t.Fatalf("update notifications used multiple logical keys: %+v", s.take())
+		}
+	}
+}
+
 func TestRoomTitleFailureKeepsRoutineIdentity(t *testing.T) {
 	s := newFakeSender()
 	rooms := &fakeRooms{titles: map[string]string{}}
 	app := New(s, func() bool { return true }, rooms, "NusaShell", nil)
 	app.TurnFinished("missing", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	got := waitFor(t, s, 1)
-	if got[0].Body != "Untitled thread" || got[0].Key != "reply-ready:missing" {
+	if got[0].Body != "Untitled thread" || got[0].Key != "reply-ready" {
 		t.Fatalf("fallback changed identity or title: %+v", got[0])
 	}
 }
@@ -407,8 +529,11 @@ func TestRoutineSuccessorSupersedesOnlyPendingRevision(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	close(release)
 	got := waitFor(t, s, 2)
-	if len(got) != 2 || got[0].Body != "first" || got[1].Body != "successor" {
+	if len(got) != 2 || got[0].Body != "first" || !strings.Contains(got[1].Body, "successor ×3") {
 		t.Fatalf("in-flight/pending routine order = %+v", got)
+	}
+	if !strings.Contains(got[1].Body, "3 replies across 1 room since startup") {
+		t.Fatalf("superseded replies were not represented in the rollup: %+v", got[1])
 	}
 	time.Sleep(30 * time.Millisecond)
 	if len(s.take()) != 2 || rooms.lookedUp() != 2 {
@@ -423,12 +548,12 @@ func TestRoutineSuccessorSupersedesOnlyPendingRevision(t *testing.T) {
 	}
 }
 
-func TestDifferentRoutineRoomsDoNotShareALossyQueue(t *testing.T) {
+func TestDifferentRoutineCategoriesDoNotShareALossyQueue(t *testing.T) {
 	s := newFakeSender()
 	started := make(chan struct{})
 	release := make(chan struct{})
 	s.hook = func(_ context.Context, n dservice.Notification) error {
-		if n.Key == "reply-ready:c_1" {
+		if n.Key == "reply-ready" {
 			close(started)
 			<-release
 		}
@@ -439,12 +564,12 @@ func TestDifferentRoutineRoomsDoNotShareALossyQueue(t *testing.T) {
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
-		t.Fatal("first room did not start")
+		t.Fatal("reply routine did not start")
 	}
-	app.TurnFinished("c_2", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
+	app.AutomationRan("Nightly", enum.RunCompleted, "")
 	got := waitFor(t, s, 2)
-	if len(got) != 2 || got[1].Key != "reply-ready:c_2" {
-		t.Fatalf("second room waited behind first: %+v", got)
+	if len(got) != 2 || got[1].Key != "automation" {
+		t.Fatalf("automation waited behind the reply rollup: %+v", got)
 	}
 	close(release)
 }
@@ -539,5 +664,17 @@ func TestConcurrentRoutineAdmissionKeepsOneInFlightAndOneSuccessor(t *testing.T)
 	}
 	if maxActive.Load() != 1 {
 		t.Fatalf("max concurrent routine sends = %d, want 1", maxActive.Load())
+	}
+}
+
+func TestContactRequestNotification(t *testing.T) {
+	app, s := setup(t, true)
+	app.ContactRequest("whatsapp", "Budi")
+	n := waitForMatch(t, s, func(n dservice.Notification) bool { return n.Category == dservice.CategoryContactRequest })
+	if n.Title != "NusaShell" || n.Body != "Budi on WhatsApp wants to talk to you — add them in Contacts." || n.Urgency != dservice.UrgencyNormal {
+		t.Fatalf("notification = %+v", n)
+	}
+	if n.Category.Replaceable() || !strings.HasPrefix(n.Key, "contact-request:") {
+		t.Fatalf("category/key = %v %q", n.Category.Replaceable(), n.Key)
 	}
 }

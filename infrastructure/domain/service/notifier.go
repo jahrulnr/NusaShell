@@ -16,18 +16,20 @@ const (
 )
 
 // NotificationCategory classifies the source event, independently of its
-// presentation. Only routine replies may replace an earlier desktop item.
+// presentation. Routine categories may replace an earlier desktop item;
+// protected categories always stand alone.
 type NotificationCategory string
 
 const (
-	CategoryReplyReady NotificationCategory = "reply_ready"
-	CategoryApproval   NotificationCategory = "approval"
-	CategoryTurnFailed NotificationCategory = "turn_failed"
-	CategoryAutomation NotificationCategory = "automation"
-	CategoryUpdate     NotificationCategory = "update"
-	CategoryBossReport NotificationCategory = "boss_report"
-	CategoryBossUrgent NotificationCategory = "boss_urgent"
-	CategoryTest       NotificationCategory = "test"
+	CategoryReplyReady     NotificationCategory = "reply_ready"
+	CategoryApproval       NotificationCategory = "approval"
+	CategoryTurnFailed     NotificationCategory = "turn_failed"
+	CategoryAutomation     NotificationCategory = "automation"
+	CategoryUpdate         NotificationCategory = "update"
+	CategoryBossReport     NotificationCategory = "boss_report"
+	CategoryBossUrgent     NotificationCategory = "boss_urgent"
+	CategoryContactRequest NotificationCategory = "contact_request"
+	CategoryTest           NotificationCategory = "test"
 )
 
 // ErrInvalidNotification reports an unknown category or an identity that
@@ -52,16 +54,28 @@ type Notification struct {
 func (n Notification) Validate() error {
 	switch n.Category {
 	case CategoryReplyReady, CategoryApproval, CategoryTurnFailed, CategoryAutomation,
-		CategoryUpdate, CategoryBossReport, CategoryBossUrgent, CategoryTest:
+		CategoryUpdate, CategoryBossReport, CategoryBossUrgent, CategoryContactRequest, CategoryTest:
 	default:
 		return ErrInvalidNotification
 	}
 	if strings.TrimSpace(n.Key) == "" {
 		return ErrInvalidNotification
 	}
-	if n.Category == CategoryReplyReady {
-		const prefix = "reply-ready:"
-		if !strings.HasPrefix(n.Key, prefix) || strings.TrimSpace(strings.TrimPrefix(n.Key, prefix)) == "" {
+	switch n.Category {
+	case CategoryReplyReady:
+		if n.Key != "reply-ready" {
+			return ErrInvalidNotification
+		}
+	case CategoryAutomation:
+		if n.Key != "automation" {
+			return ErrInvalidNotification
+		}
+	case CategoryUpdate:
+		if n.Key != "update" {
+			return ErrInvalidNotification
+		}
+	case CategoryBossReport:
+		if n.Key != "boss-report" {
 			return ErrInvalidNotification
 		}
 	}
@@ -71,7 +85,12 @@ func (n Notification) Validate() error {
 // Replaceable reports whether this category participates in routine desktop
 // replacement. Platform support is decided by the adapter.
 func (c NotificationCategory) Replaceable() bool {
-	return c == CategoryReplyReady
+	switch c {
+	case CategoryReplyReady, CategoryAutomation, CategoryUpdate, CategoryBossReport:
+		return true
+	default:
+		return false
+	}
 }
 
 // Protected reports whether application policy must preserve this delivery

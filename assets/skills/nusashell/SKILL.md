@@ -77,7 +77,7 @@ printf '%s' "$TOKEN" | nusashell channel telegram set --token-stdin
 nusashell channel whatsapp send --to 6281234567890 --text "Meeting at 9"
 ```
 
-WhatsApp connects by pairing a device from `Settings → Channels`; Telegram needs a BotFather token and an allowlist. The allowlist is part of the security boundary: do not widen it unless the owner asked. A chat message becomes a turn in the linked thread; the thread's final reply returns to the chat, while the web keeps the full stream. Keep replies to channels light: short paragraphs and simple bullets, not wide tables or deeply nested lists. `send` can deliver text, media, reactions, locations, contacts, events, and polls outside a turn. WhatsApp `ownerNumber` is the phone number the owner sends from, in international digits with country code (8-15 digits, no leading zero); it is not the paired account's number when those differ, and self-chat is not owner recognition.
+WhatsApp connects by pairing a device from `Settings → Channels`; Telegram needs a BotFather token. Who may write in is `nusashell contacts` (Settings → Contacts): a contact holds a person's addresses on each channel and a policy, a group record lets the assistant answer in that group, and each channel has a rule for strangers. Contacts are part of the security boundary: do not add one, raise a policy, add a group, or loosen a rule unless the owner asked. A chat message becomes a turn in the linked thread; the thread's final reply returns to the chat, while the web keeps the full stream. Keep replies to channels light: short paragraphs and simple bullets, not wide tables or deeply nested lists. `send` can deliver text, media, reactions, locations, contacts, events, and polls outside a turn. The owner is the contact with policy `owner`, holding the addresses the owner writes from; the paired WhatsApp account's own messages are never answered, so self-chat is not owner recognition.
 
 ## Automations
 
@@ -127,9 +127,9 @@ Common sections: `conversation.mailbox_cap`, `conversation.max_turn_steps`, `con
 - WebUI unreachable: `nusashell serve status`, then the service log (`journalctl --user -u nusashell.service -n 60 --no-pager` on Linux). Check the port and `server.bind`.
 - Provider auth or "unknown model": verify the key reference, endpoint, and exact model id.
 - Agent not detected: run its command as the NusaShell user; a service may have a different `PATH`.
-- Channel silent: check `nusashell channel list`, the allowlist, and whether the sender is blocked.
+- Channel silent: check `nusashell channel list`, then `nusashell contacts requests` (a sender or group turned away waits there) and the sender's contact policy.
 - Automation did not run: check `enabled`, next run time, time zone, and that the server was running.
 
 ## Safety
 
-Ask before deleting a provider, agent, automation, project, or thread, and before changing an allowlist or exposing the listener beyond loopback. Prefer reversible changes. Read `README.md`, `docs/cli-guide.md`, and `docs/tutorials/` in the NusaShell repository when they are available; the running binary is the final authority.
+Ask before deleting a provider, agent, automation, project, or thread, and before changing contacts, groups, or stranger rules or exposing the listener beyond loopback. Prefer reversible changes. Read `README.md`, `docs/cli-guide.md`, and `docs/tutorials/` in the NusaShell repository when they are available; the running binary is the final authority.

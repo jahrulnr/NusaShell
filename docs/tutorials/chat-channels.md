@@ -23,7 +23,7 @@ The browser keeps the full conversation stream. WhatsApp and Telegram receive th
 
 ## Keep a channel read-only
 
-Open **Settings → Channels**, and in the WhatsApp section turn on **Read-only archive**. Every inbound message is still kept for search, but none becomes a turn: no replies, no slash commands, no poll votes, and no approval requests. The allowlist, the group policy, and your own number do not open it.
+Open **Settings → Channels**, and in the WhatsApp section turn on **Read-only archive**. Every inbound message is still kept for search, but none becomes a turn: no replies, no slash commands, no poll votes, and no approval requests. No contact, group, or policy opens it.
 
 Sending still works. `nusashell channel whatsapp send` and automation results reach their chats as before; only inbound routing stops. Turning the switch off answers new messages again. Messages that arrived while it was on are not answered later, but they stay in the archive.
 
@@ -46,6 +46,6 @@ Try asking *what chats came in today*, or *what has the family group been talkin
 - Check its status in **Settings → Channels**.
 - For WhatsApp, keep the linked phone available during initial pairing and reconnect if the session expires.
 - For Telegram, verify the bot token and that the bot has been started in the target direct chat or added to the group.
-- If a sender cannot reach NusaShell, review the channel allowlist and blocked sender list.
+- If a sender cannot reach NusaShell, open **Settings → Contacts**: someone turned away waits under *Waiting to be let in*, and a group the assistant should answer in needs a group record — yours included.
 
 Next: [schedule an automation](automations.md) or [inspect a conversation in the browser](browser.md).

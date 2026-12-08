@@ -463,3 +463,174 @@ func TestDeleteAllFailureKeepsArtifacts(t *testing.T) {
 	}
 	waitWorkers(t, app, 0)
 }
+
+// DeleteReport on an idle room removes the room and reports what went:
+// the message count, the room's pick and its screenshot upload, and its
+// recording — while an unrelated upload, another room's pick, and another
+// room's recording all survive.
+func TestDeleteReportCleansRoomArtifacts(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "r1", "gw1", "m1", "hi", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	uploads, err := repoupload.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.uploads = uploads
+	shotID, _, err := uploads.Save(ctx, "shot.png", "image/png", []byte("png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherShotID, _, err := uploads.Save(ctx, "other.png", "image/png", []byte("png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	strayID, _, err := uploads.Save(ctx, "stray.txt", "text/plain", []byte("draft"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	picks, err := repopick.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.picks = picks
+	mine, err := picks.Save(ctx, valueobject.Pick{ConversationID: "r1", Marker: 1, Upload: shotID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, err := picks.Save(ctx, valueobject.Pick{ConversationID: "r2", Marker: 1, Upload: otherShotID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	recs := reporecording.NewStore(t.TempDir(), slog.Default())
+	t.Cleanup(recs.Shutdown)
+	app.UseRecordings(recs)
+	mineRec, err := recs.Start("s1", "r1", "default", "local", func(s string) string { return s })
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherRec, err := recs.Start("s2", "r2", "default", "local", func(s string) string { return s })
+	if err != nil {
+		t.Fatal(err)
+	}
+	mineRecID, otherRecID := mineRec.Meta().ID, otherRec.Meta().ID
+
+	report, err := app.DeleteReport(ctx, "r1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Messages < 2 {
+		t.Fatalf("messages = %d, want the room's stored count", report.Messages)
+	}
+	if report.Files.Picks != 1 || report.Files.Uploads != 1 || report.Files.Recordings != 1 {
+		t.Fatalf("files = %+v", report.Files)
+	}
+	if _, err := app.deps.Convs.Load(ctx, "r1"); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("room must be gone: %v", err)
+	}
+	// The pick's screenshot went; the stray upload and the other room's
+	// pick screenshot stayed — ordinary uploads are not room-scoped.
+	if _, _, err := uploads.Read(ctx, shotID); err == nil {
+		t.Fatal("the deleted pick's upload must be gone")
+	}
+	for _, id := range []string{strayID, otherShotID} {
+		if _, _, err := uploads.Read(ctx, id); err != nil {
+			t.Fatalf("upload %s must stay: %v", id, err)
+		}
+	}
+	if _, err := picks.Get(ctx, mine.ID); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("the room's pick must be gone: %v", err)
+	}
+	if _, err := picks.Get(ctx, theirs.ID); err != nil {
+		t.Fatalf("the other room's pick must stay: %v", err)
+	}
+	if _, err := recs.Get(mineRecID); err == nil {
+		t.Fatal("the room's recording must be gone")
+	}
+	if _, err := recs.Get(otherRecID); err != nil {
+		t.Fatalf("the other room's recording must stay: %v", err)
+	}
+	waitWorkers(t, app, 0)
+}
+
+// requireIdle is the atomic guard, not a precheck: a room with a running
+// turn and a queued message refuses the idle delete with 409 and stays
+// whole; the same room deletes once it goes quiet.
+func TestDeleteReportIdleRefusesBusyRoom(t *testing.T) {
+	release := make(chan struct{})
+	var gate atomic.Bool
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
+	app, _ := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if gate.Load() {
+			enteredOnce.Do(func() { close(entered) })
+			<-release
+		}
+		okHandler(w, r)
+	})
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "r1", "gw1", "m1", "first", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	gate.Store(true)
+	running := make(chan error, 1)
+	go func() {
+		_, err := app.Send(ctx, "r1", "gw1", "m1", "hold", nil, appjob.SendOptions{}, nil)
+		running <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("send did not reach the upstream")
+	}
+	queued := make(chan error, 1)
+	go func() {
+		_, err := app.Send(ctx, "r1", "gw1", "m1", "wait", nil, appjob.SendOptions{}, nil)
+		queued <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		app.mu.Lock()
+		w := app.workers["r1"]
+		depth := 0
+		if w != nil {
+			depth = w.Depth()
+		}
+		app.mu.Unlock()
+		if depth > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("second send never queued")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if _, err := app.DeleteReport(ctx, "r1", true); apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("idle delete on a busy room = %v, want 409", err)
+	}
+	if _, err := app.deps.Convs.Load(ctx, "r1"); err != nil {
+		t.Fatalf("the refused delete must leave the room: %v", err)
+	}
+
+	close(release)
+	for _, ch := range []chan error{running, queued} {
+		select {
+		case err := <-ch:
+			if err != nil {
+				t.Fatalf("send after release: %v", err)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatal("send did not finish after release")
+		}
+	}
+	if _, err := app.DeleteReport(ctx, "r1", true); err != nil {
+		t.Fatalf("idle delete once quiet: %v", err)
+	}
+	waitWorkers(t, app, 0)
+}

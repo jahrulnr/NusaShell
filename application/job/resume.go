@@ -2,10 +2,13 @@ package job
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -19,7 +22,8 @@ import (
 //
 // ProviderID/ModelID/Opts are the same per-turn overrides Send takes — ""
 // keeps the room's stored binding, and a successful resume re-binds
-// them. Opts.Environment and Opts.Steering are send-only.
+// them. Opts.Environment is send-only; Opts.Steering binds the mailbox the
+// transport names, exactly as it does for a send.
 type Resume struct {
 	Base
 	Deps       Deps
@@ -34,24 +38,33 @@ type Resume struct {
 	fact   *turnFact
 }
 
+// mailbox is the turn's input mailbox — the caller-supplied
+// Opts.Steering when bound, else the job's internal one.
+func (j *Resume) mailbox() *SteeringInput {
+	if j.Opts.Steering != nil {
+		return j.Opts.Steering
+	}
+	return &j.steers
+}
+
 // Steer buffers user input for the resumed turn — same contract as
 // Send.Steer.
-func (j *Resume) Steer(text string) bool { return j.steers.push(text) }
+func (j *Resume) Steer(text string) bool { return j.mailbox().push(text) }
 
 func (j *Resume) SteerInput(in valueobject.UserInput, record *entity.Message) (any, error) {
-	return j.steers.SubmitBefore(in, j.Deps.Config.MailboxCap, record)
+	return j.mailbox().SubmitBefore(in, j.Deps.Config.MailboxCap, record)
 }
 
 // RecallInput withdraws the pending input submitted under inputID.
-func (j *Resume) RecallInput(inputID string) bool { return j.steers.RecallID(inputID) }
+func (j *Resume) RecallInput(inputID string) bool { return j.mailbox().RecallID(inputID) }
 
 // SteerInputAvailable reports whether the mailbox is open and has room right now.
 func (j *Resume) SteerInputAvailable() (open, available bool) {
-	return j.steers.available(j.Deps.Config.MailboxCap)
+	return j.mailbox().available(j.Deps.Config.MailboxCap)
 }
 
 // RecallSteer withdraws the newest un-fired steering input.
-func (j *Resume) RecallSteer() (string, bool) { return j.steers.popLast() }
+func (j *Resume) RecallSteer() (string, bool) { return j.mailbox().popLast() }
 
 // IsPreempt marks resume as a control job — it cuts the queue and
 // interrupts whatever is running.
@@ -65,7 +78,7 @@ func (*Resume) IsTurn() bool { return true }
 func (j *Resume) Execute(execCtx context.Context) (err error) {
 	defer j.finish(&err)
 	defer func() {
-		j.Deps.rescueSteers(j.ConvID(), &j.steers, j.Opts.Origin, j.exec != nil && j.exec.followUpRelay())
+		j.Deps.rescueSteers(j.ConvID(), j.mailbox(), j.Opts.Origin, j.exec != nil && j.exec.followUpRelay())
 	}()
 	ctx := j.Cancellable(execCtx, j.Ctx)
 	d := j.Deps
@@ -117,8 +130,54 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
-		if _, err := d.applyProject(ctx, conv); err != nil {
+		if conv.Runtime() == enum.RuntimeHarness && j.Opts.Workspace != "" {
+			if driver.Workspace() == nil {
+				return apperror.New(500, "environment workspace unavailable", nil)
+			}
+			root, err := driver.Workspace().CheckRoot(j.Opts.Workspace)
+			if err != nil {
+				return apperror.New(400, "invalid conversation workspace", err)
+			}
+			conv.SetWorkspace(root)
+		}
+		extra, err := d.applyProject(ctx, conv)
+		if err != nil {
 			return err
+		}
+		ctx = dservice.WithExtraFolders(ctx, extra)
+		// A resume re-runs the authority of the last real user line: a
+		// channel-carried one re-resolves its asserted sender and spends
+		// quota again before dispatch, so a contact restricted since never
+		// regains the owner's reach through pending tool calls. System,
+		// relay, and event lines are skipped — they carry no sender.
+		// A steer joins an existing turn, so its author must not replace the
+		// actor that started the turn. Automatic and explicit retries both
+		// recheck the original sender, even after a fold sealed that input.
+		retrySource := func(messages []entity.Message) (valueobject.ChatSource, bool) {
+			for _, m := range slices.Backward(messages) {
+				if m.Role() == enum.RoleUser && !m.Steer() && (m.UserType().OwnerInput() || m.Chat().Set()) {
+					return m.Chat(), true
+				}
+			}
+			return valueobject.ChatSource{}, false
+		}
+		source, found := retrySource(conv.Messages())
+		if !found {
+			history, err := d.Convs.LoadAt(ctx, convID, 0, 0)
+			if err != nil {
+				return err
+			}
+			source, _ = retrySource(history)
+		}
+		if source.Set() {
+			bound, adm, berr := d.bindContactAccess(ctx, conv, driver, source, extra)
+			if berr != nil {
+				return berr
+			}
+			ctx = bound
+			if err := d.Contacts.ClaimTurn(ctx, source, adm); err != nil {
+				return err
+			}
 		}
 		ex, err := executorFor(conv.Runtime())
 		if err != nil {

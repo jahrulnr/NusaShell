@@ -2,12 +2,31 @@ package appconversation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
+
+// DeleteFileReport counts the room-scoped artifacts a delete removed:
+// the screenshots picks pointed at, the pick records themselves, and
+// the room's browser recordings. Ordinary uploads are owner-scoped and
+// are never counted here — drafts and other rooms may still reference
+// them.
+type DeleteFileReport struct {
+	Uploads    int
+	Picks      int
+	Recordings int
+}
+
+// DeleteReport is what one room delete removed: the message count read
+// before the room went, and the room-scoped artifacts cleaned after it.
+type DeleteReport struct {
+	Messages int
+	Files    DeleteFileReport
+}
 
 // Delete removes the conversation and everything it stored — meta, the
 // live tail, every sealed segment, and conversation-owned tool output.
@@ -20,11 +39,28 @@ import (
 // The repository delete runs under a background context: a caller who
 // abandons Delete mid-flight must not half-delete a room.
 func (app *ConversationApp) Delete(ctx context.Context, convID string) error {
+	_, err := app.DeleteReport(ctx, convID, false)
+	return err
+}
+
+// DeleteReport is Delete with a report and an admission choice.
+// requireIdle posts through the guarded idle path: the room's worker must
+// have no running or queued work at the enqueue itself, and a busy room
+// is refused with 409 instead of being preempted. The message count is
+// read before the delete is posted; an Info failure does not stop the
+// delete — the job produces the authoritative error for a room already
+// gone. Artifact cleanup after the room is gone is best-effort: a
+// failure there never turns a completed delete into an error.
+func (app *ConversationApp) DeleteReport(ctx context.Context, convID string, requireIdle bool) (report DeleteReport, err error) {
 	// A lead's sidekick works for that lead alone, so it goes first: when
 	// this delete later fails or is canceled, the lead can open a fresh
 	// sidekick; the reverse order would leave a hidden room no surface names.
 	if err := app.ResetSidekick(context.WithoutCancel(ctx), convID); err != nil {
-		return err
+		return report, err
+	}
+	deps := app.depsSnapshot()
+	if info, ierr := deps.Convs.Info(ctx, convID); ierr == nil {
+		report.Messages = info.MessageCount
 	}
 	app.forgetCompletions(convID)
 	app.mu.Lock()
@@ -33,11 +69,17 @@ func (app *ConversationApp) Delete(ctx context.Context, convID string) error {
 	res := make(chan error, 1)
 	j := &appjob.Delete{}
 	j.Result = res
-	app.post(convID, j)
+	post := app.post
+	if requireIdle {
+		post = app.postIdle
+	}
+	if _, perr := post(convID, j); errors.Is(perr, errRoomBusy) {
+		return report, apperror.New(409, "conversation is busy", perr)
+	}
 	select {
 	case err := <-res:
 		if err != nil {
-			return err
+			return report, err
 		}
 		// The job's reply outruns the retirement it triggers: finish
 		// answers before the worker's loop exits, so a post landing in
@@ -48,7 +90,7 @@ func (app *ConversationApp) Delete(ctx context.Context, convID string) error {
 			select {
 			case <-w.Done():
 			case <-ctx.Done():
-				return apperror.New(408, "delete request canceled", ctx.Err())
+				return report, apperror.New(408, "delete request canceled", ctx.Err())
 			}
 		}
 		// The thread's view goes with it; a stale one only wastes a row.
@@ -63,9 +105,38 @@ func (app *ConversationApp) Delete(ctx context.Context, convID string) error {
 		if descriptions != nil {
 			_ = descriptions.Purge(convID)
 		}
-		return nil
+		// Room-scoped artifacts leave with the room: the picks its pages
+		// made — each naming the screenshot upload it points at — and its
+		// browser recordings. Both cleanups run detached like the view
+		// cleanup above: the room is already gone, so an abandoned caller
+		// must not leave its artifacts behind.
+		app.mu.Lock()
+		picks, recordings, uploads := app.picks, app.recordings, app.uploads
+		app.mu.Unlock()
+		clean := context.WithoutCancel(ctx)
+		if picks != nil {
+			if removed, perr := picks.DeleteConversation(clean, convID); perr == nil {
+				report.Files.Picks = len(removed)
+				if uploads != nil {
+					for _, p := range removed {
+						if p.Upload == "" {
+							continue
+						}
+						if uerr := uploads.Delete(clean, p.Upload); uerr == nil {
+							report.Files.Uploads++
+						}
+					}
+				}
+			}
+		}
+		if recordings != nil {
+			if n, perr := recordings.DeleteConversation(clean, convID); perr == nil {
+				report.Files.Recordings = n
+			}
+		}
+		return report, nil
 	case <-ctx.Done():
-		return apperror.New(408, "delete request canceled", ctx.Err())
+		return report, apperror.New(408, "delete request canceled", ctx.Err())
 	}
 }
 

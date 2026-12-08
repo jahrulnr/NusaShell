@@ -12,6 +12,7 @@ import (
 
 	appagent "github.com/jahrulnr/nusashell/application/agent"
 	appauth "github.com/jahrulnr/nusashell/application/auth"
+	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appfusion "github.com/jahrulnr/nusashell/application/fusion"
 	appjob "github.com/jahrulnr/nusashell/application/job"
@@ -34,6 +35,7 @@ import (
 	repoboard "github.com/jahrulnr/nusashell/infrastructure/repository/board"
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
+	repocontact "github.com/jahrulnr/nusashell/infrastructure/repository/contact"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 	repofusion "github.com/jahrulnr/nusashell/infrastructure/repository/fusion"
@@ -96,6 +98,7 @@ import (
 // come from admin.LoadBoot.
 type engine struct {
 	conversations *appconversation.ConversationApp
+	contacts      *appcontact.App
 	// profile is the owner's user.md and soul.md.
 	profile      *appprofile.App
 	convs        drepo.Conversation
@@ -568,6 +571,10 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	projectRepo := repoproject.New(db)
 	personaRepo := repopersona.New(db)
 	fusionRepo := repofusion.New(db)
+	// Contacts resolve and quota channel turns inside the conversation app;
+	// serve reuses the same instance for admission and the owner API.
+	contactRepo := repocontact.New(db)
+	contacts := appcontact.New(contactRepo, contactRepo, slog.Default())
 	conversations := appconversation.New(convs, providers, environments, cfg, repoconfig.NewLocal(), configPath, terminals, summaryTool,
 		appconversation.WithAgents(agentRepo, agentRepo, agentRuntime),
 		appconversation.WithNetworkProbe(servicenetwork.NewProbe()),
@@ -578,7 +585,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithToolOutputs(toolOutputs),
 		appconversation.WithChannelLinks(repochannel.New(db)),
 		appconversation.WithUploads(uploads, picks),
-		appconversation.WithInputs(repoinputqueue.New(db)))
+		appconversation.WithInputs(repoinputqueue.New(db)),
+		appconversation.WithContacts(contacts))
 	conversations.UseMediaDescriptions(descriptions)
 	// Accepts re-check the catalog budget in every mode: pending proposals
 	// stay decidable after the loop is switched off.
@@ -588,6 +596,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	terminals.OnExit(conversations.OnCompletion)
 	return &engine{
 		conversations: conversations,
+		contacts:      contacts,
 		profile:       appprofile.New(profiles, profiles.Dir()),
 		convs:         convs,
 		projects:      appproject.New(projectRepo, workspaceStore, conversations),

@@ -165,3 +165,109 @@ func TestCompactionRetriesASmallerHandoffOn413(t *testing.T) {
 		t.Fatalf("the refused handoff must be retried: %+v", conv.Messages())
 	}
 }
+
+// compactSpySvc records what the handoff request's replay carried, then
+// answers with a plain-text checkpoint.
+type compactSpySvc struct {
+	memoryTool bool
+	ordinary   bool
+}
+
+func (s *compactSpySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+	for _, m := range conv.ModelReplay() {
+		if strings.Contains(m.Content(), "ORDINARY-TEXT-SENTINEL") {
+			s.ordinary = true
+		}
+		for _, tc := range m.ToolCalls() {
+			if tc.Name() == "memory_search" || strings.Contains(tc.Output(), "SENTINEL-MEM-OUT") {
+				s.memoryTool = true
+			}
+		}
+	}
+	m, _ := entity.NewMessage(enum.RoleAssistant, "CHECKPOINT")
+	m.SetFinishReason(enum.FinishReasonStop)
+	conv.Append(m)
+	return nil
+}
+
+// The compaction handoff is a second provider request: under a scoped
+// contact context its replay view drops owner-memory tool records exactly
+// like the turn's own replay, while ordinary text still reaches it — and
+// the sealed history keeps the memory result for the owner.
+func TestContactCompactionOmitsOwnerMemoryToolOutput(t *testing.T) {
+	d := Deps{
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{CompactKeepTail: 2},
+	}
+	conv := seedRoom(t, d.Convs, "room", "go")
+	appendBoth := func(m entity.Message) {
+		t.Helper()
+		conv.Append(m)
+		if _, err := d.Convs.AppendMessage(t.Context(), conv.ID(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mem, err := entity.NewMessage(enum.RoleAssistant, "recalled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := entity.NewToolCall("call_mem", "memory_search", `{"q":"x"}`, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.SetStoredOutput("SENTINEL-MEM-OUT", "1ms")
+	if err := mem.AddToolCall(call); err != nil {
+		t.Fatal(err)
+	}
+	appendBoth(mem)
+	plain, err := entity.NewMessage(enum.RoleAssistant, "ORDINARY-TEXT-SENTINEL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain.SetFinishReason(enum.FinishReasonStop)
+	appendBoth(plain)
+	for _, txt := range []string{"t1", "t2", "t3"} {
+		m, err := entity.NewMessage(enum.RoleUser, txt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		appendBoth(m)
+	}
+	prov, err := aggregate.NewProvider("gw1", "stub", "http://unused", enum.StyleCompletion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := entity.NewModel("m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &compactSpySvc{}
+	ctx := dservice.WithContactAccess(t.Context(), valueobject.AccessRules{})
+	if err := d.compact(ctx, conv.ID(), conv, &prov, model, svc, 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	if svc.memoryTool {
+		t.Fatal("the handoff replay carried the owner-memory tool record")
+	}
+	if !svc.ordinary {
+		t.Fatal("the handoff replay lost ordinary text")
+	}
+	// The sealed era still holds the memory result — the filter scopes
+	// the view, never the store.
+	all, err := d.Convs.LoadAt(t.Context(), conv.ID(), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range all {
+		for _, tc := range m.ToolCalls() {
+			if tc.Name() == "memory_search" && strings.Contains(tc.Output(), "SENTINEL-MEM-OUT") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the sealed history lost the memory tool result")
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +37,6 @@ const (
 	maxReplyRunes = 30000
 	maxMessageAge = 2 * time.Hour
 	typingEvery   = 8 * time.Second
-	blockedLimit  = 12
 )
 
 // Channel is the WhatsApp adapter.
@@ -59,7 +59,6 @@ type Channel struct {
 	qr         string
 	connecting bool
 	stopQR     context.CancelFunc
-	blocked    []dservice.BlockedSender
 	updated    time.Time
 	life       context.Context
 	groupNames map[string]string
@@ -316,8 +315,7 @@ func (c *Channel) Status() dservice.ChannelStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	st := dservice.ChannelStatus{Name: name, Label: "WhatsApp", Enabled: c.cfg.Enabled, IngestOnly: c.cfg.IngestOnly, State: c.state, Detail: c.detail,
-		Connected: c.state == "connected", HasQR: c.qr != "",
-		Blocked: append([]dservice.BlockedSender{}, c.blocked...), UpdatedAt: c.updated}
+		Connected: c.state == "connected", HasQR: c.qr != "", UpdatedAt: c.updated}
 	if c.client != nil && c.client.Store.ID != nil {
 		st.Account = "+" + c.client.Store.ID.User
 	}
@@ -445,9 +443,11 @@ func (c *Channel) handleMessage(evt *events.Message) {
 	if !info.Timestamp.IsZero() && time.Since(info.Timestamp) > maxMessageAge {
 		return
 	}
-	senders := c.aliases(ctx, info.Sender, info.SenderAlt)
-	if !cfg.allows(senders, c.aliases(ctx, info.Chat)) {
-		c.recordBlocked(info)
+	// Contacts decide who may talk to the device; ask before any media is
+	// downloaded for a sender who may be turned away.
+	senders := c.identities(ctx, info.Sender, info.SenderAlt)
+	if !handler.Admit(ctx, dservice.AdmitQuery{Channel: name, Sender: senders, ChatID: info.Chat.ToNonAD().String(),
+		Group: info.IsGroup, SenderName: strings.TrimSpace(info.PushName)}) {
 		return
 	}
 	text = c.stripOwnMentions(text)
@@ -519,36 +519,51 @@ func (c *Channel) handleMessage(evt *events.Message) {
 	}
 	handler.HandleInbound(ctx, dservice.InboundMessage{
 		Chat: chat, MessageID: chatJID + ":" + info.ID,
-		SenderID: info.Sender.ToNonAD().String(), SenderName: sender, ChatName: chatName, FromOwner: cfg.owns(senders),
+		SenderID: info.Sender.ToNonAD().String(), SenderName: sender, ChatName: chatName, Sender: senders,
 		Text: text, Quote: quoteOf(m), Group: info.IsGroup, Addressed: addressed, Files: files, Vote: vote, At: info.Timestamp,
 	})
 }
 
-// aliases expands JIDs into every form the allowlist may hold: the JID,
-// its phone-number user part when it has one, and its phone-number/LID
-// counterpart. A raw LID user part is not emitted as a bare number: those
-// digits are opaque, and owner recognition must never treat them as a PN.
-func (c *Channel) aliases(ctx context.Context, jids ...types.JID) []string {
+// identities are the contact identities WhatsApp asserts for a sender:
+// each JID and its phone-number/LID counterpart from the device store,
+// without the device part, user servers only. A phone-number JID comes
+// first, then a hosted one, then the LIDs; bare digits are never emitted,
+// because a LID's digits are not a phone number.
+func (c *Channel) identities(ctx context.Context, jids ...types.JID) []valueobject.ContactIdentity {
 	client := c.clientCopy()
-	var out []string
+	rank := map[string]int{types.DefaultUserServer: 0, types.HostedServer: 1, types.HiddenUserServer: 2, types.HostedLIDServer: 3}
+	var all []types.JID
 	for _, j := range jids {
 		if j.IsEmpty() {
 			continue
 		}
-		out = append(out, j.ToNonAD().String())
-		if j.Server != types.HiddenUserServer {
-			out = append(out, j.User)
-		}
+		all = append(all, j)
 		if client != nil && client.Store != nil && client.Store.LIDs != nil {
 			if alt, err := client.Store.GetAltJID(ctx, j); err == nil && !alt.IsEmpty() {
-				out = append(out, alt.ToNonAD().String())
-				if alt.Server != types.HiddenUserServer {
-					out = append(out, alt.User)
-				}
+				all = append(all, alt)
 			}
 		}
 	}
+	out := []valueobject.ContactIdentity{}
+	for _, j := range all {
+		if _, ok := rank[j.Server]; !ok {
+			continue
+		}
+		id := valueobject.ContactIdentity{Channel: name, ExternalID: j.ToNonAD().String()}
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b valueobject.ContactIdentity) int {
+		return rank[serverOf(a.ExternalID)] - rank[serverOf(b.ExternalID)]
+	})
 	return out
+}
+
+// serverOf is the server part of a JID string.
+func serverOf(jid string) string {
+	_, server, _ := strings.Cut(jid, "@")
+	return server
 }
 
 // ownIDs are the number and LID of the linked account, normalized.
@@ -736,26 +751,6 @@ func (c *Channel) groupName(ctx context.Context, jid types.JID) string {
 	return n
 }
 
-func (c *Channel) recordBlocked(info types.MessageInfo) {
-	entry := dservice.BlockedSender{SenderID: info.Sender.ToNonAD().String(), ChatID: info.Chat.ToNonAD().String(),
-		Name: strings.TrimSpace(info.PushName), Group: info.IsGroup, At: time.Now()}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := c.blocked[:0]
-	for _, b := range c.blocked {
-		if b.SenderID != entry.SenderID || b.ChatID != entry.ChatID {
-			out = append(out, b)
-		}
-	}
-	out = append(out, entry)
-	if len(out) > blockedLimit {
-		out = out[len(out)-blockedLimit:]
-	}
-	c.blocked = out
-	c.updated = time.Now()
-	c.log.Info("ignored a WhatsApp message from a sender not on the allowlist", "sender", entry.SenderID, "chat", entry.ChatID)
-}
-
 func parseJID(chat valueobject.ChatRef) (types.JID, error) {
 	raw := chat.ChatID()
 	if !strings.Contains(raw, "@") {
@@ -825,10 +820,10 @@ type Group struct {
 	JID          string `json:"jid"`
 	Name         string `json:"name"`
 	Participants int    `json:"participants"`
-	Allowed      bool   `json:"allowed"`
 }
 
-// Groups lists the joined groups for the allowlist picker.
+// Groups lists the joined groups, for picking the ones the assistant may
+// answer in (contact groups).
 func (c *Channel) Groups(ctx context.Context) ([]Group, error) {
 	client := c.clientCopy()
 	if client == nil || !client.IsLoggedIn() {
@@ -838,19 +833,13 @@ func (c *Channel) Groups(ctx context.Context) ([]Group, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
-	allowed := map[string]bool{}
-	for _, g := range c.cfg.AllowedGroups {
-		allowed[g] = true
-	}
-	c.mu.Unlock()
 	out := []Group{}
 	for _, g := range list {
 		if g == nil || g.JID.IsEmpty() {
 			continue
 		}
 		jid := g.JID.ToNonAD().String()
-		out = append(out, Group{JID: jid, Name: g.GroupName.Name, Participants: g.ParticipantCount, Allowed: allowed[jid]})
+		out = append(out, Group{JID: jid, Name: g.GroupName.Name, Participants: g.ParticipantCount})
 	}
 	return out, nil
 }

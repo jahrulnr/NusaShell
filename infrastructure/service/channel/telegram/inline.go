@@ -6,6 +6,9 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // inlineTimeout bounds one inline answer: the user is typing.
@@ -14,7 +17,7 @@ const inlineTimeout = 8 * time.Second
 // handleInlineQuery answers one inline query with the rooms and projects
 // the app suggests. The first word filters; tapping a result sends
 // "@handle" followed by the rest of the query as typed. A sender the
-// allowlist turns away gets an empty answer, so their client stops
+// contacts turn away gets an empty answer, so their client stops
 // waiting.
 func (c *Channel) handleInlineQuery(ctx context.Context, q *tgInlineQuery) {
 	c.mu.Lock()
@@ -27,7 +30,8 @@ func (c *Channel) handleInlineQuery(ctx context.Context, q *tgInlineQuery) {
 	ctx, cancel := context.WithTimeout(ctx, inlineTimeout)
 	defer cancel()
 	var results []inlineResult
-	if cfg.Enabled && handler != nil && cfg.allows(strconv.FormatInt(q.From.ID, 10), "") {
+	sender := []valueobject.ContactIdentity{{Channel: name, ExternalID: strconv.FormatInt(q.From.ID, 10)}}
+	if cfg.Enabled && handler != nil && handler.Admit(ctx, dservice.AdmitQuery{Channel: name, Sender: sender, SenderName: displayName(q.From)}) {
 		token, rest := splitInlineQuery(q.Query)
 		for _, m := range handler.Mentions(ctx, token) {
 			results = append(results, inlineResult{Type: "article", ID: m.Kind + ":" + m.ID, Title: m.Token,
