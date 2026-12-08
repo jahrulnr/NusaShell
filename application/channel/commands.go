@@ -17,6 +17,7 @@ const helpText = `NusaShell commands:
 /status — show the thread, its model or agent, and whether it is working
 /stop — stop the running reply
 /approve [id] · /deny [id] — answer the agent's permission requests
+In a group, /new, /stop, /room, /use, /approve, and /deny are owner-only.
 Anything else goes to the thread.`
 
 // parseCommand splits "/cmd@bot arg1 arg2" into its lowercased name and
@@ -33,10 +34,25 @@ func parseCommand(text string) (cmd string, args []string, ok bool) {
 	return cmd, fields[1:], cmd != ""
 }
 
+// groupOwnerCommands are the commands only the owner may run in a group.
+var groupOwnerCommands = map[string]bool{
+	"new": true, "stop": true, "cancel": true, "room": true, "use": true, "approve": true, "deny": true,
+}
+
 // command runs one of this package's commands. It reports false for a
 // command it does not know, which then reaches the room as text — agents
 // have slash commands of their own.
 func (a *App) command(ctx context.Context, in dservice.InboundMessage, convID, cmd string, args []string) bool {
+	// In a group the allowlist admits every member, so commands that change
+	// the room or answer its permissions stay the owner's. A member's attempt
+	// is answered only when it was written to this account; otherwise it is
+	// someone's command for another tool and passes in silence.
+	if in.Group && !in.FromOwner && groupOwnerCommands[cmd] {
+		if in.Addressed {
+			a.reply(ctx, in.Chat, "Only the owner can use /"+cmd+" in a group.")
+		}
+		return true
+	}
 	chat := in.Chat
 	switch cmd {
 	case "help", "start":

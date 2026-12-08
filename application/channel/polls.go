@@ -26,7 +26,7 @@ const (
 type pollWaiter struct {
 	convID string
 	chat   valueobject.ChatRef
-	sender string // who may answer: the sender of the turn's message
+	sender string // who may answer in a direct chat: the sender of the turn's message
 
 	approval    string // the approval request's id, or
 	elicitation string // the elicitation's id, with question
@@ -117,10 +117,16 @@ func (a *App) dropPolls(drop func(*pollWaiter) bool) {
 	}
 }
 
-// vote takes a vote on a poll this app sent. Only the person whose message
-// started the turn answers it; a multi-answer poll settles after a quiet
-// spell.
+// vote takes a vote on a poll this app sent. In a direct chat only the
+// person whose message started the turn answers; in a group only the owner
+// does. A multi-answer poll settles after a quiet spell.
 func (a *App) vote(ctx context.Context, in dservice.InboundMessage) {
+	// A group's members all pass the allowlist; a permission or the owner's
+	// question is answered by the owner alone. Other taps pass in silence,
+	// on a live poll or an ended one.
+	if in.Group && !in.FromOwner {
+		return
+	}
 	key := pollKey(in.Chat.Channel(), in.Vote.PollID)
 	a.mu.Lock()
 	w := a.polls[key]
@@ -129,12 +135,8 @@ func (a *App) vote(ctx context.Context, in dservice.InboundMessage) {
 		a.reply(ctx, in.Chat, "That request has already ended.")
 		return
 	}
-	if in.SenderID != w.sender {
-		// In a group the asker still answers; replying there would only
-		// echo other people's taps.
-		if !in.Group {
-			a.reply(ctx, in.Chat, "Only the person who asked can answer that.")
-		}
+	if !in.Group && in.SenderID != w.sender {
+		a.reply(ctx, in.Chat, "Only the person who asked can answer that.")
 		return
 	}
 	if in.Vote.Selected == nil {

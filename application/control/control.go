@@ -725,6 +725,12 @@ type SpawnInput struct {
 	Model    string `json:"model"`
 	Project  string `json:"project"`
 	Persona  string `json:"persona"`
+	// Effort is the reasoning effort a provider-model spawn starts on.
+	// Internal callers only — never decoded from a tool call.
+	Effort enum.Effort `json:"-"`
+	// Origin overrides the turn's origin kind; empty stays conversation.
+	// Internal callers only.
+	Origin enum.TurnOriginKind `json:"-"`
 }
 
 // Spawn opens a new thread and starts its first turn.
@@ -735,7 +741,11 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 	if text == "" {
 		return nil, apperror.New(400, "prompt is required", nil)
 	}
-	opts := appjob.SendOptions{Title: strings.TrimSpace(in.Title), Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}, Relay: a.relayOrigin(ctx, self)}
+	origin := in.Origin
+	if origin == "" {
+		origin = enum.TurnOriginConversation
+	}
+	opts := appjob.SendOptions{Title: strings.TrimSpace(in.Title), Origin: valueobject.TurnOrigin{Kind: origin}, Relay: a.relayOrigin(ctx, self)}
 	agent, provider, model := in.Agent, in.Provider, in.Model
 	if strings.TrimSpace(in.Persona) != "" {
 		p, err := a.persona(ctx, in.Persona)
@@ -763,6 +773,12 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 	}
 	if agent == "" && (provider == "" || model == "") {
 		return nil, apperror.New(400, "pick an agent, or a provider and a model", nil)
+	}
+	// Effort rides provider-model spawns only; an agent carries its own
+	// among its session options, and a persona's pick is never overridden
+	// by an empty internal field.
+	if agent == "" && in.Effort != "" {
+		opts.Effort = in.Effort
 	}
 	if err := a.offeredModel(ctx, agent, model); err != nil {
 		return nil, err
@@ -894,6 +910,11 @@ func (a *App) start(convID, provider, model, text string, opts appjob.SendOption
 // and a surface draws its header from data. The name is the live one at send
 // time; the id, which is what makes a reply possible, never changes.
 func (a *App) relayOrigin(ctx context.Context, self string) *valueobject.Relay {
+	if self == "" {
+		// An internal spawn (the board's new-agent room) has no calling
+		// thread: no relay head, no provenance record.
+		return nil
+	}
 	info, err := a.rooms.Info(ctx, self)
 	if err != nil {
 		// The sender's record is unreadable; the id still names it, and the

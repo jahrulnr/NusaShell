@@ -200,9 +200,10 @@ rewriting earlier records, and ordering is literal:
 {"type":"message","data":{ …messageRecord… }}
 {"type":"tool_output","callId":"call_…","output":"…","outputLatency":"12ms","attachments":[ … ]}
 {"type":"delivery","messageId":"msg_…","attachments":[ … ],"receipt":"read"}
+{"type":"message_part","messageId":"msg_…","part":{ … }}
 ```
 
-`type` is `"message"`, `"tool_output"`, or `"delivery"`. A `delivery`
+`type` is `"message"`, `"tool_output"`, `"delivery"`, or `"message_part"`. A `delivery`
 line records a reply's trip to a linked chat on the message it carried:
 the files sent with it (kept in the upload store) and the chat's receipt
 (`delivered` or `read`). Delivery patches fold onto their message by
@@ -214,19 +215,22 @@ patch fields (`callId`, raw `output`, `outputLatency`, `attachments`) at the env
 Patches resolve **globally by `callId`** at read time
 (`messagesFromLines` in `conversation.go`), so a patch may target a call
 sealed in an earlier segment — this is why they are append-only records
-rather than in-place edits.
+rather than in-place edits. A `message_part` line folds the same way by
+`messageId` and carries one `part` — an agent's `plan`, `approval`,
+`elicitation`, or `steer` record appended to a message that already landed;
+it moves no message counter.
 
 A `message` line's `data` is a `messageRecord`:
 
 | Field | Notes |
 |---|---|
 | `id`, `role`, `content`, `createdAt` | `role` is `system`/`user`/`developer`/`assistant` |
-| `userType` | `origin` (real user input), `system` (harness-injected), `compaction`, `relay` (another thread's words), or `event` (a system event) |
+| `userType` | `origin` (real user input), `system` (harness-injected), `compaction`, `relay` (another thread's words), `event` (a system event), or `harness` (machine context the harness writes itself — an auto-continue nudge, or the typed `owner_question_resolution` record a settled non-blocking `ask_owner` question injects) |
 | `relay`, `event`, `handoff`, `chat` | provenance records, each its own object and never text inside `content`: who relayed the prompt `{id, label, title}`; the system event `{key, source, severity, title}`; a fusion lead's brief `{kind}` (`first`/`next`/`update`); the linked chat that delivered the line `{channel, sender, owner, quote, lost}`. The head or frame a model reads is rendered from them at request time |
 | `inputId` | on a line a running turn folded mid-turn (a steer): the submitting request id, or the line's own id when it was written at acceptance. Absent on a queued line |
 | `author` | on an assistant reply: `agentId` or `providerId`, plus `modelId` — the runtime that wrote it; absent = not recorded |
 | `finishReason` | `stop`/`tool_calls`/`length`/`content_filter` |
-| `parts` | Ordered assistant text, reasoning, and tool-call positions, and an agent's records: `plan` (its JSON entries, the latest only), `approval` (`{id, callId, title, action, input, options, optionId}`), `elicitation` (`{id, mode, message, url, action}` — never what the owner entered), and `steer` (input the owner sent into the running agent turn, where the agent took it) |
+| `parts` | Ordered assistant text, reasoning, and tool-call positions, and an agent's records: `plan` (its JSON entries, the latest only), `approval` (`{id, callId, title, action, input, options, optionId}`), `elicitation` (`{id, mode, message, url, action, resolvedBy, content?, answerType?, options?, allowCustom?, blocking?}` — the request and its outcome; an `accept` keeps the canonical answer content, and the part's own `toolCallId` ties an `ask_owner` question to its call), and `steer` (input the owner sent into the running agent turn, where the agent took it) |
 | `toolCalls` | each with `id`, `name`, `input`, raw `output`, `outputSet`, `outputLatency`, `outputBudget`, `outputAttachments`, `type` (`origin`/`injection`), `callAt`, `optionalContent` |
 | `attachments` | `uri` + `mediaType`, optional `name` and `sha256` pin — stored references (`file://`, `https://`), materialized by adapters at send time. Owner uploads point into `uploads/` |
 | `references` | the owner's selections in `content`: `{kind, id, label, start, end}`, byte offsets; `kind` is `file`, `folder`, `skill`, `mcp`, `command`, `conversation`, or `project`. Checked against `content` on load; an edit of the text drops them |

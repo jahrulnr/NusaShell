@@ -250,12 +250,28 @@ func (c *Channel) handle(ctx context.Context, m *tgMessage) {
 	if text == "" {
 		text = strings.TrimSpace(m.Caption)
 	}
+	commandForMe := false
 	if group {
+		if fields := strings.Fields(text); len(fields) > 0 && strings.HasPrefix(fields[0], "/") {
+			if at := strings.IndexByte(fields[0], '@'); at >= 0 && at+1 < len(fields[0]) {
+				target := fields[0][at+1:]
+				if me == nil || !strings.EqualFold(target, me.Username) {
+					return // a command explicitly meant for another bot
+				}
+				commandForMe = true
+			}
+		}
+	}
+	addressed := true
+	if group {
+		addressed = cfg.GroupPolicy == "all" || mentionsMe(m, me) || commandForMe
 		switch cfg.GroupPolicy {
 		case "disabled":
 			return
 		case "mention":
-			if !mentionsMe(m, me) && !strings.HasPrefix(text, "/") {
+			// Album items are one logical message: a captionless item cannot
+			// be judged alone before its captioned sibling arrives.
+			if !addressed && !strings.HasPrefix(text, "/") && m.MediaGroupID == "" {
 				return
 			}
 		}
@@ -306,7 +322,7 @@ func (c *Channel) handle(ctx context.Context, m *tgMessage) {
 	in := dservice.InboundMessage{
 		Chat: chat, MessageID: chatID + ":" + strconv.FormatInt(m.MessageID, 10),
 		SenderID: senderID, SenderName: sender, ChatName: chatName, FromOwner: cfg.owns(senderID),
-		Text: text, Quote: quoteOf(m.ReplyToMessage), Group: group, Files: files, At: time.Unix(m.Date, 0),
+		Text: text, Quote: quoteOf(m.ReplyToMessage), Group: group, Addressed: addressed, Files: files, At: time.Unix(m.Date, 0),
 		// A pick from this bot's inline mode: its @tokens name rooms and
 		// projects.
 		Inline: m.ViaBot != nil && me != nil && me.Username != "" && strings.EqualFold(m.ViaBot.Username, me.Username),

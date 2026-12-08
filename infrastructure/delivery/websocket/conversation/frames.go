@@ -157,9 +157,10 @@ type resyncPayload struct {
 	Terminal  *terminalPayload    `json:"terminal,omitempty"`
 	// Parts is the turn's bounded live snapshot — ordered segment-shaped
 	// records a gapped watcher renders while live frames continue to
-	// arrive. Dropped counts the text bytes the document's bound had to
-	// release, so partial recovery is stated honestly. Phase names what
-	// the turn reported doing last.
+	// arrive. Dropped counts the bytes the document's bound had to release
+	// that the record does not hold — content already persisted is in
+	// history, so releasing it is not partial recovery and is not counted.
+	// Phase names what the turn reported doing last.
 	Parts   []*livePart   `json:"parts,omitempty"`
 	Dropped int           `json:"dropped,omitempty"`
 	Phase   *phasePayload `json:"phase,omitempty"`
@@ -458,25 +459,40 @@ type approvalPayload struct {
 	Options []approvalOptionPayload `json:"options"`
 }
 
+// elicitationOptionPayload is one offered answer of a question
+// elicitation.
+type elicitationOptionPayload struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
 // elicitationPayload is a request for input the running agent waits on:
-// a form (schema) or a URL to visit. The owner answers it over HTTP.
+// a form (schema), a URL to visit, or a structured question (answerType,
+// options, allowCustom, blocking). The owner answers it over HTTP.
 type elicitationPayload struct {
-	ID        string          `json:"id"`
-	Mode      string          `json:"mode"`
-	Message   string          `json:"message,omitempty"`
-	Schema    json.RawMessage `json:"schema,omitempty"`
-	URL       string          `json:"url,omitempty"`
-	ExpiresAt *time.Time      `json:"expiresAt,omitempty"`
+	ID          string                     `json:"id"`
+	Mode        string                     `json:"mode"`
+	Message     string                     `json:"message,omitempty"`
+	Schema      json.RawMessage            `json:"schema,omitempty"`
+	URL         string                     `json:"url,omitempty"`
+	AnswerType  string                     `json:"answerType,omitempty"`
+	Options     []elicitationOptionPayload `json:"options,omitempty"`
+	AllowCustom *bool                      `json:"allowCustom,omitempty"`
+	Blocking    *bool                      `json:"blocking,omitempty"`
+	ExpiresAt   *time.Time                 `json:"expiresAt,omitempty"`
 }
 
 // elicitationResolvedPayload closes a request: action is the answer
 // (accept, decline, cancel), "" when it was withdrawn; by names who
 // resolved it — "owner", "lead" (a fusion lead answering its sidekick), or
-// the machine resolution "expired" / "unanswered".
+// the machine resolution "expired" / "unanswered". content is the accepted
+// answer's raw JSON, present only for an accept.
 type elicitationResolvedPayload struct {
-	ID     string `json:"id"`
-	Action string `json:"action"`
-	By     string `json:"by,omitempty"`
+	ID      string          `json:"id"`
+	Action  string          `json:"action"`
+	By      string          `json:"by,omitempty"`
+	Content json.RawMessage `json:"content,omitempty"`
 }
 
 // approvalResolvedPayload closes a request: optionId is the chosen answer,

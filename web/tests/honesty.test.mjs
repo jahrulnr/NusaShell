@@ -190,6 +190,74 @@ test('honesty card clears when the agent hold is gone (B-140)', () => {
   assert.equal(honestyCard(held), null);
 });
 
+test('a failed agent turn after it wrote text shows the incomplete card', () => {
+  const answered = { id: 'm2', role: 'assistant', content: 'half an answer' };
+  // The stored outcome on a reloaded room: lifecycle failed, the failure
+  // record says the turn had already written text.
+  const stored = {
+    id: 'c_agent',
+    messages: [prompt, answered],
+    info: {
+      runtime: 'agent', lifecycle: 'failed', agentClass: 'quota_exhausted', retry: 'none',
+      failure: { status: 402, code: 'quota', message: 'quota', at: '2026-12-07T02:00:00Z', afterText: true },
+    },
+    failed: null,
+  };
+  const card = honestyCard(stored);
+  assert.ok(card, 'the answered prompt hid the failed-after-text card');
+  assert.equal(card.title, 'Agent quota used up');
+  assert.equal(card.incomplete, true);
+  assert.equal(card.retry, false);
+  assert.equal(card.retryOff, '');
+
+  // The same fact arriving on the live turn.failed frame.
+  const live = {
+    ...stored,
+    info: { runtime: 'agent', lifecycle: 'failed' },
+    failed: { status: 402, agentClass: 'quota_exhausted', retry: 'none', afterText: true, message: 'quota' },
+  };
+  const liveCard = honestyCard(live);
+  assert.ok(liveCard, 'the live frame did not carry the card');
+  assert.equal(liveCard.title, 'Agent quota used up');
+  assert.equal(liveCard.incomplete, true);
+  assert.equal(liveCard.retry, false);
+
+  // A process-class failure after text names the stop, not "never answered".
+  const proc = honestyCard({
+    id: 'c_proc',
+    messages: [prompt, answered],
+    info: { runtime: 'agent', lifecycle: 'failed', agentClass: 'process', retry: 'none', failure: { afterText: true } },
+    failed: null,
+  });
+  assert.equal(proc.title, 'The agent stopped before it finished.');
+  assert.equal(proc.incomplete, true);
+  assert.equal(proc.retry, false);
+
+  // Regressions: answered without afterText stays quiet; no text yet keeps
+  // the retry the class rules give; retry:'auto' stays a countdown.
+  assert.equal(honestyCard({
+    id: 'c1',
+    messages: [prompt, answer],
+    info: { runtime: 'agent', lifecycle: 'failed', agentClass: 'quota_exhausted', retry: 'none' },
+    failed: null,
+  }), null);
+  const noText = honestyCard({
+    id: 'c2',
+    messages: [prompt],
+    info: { runtime: 'agent', lifecycle: 'failed', agentClass: 'process', retry: 'none' },
+    failed: null,
+  });
+  assert.ok(noText);
+  assert.equal(noText.retry, true);
+  assert.equal(noText.incomplete, false);
+  assert.equal(honestyCard({
+    id: 'c3',
+    messages: [prompt],
+    info: { runtime: 'agent', lifecycle: 'failed', agentClass: 'process', retry: 'auto', failure: { afterText: true } },
+    failed: null,
+  }), null);
+});
+
 test('the list row uses the lifecycle and the short class, and a blind agent room says Running', () => {
   assert.equal(rowStatus({ turnActive: true, runtime: 'agent' }), 'Running — no live view');
   assert.equal(rowStatus({ turnActive: true, runtime: 'harness' }), 'Working — no live view');
@@ -201,4 +269,9 @@ test('the list row uses the lifecycle and the short class, and a blind agent roo
   assert.equal(shortClass({ agentClass: 'rate_limited', retryAt: 20_000 }, 10_000), 'rate limited, retry in 10s');
   assert.equal(shortClass({ agentClass: 'unknown', agentMessage: 'first line\nsecond' }), 'first line');
   assert.equal(rowStatus({ lifecycle: 'failed' }).includes('idle'), false);
+  // A failed room says so with or without an agentClass — a harness room
+  // reads the same as an agent one.
+  assert.equal(rowStatus({ lifecycle: 'failed' }), 'failed');
+  assert.equal(rowStatus({ lifecycle: 'failed', agentClass: 'quota_exhausted' }), 'failed · quota used up');
+  assert.equal(rowStatus({ lifecycle: 'completed' }), '');
 });

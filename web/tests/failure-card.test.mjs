@@ -11,6 +11,7 @@ const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state } = await import('../lib/store.js');
 const chat = await import('../lib/chat.js');
 const { Transcript } = await import('../components/transcript.js');
+const { Sidebar } = await import('../components/sidebar.js');
 
 let ws;
 const mount = (node) => {
@@ -163,5 +164,86 @@ test('a failure after the answer started offers no Continue on an agent room', (
     assert.equal(button(host, 'Continue'), undefined, 'an agent room must not offer Continue — a rerun can repeat side effects');
     assert.equal(button(host, 'Retry'), undefined);
     assert.ok(button(host, 'Dismiss'), 'the card lost its Dismiss');
+  } finally { unmount(host); }
+});
+
+// An agent room whose last turn failed after it wrote text: the honesty card
+// is the card — it names the class, says the answer above is incomplete, and
+// offers no Retry, because rerunning an agent turn can repeat side effects.
+const agentAfterText = (infoOver = {}, roomOver = {}) => failedRoom({
+  messages: [
+    { id: 'u1', role: 'user', content: 'work' },
+    { id: 'a1', role: 'assistant', content: 'half an answer' },
+  ],
+  info: {
+    runtime: 'agent', lifecycle: 'failed', agentClass: 'quota_exhausted', retry: 'none',
+    failure: { status: 402, code: 'quota', message: 'quota used up', at: '2026-12-07T02:00:00Z', afterText: true },
+    ...infoOver,
+  },
+  ...roomOver,
+});
+
+test('a stored failed-after-text agent turn renders the honesty card as incomplete', () => {
+  const r = chat.room('c_failed');
+  Object.assign(r, agentAfterText());
+  const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+  try {
+    const alert = host.querySelector('[role="alert"]');
+    assert.ok(alert, 'the failed-after-text agent room drew no card');
+    assert.match(alert.textContent, /Agent quota used up/);
+    assert.match(alert.textContent, /answer above is incomplete/);
+    assert.equal(button(host, 'Retry'), undefined, 'an incomplete agent answer must not offer Retry');
+    assert.equal(button(host, 'Continue'), undefined);
+    assert.ok(button(host, 'Dismiss'), 'the card lost its Dismiss');
+  } finally { unmount(host); }
+});
+
+test('a live turn.failed frame with afterText renders the same honesty card', () => {
+  const r = chat.room('c_failed');
+  Object.assign(r, agentAfterText(
+    // The live frame is the only carrier: the stored info has no quartet.
+    { agentClass: undefined, failure: undefined },
+    { failed: { status: 402, agentClass: 'quota_exhausted', retry: 'none', afterText: true, message: 'quota used up' } },
+  ));
+  const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+  try {
+    const alert = host.querySelector('[role="alert"]');
+    assert.ok(alert, 'the live failed-after-text frame drew no card');
+    assert.match(alert.textContent, /Agent quota used up/);
+    assert.match(alert.textContent, /answer above is incomplete/);
+    assert.equal(button(host, 'Retry'), undefined);
+  } finally { unmount(host); }
+});
+
+// The thread list marks a room whose last turn failed until the next turn
+// runs: a bad dot in the orb slot and a bad-toned status line.
+test('a failed thread row shows the bad dot and bad-toned status', async () => {
+  state.route = { view: 'home' };
+  state.projects = { items: [], status: 'ready', error: null };
+  state.deleting = [];
+  state.writing = {};
+  state.projectThreads = {};
+  state.boss = undefined;
+  state.convs = {
+    status: 'ready', error: null, total: 2, hasMore: false, more: false,
+    items: [
+      { id: 'c_bad', title: 'Quota room', updatedAt: new Date().toISOString(), lifecycle: 'failed', runtime: 'agent', agentClass: 'quota_exhausted', bindingStatus: 'ok', messageCount: 4 },
+      { id: 'c_ok', title: 'Quiet room', updatedAt: new Date().toISOString(), lifecycle: 'idle', runtime: 'harness', bindingStatus: 'ok', messageCount: 4 },
+    ],
+  };
+  const host = mount(html`<${Sidebar} />`);
+  try {
+    await new Promise((r) => setTimeout(r, 20));
+    const bad = host.querySelector('[data-thread-row="c_bad"]');
+    assert.ok(bad, 'the failed row is missing');
+    const dot = bad.querySelector('.bg-bad.rounded-full');
+    assert.ok(dot, 'the failed row lost its bad dot');
+    assert.equal(dot.getAttribute('title'), 'Last turn failed');
+    const status = [...bad.querySelectorAll('span.truncate')].find((s) => s.textContent.includes('failed'));
+    assert.ok(status, 'the failed row shows no status');
+    assert.ok(status.classList.contains('text-bad'), 'the failed status is not bad-toned');
+    const ok = host.querySelector('[data-thread-row="c_ok"]');
+    assert.ok(ok, 'the idle row is missing');
+    assert.equal(ok.querySelector('.bg-bad.rounded-full'), null, 'the idle row drew a failure dot');
   } finally { unmount(host); }
 });

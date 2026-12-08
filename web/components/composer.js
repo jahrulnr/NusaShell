@@ -102,7 +102,7 @@ function QuoteChip({ room, q }) {
 // one summary line, so a busy room does not push the transcript away.
 const TRAY_FOLD = 2;
 
-const TONE = { accent: 'text-accent', muted: 'text-muted', warn: 'text-warn', faint: 'text-faint' };
+const TONE = { accent: 'text-accent', muted: 'text-muted', warn: 'text-warn', faint: 'text-faint', bad: 'text-bad' };
 
 // FusionPeerRow is one fusion peer in the tray — a lead's sidekick or a
 // sidekick's lead: what the peer is doing now, read from its own room, and

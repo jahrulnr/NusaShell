@@ -186,10 +186,10 @@ func agentFact(id string) valueobject.TurnFact {
 }
 
 // eventFact is the finished-turn fact an event turn's job publishes: the
-// event line it answered and, when the turn replied, that reply — so the
-// delivery worker reports this turn's own outcome rather than scanning the
-// room's tail at delivery time. reply may be nil for a turn that failed
-// before answering.
+// event line it answered and, when the turn replied, that reply's closing
+// text — so the delivery worker reports this turn's own outcome rather
+// than scanning the room's tail at delivery time. reply may be nil for a
+// turn that failed before answering.
 func eventFact(line entity.Message, reply *entity.Message) valueobject.TurnFact {
 	fact := valueobject.TurnFact{Resolution: enum.TurnFactResolved, Runtime: enum.RuntimeAgent, EventLineID: line.ID()}
 	if ev := line.Event(); ev.Set() {
@@ -198,7 +198,7 @@ func eventFact(line entity.Message, reply *entity.Message) valueobject.TurnFact 
 	}
 	if reply != nil {
 		fact.ReplyID = reply.ID()
-		fact.ReplyText = reply.Content()
+		fact.ReplyText = reply.Closing()
 	}
 	return fact
 }

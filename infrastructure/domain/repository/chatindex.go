@@ -30,6 +30,9 @@ type ChatMessage struct {
 	// Explicit marks a message the owner sent through a send request (the
 	// CLI), not as a room's reply.
 	Explicit bool
+	// SentHere marks a message this device sent — a room's reply or a send
+	// request — not one the owner typed on another device of the same account.
+	SentHere bool
 	// Receipt is how far an outgoing message got.
 	Receipt valueobject.Receipt
 }
@@ -81,8 +84,8 @@ type ChatStats struct {
 // ChatIndex keeps the messages of the channels' accounts for search.
 type ChatIndex interface {
 	// Save upserts by channel, chat, and id. A history copy never replaces
-	// a live one, and an older copy never replaces a newer one; the receipt
-	// and the explicit mark are kept.
+	// a live one, and an older copy never replaces a newer one; the receipt,
+	// the explicit mark, and the sent-here mark are kept.
 	Save(ctx context.Context, m ChatMessage) error
 	// Get returns one message; not found, with a stable error identity, when it is not kept.
 	Get(ctx context.Context, channel, chat, id string) (ChatMessage, error)

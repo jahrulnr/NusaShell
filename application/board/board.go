@@ -36,11 +36,52 @@ type ThreadInfo interface {
 	List(ctx context.Context) ([]drepo.ConversationInfo, error)
 }
 
+// ThreadRoute is the runtime a new project room starts on: an agent, or a
+// provider and model, with the effort a provider-model room begins with.
+type ThreadRoute struct {
+	Agent    string
+	Provider string
+	Model    string
+	Effort   enum.Effort
+}
+
+// ThreadSpawn is one new-agent assignment's spawn request. Prompt and Title
+// are already composed; Project is the project id the room joins.
+type ThreadSpawn struct {
+	Prompt   string
+	Title    string
+	Project  string
+	Agent    string
+	Provider string
+	Model    string
+	Effort   enum.Effort
+}
+
+// SpawnedThread is the admitted room a spawn produced. Label is the room's
+// @handle — the harness contract requires it non-empty.
+type SpawnedThread struct {
+	ID    string
+	Label string
+	Title string
+}
+
+// ThreadSpawner opens the project room a "new" assignee names. The control
+// application implements it when the board is wired; a nil spawner means
+// new-agent assignment is unavailable.
+type ThreadSpawner interface {
+	SpawnThread(ctx context.Context, in ThreadSpawn) (SpawnedThread, error)
+}
+
 // Options tunes the use case.
 type Options struct {
 	WakeDelay time.Duration // default 10s
 	Now       func() time.Time
 	Log       *slog.Logger
+	// Spawner opens the room an assignee "new" names; nil disables it.
+	Spawner ThreadSpawner
+	// ThreadRoute is the owner's live default thread runtime (the
+	// models.threads role), read on each new-agent assignment.
+	ThreadRoute func() (ThreadRoute, error)
 }
 
 type wakeBatch struct {
@@ -50,13 +91,15 @@ type wakeBatch struct {
 
 // App is the board use case.
 type App struct {
-	repo      drepo.Board
-	convs     ThreadInfo
-	files     drepo.Uploads
-	waker     Waker
-	wakeDelay time.Duration
-	now       func() time.Time
-	log       *slog.Logger
+	repo        drepo.Board
+	convs       ThreadInfo
+	files       drepo.Uploads
+	waker       Waker
+	spawner     ThreadSpawner
+	threadRoute func() (ThreadRoute, error)
+	wakeDelay   time.Duration
+	now         func() time.Time
+	log         *slog.Logger
 
 	mu       sync.Mutex // serializes read-modify-write mutations in this process
 	onChange func(projectID, ticketID string)
@@ -77,7 +120,7 @@ func New(repo drepo.Board, convs ThreadInfo, files drepo.Uploads, waker Waker, o
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	return &App{repo: repo, convs: convs, files: files, waker: waker, wakeDelay: opts.WakeDelay, now: opts.Now, log: opts.Log, pending: map[string]*wakeBatch{}}
+	return &App{repo: repo, convs: convs, files: files, waker: waker, spawner: opts.Spawner, threadRoute: opts.ThreadRoute, wakeDelay: opts.WakeDelay, now: opts.Now, log: opts.Log, pending: map[string]*wakeBatch{}}
 }
 
 // OnChange sets the socket broadcast hook. It is called after every
@@ -155,6 +198,10 @@ type TicketView struct {
 	ArchivedAt    time.Time  `json:"archivedAt,omitzero"`
 	CreatedAt     time.Time  `json:"createdAt"`
 	UpdatedAt     time.Time  `json:"updatedAt"`
+	// NewAgentError is ephemeral operation feedback: the ticket's own
+	// mutation committed but the "new" assignee's room could not be
+	// spawned or assigned. It is never persisted.
+	NewAgentError string `json:"newAgentError,omitempty"`
 }
 
 // CommentView is one comment as callers read it.
@@ -498,8 +545,18 @@ func (a *App) Create(ctx context.Context, projectID string, by valueobject.Board
 	if in.Labels != nil {
 		patch.Labels = &in.Labels
 	}
+	// "new" is a sentinel, never a stored assignee: the route is resolved
+	// before any mutation, the ticket commits without it, and the spawned
+	// room's label becomes the assignee in a second committed mutation.
+	newAgent := strings.TrimSpace(in.Assignee) == "new"
+	var route ThreadRoute
 	watchAssignee := false
-	if strings.TrimSpace(in.Assignee) != "" {
+	if newAgent {
+		route, err = a.newAgentRoute(ctx, by)
+		if err != nil {
+			return TicketView{}, err
+		}
+	} else if strings.TrimSpace(in.Assignee) != "" {
 		assignee, err := a.resolveAssignee(ctx, projectID, in.Assignee)
 		if err != nil {
 			return TicketView{}, err
@@ -508,6 +565,141 @@ func (a *App) Create(ctx context.Context, projectID string, by valueobject.Board
 		watchAssignee = assignee.Kind == valueobject.BoardActorKindThread && assignee.ID != ""
 	}
 
+	var t *aggregate.Ticket
+	var acts []entity.TicketActivity
+	err = func() error {
+		a.mu.Lock()
+		committed := false
+		ticketID := ""
+		defer func() {
+			a.mu.Unlock()
+			if committed {
+				a.changed(projectID, ticketID)
+			}
+		}()
+		var err error
+		t, err = aggregate.NewTicket("", projectID, in.Title, in.Body, kind, priority, by, a.now())
+		if err != nil {
+			return ruleError(err)
+		}
+		acts = []entity.TicketActivity{t.NoteCreated()}
+		more, err := t.Apply(patch, by, a.now())
+		if err != nil {
+			return ruleError(err)
+		}
+		files, saved, err := a.saveFiles(ctx, inputFiles)
+		if err != nil {
+			return err
+		}
+		fail := func(err error) error {
+			a.deleteFiles(ctx, saved)
+			return err
+		}
+		// The description's files are part of creation, like its other
+		// creation-time values: no separate activity line.
+		if len(files) > 0 {
+			if _, err := t.Attach(files, by, a.now()); err != nil {
+				return fail(ruleError(err))
+			}
+		}
+		// Creation-time values are part of creation, not changes: the only
+		// extra line worth recording is an assignment the creator handed out.
+		for _, act := range more {
+			if act.Kind == enum.TicketActivityAssigned {
+				acts = append(acts, act)
+			}
+		}
+		if err := a.repo.CreateTicket(ctx, t, acts); err != nil {
+			return fail(err)
+		}
+		if watchAssignee {
+			if err := a.repo.Watch(ctx, t.ID(), patch.Assignee.ID, a.now()); err != nil {
+				return err
+			}
+		}
+		committed = true
+		ticketID = t.ID()
+		a.queueWake(ctx, t, by, activityLines(t, acts, nil))
+		return nil
+	}()
+	if err != nil {
+		return TicketView{}, err
+	}
+	if !newAgent {
+		return ticketView(t), nil
+	}
+	return a.assignNewAgent(ctx, projectID, by, t, route)
+}
+
+// newAgentRoute resolves the runtime a "new" assignee spawns on, before the
+// ticket mutates: a calling thread inherits its own room's runtime, the
+// owner takes the live models.threads route. Either shape is valid — an
+// agent, or a provider with a model; the agent wins when both exist, as it
+// does in control.Spawn.
+func (a *App) newAgentRoute(ctx context.Context, by valueobject.BoardActor) (ThreadRoute, error) {
+	if a.spawner == nil {
+		return ThreadRoute{}, apperror.New(503, "new-agent assignment is unavailable", nil)
+	}
+	var route ThreadRoute
+	switch by.Kind {
+	case valueobject.BoardActorKindThread:
+		info, err := a.convs.Info(ctx, by.ID)
+		if err != nil {
+			return ThreadRoute{}, err
+		}
+		route = ThreadRoute{Agent: info.AgentID, Provider: info.ProviderID, Model: info.ModelID}
+		if effort := enum.Effort(info.Effort); !effort.IsUnset() {
+			route.Effort = effort
+		}
+	case valueobject.BoardActorKindOwner:
+		if a.threadRoute == nil {
+			return ThreadRoute{}, apperror.New(409, "assign a default thread model in Settings → Models before assigning to a new agent", nil)
+		}
+		var err error
+		route, err = a.threadRoute()
+		if err != nil {
+			return ThreadRoute{}, err
+		}
+	default:
+		return ThreadRoute{}, apperror.New(400, "new-agent assignment needs an owner or thread actor", nil)
+	}
+	if route.Agent == "" && (route.Provider == "" || route.Model == "") {
+		if by.IsOwner() {
+			return ThreadRoute{}, apperror.New(409, "assign a default thread model in Settings → Models before assigning to a new agent", nil)
+		}
+		return ThreadRoute{}, apperror.New(409, "this thread has no runtime a new agent can inherit", nil)
+	}
+	return route, nil
+}
+
+// assignNewAgent finishes a "new" assignee: the spawn runs outside the board
+// lock — it can take a while — then the spawned room's label becomes the
+// assignee as its own committed mutation. A failure after the ticket's own
+// mutation landed is reported on the view, not as an error: the ticket
+// changed either way.
+func (a *App) assignNewAgent(ctx context.Context, projectID string, by valueobject.BoardActor, t *aggregate.Ticket, route ThreadRoute) (TicketView, error) {
+	var prompt strings.Builder
+	fmt.Fprintf(&prompt, "You have been assigned ticket %s: %s\n\n", t.Ref(), t.Title())
+	if body := strings.TrimSpace(t.Body()); body != "" {
+		prompt.WriteString(body)
+		prompt.WriteString("\n\n")
+	}
+	prompt.WriteString("Read the ticket with the board get tool before starting: its current fields, comments, and attachments are the work direction. Record your progress and evidence there with the board tools.")
+	title := "Board " + t.Ref() + ": " + strings.Join(strings.Fields(t.Title()), " ")
+	if utf8.RuneCountInString(title) > 90 {
+		title = string([]rune(title)[:89]) + "…"
+	}
+	spawned, err := a.spawner.SpawnThread(ctx, ThreadSpawn{
+		Prompt: prompt.String(), Title: title, Project: projectID,
+		Agent: route.Agent, Provider: route.Provider, Model: route.Model, Effort: route.Effort,
+	})
+	if err != nil {
+		return newAgentFailed(t, err), nil
+	}
+	// The assignment is its own committed mutation under a fresh lock: the
+	// ticket is re-read — another room may have changed it while the spawn
+	// ran — then the domain patch rule, save, watch, and wake run exactly
+	// as an update's assignee change does.
 	a.mu.Lock()
 	committed := false
 	ticketID := ""
@@ -517,49 +709,39 @@ func (a *App) Create(ctx context.Context, projectID string, by valueobject.Board
 			a.changed(projectID, ticketID)
 		}
 	}()
-	t, err := aggregate.NewTicket("", projectID, in.Title, in.Body, kind, priority, by, a.now())
+	current, err := a.resolveTicket(ctx, projectID, t.Ref())
 	if err != nil {
-		return TicketView{}, ruleError(err)
+		return newAgentFailed(t, err), nil
 	}
-	acts := []entity.TicketActivity{t.NoteCreated()}
-	more, err := t.Apply(patch, by, a.now())
+	assignee := valueobject.ThreadActor(spawned.ID, spawned.Label, spawned.Title)
+	acts, err := current.Apply(aggregate.TicketPatch{Assignee: &assignee}, by, a.now())
 	if err != nil {
-		return TicketView{}, ruleError(err)
+		return newAgentFailed(t, err), nil
 	}
-	files, saved, err := a.saveFiles(ctx, inputFiles)
-	if err != nil {
-		return TicketView{}, err
-	}
-	fail := func(err error) (TicketView, error) {
-		a.deleteFiles(ctx, saved)
-		return TicketView{}, err
-	}
-	// The description's files are part of creation, like its other
-	// creation-time values: no separate activity line.
-	if len(files) > 0 {
-		if _, err := t.Attach(files, by, a.now()); err != nil {
-			return fail(ruleError(err))
+	if len(acts) > 0 {
+		if err := a.repo.SaveTicket(ctx, current, acts); err != nil {
+			return newAgentFailed(t, storedTicketError(err)), nil
 		}
+		committed = true
 	}
-	// Creation-time values are part of creation, not changes: the only
-	// extra line worth recording is an assignment the creator handed out.
-	for _, act := range more {
-		if act.Kind == enum.TicketActivityAssigned {
-			acts = append(acts, act)
-		}
-	}
-	if err := a.repo.CreateTicket(ctx, t, acts); err != nil {
-		return fail(err)
-	}
-	if watchAssignee {
-		if err := a.repo.Watch(ctx, t.ID(), patch.Assignee.ID, a.now()); err != nil {
-			return TicketView{}, err
-		}
+	if err := a.repo.Watch(ctx, current.ID(), spawned.ID, a.now()); err != nil {
+		return newAgentFailed(t, err), nil
 	}
 	committed = true
-	ticketID = t.ID()
-	a.queueWake(ctx, t, by, activityLines(t, acts, nil))
-	return ticketView(t), nil
+	ticketID = current.ID()
+	if len(acts) > 0 {
+		a.queueWake(ctx, current, by, activityLines(current, acts, nil))
+	}
+	return ticketView(current), nil
+}
+
+// newAgentFailed renders the ticket as it stands with the assignment
+// failure attached: the public message only — internal causes stay in the
+// log contract, never on the wire.
+func newAgentFailed(t *aggregate.Ticket, err error) TicketView {
+	view := ticketView(t)
+	view.NewAgentError = "the ticket changed, but the new agent could not be assigned: " + apperror.As(err).Error()
+	return view
 }
 
 // UpdateInput mirrors TicketPatch with delivery-level strings. Nil means no
@@ -609,8 +791,19 @@ func (a *App) Update(ctx context.Context, projectID string, by valueobject.Board
 		}
 		patch.Priority = &priority
 	}
+	// "new" is a sentinel, never a stored assignee: resolved before the
+	// mutation, applied to the ticket's other fields as usual, then the
+	// spawned room's label lands as the assignee in a second mutation.
+	newAgent := in.Assignee != nil && strings.TrimSpace(*in.Assignee) == "new"
+	var route ThreadRoute
 	watchAssignee := false
-	if in.Assignee != nil && strings.TrimSpace(*in.Assignee) != "" {
+	if newAgent {
+		var err error
+		route, err = a.newAgentRoute(ctx, by)
+		if err != nil {
+			return TicketView{}, err
+		}
+	} else if in.Assignee != nil && strings.TrimSpace(*in.Assignee) != "" {
 		assignee, err := a.resolveAssignee(ctx, projectID, *in.Assignee)
 		if err != nil {
 			return TicketView{}, err
@@ -619,40 +812,52 @@ func (a *App) Update(ctx context.Context, projectID string, by valueobject.Board
 		watchAssignee = assignee.Kind == valueobject.BoardActorKindThread && assignee.ID != ""
 	}
 
-	a.mu.Lock()
-	committed := false
-	ticketID := ""
-	defer func() {
-		a.mu.Unlock()
-		if committed {
-			a.changed(projectID, ticketID)
+	var t *aggregate.Ticket
+	var acts []entity.TicketActivity
+	err := func() error {
+		a.mu.Lock()
+		committed := false
+		ticketID := ""
+		defer func() {
+			a.mu.Unlock()
+			if committed {
+				a.changed(projectID, ticketID)
+			}
+		}()
+		var err error
+		t, err = a.resolveTicket(ctx, projectID, ref)
+		if err != nil {
+			return err
 		}
+		acts, err = t.Apply(patch, by, a.now())
+		if err != nil {
+			return ruleError(err)
+		}
+		if len(acts) > 0 {
+			if err := a.repo.SaveTicket(ctx, t, acts); err != nil {
+				return storedTicketError(err)
+			}
+			committed = true
+		}
+		if watchAssignee {
+			if err := a.repo.Watch(ctx, t.ID(), patch.Assignee.ID, a.now()); err != nil {
+				return err
+			}
+			committed = true
+		}
+		ticketID = t.ID()
+		if len(acts) > 0 {
+			a.queueWake(ctx, t, by, activityLines(t, acts, nil))
+		}
+		return nil
 	}()
-	t, err := a.resolveTicket(ctx, projectID, ref)
 	if err != nil {
 		return TicketView{}, err
 	}
-	acts, err := t.Apply(patch, by, a.now())
-	if err != nil {
-		return TicketView{}, ruleError(err)
+	if !newAgent {
+		return ticketView(t), nil
 	}
-	if len(acts) > 0 {
-		if err := a.repo.SaveTicket(ctx, t, acts); err != nil {
-			return TicketView{}, storedTicketError(err)
-		}
-		committed = true
-	}
-	if watchAssignee {
-		if err := a.repo.Watch(ctx, t.ID(), patch.Assignee.ID, a.now()); err != nil {
-			return TicketView{}, err
-		}
-		committed = true
-	}
-	ticketID = t.ID()
-	if len(acts) > 0 {
-		a.queueWake(ctx, t, by, activityLines(t, acts, nil))
-	}
-	return ticketView(t), nil
+	return a.assignNewAgent(ctx, projectID, by, t, route)
 }
 
 // FileInput is one attachment in a comment call.

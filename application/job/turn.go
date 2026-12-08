@@ -130,6 +130,13 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		return err
 	}
 	defer func() { d.settleOutcome(ctx, convID, conv, err) }()
+	// Non-blocking questions still waiting on the owner die with the
+	// turn: withdraw them before the outcome seals so their cards record
+	// unanswered — never injected, never a leaked waiter. Registered
+	// after settleOutcome's defer so LIFO runs it first.
+	if d.Elicitations != nil {
+		defer d.Elicitations.endTurn(convID)
+	}
 	for step := 0; step < ccfg.MaxTurnStep; step++ {
 		if err := ctx.Err(); err != nil {
 			return apperror.New(408, "turn canceled", err)
@@ -144,11 +151,37 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				return apperror.New(500, "tool loop limit reached", fmt.Errorf("%d steps without a final answer", ccfg.MaxTurnStep))
 			}
 			var perr error
-			hitMediaLimit, perr = d.finishPending(ctx, convID, conv, driver, model, last, onEvent, hitMediaLimit)
+			hitMediaLimit, perr = d.finishPending(ctx, convID, conv, driver, model, last, onEvent, origin, hitMediaLimit)
 			if perr != nil {
 				return perr
 			}
 			continue
+		}
+		// Settled non-blocking questions inject here — after pending
+		// calls finished, before ordinary steers and the next provider
+		// call — so a resolution never bisects a tool-call/result pair.
+		// Each becomes a harness user line: machine provenance the model
+		// reads as input, never owner text. A resolution that lands after
+		// the turn's last boundary waits in the inbox for the next turn.
+		if d.Elicitations != nil {
+			for _, res := range d.Elicitations.takeResolved(convID) {
+				text, err := resolutionLine(res)
+				if err != nil {
+					return err
+				}
+				user, err := entity.NewUserMessage(valueobject.UserInput{Text: text})
+				if err != nil {
+					return err
+				}
+				user.SetUserType(enum.LLMUserTypeHarness)
+				conv.Append(user)
+				if _, err := d.Convs.AppendMessage(ctx, convID, user); err != nil {
+					return err
+				}
+				if onEvent != nil {
+					onEvent(event.NewSteerRecordEvent(user))
+				}
+			}
 		}
 		// Steering becomes an ordinary user message in history — the
 		// model answers it on this call. Input arriving while the turn
@@ -589,7 +622,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			return err
 		}
 		var perr error
-		hitMediaLimit, perr = d.finishPending(ctx, convID, conv, driver, model, last, onEvent, hitMediaLimit)
+		hitMediaLimit, perr = d.finishPending(ctx, convID, conv, driver, model, last, onEvent, origin, hitMediaLimit)
 		if perr != nil {
 			return perr
 		}
@@ -679,7 +712,7 @@ func failConversation(conv *aggregate.Conversation, err error) {
 // finishPending runs origin calls that still have no output and patches
 // each result onto the message. hitMediaLimit comes back set when an
 // image result was withheld for the serving's cap.
-func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, model entity.Model, last *entity.Message, onEvent event.TurnEventHandler, hitMediaLimit bool) (bool, error) {
+func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, model entity.Model, last *entity.Message, onEvent event.TurnEventHandler, origin valueobject.TurnOrigin, hitMediaLimit bool) (bool, error) {
 	for _, call := range pendingCalls(*last) {
 		if err := ctx.Err(); err != nil {
 			cause := interruptCause(ctx, err)
@@ -738,6 +771,15 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			switch {
 			case !permitted:
 				out, failed = "error: tool not permitted", true
+			case call.Name() == dservice.ToolAskOwner:
+				// Harness-owned: the question parks on the elicitation
+				// broker under the owner's answer deadline — never an
+				// executor, never the tool-call ceiling.
+				var aerr error
+				out, failed, aerr = d.askOwner(ctx, convID, last, call, onEvent, origin)
+				if aerr != nil {
+					return aerr
+				}
 			case !registered:
 				out, failed = "error: unknown tool "+call.Name(), true
 			default:

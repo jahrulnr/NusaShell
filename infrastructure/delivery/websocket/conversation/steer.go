@@ -99,7 +99,7 @@ func (h *Hub) resyncForLocked(t *turn) resyncPayload {
 			p.Parts = append([]*livePart{}, t.live.parts...)
 			p.Dropped = t.live.dropped
 			p.Phase = t.live.phase
-			boundSnapshot(&p)
+			boundSnapshot(&p, t.live.committed)
 		}
 	}
 	return p
@@ -109,8 +109,10 @@ func (h *Hub) resyncForLocked(t *turn) resyncPayload {
 // doc's byte accounting already covers card payloads, but it is an
 // estimate — the marshaled size of the parts is the last honest bound:
 // drop the oldest until the snapshot fits, counting each release so the
-// client states recovery was partial.
-func boundSnapshot(p *resyncPayload) {
+// client states recovery was partial. durable is how many leading parts
+// the record already holds: releasing one of those costs the tab
+// nothing, so it is not counted.
+func boundSnapshot(p *resyncPayload, durable int) {
 	// Envelope, steering snapshot, and terminal headroom — the payload
 	// budget stays well under maxFrameBytes.
 	const budget = maxFrameBytes - 32<<10
@@ -126,7 +128,10 @@ func boundSnapshot(p *resyncPayload) {
 	}
 	for total > budget && len(p.Parts) > 0 {
 		total -= sizes[0]
-		p.Dropped += sizes[0]
+		if durable <= 0 {
+			p.Dropped += sizes[0]
+		}
+		durable--
 		p.Parts = p.Parts[1:]
 		sizes = sizes[1:]
 	}

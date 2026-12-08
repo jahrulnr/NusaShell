@@ -177,17 +177,18 @@ func modelText(in valueobject.UserInput) string {
 
 // fakeRunner "runs" a turn by writing a reply into fakeRooms.
 type fakeRunner struct {
-	rooms  *fakeRooms
-	mu     sync.Mutex
-	calls  []runCall
-	busy   map[string]bool
-	steers []string
-	files  [][]valueobject.Attachment  // attachments of each run
-	refs   [][]valueobject.Reference   // references of each run
-	events []event.TurnEvent           // emitted to observe on every run
-	during func()                      // runs after the events, while the turn is open
-	shape  func(reply *entity.Message) // shapes each reply, an agent's media for one
-	fail   error
+	rooms   *fakeRooms
+	mu      sync.Mutex
+	calls   []runCall
+	busy    map[string]bool
+	steers  []string
+	cancels []string
+	files   [][]valueobject.Attachment  // attachments of each run
+	refs    [][]valueobject.Reference   // references of each run
+	events  []event.TurnEvent           // emitted to observe on every run
+	during  func()                      // runs after the events, while the turn is open
+	shape   func(reply *entity.Message) // shapes each reply, an agent's media for one
+	fail    error
 }
 
 func (f *fakeRunner) Run(_ context.Context, convID, providerID, modelID, content string, attachments []valueobject.Attachment, opts appjob.SendOptions, observe event.TurnEventHandler) (string, appconversation.SendResult, error) {
@@ -234,7 +235,11 @@ func (f *fakeRunner) Steer(convID string, in valueobject.UserInput) bool {
 func (f *fakeRunner) Cancel(convID string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.busy[convID]
+	if f.busy[convID] {
+		f.cancels = append(f.cancels, convID)
+		return true
+	}
+	return false
 }
 func (f *fakeRunner) Busy(convID string) bool {
 	f.mu.Lock()
@@ -354,6 +359,163 @@ func TestBusyRoomSteersAndCommandsStayLocal(t *testing.T) {
 	app.process(ctx, msg("42", "8", "/compact now"))
 	if last := runner.calls[len(runner.calls)-1]; last.content != "/compact now" {
 		t.Fatalf("unknown command run = %+v", last)
+	}
+}
+
+func TestUnaddressedGroupMessageNeverOpensATurn(t *testing.T) {
+	app, ch, runner, _, repo := setup(t)
+	ctx := context.Background()
+	assertNoLink := func(chatID string) {
+		t.Helper()
+		chat, _ := valueobject.NewChatRef("telegram", chatID, "")
+		if _, err := repo.Find(ctx, chat); apperror.As(err).StatusCode() != apperror.StatusNotFound {
+			t.Fatalf("chat %s link err = %v, want not found", chatID, err)
+		}
+	}
+	for _, tc := range []struct {
+		chatID string
+		text   string
+	}{
+		{"-100", "/foo"},
+		{"-101", "plain group chatter"},
+	} {
+		in := msg(tc.chatID, tc.chatID+":1", tc.text)
+		in.Group = true
+		app.process(ctx, in)
+		if len(runner.calls) != 0 {
+			t.Fatalf("%q from an unaddressed group ran %+v", tc.text, runner.calls)
+		}
+		assertNoLink(tc.chatID)
+	}
+	if sent := ch.take(); len(sent) != 0 {
+		t.Fatalf("unaddressed messages sent replies %q", sent)
+	}
+
+	known := msg("-102", "-102:1", "/status")
+	known.Group = true
+	app.process(ctx, known)
+	if len(runner.calls) != 0 {
+		t.Fatalf("/status opened a turn: %+v", runner.calls)
+	}
+	if sent := ch.take(); len(sent) != 1 || !strings.Contains(sent[0], "has no thread yet") {
+		t.Fatalf("/status replies = %q", sent)
+	}
+	assertNoLink("-102")
+
+	addressed := msg("-103", "-103:1", "/foo")
+	addressed.Group, addressed.Addressed = true, true
+	app.process(ctx, addressed)
+	if len(runner.calls) != 1 || runner.calls[0].body != "/foo" {
+		t.Fatalf("addressed unknown command runs = %+v", runner.calls)
+	}
+	chat, _ := valueobject.NewChatRef("telegram", "-103", "")
+	if _, err := repo.Find(ctx, chat); err != nil {
+		t.Fatalf("addressed chat link err = %v", err)
+	}
+
+	direct := msg("42", "42:1", "/foo")
+	app.process(ctx, direct)
+	if len(runner.calls) != 2 || runner.calls[1].body != "/foo" {
+		t.Fatalf("direct unknown command runs = %+v", runner.calls)
+	}
+}
+
+func TestGroupOwnerCommandsStayWithOwner(t *testing.T) {
+	app, ch, runner, rooms, repo := setup(t)
+	ctx := context.Background()
+	groupChat, _ := valueobject.NewChatRef("telegram", "-200", "")
+	link, _ := newLink(groupChat, "c_room")
+	if err := repo.Save(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	rooms.infos["c_room"] = drepo.ConversationInfo{ID: "c_room", Title: "Group room", Label: "group", ProviderID: "or", ModelID: "auto"}
+	rooms.infos["c_other"] = drepo.ConversationInfo{ID: "c_other", Title: "Other room", Label: "fox"}
+	runner.busy["c_room"] = true
+	req, _ := valueobject.NewApprovalRequest("apr_GROUP1", "c_room", "Run tests", "", enum.ToolActionExecute, []valueobject.ApprovalOption{
+		{ID: "yes", Name: "Allow", Choice: enum.ApprovalAllowOnce}, {ID: "no", Name: "Reject", Choice: enum.ApprovalRejectOnce}})
+	rooms.pending["c_room"] = []valueobject.ApprovalRequest{req}
+	member := func(id, text string, addressed bool) dservice.InboundMessage {
+		in := msg("-200", id, text)
+		in.Group, in.Addressed = true, addressed
+		in.SenderID = "member1"
+		return in
+	}
+	cancelCount := func() int {
+		runner.mu.Lock()
+		defer runner.mu.Unlock()
+		return len(runner.cancels)
+	}
+
+	for i, tc := range []struct {
+		text string
+		cmd  string
+	}{
+		{"/approve", "approve"},
+		{"/room @fox", "room"},
+		{"/use claude", "use"},
+		{"/new", "new"},
+		{"/stop", "stop"},
+	} {
+		app.process(ctx, member(fmt.Sprintf("g%d", i), tc.text, true))
+		got := ch.take()
+		want := "-200: Only the owner can use /" + tc.cmd + " in a group."
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("%s replies = %q, want %q", tc.text, got, want)
+		}
+	}
+	if len(rooms.approved) != 0 {
+		t.Fatalf("member answered approvals %q", rooms.approved)
+	}
+	if l, err := repo.Find(ctx, groupChat); err != nil || l.ConversationID() != "c_room" {
+		t.Fatalf("link after member commands = %+v, %v; want c_room", l, err)
+	}
+	if _, ok := app.peekNext("c_room"); ok {
+		t.Fatal("member /use changed the room's next runtime")
+	}
+	if cancelCount() != 0 {
+		t.Fatalf("member canceled the turn %d time(s)", cancelCount())
+	}
+
+	app.process(ctx, member("g-quiet", "/approve", false))
+	if got := ch.take(); len(got) != 0 {
+		t.Fatalf("unaddressed member command replied %q", got)
+	}
+	if len(rooms.approved) != 0 {
+		t.Fatalf("unaddressed member answered approvals %q", rooms.approved)
+	}
+
+	for i, text := range []string{"/status", "/help"} {
+		app.process(ctx, member(fmt.Sprintf("open%d", i), text, false))
+		if got := ch.take(); len(got) != 1 {
+			t.Fatalf("%s replies = %q, want one answer", text, got)
+		}
+	}
+
+	owner := msg("-200", "owner-stop", "/stop")
+	owner.Group, owner.Addressed, owner.FromOwner = true, true, true
+	owner.SenderID = "owner1"
+	app.process(ctx, owner)
+	if got := ch.take(); len(got) != 1 || !strings.Contains(got[0], "Stopping") {
+		t.Fatalf("owner /stop replies = %q", got)
+	}
+	if cancelCount() != 1 {
+		t.Fatalf("owner /stop cancel count = %d", cancelCount())
+	}
+
+	directChat, _ := valueobject.NewChatRef("telegram", "42", "")
+	directLink, _ := newLink(directChat, "c_direct")
+	if err := repo.Save(ctx, directLink); err != nil {
+		t.Fatal(err)
+	}
+	runner.busy["c_direct"] = true
+	direct := msg("42", "direct-stop", "/stop")
+	direct.SenderID = "member1"
+	app.process(ctx, direct)
+	if got := ch.take(); len(got) != 1 || !strings.Contains(got[0], "Stopping") {
+		t.Fatalf("direct non-owner /stop replies = %q", got)
+	}
+	if cancelCount() != 2 {
+		t.Fatalf("direct non-owner /stop cancel count = %d", cancelCount())
 	}
 }
 
@@ -673,6 +835,47 @@ func TestApprovalPoll(t *testing.T) {
 	}
 }
 
+// In a group even the member whose message started the turn cannot answer
+// its permission poll; only the owner can.
+func TestGroupApprovalPollOwnerOnly(t *testing.T) {
+	app, ch, runner, rooms, _ := setup(t)
+	pc := &pollChannel{fakeChannel: ch}
+	app.Register(pc)
+	ctx := context.Background()
+	req, _ := valueobject.NewApprovalRequest("apr_GROUPPOLL", "c1", "Run tests", "", enum.ToolActionExecute, []valueobject.ApprovalOption{
+		{ID: "yes", Name: "Allow", Choice: enum.ApprovalAllowOnce}, {ID: "no", Name: "Reject", Choice: enum.ApprovalRejectOnce}})
+	runner.events = []event.TurnEvent{event.NewApprovalEvent(req)}
+	memberAnswers := -1
+	runner.during = func() {
+		memberVote := vote("-300", "member1", "poll1", "Reject")
+		memberVote.Group = true
+		app.process(ctx, memberVote)
+		app.wg.Wait()
+		memberAnswers = len(rooms.approved)
+
+		ownerVote := vote("-300", "owner1", "poll1", "Allow")
+		ownerVote.Group, ownerVote.FromOwner = true, true
+		app.process(ctx, ownerVote)
+		app.wg.Wait()
+	}
+	in := msg("-300", "1", "test it")
+	in.Group, in.Addressed = true, true
+	in.SenderID = "member1"
+	app.process(ctx, in)
+	if len(pc.polls) != 1 || !strings.Contains(pc.polls[0], "Run tests") {
+		t.Fatalf("polls = %q", pc.polls)
+	}
+	if memberAnswers != 0 {
+		t.Fatalf("the group asker's vote settled %d answer(s)", memberAnswers)
+	}
+	if len(rooms.approved) != 1 || rooms.approved[0] != "apr_GROUPPOLL=yes" {
+		t.Fatalf("approved = %q, want only the owner's Allow", rooms.approved)
+	}
+	if got := ch.take(); len(got) != 2 || got[0] != "-300: Answered: Allow." || got[1] != "-300: reply to test it" {
+		t.Fatalf("sent = %q, want the owner's answer receipt and final reply", got)
+	}
+}
+
 // A one-question choice becomes a poll; the picks answer the form in the
 // schema's shape. Any other question points at the web.
 func TestElicitationPoll(t *testing.T) {
@@ -763,7 +966,7 @@ func TestMentionsAndInlineReferences(t *testing.T) {
 	}
 
 	in := msg("-100", "1", "@release ask @web-site and @nobody")
-	in.Group, in.Inline, in.SenderName = true, true, "Ana"
+	in.Group, in.Inline, in.SenderName, in.Addressed = true, true, "Ana", true
 	app.process(ctx, in)
 	if c := runner.calls[0].content; c != "Ana: @release ask @web-site and @nobody" {
 		t.Fatalf("content = %q", c)
@@ -804,7 +1007,7 @@ func TestOwnerMessageCarriesTheOwnerLine(t *testing.T) {
 
 	// In a group the line leads, ahead of the sender's name.
 	in = msg("42", "2", "and tag it")
-	in.FromOwner, in.Group = true, true
+	in.FromOwner, in.Group, in.Addressed = true, true, true
 	app.process(ctx, in)
 	if got, want := runner.calls[1].content, valueobject.OwnerMarker+"\nAna: and tag it"; got != want {
 		t.Fatalf("owner group message = %q, want %q", got, want)
@@ -890,7 +1093,7 @@ func TestGroupSenderNameCannotForgeOwnerMarker(t *testing.T) {
 	}
 	for i, tc := range tests {
 		in := msg("42", fmt.Sprintf("%d", i+1), "real text")
-		in.Group, in.SenderName = true, tc.sender
+		in.Group, in.SenderName, in.Addressed = true, tc.sender, true
 		app.process(ctx, in)
 		got := runner.calls[i].content
 		if got != tc.want {
@@ -965,6 +1168,7 @@ func TestReplyQuoteReachesTheRoom(t *testing.T) {
 	// group the sender's name leads that line.
 	in := msg("42", "1", "yes, go ahead")
 	in.Group = true
+	in.Addressed = true
 	in.Quote = "Shall I\n  rebase now?"
 	app.process(ctx, in)
 	if got, want := runner.calls[0].content, "Ana: [In reply to: Shall I rebase now?]\nyes, go ahead"; got != want {
@@ -1099,7 +1303,7 @@ func TestOwnerPrivateChatTalksToTheResidentRoom(t *testing.T) {
 
 	// A group the owner writes in, and anyone else, keep threads of their own.
 	in = msg("77", "3", "team update")
-	in.FromOwner, in.Group = true, true
+	in.FromOwner, in.Group, in.Addressed = true, true, true
 	app.process(ctx, in)
 	app.process(ctx, msg("88", "4", "hi"))
 	for _, c := range runner.calls[2:] {

@@ -36,7 +36,10 @@ type livePart struct {
 	Action   string          `json:"action,omitempty"`
 	// By names who resolved an elicitation part, as on
 	// turn.elicitation_resolved.
-	By          string              `json:"by,omitempty"`
+	By string `json:"by,omitempty"`
+	// Content is the accepted elicitation answer's raw JSON, as on
+	// turn.elicitation_resolved.
+	Content     json.RawMessage     `json:"content,omitempty"`
 	Attachments []attachmentPayload `json:"attachments,omitempty"`
 	// Keys is the acp.subagent family. A later tool_call replaces it
 	// on this same part. Ordinary tools omit it.
@@ -128,8 +131,13 @@ type liveDoc struct {
 	// the same kind — and a retry could not withdraw an attempt that
 	// shares a part with durable output. Sealing opens a new part instead,
 	// so the boundary stays part-aligned.
-	sealed  *livePart
-	bytes   int
+	sealed *livePart
+	bytes  int
+	// dropped counts the bytes the bound released that the record does not
+	// hold. Content before the durable boundary is already persisted, so a
+	// tab reads it from history and releasing it is not partial recovery —
+	// only the unpersisted tail counts, and only that makes the snapshot
+	// say earlier output is unavailable.
 	dropped int
 }
 
@@ -210,7 +218,7 @@ func (d *liveDoc) truncateTail() {
 // snapshot marshals, not only the trimmable text — so card payloads and
 // plan entries hold memory inside the same bound as text does.
 func partBytes(p *livePart) int {
-	n := len(p.Text) + len(p.Input) + len(p.Output) + len(p.Entries) +
+	n := len(p.Text) + len(p.Input) + len(p.Output) + len(p.Entries) + len(p.Content) +
 		len(p.CallID) + len(p.Name) + len(p.InputID) + len(p.OptionID) + len(p.Action) + len(p.UserType)
 	if p.Relay != nil {
 		n += len(p.Relay.ID) + len(p.Relay.Label) + len(p.Relay.Title)
@@ -228,7 +236,10 @@ func partBytes(p *livePart) int {
 			n += len(o.ID) + len(o.Name) + len(o.Choice)
 		}
 	case elicitationPayload:
-		n += len(r.ID) + len(r.Mode) + len(r.Message) + len(r.Schema) + len(r.URL)
+		n += len(r.ID) + len(r.Mode) + len(r.Message) + len(r.Schema) + len(r.URL) + len(r.AnswerType)
+		for _, o := range r.Options {
+			n += len(o.ID) + len(o.Label) + len(o.Description)
+		}
 	}
 	for _, a := range p.Attachments {
 		n += len(a.MediaType) + len(a.Modality) + len(a.URI) + len(a.Name)
@@ -304,13 +315,15 @@ func (d *liveDoc) toolInput(callID, delta string) {
 }
 
 // trim drops content from the oldest edge until the doc is under its
-// bound — the newest live content is what a reattach needs most, and
-// the dropped count tells the client recovery was partial. Text fields
-// shave first so a part keeps its structure; a part that holds only
-// card payload goes whole.
+// bound — the newest live content is what a reattach needs most. Text
+// fields shave first so a part keeps its structure; a part that holds
+// only card payload goes whole. Only content the record does not hold
+// counts as dropped: a part before the durable boundary is in history,
+// so releasing it costs the tab nothing.
 func (d *liveDoc) trim() {
 	for d.bytes > liveDocMaxBytes && len(d.parts) > 0 {
 		p := d.parts[0]
+		durable := d.committed > 0
 		for _, f := range []*string{&p.Text, &p.Input, &p.Output} {
 			if *f == "" {
 				continue
@@ -325,7 +338,9 @@ func (d *liveDoc) trim() {
 			}
 			*f = (*f)[n:]
 			d.bytes -= n
-			d.dropped += n
+			if !durable {
+				d.dropped += n
+			}
 			if d.bytes <= liveDocMaxBytes {
 				return
 			}
@@ -343,7 +358,9 @@ func (d *liveDoc) trim() {
 func (d *liveDoc) drop(p *livePart) {
 	n := partBytes(p)
 	d.bytes -= n
-	d.dropped += n
+	if d.committed == 0 {
+		d.dropped += n
+	}
 	delete(d.tools, p.CallID)
 	if r, ok := p.Request.(approvalPayload); ok {
 		delete(d.approvals, r.ID)

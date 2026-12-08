@@ -12,14 +12,15 @@ export default class SlimSelect {
     this.settings = { isOpen: false, ...config.settings };
     this.render = { content: { main: { contains: () => false } } };
     this.data = [];
+    this.disabled = false;
     if (config.select) config.select._slim = this;
   }
 
   setData(data) { this.data = data; }
 
-  enable() {}
+  enable() { this.disabled = false; }
 
-  disable() {}
+  disable() { this.disabled = true; }
 
   open() { this.settings.isOpen = true; }
 

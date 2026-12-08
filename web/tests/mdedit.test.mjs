@@ -61,8 +61,9 @@ test('Enter continues a list and ends it on an empty item', () => {
 // ---------- in the board ----------
 
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
-const { state } = await import('../lib/store.js');
+const { state, emit } = await import('../lib/store.js');
 const { BoardPane } = await import('../components/board.js');
+const { FilePreview } = await import('../components/preview.js');
 
 const detail = (files) => ({
   ticket: {
@@ -76,7 +77,7 @@ const detail = (files) => ({
 function mount(open) {
   const host = doc.createElement('div');
   doc.body.appendChild(host);
-  render(html`<${BoardPane} projectId=${'p1'} open=${open} room=${{ id: 'c1', info: { projectId: 'p1' } }} />`, host);
+  render(html`<div><${BoardPane} projectId=${'p1'} open=${open} room=${{ id: 'c1', info: { projectId: 'p1' } }} /><${FilePreview} /></div>`, host);
   return host;
 }
 const unmount = (host) => { render(null, host); host.remove(); };
@@ -84,6 +85,9 @@ const button = (host, label) => [...host.querySelectorAll('button')].find((b) =>
 
 test('a ticket shows its description attachments under the text', async () => {
   mockApi({
+    // The mock matches routes by prefix, so the file URL must come before
+    // the ticket detail it sits under.
+    'GET /api/projects/p1/tickets/1/files/u_log': 'first line\nsecond line',
     'GET /api/projects/p1/tickets/1': detail([
       { id: 'u_img', name: 'shot.png', mediaType: 'image/png', size: 10 },
       { id: 'u_log', name: 'trace.txt', mediaType: 'text/plain', size: 2048 },
@@ -92,17 +96,32 @@ test('a ticket shows its description attachments under the text', async () => {
     'GET /api/projects/p1/conversations': [],
   });
   state.projectThreads = { p1: [] };
+  state.preview = null;
   const host = mount({ ref: '1', at: 1 });
   try {
     await sleep(40);
     const img = host.querySelector('img[alt="shot.png"]');
     assert.ok(img, 'the image attachment renders as a thumbnail');
     assert.equal(img.getAttribute('src'), '/api/projects/p1/tickets/1/files/u_img');
-    const chip = [...host.querySelectorAll('a')].find((a) => a.textContent.includes('trace.txt'));
-    assert.ok(chip && chip.getAttribute('href') === '/api/projects/p1/tickets/1/files/u_log', 'a non-image is a download chip');
+    const chip = [...host.querySelectorAll('button')].find((b) => b.textContent.includes('trace.txt'));
+    assert.ok(chip, 'a non-image attachment renders as a chip');
+    chip.click();
+    await sleep(40);
+    assert.equal(state.preview?.url, '/api/projects/p1/tickets/1/files/u_log', 'the chip opens the preview for the file');
+    assert.equal(state.preview?.name, 'trace.txt');
+    const dlg = host.querySelector('dialog');
+    assert.ok(dlg?.hasAttribute('open'), 'the preview dialog opens');
+    assert.equal(dlg.querySelector('h2')?.textContent, 'trace.txt', 'the dialog is titled with the file name');
+    assert.ok(dlg.textContent.includes('first line'), 'the dialog shows the file content');
+    const dl = dlg.querySelector('a[download]');
+    assert.ok(dl && dl.getAttribute('href').includes('download=1'), 'the dialog keeps its Download action');
     assert.ok(button(host, 'Remove trace.txt'), 'a live ticket offers to remove an attachment');
     assert.ok(button(host, 'Attach'), 'the description offers to attach more');
-  } finally { unmount(host); }
+  } finally {
+    state.preview = null;
+    emit();
+    unmount(host);
+  }
 });
 
 test('editing the description gets the toolbar, and Bold writes the markers', async () => {
@@ -187,5 +206,148 @@ test('a new ticket with pasted files goes up as one multipart create', async () 
     assert.equal(JSON.parse(create.body.get('ticket')).title, 'Crash on save');
     assert.equal(create.body.getAll('files').length, 1);
     assert.equal(create.body.get('files').name, 'trace.txt');
+  } finally { unmount(host); }
+});
+
+test('a new ticket can start on a new agent, and a failed spawn still opens it with a warning', async () => {
+  const spawned = { ...detail([]).ticket, number: 2, ref: '#2', title: 'Spawn the fix' };
+  let answerCreate;
+  mockApi({
+    // The more specific route comes first because the mock matches by prefix.
+    'GET /api/projects/p1/tickets/2': { ...detail([]), ticket: spawned },
+    'GET /api/projects/p1/tickets': { tickets: [], total: 0, counts: { live: 0, archived: 0, unread: 0, byStatus: {} } },
+    'GET /api/conversations': { data: [] },
+    'POST /api/projects/p1/tickets': () => new Promise((resolve) => {
+      answerCreate = () => resolve([201, { ...spawned, newAgentError: 'the ticket changed, but the new agent could not be assigned: the runtime refused' }]);
+    }),
+  });
+  state.projectThreads = { p1: [] };
+  state.toasts = [];
+  const host = mount(null);
+  try {
+    await sleep(30);
+    button(host, 'New ticket').click();
+    await sleep(10);
+    const picker = host.querySelector('select[aria-label="Assignee"]');
+    assert.ok(picker?._slim.data.some((o) => o.value === 'new' && o.text === 'New agent'), 'the assignee picker offers New agent');
+    picker._slim.events.afterChange([{ value: 'new' }]);
+    await sleep(10);
+    const title = host.querySelector('input[aria-label="Title"]');
+    title.value = 'Spawn the fix';
+    title.dispatchEvent(new Ev('input', { bubbles: true }));
+    await sleep(10);
+    button(host, 'Create ticket').click();
+    await sleep(10);
+    assert.equal(button(host, 'Create ticket').hasAttribute('disabled'), true, 'Create stays disabled while the spawn runs');
+    answerCreate();
+    await sleep(40);
+    const create = calls.find((c) => c.method === 'POST' && c.url === '/api/projects/p1/tickets');
+    assert.equal(create?.body.assignee, 'new', 'the create carries the new-agent sentinel');
+    const warn = state.toasts.find((t) => t.kind === 'warning');
+    assert.ok(warn?.message.includes('#2 created'), 'the partial success warns with the ref');
+    assert.ok(warn.message.includes('could not be assigned'), 'the warning carries the spawn failure');
+    assert.ok(host.textContent.includes('Spawn the fix'), 'the created ticket still opens');
+  } finally { unmount(host); }
+});
+
+test('picking New agent on a ticket waits for the spawn, then warns when it fails', async () => {
+  let answer;
+  mockApi({
+    'GET /api/projects/p1/tickets/1': detail([]),
+    'GET /api/projects/p1/tickets': { tickets: [], total: 0, counts: null },
+    'GET /api/conversations': { data: [] },
+    'PATCH /api/projects/p1/tickets/1': () => new Promise((resolve) => {
+      answer = () => resolve([200, { ...detail([]).ticket, newAgentError: 'the ticket changed, but the new agent could not be assigned: spawn refused' }]);
+    }),
+  });
+  state.projectThreads = { p1: [] };
+  state.toasts = [];
+  const host = mount({ ref: '1', at: 4 });
+  try {
+    await sleep(40);
+    const picker = host.querySelector('select[aria-label="Assignee"]');
+    assert.ok(picker?._slim.data.some((o) => o.value === 'new' && o.text === 'New agent'), 'the assignee picker offers New agent');
+    picker._slim.events.afterChange([{ value: 'new' }]);
+    await sleep(20);
+    assert.deepEqual(calls.find((c) => c.method === 'PATCH')?.body, { assignee: 'new' }, 'the pick sends only the assignee sentinel');
+    assert.ok(host.textContent.includes('Starting a new agent'), 'the pending line shows while the room spawns');
+    assert.equal(host.querySelector('select[aria-label="Assignee"]')._slim.disabled, true, 'the assignee select is disabled while the spawn runs');
+    answer();
+    await sleep(60);
+    const warn = state.toasts.find((t) => t.kind === 'warning');
+    assert.ok(warn?.message.includes('could not be assigned'), 'the failed spawn warns');
+    assert.ok(!host.textContent.includes('Starting a new agent'), 'the pending line clears');
+    assert.equal(host.querySelector('select[aria-label="Assignee"]')._slim.disabled, false, 'the select re-enables');
+    assert.ok(calls.filter((c) => c.method === 'GET' && c.url.split('?')[0] === '/api/projects/p1/tickets/1').length >= 2, 'the ticket reloads after the write');
+    assert.equal(host.querySelector('select[aria-label="Assignee"]')._slim.data.find((o) => o.selected)?.value, 'none', 'the assignee stays unassigned — nothing was invented');
+  } finally { unmount(host); }
+});
+
+test('a successful new-agent assignment lands on the ticket without a warning', async () => {
+  let assigned = false;
+  let answer;
+  // The actor name differs from the room's label so the picker's selected
+  // text shows which source answered: '@spawned' is the refreshed thread
+  // list, '@spawned-agent' would be the ticket's own fallback option.
+  const spawned = { kind: 'thread', id: 'c_new', name: 'spawned-agent' };
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => assigned
+      ? { ...detail([]), ticket: { ...detail([]).ticket, assignee: spawned } }
+      : detail([]),
+    'GET /api/projects/p1/tickets': { tickets: [], total: 0, counts: null },
+    'GET /api/conversations': () => ({ data: assigned ? [{ id: 'c_new', label: 'spawned', title: 'Spawned room' }] : [] }),
+    'PATCH /api/projects/p1/tickets/1': () => new Promise((resolve) => {
+      answer = () => resolve([200, { ...detail([]).ticket, assignee: spawned }]);
+    }),
+  });
+  state.projectThreads = { p1: [] };
+  state.toasts = [];
+  const host = mount({ ref: '1', at: 5 });
+  try {
+    await sleep(40);
+    const picker = host.querySelector('select[aria-label="Assignee"]');
+    picker._slim.events.afterChange([{ value: 'new' }]);
+    await sleep(20);
+    assert.ok(host.textContent.includes('Starting a new agent'), 'the pending line shows while the room spawns');
+    assigned = true;
+    answer();
+    await sleep(80);
+    assert.ok(!state.toasts.some((t) => t.kind === 'warning'), 'a successful spawn does not warn');
+    assert.ok(state.projectThreads.p1?.some((x) => x.id === 'c_new'), 'the project thread list refreshed with the spawned room');
+    const picked = host.querySelector('select[aria-label="Assignee"]')._slim.data.find((o) => o.selected);
+    assert.equal(picked?.value, 'c_new', 'the assignee select shows the spawned thread');
+    assert.equal(picked?.text, '@spawned', 'the option came from the refreshed thread list, not the fallback');
+    assert.ok(!host.textContent.includes('Starting a new agent'), 'the pending line clears');
+  } finally { unmount(host); }
+});
+
+test('a thread list that still lacks the spawned room falls back to the ticket assignee', async () => {
+  let assigned = false;
+  let answer;
+  const spawned = { kind: 'thread', id: 'c_new', name: 'spawned-agent' };
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => assigned
+      ? { ...detail([]), ticket: { ...detail([]).ticket, assignee: spawned } }
+      : detail([]),
+    'GET /api/projects/p1/tickets': { tickets: [], total: 0, counts: null },
+    'GET /api/conversations': { data: [] },
+    'PATCH /api/projects/p1/tickets/1': () => new Promise((resolve) => {
+      answer = () => resolve([200, { ...detail([]).ticket, assignee: spawned }]);
+    }),
+  });
+  state.projectThreads = { p1: [] };
+  state.toasts = [];
+  const host = mount({ ref: '1', at: 6 });
+  try {
+    await sleep(40);
+    host.querySelector('select[aria-label="Assignee"]')._slim.events.afterChange([{ value: 'new' }]);
+    await sleep(20);
+    assigned = true;
+    answer();
+    await sleep(80);
+    assert.ok(!state.projectThreads.p1?.some((x) => x.id === 'c_new'), 'the refresh found no spawned room');
+    const picked = host.querySelector('select[aria-label="Assignee"]')._slim.data.find((o) => o.selected);
+    assert.equal(picked?.value, 'c_new', 'the select still lands on the spawned thread');
+    assert.equal(picked?.text, '@spawned-agent', 'the fallback option names the assignee from the ticket, not blank');
   } finally { unmount(host); }
 });

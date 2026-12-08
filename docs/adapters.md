@@ -554,7 +554,7 @@ backpressure the tool, and chunks are never persisted.
 | `skills` | `tool/skill` | `ToolPermissionGeneral`: discovery is automatically recorded as hydration and can also be called by the agent to refresh the catalog |
 | `read_skill` | `tool/skill` | Agent-callable full SKILL.md read by catalog name, using the turn's selected workspace |
 | `custom_tools` | `tool/custom` | System-only hydration of executable directories used by both terminal execution paths |
-| `memory` | `tool/memory` | System-only hydration of the memory index the thread sees (global, its project's, its own); re-recorded only when it changes. See [memory.md](memory.md) |
+| `memory` | `tool/memory` | System-only hydration of the memory index the thread sees (global, its project's, its own); re-recorded only when it changes |
 | `memory_save`, `memory_recall`, `memory_mark`, `memory_forget` | built-in `memory` MCP server (`delivery/mcp/memory.go`) | Write, read/search, verify or flag stale, and forget memories; ACP agents get the same server as `save`/`recall`/`mark`/`forget` |
 | `summary` | `tool/summary` | Compaction checkpoint contract — injected into `Deps`, never in a room's agent-facing catalog |
 

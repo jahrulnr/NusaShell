@@ -2,7 +2,10 @@ package valueobject
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
 func TestNewElicitation(t *testing.T) {
@@ -77,6 +80,138 @@ func TestElicitationAnswerValid(t *testing.T) {
 		if c.a.Valid() != c.ok {
 			t.Errorf("%+v valid = %v", c.a, !c.ok)
 		}
+	}
+}
+
+func opt(t *testing.T, id, label string) ElicitationOption {
+	t.Helper()
+	o, err := NewElicitationOption(id, label, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func TestNewQuestionElicitation(t *testing.T) {
+	good := []ElicitationOption{opt(t, "a", "Alpha"), opt(t, "b", "Beta")}
+	for _, c := range []struct {
+		name       string
+		message    string
+		answerType enum.AnswerType
+		options    []ElicitationOption
+		ok         bool
+	}{
+		{"single", "Pick one", enum.AnswerTypeSingleSelect, good, true},
+		{"multi", "Pick some", enum.AnswerTypeMultiSelect, good, true},
+		{"free text", "Say it", enum.AnswerTypeFreeText, nil, true},
+		{"empty question", "  ", enum.AnswerTypeSingleSelect, good, false},
+		{"long question", strings.Repeat("q", 2001), enum.AnswerTypeSingleSelect, good, false},
+		{"bad type", "Pick", enum.AnswerType("other"), good, false},
+		{"one option", "Pick", enum.AnswerTypeSingleSelect, good[:1], false},
+		{"too many", "Pick", enum.AnswerTypeMultiSelect, make([]ElicitationOption, 25), false},
+		{"free text with options", "Say it", enum.AnswerTypeFreeText, good, false},
+		{"dup id", "Pick", enum.AnswerTypeSingleSelect, []ElicitationOption{opt(t, "a", "Alpha"), opt(t, "a", "Beta")}, false},
+		{"dup label", "Pick", enum.AnswerTypeSingleSelect, []ElicitationOption{opt(t, "a", "Same"), opt(t, "b", "Same")}, false},
+	} {
+		e, err := NewQuestionElicitation("eli_q", c.message, c.answerType, c.options, true, true)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", c.name, err)
+			continue
+		}
+		if !c.ok {
+			continue
+		}
+		if e.Mode() != "question" || e.AnswerType() != c.answerType || !e.AllowCustom() || !e.Blocking() {
+			t.Errorf("%s: accessors = %q %q %v %v", c.name, e.Mode(), e.AnswerType(), e.AllowCustom(), e.Blocking())
+		}
+	}
+	// Form and URL requests block and carry no question contract.
+	f, _ := NewElicitation("eli_f", "form", "m", json.RawMessage(`{"type":"object"}`), "")
+	if !f.Blocking() || f.AnswerType() != "" || len(f.Options()) != 0 {
+		t.Fatalf("form question fields = %+v", f)
+	}
+}
+
+// The constructor owns its option list: mutating the caller's slice
+// afterwards cannot rewrite the question.
+func TestNewQuestionElicitationOwnsOptions(t *testing.T) {
+	opts := []ElicitationOption{opt(t, "a", "Alpha"), opt(t, "b", "Beta")}
+	e, err := NewQuestionElicitation("eli_q", "Pick", enum.AnswerTypeSingleSelect, opts, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts[0] = opt(t, "zzz", "Changed")
+	if got := e.Options()[0].ID(); got != "a" {
+		t.Fatalf("option mutated through the caller's slice: %q", got)
+	}
+}
+
+func TestQuestionAnswer(t *testing.T) {
+	mk := func(t *testing.T, answerType enum.AnswerType, allowCustom bool) Elicitation {
+		t.Helper()
+		e, err := NewQuestionElicitation("eli_q", "Pick", answerType,
+			[]ElicitationOption{opt(t, "a", "Alpha"), opt(t, "b", "Beta")}, allowCustom, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	free, err := NewQuestionElicitation("eli_f", "Say it", enum.AnswerTypeFreeText, nil, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		e    Elicitation
+		in   string
+		out  QuestionAnswer
+		ok   bool
+	}{
+		{"single pick", mk(t, enum.AnswerTypeSingleSelect, true), `{"selected":["a"]}`, QuestionAnswer{Selected: []string{"a"}}, true},
+		{"single custom", mk(t, enum.AnswerTypeSingleSelect, true), `{"custom":"just this"}`, QuestionAnswer{Custom: "just this"}, true},
+		{"single both refused", mk(t, enum.AnswerTypeSingleSelect, true), `{"selected":["a"],"custom":"x"}`, QuestionAnswer{}, false},
+		{"single two refused", mk(t, enum.AnswerTypeSingleSelect, true), `{"selected":["a","b"]}`, QuestionAnswer{}, false},
+		{"single empty refused", mk(t, enum.AnswerTypeSingleSelect, true), `{}`, QuestionAnswer{}, false},
+		{"single custom not allowed", mk(t, enum.AnswerTypeSingleSelect, false), `{"custom":"x"}`, QuestionAnswer{}, false},
+		{"multi picks keep order", mk(t, enum.AnswerTypeMultiSelect, false), `{"selected":["b","a"]}`, QuestionAnswer{Selected: []string{"b", "a"}}, true},
+		{"multi custom refused without allow", mk(t, enum.AnswerTypeMultiSelect, false), `{"selected":["a"],"custom":"x"}`, QuestionAnswer{}, false},
+		{"multi custom with allow", mk(t, enum.AnswerTypeMultiSelect, true), `{"selected":["a"],"custom":"x"}`, QuestionAnswer{Selected: []string{"a"}, Custom: "x"}, true},
+		{"multi custom alone refused", mk(t, enum.AnswerTypeMultiSelect, true), `{"custom":"x"}`, QuestionAnswer{}, false},
+		{"free text", free, `{"custom":"  hello  "}`, QuestionAnswer{Custom: "hello"}, true},
+		{"free text blank refused", free, `{"custom":"   "}`, QuestionAnswer{}, false},
+		{"free text selected refused", free, `{"custom":"x","selected":["a"]}`, QuestionAnswer{}, false},
+		{"unknown option", mk(t, enum.AnswerTypeSingleSelect, true), `{"selected":["zzz"]}`, QuestionAnswer{}, false},
+		{"duplicate option", mk(t, enum.AnswerTypeMultiSelect, true), `{"selected":["a","a"]}`, QuestionAnswer{}, false},
+		{"unknown field", mk(t, enum.AnswerTypeSingleSelect, true), `{"selected":["a"],"extra":1}`, QuestionAnswer{}, false},
+		{"not an object", mk(t, enum.AnswerTypeSingleSelect, true), `["a"]`, QuestionAnswer{}, false},
+		{"empty selection is absent", mk(t, enum.AnswerTypeSingleSelect, true), `{"selected":[],"custom":"x"}`, QuestionAnswer{Custom: "x"}, true},
+	} {
+		ans, err := c.e.QuestionAnswer(json.RawMessage(c.in))
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", c.name, err)
+			continue
+		}
+		if !c.ok {
+			continue
+		}
+		if len(ans.Selected) != len(c.out.Selected) || ans.Custom != c.out.Custom {
+			t.Errorf("%s: answer = %+v, want %+v", c.name, ans, c.out)
+			continue
+		}
+		for i := range ans.Selected {
+			if ans.Selected[i] != c.out.Selected[i] {
+				t.Errorf("%s: order = %v, want %v", c.name, ans.Selected, c.out.Selected)
+			}
+		}
+		// The parsed answer passes the request's own check.
+		if err := c.e.Check(json.RawMessage(c.in)); err != nil {
+			t.Errorf("%s: Check refused a valid answer: %v", c.name, err)
+		}
+	}
+	// A form elicitation has no question answer.
+	f, _ := NewElicitation("eli_f", "form", "", json.RawMessage(`{"type":"object"}`), "")
+	if _, err := f.QuestionAnswer(json.RawMessage(`{}`)); err == nil {
+		t.Fatal("a form elicitation answered as a question")
 	}
 }
 

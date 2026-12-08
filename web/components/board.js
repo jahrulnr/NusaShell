@@ -495,16 +495,27 @@ function FilterPopover({ open, onClose, filters, set, threads }) {
 // ---------- the ticket ----------
 
 // patchTicket applies one optimistic PATCH: the view flips at once, the
-// server confirms, and a failure puts the old value back with a toast.
+// server confirms, and a failure puts the old value back with a toast. It
+// resolves with the ticket view (null on failure) so a caller can watch a
+// slow write; newAgentError on it is a committed write's partial failure —
+// the ticket changed but the new agent's room never came up — so it warns
+// rather than rolls back.
 function patchTicket(projectId, ref, data, mutateDetail, reloadQuiet, reloadList, patch) {
   const before = data;
   mutateDetail({ ...data, ticket: { ...data.ticket, ...optimisticFields(patch) } });
-  api.updateTicket(projectId, ref, patch).then(() => {
+  return api.updateTicket(projectId, ref, patch).then((t) => {
+    if (t?.newAgentError) toast(t.newAgentError, 'warning');
     reloadQuiet();
     reloadList();
+    // The spawned room may postdate the project thread list — refresh it so
+    // the assignee picker can name who just joined (also covers a spawn that
+    // committed but failed to assign).
+    if (patch.assignee === 'new') loadProjectThreads(projectId);
+    return t;
   }, (e) => {
     mutateDetail(before);
     toast('Could not save: ' + errorText(e), 'error');
+    return null;
   });
 }
 
@@ -542,8 +553,19 @@ function TicketBody({ detail, projectId, threads, reloadQuiet, mutateDetail, rel
   const [menuOpen, setMenuOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [newAgent, setNewAgent] = useState(false);
+  const spawnSeq = useRef(0);
 
-  const patch = (p) => patchTicket(projectId, t.number, detail, mutateDetail, reloadQuiet, reloadList, p);
+  // assignee:"new" waits on the room spawn — the pick is not a stored value,
+  // so the select stays disabled and says so until the write answers. The
+  // seq keeps a second pick from clearing the first one's pending state.
+  const patch = (p) => {
+    const done = patchTicket(projectId, t.number, detail, mutateDetail, reloadQuiet, reloadList, p);
+    if (p.assignee !== 'new') return done;
+    const seq = ++spawnSeq.current;
+    setNewAgent(true);
+    return done.finally(() => { if (seq === spawnSeq.current) setNewAgent(false); });
+  };
 
   const copyRef = () => {
     navigator.clipboard?.writeText(`${t.ref} ${t.title}`).then(() => toast('Reference copied', 'success'), () => toast('Could not copy', 'error'));
@@ -603,7 +625,7 @@ function TicketBody({ detail, projectId, threads, reloadQuiet, mutateDetail, rel
       </div>`}
       <div class="px-3 pt-2.5 pb-3 flex flex-col gap-3">
         <${TitleLine} t=${t} readonly=${readonly} patch=${patch} editing=${editingTitle} setEditing=${setEditingTitle} />
-        <${FieldsGrid} t=${t} readonly=${readonly} patch=${patch} threads=${threads} />
+        <${FieldsGrid} t=${t} readonly=${readonly} patch=${patch} threads=${threads} newAgent=${newAgent} />
         <${MetaLine} t=${t} detail=${detail} threads=${threads} />
         <${Description} t=${t} projectId=${projectId} readonly=${readonly} patch=${patch} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />
         <${Timeline} detail=${detail} projectId=${projectId} t=${t} threads=${threads} />
@@ -631,12 +653,18 @@ function TitleLine({ t, readonly, patch, editing, setEditing }) {
     onClick=${() => { if (!readonly) { setDraft(t.title); setEditing(true); } }}>${t.title}</h2>`;
 }
 
-function FieldsGrid({ t, readonly, patch, threads }) {
+function FieldsGrid({ t, readonly, patch, threads, newAgent }) {
   const assigneeOptions = [
     { value: 'none', text: 'Unassigned' },
     { value: 'owner', text: 'Owner' },
+    { value: 'new', text: 'New agent' },
     ...threads.map((x) => ({ value: x.id, text: threadName(x) })),
   ];
+  // The project thread list can lag a fresh spawn; the ticket's own actor
+  // view still names the assignee, so offer it rather than show a blank.
+  if (t.assignee?.kind === 'thread' && t.assignee.id && !threads.some((x) => x.id === t.assignee.id)) {
+    assigneeOptions.push({ value: t.assignee.id, text: actorName(t.assignee) });
+  }
   const assigneeValue = !t.assignee ? 'none' : t.assignee.kind === 'owner' ? 'owner' : t.assignee.id || 'none';
   const field = (label, inner) => html`<label class="flex flex-col gap-1 min-w-0">
     <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">${label}</span>${inner}
@@ -649,8 +677,11 @@ function FieldsGrid({ t, readonly, patch, threads }) {
         options=${PRIORITY_ORDER.map((v) => ({ value: v, text: PRIORITY[v].label }))} onChange=${(v) => patch({ priority: v })} />`)}
       ${field('Kind', html`<${Select} dense label="Kind" disabled=${readonly} value=${t.kind}
         options=${KIND_ORDER.map((v) => ({ value: v, text: KIND[v].label }))} onChange=${(v) => patch({ kind: v })} />`)}
-      ${field('Assignee', html`<${Select} dense label="Assignee" disabled=${readonly} value=${assigneeValue}
-        options=${assigneeOptions} onChange=${(v) => patch({ assignee: v })} />`)}
+      ${field('Assignee', html`<div class="flex flex-col gap-1">
+        <${Select} dense label="Assignee" deferSelection disabled=${readonly || newAgent} value=${assigneeValue}
+          options=${assigneeOptions} onChange=${(v) => patch({ assignee: v })} />
+        ${newAgent && html`<span class="inline-flex items-center gap-1 text-[11px] text-faint"><${Spinner} size=${11} /> Starting a new agent…</span>`}
+      </div>`)}
       <div class="flex flex-col gap-1 min-w-0">
         <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Blocked</span>
         <span class="flex items-center h-8"><${Toggle} label="Blocked" disabled=${readonly} checked=${t.blocked}
@@ -792,8 +823,9 @@ function Description({ t, projectId, readonly, patch, reloadQuiet, reloadList })
 }
 
 // FileChips renders stored attachments — a description's or a comment's:
-// images as thumbnails that open the preview, everything else as a download
-// chip. onRemove, when given, puts a remove control on each.
+// images as thumbnails, everything else as a chip; a click opens the file
+// preview, whose dialog carries Open original and Download. onRemove, when
+// given, puts a remove control on each.
 function FileChips({ files, projectId, t, onRemove }) {
   return html`<div class="flex flex-wrap gap-1.5">
     ${files.map((f) => {
@@ -810,12 +842,13 @@ function FileChips({ files, projectId, t, onRemove }) {
         </span>`;
       }
       return html`<span key=${f.id} class="relative group max-w-full">
-        <a href=${url} download=${f.name}
-          class="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-line bg-panel hover:border-accent text-[12px] max-w-full" title=${f.name}>
+        <button type="button"
+          class="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-line bg-panel hover:border-accent text-[12px] max-w-full"
+          title=${f.name} onClick=${() => openPreview(url, f.name)}>
           <${Icon} name=${fileIcon(f.mediaType)} size=${13} class="text-muted shrink-0" />
           <span class="truncate max-w-32">${f.name}</span>
           <span class="text-faint shrink-0">${fmtSize(f.size)}</span>
-        </a>${remove}
+        </button>${remove}
       </span>`;
     })}
   </div>`;
@@ -1050,7 +1083,13 @@ function NewTicket({ projectId, threads, onCancel, onCreated }) {
         for (const f of files) payload.append('files', f, f.name);
       }
       const t = await api.createTicket(projectId, payload);
-      toast(`${t.ref} created`, 'success');
+      // newAgentError means the ticket committed but the new agent's room
+      // did not spawn — warn about the assignment, the create itself landed.
+      if (t?.newAgentError) toast(`${t.ref} created — ${t.newAgentError}`, 'warning');
+      else toast(`${t.ref} created`, 'success');
+      // Same refresh as the edit path: the spawned room may postdate the
+      // project thread list the picker reads. It floats; navigation proceeds.
+      if (assignee === 'new') loadProjectThreads(projectId);
       onCreated(t);
     } catch (e) {
       setError(errorText(e));
@@ -1064,6 +1103,7 @@ function NewTicket({ projectId, threads, onCancel, onCreated }) {
   const assigneeOptions = [
     { value: '', text: 'Unassigned' },
     { value: 'owner', text: 'Owner' },
+    { value: 'new', text: 'New agent' },
     ...threads.map((x) => ({ value: x.id, text: threadName(x) })),
   ];
   return html`<div class="flex-1 min-h-0 flex flex-col">

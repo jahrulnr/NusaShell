@@ -161,7 +161,7 @@ func (f *turnFact) publish() {
 			}
 			if afterLine && m.Role() == enum.RoleAssistant {
 				f.fact.ReplyID = m.ID()
-				f.fact.ReplyText = m.Content()
+				f.fact.ReplyText = m.Closing()
 			}
 		}
 	}

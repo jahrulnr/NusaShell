@@ -10,23 +10,69 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
+// Bounds on a question elicitation and each of its options.
+const (
+	questionMaxRunes   = 2000
+	optionsMin         = 2
+	optionsMax         = 24
+	optionIDMaxRunes   = 64
+	optionLabelMax     = 160
+	optionDescMaxRunes = 500
+)
+
+// ElicitationOption is one offered answer of a question elicitation: a
+// stable id the answer selects, a short label, and an optional
+// description.
+type ElicitationOption struct {
+	id          string
+	label       string
+	description string
+}
+
+// NewElicitationOption validates one offered answer.
+func NewElicitationOption(id, label, description string) (ElicitationOption, error) {
+	o := ElicitationOption{id: strings.TrimSpace(id), label: strings.TrimSpace(label), description: strings.TrimSpace(description)}
+	if o.id == "" || utf8.RuneCountInString(o.id) > optionIDMaxRunes {
+		return ElicitationOption{}, fmt.Errorf("an option id is required, at most %d characters", optionIDMaxRunes)
+	}
+	if o.label == "" || utf8.RuneCountInString(o.label) > optionLabelMax {
+		return ElicitationOption{}, fmt.Errorf("an option label is required, at most %d characters", optionLabelMax)
+	}
+	if utf8.RuneCountInString(o.description) > optionDescMaxRunes {
+		return ElicitationOption{}, fmt.Errorf("an option description is at most %d characters", optionDescMaxRunes)
+	}
+	return o, nil
+}
+
+func (o ElicitationOption) ID() string          { return o.id }
+func (o ElicitationOption) Label() string       { return o.label }
+func (o ElicitationOption) Description() string { return o.description }
+
 // Elicitation is an agent asking the owner for input mid-turn: a form
-// described by a JSON schema, or a URL to visit (a sign-in, a payment).
+// described by a JSON schema, a URL to visit (a sign-in, a payment), or a
+// structured question with offered options and/or a custom answer.
 type Elicitation struct {
-	id       string
-	mode     string // form or url
-	message  string
-	schema   json.RawMessage
-	url      string
-	deadline time.Time
+	id          string
+	mode        string // form, url, or question
+	message     string
+	schema      json.RawMessage
+	url         string
+	answerType  enum.AnswerType
+	options     []ElicitationOption
+	allowCustom bool
+	blocking    bool
+	deadline    time.Time
 }
 
 // NewElicitation validates a request: a form needs an object schema, a URL
-// request an http(s) URL.
+// request an http(s) URL. Form and URL requests always block — there is no
+// non-blocking variant of either.
 func NewElicitation(id, mode, message string, schema json.RawMessage, rawURL string) (Elicitation, error) {
-	e := Elicitation{id: id, mode: mode, message: strings.TrimSpace(message), schema: schema, url: rawURL}
+	e := Elicitation{id: id, mode: mode, message: strings.TrimSpace(message), schema: schema, url: rawURL, blocking: true}
 	switch mode {
 	case "form":
 		var s struct {
@@ -46,11 +92,64 @@ func NewElicitation(id, mode, message string, schema json.RawMessage, rawURL str
 	return e, nil
 }
 
+// NewQuestionElicitation validates a structured question: the owner picks
+// offered options, writes a custom answer where allowed, or both per the
+// answer type. Select modes need 2..24 unique options; free text carries
+// none.
+func NewQuestionElicitation(id, message string, answerType enum.AnswerType, options []ElicitationOption, allowCustom, blocking bool) (Elicitation, error) {
+	e := Elicitation{
+		id:          id,
+		mode:        "question",
+		message:     strings.TrimSpace(message),
+		answerType:  answerType,
+		options:     slices.Clone(options),
+		allowCustom: allowCustom,
+		blocking:    blocking,
+	}
+	if e.message == "" || utf8.RuneCountInString(e.message) > questionMaxRunes {
+		return Elicitation{}, fmt.Errorf("a question is required, at most %d characters", questionMaxRunes)
+	}
+	if _, ok := enum.ParseAnswerType(answerType.String()); !ok {
+		return Elicitation{}, fmt.Errorf("unknown answer type %q", answerType)
+	}
+	if answerType == enum.AnswerTypeFreeText {
+		if len(options) != 0 {
+			return Elicitation{}, fmt.Errorf("a free-text question offers no options")
+		}
+		return e, nil
+	}
+	if len(options) < optionsMin || len(options) > optionsMax {
+		return Elicitation{}, fmt.Errorf("a choice question offers %d to %d options", optionsMin, optionsMax)
+	}
+	ids, labels := map[string]bool{}, map[string]bool{}
+	for _, o := range options {
+		if o.id == "" || o.label == "" {
+			return Elicitation{}, fmt.Errorf("every option needs an id and a label")
+		}
+		if ids[o.id] {
+			return Elicitation{}, fmt.Errorf("duplicate option id %q", o.id)
+		}
+		ids[o.id] = true
+		if labels[o.label] {
+			return Elicitation{}, fmt.Errorf("duplicate option label %q", o.label)
+		}
+		labels[o.label] = true
+	}
+	return e, nil
+}
+
 func (e Elicitation) ID() string              { return e.id }
 func (e Elicitation) Mode() string            { return e.mode }
 func (e Elicitation) Message() string         { return e.message }
 func (e Elicitation) Schema() json.RawMessage { return e.schema }
 func (e Elicitation) URL() string             { return e.url }
+
+// AnswerType, Options, AllowCustom, and Blocking describe a question
+// elicitation; they are zero values for form and URL requests.
+func (e Elicitation) AnswerType() enum.AnswerType  { return e.answerType }
+func (e Elicitation) Options() []ElicitationOption { return e.options }
+func (e Elicitation) AllowCustom() bool            { return e.allowCustom }
+func (e Elicitation) Blocking() bool               { return e.blocking }
 
 // WithDeadline stamps the owner's answer deadline — set by the broker that
 // parks the request, so every projection can say how long it still waits.
@@ -62,13 +161,18 @@ func (e Elicitation) WithDeadline(t time.Time) Elicitation {
 // Deadline is when an unanswered request expires; zero when never parked.
 func (e Elicitation) Deadline() time.Time { return e.deadline }
 
-// Check validates an accepted answer's content against the form schema:
-// required fields present, no unknown fields, each value of its field's
-// type, length, range, pattern, and choices. A URL request takes no
-// content.
+// Check validates an accepted answer's content against the request: a URL
+// request takes no content, a question takes the structured
+// {selected, custom} shape its answer type allows, and a form's content
+// must satisfy its schema — required fields present, no unknown fields,
+// each value of its field's type, length, range, pattern, and choices.
 func (e Elicitation) Check(content json.RawMessage) error {
-	if e.mode == "url" {
+	switch e.mode {
+	case "url":
 		return nil
+	case "question":
+		_, err := e.QuestionAnswer(content)
+		return err
 	}
 	values := map[string]any{}
 	if len(content) > 0 && string(content) != "null" {
@@ -174,8 +278,91 @@ func (e Elicitation) Check(content json.RawMessage) error {
 	return nil
 }
 
+// QuestionAnswer is a question elicitation's structured accept, normalized:
+// selections keep the submitted order and custom text is trimmed. The JSON
+// shape is {"selected": [option-id], "custom": "text"} with either field
+// omitted when absent.
+type QuestionAnswer struct {
+	Selected []string `json:"selected,omitempty"`
+	Custom   string   `json:"custom,omitempty"`
+}
+
+// QuestionAnswer parses and validates an accept's content for a question
+// elicitation. Unknown fields, duplicate or unknown option ids, and shapes
+// the answer type forbids are refused; an empty selection list or blank
+// custom text counts as absent.
+func (e Elicitation) QuestionAnswer(content json.RawMessage) (QuestionAnswer, error) {
+	if e.mode != "question" {
+		return QuestionAnswer{}, fmt.Errorf("not a question elicitation")
+	}
+	var fields map[string]json.RawMessage
+	if len(content) > 0 && string(content) != "null" {
+		if err := json.Unmarshal(content, &fields); err != nil {
+			return QuestionAnswer{}, fmt.Errorf("answer content must be an object")
+		}
+	}
+	for key := range fields {
+		if key != "selected" && key != "custom" {
+			return QuestionAnswer{}, fmt.Errorf("unknown field %s", key)
+		}
+	}
+	var ans QuestionAnswer
+	if raw, ok := fields["selected"]; ok {
+		if err := json.Unmarshal(raw, &ans.Selected); err != nil {
+			return QuestionAnswer{}, fmt.Errorf("selected must be a list of option ids")
+		}
+	}
+	if raw, ok := fields["custom"]; ok {
+		if err := json.Unmarshal(raw, &ans.Custom); err != nil {
+			return QuestionAnswer{}, fmt.Errorf("custom must be text")
+		}
+		ans.Custom = strings.TrimSpace(ans.Custom)
+	}
+	known := map[string]bool{}
+	for _, o := range e.options {
+		known[o.id] = true
+	}
+	seen := map[string]bool{}
+	for _, id := range ans.Selected {
+		if seen[id] {
+			return QuestionAnswer{}, fmt.Errorf("duplicate selection %q", id)
+		}
+		seen[id] = true
+		if !known[id] {
+			return QuestionAnswer{}, fmt.Errorf("unknown option %q", id)
+		}
+	}
+	custom := ans.Custom != ""
+	if custom && !e.allowCustom && e.answerType != enum.AnswerTypeFreeText {
+		return QuestionAnswer{}, fmt.Errorf("this question takes no custom answer")
+	}
+	switch e.answerType {
+	case enum.AnswerTypeSingleSelect:
+		switch {
+		case len(ans.Selected) > 1:
+			return QuestionAnswer{}, fmt.Errorf("single_select takes exactly one selection")
+		case len(ans.Selected) == 1 && custom:
+			return QuestionAnswer{}, fmt.Errorf("single_select takes a selection or a custom answer, not both")
+		case len(ans.Selected) == 0 && !custom:
+			return QuestionAnswer{}, fmt.Errorf("single_select needs a selection or a custom answer")
+		}
+	case enum.AnswerTypeMultiSelect:
+		if len(ans.Selected) == 0 {
+			return QuestionAnswer{}, fmt.Errorf("multi_select needs at least one selection")
+		}
+	case enum.AnswerTypeFreeText:
+		if len(ans.Selected) > 0 {
+			return QuestionAnswer{}, fmt.Errorf("free_text takes no selections")
+		}
+		if !custom {
+			return QuestionAnswer{}, fmt.Errorf("free_text needs a custom answer")
+		}
+	}
+	return ans, nil
+}
+
 // ElicitationAnswer is the owner's reply: accept (with content for a
-// form), decline, or cancel. ResolvedBy records who produced it —
+// form or question), decline, or cancel. ResolvedBy records who produced it —
 // "owner", "lead" (a fusion lead answering its sidekick's question), or
 // the machine resolution "expired" (answer deadline),
 // "unanswered" (the turn died), "unattended" (no answer surface) — so the

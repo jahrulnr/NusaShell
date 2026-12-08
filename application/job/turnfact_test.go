@@ -269,6 +269,40 @@ func TestEventTurnFactCarriesLineAndReply(t *testing.T) {
 	}
 }
 
+// The reply a fact carries is the answer's closing text: a turn that
+// narrated, ran a tool, and then closed with the report must not hand the
+// listener the narration glued to it.
+func TestEventTurnFactReplyIsClosingText(t *testing.T) {
+	conv := mustConversation(t)
+	line, err := entity.NewUserMessage(valueobject.UserInput{Text: "body"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line.SetUserType(enum.LLMUserTypeEvent)
+	line.SetEvent(valueobject.NewSystemEvent("disk.full", "disk", enum.EventUrgent, "Disk full"))
+	conv.Append(line)
+	answer, err := entity.NewMessage(enum.RoleAssistant, "narrationfinal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer.SetParts([]entity.MessagePart{
+		{Kind: entity.MessagePartText, Text: "mid-turn narration"},
+		{Kind: entity.MessagePartToolCall, ToolCallID: "c1"},
+		{Kind: entity.MessagePartText, Text: "the final report"},
+	})
+	conv.Append(answer)
+
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "disk"}
+	f := newTurnFact(nil, "", "room", "send", origin, nil)
+	f.loaded(conv)
+	f.eventLine(line)
+	f.fact.Resolution = enum.TurnFactResolved
+	f.publish()
+	if f.fact.ReplyID != answer.ID() || f.fact.ReplyText != "the final report" {
+		t.Fatalf("reply = %q %q; want the closing text", f.fact.ReplyID, f.fact.ReplyText)
+	}
+}
+
 // An event turn that ends before it replies carries no reply — the assistant
 // line an earlier turn left in the room is not this turn's answer.
 func TestEventTurnWithoutReplyCarriesNone(t *testing.T) {

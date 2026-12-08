@@ -3,7 +3,7 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEnds, turnSeconds, isQuietReply, foldHeartbeats } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEnds, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
@@ -26,6 +26,37 @@ const opened = new Map();
 function useOpen(id, initial = false) {
   const [open, set] = useState(opened.has(id) ? opened.get(id) : initial);
   return [open, (v) => { opened.set(id, v); set(v); }];
+}
+
+// HarnessResolution is the transcript's row for the one harness line the
+// server injects when a non-blocking owner question resolves — a compact
+// record, never an owner bubble and never raw JSON. Collapsed it names the
+// outcome; open it lists the question id, the action, who resolved it, and
+// the answer in readable terms. It only renders what ownerResolution
+// parsed, so a harness line that is not this record keeps the generic
+// context-note treatment.
+function HarnessResolution({ res }) {
+  const outcome = typeof res.outcome === 'string' && res.outcome ? res.outcome : (res.action || 'resolved');
+  const fields = [
+    ['question', res.questionId],
+    ['action', res.action],
+    ['resolved by', res.resolvedBy],
+  ].filter(([, v]) => typeof v === 'string' && v);
+  const answer = res.answer && typeof res.answer === 'object' && !Array.isArray(res.answer) ? res.answer : null;
+  if (answer) {
+    const sel = Array.isArray(answer.selected) ? answer.selected.filter((x) => typeof x === 'string' && x) : [];
+    if (sel.length) fields.push(['selected', sel.join(', ')]);
+    if (typeof answer.custom === 'string' && answer.custom.trim()) fields.push(['custom', answer.custom.trim()]);
+  }
+  return html`<details class="text-[13px] text-muted">
+    <summary class="cursor-pointer py-1">Question resolution — ${outcome}</summary>
+    <dl class="mt-1 flex flex-col gap-0.5 text-xs">
+      ${fields.map(([k, v]) => html`<div key=${k} class="flex gap-1.5 min-w-0">
+        <dt class="text-faint shrink-0">${k}:</dt>
+        <dd class="break-words min-w-0">${v}</dd>
+      </div>`)}
+    </dl>
+  </details>`;
 }
 
 // openLinkedFile previews a file a reply links, resolved in the thread's
@@ -548,11 +579,17 @@ function HonestyCard({ room }) {
   if (!card) return null;
   const dismiss = () => { room.hideHonesty = true; room.failed = null; emit(); };
   return html`<div role="alert" class="rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-[13px]">
-    <div class="font-medium break-words">${card.title}</div>
-    ${card.body && html`<p class="text-muted mt-1 break-words">${card.body}</p>`}
-    ${card.message && html`<p class="mt-1 break-words">${card.message}</p>`}
-    ${card.retryOff && html`<p class="text-muted mt-1">${card.retryOff}</p>`}
-    ${card.queue > 0 && html`<p class="text-faint mt-1">${card.queue} queued messages stay queued. None is reported sent.</p>`}
+    <div class="flex items-start gap-2.5">
+      <${Icon} name="alert" class="text-bad mt-0.5" />
+      <div class="flex-1 min-w-0">
+        <div class="font-medium break-words">${card.title}</div>
+        ${card.body && html`<p class="text-muted mt-1 break-words">${card.body}</p>`}
+        ${card.message && html`<p class="mt-1 break-words">${card.message}</p>`}
+        ${card.retryOff && html`<p class="text-muted mt-1">${card.retryOff}</p>`}
+        ${card.incomplete && html`<p class="text-muted mt-1">The turn failed after it started answering — the answer above is incomplete.</p>`}
+        ${card.queue > 0 && html`<p class="text-faint mt-1">${card.queue} queued messages stay queued. None is reported sent.</p>`}
+      </div>
+    </div>
     <div class="flex justify-end gap-2 mt-2">
       <${Button} kind="ghost" onClick=${dismiss}>Dismiss</${Button}>
       ${card.retry && html`<${Button} onClick=${() => retry(room)}><${Icon} name="refresh" size=${14} /> Retry</${Button}>`}
@@ -819,14 +856,27 @@ export function Transcript({ room, scroller }) {
       // from the frame — the same records the history row carries — never
       // from parsing the body; without any the bubble is the owner's own.
       case 'event': return html`<${EventCard} key=${it.id} room=${r} event=${it.event} text=${it.msg.content} at=${it.msg.createdAt} />`;
-      case 'steer': return it.userType === 'event' && it.event
-        ? html`<${EventCard} key=${it.id} room=${r} event=${it.event} text=${it.text} steer />`
-        : html`<${UserMessage} key=${it.id} room=${r} text=${it.text} files=${it.attachments} annotations=${it.annotations}
-        steer origin=${provenance(it)} />`;
-      case 'note': return html`<details key=${it.id} class="text-[13px] text-muted">
-        <summary class="cursor-pointer py-1">Context note</summary>
-        <pre class="rawtext mt-1">${it.msg.content}</pre>
-      </details>`;
+      case 'steer': {
+        // The injected resolution line lands here live — it is harness
+        // provenance, not the owner's voice, so it gets the compact
+        // resolution row instead of a message bubble.
+        const res = it.userType === 'harness' ? ownerResolution(it.text) : null;
+        if (res) return html`<${HarnessResolution} key=${it.id} res=${res} />`;
+        return it.userType === 'event' && it.event
+          ? html`<${EventCard} key=${it.id} room=${r} event=${it.event} text=${it.text} steer />`
+          : html`<${UserMessage} key=${it.id} room=${r} text=${it.text} files=${it.attachments} annotations=${it.annotations}
+          steer origin=${provenance(it)} />`;
+      }
+      case 'note': {
+        // History keeps the same harness line as a note; it renders the
+        // same resolution row, while any other harness text stays a note.
+        const res = it.msg.userType === 'harness' ? ownerResolution(it.msg.content) : null;
+        if (res) return html`<${HarnessResolution} key=${it.id} res=${res} />`;
+        return html`<details key=${it.id} class="text-[13px] text-muted">
+          <summary class="cursor-pointer py-1">Context note</summary>
+          <pre class="rawtext mt-1">${it.msg.content}</pre>
+        </details>`;
+      }
       // A compaction checkpoint marks where earlier history was sealed: a
       // thin rule naming it, not a bubble — the summary it kept stays one
       // click behind the line. The flanking rules give the label all the

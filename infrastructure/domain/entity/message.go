@@ -85,8 +85,9 @@ const (
 	// holds JSON {id, callId, title, action, options, optionId}.
 	MessagePartApproval = "approval"
 	// MessagePartElicitation is an agent's request for input and the
-	// owner's action: Text holds JSON {id, mode, message, url, action}.
-	// What the owner entered is never kept.
+	// owner's action: Text holds JSON {id, mode, message, url, action,
+	// resolvedBy}, plus the accepted content for an accept — a question's
+	// carries its answerType/options/allowCustom/blocking too.
 	MessagePartElicitation = "elicitation"
 	// MessagePartSteer is input the owner sent into an agent's running
 	// turn, at the point the agent took it: Text is the input.
@@ -109,6 +110,53 @@ type mediaPartRecord struct {
 	MediaType string `json:"mediaType"`
 	Name      string `json:"name,omitempty"`
 	SHA256    string `json:"sha256,omitempty"`
+}
+
+// elicitationPartRecord is the persisted shape of an elicitation part:
+// the request's identity and outcome, the accepted answer's content, and
+// a question's answer contract.
+type elicitationPartRecord struct {
+	ID          string                    `json:"id"`
+	Mode        string                    `json:"mode"`
+	Message     string                    `json:"message"`
+	URL         string                    `json:"url"`
+	Action      string                    `json:"action"`
+	ResolvedBy  string                    `json:"resolvedBy"`
+	Content     json.RawMessage           `json:"content,omitempty"`
+	AnswerType  string                    `json:"answerType,omitempty"`
+	Options     []elicitationOptionRecord `json:"options,omitempty"`
+	AllowCustom *bool                     `json:"allowCustom,omitempty"`
+	Blocking    *bool                     `json:"blocking,omitempty"`
+}
+
+type elicitationOptionRecord struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// NewElicitationPart records an agent's request for input and its
+// resolution as one assistant-message part. An accept keeps its content —
+// what the owner chose is part of the transcript; decline, cancel, and
+// machine resolutions carry none.
+func NewElicitationPart(e valueobject.Elicitation, a valueobject.ElicitationAnswer) MessagePart {
+	rec := elicitationPartRecord{
+		ID: e.ID(), Mode: e.Mode(), Message: e.Message(), URL: e.URL(),
+		Action: a.Action, ResolvedBy: a.ResolvedBy,
+	}
+	if a.Action == "accept" && len(a.Content) > 0 && string(a.Content) != "null" && json.Valid(a.Content) {
+		rec.Content = a.Content
+	}
+	if e.Mode() == "question" {
+		rec.AnswerType = e.AnswerType().String()
+		for _, o := range e.Options() {
+			rec.Options = append(rec.Options, elicitationOptionRecord{ID: o.ID(), Label: o.Label(), Description: o.Description()})
+		}
+		allowCustom, blocking := e.AllowCustom(), e.Blocking()
+		rec.AllowCustom, rec.Blocking = &allowCustom, &blocking
+	}
+	raw, _ := json.Marshal(rec)
+	return MessagePart{Kind: MessagePartElicitation, Text: string(raw)}
 }
 
 // Media reads the file a media part records; ok is false for any other

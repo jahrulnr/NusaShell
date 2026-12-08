@@ -33,6 +33,27 @@ func (a *App) Wake(ctx context.Context, convID, text string) error {
 	return err
 }
 
+// SpawnThread opens the project room a board "new" assignee names. It is
+// the board's own spawn: board-originated, with no relay head — the room
+// is the owner's new teammate, not a message from the assigning thread.
+// The admitted row must carry its @label; a room without one broke the
+// harness contract the board assigns by.
+func (a *App) SpawnThread(ctx context.Context, in appboard.ThreadSpawn) (appboard.SpawnedThread, error) {
+	out, err := a.Spawn(ctx, "", SpawnInput{
+		Prompt: in.Prompt, Title: in.Title, Project: in.Project,
+		Agent: in.Agent, Provider: in.Provider, Model: in.Model,
+		Effort: in.Effort, Origin: enum.TurnOriginBoard,
+	})
+	if err != nil {
+		return appboard.SpawnedThread{}, err
+	}
+	thread, _ := out["thread"].(Thread)
+	if thread.Label == "" {
+		return appboard.SpawnedThread{}, apperror.New(500, "the new thread was admitted without a label", nil)
+	}
+	return appboard.SpawnedThread{ID: thread.ID, Label: thread.Label, Title: thread.Title}, nil
+}
+
 // ReadAttachment reads one file a board comment attaches. Relative paths mean
 // the calling thread's workspace, the same contract relayed attachments use.
 func (a *App) ReadAttachment(ctx context.Context, self, spec string) (appboard.FileInput, error) {

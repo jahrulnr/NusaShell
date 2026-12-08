@@ -48,6 +48,7 @@ language = "en"
 logo = "assets/nusashell-icon.png"
 favicon = "assets/nusashell-icon.png"
 features = [
+  "content.action.copy",
   "content.code.copy",
   "navigation.footer",
   "navigation.indexes",
@@ -73,6 +74,43 @@ media = "(prefers-color-scheme: dark)"
 scheme = "slate"
 toggle.icon = "lucide/moon"
 toggle.name = "Switch to system preference"
+
+[project.plugins.llmstxt]
+full_output = "llms-full.txt"
+
+[project.plugins.llmstxt.sections]
+Overview = [
+  { "index.md" = "What NusaShell is and how the guide is organized" },
+]
+"Start here" = [
+  { "tutorials/first-run.md" = "Install NusaShell and open it for the first time" },
+  { "tutorials/migrate-from-nusamation.md" = "Move existing NusaMation data into NusaShell" },
+  { "tutorials/connect-a-model.md" = "Connect an API model provider" },
+  { "tutorials/use-an-agent.md" = "Use an ACP agent in a thread" },
+]
+"Make it yours" = [
+  { "tutorials/projects-and-folders.md" = "Organize work with projects and workspace folders" },
+  { "tutorials/personas.md" = "Work in a persona" },
+  { "tutorials/fusions.md" = "Pair two runtimes in a fusion" },
+  { "tutorials/studio.md" = "Create images, video, and speech in a studio room" },
+  { "tutorials/web-search.md" = "Let threads use the web" },
+  { "tutorials/plugins.md" = "Install a plugin from Claude Code, Codex, or Cursor" },
+  { "tutorials/chat-channels.md" = "Continue conversations in WhatsApp or Telegram" },
+  { "tutorials/browser.md" = "Use the built-in browser" },
+  { "tutorials/automations.md" = "Schedule an automation" },
+]
+Reference = [
+  { "cli-guide.md" = "CLI command reference" },
+  { "watchers.md" = "NusaBoss watchers" },
+  { "adapters.md" = "Service adapters" },
+  { "architecture.md" = "System architecture" },
+  { "domain-model.md" = "Domain model" },
+  { "persistence.md" = "Persistence and storage" },
+  { "board.md" = "Project boards" },
+  { "skills.md" = "Skill improvement" },
+  { "extending.md" = "Extending NusaShell" },
+  { "api/websocket.md" = "WebSocket protocol for turn transport" },
+]
 
 [project.markdown_extensions]
 admonition = {}

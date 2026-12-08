@@ -10,10 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
 	repochatindex "github.com/jahrulnr/nusashell/infrastructure/repository/chatindex"
@@ -435,5 +438,153 @@ func TestIngestOnlyStillIndexesTheMessage(t *testing.T) {
 	got, err := index.Get(ctx, "whatsapp", "6281234567890@s.whatsapp.net", "m1")
 	if err != nil || got.Text != "halo arsip" {
 		t.Fatalf("kept message = %+v, %v", got, err)
+	}
+}
+
+type waInbox struct {
+	mu  sync.Mutex
+	got []dservice.InboundMessage
+}
+
+func (i *waInbox) HandleInbound(_ context.Context, in dservice.InboundMessage) {
+	i.mu.Lock()
+	i.got = append(i.got, in)
+	i.mu.Unlock()
+}
+func (i *waInbox) Mentions(context.Context, string) []dservice.ChannelMention           { return nil }
+func (i *waInbox) HandleReceipt(context.Context, string, []string, valueobject.Receipt) {}
+func (i *waInbox) messages() []dservice.InboundMessage {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return append([]dservice.InboundMessage(nil), i.got...)
+}
+
+func setupWhatsAppGate(t *testing.T) (*Channel, *waInbox, types.JID, types.JID, types.JID) {
+	t.Helper()
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, err := store.Open(ctx, filepath.Join(dir, "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", repochannel.New(db), repochatindex.New(db), nil)
+	inbox := &waInbox{}
+	if err := ch.Start(ctx, inbox); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ch.Stop(); db.Close() })
+	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"allowedGroups":["120363@g.us"],"groupPolicy":"mention","readReceipts":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	own := types.NewJID("628111222333", types.DefaultUserServer)
+	ch.client.Store.ID = &own
+	group := types.NewJID("120363", types.GroupServer)
+	friend := types.NewJID("6281234567890", types.DefaultUserServer)
+	return ch, inbox, group, own, friend
+}
+
+func waGroupEvent(group, sender types.JID, id string, msg *waE2E.Message) *events.Message {
+	return &events.Message{Info: types.MessageInfo{
+		MessageSource: types.MessageSource{Chat: group, Sender: sender, IsGroup: true},
+		ID:            id, PushName: "Ana", Timestamp: time.Now(),
+	}, Message: msg}
+}
+
+func waReply(text, participant, stanza string) *waE2E.Message {
+	return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: new(text), ContextInfo: &waE2E.ContextInfo{
+		Participant: new(participant), StanzaID: new(stanza), QuotedMessage: &waE2E.Message{Conversation: new("quoted")}}}}
+}
+
+func waVote(group types.JID, pollID string) *waE2E.Message {
+	chat := group.String()
+	return &waE2E.Message{PollUpdateMessage: &waE2E.PollUpdateMessage{
+		PollCreationMessageKey: &waCommon.MessageKey{RemoteJID: new(chat), FromMe: new(true), ID: new(pollID)},
+		Vote:                   &waE2E.PollEncValue{EncPayload: []byte("bad"), EncIV: []byte("bad")},
+	}}
+}
+
+func waPollMessage() *waE2E.Message {
+	return &waE2E.Message{PollCreationMessage: &waE2E.PollCreationMessage{Name: new("Pick one"), Options: []*waE2E.PollCreationMessage_Option{
+		{OptionName: new("Yes")}, {OptionName: new("No")},
+	}}}
+}
+
+// Mention-only groups are addressed by messages this device sent, not by
+// everything the same account did on the owner's phone or by any poll traffic.
+func TestMentionPolicyUsesMessagesThisDeviceSent(t *testing.T) {
+	ctx := t.Context()
+	ch, inbox, group, own, friend := setupWhatsAppGate(t)
+	handle := func(id string, msg *waE2E.Message) { ch.handleMessage(waGroupEvent(group, friend, id, msg)) }
+	count := func() int { return len(inbox.messages()) }
+
+	// A reply to the same account's message does not count when that message
+	// came from another device: its echo is indexed, but not as sent here.
+	phone := waGroupEvent(group, own, "missing", &waE2E.Message{Conversation: new("typed on the phone")})
+	phone.Info.IsFromMe = true
+	ch.handleEvent(phone)
+	handle("r1", waReply("yes", own.User, "missing"))
+	if count() != 0 {
+		t.Fatalf("reply to a message not sent here reached the room: %+v", inbox.messages())
+	}
+
+	// The same reply counts once the quoted message is one this device sent.
+	body := "room answer"
+	ch.indexSent(ctx, group, whatsmeow.SendResponse{ID: "own1", Sender: own, Timestamp: time.Now()}, &waE2E.Message{Conversation: new(body)}, false)
+	handle("r2", waReply("yes", own.User, "own1"))
+	got := inbox.messages()
+	if len(got) != 1 || !got[0].Addressed || got[0].Text != "yes" {
+		t.Fatalf("reply to a device-sent message = %+v", got)
+	}
+
+	// Poll votes would ask the real client to decrypt; the gate decisions below
+	// do not depend on the client, so drop it rather than fabricate key material.
+	ch.client = nil
+
+	// A friend's poll creation never bypasses the mention gate.
+	handle("p1", waPollMessage())
+	if count() != 1 {
+		t.Fatalf("poll creation reached the room: %+v", inbox.messages())
+	}
+
+	// A vote on a poll this device did not send is dropped too, even though
+	// its key says the linked account created the poll (another phone did).
+	handle("v1", waVote(group, "poll-not-here"))
+	if count() != 1 {
+		t.Fatalf("vote on another device's poll reached the room: %+v", inbox.messages())
+	}
+
+	// A vote on a poll indexed through indexSent reaches the application as
+	// a poll answer; the undecryptable test payload becomes an unread vote.
+	poll := waPollMessage()
+	ch.indexSent(ctx, group, whatsmeow.SendResponse{ID: "poll1", Sender: own, Timestamp: time.Now()}, poll, false)
+	handle("v2", waVote(group, "poll1"))
+	got = inbox.messages()
+	if len(got) != 2 || got[1].Vote == nil || got[1].Vote.PollID != "poll1" || !got[1].Addressed {
+		t.Fatalf("vote on a device-sent poll = %+v", got)
+	}
+
+	// An added option on the same device-sent poll is addressed too.
+	handle("a1", &waE2E.Message{PollAddOptionMessage: &waE2E.PollAddOptionMessage{
+		PollCreationMessageKey: &waCommon.MessageKey{RemoteJID: new(group.String()), FromMe: new(true), ID: new("poll1")},
+		AddOption:              &waE2E.PollCreationMessage_Option{OptionName: new("Maybe")},
+	}})
+	got = inbox.messages()
+	if len(got) != 3 || !got[2].Addressed || !strings.Contains(got[2].Text, "Poll option added") {
+		t.Fatalf("added poll option = %+v", got)
+	}
+
+	// "@<own>9" is a longer number, not a mention of the linked account.
+	handle("n1", &waE2E.Message{Conversation: new("@" + own.User + "9 hello")})
+	if count() != 3 {
+		t.Fatalf("longer numeric mention reached the room: %+v", inbox.messages())
+	}
+
+	// Unknown slash commands still reach the application, marked unaddressed;
+	// the application decides whether they are channel commands or noise.
+	handle("s1", &waE2E.Message{Conversation: new("/foo")})
+	got = inbox.messages()
+	if len(got) != 4 || got[3].Addressed || got[3].Text != "/foo" {
+		t.Fatalf("unaddressed slash command = %+v", got)
 	}
 }

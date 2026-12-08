@@ -15,8 +15,9 @@ import { RootPicker } from './pickers.js';
 
 // revealCls keeps an action out of the way until the pointer rests on its row
 // or the keyboard reaches it; a touch screen has no hover, so there the
-// actions simply stay visible.
-const revealCls = 'transition-opacity pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-within:opacity-100';
+// actions simply stay visible. The rule is in styles/app.css because this
+// build's Tailwind emits no pointer-* variant.
+const revealCls = 'git-row-actions';
 
 const baseName = (path) => String(path || '').replace(/\/+$/, '').split('/').pop() || path;
 

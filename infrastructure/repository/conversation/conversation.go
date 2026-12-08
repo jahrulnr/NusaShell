@@ -41,6 +41,7 @@ const (
 	lineMessage       = "message"
 	lineToolOutput    = "tool_output"
 	lineDelivery      = "delivery"
+	lineMessagePart   = "message_part"
 	// toolOutputDir holds the files a room's tool calls spilled — the only
 	// files the store keeps inside a conversation directory besides its own
 	// records.
@@ -433,14 +434,16 @@ func tornLine(line []byte) bool {
 	return json.Unmarshal(trimmed, &probe) != nil || probe.Type == ""
 }
 
-// messagesFromLines decodes message lines and applies tool_output patches.
-// A patch only ever targets a call that precedes it in the stream — the
-// append-only writer emits a patch after the message that owns the call —
-// so each patch binds to the most recent message carrying that call id.
-// Positional binding is what keeps repeated ids honest: provider adapters
-// derive internal ids per message (every no-id exec call becomes exec#0),
-// and a global first-match would paste a later turn's output onto an
-// earlier turn's still-pending call.
+// messagesFromLines decodes message lines and applies the append-only
+// patches. A tool_output patch only ever targets a call that precedes it
+// in the stream — the append-only writer emits a patch after the message
+// that owns the call — so each patch binds to the most recent message
+// carrying that call id; a message_part patch binds the same way by
+// message id, and a delivery patch by message id too. Positional binding
+// is what keeps repeated ids honest: provider adapters derive internal
+// ids per message (every no-id exec call becomes exec#0), and a global
+// first-match would paste a later turn's output onto an earlier turn's
+// still-pending call.
 func messagesFromLines(lines [][]byte) ([]entity.Message, error) {
 	var msgs []entity.Message
 	callMessage := make(map[string]int)
@@ -478,6 +481,19 @@ func messagesFromLines(lines [][]byte) ([]entity.Message, error) {
 				return nil, err
 			}
 			msgs[i].RecordDelivery(sent, receipt)
+		case lineMessagePart:
+			i, exists := byID[lr.MessageID]
+			if !exists { // the message was edited away or sealed since
+				continue
+			}
+			if lr.Part == nil {
+				return nil, fmt.Errorf("message_part line without a part")
+			}
+			part, err := decodeMessagePart(*lr.Part)
+			if err != nil {
+				return nil, fmt.Errorf("message_part: %w", err)
+			}
+			msgs[i].SetParts(append(msgs[i].Parts(), part))
 		case lineToolOutput:
 			i, exists := callMessage[lr.CallID]
 			if !exists { // patches for calls discarded by an edit stay inert

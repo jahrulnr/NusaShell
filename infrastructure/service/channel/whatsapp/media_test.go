@@ -1,11 +1,23 @@
 package whatsapp
 
 import (
+	"context"
+	"errors"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/encoding/protojson"
+
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	repochatindex "github.com/jahrulnr/nusashell/infrastructure/repository/chatindex"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
+	"github.com/jahrulnr/nusashell/migration"
 )
 
 func TestPollText(t *testing.T) {
@@ -15,11 +27,8 @@ func TestPollText(t *testing.T) {
 		t.Fatalf("pollText = %q", got)
 	}
 	wrapped := &waE2E.Message{PollCreationMessageV4: &waE2E.FutureProofMessage{Message: &waE2E.Message{PollCreationMessageV3: p}}}
-	if pollCreation(wrapped) != p || !isPollTraffic(wrapped) {
+	if pollCreation(wrapped) != p {
 		t.Fatal("a wrapped poll must be found")
-	}
-	if isPollTraffic(&waE2E.Message{Conversation: new("hi")}) {
-		t.Fatal("text is not poll traffic")
 	}
 }
 
@@ -97,5 +106,99 @@ func TestDeclaredMediaType(t *testing.T) {
 		if got := declaredMediaType(tc.declared, tc.file, tc.data); got != tc.want {
 			t.Errorf("%s: declaredMediaType = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestMediaPartsFromArchivedRaw(t *testing.T) {
+	msg := &waE2E.Message{
+		ImageMessage:    &waE2E.ImageMessage{Mimetype: new("image/png"), FileLength: new(uint64(12))},
+		DocumentMessage: &waE2E.DocumentMessage{Mimetype: new("application/pdf"), FileName: new("../report.pdf"), FileLength: new(uint64(99))},
+		AudioMessage:    &waE2E.AudioMessage{Mimetype: new("audio/ogg"), PTT: new(true), FileLength: new(uint64(7))},
+	}
+	raw, err := protojson.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var archived waE2E.Message
+	if err := protojson.Unmarshal(raw, &archived); err != nil {
+		t.Fatal(err)
+	}
+	parts := mediaParts(&archived)
+	if len(parts) != 3 {
+		t.Fatalf("parts = %d, want image/document/audio", len(parts))
+	}
+	if parts[0].kind != "Image" || parts[0].stem != "image" || parts[0].mediaType != "image/png" || parts[0].size != 12 || parts[0].msg == nil {
+		t.Fatalf("image part = %+v", parts[0])
+	}
+	if parts[1].kind != "Document" || parts[1].fileName != "../report.pdf" || parts[1].mediaType != "application/pdf" || parts[1].size != 99 || parts[1].msg == nil {
+		t.Fatalf("document part = %+v", parts[1])
+	}
+	if parts[2].kind != "Voice note" || parts[2].stem != "audio" || parts[2].mediaType != "audio/ogg" || parts[2].size != 7 || parts[2].msg == nil {
+		t.Fatalf("voice-note part = %+v", parts[2])
+	}
+	if got := mediaParts(&waE2E.Message{Conversation: new("plain text")}); len(got) != 0 {
+		t.Fatalf("text media parts = %+v", got)
+	}
+}
+
+func mediaArchiveChannel(t *testing.T) (*Channel, drepo.ChatIndex) {
+	t.Helper()
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	index := repochatindex.New(db)
+	return New("", "test", nil, index, nil), index
+}
+
+func keepMediaMessage(t *testing.T, index drepo.ChatIndex, id string, msg *waE2E.Message) {
+	t.Helper()
+	raw, err := protojson.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := index.Save(context.Background(), drepo.ChatMessage{Channel: name, Chat: "6281@s.whatsapp.net", ID: id,
+		At: time.Now(), Text: "[Image]", Raw: raw, Live: true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMediaFileArchiveAndValidationFailures(t *testing.T) {
+	c, index := mediaArchiveChannel(t)
+	ctx := context.Background()
+	if _, err := c.MediaFile(ctx, "not-a-jid", "M0"); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("bad chat status = %d err = %v", apperror.As(err).StatusCode(), err)
+	}
+	if _, err := c.MediaFile(ctx, "6281@s.whatsapp.net", "M0"); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("missing archive status = %d err = %v", apperror.As(err).StatusCode(), err)
+	}
+
+	keepMediaMessage(t, index, "TEXT", &waE2E.Message{Conversation: new("plain text")})
+	if _, err := c.MediaFile(ctx, "6281@s.whatsapp.net", "TEXT"); apperror.As(err).StatusCode() != 404 || err.Error() != "that message has no media" {
+		t.Fatalf("text status/error = %d %v", apperror.As(err).StatusCode(), err)
+	}
+
+	keepMediaMessage(t, index, "BIG", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: new("image/jpeg"), FileLength: new(uint64(dservice.MaxChannelFile + 1))}})
+	if _, err := c.MediaFile(ctx, "6281@s.whatsapp.net", "BIG"); apperror.As(err).StatusCode() != 413 {
+		t.Fatalf("oversize status = %d err = %v", apperror.As(err).StatusCode(), err)
+	}
+
+	keepMediaMessage(t, index, "SMALL", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: new("image/jpeg"), FileLength: new(uint64(4))}})
+	if _, err := c.MediaFile(ctx, "6281@s.whatsapp.net", "SMALL"); apperror.As(err).StatusCode() != 503 || err.Error() != "WhatsApp is not connected" {
+		t.Fatalf("not-connected status/error = %d %v", apperror.As(err).StatusCode(), err)
+	}
+}
+
+func TestDownloadFailureMapping(t *testing.T) {
+	for _, err := range []error{whatsmeow.ErrMediaDownloadFailedWith404, whatsmeow.ErrMediaDownloadFailedWith410, whatsmeow.ErrMediaDownloadFailedWith403} {
+		mapped := downloadFailure(err)
+		if apperror.As(mapped).StatusCode() != 410 || mapped.Error() != "the media has expired on WhatsApp's servers" {
+			t.Fatalf("%v mapped to %d %v", err, apperror.As(mapped).StatusCode(), mapped)
+		}
+	}
+	mapped := downloadFailure(errors.New("network reset"))
+	if apperror.As(mapped).StatusCode() != 502 {
+		t.Fatalf("generic error status = %d", apperror.As(mapped).StatusCode())
 	}
 }

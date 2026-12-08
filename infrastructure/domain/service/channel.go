@@ -29,6 +29,14 @@ type InboundMessage struct {
 	// message replies to nothing.
 	Quote string
 	Group bool
+	// Addressed reports the message was written to this account by the
+	// chat's own rules: every direct-chat message, every group message under
+	// the "all" policy, and under "mention" an @mention of the account, a
+	// reply to a message this account's channel sent, a vote on a poll it
+	// sent, or a pick through its inline mode. A group message that is not
+	// addressed reaches a room only as one of the channel package's own
+	// commands.
+	Addressed bool
 	// Files are the media the message carried, downloaded.
 	Files []ChannelFile
 	// Vote is a vote on a poll this channel sent; such a message carries

@@ -1,6 +1,7 @@
 package event
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -11,28 +12,29 @@ import (
 // TurnEvent is a domain event emitted while Send streams a response.
 // Exactly one payload field is populated per Kind.
 type TurnEvent struct {
-	kind             enum.TurnEventKind
-	delta            string
-	toolCall         entity.ToolCall
-	finishReason     enum.FinishReason
-	usage            valueobject.Usage
-	err              error
-	status           enum.TurnStatus
-	wait             time.Duration
-	approval         valueobject.ApprovalRequest
-	elicitation      valueobject.Elicitation
-	resolvedBy       string
-	agentContext     valueobject.AgentContext
-	notice           enum.NoticeSeverity
-	title            string
-	media            valueobject.Attachment
-	toolFailed       bool
-	steerAttachments []valueobject.Attachment
-	steerUserType    enum.LLMUserType
-	steerRelay       valueobject.Relay
-	steerEvent       valueobject.SystemEvent
-	steerHandoff     valueobject.Handoff
-	steerChat        valueobject.ChatSource
+	kind              enum.TurnEventKind
+	delta             string
+	toolCall          entity.ToolCall
+	finishReason      enum.FinishReason
+	usage             valueobject.Usage
+	err               error
+	status            enum.TurnStatus
+	wait              time.Duration
+	approval          valueobject.ApprovalRequest
+	elicitation       valueobject.Elicitation
+	elicitationAnswer json.RawMessage
+	resolvedBy        string
+	agentContext      valueobject.AgentContext
+	notice            enum.NoticeSeverity
+	title             string
+	media             valueobject.Attachment
+	toolFailed        bool
+	steerAttachments  []valueobject.Attachment
+	steerUserType     enum.LLMUserType
+	steerRelay        valueobject.Relay
+	steerEvent        valueobject.SystemEvent
+	steerHandoff      valueobject.Handoff
+	steerChat         valueobject.ChatSource
 	// steerRecordID names the history line an accepted prompt already has, when
 	// one exists: the identity that lets a frontend draw the live steer and the
 	// row as one.
@@ -158,14 +160,20 @@ func NewElicitationEvent(e valueobject.Elicitation) TurnEvent {
 	return TurnEvent{kind: enum.TurnEventElicitation, elicitation: e}
 }
 
-// NewElicitationResolvedEvent reports the answer's action ("" withdrawn) and
-// who resolved it (valueobject.ElicitationAnswer.ResolvedBy).
-func NewElicitationResolvedEvent(e valueobject.Elicitation, action, resolvedBy string) TurnEvent {
-	return TurnEvent{kind: enum.TurnEventElicitationResolved, elicitation: e, delta: action, resolvedBy: resolvedBy}
+// NewElicitationResolvedEvent reports the answer's action ("" withdrawn),
+// who resolved it (valueobject.ElicitationAnswer.ResolvedBy), and the
+// accepted answer's content — nil for decline, cancel, and machine
+// resolutions.
+func NewElicitationResolvedEvent(e valueobject.Elicitation, action, resolvedBy string, content json.RawMessage) TurnEvent {
+	return TurnEvent{kind: enum.TurnEventElicitationResolved, elicitation: e, delta: action, resolvedBy: resolvedBy, elicitationAnswer: content}
 }
 
 // Elicitation is the request of an elicitation event.
 func (e TurnEvent) Elicitation() valueobject.Elicitation { return e.elicitation }
+
+// ElicitationAnswer is the accepted answer's raw content on an
+// elicitation_resolved event; nil when nothing was accepted.
+func (e TurnEvent) ElicitationAnswer() json.RawMessage { return e.elicitationAnswer }
 
 // ResolvedBy names who resolved an elicitation: "owner", "lead", or a
 // machine resolution ("expired", "unanswered").

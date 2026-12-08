@@ -237,7 +237,7 @@ func (r *ConversationRepository) RepairRewrite(ctx context.Context, convID strin
 		if err := json.Unmarshal(line, &record); err != nil {
 			return fmt.Errorf("repair %s: rewrite payload has a corrupt line: %w", convID, err)
 		}
-		if record.Type != lineMessage && record.Type != lineToolOutput && record.Type != lineDelivery {
+		if record.Type != lineMessage && record.Type != lineToolOutput && record.Type != lineDelivery && record.Type != lineMessagePart {
 			return fmt.Errorf("repair %s: rewrite payload has an unknown line type %q", convID, record.Type)
 		}
 		lines = append(lines, line)

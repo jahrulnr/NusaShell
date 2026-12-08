@@ -340,6 +340,10 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
   const saving = !!s.writing[x.id];
   const work = rowWorkTitle(x);
   const status = rowStatus(x);
+  // A failed last turn marks the row until the next turn runs — the server's
+  // lifecycle is the fact, so the dot and the bad-toned status stay while the
+  // record says failed and clear when a turn starts, not when the room opens.
+  const failed = x.lifecycle === 'failed' && !watching(x);
   // A row carries the server's binding fact; the badge says it, and the
   // sentence is the same words the room uses. No extra read: the list
   // projection already carries bindingStatus.
@@ -349,11 +353,11 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
     <a href=${'#/c/' + encodeURIComponent(x.id)} aria-current=${active ? 'page' : undefined} data-thread-row=${x.id}
       draggable=${true} onDragStart=${(e) => setDrag(e, { kind: 'conversation', id: x.id, name: x.label || '', detail: x.title || '' })}
       class=${cx('flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 text-[13px]', status ? 'min-h-8 py-1' : compact ? 'h-7' : 'h-8', active ? 'text-fg' : 'text-muted hover:text-fg')}>
-      ${watching(x) ? html`<span class="orb live" title="Working"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : compact ? null : html`<span class="size-2 shrink-0"></span>`}
+      ${watching(x) ? html`<span class="orb live" title="Working"></span>` : failed ? html`<span class="size-2 shrink-0 rounded-full bg-bad" title="Last turn failed"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : compact ? null : html`<span class="size-2 shrink-0"></span>`}
       <span aria-hidden="true" class="flex size-5 shrink-0 items-center justify-center rounded-md bg-raised text-[12px] leading-none text-muted">${roomAvatar(x)}</span>
       <span class="min-w-0 flex-1 flex flex-col">
         <span class="truncate">${x.title || 'Untitled thread'}</span>
-        ${status && html`<span class="truncate text-[11px] text-faint">${status}</span>`}
+        ${status && html`<span class=${cx('truncate text-[11px]', failed ? 'text-bad' : 'text-faint')}>${status}</span>`}
       </span>
       ${bindFact && html`<span data-binding-badge role="img" aria-label=${bindFact} title=${bindFact}
         class="size-1.5 shrink-0 rounded-full bg-warn"></span>`}

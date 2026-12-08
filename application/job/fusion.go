@@ -30,12 +30,16 @@ func ResetSidekickForFusionChange(ctx context.Context, d Deps, convID, before, a
 }
 
 // RoomTools is the call surface a harness room is offered: the driver's
-// tools, without the fusion tools unless the room leads a fusion. A turn
-// and the context meter read it here, so they agree on what the model sees.
+// tools, without the fusion tools unless the room leads a fusion, plus the
+// harness-owned ask_owner schema — which replaces any same-name external
+// schema because the turn intercepts the call before an executor could
+// run. A turn and the context meter read it here, so they agree on what
+// the model sees.
 func RoomTools(conv *aggregate.Conversation, driver EnvironmentDriver) []valueobject.ToolSchema {
 	all := driver.ToolSchemas()
-	if conv.FusionID() != "" {
-		return all
+	if conv.FusionID() == "" {
+		all = slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool { return slices.Contains(FusionTools, s.Name()) })
 	}
-	return slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool { return slices.Contains(FusionTools, s.Name()) })
+	all = slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool { return s.Name() == dservice.ToolAskOwner })
+	return append(all, askOwnerSchema)
 }

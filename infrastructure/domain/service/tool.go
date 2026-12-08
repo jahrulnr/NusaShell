@@ -55,25 +55,36 @@ type Tool interface {
 // that cannot fit the ceiling runs as a session plus wake instead.
 const ToolCallDeadline = 240 * time.Second
 
-// The fusion tools a lead calls, by the names every runtime offers them under.
+// The fusion tools a lead calls, and the harness-owned ask tool, by the
+// names every runtime offers them under.
 const (
 	ToolSidekick       = "sidekick"
 	ToolSidekickWait   = "sidekick_wait"
 	ToolSidekickStop   = "sidekick_stop"
 	ToolSidekickAnswer = "sidekick_answer"
+	// ToolAskOwner is a provider room's question to the owner. No executor
+	// is registered for it: the application intercepts the call and parks
+	// it on the elicitation broker, so the name only marks the contract.
+	ToolAskOwner = "ask_owner"
 )
 
-// Unbounded reports whether a call is exempt from ToolCallDeadline. Only a
-// fusion lead's wait for its sidekick's report is: that call parks the lead
-// so it spends nothing while delegated work runs, and it ends when the work
-// ends, when the sidekick needs the owner, or when new input reaches the
-// lead — never on a clock. The ceiling's two reasons still hold for it and
-// are accepted: the lead's next request may miss the prompt cache (one cache
-// write instead of a poll every few minutes, each of which re-reads the
-// context and spends output), and a steer releases the wait instead of
-// waiting behind it. Every seam that applies the ceiling asks here.
+// Unbounded reports whether a call is exempt from ToolCallDeadline. Two
+// calls qualify, for different reasons. A fusion lead's wait for its
+// sidekick's report parks the lead so it spends nothing while delegated
+// work runs, and it ends when the work ends, when the sidekick needs the
+// owner, or when new input reaches the lead — never on a clock. And
+// ask_owner is not an ordinary tool at all: the application intercepts it
+// and parks the question on the elicitation broker under the explicit
+// 15-minute owner-answer deadline, so the 240s ceiling must not kill it —
+// the exemption here is the defensive contract for the Execute seam, which
+// the intercept means never runs. The ceiling's two reasons still hold for
+// the sidekick wait and are accepted: the lead's next request may miss the
+// prompt cache (one cache write instead of a poll every few minutes, each
+// of which re-reads the context and spends output), and a steer releases
+// the wait instead of waiting behind it. Every seam that applies the
+// ceiling asks here.
 func Unbounded(name string) bool {
-	return name == ToolSidekick || name == ToolSidekickWait
+	return name == ToolSidekick || name == ToolSidekickWait || name == ToolAskOwner
 }
 
 // ToolTimeout is what a tool returns when its own wait on something it

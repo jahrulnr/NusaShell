@@ -203,7 +203,7 @@ type toolSchemaRecord struct {
 // jsonl line envelope: messages and tool-output patches share one stream
 // per file so appends stay O(1) and ordering is literal.
 type lineRecord struct {
-	Type string `json:"type"` // "message" | "tool_output" | "delivery"
+	Type string `json:"type"` // "message" | "tool_output" | "delivery" | "message_part"
 	// Data is the message a line carries — only a message line has one.
 	// Patches (a tool output, a delivery receipt) point at a stored message
 	// by id, so they carry no envelope; writing a zero one would put an
@@ -211,7 +211,8 @@ type lineRecord struct {
 	// empty envelope still parse: the readers never look at Data for a patch.
 	Data          *messageRecord     `json:"data,omitempty"`
 	CallID        string             `json:"callId,omitempty"`
-	MessageID     string             `json:"messageId,omitempty"` // a delivery patch's message
+	MessageID     string             `json:"messageId,omitempty"` // a delivery or message_part patch's message
+	Part          *messagePartRecord `json:"part,omitempty"`      // a message_part patch's payload
 	Receipt       string             `json:"receipt,omitempty"`
 	Output        string             `json:"output,omitempty"`
 	OutputLatency string             `json:"outputLatency,omitempty"`
@@ -301,6 +302,34 @@ type messagePartRecord struct {
 	SteerContext     string             `json:"steerContext,omitempty"`
 }
 
+// encodeMessagePart is the one record shape a message part takes — inside
+// a message envelope and inside a message_part patch line alike.
+func encodeMessagePart(part entity.MessagePart) messagePartRecord {
+	return messagePartRecord{
+		Kind:             part.Kind,
+		Text:             part.Text,
+		ToolCallID:       part.ToolCallID,
+		SteerAttachments: encodeAttachments(part.SteerAttachments),
+		SteerContext:     part.SteerContext,
+	}
+}
+
+// decodeMessagePart hydrates one stored part; steer attachments go through
+// the same validation the envelope path uses.
+func decodeMessagePart(rec messagePartRecord) (entity.MessagePart, error) {
+	atts, err := decodeAttachments(rec.SteerAttachments)
+	if err != nil {
+		return entity.MessagePart{}, err
+	}
+	return entity.MessagePart{
+		Kind:             rec.Kind,
+		Text:             rec.Text,
+		ToolCallID:       rec.ToolCallID,
+		SteerAttachments: atts,
+		SteerContext:     rec.SteerContext,
+	}, nil
+}
+
 type toolCallRecord struct {
 	ID                string             `json:"id"`
 	Name              string             `json:"name"`
@@ -352,13 +381,7 @@ func encodeMessage(m entity.Message) messageRecord {
 		r.Author = &authorRecord{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID}
 	}
 	for _, part := range m.Parts() {
-		r.Parts = append(r.Parts, messagePartRecord{
-			Kind:             part.Kind,
-			Text:             part.Text,
-			ToolCallID:       part.ToolCallID,
-			SteerAttachments: encodeAttachments(part.SteerAttachments),
-			SteerContext:     part.SteerContext,
-		})
+		r.Parts = append(r.Parts, encodeMessagePart(part))
 	}
 	for _, tc := range m.ToolCalls() {
 		rec := toolCallRecord{
@@ -553,18 +576,12 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 		m.SetRecording(&valueobject.RecordingRef{ID: r.Recording.ID, Status: r.Recording.Status, Summary: r.Recording.Summary})
 	}
 	parts := make([]entity.MessagePart, 0, len(r.Parts))
-	for _, part := range r.Parts {
-		atts, err := decodeAttachments(part.SteerAttachments)
+	for _, rec := range r.Parts {
+		part, err := decodeMessagePart(rec)
 		if err != nil {
 			return entity.Message{}, err
 		}
-		parts = append(parts, entity.MessagePart{
-			Kind:             part.Kind,
-			Text:             part.Text,
-			ToolCallID:       part.ToolCallID,
-			SteerAttachments: atts,
-			SteerContext:     part.SteerContext,
-		})
+		parts = append(parts, part)
 	}
 	m.SetParts(parts)
 	for _, t := range r.ToolCalls {

@@ -504,6 +504,61 @@ test('neighbouring text parts are one block, and a fenced block stays whole', ()
   assert.deepEqual(split.map((x) => x.id), ['a', 'b', 'c']);
 });
 
+// Two stored assistant messages are two replies, not one block: the source
+// mark keeps a heartbeat report copied into the thread from gluing onto the
+// answer before it — the marker (and its link) survives the join.
+test('adjacent stored replies stay apart, and a heartbeat copy keeps its mark', () => {
+  const hb = { room: 'c_watch', run: 'm_run1' };
+  const items = joinText(historyItems([
+    { id: 'u1', role: 'user', content: 'go' },
+    { id: 'm1', role: 'assistant', content: 'the reply' },
+    { id: 'm2', role: 'assistant', content: 'report from the watch room', heartbeat: hb },
+  ]));
+  const texts = items.filter((x) => x.kind === 'text');
+  assert.equal(texts.length, 2, 'the heartbeat copy merged into the reply');
+  assert.equal(texts[0].text, 'the reply');
+  assert.equal(texts[0].heartbeat, undefined);
+  assert.equal(texts[0].source, 'm1');
+  assert.equal(texts[1].text, 'report from the watch room');
+  assert.deepEqual(texts[1].heartbeat, hb);
+  assert.equal(texts[1].source, 'm2');
+
+  // two heartbeat copies side by side are still two items
+  const pair = joinText(historyItems([
+    { id: 'h1', role: 'assistant', content: 'first report', heartbeat: { room: 'w', run: 'r1' } },
+    { id: 'h2', role: 'assistant', content: 'second report', heartbeat: { room: 'w', run: 'r2' } },
+  ]));
+  assert.deepEqual(pair.map((x) => x.text), ['first report', 'second report']);
+  assert.deepEqual(pair.map((x) => x.heartbeat.run), ['r1', 'r2']);
+
+  // parts of ONE stored message still join — the boundary is the message,
+  // not the part
+  const multi = joinText(historyItems([{
+    id: 'm10', role: 'assistant',
+    parts: [{ kind: 'text', text: 'one ' }, { kind: 'text', text: 'two' }],
+  }]));
+  assert.equal(multi.length, 1);
+  assert.equal(multi[0].text, 'one two');
+  assert.equal(multi[0].source, 'm10');
+});
+
+// A heartbeat report is its own response for "Copy response": the reply
+// before it and the words after it each copy alone — never a splice of all
+// three.
+test('turnEnds copies a heartbeat report apart from the replies beside it', () => {
+  const items = group(joinText(historyItems([
+    { id: 'u1', role: 'user', content: 'go' },
+    { id: 'm1', role: 'assistant', content: 'the reply' },
+    { id: 'm2', role: 'assistant', content: 'watch room report', heartbeat: { room: 'w', run: 'r1' } },
+    { id: 'm3', role: 'assistant', content: 'later words' },
+  ])));
+  const ends = [...turnEnds(items)];
+  assert.deepEqual(ends.map(([, text]) => text), ['the reply', 'watch room report', 'later words']);
+  // each copy button lands on its own item's index
+  assert.deepEqual(ends.map(([i]) => items[i].kind), ['text', 'text', 'text']);
+  assert.equal(items[ends[1][0]].heartbeat.run, 'r1');
+});
+
 // A tab that reloads mid-turn replays the journal from its first frame while
 // history already holds the steps that finished before the reload. Drawn
 // together, one turn reads as two: the same prose twice, between two separate

@@ -1417,6 +1417,72 @@ func TestWatchGapSnapshotBound(t *testing.T) {
 	close(release)
 }
 
+// A provider turn writes one message per finished step, so the content the
+// document's bound releases first is already in the record. A reattached tab
+// reads it from history, and the snapshot must not claim it is unavailable —
+// only the unpersisted tail is partial recovery.
+func TestWatchGapSnapshotDoesNotClaimPersistedContentLost(t *testing.T) {
+	flooded := make(chan struct{})
+	release := make(chan struct{})
+	openedRead := make(chan struct{})
+	h := newHub(t, stubSender{fn: func(_ context.Context, convID, _, _, _ string,
+		onEvent event.TurnEventHandler) (appconversation.SendResult, error) {
+		<-openedRead
+		// Two finished steps, each over half the document's bound, then a
+		// short unpersisted tail: the bound releases the first step, which
+		// the record already holds. The frames also pass the replay budget,
+		// so the watch is answered with the snapshot.
+		for _, step := range []string{"a", "b"} {
+			for range 40 {
+				onEvent(event.NewDeltaEvent(strings.Repeat(step, 6<<10)))
+			}
+			onEvent(event.NewFinishedEvent(enum.FinishReasonStop, valueobject.Usage{}))
+		}
+		onEvent(event.NewDeltaEvent("tail"))
+		close(flooded)
+		<-release
+		return appconversation.SendResult{ConversationID: convID, UserMessagePersisted: true}, nil
+	}})
+	ws := dial(t, h)
+	sendCommand(t, ws, `{"type":"turn.send","requestId":"req-1","payload":{"providerId":"gw1","modelId":"m1","content":"hi"}}`)
+	opened := readFrame(t, ws)
+	close(openedRead)
+	<-flooded
+	ws2 := dial(t, h)
+	sendCommand(t, ws2, `{"type":"turn.watch","requestId":"req-w","conversationId":"`+opened.ConversationID+`","turnId":"`+opened.TurnID+`","afterSeq":-1}`)
+	f := readFrame(t, ws2)
+	if f.Type != "turn.resync_required" {
+		t.Fatalf("first watcher frame %q, want the bounded snapshot", f.Type)
+	}
+	var p struct {
+		Turn    string `json:"turn"`
+		Dropped int    `json:"dropped"`
+		Parts   []struct {
+			Kind string `json:"kind"`
+			Text string `json:"text"`
+		} `json:"parts"`
+	}
+	if err := json.Unmarshal(f.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Dropped != 0 {
+		t.Fatalf("snapshot dropped = %d, want 0 — the released step is in the record", p.Dropped)
+	}
+	// The bound still held: the snapshot is at the document's bound, not the
+	// whole stream, and the newest content is intact.
+	held := 0
+	for _, part := range p.Parts {
+		held += len(part.Text)
+	}
+	if held != liveDocMaxBytes {
+		t.Fatalf("snapshot holds %d bytes, want the document's bound %d", held, liveDocMaxBytes)
+	}
+	if got := p.Parts[len(p.Parts)-1].Text; !strings.HasSuffix(got, "tail") {
+		t.Fatalf("snapshot lost the tail: %q", got)
+	}
+	close(release)
+}
+
 // Card payloads — plan entries, approval options, elicitation schemas —
 // sit outside the document's text accounting, so the snapshot's
 // marshaled size is the last bound: oversize cards drop from the oldest
@@ -1427,7 +1493,7 @@ func TestBoundSnapshotDropsOversizeCards(t *testing.T) {
 		{Kind: "approval", Request: approvalPayload{ID: "a1", Title: strings.Repeat("t", 1<<20)}},
 		{Kind: "text", Text: "tail"},
 	}}
-	boundSnapshot(&p)
+	boundSnapshot(&p, 0)
 	if p.Dropped <= 0 {
 		t.Fatalf("oversize cards dropped nothing: %+v", p)
 	}

@@ -41,11 +41,12 @@ func (r *ConversationRepository) Compact(ctx context.Context, convID string, sum
 		return err
 	}
 
-	// Patches bind to the most recent preceding message with their call
-	// id. Splitting them off and appending every patch after the retained
-	// tail moves a sealed call's output behind a later message that reused
-	// the id, so the loader attaches it to the wrong call. Keep each patch
-	// with the message it bound to in this stream.
+	// Patches bind to the most recent preceding message they name — a
+	// tool_output by call id, a message_part by message id. Splitting them
+	// off and appending every patch after the retained tail moves a
+	// sealed call's output behind a later message that reused the id, so
+	// the loader attaches it to the wrong call. Keep each patch with the
+	// message it bound to in this stream.
 	var msgLines [][]byte
 	type streamItem struct {
 		raw      []byte
@@ -54,6 +55,7 @@ func (r *ConversationRepository) Compact(ctx context.Context, convID string, sum
 	}
 	var items []streamItem
 	callOwner := map[string]int{}
+	msgOwner := map[string]int{}
 	for _, l := range lines {
 		var lr lineRecord
 		if err := json.Unmarshal(l, &lr); err != nil {
@@ -62,6 +64,7 @@ func (r *ConversationRepository) Compact(ctx context.Context, convID string, sum
 		if lr.Type == lineMessage {
 			idx := len(msgLines)
 			if lr.Data != nil {
+				msgOwner[lr.Data.ID] = idx
 				for _, call := range lr.Data.ToolCalls {
 					callOwner[call.ID] = idx
 				}
@@ -71,7 +74,11 @@ func (r *ConversationRepository) Compact(ctx context.Context, convID string, sum
 			continue
 		}
 		bound := -1
-		if idx, ok := callOwner[lr.CallID]; ok {
+		if lr.Type == lineMessagePart {
+			if idx, ok := msgOwner[lr.MessageID]; ok {
+				bound = idx
+			}
+		} else if idx, ok := callOwner[lr.CallID]; ok {
 			bound = idx
 		}
 		items = append(items, streamItem{raw: l, msgIndex: bound})

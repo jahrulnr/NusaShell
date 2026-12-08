@@ -52,6 +52,10 @@ Omitted fields stay unchanged. Empty strings and other zero values are explicit 
 
 If a call fails validation, read the error against the payload you sent. If it rejects `"kind": ""` and you didn't mean to change the kind, remove `kind` before retrying. Fix a value only if you meant to change that field. A rejected value does not make the other optional fields required.
 
+## Hand a ticket to a new agent
+
+Pass `assignee: "new"` on create or update to open a fresh project room for the ticket: it inherits your runtime, gets a first turn pointing at the ticket, and the ticket's assignee becomes the room's label once admitted. The response's `assignee` is that room's final label — never the sentinel `"new"` itself. When `newAgentError` comes back, the ticket changed but no room took the assignment; say so rather than retry blindly. `list` filters never accept `new` — it names no existing actor.
+
 ## Resume after a restart or compaction
 
 In a project thread starting with a recap, or whenever outstanding work is unclear, list `in_progress` tickets and separately list tickets assigned to `me` before asking the owner what remains. The filters combine, so use two queries to see either set. Read the relevant tickets and their latest comments, reconcile them with the session plan, the owner's latest message, and the current artifact state. Don't pick up another thread's work just because it is in progress. Ask only about gaps the records and owner instructions cannot resolve.

@@ -265,9 +265,11 @@ export function shortClass(row, now = Date.now()) {
 }
 
 // rowStatus is the visible list-row line. A blind room uses the work clause.
-// A hold uses the lifecycle word and the short class. Unknown with messages
-// reads "Status unknown". Unknown with none is blank. interrupted stays
-// interrupted.
+// A hold uses the lifecycle word and the short class. A failed room says
+// failed — with the short class when the agent named one — whether or not
+// it carries an agentClass, so a harness room reads the same. Unknown with
+// messages reads "Status unknown". Unknown with none is blank. interrupted
+// stays interrupted.
 export function rowStatus(x, now = Date.now()) {
   if (!x) return '';
   const blind = x.turnActive && !x.activeTurnId ? blindWords(x.runtime) : '';
@@ -277,6 +279,10 @@ export function rowStatus(x, now = Date.now()) {
   if (life === 'interrupted') {
     const short = shortClass(x, now);
     return short ? `interrupted · ${short}` : 'interrupted';
+  }
+  if (life === 'failed') {
+    const short = shortClass(x, now);
+    return short ? `failed · ${short}` : 'failed';
   }
   if ((life === 'unknown' || !life) && !count && !x.agentClass) return '';
   if ((life === 'unknown' || !life) && count && !x.agentClass) return 'Status unknown';
@@ -335,13 +341,19 @@ export function liveStatus(room, now = Date.now()) {
 }
 
 // honestyCard is the failure card. Null when this room has no failed turn of
-// its own, when the newest prompt has an answer, when the line was not saved,
-// or when the server is still retrying (that is a countdown, not a card).
+// its own, when the newest prompt has an answer and the failure left no
+// partial text, when the line was not saved, or when the server is still
+// retrying (that is a countdown, not a card).
 // A named wait is a future retryAt. It is a sentence on the card. It does not
 // hide Retry, and it does not make the room busy.
 // Interrupted holds (lifecycle interrupted, or a 408 terminal that kept the
 // agentClass quartet) still show the card when the assistant left partial
 // text — waitingPrompt is then null, but the hold's words belong in the room.
+// A turn that failed after it started answering (afterText — the live frame's
+// flag, or the stored outcome on a reloaded room) shows the card even with
+// the prompt answered: the answer above is real but incomplete. It offers no
+// Retry — rerunning an agent turn can repeat its side effects — and the card
+// marks itself incomplete.
 export function honestyCard(room, now = Date.now()) {
   if (!room || room.hideHonesty) return null;
   const frame = room.failed?.agentClass ? room.failed : null;
@@ -351,7 +363,8 @@ export function honestyCard(room, now = Date.now()) {
   if (!src || src.retry === 'auto') return null;
   if (src.userMessagePersisted === false) return null;
   const interruptedHold = life === 'interrupted' || Number(frame?.status) === 408;
-  if (!waitingPrompt(room) && !interruptedHold) return null;
+  const afterText = (frame ? frame.afterText : room.info?.failure?.afterText) === true;
+  if (!waitingPrompt(room) && !interruptedHold && !afterText) return null;
   const kind = src.agentClass;
   const message = typeof src.agentMessage === 'string' ? src.agentMessage : '';
   const seen = typeof src.lastUpdateAt === 'number';
@@ -368,15 +381,18 @@ export function honestyCard(room, now = Date.now()) {
     title = 'Agent sign-in refused';
     body = "This is the agent's sign-in, not your NusaShell login.";
   } else if (kind === 'process') {
-    title = typeof src.promptedAt === 'number' ? 'The agent never answered.' : 'The agent did not start. Nothing was sent to it.';
+    title = afterText ? 'The agent stopped before it finished.'
+      : typeof src.promptedAt === 'number' ? 'The agent never answered.' : 'The agent did not start. Nothing was sent to it.';
   } else if (kind === 'unknown') {
     title = 'The agent reported an error';
     body = message.trim() ? '' : 'The agent gave no words.';
   } else return null;
-  const retry = src.retry === 'none' && (kind === 'rate_limited' || ((kind === 'process' || kind === 'unknown') && !seen));
+  const retry = !afterText && src.retry === 'none' && (kind === 'rate_limited' || ((kind === 'process' || kind === 'unknown') && !seen));
   let retryOff = '';
-  if (seen && kind === 'rate_limited') retryOff = 'Automatic retry is off. Retry still sends.';
-  else if (seen && (kind === 'process' || kind === 'unknown')) retryOff = 'Retry is off, so nothing runs twice.';
+  if (!afterText) {
+    if (seen && kind === 'rate_limited') retryOff = 'Automatic retry is off. Retry still sends.';
+    else if (seen && (kind === 'process' || kind === 'unknown')) retryOff = 'Retry is off, so nothing runs twice.';
+  }
   const waiting = queuedFor(room.id) || (typeof room.info?.waiting === 'number' ? room.info.waiting : 0);
   const shown = message.trim();
   return {
@@ -385,6 +401,7 @@ export function honestyCard(room, now = Date.now()) {
     message: shown && body !== message ? message : '',
     retryOff,
     retry,
+    incomplete: afterText,
     queue: waiting > 0 ? waiting : 0,
   };
 }
@@ -2773,14 +2790,15 @@ async function onTerminal(r, f) {
 // fusionPeerState is what a fusion row says about its peer — a lead's
 // sidekick or a sidekick's lead — read from the peer room's own record:
 // working while a turn runs there, how many handoffs wait behind it, stopped
-// when its last turn was interrupted, idle otherwise. An unread record says
-// nothing yet.
+// when its last turn was interrupted, failed when its last turn failed,
+// idle otherwise. An unread record says nothing yet.
 export function fusionPeerState(info) {
   if (!info) return { word: '', tone: 'faint' };
   if (info.lifecycle === 'approval') return { word: 'Waiting on you', tone: 'warn' };
   if (info.turnActive || info.activeTurnId) return { word: 'Working', tone: 'accent', busy: true };
   if (info.waiting > 0) return { word: `${info.waiting} waiting`, tone: 'muted' };
   if (info.lifecycle === 'interrupted') return { word: 'Stopped', tone: 'warn' };
+  if (info.lifecycle === 'failed') return { word: 'Failed', tone: 'bad' };
   return { word: 'Idle', tone: 'faint' };
 }
 

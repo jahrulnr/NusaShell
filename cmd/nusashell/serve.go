@@ -448,7 +448,21 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// The board needs the control app as its waker, so it is built here, and
 	// everything that calls it is registered only once it exists: a hook or
 	// goroutine registered earlier would read a nil board.
-	boardApp := appboard.New(eng.boardRepo, eng.conversations, eng.boardFiles, control, appboard.Options{Log: slog.Default()})
+	boardApp := appboard.New(eng.boardRepo, eng.conversations, eng.boardFiles, control, appboard.Options{
+		Log:     slog.Default(),
+		Spawner: control,
+		// A "new" assignee by the owner spawns on the live models.threads
+		// role, read on each assignment so a Settings change applies
+		// without a restart.
+		ThreadRoute: func() (appboard.ThreadRoute, error) {
+			c, err := liveConfig()
+			if err != nil {
+				return appboard.ThreadRoute{}, err
+			}
+			r := c.Models.Threads
+			return appboard.ThreadRoute{Agent: r.Agent, Provider: r.Provider, Model: r.Model, Effort: r.Effort}, nil
+		},
+	})
 	boardApp.OnChange(hub.BoardChanged)
 	defer boardApp.Close()
 	// Source control reads the host's git through the place's own folders and

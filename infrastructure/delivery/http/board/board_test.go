@@ -31,9 +31,19 @@ func (httpBoardRooms) Info(context.Context, string) (drepo.ConversationInfo, err
 }
 func (httpBoardRooms) List(context.Context) ([]drepo.ConversationInfo, error) { return nil, nil }
 
+type boardHTTPSpawner struct {
+	calls []appboard.ThreadSpawn
+}
+
+func (s *boardHTTPSpawner) SpawnThread(_ context.Context, in appboard.ThreadSpawn) (appboard.SpawnedThread, error) {
+	s.calls = append(s.calls, in)
+	return appboard.SpawnedThread{ID: "c_new", Label: "newbie", Title: in.Title}, nil
+}
+
 type boardHTTPFixture struct {
 	handler   *gin.Engine
 	projectID string
+	spawner   *boardHTTPSpawner
 }
 
 func setupBoardHTTP(t *testing.T) boardHTTPFixture {
@@ -56,12 +66,18 @@ func setupBoardHTTP(t *testing.T) boardHTTPFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := appboard.New(repoboard.New(db), httpBoardRooms{}, files, nil, appboard.Options{})
+	spawner := &boardHTTPSpawner{}
+	app := appboard.New(repoboard.New(db), httpBoardRooms{}, files, nil, appboard.Options{
+		Spawner: spawner,
+		ThreadRoute: func() (appboard.ThreadRoute, error) {
+			return appboard.ThreadRoute{Provider: "prov", Model: "m1"}, nil
+		},
+	})
 	t.Cleanup(app.Close)
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	Register(r.Group("/api"), Deps{Board: app, Projects: projects})
-	return boardHTTPFixture{handler: r, projectID: project.ID()}
+	return boardHTTPFixture{handler: r, projectID: project.ID(), spawner: spawner}
 }
 
 func doBoardRequest(t *testing.T, h *gin.Engine, method, path, contentType string, body *bytes.Reader) *httptest.ResponseRecorder {
@@ -244,5 +260,38 @@ func TestBoardHTTPTicketDescriptionFiles(t *testing.T) {
 	ct, body = multipartOf(map[string]string{"title": "no ticket field"}, nil)
 	if rec = doBoardRequest(t, fx.handler, "POST", base, ct, body); rec.Code != 400 {
 		t.Fatalf("multipart create without ticket field = %d", rec.Code)
+	}
+}
+
+// The owner-facing routes accept assignee "new": create and update spawn a
+// project room on the configured thread route and answer the spawned
+// label as the final assignee — never the sentinel itself.
+func TestBoardHTTPNewAgentAssignee(t *testing.T) {
+	fx := setupBoardHTTP(t)
+	base := "/api/projects/" + fx.projectID + "/tickets"
+
+	rec := doBoardRequest(t, fx.handler, "POST", base, "application/json", bytes.NewReader([]byte(`{"title":"Delegate","assignee":"new"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("create %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"@newbie"`) || strings.Contains(rec.Body.String(), "newAgentError") {
+		t.Fatalf("create body: %s", rec.Body.String())
+	}
+	if len(fx.spawner.calls) != 1 || fx.spawner.calls[0].Provider != "prov" || fx.spawner.calls[0].Model != "m1" {
+		t.Fatalf("spawn calls = %+v", fx.spawner.calls)
+	}
+
+	rec = doBoardRequest(t, fx.handler, "PATCH", base+"/1", "application/json", bytes.NewReader([]byte(`{"assignee":"new"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("update %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(fx.spawner.calls) != 2 {
+		t.Fatalf("update did not spawn: %+v", fx.spawner.calls)
+	}
+
+	// The list filter never accepts the sentinel: "new" is not an actor.
+	rec = doBoardRequest(t, fx.handler, "GET", base+"?assignee=new", "", nil)
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), `"total":1`) {
+		t.Fatalf("filter by new = %d: %s", rec.Code, rec.Body.String())
 	}
 }

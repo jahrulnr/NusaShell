@@ -338,7 +338,7 @@ func (c *Channel) handleEvent(evt any) {
 		} else if !v.Info.IsFromMe {
 			chatName = strings.TrimSpace(v.Info.PushName)
 		}
-		if err := c.indexMessage(context.Background(), v, chatName, true, false); err != nil {
+		if err := c.indexMessage(context.Background(), v, chatName, true, false, false); err != nil {
 			c.log.Warn("could not keep a WhatsApp message for search", "error", err)
 		}
 		// A read-only channel keeps the message for search and never turns it
@@ -423,15 +423,21 @@ func (c *Channel) handleMessage(evt *events.Message) {
 	if !cfg.Enabled || handler == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	text := waText(evt.Message)
+	pollSentHere := false
+	if mk := pollCreationKey(evt.Message); mk != nil && mk.GetFromMe() {
+		pollSentHere = c.sentHere(ctx, info.Chat, mk.GetID())
+	}
+	addressed := true
 	if info.IsGroup {
 		switch cfg.GroupPolicy {
 		case "disabled":
 			return
 		case "mention":
-			// Poll traffic cannot carry an @mention; the allowlist still
-			// gates who reaches the room.
-			if !isPollTraffic(evt.Message) && !c.mentionsMe(evt.Message, text) && !strings.HasPrefix(text, "/") {
+			addressed = pollSentHere || c.mentionsMe(ctx, info.Chat, evt.Message, text)
+			if !addressed && !strings.HasPrefix(text, "/") {
 				return
 			}
 		}
@@ -439,8 +445,6 @@ func (c *Channel) handleMessage(evt *events.Message) {
 	if !info.Timestamp.IsZero() && time.Since(info.Timestamp) > maxMessageAge {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	senders := c.aliases(ctx, info.Sender, info.SenderAlt)
 	if !cfg.allows(senders, c.aliases(ctx, info.Chat)) {
 		c.recordBlocked(info)
@@ -466,9 +470,8 @@ func (c *Channel) handleMessage(evt *events.Message) {
 			text = joinText(text, "[Poll vote: "+strings.Join(picked, ", ")+"]\n[Poll ID: "+mk.GetID()+"]")
 		case explicit:
 			text = joinText(text, "[Poll vote]\n[Poll ID: "+mk.GetID()+"]")
-		case mk.GetFromMe():
-			// Only this channel sends polls from the linked account: the
-			// vote answers a room's request.
+		case pollSentHere:
+			// Only a poll this device sent can answer a room's request.
 			if !ok {
 				picked = nil
 			}
@@ -517,7 +520,7 @@ func (c *Channel) handleMessage(evt *events.Message) {
 	handler.HandleInbound(ctx, dservice.InboundMessage{
 		Chat: chat, MessageID: chatJID + ":" + info.ID,
 		SenderID: info.Sender.ToNonAD().String(), SenderName: sender, ChatName: chatName, FromOwner: cfg.owns(senders),
-		Text: text, Quote: quoteOf(m), Group: info.IsGroup, Files: files, Vote: vote, At: info.Timestamp,
+		Text: text, Quote: quoteOf(m), Group: info.IsGroup, Addressed: addressed, Files: files, Vote: vote, At: info.Timestamp,
 	})
 }
 
@@ -564,9 +567,9 @@ func (c *Channel) ownIDs() map[string]bool {
 	return out
 }
 
-// mentionsMe reports a group message that @mentions or replies to the
-// linked account.
-func (c *Channel) mentionsMe(msg *waE2E.Message, text string) bool {
+// mentionsMe reports a group message that @mentions the linked account or
+// replies to a message this device sent.
+func (c *Channel) mentionsMe(ctx context.Context, chat types.JID, msg *waE2E.Message, text string) bool {
 	own := c.ownIDs()
 	if len(own) == 0 {
 		return false
@@ -580,17 +583,35 @@ func (c *Channel) mentionsMe(msg *waE2E.Message, text string) bool {
 				return true
 			}
 		}
-		if p := ci.GetParticipant(); p != "" && own[normalizeNumber(p)] {
+		if p := ci.GetParticipant(); p != "" && own[normalizeNumber(p)] && c.sentHere(ctx, chat, ci.GetStanzaID()) {
 			return true
 		}
 	}
 	lower := strings.ToLower(text)
 	for id := range own {
-		if id != "" && strings.Contains(lower, "@"+id) {
+		if id != "" && containsNumberMention(lower, id) {
 			return true
 		}
 	}
 	return false
+}
+
+// containsNumberMention finds "@<id>" without accepting the longer number
+// that merely starts with it. The text is already lowercase.
+func containsNumberMention(lower, id string) bool {
+	needle := "@" + id
+	for start := 0; ; {
+		i := strings.Index(lower[start:], needle)
+		if i < 0 {
+			return false
+		}
+		i += start
+		end := i + len(needle)
+		if end == len(lower) || lower[end] < '0' || lower[end] > '9' {
+			return true
+		}
+		start = i + 1
+	}
 }
 
 // contextInfos are the reply and mention contexts of every kind of message

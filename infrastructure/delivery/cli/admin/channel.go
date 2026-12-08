@@ -3,6 +3,7 @@ package admin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -35,6 +36,7 @@ $` + EnvAddr + `, else the configured port).
   whatsapp send --to T --file PATH [--caption S]
   whatsapp send < request.json  any message type (see below)
   telegram send --to CHAT_ID --text S [--thread TOPIC]  starts a message
+  whatsapp media --chat JID --id ID [--out PATH]  download a kept message's media
   whatsapp search [flags] [text]  kept messages, newest first (JSON)
       -n N  page size 1-500 (50)   --cursor C  nextCursor of the last page
       --chat JID  --sender JID     --raw  include WhatsApp's own payload
@@ -111,6 +113,7 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		owner                                              string
 		thread                                             string
 		cursor, chat, sender                               string
+		id, outPath                                        string
 		allowAdd, allowRemove, groupAdd, groupRemove       repeated
 		retention, pacing, queueCap, limit, page           int
 	)
@@ -141,6 +144,10 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fs.StringVar(&file, "file", "", "")
 		fs.StringVar(&caption, "caption", "", "")
 		fs.StringVar(&thread, "thread", "", "")
+	case "media":
+		fs.StringVar(&chat, "chat", "", "")
+		fs.StringVar(&id, "id", "", "")
+		fs.StringVar(&outPath, "out", "", "")
 	case "search":
 		fs.IntVar(&limit, "n", 50, "")
 		fs.StringVar(&cursor, "cursor", "", "")
@@ -167,6 +174,17 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+
+	if op == "media" {
+		if name != "whatsapp" {
+			fmt.Fprintf(stderr, "%s: media is a whatsapp command\n", CLIName)
+			return 2
+		}
+		if chat == "" || id == "" {
+			fmt.Fprintf(stderr, "%s: whatsapp media needs --chat and --id\n", CLIName)
+			return 2
+		}
+	}
 
 	// Build the request before calling the server, so a usage mistake
 	// fails without one.
@@ -288,8 +306,8 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	timeout := 30 * time.Second
-	if op == "send" {
-		timeout = 3 * time.Minute // the chat's queue may hold it a while
+	if op == "send" || op == "media" {
+		timeout = 3 * time.Minute // the chat's queue or media download may hold it a while
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -339,6 +357,27 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		q.Set("limit", strconv.Itoa(limit))
 		q.Set("page", strconv.Itoa(page))
 		err = srv.call(ctx, http.MethodGet, base+"/contacts", q, nil, &out)
+	case "media":
+		q.Set("chat", chat)
+		q.Set("id", id)
+		var data []byte
+		var header http.Header
+		data, header, err = srv.fetch(ctx, base+"/media", q)
+		if err == nil {
+			var written string
+			written, err = writeChannelMedia(outPath, header, data)
+			if err == nil {
+				result := struct {
+					Path      string `json:"path"`
+					MediaType string `json:"mediaType"`
+					Size      int    `json:"size"`
+					SHA256    string `json:"sha256"`
+				}{Path: written, MediaType: header.Get("Content-Type"), Size: len(data), SHA256: header.Get("X-Content-Sha256")}
+				line, _ := json.Marshal(result)
+				fmt.Fprintln(stdout, string(line))
+				return 0
+			}
+		}
 	case "search":
 		if len(pos) == 1 {
 			q.Set("q", pos[0])
@@ -365,6 +404,49 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, strings.TrimSpace(pretty.String()))
 	return 0
+}
+
+// writeChannelMedia writes one fetched media response without overwriting
+// an existing file and proves the bytes on disk against the server's hash.
+func writeChannelMedia(out string, header http.Header, data []byte) (string, error) {
+	name := ""
+	if _, params, err := mime.ParseMediaType(header.Get("Content-Disposition")); err == nil {
+		name = filepath.Base(params["filename"])
+	}
+	if out == "" {
+		if name == "" || name == "." || name == string(filepath.Separator) {
+			return "", fmt.Errorf("the server did not name the media file")
+		}
+		out = name
+	}
+	f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		if os.IsExist(err) {
+			return "", fmt.Errorf("%s already exists", out)
+		}
+		return "", err
+	}
+	sum := sha256.New()
+	_, writeErr := io.Copy(io.MultiWriter(f, sum), bytes.NewReader(data))
+	closeErr := f.Close()
+	if writeErr != nil {
+		_ = os.Remove(out)
+		return "", writeErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(out)
+		return "", closeErr
+	}
+	want := header.Get("X-Content-Sha256")
+	if want == "" || fmt.Sprintf("%x", sum.Sum(nil)) != want {
+		_ = os.Remove(out)
+		return "", fmt.Errorf("the downloaded file's sha256 does not match the server's")
+	}
+	abs, err := filepath.Abs(out)
+	if err != nil {
+		return "", err
+	}
+	return abs, nil
 }
 
 // parseInterleaved parses flags that may come after positional arguments

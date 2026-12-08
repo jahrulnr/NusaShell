@@ -157,6 +157,10 @@ func New(
 			ThreadsEffort: cfg.Models.Threads.Effort,
 			Terminals:     terminals,
 			SummaryTool:   summaryTool,
+			// Provider rooms ask the owner through ask_owner even with
+			// no agent runtime registered, so the broker is not an
+			// agent-only collaborator.
+			Elicitations: appjob.NewElicitations(appjob.OwnerAnswerTimeout),
 		},
 		workers:         map[string]*worker.Worker{},
 		turning:         map[string]int{},
@@ -357,7 +361,6 @@ func WithAgents(agents drepo.Agent, catalog drepo.AgentCatalogStore, runtime dse
 		app.deps.AgentCatalog = catalog
 		app.deps.AgentRuntime = runtime
 		app.deps.Approvals = appjob.NewApprovals()
-		app.deps.Elicitations = appjob.NewElicitations(appjob.OwnerAnswerTimeout)
 	}
 }
 

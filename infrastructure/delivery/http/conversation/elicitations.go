@@ -20,22 +20,42 @@ type Elicitor interface {
 
 type elicitations struct{ svc Elicitor }
 
+// ElicitationOptionDTO is one offered answer of a question elicitation.
+type ElicitationOptionDTO struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
 // ElicitationDTO is a request for input waiting on the owner: a form
-// (schema) or a URL to visit. The message and schema are the agent's own
+// (schema), a URL to visit, or a structured question (answerType, options,
+// allowCustom, blocking). The message and schema are the agent's own
 // inert text.
 type ElicitationDTO struct {
-	ID        string          `json:"id"`
-	Mode      string          `json:"mode"`
-	Message   string          `json:"message,omitempty"`
-	Schema    json.RawMessage `json:"schema,omitempty"`
-	URL       string          `json:"url,omitempty"`
-	ExpiresAt *time.Time      `json:"expiresAt,omitempty"`
+	ID          string                 `json:"id"`
+	Mode        string                 `json:"mode"`
+	Message     string                 `json:"message,omitempty"`
+	Schema      json.RawMessage        `json:"schema,omitempty"`
+	URL         string                 `json:"url,omitempty"`
+	AnswerType  string                 `json:"answerType,omitempty"`
+	Options     []ElicitationOptionDTO `json:"options,omitempty"`
+	AllowCustom *bool                  `json:"allowCustom,omitempty"`
+	Blocking    *bool                  `json:"blocking,omitempty"`
+	ExpiresAt   *time.Time             `json:"expiresAt,omitempty"`
 }
 
 // ToElicitationDTO projects a request for the wire; the websocket
 // boundary uses the same shape.
 func ToElicitationDTO(e valueobject.Elicitation) ElicitationDTO {
 	dto := ElicitationDTO{ID: e.ID(), Mode: e.Mode(), Message: e.Message(), Schema: e.Schema(), URL: e.URL()}
+	if e.Mode() == "question" {
+		dto.AnswerType = e.AnswerType().String()
+		for _, o := range e.Options() {
+			dto.Options = append(dto.Options, ElicitationOptionDTO{ID: o.ID(), Label: o.Label(), Description: o.Description()})
+		}
+		allowCustom, blocking := e.AllowCustom(), e.Blocking()
+		dto.AllowCustom, dto.Blocking = &allowCustom, &blocking
+	}
 	if d := e.Deadline(); !d.IsZero() {
 		dto.ExpiresAt = &d
 	}

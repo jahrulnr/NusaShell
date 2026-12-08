@@ -1,6 +1,7 @@
 package entity
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -103,6 +104,36 @@ func TestMediaPartRoundTrips(t *testing.T) {
 	}
 	if _, ok := text.Media(); ok {
 		t.Fatal("a text part read as media")
+	}
+}
+
+// An elicitation part keeps the request, its resolution, and — for an
+// accept — what the owner answered; a question also keeps its contract.
+func TestElicitationPart(t *testing.T) {
+	o1, _ := valueobject.NewElicitationOption("a", "Alpha", "first")
+	o2, _ := valueobject.NewElicitationOption("b", "Beta", "")
+	q, err := valueobject.NewQuestionElicitation("eli_q", "Pick one", enum.AnswerTypeSingleSelect,
+		[]valueobject.ElicitationOption{o1, o2}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := NewElicitationPart(q, valueobject.ElicitationAnswer{Action: "accept", ResolvedBy: "owner",
+		Content: json.RawMessage(`{"selected":["a"]}`)})
+	for _, want := range []string{`"id":"eli_q"`, `"mode":"question"`, `"answerType":"single_select"`,
+		`"allowCustom":true`, `"blocking":false`, `"content":{"selected":["a"]}`, `"resolvedBy":"owner"`,
+		`"options":[{"id":"a","label":"Alpha","description":"first"},{"id":"b","label":"Beta"}]`} {
+		if !strings.Contains(p.Text, want) {
+			t.Fatalf("part = %s, want %s", p.Text, want)
+		}
+	}
+	d := NewElicitationPart(q, valueobject.ElicitationAnswer{Action: "decline", ResolvedBy: "owner"})
+	if strings.Contains(d.Text, "content") {
+		t.Fatalf("a decline carries no content: %s", d.Text)
+	}
+	f, _ := valueobject.NewElicitation("eli_f", "form", "m", json.RawMessage(`{"type":"object"}`), "")
+	fp := NewElicitationPart(f, valueobject.ElicitationAnswer{Action: "cancel", ResolvedBy: "expired"})
+	if strings.Contains(fp.Text, "answerType") || strings.Contains(fp.Text, "options") || strings.Contains(fp.Text, "content") {
+		t.Fatalf("a form part carries no question fields: %s", fp.Text)
 	}
 }
 

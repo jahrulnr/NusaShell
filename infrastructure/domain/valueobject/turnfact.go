@@ -37,8 +37,9 @@ type TurnFact struct {
 	EventName     string `json:"eventName,omitempty"`
 	EventSeverity string `json:"eventSeverity,omitempty"`
 	EventLineID   string `json:"eventLineId,omitempty"`
-	// ReplyID and ReplyText are the answer's message id and text, set only
-	// for an event turn that produced one.
+	// ReplyID and ReplyText are the answer's message id and its closing
+	// text — what the reply ends with, not the mid-turn narration before
+	// its last tool call — set only for an event turn that produced one.
 	ReplyID   string `json:"replyId,omitempty"`
 	ReplyText string `json:"replyText,omitempty"`
 	// AfterText marks a turn that failed after it had already written

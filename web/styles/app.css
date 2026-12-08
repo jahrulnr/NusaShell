@@ -386,3 +386,13 @@
    underline already marks the tab, so no scrollbar is drawn under it. */
 .page-tabs { scrollbar-width: none; }
 .page-tabs::-webkit-scrollbar { display: none; }
+
+/* A Git row's actions stay out of the way until the pointer rests on that row
+   or the keyboard reaches it. A touch screen has no hover, so there they are
+   simply visible. The rule lives here because the Tailwind browser build emits
+   no pointer-* variant: those class names generate nothing. */
+.git-row-actions { opacity: 1; transition: opacity 120ms ease; }
+@media (pointer: fine) {
+  .group:not(:hover):not(:focus-within) .git-row-actions { opacity: 0; }
+  .group:is(:hover, :focus-within) .git-row-actions { opacity: 1; }
+}

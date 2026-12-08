@@ -14,9 +14,11 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // pollCacheLimit bounds the option names kept to read votes back.
@@ -29,58 +31,133 @@ var (
 
 /* ---------------- inbound media ---------------- */
 
-// inboundFiles downloads the media a message carries. Each file that does
-// not arrive adds a bracketed marker to text, so the room knows it was lost.
-func (c *Channel) inboundFiles(ctx context.Context, msg *waE2E.Message, id types.MessageID, text string) ([]dservice.ChannelFile, string) {
-	var files []dservice.ChannelFile
-	take := func(kind, stem, fallbackExt, fileName, mediaType string, m whatsmeow.DownloadableMessage, size uint64) {
-		data, err := c.download(ctx, m, size)
-		if err != nil {
-			c.log.Warn("could not download a WhatsApp file", "kind", kind, "error", err)
-			text = joinText(text, "["+kind+" could not be downloaded]")
-			return
-		}
-		fileName = filepath.Base(strings.TrimSpace(fileName))
-		if fileName == "." || fileName == "/" {
-			fileName = ""
-		}
-		// The sender's mimetype first; the bytes and the file's own name when
-		// it said nothing (or said opaque data) — an .m4a document sent that
-		// way must not reach the room as an unreadable "file".
-		hint := fileName
-		if hint == "" {
-			hint = stem + fallbackExt
-		}
-		mediaType = declaredMediaType(mediaType, hint, data)
-		if fileName == "" {
-			fileName = stem + "-" + id + extensionFor(mediaType, fallbackExt)
-		}
-		files = append(files, dservice.ChannelFile{Name: fileName, MediaType: mediaType, Data: data})
-	}
+// mediaPart is one downloadable payload a message carries.
+type mediaPart struct {
+	kind, stem, fallbackExt, fileName, mediaType string
+	msg                                          whatsmeow.DownloadableMessage
+	size                                         uint64
+}
+
+// mediaParts lists the downloadable payloads of msg, in the order a room
+// receives them: image, document, video, video note, audio, sticker.
+func mediaParts(msg *waE2E.Message) []mediaPart {
+	var out []mediaPart
 	if x := msg.GetImageMessage(); x != nil {
-		take("Image", "image", ".jpg", "", x.GetMimetype(), x, x.GetFileLength())
+		out = append(out, mediaPart{"Image", "image", ".jpg", "", x.GetMimetype(), x, x.GetFileLength()})
 	}
 	if x := msg.GetDocumentMessage(); x != nil {
-		take("Document", "document", "", x.GetFileName(), x.GetMimetype(), x, x.GetFileLength())
+		out = append(out, mediaPart{"Document", "document", "", x.GetFileName(), x.GetMimetype(), x, x.GetFileLength()})
 	}
 	// A video note (the round bubble) shares the video payload.
 	if x := msg.GetVideoMessage(); x != nil {
-		take("Video", "video", ".mp4", "", x.GetMimetype(), x, x.GetFileLength())
+		out = append(out, mediaPart{"Video", "video", ".mp4", "", x.GetMimetype(), x, x.GetFileLength()})
 	}
 	if x := msg.GetPtvMessage(); x != nil {
-		take("Video note", "video-note", ".mp4", "", x.GetMimetype(), x, x.GetFileLength())
+		out = append(out, mediaPart{"Video note", "video-note", ".mp4", "", x.GetMimetype(), x, x.GetFileLength()})
 	}
 	if x := msg.GetAudioMessage(); x != nil {
 		kind := "Audio"
 		if x.GetPTT() {
 			kind = "Voice note"
 		}
-		take(kind, "audio", ".ogg", "", x.GetMimetype(), x, x.GetFileLength())
+		out = append(out, mediaPart{kind, "audio", ".ogg", "", x.GetMimetype(), x, x.GetFileLength()})
 	}
 	if x := msg.GetStickerMessage(); x != nil {
-		take("Sticker", "sticker", ".webp", "", x.GetMimetype(), x, x.GetFileLength())
+		out = append(out, mediaPart{"Sticker", "sticker", ".webp", "", x.GetMimetype(), x, x.GetFileLength()})
+	}
+	return out
+}
+
+// file names downloaded bytes the way a room receives them: the sender's
+// file name, else a name from the payload's kind and the message id.
+func (p mediaPart) file(id string, data []byte) dservice.ChannelFile {
+	fileName := filepath.Base(strings.TrimSpace(p.fileName))
+	if fileName == "." || fileName == "/" {
+		fileName = ""
+	}
+	// The sender's mimetype first; the bytes and the file's own name when
+	// it said nothing (or said opaque data) — an .m4a document sent that
+	// way must not reach the room as an unreadable "file".
+	hint := fileName
+	if hint == "" {
+		hint = p.stem + p.fallbackExt
+	}
+	mediaType := declaredMediaType(p.mediaType, hint, data)
+	if fileName == "" {
+		fileName = p.stem + "-" + id + extensionFor(mediaType, p.fallbackExt)
+	}
+	return dservice.ChannelFile{Name: fileName, MediaType: mediaType, Data: data}
+}
+
+// inboundFiles downloads the media a message carries. Each file that does
+// not arrive adds a bracketed marker to text, so the room knows it was lost.
+func (c *Channel) inboundFiles(ctx context.Context, msg *waE2E.Message, id types.MessageID, text string) ([]dservice.ChannelFile, string) {
+	var files []dservice.ChannelFile
+	for _, part := range mediaParts(msg) {
+		data, err := c.download(ctx, part.msg, part.size)
+		if err != nil {
+			c.log.Warn("could not download a WhatsApp file", "kind", part.kind, "error", err)
+			text = joinText(text, "["+part.kind+" could not be downloaded]")
+			continue
+		}
+		files = append(files, part.file(id, data))
 	}
 	return files, text
+}
+
+// MediaFile downloads the media of a kept message through the running
+// connection. chat is the chat's JID and id the message id, as the archive
+// lists them.
+func (c *Channel) MediaFile(ctx context.Context, chat, id string) (dservice.ChannelFile, error) {
+	trimmed := strings.TrimSpace(chat)
+	jid, err := types.ParseJID(trimmed)
+	if err != nil || jid.IsEmpty() || jid.User == "" || jid.Server == "" || strings.Count(trimmed, "@") != 1 {
+		return dservice.ChannelFile{}, apperror.New(400, "chat must be a WhatsApp JID", err)
+	}
+	if c.index == nil {
+		return dservice.ChannelFile{}, apperror.New(503, "the chat archive is not available", nil)
+	}
+	m, err := c.index.Get(ctx, name, jid.ToNonAD().String(), id)
+	if err != nil {
+		if apperror.As(err).StatusCode() == 404 {
+			return dservice.ChannelFile{}, apperror.New(404, "that message is not in the archive", err)
+		}
+		return dservice.ChannelFile{}, apperror.New(500, "could not read the chat archive", err)
+	}
+	var msg waE2E.Message
+	if len(m.Raw) == 0 || protojson.Unmarshal(m.Raw, &msg) != nil {
+		return dservice.ChannelFile{}, apperror.New(404, "that message has no media", nil)
+	}
+	parts := mediaParts(&msg)
+	if len(parts) == 0 {
+		return dservice.ChannelFile{}, apperror.New(404, "that message has no media", nil)
+	}
+	part := parts[0]
+	if part.size > dservice.MaxChannelFile {
+		return dservice.ChannelFile{}, apperror.New(413, "the media is larger than 25 MB", nil)
+	}
+	client := c.clientCopy()
+	if client == nil || !client.IsLoggedIn() {
+		return dservice.ChannelFile{}, apperror.New(503, "WhatsApp is not connected", nil)
+	}
+	data, err := c.download(ctx, part.msg, part.size)
+	if err != nil {
+		return dservice.ChannelFile{}, downloadFailure(err)
+	}
+	return part.file(id, data), nil
+}
+
+// downloadFailure maps the media download's wire failure for the archive
+// endpoint: an expired direct path is gone, everything else is upstream.
+func downloadFailure(err error) error {
+	var httpErr whatsmeow.DownloadHTTPError
+	if errors.As(err, &httpErr) && httpErr.Response != nil {
+		switch httpErr.StatusCode {
+		case 403, 404, 410:
+			return apperror.New(410, "the media has expired on WhatsApp's servers", err)
+		}
+	}
+	return apperror.New(502, "could not download the media from WhatsApp", err)
 }
 
 // declaredMediaType is the type a file carries: what the sender said (or the
@@ -322,10 +399,15 @@ func pollCreation(msg *waE2E.Message) *waE2E.PollCreationMessage {
 	return nil
 }
 
-// isPollTraffic is a poll, a vote, or an added option: none of them can
-// carry an @mention, so a mention-only group still lets them through.
-func isPollTraffic(msg *waE2E.Message) bool {
-	return pollCreation(msg) != nil || msg.GetPollUpdateMessage() != nil || msg.GetPollAddOptionMessage() != nil
+// pollCreationKey is the key of the poll a vote or added option belongs to.
+func pollCreationKey(msg *waE2E.Message) *waCommon.MessageKey {
+	if upd := msg.GetPollUpdateMessage(); upd != nil {
+		return upd.GetPollCreationMessageKey()
+	}
+	if add := msg.GetPollAddOptionMessage(); add != nil {
+		return add.GetPollCreationMessageKey()
+	}
+	return nil
 }
 
 func pollText(p *waE2E.PollCreationMessage) string {

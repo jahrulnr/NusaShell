@@ -75,7 +75,7 @@ The transcript row and queue record are distinct durable facts during handoff. A
 
 ### 6. State deliberately not replayed
 
-Approvals, elicitation requests/answers, microphone dictation buffers, and exec_session processes/output are not accepted input queue records. They remain ephemeral and are marked interrupted/unavailable after restart; none is replayed as an owner instruction or rerun as a command. Browser session recordings and pending selections keep their separate existing persistence/recovery behavior.
+Approvals, elicitation requests/answers, microphone dictation buffers, and exec_session processes/output are not accepted input queue records. They remain ephemeral and are marked interrupted/unavailable after restart; none is replayed as an owner instruction or rerun as a command. A non-blocking `ask_owner` resolution already settled in memory — parked in the turn's injection inbox — is likewise ephemeral across restart, while the elicitation record and any harness line already written remain in persisted history. Browser session recordings and pending selections keep their separate existing persistence/recovery behavior.
 
 ## Consequences
 

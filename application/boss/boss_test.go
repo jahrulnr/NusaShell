@@ -1008,6 +1008,19 @@ func TestHeartbeatBodyTailIsBoundedAndTextOnly(t *testing.T) {
 	}
 }
 
+// heartbeatCopy is the report a finished watch-room turn left in the
+// NusaBoss thread, or nil when none was copied.
+func heartbeatCopy(t *testing.T, conv *aggregate.Conversation) *entity.Message {
+	t.Helper()
+	for _, m := range conv.Messages() {
+		if m.Heartbeat().Set() {
+			cp := m
+			return &cp
+		}
+	}
+	return nil
+}
+
 func TestHeartbeatReportCopiedIntoNusaBossWithMarker(t *testing.T) {
 	r := newRig(t)
 	watch := r.app.WatchRoomID()
@@ -1024,15 +1037,7 @@ func TestHeartbeatReportCopiedIntoNusaBossWithMarker(t *testing.T) {
 	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: valueobject.EventSourceHeartbeat}
 	r.app.TurnFinished(watch, "send", origin, false, nil, eventFact(u, &a))
 	r.deliver()
-	bossConv := r.rooms.convs[boss]
-	var copied *entity.Message
-	msgs := bossConv.Messages()
-	for i := range msgs {
-		if msgs[i].Heartbeat().Set() {
-			m := msgs[i]
-			copied = &m
-		}
-	}
+	copied := heartbeatCopy(t, r.rooms.convs[boss])
 	if copied == nil {
 		t.Fatal("no heartbeat-marked report in the NusaBoss thread")
 	}
@@ -1044,6 +1049,65 @@ func TestHeartbeatReportCopiedIntoNusaBossWithMarker(t *testing.T) {
 	}
 	if len(r.alerts.reports) != 1 {
 		t.Fatalf("alerts = %d, want the one report", len(r.alerts.reports))
+	}
+}
+
+// A run that narrated mid-turn and closed with the report copies only the
+// closing text — the mid-turn narration is not part of the answer.
+func TestHeartbeatReportCopiesOnlyTheClosingText(t *testing.T) {
+	r := newRig(t)
+	watch := r.app.WatchRoomID()
+	boss := r.app.ConversationID()
+	wconv := r.rooms.convs[watch]
+	ev := valueobject.NewSystemEvent("heartbeat", valueobject.EventSourceHeartbeat, enum.EventRoutine, "Scheduled heartbeat check")
+	u, _ := entity.NewUserMessage(valueobject.UserInput{Text: "body"})
+	u.SetEvent(ev)
+	wconv.Append(u)
+	a, _ := entity.NewMessage(enum.RoleAssistant, "mid-turn narrationthe disk is almost full")
+	a.SetParts([]entity.MessagePart{
+		{Kind: entity.MessagePartText, Text: "mid-turn narration"},
+		{Kind: entity.MessagePartToolCall, ToolCallID: "c1"},
+		{Kind: entity.MessagePartText, Text: "the disk is almost full"},
+	})
+	wconv.Append(a)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: valueobject.EventSourceHeartbeat}
+	r.app.TurnFinished(watch, "send", origin, false, nil, eventFact(u, &a))
+	r.deliver()
+	copied := heartbeatCopy(t, r.rooms.convs[boss])
+	if copied == nil {
+		t.Fatal("no heartbeat-marked report in the NusaBoss thread")
+	}
+	if copied.Content() != "the disk is almost full" {
+		t.Fatalf("copied text = %q; want only the closing text", copied.Content())
+	}
+}
+
+// A run that narrated and then closed with HEARTBEAT_OK is still quiet:
+// the quiet test reads the closing text, so nothing reaches the thread.
+func TestNarratedQuietHeartbeatWritesNothing(t *testing.T) {
+	r := newRig(t)
+	watch := r.app.WatchRoomID()
+	boss := r.app.ConversationID()
+	wconv := r.rooms.convs[watch]
+	ev := valueobject.NewSystemEvent("heartbeat", valueobject.EventSourceHeartbeat, enum.EventRoutine, "Scheduled heartbeat check")
+	u, _ := entity.NewUserMessage(valueobject.UserInput{Text: "body"})
+	u.SetEvent(ev)
+	wconv.Append(u)
+	a, _ := entity.NewMessage(enum.RoleAssistant, "checking thingsHEARTBEAT_OK")
+	a.SetParts([]entity.MessagePart{
+		{Kind: entity.MessagePartText, Text: "checking things"},
+		{Kind: entity.MessagePartToolCall, ToolCallID: "c1"},
+		{Kind: entity.MessagePartText, Text: valueobject.QuietReply},
+	})
+	wconv.Append(a)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: valueobject.EventSourceHeartbeat}
+	r.app.TurnFinished(watch, "send", origin, false, nil, eventFact(u, &a))
+	r.deliver()
+	if heartbeatCopy(t, r.rooms.convs[boss]) != nil {
+		t.Fatal("a narrated HEARTBEAT_OK was copied into the NusaBoss thread")
+	}
+	if len(r.alerts.reports) != 0 {
+		t.Fatal("a narrated HEARTBEAT_OK raised an alert")
 	}
 }
 

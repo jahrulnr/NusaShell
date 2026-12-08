@@ -78,3 +78,43 @@ func TestLiveDocTruncateTailTracksFrontTrim(t *testing.T) {
 		t.Fatalf("parts after truncate = %+v (%d bytes), want none — all of it was speculative", d.parts, d.bytes)
 	}
 }
+
+// Releasing a finished step is not partial recovery: the record holds it, so
+// a tab reads it from history and the snapshot must not claim it is missing.
+func TestLiveDocTrimOfDurableContentIsNotPartialRecovery(t *testing.T) {
+	d := newLiveDoc()
+	d.text("text", strings.Repeat("a", liveDocMaxBytes/2))
+	d.markCommitted()
+	d.text("text", strings.Repeat("b", liveDocMaxBytes/2))
+	d.markCommitted()
+	d.text("text", strings.Repeat("c", 1024))
+
+	if d.bytes != liveDocMaxBytes {
+		t.Fatalf("bytes = %d, want the document trimmed to its bound", d.bytes)
+	}
+	if got := len(d.parts[0].Text); got != liveDocMaxBytes/2-1024 {
+		t.Fatalf("first part holds %d bytes, want the bound to have released 1024 of the finished step", got)
+	}
+	if d.dropped != 0 {
+		t.Fatalf("dropped = %d, want 0 — the released step is in the record", d.dropped)
+	}
+	if len(d.parts) == 0 || !strings.HasSuffix(d.parts[len(d.parts)-1].Text, "c") {
+		t.Fatalf("parts = %+v, want the newest content kept", d.parts)
+	}
+}
+
+// The unpersisted tail is the only content a tab cannot recover: releasing it
+// is what makes the snapshot say earlier output is unavailable.
+func TestLiveDocTrimCountsUnpersistedContent(t *testing.T) {
+	d := newLiveDoc()
+	d.text("text", "step one")
+	d.markCommitted()
+	d.text("text", strings.Repeat("x", liveDocMaxBytes+1024))
+
+	if d.dropped != 1024 {
+		t.Fatalf("dropped = %d, want the 1024 unpersisted bytes the bound released", d.dropped)
+	}
+	if len(d.parts) != 1 || len(d.parts[0].Text) != liveDocMaxBytes {
+		t.Fatalf("parts = %d (%d bytes), want the unpersisted tail at the bound", len(d.parts), len(d.parts[0].Text))
+	}
+}

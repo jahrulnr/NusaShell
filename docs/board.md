@@ -19,6 +19,18 @@ content handling — viewable types open inline in a sandbox, the rest are
 attachments. Comments themselves are the record of discussion, so the
 activity log does not repeat them.
 
+## Assigning a new agent
+
+`assignee: "new"` on create or update is a sentinel, never a stored value:
+the server spawns a new project room — on the assigning thread's runtime,
+or the owner's models.threads role when the owner assigns from the WebUI —
+and the ticket's assignee becomes that room's label once it is admitted.
+The room's first turn names the ticket and tells it to read the board
+record before starting. The ticket's own change commits first; when the
+spawn or the final assignment then fails, the answer still succeeds and
+carries `newAgentError` — the ticket keeps its edit, just no assignee.
+`new` is never a list filter: it names no existing actor.
+
 ## Watching and waking
 
 A thread that files or is assigned a ticket watches it. When a watched

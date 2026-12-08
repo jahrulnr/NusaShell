@@ -219,11 +219,12 @@ func joinText(text, extra string) string {
 // albumBatch gathers one media group. gen invalidates a timer that fires
 // just as a newer item arrives.
 type albumBatch struct {
-	gen   uint64
-	first dservice.InboundMessage
-	texts []string
-	files []dservice.ChannelFile
-	timer *time.Timer
+	gen       uint64
+	first     dservice.InboundMessage
+	addressed bool
+	texts     []string
+	files     []dservice.ChannelFile
+	timer     *time.Timer
 }
 
 func albumKey(m *tgMessage) string {
@@ -243,6 +244,7 @@ func (c *Channel) bufferAlbum(m *tgMessage, in dservice.InboundMessage) {
 	}
 	b.gen++
 	gen := b.gen
+	b.addressed = b.addressed || in.Addressed
 	if room := albumFileLimit - len(b.files); room > 0 && len(in.Files) > 0 {
 		b.files = append(b.files, in.Files[:min(len(in.Files), room)]...)
 	}
@@ -291,7 +293,13 @@ func (c *Channel) dispatchAlbum(b *albumBatch) {
 	in := b.first
 	in.Text = strings.TrimSpace(strings.Join(b.texts, "\n"))
 	in.Files = b.files
+	in.Addressed = b.addressed
 	if in.Text == "" && len(in.Files) == 0 {
+		return
+	}
+	// The album is one logical group message, so the mention gate applies
+	// after every captioned item has had its say.
+	if in.Group && !in.Addressed && !strings.HasPrefix(in.Text, "/") {
 		return
 	}
 	c.mu.Lock()

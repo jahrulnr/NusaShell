@@ -26,7 +26,7 @@ func New(db *sql.DB) *Repository { return &Repository{db: db} }
 
 var _ drepo.ChatIndex = (*Repository)(nil)
 
-const cols = `id, channel, chat_id, message_id, sender_id, sender_name, chat_name, at_ms, from_me, is_group, text, raw, is_live, explicit, receipt`
+const cols = `id, channel, chat_id, message_id, sender_id, sender_name, chat_name, at_ms, from_me, is_group, text, raw, is_live, explicit, sent_here, receipt`
 
 func (r *Repository) Save(ctx context.Context, m drepo.ChatMessage) error {
 	if m.Channel == "" || m.Chat == "" || m.ID == "" {
@@ -34,18 +34,19 @@ func (r *Repository) Save(ctx context.Context, m drepo.ChatMessage) error {
 	}
 	raw := string(m.Raw)
 	_, err := r.db.ExecContext(ctx, `INSERT INTO chat_messages
-		(channel, chat_id, message_id, sender_id, sender_name, chat_name, at_ms, from_me, is_group, text, raw, is_live, explicit, receipt)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		(channel, chat_id, message_id, sender_id, sender_name, chat_name, at_ms, from_me, is_group, text, raw, is_live, explicit, sent_here, receipt)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (channel, chat_id, message_id) DO UPDATE SET
 			sender_id = excluded.sender_id, sender_name = excluded.sender_name,
 			chat_name = CASE WHEN excluded.chat_name <> '' THEN excluded.chat_name ELSE chat_messages.chat_name END,
 			at_ms = excluded.at_ms, from_me = excluded.from_me, is_group = excluded.is_group,
 			text = excluded.text, raw = excluded.raw, is_live = excluded.is_live,
-			explicit = MAX(chat_messages.explicit, excluded.explicit)
+			explicit = MAX(chat_messages.explicit, excluded.explicit),
+			sent_here = MAX(chat_messages.sent_here, excluded.sent_here)
 		WHERE excluded.is_live > chat_messages.is_live OR
 			(excluded.is_live = chat_messages.is_live AND excluded.at_ms >= chat_messages.at_ms)`,
 		m.Channel, m.Chat, m.ID, m.Sender, m.SenderName, m.ChatName, m.At.UnixMilli(), m.FromMe, m.Group,
-		m.Text, raw, m.Live, m.Explicit, string(m.Receipt))
+		m.Text, raw, m.Live, m.Explicit, m.SentHere, string(m.Receipt))
 	return err
 }
 
@@ -54,7 +55,7 @@ func scan(s interface{ Scan(...any) error }, withRaw bool) (int64, drepo.ChatMes
 	var id, at int64
 	var raw, receipt string
 	if err := s.Scan(&id, &m.Channel, &m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.ChatName, &at,
-		&m.FromMe, &m.Group, &m.Text, &raw, &m.Live, &m.Explicit, &receipt); err != nil {
+		&m.FromMe, &m.Group, &m.Text, &raw, &m.Live, &m.Explicit, &m.SentHere, &receipt); err != nil {
 		return 0, m, err
 	}
 	m.At = time.UnixMilli(at)

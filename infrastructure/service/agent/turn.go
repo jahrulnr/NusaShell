@@ -855,10 +855,9 @@ func (t *turnSink) elicitation(ctx context.Context, params json.RawMessage) (val
 // recordElicitation keeps the request and how it resolved — the wire
 // action plus its source — as a turn part; a finished turn records none.
 func (t *turnSink) recordElicitation(e valueobject.Elicitation, a valueobject.ElicitationAnswer) {
-	raw, _ := json.Marshal(map[string]string{"id": e.ID(), "mode": e.Mode(), "message": e.Message(), "url": e.URL(), "action": a.Action, "resolvedBy": a.ResolvedBy})
 	t.mu.Lock()
 	if !t.done {
-		t.parts = append(t.parts, entity.MessagePart{Kind: entity.MessagePartElicitation, Text: string(raw)})
+		t.parts = append(t.parts, entity.NewElicitationPart(e, a))
 	}
 	t.mu.Unlock()
 }

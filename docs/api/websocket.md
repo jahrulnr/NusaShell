@@ -588,8 +588,13 @@ segment records (`text`, `reasoning`, `tool`, `steer`, `plan`,
 `media`, `approval`, `elicitation`) in the same shapes the stream
 frames project. The client renders `parts` and keeps appending live
 frames after it; where the document's bound had to release older
-text, `dropped` counts the bytes so recovery is stated honestly rather
-than faked complete.
+content, `dropped` counts the bytes the record does not hold, so
+recovery is stated honestly rather than faked complete. Content the
+turn already persisted is in history — the client reads it there — so
+releasing it is not partial recovery and is not counted: a provider
+turn, which writes one message per finished step, reports `dropped: 0`
+for a snapshot that starts mid-turn, while an agent turn, whose single
+message is written when the turn ends, reports the bytes it lost.
 
 The same receipt state means different things by `turn` verdict. In an
 `"active"` snapshot, a `pending` input is **still owned by the server**
@@ -960,7 +965,13 @@ history renders from: `userType` and `relay: { id, label, title }` for a
 prompt another thread sent; `userType: "event"` and `event` for a system
 event; `userType: "relay"` and `handoff: { kind }` for a fusion lead's brief
 to its sidekick; `chat: { channel, sender, owner, quote, lost }` for a message
-a linked chat delivered. An owner steer typed in this room omits them all.
+a linked chat delivered; `userType: "harness"` for machine context the
+harness writes into the room itself — the auto-continue nudge, or the typed
+resolution record a settled non-blocking `ask_owner` question injects, whose
+`text` is the JSON envelope
+`{"type":"owner_question_resolution","questionId","outcome","action","resolvedBy","answer"?}`
+— context for the model, never owner-authored words. An owner steer typed
+in this room omits them all.
 `text` is always the body alone — the sender's words, the lead's brief —
 never the head or frame a model reads around it. The client draws the live
 bubble's head from those frame fields alone, never from the text body, and the
@@ -1046,17 +1057,24 @@ Requests the agent's approval policy or a room's approval rule answers
 itself never reach the owner and produce neither frame.
 
 `turn.elicitation` — the running agent asks the owner for input: a form
-(`mode: "form"`, `schema` a JSON schema object of flat fields) or a page to
-visit (`mode: "url"`). The owner answers over HTTP with
+(`mode: "form"`, `schema` a JSON schema object of flat fields), a page to
+visit (`mode: "url"`), or a structured question (`mode: "question"` —
+`answerType` is `single_select`, `multi_select`, or `free_text`, with
+`options` `[{id, label, description?}]`, `allowCustom`, and `blocking`).
+`expiresAt` carries the request's deadline when it has one. The owner
+answers over HTTP with
 `POST /api/conversations/{id}/elicitations/{elicitationId}`
-`{"action": "accept" | "decline" | "cancel", "content": {…}}`.
-`turn.elicitation_resolved` closes it with the `action`, or `""` when the
-turn ended first, and `by`: who resolved it — `owner`, `lead` when a fusion
-lead answered its sidekick's question with `sidekick_answer`, or the machine
-resolution `expired` / `unanswered`. What the owner entered is never stored;
-the room's history keeps the request and its outcome, with the same source
-as `resolvedBy` on the recorded `elicitation` part. A replayed live
-`elicitation` part carries `by` once it is resolved.
+`{"action": "accept" | "decline" | "cancel", "content": {…}}` — for a
+question the content is the canonical `{selected?, custom?}` answer its
+`answerType` allows. `turn.elicitation_resolved` closes it with the
+`action` — or `""` when the turn ended first — the resolver `by` (`owner`,
+`lead` when a fusion lead answered its sidekick's question with
+`sidekick_answer`, or the machine resolutions `expired` / `unanswered` /
+`unattended`), and the accepted `content` when the answer was `accept`.
+The room's history keeps the request, its outcome, and the same source as
+`resolvedBy` on the recorded `elicitation` part; an accepted answer also
+keeps its canonical content there, and a replayed live `elicitation` part
+carries `by` and `content` once it is resolved.
 
 ```json
 {

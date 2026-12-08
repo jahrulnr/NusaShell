@@ -224,7 +224,17 @@ export function applyFrame(t, f) {
       break;
     case 'turn.elicitation_resolved': {
       const s = t.segments.findLast((x) => x.kind === 'elicitation' && x.request.id === p.id);
-      if (s) { s.status = p.action ? 'answered' : 'withdrawn'; s.action = p.action || ''; s.by = p.by || ''; s.answering = false; }
+      // The resolved frame names the action and who produced it; the
+      // outcome words come from both, never from "any action means
+      // answered" — an expired or withdrawn question is not an answer.
+      // content is the accepted answer's JSON, kept for the closed card.
+      if (s) {
+        s.status = elicitationOutcome(p.action, p.by);
+        s.action = p.action || '';
+        s.by = p.by || '';
+        s.content = p.content;
+        s.answering = false;
+      }
       break;
     }
     case 'turn.step_finished':
@@ -292,7 +302,16 @@ export function snapshotSegments(t, parts) {
         t.segments.push({ id: `${t.turnId}:apr:${p.request?.id ?? t.n}`, kind: 'approval', request: p.request || {}, status: p.status || 'pending', optionId: p.optionId || '' });
         break;
       case 'elicitation':
-        t.segments.push({ id: `${t.turnId}:eli:${p.request?.id ?? t.n}`, kind: 'elicitation', request: p.request || {}, status: p.status || 'pending', action: p.action || '', by: p.by || '' });
+        t.segments.push({
+          id: `${t.turnId}:eli:${p.request?.id ?? t.n}`, kind: 'elicitation', request: p.request || {},
+          // The snapshot's own status is coarse (answered vs withdrawn);
+          // the action and resolver it carries still name the real outcome.
+          // A part too old to carry either keeps the status it was given.
+          status: p.status === 'pending' ? 'pending'
+            : (p.action || p.by) ? elicitationOutcome(p.action, p.by)
+            : p.status === 'answered' ? 'answered' : 'withdrawn',
+          action: p.action || '', by: p.by || '', content: p.content,
+        });
         break;
     }
   }
@@ -421,6 +440,34 @@ export const QUIET_REPLY = 'HEARTBEAT_OK';
 
 export function isQuietReply(text) {
   return typeof text === 'string' && text.trim() === QUIET_REPLY;
+}
+
+// elicitationOutcome reads a request's closing frame or record — action
+// plus who resolved it — into the one word the closed card states. The
+// machine resolutions never read as the owner's answer: an expired
+// deadline, a question the turn withdrew, and one nobody could answer
+// are three different endings, and a plain cancel is its own.
+export function elicitationOutcome(action, by) {
+  if (action === 'accept') return 'answered';
+  if (action === 'decline') return 'declined';
+  if (action === 'expired' || by === 'expired') return 'expired';
+  if (action === 'unanswered' || by === 'unanswered' || !action) return 'withdrawn';
+  if (action === 'cancel' && by === 'unattended') return 'unattended';
+  return 'cancelled';
+}
+
+// ownerResolution reads the one harness line the server injects when a
+// non-blocking owner question resolves: a compact JSON object tagged
+// type "owner_question_resolution". Anything else — owner text that
+// happens to look similar, another harness payload — is not one, so the
+// transcript keeps its ordinary rendering for it.
+export function ownerResolution(text) {
+  if (typeof text !== 'string' || !text.startsWith('{')) return null;
+  let v;
+  try { v = JSON.parse(text); } catch { return null; }
+  if (!v || typeof v !== 'object' || v.type !== 'owner_question_resolution') return null;
+  if (typeof v.questionId !== 'string' || !v.questionId) return null;
+  return v;
 }
 
 // A tool's stored output signals failure by convention.
@@ -594,12 +641,17 @@ export function liveSegments(live, items) {
 // broken. Joining keeps the first item's id, so the DOM key stays stable
 // while the text grows, and it runs before group(), so "Copy response" copies
 // the text as it was written. A tool, steer, plan, media, approval, or
-// elicitation between two texts is a real boundary and keeps them apart.
+// elicitation between two texts is a real boundary and keeps them apart —
+// and so is a different stored message: historyItems marks each text item
+// with the message it came from (source), because two adjacent assistant
+// messages are two replies, not one (a heartbeat report copied into the
+// thread must never glue onto the reply before it). Live segments carry no
+// source, so they keep joining each other as they always have.
 export function joinText(items) {
   const out = [];
   for (const it of items || []) {
     const prev = out[out.length - 1];
-    if (it.kind === 'text' && prev?.kind === 'text') {
+    if (it.kind === 'text' && prev?.kind === 'text' && prev.source === it.source) {
       out[out.length - 1] = { ...prev, text: prev.text + it.text };
       continue;
     }
@@ -642,7 +694,12 @@ export function historyItems(messages, cwd = '') {
       if (part.kind === 'text' && part.text) {
         // A heartbeat report copied into the resident thread carries its
         // run — the transcript marks it and links back to the watch room.
-        out.push(m.heartbeat ? { id, kind: 'text', text: part.text, heartbeat: m.heartbeat } : { id, kind: 'text', text: part.text });
+        // source names the stored message so joinText never merges this
+        // reply into a neighbouring one (user items keep their record on
+        // msg instead).
+        out.push(m.heartbeat
+          ? { id, kind: 'text', text: part.text, heartbeat: m.heartbeat, source: m.id }
+          : { id, kind: 'text', text: part.text, source: m.id });
       }
       else if (part.kind === 'reasoning' && part.text) out.push({ id, kind: 'reasoning', text: part.text, done: true });
       else if (part.kind === 'plan') {
@@ -659,7 +716,11 @@ export function historyItems(messages, cwd = '') {
       } else if (part.kind === 'elicitation') {
         try {
           const e = JSON.parse(part.text);
-          out.push({ id, kind: 'elicitation', request: e, status: e.action ? 'answered' : 'withdrawn', action: e.action || '', by: e.resolvedBy || '' });
+          out.push({
+            id, kind: 'elicitation', request: e,
+            status: elicitationOutcome(e.action, e.resolvedBy),
+            action: e.action || '', by: e.resolvedBy || '', content: e.content,
+          });
         } catch { /* unreadable record */ }
       }
       else if (part.kind === 'tool_call') {
@@ -1033,6 +1094,9 @@ function placeTurn(turn, end) {
 // group returns it) and what the turn said: a Map from the index of its
 // last item to its text items' Markdown, joined by a blank line. A turn
 // runs from one user message to the next; one that said nothing is left out.
+// A heartbeat report is its own response: it closes the turn before it and
+// opens nothing after, so "Copy response" never mixes the report with the
+// reply it sits beside.
 export function turnEnds(items) {
   const ends = new Map();
   let texts = [];
@@ -1044,6 +1108,15 @@ export function turnEnds(items) {
   };
   items.forEach((it, i) => {
     if (it.kind === 'user' || it.kind === 'event' || it.kind === 'heartbeats') { close(); return; }
+    if (it.kind === 'text' && it.heartbeat) {
+      close();
+      if (it.text?.trim() && !isQuietReply(it.text)) {
+        texts.push(it.text.trim());
+        last = i;
+        close();
+      }
+      return;
+    }
     // The quiet all-clear is not an answer to copy.
     if (it.kind === 'text' && it.text?.trim() && !isQuietReply(it.text)) texts.push(it.text.trim());
     last = i;

@@ -7,8 +7,11 @@ package channel
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
+	"mime"
 	"net/url"
 	"strconv"
 	"time"
@@ -49,6 +52,7 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.POST("/channels/:name/send", s.send)
 	api.GET("/channels/:name/user", s.user)
 	api.GET("/channels/:name/contacts", s.contacts)
+	api.GET("/channels/:name/media", s.media)
 	api.GET("/channels/:name/messages", s.messages)
 	api.GET("/chats", s.chats)
 	api.GET("/conversations/:id/links", s.links)
@@ -166,6 +170,9 @@ type (
 	contactSource interface {
 		ContactsJSON(ctx context.Context, query string, page, limit int) (json.RawMessage, error)
 	}
+	mediaSource interface {
+		MediaFile(ctx context.Context, chat, id string) (dservice.ChannelFile, error)
+	}
 )
 
 // maxSendBody fits one base64 channel file plus the request around it.
@@ -257,6 +264,35 @@ type chatMessageDTO struct {
 	Receipt    string          `json:"receipt,omitempty"`
 	Explicit   bool            `json:"explicit,omitempty"`
 	Raw        json.RawMessage `json:"raw,omitempty"`
+}
+
+// media answers one archived message's downloaded media as bytes. The CLI
+// may run on another host, so the server keeps no copy; integrity rides in
+// the response header.
+func (s *server) media(c *gin.Context) {
+	ch, ok := s.channel(c)
+	if !ok {
+		return
+	}
+	src, ok := ch.(mediaSource)
+	if !ok {
+		transport.WriteProblem(c, 404, "not_found", "this channel has no media download")
+		return
+	}
+	chat, id := c.Query("chat"), c.Query("id")
+	if chat == "" || id == "" {
+		transport.WriteProblem(c, 400, "invalid_argument", "chat and id are required")
+		return
+	}
+	file, err := src.MediaFile(c.Request.Context(), chat, id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	sum := sha256.Sum256(file.Data)
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": file.Name}))
+	c.Header("X-Content-Sha256", fmt.Sprintf("%x", sum))
+	c.Data(200, file.MediaType, file.Data)
 }
 
 // messages searches one channel's kept messages, newest first.

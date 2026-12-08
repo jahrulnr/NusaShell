@@ -286,6 +286,14 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 		t.live.clearPhase()
 		e := ev.Elicitation()
 		payload := elicitationPayload{ID: e.ID(), Mode: e.Mode(), Message: e.Message(), Schema: e.Schema(), URL: e.URL()}
+		if e.Mode() == "question" {
+			payload.AnswerType = e.AnswerType().String()
+			for _, o := range e.Options() {
+				payload.Options = append(payload.Options, elicitationOptionPayload{ID: o.ID(), Label: o.Label(), Description: o.Description()})
+			}
+			allowCustom, blocking := e.AllowCustom(), e.Blocking()
+			payload.AllowCustom, payload.Blocking = &allowCustom, &blocking
+		}
 		if d := e.Deadline(); !d.IsZero() {
 			payload.ExpiresAt = &d
 		}
@@ -309,12 +317,13 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 		t.live.elicitations[e.ID()] = p
 		t.live.push(p)
 	case enum.TurnEventElicitationResolved:
-		if !h.emitLocked(t, "turn.elicitation_resolved", elicitationResolvedPayload{ID: ev.Elicitation().ID(), Action: ev.Delta(), By: ev.ResolvedBy()}, false) {
+		if !h.emitLocked(t, "turn.elicitation_resolved", elicitationResolvedPayload{ID: ev.Elicitation().ID(), Action: ev.Delta(), By: ev.ResolvedBy(), Content: ev.ElicitationAnswer()}, false) {
 			h.markOverflowedLocked(t)
 		}
 		if p := t.live.elicitations[ev.Elicitation().ID()]; p != nil {
 			p.Action = ev.Delta()
 			p.By = ev.ResolvedBy()
+			p.Content = ev.ElicitationAnswer()
 			if ev.Delta() != "" {
 				p.Status = "answered"
 			} else {

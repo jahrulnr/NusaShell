@@ -20,10 +20,11 @@ type Providers interface {
 }
 
 // ConfiguredCatalog is the Catalog over the configured agents and
-// providers. Preferred names the runtime new chat threads start on, read
-// on each new thread so a change applies at once; when it is nil or
-// answers an empty runtime the first agent wins, then the first usable
-// provider's first listed model.
+// providers. Preferred returns the Chat channels setting's fields, read on
+// each new thread so a change applies at once; Default derives the runtime
+// kind from them. When it is nil or names neither an agent nor a complete
+// provider model the first agent wins, then the first usable provider's
+// first listed model.
 type ConfiguredCatalog struct {
 	Agents    Agents
 	Providers Providers
@@ -32,10 +33,19 @@ type ConfiguredCatalog struct {
 
 var _ Catalog = ConfiguredCatalog{}
 
-// Default resolves the runtime for a new chat thread.
+// Default is the runtime a new chat room starts on: the Chat channels
+// setting when it names an agent or a provider model, otherwise the first
+// choice. The setting names fields only; its kind follows from them.
 func (c ConfiguredCatalog) Default(ctx context.Context) (Runtime, error) {
 	if c.Preferred != nil {
-		if r := c.Preferred(); !r.empty() {
+		r := c.Preferred()
+		switch {
+		case r.AgentID != "":
+			r.Kind = enum.RuntimeAgent
+		case r.ProviderID != "" && r.ModelID != "":
+			r.Kind = enum.RuntimeHarness
+		}
+		if !r.empty() {
 			return r, nil
 		}
 	}

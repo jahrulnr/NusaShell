@@ -118,7 +118,7 @@ func TestChatIndex(t *testing.T) {
 		t.Fatalf("edited text not searchable: %+v", page)
 	}
 	out := msg("d", "sent by me", 4, true)
-	out.FromMe, out.Explicit = true, true
+	out.FromMe, out.Explicit, out.SentHere = true, true, true
 	if err := ix.Save(ctx, out); err != nil {
 		t.Fatal(err)
 	}
@@ -128,16 +128,17 @@ func TestChatIndex(t *testing.T) {
 		}
 	}
 	got, err := ix.Get(ctx, "whatsapp", "1@s.whatsapp.net", "d")
-	if err != nil || got.Receipt != valueobject.ReceiptRead || !got.Explicit {
+	if err != nil || got.Receipt != valueobject.ReceiptRead || !got.Explicit || !got.SentHere {
 		t.Fatalf("d = %+v, %v", got, err)
 	}
-	// A later save keeps the receipt and the explicit mark.
+	// A later save keeps the receipt, the explicit mark, and the sent-here mark.
 	out.Explicit = false
+	out.SentHere = false
 	out.At = out.At.Add(time.Second)
 	if err := ix.Save(ctx, out); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ = ix.Get(ctx, "whatsapp", "1@s.whatsapp.net", "d"); got.Receipt != valueobject.ReceiptRead || !got.Explicit {
+	if got, _ = ix.Get(ctx, "whatsapp", "1@s.whatsapp.net", "d"); got.Receipt != valueobject.ReceiptRead || !got.Explicit || !got.SentHere {
 		t.Fatalf("after resave d = %+v", got)
 	}
 	if got, _ = ix.Get(ctx, "whatsapp", "1@s.whatsapp.net", "a"); got.Receipt != valueobject.ReceiptNone {

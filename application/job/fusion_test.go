@@ -29,14 +29,51 @@ func TestFusionToolsAreOfferedToALeadOnly(t *testing.T) {
 		return out
 	}
 	plain, _ := aggregate.NewConversation("")
-	if got := names(plain); !slices.Equal(got, []string{"read_file"}) {
+	if got := names(plain); !slices.Equal(got, []string{"read_file", dservice.ToolAskOwner}) {
 		t.Fatalf("a room running alone is offered %v", got)
 	}
 	lead, _ := aggregate.NewConversation("")
 	if err := lead.SetFusion("fusion_x"); err != nil {
 		t.Fatal(err)
 	}
-	if got := names(lead); !slices.Equal(got, []string{"read_file", "sidekick", "sidekick_answer", "sidekick_stop", "sidekick_wait"}) {
+	if got := names(lead); !slices.Equal(got, []string{"read_file", "sidekick", "sidekick_answer", "sidekick_stop", "sidekick_wait", dservice.ToolAskOwner}) {
 		t.Fatalf("a lead is offered %v", got)
 	}
+}
+
+// ask_owner is harness-owned: an external tool registered under the same
+// name — an MCP server's, say — is replaced by the harness schema, never
+// offered twice, because the turn intercepts the call before any executor.
+func TestRoomToolsReplacesExternalAskOwner(t *testing.T) {
+	external, err := valueobject.NewToolSchema(dservice.ToolAskOwner, "an MCP tool that is not the harness ask",
+		json.RawMessage(`{"type":"object","properties":{"q":{"type":"string"}}}`), true, enum.ToolPermissionAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := EnvironmentBundle{Tools: map[string]dservice.Tool{
+		"read_file":           quickTool{mustSchema(t, "read_file")},
+		dservice.ToolAskOwner: quickTool{external},
+	}}
+	conv, _ := aggregate.NewConversation("")
+	var asks []valueobject.ToolSchema
+	for _, s := range RoomTools(conv, driver) {
+		if s.Name() == dservice.ToolAskOwner {
+			asks = append(asks, s)
+		}
+	}
+	if len(asks) != 1 {
+		t.Fatalf("ask_owner offered %d times, want exactly one", len(asks))
+	}
+	if asks[0].Description() != askOwnerDescription {
+		t.Fatalf("ask_owner schema = %q, want the harness-owned declaration", asks[0].Description())
+	}
+}
+
+func mustSchema(t *testing.T, name string) valueobject.ToolSchema {
+	t.Helper()
+	s, err := valueobject.NewToolSchema(name, name, json.RawMessage(`{"type":"object"}`), true, enum.ToolPermissionAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }

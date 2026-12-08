@@ -172,7 +172,8 @@ type Deps struct {
 	// ApprovalRules remember rooms' "always allow" answers; nil keeps
 	// none.
 	ApprovalRules drepo.ApprovalRule
-	// Elicitations holds agents' requests for input; nil declines them.
+	// Elicitations holds requests for input — an agent's elicitation or a
+	// provider room's ask_owner call; nil resolves them unattended.
 	Elicitations *Elicitations
 	// Network probes host connectivity before a provider-unreachable turn
 	// burns its retries; nil keeps the retry loop's old blindness.

@@ -60,6 +60,48 @@ func TestElicitationAskOwnerAnswer(t *testing.T) {
 	}
 }
 
+// The resolved event carries the accepted answer's content — the live
+// card and the transcript show what was chosen — while a machine
+// resolution carries none.
+func TestElicitationResolvedCarriesAnswerContent(t *testing.T) {
+	b := NewElicitations(time.Minute)
+	var contents []string
+	emit := func(ev event.TurnEvent) {
+		if ev.Kind() == enum.TurnEventElicitationResolved {
+			contents = append(contents, string(ev.ElicitationAnswer()))
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = b.ask(t.Context(), "c1", mustElicitation(t), emit)
+	}()
+	for len(b.Pending("c1")) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if err := b.Answer("c1", "eli_1", valueobject.ElicitationAnswer{Action: "accept", Content: json.RawMessage(`{"env":"dev"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if len(contents) != 1 || contents[0] != `{"env":"dev"}` {
+		t.Fatalf("resolved contents = %v, want the accepted content", contents)
+	}
+
+	// A decline resolves without content even if one were smuggled past
+	// the answer path.
+	b2 := NewElicitations(20 * time.Millisecond)
+	contents = nil
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		_, _ = b2.ask(t.Context(), "c1", mustElicitation(t), emit)
+	}()
+	<-done2
+	if len(contents) != 1 || contents[0] != "" {
+		t.Fatalf("expired resolved contents = %v, want none", contents)
+	}
+}
+
 // The answer deadline resolves the request itself: the agent gets cancel,
 // the transcript reads expired, and nobody answered.
 func TestElicitationDeadlineExpiresAsCancel(t *testing.T) {

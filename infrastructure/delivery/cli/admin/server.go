@@ -108,10 +108,8 @@ func dialServer(ctx context.Context, addr string) (*serverClient, error) {
 
 func (s *serverClient) close() { s.end() }
 
-// call sends one request. body, when not nil, goes as JSON; a 2xx answer
-// decodes into out (or is copied when out is a *[]byte). Any other answer
-// becomes an error carrying the server's detail.
-func (s *serverClient) call(ctx context.Context, method, path string, query url.Values, body []byte, out any) error {
+// request builds one server request with the client's origin and auth.
+func (s *serverClient) request(ctx context.Context, method, path string, query url.Values, body []byte) (*http.Request, error) {
 	u := s.base + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
@@ -122,7 +120,7 @@ func (s *serverClient) call(ctx context.Context, method, path string, query url.
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, rd)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -134,6 +132,27 @@ func (s *serverClient) call(ctx context.Context, method, path string, query url.
 		req.AddCookie(&http.Cookie{Name: httpauth.CookieName, Value: s.token})
 		req.Header.Set(httpauth.CSRFHeader, s.csrf)
 	}
+	return req, nil
+}
+
+func responseError(method, path string, status string, raw []byte) error {
+	var p struct {
+		Detail string `json:"detail"`
+	}
+	if json.Unmarshal(raw, &p) == nil && p.Detail != "" {
+		return errors.New(p.Detail)
+	}
+	return fmt.Errorf("%s %s: %s", method, path, status)
+}
+
+// call sends one request. body, when not nil, goes as JSON; a 2xx answer
+// decodes into out (or is copied when out is a *[]byte). Any other answer
+// becomes an error carrying the server's detail.
+func (s *serverClient) call(ctx context.Context, method, path string, query url.Values, body []byte, out any) error {
+	req, err := s.request(ctx, method, path, query, body)
+	if err != nil {
+		return err
+	}
 	resp, err := s.http.Do(req)
 	if err != nil {
 		return err
@@ -144,13 +163,7 @@ func (s *serverClient) call(ctx context.Context, method, path string, query url.
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		var p struct {
-			Detail string `json:"detail"`
-		}
-		if json.Unmarshal(raw, &p) == nil && p.Detail != "" {
-			return errors.New(p.Detail)
-		}
-		return fmt.Errorf("%s %s: %s", method, path, resp.Status)
+		return responseError(method, path, resp.Status, raw)
 	}
 	switch o := out.(type) {
 	case nil:
@@ -161,4 +174,26 @@ func (s *serverClient) call(ctx context.Context, method, path string, query url.
 	default:
 		return json.Unmarshal(raw, out)
 	}
+}
+
+// fetch GETs path and answers the raw body with its headers; a non-2xx
+// answer is the same error call returns.
+func (s *serverClient) fetch(ctx context.Context, path string, query url.Values) ([]byte, http.Header, error) {
+	req, err := s.request(ctx, http.MethodGet, path, query, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, nil, responseError(http.MethodGet, path, resp.Status, raw)
+	}
+	return raw, resp.Header, nil
 }

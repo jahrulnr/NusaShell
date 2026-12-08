@@ -876,8 +876,8 @@ func TestPromptSkipsAStaleStoredBoolean(t *testing.T) {
 }
 
 // An agent's form request reaches the owner through Elicit, and the
-// owner's answer goes back to the agent. The record keeps the outcome,
-// never the content.
+// owner's answer goes back to the agent. The record keeps the outcome and
+// the accepted content — what the owner chose is part of the transcript.
 func TestElicitation(t *testing.T) {
 	rt, in := setup(t, "elicit-demo")
 	var asked []valueobject.Elicitation
@@ -915,7 +915,7 @@ func TestElicitation(t *testing.T) {
 		t.Fatalf("parts = %v", kinds)
 	}
 	if !strings.Contains(record, `"action":"accept"`) || !strings.Contains(record, `"resolvedBy":"owner"`) ||
-		strings.Contains(record, "staging") {
+		!strings.Contains(record, `"content":{"environment":"staging","replicas":2}`) {
 		t.Fatalf("record = %s", record)
 	}
 }

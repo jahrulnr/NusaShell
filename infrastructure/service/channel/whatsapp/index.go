@@ -24,7 +24,7 @@ import (
 // from routing on purpose: keeping a message neither runs a room nor
 // downloads media nor applies the allowlist. A revoke clears the original;
 // an edit replaces the original's text.
-func (c *Channel) indexMessage(ctx context.Context, evt *events.Message, chatName string, live, explicit bool) error {
+func (c *Channel) indexMessage(ctx context.Context, evt *events.Message, chatName string, live, explicit, sentHere bool) error {
 	if c.index == nil || evt == nil || evt.Message == nil || evt.Info.Chat.IsEmpty() || evt.Info.ID == "" {
 		return nil
 	}
@@ -61,7 +61,7 @@ func (c *Channel) indexMessage(ctx context.Context, evt *events.Message, chatNam
 	return c.index.Save(ctx, drepo.ChatMessage{
 		Channel: name, Chat: chat, ID: id, Sender: info.Sender.ToNonAD().String(), SenderName: strings.TrimSpace(info.PushName),
 		ChatName: chatName, At: info.Timestamp, FromMe: info.IsFromMe, Group: info.IsGroup,
-		Text: text, Raw: raw, Live: live, Explicit: explicit,
+		Text: text, Raw: raw, Live: live, Explicit: explicit, SentHere: sentHere,
 	})
 }
 
@@ -104,9 +104,20 @@ func (c *Channel) indexSent(ctx context.Context, chat types.JID, resp whatsmeow.
 		chatName = c.groupNames[chat.ToNonAD().String()]
 		c.mu.Unlock()
 	}
-	if err := c.indexMessage(ctx, evt, chatName, true, explicit); err != nil {
+	if err := c.indexMessage(ctx, evt, chatName, true, explicit, true); err != nil {
 		c.log.Warn("could not keep a sent WhatsApp message for search", "error", err)
 	}
+}
+
+// sentHere reports a message of chat that this device sent, from the kept
+// copy. A message past retention, or one the owner sent from another device
+// of the same account, answers false.
+func (c *Channel) sentHere(ctx context.Context, chat types.JID, id string) bool {
+	if c.index == nil || id == "" {
+		return false
+	}
+	m, err := c.index.Get(ctx, name, chat.ToNonAD().String(), id)
+	return err == nil && m.SentHere
 }
 
 // indexHistory keeps the messages of a history sync. A history copy never
@@ -130,7 +141,7 @@ func (c *Channel) indexHistory(evt *events.HistorySync) {
 			}
 			msg, err := client.ParseWebMessage(chat, item.GetMessage())
 			if err == nil {
-				err = c.indexMessage(ctx, msg, conv.GetDisplayName(), false, false)
+				err = c.indexMessage(ctx, msg, conv.GetDisplayName(), false, false, false)
 			}
 			if err != nil {
 				c.log.Debug("could not keep a WhatsApp history message", "chat", chat.String(), "error", err)

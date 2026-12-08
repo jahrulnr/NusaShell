@@ -390,6 +390,11 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 			return
 		}
 	}
+	// A group message nobody wrote to this account — a slash command meant
+	// for another bot or tool — never becomes a turn.
+	if in.Group && !in.Addressed {
+		return
+	}
 	// Who sent it, what it answers, and what did not arrive ride the line as
 	// its chat record — the body is what the sender typed — so the room's
 	// model reads them as a head and the web draws them from data.

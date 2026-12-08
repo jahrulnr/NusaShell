@@ -28,8 +28,13 @@ type ActivityFilter struct {
 }
 
 // note records one tool call in the ring. outcome is "ok" or "error" —
-// the error's text stays with the caller, never in the log.
+// the error's text stays with the caller, never in the log. An empty
+// caller is an internal operation (a board-originated spawn), not a
+// cross-thread tool call, so it records nothing.
 func (a *App) note(caller, tool, target string, start time.Time, err error) {
+	if caller == "" {
+		return
+	}
 	outcome := "ok"
 	if err != nil {
 		outcome = "error"

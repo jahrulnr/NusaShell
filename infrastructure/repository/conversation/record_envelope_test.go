@@ -56,6 +56,9 @@ func TestPatchLinesCarryNoEmptyEnvelope(t *testing.T) {
 	if err := repo.RecordDelivery(ctx, "c1", user.ID(), nil, valueobject.ReceiptDelivered); err != nil {
 		t.Fatal(err)
 	}
+	if err := repo.AppendMessagePart(ctx, "c1", assistant.ID(), entity.MessagePart{Kind: entity.MessagePartElicitation, Text: `{"id":"eli_1"}`}); err != nil {
+		t.Fatal(err)
+	}
 
 	lines, err := readLines(filepath.Join(dir, "c1", activeFile))
 	if err != nil {
@@ -83,7 +86,7 @@ func TestPatchLinesCarryNoEmptyEnvelope(t *testing.T) {
 			t.Fatalf("%s line carries an envelope: %s", kind, line)
 		}
 	}
-	for _, kind := range []string{lineMessage, lineToolOutput, lineDelivery} {
+	for _, kind := range []string{lineMessage, lineToolOutput, lineDelivery, lineMessagePart} {
 		if kinds[kind] == 0 {
 			t.Fatalf("fixture wrote no %s line: %v", kind, kinds)
 		}

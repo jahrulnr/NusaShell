@@ -286,21 +286,32 @@ func TestTelegramGatesAndReplies(t *testing.T) {
 
 	private := tgChat{ID: 42, Type: "private"}
 	group := tgChat{ID: -100, Type: "supergroup", Title: "Team"}
+	reply := tgUpd(12, group, 55, "sure")
+	reply.Message.ReplyToMessage = &tgMessage{From: &tgUser{ID: 999, IsBot: true}, Text: "the bot asked"}
 	api.mu.Lock()
 	api.queue = []tgUpdate{
 		tgUpd(1, private, 42, "hello"),
 		tgUpd(2, tgChat{ID: 7, Type: "private"}, 7, "let me in"), // not allowlisted
 		tgUpd(3, group, 42, "chatter without a mention"),
 		tgUpd(4, group, 55, "@nusa_bot summarize this"), // allowlisted group, any member
+		tgUpd(10, group, 55, "/stop@OtherBot"),
+		tgUpd(11, group, 55, "/stop@NUSA_BOT"),
+		reply,
 	}
 	api.mu.Unlock()
-	waitFor(t, func() bool { return len(in.messages()) == 2 })
+	waitFor(t, func() bool { return len(in.messages()) == 4 })
 	got := in.messages()
-	if got[0].Text != "hello" || got[0].Chat.ChatID() != "42" || got[0].Group || got[0].MessageID != "42:1" {
+	if got[0].Text != "hello" || got[0].Chat.ChatID() != "42" || got[0].Group || !got[0].Addressed || got[0].MessageID != "42:1" {
 		t.Fatalf("private = %+v", got[0])
 	}
-	if got[1].Text != "summarize this" || !got[1].Group || got[1].ChatName != "Team" {
+	if got[1].Text != "summarize this" || !got[1].Group || !got[1].Addressed || got[1].ChatName != "Team" {
 		t.Fatalf("group = %+v", got[1])
+	}
+	if got[2].Text != "/stop" || !got[2].Addressed {
+		t.Fatalf("command for this bot = %+v", got[2])
+	}
+	if got[3].Text != "sure" || !got[3].Addressed {
+		t.Fatalf("reply to bot = %+v", got[3])
 	}
 	if b := ch.Status().Blocked; len(b) != 1 || b[0].SenderID != "7" {
 		t.Fatalf("blocked = %+v", b)
@@ -337,10 +348,10 @@ func TestTelegramGatesAndReplies(t *testing.T) {
 		tgUpd(6, tgChat{ID: 43, Type: "private"}, 43, "from a colleague"),
 	}
 	api.mu.Unlock()
-	waitFor(t, func() bool { return len(in.messages()) == 4 })
+	waitFor(t, func() bool { return len(in.messages()) == 6 })
 	got = in.messages()
-	if got[0].FromOwner || got[1].FromOwner || !got[2].FromOwner || got[2].Text != "from the owner" || got[3].FromOwner {
-		t.Fatalf("owner marks = %v %v %v %v; want only the owner's message marked", got[0].FromOwner, got[1].FromOwner, got[2].FromOwner, got[3].FromOwner)
+	if got[0].FromOwner || got[1].FromOwner || got[2].FromOwner || got[3].FromOwner || !got[4].FromOwner || got[4].Text != "from the owner" || got[5].FromOwner {
+		t.Fatalf("owner marks = %v; want only the owner's message marked", got)
 	}
 	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"ownerUserId":""}`)); err != nil {
 		t.Fatal(err)
@@ -401,5 +412,65 @@ func TestQuoteOf(t *testing.T) {
 		if got := quoteOf(c.m); got != c.want {
 			t.Errorf("%s: quoteOf = %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// An album is one logical message: a captionless first item must wait for the
+// captioned sibling before the mention gate decides, and an unaddressed album
+// is dropped after aggregation rather than piecemeal.
+func TestMentionPolicyAlbumsCarryTheAddressedDecision(t *testing.T) {
+	ctx := t.Context()
+	api := &botAPI{files: map[string][]byte{
+		"p1": []byte("one"), "p2": []byte("two"), "p3": []byte("three"), "p4": []byte("four"),
+	}}
+	srv := httptest.NewServer(api)
+	defer srv.Close()
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	secrets, _ := reposecret.New(":memory:")
+	defer secrets.Close()
+	ch := New(repochannel.New(db), secrets, nil)
+	ch.base = srv.URL
+	in := &inbox{}
+	if err := ch.Start(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	doc := `{"token":"123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ","allowedGroupIds":["-100"],"groupPolicy":"mention"}`
+	if err := ch.UpdateSettings(ctx, json.RawMessage(doc)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return ch.Status().State == "connected" })
+	group := tgChat{ID: -100, Type: "supergroup", Title: "Team"}
+	photo := func(id int64, groupID, fileID, caption string) tgUpdate {
+		u := tgUpd(id, group, 55, "")
+		u.Message.MediaGroupID = groupID
+		u.Message.Caption = caption
+		u.Message.Photo = []tgPhotoSize{{FileID: fileID, Width: 1, Height: 1}}
+		return u
+	}
+	api.mu.Lock()
+	api.queue = []tgUpdate{
+		photo(1, "album-a", "p1", ""),
+		photo(2, "album-a", "p2", "@nusa_bot look"),
+	}
+	api.mu.Unlock()
+	waitFor(t, func() bool { return len(in.messages()) == 1 })
+	got := in.messages()
+	if !got[0].Addressed || got[0].Text != "look" || len(got[0].Files) != 2 {
+		t.Fatalf("addressed album = %+v", got[0])
+	}
+
+	api.mu.Lock()
+	api.queue = []tgUpdate{
+		photo(3, "album-b", "p3", ""),
+		photo(4, "album-b", "p4", "look"),
+	}
+	api.mu.Unlock()
+	time.Sleep(albumDebounce + 200*time.Millisecond)
+	if got := in.messages(); len(got) != 1 {
+		t.Fatalf("unaddressed album reached the room: %+v", got)
 	}
 }

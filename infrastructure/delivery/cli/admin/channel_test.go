@@ -2,8 +2,10 @@ package admin
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -133,6 +135,105 @@ func TestChannelCommands(t *testing.T) {
 	f.status = 400
 	if code, _, errOut = runChannel(t, srv, "", "whatsapp", "groups"); code != 1 || !strings.Contains(errOut, "WhatsApp is not connected") {
 		t.Fatalf("problem: %d %q", code, errOut)
+	}
+}
+
+func TestChannelWhatsAppMediaDownload(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	body := []byte("archived media bytes")
+	badHash := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/auth/status" {
+			w.Write([]byte(`{"required":false}`))
+			return
+		}
+		if r.URL.Path != "/api/channels/whatsapp/media" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("chat") != "6281@s.whatsapp.net" || r.URL.Query().Get("id") != "M1" {
+			t.Errorf("query = %s", r.URL.RawQuery)
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Content-Disposition", `attachment; filename="photo.jpg"`)
+		sum := sha256.Sum256(body)
+		if badHash {
+			w.Header().Set("X-Content-Sha256", fmt.Sprintf("%x", sha256.Sum256([]byte("other"))))
+		} else {
+			w.Header().Set("X-Content-Sha256", fmt.Sprintf("%x", sum))
+		}
+		w.Write(body)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "photo.jpg")
+	code, out, errOut := runChannel(t, srv, "", "whatsapp", "media", "--chat", "6281@s.whatsapp.net", "--id", "M1", "--out", outPath)
+	if code != 0 {
+		t.Fatalf("media: %d %q", code, errOut)
+	}
+	var result struct {
+		Path      string `json:"path"`
+		MediaType string `json:"mediaType"`
+		Size      int    `json:"size"`
+		SHA256    string `json:"sha256"`
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("output %q: %v", out, err)
+	}
+	wantSum := fmt.Sprintf("%x", sha256.Sum256(body))
+	if result.Path != outPath || result.MediaType != "image/jpeg" || result.Size != len(body) || result.SHA256 != wantSum {
+		t.Fatalf("result = %+v", result)
+	}
+	if got, err := os.ReadFile(outPath); err != nil || string(got) != string(body) {
+		t.Fatalf("written = %q err %v", got, err)
+	}
+
+	code, _, errOut = runChannel(t, srv, "", "whatsapp", "media", "--chat", "6281@s.whatsapp.net", "--id", "M1", "--out", outPath)
+	if code != 1 || !strings.Contains(errOut, "already exists") {
+		t.Fatalf("overwrite: %d %q", code, errOut)
+	}
+
+	badHash = true
+	badPath := filepath.Join(dir, "bad.jpg")
+	code, _, errOut = runChannel(t, srv, "", "whatsapp", "media", "--chat", "6281@s.whatsapp.net", "--id", "M1", "--out", badPath)
+	if code != 1 || !strings.Contains(errOut, "sha256") {
+		t.Fatalf("sha mismatch: %d %q", code, errOut)
+	}
+	if _, err := os.Stat(badPath); !os.IsNotExist(err) {
+		t.Fatalf("mismatched file remains: %v", err)
+	}
+
+	badHash = false
+	defaultDir := t.TempDir()
+	t.Chdir(defaultDir)
+	code, out, errOut = runChannel(t, srv, "", "whatsapp", "media", "--chat", "6281@s.whatsapp.net", "--id", "M1")
+	if code != 0 {
+		t.Fatalf("default output: %d %q", code, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("default output JSON %q: %v", out, err)
+	}
+	if result.Path != filepath.Join(defaultDir, "photo.jpg") {
+		t.Fatalf("default path = %q", result.Path)
+	}
+	if got, err := os.ReadFile(filepath.Join(defaultDir, "photo.jpg")); err != nil || string(got) != string(body) {
+		t.Fatalf("default written = %q err %v", got, err)
+	}
+}
+
+func TestChannelWhatsAppMediaUsage(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	var out, errb bytes.Buffer
+	for _, args := range [][]string{
+		{"telegram", "media", "--chat", "1", "--id", "M"},
+		{"whatsapp", "media", "--chat", "1"},
+	} {
+		out.Reset()
+		errb.Reset()
+		if code := Channel(args, strings.NewReader(""), &out, &errb); code != 2 {
+			t.Fatalf("%v: %d %q", args, code, errb.String())
+		}
 	}
 }
 

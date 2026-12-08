@@ -244,7 +244,7 @@ func (a *App) eventOutcome(ctx context.Context, o outcomeWork) {
 		var reply *entity.Message
 		for i := len(msgs) - 1; i >= 0; i-- {
 			m := msgs[i]
-			if reply == nil && m.Role() == enum.RoleAssistant && strings.TrimSpace(m.Content()) != "" {
+			if reply == nil && m.Role() == enum.RoleAssistant && strings.TrimSpace(m.Closing()) != "" {
 				reply = &msgs[i]
 				continue
 			}
@@ -259,7 +259,7 @@ func (a *App) eventOutcome(ctx context.Context, o outcomeWork) {
 			}
 		}
 		if reply != nil {
-			replyText, replyID = reply.Content(), reply.ID()
+			replyText, replyID = reply.Closing(), reply.ID()
 		}
 	}
 	text := strings.TrimSpace(replyText)

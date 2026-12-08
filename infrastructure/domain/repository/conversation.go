@@ -294,6 +294,16 @@ type Conversation interface {
 	// the live history ignores it.
 	RecordDelivery(ctx context.Context, convID, msgID string, files []valueobject.Attachment, receipt valueobject.Receipt) error
 
+	// AppendMessagePart appends one part to a stored message — the same
+	// append-only patch shape as UpdateToolCallOutput: an independent
+	// record the reader folds onto its target by message id, so
+	// concurrent appends stay safe and no stored line is rewritten. The
+	// patch binds at its position in the stream: it reaches a target
+	// stored before it — live or sealed — and stays inert for one edited
+	// away or not yet appended. It moves no message counter; the patch
+	// is not a message.
+	AppendMessagePart(ctx context.Context, convID, msgID string, part entity.MessagePart) error
+
 	// Compact seals messages[:dropBefore] into the next numbered archive
 	// segment and restarts the live history as [summary] + retained —
 	// mirroring Conversation.Compact, which the caller must apply to the

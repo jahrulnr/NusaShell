@@ -334,8 +334,9 @@ wait until then. Still to port, in order:
    `drepo.Workspace`) go to a chat that is a `dservice.FileSender`, and
    their links leave the text. Polls: a chat that is a `PollSender`
    (WhatsApp) gets the turn's approvals and one-question choices
-   (`Elicitation.Choice`) as native polls; only the sender of the turn's
-   message answers, a multi-answer poll settles after 15 s of quiet, and
+   (`Elicitation.Choice`) as native polls; in a direct chat only the sender
+   of the turn's message answers, in a group only the owner answers, a
+   multi-answer poll settles after 15 s of quiet, and
    polls retire when the request is answered elsewhere or the turn ends.
    Replies: a message that replies to another carries what it quotes
    (`InboundMessage.Quote`: the quoted text, or a label such as "an

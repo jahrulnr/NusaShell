@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	appboard "github.com/jahrulnr/nusashell/application/board"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -175,6 +176,9 @@ type fakeTurns struct {
 	fail error
 	// cancelled lists the rooms Cancel was asked to stop.
 	cancelled []string
+	// spawnLabel is the @label the fake store assigns a spawned room; empty
+	// leaves it unlabelled, the state SpawnThread refuses.
+	spawnLabel string
 }
 
 func (f *fakeTurns) Run(_ context.Context, convID, provider, model, text string, attachments []valueobject.Attachment, opts appjob.SendOptions, _ event.TurnEventHandler) (string, appconversation.SendResult, error) {
@@ -203,7 +207,7 @@ func (f *fakeTurns) Run(_ context.Context, convID, provider, model, text string,
 	if !known {
 		// A creation title names the fresh room from its first save —
 		// the send job's Title option mirrors that ordering here.
-		f.rooms.infos = append(f.rooms.infos, drepo.ConversationInfo{ID: convID, AgentID: opts.Agent, ProviderID: provider, ModelID: model, ProjectID: opts.Project, Title: opts.Title, SidekickOf: opts.SidekickOf})
+		f.rooms.infos = append(f.rooms.infos, drepo.ConversationInfo{ID: convID, AgentID: opts.Agent, ProviderID: provider, ModelID: model, ProjectID: opts.Project, Title: opts.Title, SidekickOf: opts.SidekickOf, Label: f.spawnLabel})
 	}
 	f.rooms.mu.Unlock()
 	f.rooms.add(convID, enum.RoleUser, text)
@@ -554,6 +558,50 @@ func TestSendStopAndSpawn(t *testing.T) {
 	turns.mu.Lock()
 	turns.gate = nil
 	turns.mu.Unlock()
+}
+
+// SpawnThread is the board's new-agent spawn: board origin, no relay
+// provenance, the caller's effort on a provider-model runtime — and it
+// answers the admitted room's id, label, and title. A room admitted
+// without a label breaks the harness contract and is a 500.
+func TestSpawnThreadBoardOrigin(t *testing.T) {
+	app, _, turns := setup(t)
+	ctx := context.Background()
+	turns.spawnLabel = "newbie"
+
+	spawned, err := app.SpawnThread(ctx, appboard.ThreadSpawn{
+		Prompt: "You have been assigned ticket #1: Work", Title: "Board #1: Work",
+		Project: "Site", Provider: "prov", Model: "m1", Effort: enum.EffortHigh,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spawned.ID == "" || spawned.Label != "newbie" || spawned.Title != "Board #1: Work" {
+		t.Fatalf("spawned = %+v", spawned)
+	}
+	r := <-turns.runs
+	if r.origin.Kind != enum.TurnOriginBoard {
+		t.Fatalf("spawn origin = %+v, want board", r.origin)
+	}
+	if r.relay != nil {
+		t.Fatalf("board spawn carried relay provenance: %+v", r.relay)
+	}
+	if r.opts.Effort != enum.EffortHigh {
+		t.Fatalf("spawn effort = %q, want high", r.opts.Effort)
+	}
+	if r.project != "p1" || r.provider != "prov" || r.model != "m1" {
+		t.Fatalf("spawn ran %+v", r)
+	}
+	if entries := app.Activity(ActivityFilter{}); len(entries) != 0 {
+		t.Fatalf("internal spawn wrote cross-thread activity: %+v", entries)
+	}
+
+	// The same spawn with no label on the admitted row is refused.
+	turns.spawnLabel = ""
+	if _, err := app.SpawnThread(ctx, appboard.ThreadSpawn{Prompt: "x", Provider: "prov", Model: "m1"}); apperror.As(err).StatusCode() != 500 {
+		t.Fatalf("unlabelled spawn err = %v", err)
+	}
+	<-turns.runs
 }
 
 func TestRelayHeadNeverEchoesAPromptTitle(t *testing.T) {

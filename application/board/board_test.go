@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -69,6 +70,29 @@ func (w *fakeWaker) clear() {
 	w.calls = nil
 }
 
+type spawnCall struct{ in ThreadSpawn }
+
+// fakeSpawner records each spawn request and answers a canned room.
+type fakeSpawner struct {
+	mu     sync.Mutex
+	calls  []ThreadSpawn
+	thread SpawnedThread
+	err    error
+}
+
+func (s *fakeSpawner) SpawnThread(_ context.Context, in ThreadSpawn) (SpawnedThread, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, in)
+	return s.thread, s.err
+}
+
+func (s *fakeSpawner) snapshot() []ThreadSpawn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]ThreadSpawn(nil), s.calls...)
+}
+
 type boardFixture struct {
 	app   *App
 	repo  *repoboard.Repository
@@ -81,6 +105,10 @@ type boardFixture struct {
 }
 
 func setupBoard(t *testing.T) boardFixture {
+	return setupBoardOptions(t, Options{})
+}
+
+func setupBoardOptions(t *testing.T, opts Options) boardFixture {
 	t.Helper()
 	dir := t.TempDir()
 	db, err := store.Open(context.Background(), filepath.Join(dir, "n.db"), migration.Files)
@@ -95,12 +123,13 @@ func setupBoard(t *testing.T) boardFixture {
 	repo := repoboard.New(db)
 	waker := &fakeWaker{}
 	delay := 60 * time.Millisecond
+	opts.WakeDelay = delay
 	app := New(repo, testThreads{
-		"c_a":     {ID: "c_a", ProjectID: "p_1", Label: "fox", Title: "Fox room"},
+		"c_a":     {ID: "c_a", ProjectID: "p_1", Label: "fox", Title: "Fox room", ProviderID: "prov", ModelID: "m1", Effort: "high"},
 		"c_b":     {ID: "c_b", ProjectID: "p_1", Label: "bear", Title: "Bear room"},
 		"c_other": {ID: "c_other", ProjectID: "p_2", Label: "owl", Title: "Other room"},
 		"c_none":  {ID: "c_none", ProjectID: "", Label: "free", Title: "Free room"},
-	}, files, waker, Options{WakeDelay: delay})
+	}, files, waker, opts)
 	t.Cleanup(app.Close)
 	return boardFixture{app: app, repo: repo, files: files, waker: waker, delay: delay, uploadDir: filepath.Join(dir, "uploads")}
 }
@@ -670,5 +699,161 @@ func TestForgetThreadClearsDeadAssignee(t *testing.T) {
 	wantNotify := map[string]int{inProgress.ID: 1, archivedTicket.ID: 1, doneTicket.ID: 1}
 	if !reflect.DeepEqual(notify, wantNotify) {
 		t.Fatalf("change notifications = %+v, want each affected ticket once: %+v", notify, wantNotify)
+	}
+}
+
+// assignee "new" is a sentinel, never a stored value: the owner create
+// spawns a project room on the live thread route, the ticket commits
+// first, and the room's label lands as the assignee in a second mutation —
+// with its watch and its activity line.
+func TestCreateNewAgentSpawnsRoomAndAssignsLabel(t *testing.T) {
+	spawner := &fakeSpawner{thread: SpawnedThread{ID: "c_new", Label: "newbie", Title: "Board #1: Spawn me"}}
+	route := func() (ThreadRoute, error) {
+		return ThreadRoute{Provider: "prov", Model: "m1", Effort: enum.EffortHigh}, nil
+	}
+	fx := setupBoardOptions(t, Options{Spawner: spawner, ThreadRoute: route})
+	ctx := context.Background()
+
+	v, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{Title: "Spawn me", Body: "do the thing", Assignee: "new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.NewAgentError != "" {
+		t.Fatalf("newAgentError = %q", v.NewAgentError)
+	}
+	if v.Assignee == nil || v.Assignee.ID != "c_new" || v.Assignee.Name != "@newbie" {
+		t.Fatalf("assignee = %+v, want the spawned room's label", v.Assignee)
+	}
+	calls := spawner.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("spawn calls = %d, want 1", len(calls))
+	}
+	in := calls[0]
+	if in.Project != "p_1" || in.Agent != "" || in.Provider != "prov" || in.Model != "m1" || in.Effort != enum.EffortHigh {
+		t.Fatalf("spawn input = %+v", in)
+	}
+	for _, want := range []string{"ticket #1: Spawn me", "do the thing", "board get tool"} {
+		if !strings.Contains(in.Prompt, want) {
+			t.Fatalf("prompt lacks %q:\n%s", want, in.Prompt)
+		}
+	}
+	if in.Title != "Board #1: Spawn me" {
+		t.Fatalf("spawn title = %q", in.Title)
+	}
+	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, id := range detail.Watchers {
+		found = found || id == "c_new"
+	}
+	if !found {
+		t.Fatalf("spawned room is not a watcher: %v", detail.Watchers)
+	}
+	kinds := map[string]int{}
+	for _, a := range detail.Activity {
+		kinds[a.Kind+":"+a.Field]++
+	}
+	if kinds["created:"] != 1 || kinds["assigned:assignee"] != 1 {
+		t.Fatalf("activity = %v, want created + assigned", kinds)
+	}
+}
+
+// A project thread assigning "new" inherits its own room's runtime and
+// effort; the owner route is not consulted.
+func TestUpdateNewAgentInheritsThreadRuntime(t *testing.T) {
+	spawner := &fakeSpawner{thread: SpawnedThread{ID: "c_new", Label: "newbie", Title: "Board #1: Delegate"}}
+	fx := setupBoardOptions(t, Options{Spawner: spawner})
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Delegate")
+
+	by := valueobject.ThreadActor("c_a", "fox", "Fox room")
+	assignee, status := "new", "todo"
+	updated, err := fx.app.Update(ctx, "p_1", by, v.Ref, UpdateInput{Assignee: &assignee, Status: &status})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.NewAgentError != "" || updated.Status != "todo" {
+		t.Fatalf("update view = %+v", updated)
+	}
+	if updated.Assignee == nil || updated.Assignee.ID != "c_new" || updated.Assignee.Name != "@newbie" {
+		t.Fatalf("assignee = %+v", updated.Assignee)
+	}
+	calls := spawner.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("spawn calls = %d, want 1", len(calls))
+	}
+	in := calls[0]
+	if in.Agent != "" || in.Provider != "prov" || in.Model != "m1" || in.Effort != enum.EffortHigh {
+		t.Fatalf("spawn did not inherit the thread runtime: %+v", in)
+	}
+	if !strings.Contains(in.Prompt, "ticket #1: Delegate") || in.Title != "Board #1: Delegate" {
+		t.Fatalf("spawn prompt/title = %q / %q", in.Prompt, in.Title)
+	}
+}
+
+// With no spawner the operation is unavailable; with an owner route that
+// names nothing it refuses before the ticket mutates.
+func TestNewAgentValidationHappensBeforeMutation(t *testing.T) {
+	ctx := context.Background()
+
+	fx := setupBoard(t)
+	if _, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{Title: "No spawner", Assignee: "new"}); status(err) != 503 {
+		t.Fatalf("no spawner status = %d err = %v", status(err), err)
+	}
+
+	spawner := &fakeSpawner{}
+	fx = setupBoardOptions(t, Options{
+		Spawner:     spawner,
+		ThreadRoute: func() (ThreadRoute, error) { return ThreadRoute{}, nil },
+	})
+	if _, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{Title: "No route", Assignee: "new"}); status(err) != 409 || !strings.Contains(err.Error(), "default thread model") {
+		t.Fatalf("unassigned route err = %v", err)
+	}
+	if list, err := fx.app.List(ctx, "p_1", drepo.TicketFilter{}); err != nil || list.Total != 0 {
+		t.Fatalf("refused create still stored a ticket: %+v err=%v", list, err)
+	}
+	if len(spawner.snapshot()) != 0 {
+		t.Fatal("spawner ran for a refused assignment")
+	}
+}
+
+// A spawn that fails after the ticket's own mutation committed is feedback
+// on the view, not a transport error: the ticket keeps its other changes
+// and stays unassigned.
+func TestNewAgentSpawnFailureKeepsTicketChange(t *testing.T) {
+	spawner := &fakeSpawner{err: errors.New("dial tcp: connection refused")}
+	route := func() (ThreadRoute, error) { return ThreadRoute{Provider: "prov", Model: "m1"}, nil }
+	fx := setupBoardOptions(t, Options{Spawner: spawner, ThreadRoute: route})
+	ctx := context.Background()
+
+	v, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{Title: "Half done", Body: "kept", Priority: "high", Assignee: "new"})
+	if err != nil {
+		t.Fatalf("spawn failure became a transport error: %v", err)
+	}
+	if v.NewAgentError == "" || !strings.Contains(v.NewAgentError, "the ticket changed, but the new agent could not be assigned") || !strings.Contains(v.NewAgentError, "internal error") {
+		t.Fatalf("newAgentError = %q", v.NewAgentError)
+	}
+	if v.Assignee != nil || v.Priority != "high" || v.Title != "Half done" {
+		t.Fatalf("ticket view = %+v", v)
+	}
+	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Ticket.Assignee != nil {
+		t.Fatalf("failed spawn left an assignee: %+v", detail.Ticket.Assignee)
+	}
+
+	// The update path reports the same way: the field change commits, the
+	// assignment does not.
+	status, assignee := "review", "new"
+	updated, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &status, Assignee: &assignee})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.NewAgentError == "" || updated.Status != "review" || updated.Assignee != nil {
+		t.Fatalf("update after spawn failure = %+v", updated)
 	}
 }
