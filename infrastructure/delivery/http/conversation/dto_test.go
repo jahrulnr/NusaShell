@@ -174,3 +174,24 @@ func TestBindingHealthAndFallbackWireShape(t *testing.T) {
 func drepoConversationInfoForBindingTest(preview *valueobject.BindingFallbackPreview) drepo.ConversationInfo {
 	return drepo.ConversationInfo{ID: "c_room", ProviderID: "gw-old", ModelID: "m-old", BindingStatus: enum.BindingMissingProvider, BindingFallback: preview}
 }
+
+// The cause the harness cut a reply with rides the message on the wire —
+// a reloaded client learns why the partial answer stopped without
+// replaying frames.
+func TestInterruptedReplyCarriesItsCause(t *testing.T) {
+	reply, err := entity.NewMessage(enum.RoleAssistant, "half an answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply.SetInterruptCause(enum.InterruptCauseTransient)
+	if got := toMessage(reply).InterruptCause; got != "transient" {
+		t.Fatalf("interruptCause = %q, want transient", got)
+	}
+	plain, err := entity.NewMessage(enum.RoleAssistant, "a whole answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toMessage(plain).InterruptCause; got != "" {
+		t.Fatalf("unstamped reply cause = %q, want empty", got)
+	}
+}

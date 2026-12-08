@@ -40,3 +40,31 @@ func TestTurnFailureRoundTrip(t *testing.T) {
 		t.Fatal("a non-failed terminal must clear the stored failure")
 	}
 }
+
+// afterText is part of the stored outcome: a failure that landed after the
+// turn wrote text survives the reload the client makes before it draws the
+// incomplete-answer card.
+func TestTurnFailureAfterTextRoundTrip(t *testing.T) {
+	repo := NewConversationRepository(t.TempDir())
+	conv := unsavedRoom(t)
+	conv.Fail(valueobject.TurnFailure{Status: 502, Message: "upstream gone", At: time.Now(), AfterText: true})
+	if err := repo.Save(context.Background(), conv); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := repo.Load(context.Background(), conv.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure, ok := loaded.Failure()
+	if !ok || !failure.AfterText {
+		t.Fatalf("loaded failure = %+v, %v; want AfterText", failure, ok)
+	}
+	info, err := repo.Info(context.Background(), conv.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Failure == nil || !info.Failure.AfterText {
+		t.Fatalf("info failure = %+v, want AfterText", info.Failure)
+	}
+}

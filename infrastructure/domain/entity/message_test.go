@@ -155,3 +155,44 @@ func TestAgentReplyReplaysUnderItsAuthor(t *testing.T) {
 		t.Fatalf("a provider reply was relabeled: %q", got.Content())
 	}
 }
+
+// Only the owner's own words are editable: the empty type is an old
+// record's owner line, "origin" the explicit mark, and every other type —
+// payload, relay, or harness — is not the owner's words in this room.
+func TestEditableMessageOwnerInputOnly(t *testing.T) {
+	for _, tc := range []struct {
+		userType enum.LLMUserType
+		want     bool
+	}{
+		{"", true},
+		{enum.LLMUserTypeOrigin, true},
+		{enum.LLMUserTypeSystem, false},
+		{enum.LLMUserTypeCompaction, false},
+		{enum.LLMUserTypeEvent, false},
+		{enum.LLMUserTypeRelay, false},
+		{enum.LLMUserTypeHarness, false},
+	} {
+		if got := EditableMessage(enum.RoleUser, tc.userType); got != tc.want {
+			t.Fatalf("EditableMessage(user, %q) = %v, want %v", tc.userType, got, tc.want)
+		}
+	}
+	if EditableMessage(enum.RoleAssistant, "") {
+		t.Fatal("an assistant line is never editable")
+	}
+}
+
+// The cause the harness cut a reply with rides the message like its finish
+// reason — unset until an interruption stamps it.
+func TestMessageInterruptCause(t *testing.T) {
+	m, err := NewMessage(enum.RoleAssistant, "half an answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.InterruptCause() != "" {
+		t.Fatalf("fresh message cause = %q", m.InterruptCause())
+	}
+	m.SetInterruptCause(enum.InterruptCauseUser)
+	if m.InterruptCause() != enum.InterruptCauseUser {
+		t.Fatalf("cause = %q", m.InterruptCause())
+	}
+}

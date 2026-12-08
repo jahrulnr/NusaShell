@@ -84,7 +84,9 @@ export function mockApi(table = {}) {
 
 globalThis.fetch = async (url, init = {}) => {
   const method = init.method || 'GET';
-  const call = { method, url, body: init.body ? JSON.parse(init.body) : undefined, headers: init.headers || {} };
+  // A multipart body stays the FormData it was, so a test reads its parts.
+  const sent = init.body instanceof FormData ? init.body : init.body ? JSON.parse(init.body) : undefined;
+  const call = { method, url, body: sent, headers: init.headers || {} };
   calls.push(call);
   const hit = routes.find((r) => r.method === method && url.startsWith(r.path));
   let out = hit ? hit.value : [404, { code: 'not_found', detail: 'not found' }];

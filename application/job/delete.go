@@ -44,6 +44,17 @@ func (j *Delete) Execute(context.Context) (err error) {
 		}
 		agentID, agentSession = info.AgentID, info.AgentSession
 	}
+	// ADR-0006: the room's durable input queue dies with it — purge this
+	// generation's waiting and held records before the room is removed.
+	// A record accepted under an older generation of a reused id is not
+	// this room's to purge.
+	if j.Deps.Inputs != nil {
+		if generation, gerr := j.Deps.Convs.RoomGeneration(context.Background(), j.ConvID()); gerr == nil {
+			if perr := j.Deps.Inputs.PurgeRoom(context.Background(), j.ConvID(), generation); perr == nil && j.Deps.InputQueueChanged != nil {
+				j.Deps.InputQueueChanged(j.ConvID())
+			}
+		}
+	}
 	if err = j.Deps.Convs.Delete(context.Background(), j.ConvID()); err != nil {
 		return err
 	}

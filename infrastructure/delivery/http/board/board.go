@@ -2,8 +2,10 @@
 package board
 
 import (
+	"encoding/json"
 	"io"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -39,6 +41,8 @@ func Register(api *gin.RouterGroup, d Deps) {
 	api.POST("/projects/:id/tickets/:ref/restore", s.project(s.restore))
 	api.DELETE("/projects/:id/tickets/:ref", s.project(s.delete))
 	api.GET("/projects/:id/tickets/:ref/files/:fid", s.project(s.file))
+	api.POST("/projects/:id/tickets/:ref/files", s.project(s.attach))
+	api.DELETE("/projects/:id/tickets/:ref/files/:fid", s.project(s.detach))
 }
 
 type server struct {
@@ -123,6 +127,9 @@ func csv(c *gin.Context, key string) []string {
 }
 
 func stripPaths(detail appboard.TicketDetail) appboard.TicketDetail {
+	for j := range detail.Ticket.Files {
+		detail.Ticket.Files[j].Path = ""
+	}
 	for i := range detail.Comments {
 		for j := range detail.Comments[i].Files {
 			detail.Comments[i].Files[j].Path = ""
@@ -131,9 +138,62 @@ func stripPaths(detail appboard.TicketDetail) appboard.TicketDetail {
 	return detail
 }
 
+// readMultipart parses a multipart body bounded by the ticket file caps and
+// reads its "files" parts. Create, attach, and comment share it.
+func readMultipart(c *gin.Context) (*multipart.Form, []appboard.FileInput, bool) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 10*(25<<20)+(1<<20))
+	if err := c.Request.ParseMultipartForm(32 << 20); err != nil || c.Request.MultipartForm == nil {
+		transport.WriteProblem(c, 413, "input_too_large", "multipart body exceeds the ticket file cap")
+		return nil, nil, false
+	}
+	form := c.Request.MultipartForm
+	var files []appboard.FileInput
+	for _, head := range form.File["files"] {
+		if len(files) >= 10 {
+			transport.WriteProblem(c, 400, "invalid_argument", "at most 10 files")
+			return nil, nil, false
+		}
+		f, err := head.Open()
+		if err != nil {
+			transport.RespondError(c, err)
+			return nil, nil, false
+		}
+		data, err := io.ReadAll(io.LimitReader(f, (25<<20)+1))
+		f.Close()
+		if err != nil {
+			transport.RespondError(c, err)
+			return nil, nil, false
+		}
+		if len(data) > 25<<20 {
+			transport.WriteProblem(c, 413, "input_too_large", "each file is at most 25 MiB")
+			return nil, nil, false
+		}
+		files = append(files, appboard.FileInput{Name: head.Filename, MediaType: head.Header.Get("Content-Type"), Data: data})
+	}
+	return form, files, true
+}
+
+// create takes JSON, or multipart whose "ticket" field is the same JSON and
+// whose "files" parts are the description's attachments.
 func (s *server) create(c *gin.Context, projectID string) {
 	var in appboard.CreateInput
-	if !transport.DecodeJSON(c, &in) {
+	mediaType, _, _ := mime.ParseMediaType(c.GetHeader("Content-Type"))
+	if strings.HasPrefix(mediaType, "multipart/") {
+		form, files, ok := readMultipart(c)
+		if !ok {
+			return
+		}
+		raw := form.Value["ticket"]
+		if len(raw) == 0 {
+			transport.WriteProblem(c, 400, "invalid_argument", "multipart create needs a ticket field")
+			return
+		}
+		if err := json.Unmarshal([]byte(raw[0]), &in); err != nil {
+			transport.WriteProblem(c, 400, "invalid_argument", "ticket field must be a JSON ticket")
+			return
+		}
+		in.Files = files
+	} else if !transport.DecodeJSON(c, &in) {
 		return
 	}
 	out, err := s.board.Create(c.Request.Context(), projectID, valueobject.OwnerActor(), in)
@@ -178,39 +238,14 @@ func (s *server) comment(c *gin.Context, projectID string) {
 		}
 		in.Body = body.Body
 	} else if strings.HasPrefix(mediaType, "multipart/") {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 10*(25<<20)+(1<<20))
-		if err := c.Request.ParseMultipartForm(32 << 20); err != nil {
-			transport.WriteProblem(c, 413, "input_too_large", "comment multipart body exceeds the ticket file cap")
+		form, files, ok := readMultipart(c)
+		if !ok {
 			return
 		}
-		if c.Request.MultipartForm != nil {
-			if values := c.Request.MultipartForm.Value["body"]; len(values) > 0 {
-				in.Body = values[0]
-			}
-			for _, head := range c.Request.MultipartForm.File["files"] {
-				if len(in.Files) >= 10 {
-					transport.WriteProblem(c, 400, "invalid_argument", "at most 10 files")
-					return
-				}
-				f, err := head.Open()
-				if err != nil {
-					transport.RespondError(c, err)
-					return
-				}
-				data, err := io.ReadAll(io.LimitReader(f, (25<<20)+1))
-				f.Close()
-				if err != nil {
-					transport.RespondError(c, err)
-					return
-				}
-				if len(data) > 25<<20 {
-					transport.WriteProblem(c, 413, "input_too_large", "each file is at most 25 MiB")
-					return
-				}
-				mt := head.Header.Get("Content-Type")
-				in.Files = append(in.Files, appboard.FileInput{Name: head.Filename, MediaType: mt, Data: data})
-			}
+		if values := form.Value["body"]; len(values) > 0 {
+			in.Body = values[0]
 		}
+		in.Files = files
 	} else {
 		transport.WriteProblem(c, 400, "invalid_argument", "Content-Type must be application/json or multipart/form-data")
 		return
@@ -224,6 +259,28 @@ func (s *server) comment(c *gin.Context, projectID string) {
 		out.Files[i].Path = ""
 	}
 	c.JSON(201, out)
+}
+
+func (s *server) attach(c *gin.Context, projectID string) {
+	_, files, ok := readMultipart(c)
+	if !ok {
+		return
+	}
+	out, err := s.board.Attach(c.Request.Context(), projectID, valueobject.OwnerActor(), c.Param("ref"), files)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, out)
+}
+
+func (s *server) detach(c *gin.Context, projectID string) {
+	out, err := s.board.Detach(c.Request.Context(), projectID, valueobject.OwnerActor(), c.Param("ref"), c.Param("fid"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, out)
 }
 
 func (s *server) archive(c *gin.Context, projectID string) {

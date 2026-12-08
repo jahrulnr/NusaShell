@@ -57,7 +57,7 @@ func learnedWriter(catalog drepo.Skills) (drepo.SkillWriter, error) {
 // wireSkillObserve registers; this function does not add one.
 type skillSurface struct {
 	Page  httpskill.Deps
-	Hook  func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error)
+	Hook  func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact)
 	Edits appjob.EditEvidence
 }
 
@@ -139,7 +139,7 @@ func (p *skillPass) lock(id string) *sync.Mutex {
 	return m
 }
 
-func (p *skillPass) hook(convID, kind string, origin valueobject.TurnOrigin, _ bool, err error) {
+func (p *skillPass) hook(convID, kind string, origin valueobject.TurnOrigin, _ bool, err error, _ valueobject.TurnFact) {
 	if p == nil || p.run == nil || err != nil || convID == "" {
 		return
 	}

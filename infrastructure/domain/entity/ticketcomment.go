@@ -18,8 +18,9 @@ const (
 	MaxTicketFileBytes = 25 << 20
 )
 
-// TicketFile is one attachment stored for a comment. ID names the object in
-// the upload store; SHA256 pins the bytes it had when attached.
+// TicketFile is one attachment stored for a ticket's description or for a
+// comment. ID names the object in the upload store; SHA256 pins the bytes it
+// had when attached.
 type TicketFile struct {
 	ID        string
 	Name      string
@@ -28,8 +29,8 @@ type TicketFile struct {
 	Size      int64
 }
 
-// TicketComment is one comment on a ticket. Attachments live only here, so
-// evidence without text is still a comment.
+// TicketComment is one comment on a ticket. A comment may be evidence alone:
+// files without text are still a comment.
 type TicketComment struct {
 	id        string
 	ticketID  string
@@ -59,18 +60,27 @@ func NewTicketComment(id, ticketID string, author valueobject.BoardActor, body s
 	if len(files) > MaxCommentFiles {
 		return nil, fmt.Errorf("a ticket comment carries at most %d files", MaxCommentFiles)
 	}
-	for i, f := range files {
-		if strings.TrimSpace(f.ID) == "" {
-			return nil, fmt.Errorf("comment file %d has no stored file id", i+1)
-		}
-		if f.Size < 0 || f.Size > MaxTicketFileBytes {
-			return nil, fmt.Errorf("comment file %q is over the %d MiB limit", f.Name, MaxTicketFileBytes/(1<<20))
-		}
+	if err := ValidTicketFiles(files); err != nil {
+		return nil, err
 	}
 	if body == "" && len(files) == 0 {
 		return nil, errors.New("a ticket comment needs text or at least one file")
 	}
 	return &TicketComment{id: vo.String(), ticketID: ticketID, author: author, body: body, files: files, createdAt: now}, nil
+}
+
+// ValidTicketFiles checks the stored records of attachments — a ticket's or a
+// comment's: each names its stored object and fits the per-file cap.
+func ValidTicketFiles(files []TicketFile) error {
+	for i, f := range files {
+		if strings.TrimSpace(f.ID) == "" {
+			return fmt.Errorf("file %d has no stored file id", i+1)
+		}
+		if f.Size < 0 || f.Size > MaxTicketFileBytes {
+			return fmt.Errorf("file %q is over the %d MiB limit", f.Name, MaxTicketFileBytes/(1<<20))
+		}
+	}
+	return nil
 }
 
 func (c TicketComment) ID() string                     { return c.id }

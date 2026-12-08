@@ -114,7 +114,6 @@ test('the offline phase uses its waiting sentence and amber orb', () => {
   const r = chat.room('c_live');
   r.id = 'c_live';
   r.messages = [];
-  r.queue = [];
   r.hist = { items: [], more: false };
   r.info = { runtime: 'harness', lifecycle: 'running' };
   r.live = { turnId: 't_live', segments: [], phase: { phase: 'offline', at: Date.now() }, startedAt: Date.now() };
@@ -122,5 +121,47 @@ test('the offline phase uses its waiting sentence and amber orb', () => {
   try {
     assert.match(host.textContent, /Waiting for internet connection…/);
     assert.ok(host.querySelector('.orb'), 'the waiting line lost its live orb');
+  } finally { unmount(host); }
+});
+
+// A turn that failed after it started answering leaves a real but incomplete
+// answer in history: the card names that instead of offering an empty retry.
+// On a provider room Continue resumes the turn; on an agent room rerunning
+// could repeat side effects, so the card offers nothing but Dismiss.
+const answeredRoom = (runtime) => failedRoom({
+  messages: [
+    { id: 'u1', role: 'user', content: 'work' },
+    { id: 'a1', role: 'assistant', content: 'half an answer' },
+  ],
+  info: { runtime, lifecycle: 'failed', failure: { status: 502, code: 'upstream_error', message: 'stream broke', at: '2026-12-07T02:00:00Z', afterText: true } },
+});
+
+test('a failure after the answer started offers Continue on a provider room', () => {
+  const r = chat.room('c_failed');
+  Object.assign(r, answeredRoom('harness'));
+  const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+  try {
+    assert.match(host.textContent, /Turn failed after it started answering/);
+    assert.match(host.textContent, /The answer above is incomplete\./);
+    assert.equal(button(host, 'Retry'), undefined, 'an answered prompt must not offer Retry');
+    const continueBtn = button(host, 'Continue');
+    assert.ok(continueBtn, 'the incomplete answer did not offer Continue');
+    continueBtn.click();
+    const resume = ws.sent.findLast((c) => c.type === 'turn.resume');
+    assert.ok(resume, 'Continue did not send turn.resume');
+    assert.equal(resume.conversationId, 'c_failed');
+  } finally { unmount(host); }
+});
+
+test('a failure after the answer started offers no Continue on an agent room', () => {
+  const r = chat.room('c_failed');
+  Object.assign(r, answeredRoom('agent'));
+  const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+  try {
+    assert.match(host.textContent, /Turn failed after it started answering/);
+    assert.match(host.textContent, /The answer above is incomplete\./);
+    assert.equal(button(host, 'Continue'), undefined, 'an agent room must not offer Continue — a rerun can repeat side effects');
+    assert.equal(button(host, 'Retry'), undefined);
+    assert.ok(button(host, 'Dismiss'), 'the card lost its Dismiss');
   } finally { unmount(host); }
 });

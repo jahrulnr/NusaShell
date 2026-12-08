@@ -18,7 +18,7 @@ func TestTicketEnumRoundtrips(t *testing.T) {
 			t.Fatalf("TicketPriority %q roundtrip failed", v)
 		}
 	}
-	for _, v := range []TicketActivityKind{TicketActivityCreated, TicketActivityEdited, TicketActivityStatus, TicketActivityPriority, TicketActivityTicketKind, TicketActivityLabels, TicketActivityAssigned, TicketActivityBlocked, TicketActivityArchived, TicketActivityRestored, TicketActivityCommented} {
+	for _, v := range []TicketActivityKind{TicketActivityCreated, TicketActivityEdited, TicketActivityStatus, TicketActivityPriority, TicketActivityTicketKind, TicketActivityLabels, TicketActivityAssigned, TicketActivityBlocked, TicketActivityArchived, TicketActivityRestored, TicketActivityCommented, TicketActivityAttached, TicketActivityDetached} {
 		if got, ok := ParseTicketActivityKind(v.String()); !ok || got != v {
 			t.Fatalf("TicketActivityKind %q roundtrip failed", v)
 		}

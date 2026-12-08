@@ -381,7 +381,7 @@ func TestBoardWakeFollowUpKeepsBoardOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	ev := valueobject.NewSystemEvent("", valueobject.EventSourceBoard, enum.EventRoutine, "Tickets you watch changed")
-	rec, err := app.persistAcceptedLine(ctx, "c_follow", valueobject.UserInput{Text: "Board: tickets you watch changed.", Event: &ev}, false)
+	rec, err := app.persistAcceptedLine(ctx, "c_follow", valueobject.UserInput{Text: "Board: tickets you watch changed.", Event: &ev}, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}

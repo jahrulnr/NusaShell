@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,17 +21,22 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 type fakeRooms struct {
 	mu    sync.Mutex
 	convs map[string]*aggregate.Conversation
 	saves int
+	// calls counts every repository entry — the held-lock and zero-call
+	// tests read it before and after a hook to prove it never reached here.
+	calls atomic.Int32
 	// onInfo, when set, runs before every Info, off the lock.
 	onInfo func(id string)
 }
 
 func (r *fakeRooms) List(context.Context) ([]drepo.ConversationInfo, error) {
+	r.calls.Add(1)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []drepo.ConversationInfo
@@ -41,6 +47,7 @@ func (r *fakeRooms) List(context.Context) ([]drepo.ConversationInfo, error) {
 }
 
 func (r *fakeRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
+	r.calls.Add(1)
 	if r.onInfo != nil {
 		r.onInfo(id)
 	}
@@ -54,6 +61,7 @@ func (r *fakeRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, 
 }
 
 func (r *fakeRooms) Load(_ context.Context, id string) (*aggregate.Conversation, error) {
+	r.calls.Add(1)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if c := r.convs[id]; c != nil {
@@ -63,6 +71,7 @@ func (r *fakeRooms) Load(_ context.Context, id string) (*aggregate.Conversation,
 }
 
 func (r *fakeRooms) Save(_ context.Context, c *aggregate.Conversation) error {
+	r.calls.Add(1)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.convs[c.ID()] = c
@@ -71,6 +80,7 @@ func (r *fakeRooms) Save(_ context.Context, c *aggregate.Conversation) error {
 }
 
 func (r *fakeRooms) AppendMessage(_ context.Context, id string, m entity.Message) (bool, error) {
+	r.calls.Add(1)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c := r.convs[id]
@@ -82,16 +92,24 @@ func (r *fakeRooms) AppendMessage(_ context.Context, id string, m entity.Message
 }
 
 type fakeInbox struct {
-	mu           sync.Mutex
-	accepted     []valueobject.SystemEvent
-	acceptedRoom []string
-	steered      []valueobject.UserInput
-	queued       []appjob.SendOptions
-	steerOK      bool
+	mu            sync.Mutex
+	accepted      []valueobject.SystemEvent
+	acceptedRoom  []string
+	agentOverride string
+	acceptErr     error
+	steered       []valueobject.UserInput
+	queued        []appjob.SendOptions
+	steerOK       bool
 }
 
-func (f *fakeInbox) AcceptEvent(_ context.Context, convID, body string, ev valueobject.SystemEvent) (*entity.Message, error) {
+func (f *fakeInbox) AcceptEvent(_ context.Context, convID, body string, ev valueobject.SystemEvent, agent string) (*entity.Message, error) {
 	f.mu.Lock()
+	f.agentOverride = agent
+	if f.acceptErr != nil {
+		err := f.acceptErr
+		f.mu.Unlock()
+		return nil, err
+	}
 	f.accepted = append(f.accepted, ev)
 	f.acceptedRoom = append(f.acceptedRoom, convID)
 	f.mu.Unlock()
@@ -207,9 +225,15 @@ func (s *contendedSender) counts() (sent, available int) {
 	return len(s.sent), s.available
 }
 
-type fakeLinks struct{ links []aggregate.ChannelLink }
+type fakeLinks struct {
+	links []aggregate.ChannelLink
+	// calls counts ListByConversation — the hook must never reach it; the
+	// worker calls it once per reportable event turn.
+	calls atomic.Int32
+}
 
-func (l fakeLinks) ListByConversation(context.Context, string) ([]aggregate.ChannelLink, error) {
+func (l *fakeLinks) ListByConversation(context.Context, string) ([]aggregate.ChannelLink, error) {
+	l.calls.Add(1)
 	return l.links, nil
 }
 
@@ -251,6 +275,7 @@ type rig struct {
 	runner *fakeRunner
 	sender *fakeSender
 	alerts *fakeAlerts
+	links  *fakeLinks
 	now    *time.Time
 	cfg    *config.BossConfig
 }
@@ -261,7 +286,8 @@ func newRig(t *testing.T, links ...aggregate.ChannelLink) *rig {
 	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	r := &rig{rooms: &fakeRooms{convs: map[string]*aggregate.Conversation{}}, inbox: &fakeInbox{},
 		runner: &fakeRunner{runs: make(chan appjob.SendOptions, 8)}, sender: &fakeSender{up: true}, alerts: &fakeAlerts{}, now: &now, cfg: &cfg}
-	r.app = New(Deps{Rooms: r.rooms, Inbox: r.inbox, Runner: r.runner, Chats: fakeLinks{links}, Sender: r.sender, Alerts: r.alerts,
+	r.links = &fakeLinks{links: links}
+	r.app = New(Deps{Rooms: r.rooms, Inbox: r.inbox, Runner: r.runner, Chats: r.links, Sender: r.sender, Alerts: r.alerts,
 		Settings: func() (config.BossConfig, error) { return *r.cfg, nil },
 		Route:    func() Route { return Route{Provider: "p", Model: "m"} }})
 	r.app.now = func() time.Time { return *r.now }
@@ -345,6 +371,37 @@ func TestUrgentThatNoTurnTakesWaitsWithItsRecord(t *testing.T) {
 	}
 }
 
+// A room whose agent is gone refuses the event's line at acceptance: Deliver
+// surfaces the refusal as the event's failure — no line, no turn, no queue.
+func TestDeliverSurfacesAgentUnavailableBeforeAnyLine(t *testing.T) {
+	r := newRig(t)
+	r.app.route = func() Route { return Route{Agent: "fake"} }
+	r.inbox.acceptErr = apperror.NewCoded(400, "agent_unavailable", "conversation agent unavailable", errors.New("gone"))
+
+	how, err := r.app.Deliver(context.Background(), valueobject.NewSystemEvent("k", "disk", enum.EventRoutine, "u"), "b")
+	if how != "" {
+		t.Fatalf("Deliver = %q, want no delivery", how)
+	}
+	ae := apperror.As(err)
+	if ae.StatusCode() != 400 || ae.Code() != "agent_unavailable" {
+		t.Fatalf("err = %v (%d/%s), want 400 agent_unavailable", err, ae.StatusCode(), ae.Code())
+	}
+	r.inbox.mu.Lock()
+	override, accepted := r.inbox.agentOverride, len(r.inbox.accepted)
+	r.inbox.mu.Unlock()
+	if override != "fake" {
+		t.Fatalf("agentOverride = %q, want the route's agent", override)
+	}
+	if accepted != 0 {
+		t.Fatalf("accepted = %d events, want none recorded", accepted)
+	}
+	select {
+	case <-r.runner.runs:
+		t.Fatal("a turn opened on a refused event")
+	default:
+	}
+}
+
 func TestEmitCoalescesRepeatsAndReportsEscalation(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
@@ -401,7 +458,8 @@ func finishWith(t *testing.T, r *rig, sev enum.EventSeverity, reply string) {
 	conv.Append(line)
 	ans, _ := entity.NewMessage(enum.RoleAssistant, reply)
 	conv.Append(ans)
-	r.app.TurnFinished(conv.ID(), "send", valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "disk"}, true, nil)
+	r.app.TurnFinished(conv.ID(), "send", valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "disk"}, true, nil, eventFact(line, &ans))
+	r.deliver()
 	r.worker()
 }
 
@@ -422,6 +480,13 @@ func (r *rig) worker() {
 		r.app.retryDeliveries(context.Background())
 	default:
 	}
+}
+
+// deliver runs the finished-turn delivery queue the way deliverWorker would,
+// synchronously: the hook only enqueues, so a test that did not Start the
+// app drains by hand before asserting what the worker would have sent.
+func (r *rig) deliver() {
+	r.app.drainDeliverQueue(context.Background())
 }
 
 func link(t *testing.T) aggregate.ChannelLink { return linkChat(t, "42") }
@@ -957,7 +1022,8 @@ func TestHeartbeatReportCopiedIntoNusaBossWithMarker(t *testing.T) {
 	a, _ := entity.NewMessage(enum.RoleAssistant, "the disk is almost full")
 	wconv.Append(a)
 	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: valueobject.EventSourceHeartbeat}
-	r.app.TurnFinished(watch, "send", origin, false, nil)
+	r.app.TurnFinished(watch, "send", origin, false, nil, eventFact(u, &a))
+	r.deliver()
 	bossConv := r.rooms.convs[boss]
 	var copied *entity.Message
 	msgs := bossConv.Messages()
@@ -993,7 +1059,8 @@ func TestQuietHeartbeatWritesNothingToNusaBoss(t *testing.T) {
 	a, _ := entity.NewMessage(enum.RoleAssistant, valueobject.QuietReply)
 	wconv.Append(a)
 	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: valueobject.EventSourceHeartbeat}
-	r.app.TurnFinished(watch, "send", origin, false, nil)
+	r.app.TurnFinished(watch, "send", origin, false, nil, eventFact(u, &a))
+	r.deliver()
 	if n := len(r.rooms.convs[boss].Messages()); n != 0 {
 		t.Fatalf("NusaBoss thread = %d messages after a quiet heartbeat, want none", n)
 	}

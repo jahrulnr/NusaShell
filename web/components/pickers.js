@@ -597,3 +597,23 @@ export function ContextMeter({ room }) {
     <span role="tooltip" class="pointer-events-none absolute bottom-full right-0 mb-2 w-64 whitespace-normal text-left rounded-lg border border-line bg-raised px-2.5 py-1.5 text-xs shadow-pop opacity-0 group-hover:opacity-100 group-focus:opacity-100 transition-opacity">${view.text}</span>
   </span>`;
 }
+
+// rootOf is the thread folder a path sits in, or '' when none of them holds it.
+export function rootOf(list, path) {
+  return list.find((x) => path === x || path.startsWith(x + '/')) || '';
+}
+
+// RootPicker shows the folder in use and switches between the folders it is
+// given when there is more than one. The side pane's Files and Terminal panes
+// pass the thread's folders; the Git pane passes the folders git serves.
+export function RootPicker({ roots, path, onPick }) {
+  const list = roots.list || [];
+  if (list.length < 2) return html`<span class="flex items-center gap-1.5 min-w-0 text-[12px] text-muted" title=${path}><${Icon} name="folder" size=${13} class="shrink-0" /><bdi class="truncate">${path}</bdi></span>`;
+  const root = rootOf(list, path);
+  return html`<span class="flex items-center gap-1.5 min-w-0 text-[12px] text-muted">
+    <${Icon} name="folder" size=${13} class="shrink-0" />
+    <${Select} dense label="Folder" class="w-40" value=${root} onChange=${onPick}
+      options=${[...(!root ? [{ value: '', text: 'Other folder' }] : []), ...list.map((x) => ({ value: x, text: x.split('/').pop() || x }))]} />
+    ${path !== root && html`<bdi class="truncate" title=${path}>${root ? path.slice(root.length) : path}</bdi>`}
+  </span>`;
+}

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
@@ -35,11 +36,11 @@ func parseTurnKind(kind string) (turnKind, bool) {
 // A refusal — an unknown kind, a full pool, a stopping server — answers nil, and
 // the turn runs unjournaled exactly as it did before: the pool is observability,
 // never a gate on work.
-func (h *Hub) Open(convID, kind string, origin valueobject.TurnOrigin) (event.TurnEventHandler, func(persisted bool, err error)) {
+func (h *Hub) Open(convID, kind string, origin valueobject.TurnOrigin) (event.TurnEventHandler, func(persisted bool, err error), string) {
 	k, ok := parseTurnKind(kind)
 	if !ok {
 		slog.Warn("live turn refused: unknown kind", "conversation", convID, "kind", kind)
-		return nil, nil
+		return nil, nil, ""
 	}
 	h.mu.Lock()
 	h.evictJournalsLocked(time.Now())
@@ -57,14 +58,14 @@ func (h *Hub) Open(convID, kind string, origin valueobject.TurnOrigin) (event.Tu
 			slog.Warn("journal pool full", "conversation", convID, "active", active, "kind", kind)
 		}
 		h.mu.Unlock()
-		return nil, nil
+		return nil, nil, ""
 	}
 	delete(h.journalRefusals, convID)
 	tid, err := valueobject.NewID("t", "")
 	if err != nil {
 		h.mu.Unlock()
 		slog.Warn("live turn refused: could not mint turn id", "conversation", convID, "error", err)
-		return nil, nil
+		return nil, nil, ""
 	}
 	t := &turn{
 		id: tid.String(), kind: k, origin: origin, conversationID: convID,
@@ -72,6 +73,7 @@ func (h *Hub) Open(convID, kind string, origin valueobject.TurnOrigin) (event.Tu
 		// The room's worker owns the execution: cancel and steer for this
 		// turn are forwarded there, never to the bookkeeping ctx below.
 		jobOwned: true,
+		fact:     valueobject.TurnFact{Resolution: enum.TurnFactNoneBeforeLoad},
 	}
 	// The job owns the turn's cancellation; the journal only borrows the
 	// server's context for its own bookkeeping, so there is never a second
@@ -104,7 +106,29 @@ func (h *Hub) Open(convID, kind string, origin valueobject.TurnOrigin) (event.Tu
 	// left open would hold a pool slot until the server restarts, and its
 	// watchers would wait for a terminal that never comes.
 	seal := func(persisted bool, err error) {
-		once.Do(func() { h.sealTurn(t, persisted, err) })
+		once.Do(func() { h.sealTurn(t, persisted, false, "", err) })
 	}
-	return handler, seal
+	return handler, seal, t.id
+}
+
+// PublishTurnFact is the job-side write of the finished-turn fact: the job
+// attaches by turn id — never "the room's entry", which a journal of turns
+// cannot make unique — and the hub keeps it on the turn record until seal
+// posts it in finish. A turn already sealed keeps its posted value and is
+// marked factsLost instead; a turn gone entirely answers false, which the
+// job logs and counts. There is no fallback read: a lost fact is a bug to
+// surface.
+func (h *Hub) PublishTurnFact(turnID string, fact valueobject.TurnFact) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t, ok := h.turns[turnID]
+	if !ok {
+		return false
+	}
+	if t.terminal {
+		t.fact.FactsLost = true
+		return false
+	}
+	t.fact = fact
+	return true
 }

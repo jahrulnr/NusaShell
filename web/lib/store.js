@@ -22,6 +22,10 @@ export const state = {
   // projectThreads: project id → its threads, fetched when the project
   // has more than the main list paged in.
   projectThreads: {},
+  // gitRepos: place key → { status, roots, error }, the answer GET /api/git
+  // gave for that place. The side pane's tab row and its Git pane read one
+  // entry, so the tab appears exactly when a folder is served.
+  gitRepos: {},
   newProjectId: '',            // project the next new thread opens in
   projectEdit: null,           // project in the editor, { isNew: true }, or null
   agentModels: {},             // agentId -> { status, list, error }

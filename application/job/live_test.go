@@ -13,10 +13,12 @@ type countingSurface struct {
 	sealed int
 }
 
-func (s *countingSurface) Open(string, string, valueobject.TurnOrigin) (event.TurnEventHandler, func(bool, error)) {
+func (s *countingSurface) Open(string, string, valueobject.TurnOrigin) (event.TurnEventHandler, func(bool, error), string) {
 	s.calls++
-	return func(event.TurnEvent) {}, func(bool, error) { s.sealed++ }
+	return func(event.TurnEvent) {}, func(bool, error) { s.sealed++ }, "t_fake"
 }
+
+func (s *countingSurface) PublishTurnFact(string, valueobject.TurnFact) bool { return true }
 
 // A job that already carries a handler keeps it: the surface fills a gap, it never
 // opens a second journal for a turn a socket already admitted.
@@ -25,7 +27,7 @@ func TestLiveTurnNeverOpensASecondJournal(t *testing.T) {
 	d := Deps{TurnSurface: surface}
 
 	mine := func(event.TurnEvent) {}
-	got, seal := liveTurn(d, "c_1", "send", valueobject.TurnOrigin{}, mine)
+	got, seal, _ := liveTurn(d, "c_1", "send", valueobject.TurnOrigin{}, mine)
 	if got == nil {
 		t.Fatal("a job with a handler lost it")
 	}
@@ -34,7 +36,7 @@ func TestLiveTurnNeverOpensASecondJournal(t *testing.T) {
 	}
 	seal(true, nil)
 
-	got, seal = liveTurn(d, "c_1", "send", valueobject.TurnOrigin{}, nil)
+	got, seal, _ = liveTurn(d, "c_1", "send", valueobject.TurnOrigin{}, nil)
 	if got == nil {
 		t.Fatal("a blind job was left without a handler")
 	}
@@ -52,7 +54,7 @@ func TestLiveTurnNeverOpensASecondJournal(t *testing.T) {
 // A composition without the surface (the CLI) runs blind, and the seal is a
 // no-op — nothing to close.
 func TestLiveTurnWithoutASurface(t *testing.T) {
-	got, seal := liveTurn(Deps{}, "c_1", "send", valueobject.TurnOrigin{}, nil)
+	got, seal, _ := liveTurn(Deps{}, "c_1", "send", valueobject.TurnOrigin{}, nil)
 	if got != nil {
 		t.Fatal("a job without a surface got a handler from nowhere")
 	}
@@ -62,7 +64,7 @@ func TestLiveTurnWithoutASurface(t *testing.T) {
 // A surface that refuses (a full pool) leaves the turn blind, never failed.
 func TestLiveTurnKeepsARefusalBlind(t *testing.T) {
 	d := Deps{TurnSurface: refusingSurface{}}
-	got, seal := liveTurn(d, "c_1", "send", valueobject.TurnOrigin{}, nil)
+	got, seal, _ := liveTurn(d, "c_1", "send", valueobject.TurnOrigin{}, nil)
 	if got != nil {
 		t.Fatal("a refused open still produced a handler")
 	}
@@ -71,6 +73,8 @@ func TestLiveTurnKeepsARefusalBlind(t *testing.T) {
 
 type refusingSurface struct{}
 
-func (refusingSurface) Open(string, string, valueobject.TurnOrigin) (event.TurnEventHandler, func(bool, error)) {
-	return nil, nil
+func (refusingSurface) Open(string, string, valueobject.TurnOrigin) (event.TurnEventHandler, func(bool, error), string) {
+	return nil, nil, ""
 }
+
+func (refusingSurface) PublishTurnFact(string, valueobject.TurnFact) bool { return true }

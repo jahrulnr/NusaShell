@@ -258,14 +258,16 @@ func clearConsumedPending(ctx context.Context, d Deps, convID string, consumedAt
 // live-turn surface's when it has none. The seal it answers runs on every exit,
 // including a failed turn: a journal left open holds a pool slot and its watchers
 // wait for a terminal that never comes. Without a surface both answers are
-// passthroughs, which is the CLI's composition.
-func liveTurn(d Deps, convID, kind string, origin valueobject.TurnOrigin, onEvent event.TurnEventHandler) (event.TurnEventHandler, func(persisted bool, err error)) {
+// passthroughs, which is the CLI's composition. The third answer is the turn's
+// id — "" for a socket-admitted turn, whose id the job already holds as
+// opts.LiveTurn, and for a refused open, which leaves nothing to attach to.
+func liveTurn(d Deps, convID, kind string, origin valueobject.TurnOrigin, onEvent event.TurnEventHandler) (event.TurnEventHandler, func(persisted bool, err error), string) {
 	if onEvent != nil || d.TurnSurface == nil {
-		return onEvent, func(bool, error) {}
+		return onEvent, func(bool, error) {}, ""
 	}
-	handler, seal := d.TurnSurface.Open(convID, kind, origin)
+	handler, seal, turnID := d.TurnSurface.Open(convID, kind, origin)
 	if handler == nil {
-		return onEvent, func(bool, error) {}
+		return onEvent, func(bool, error) {}, ""
 	}
-	return handler, seal
+	return handler, seal, turnID
 }

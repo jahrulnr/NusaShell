@@ -15,13 +15,22 @@ or use case, then make the mechanism obey that contract.
 - `worker/` schedules interruptible jobs without knowledge of conversations.
 - `prompt/` loads prompt text; prompt content must not silently redefine a
   domain invariant.
-- `error/` and `redact/` provide shared error and diagnostic mechanics.
-- `system/` is the host-OS integration boundary — the service-manager
-  port plus per-manager implementations selected by build tag and
-  presence probing. Verbs are intent-shaped; manager vocabulary stays
-  inside the implementation.
-- `delivery/` is a transport boundary when implemented; parse requests,
-  invoke application methods, and render responses there.
+- `error/` is the one error contract (`apperror`: status for routing, public
+  `Message` for the client, internal `Cause` for the log) plus
+  `LogHandler`, the slog handler installed in `cmd/nusashell` that renders
+  every logged error with its whole cause chain, redacted. Log an error as
+  `"error", err` and the cause reaches the log; never put a cause in
+  `Message`. `redact/` scrubs secrets from diagnostics.
+- `system/` is the host-OS integration boundary — service manager, login
+  path, crash logs, disk, PTY, re-exec — with per-OS implementations
+  selected by build tag and presence probing. Verbs are intent-shaped;
+  manager vocabulary stays inside the implementation.
+- `delivery/` is the transport boundary: `http/` (REST, one subpackage per
+  use case), `websocket/` (the conversation hub: live turns, terminal
+  frames, the ordered finished-turn hook), `mcp/` (the tool servers threads
+  call), `cli/` (admin commands), `transport/` (the shared problem/code
+  mapping). Parse requests, invoke application methods, and render
+  responses there; a 5xx is logged where it is rendered.
 
 Keep adapters directional: domain ports do not import their implementations.
 Avoid extracting one-use private helpers to satisfy a length target; follow

@@ -13,6 +13,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"log/slog"
+	"runtime/debug"
 	"sync/atomic"
 	"time"
 
@@ -37,8 +38,14 @@ import (
 // the job; opening another here would give one turn two journals. A refusal
 // answers a nil handler, and the turn runs unjournaled as before — the journal is
 // observability, never a gate on work.
+//
+// Open answers the turn's id with the handler and seal: that id is the turn's
+// identity for PublishTurnFact, which hands the finished-turn fact the job
+// built to the journal that will post it. PublishTurnFact reports whether the
+// turn still exists to take it; a miss is a defect the job logs and counts.
 type TurnSurface interface {
-	Open(convID, kind string, origin valueobject.TurnOrigin) (event.TurnEventHandler, func(persisted bool, err error))
+	Open(convID, kind string, origin valueobject.TurnOrigin) (event.TurnEventHandler, func(persisted bool, err error), string)
+	PublishTurnFact(turnID string, fact valueobject.TurnFact) bool
 }
 
 // TurnGate hears a room's turn begin and end.
@@ -72,6 +79,13 @@ type Deps struct {
 	// Completions is the pending-completion store a wake reads and clears. Nil
 	// disables wakes; the records still land on a natural turn.
 	Completions Completions
+	// Inputs is the durable acceptance queue (ADR-0006). Nil accepts nothing:
+	// compositions without the store run turns unrecorded.
+	Inputs drepo.InputQueue
+	// InputQueueChanged hears that a room's durable queue moved — a hold,
+	// a persist, a purge — so the room's surface can re-announce it. Nil
+	// skips the notice; the queue itself is unaffected.
+	InputQueueChanged func(convID string)
 	// FollowUp hands a line the room already wrote to a following turn: the
 	// agent's session never reads our history, so a relayed prompt an agent
 	// turn could not take must be delivered again — using the line it already
@@ -217,7 +231,8 @@ func (j *Base) IsPreempt() bool { return false }
 // gets the success it earned, not the sentinel.
 func (j *Base) finish(err *error) {
 	if r := recover(); r != nil {
-		*err = apperror.New(500, "job failed", fmt.Errorf("panic: %v", r))
+		slog.Error("job panicked", "conversation", j.convID, "panic", r, "stack", string(debug.Stack()))
+		*err = apperror.New(500, "NusaShell hit an internal bug (panic) while running this turn; the stack trace is in the server log", fmt.Errorf("panic: %v", r))
 	}
 	if errors.Is(*err, worker.ErrTerminate) {
 		j.Reply(nil)

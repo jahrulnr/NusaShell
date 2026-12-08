@@ -224,7 +224,7 @@ export function applyFrame(t, f) {
       break;
     case 'turn.elicitation_resolved': {
       const s = t.segments.findLast((x) => x.kind === 'elicitation' && x.request.id === p.id);
-      if (s) { s.status = p.action ? 'answered' : 'withdrawn'; s.action = p.action || ''; s.answering = false; }
+      if (s) { s.status = p.action ? 'answered' : 'withdrawn'; s.action = p.action || ''; s.by = p.by || ''; s.answering = false; }
       break;
     }
     case 'turn.step_finished':
@@ -292,7 +292,7 @@ export function snapshotSegments(t, parts) {
         t.segments.push({ id: `${t.turnId}:apr:${p.request?.id ?? t.n}`, kind: 'approval', request: p.request || {}, status: p.status || 'pending', optionId: p.optionId || '' });
         break;
       case 'elicitation':
-        t.segments.push({ id: `${t.turnId}:eli:${p.request?.id ?? t.n}`, kind: 'elicitation', request: p.request || {}, status: p.status || 'pending', action: p.action || '' });
+        t.segments.push({ id: `${t.turnId}:eli:${p.request?.id ?? t.n}`, kind: 'elicitation', request: p.request || {}, status: p.status || 'pending', action: p.action || '', by: p.by || '' });
         break;
     }
   }
@@ -406,11 +406,12 @@ export function userLayout(origin) {
 // isPrompt answers whether a stored line is a prompt the room owes an answer
 // to. Synthetic rows are never prompts: a note (system) is a report, a
 // compaction checkpoint is a boundary — the domain's SystemPayload(). A
-// relayed prompt stays a prompt: its answer is still this room's to give. A
-// system event is the harness's report to the resident assistant, not the
-// owner's prompt — it is drawn as its own card.
+// harness line is the runtime's own word — a nudge or a resume prompt —
+// never the owner's prompt. A relayed prompt stays a prompt: its answer is
+// still this room's to give. A system event is the harness's report to the
+// resident assistant, not the owner's prompt — it is drawn as its own card.
 export function isPrompt(m) {
-  return m.role === 'user' && m.userType !== 'system' && m.userType !== 'compaction' && m.userType !== 'event';
+  return m.role === 'user' && m.userType !== 'system' && m.userType !== 'compaction' && m.userType !== 'event' && m.userType !== 'harness';
 }
 
 // QUIET_REPLY is the resident assistant's whole answer when a heartbeat or
@@ -658,7 +659,7 @@ export function historyItems(messages, cwd = '') {
       } else if (part.kind === 'elicitation') {
         try {
           const e = JSON.parse(part.text);
-          out.push({ id, kind: 'elicitation', request: e, status: e.action ? 'answered' : 'withdrawn', action: e.action || '' });
+          out.push({ id, kind: 'elicitation', request: e, status: e.action ? 'answered' : 'withdrawn', action: e.action || '', by: e.resolvedBy || '' });
         } catch { /* unreadable record */ }
       }
       else if (part.kind === 'tool_call') {
@@ -1116,6 +1117,7 @@ const ROOM_VERBS = {
   sidekick: 'Handed to',
   sidekick_wait: 'Waited for',
   sidekick_stop: 'Stopped',
+  sidekick_answer: 'Answered',
 };
 
 // shortHandle is a room id said short: its last six characters, marked as a

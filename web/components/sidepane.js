@@ -1,15 +1,19 @@
 // A thread's side pane: its live browser, a file view of the folders the
-// thread works in, and a terminal there. Tabs stay mounted once opened so
-// a terminal keeps its session while another tab shows.
+// thread works in, a terminal there, and the source control of those
+// folders. Tabs stay mounted once opened so a terminal keeps its session
+// while another tab shows.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText, fileURL } from '../lib/api.js';
 import { state } from '../lib/store.js';
 import { Icon } from './icons.js';
-import { cx, IconButton, Select, Spinner, ErrorBlock } from './ui.js';
+import { cx, IconButton, Spinner, ErrorBlock } from './ui.js';
 import { PaneSplitter } from './splitter.js';
 import { BrowserPanel } from './browser.js';
 import { TerminalPane } from './terminal.js';
 import { BoardPane } from './board.js';
+import { GitPane } from './git.js';
+import { RootPicker, rootOf } from './pickers.js';
+import { repoChoices, useGitRepos } from '../lib/git.js';
 import { openPreview } from './preview.js';
 import { setDrag } from '../lib/dnd.js';
 import { placeParams } from './references.js';
@@ -19,6 +23,7 @@ import { mediaKind } from '../lib/mdlinks.js';
 const TABS = [
   { id: 'browser', icon: 'globe', label: 'Browser' },
   { id: 'files', icon: 'folder', label: 'Files' },
+  { id: 'git', icon: 'branch', label: 'Git' },
   { id: 'board', icon: 'board', label: 'Board' },
   { id: 'terminal', icon: 'terminal', label: 'Terminal' },
 ];
@@ -56,9 +61,30 @@ export function paneProjectId(r) {
   return placeParams(r).projectId ?? r.info?.projectId ?? '';
 }
 
+// paneTabs lists the tabs this place offers: the board only inside a project,
+// and Git only when the server reports a folder git serves. Availability is
+// the server's answer — a place still loading, or one whose folders are not
+// repositories, shows no Git tab at all.
+export function paneTabs(projectId, repos) {
+  const git = repoChoices(repos?.roots).length > 0;
+  return TABS.filter((t) => (t.id !== 'board' || projectId) && (t.id !== 'git' || git));
+}
+
+// tabLabel keeps a tab's word for wide screens and its icon alone in the
+// narrow overlay, where five tabs would not fit; the button's own label stays
+// for screen readers either way.
+function TabButton({ tab, active, onClick, children }) {
+  return html`<button type="button" role="tab" aria-selected=${active} onClick=${onClick} aria-label=${tab.label} title=${tab.label}
+    class=${cx('inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-[13px]', active ? 'bg-hover text-fg' : 'text-muted hover:text-fg hover:bg-hover')}>
+    <${Icon} name=${tab.icon} size=${14} /><span class="hidden sm:inline">${tab.label}</span>
+    ${children}
+  </button>`;
+}
+
 export function PaneButtons({ pane, setPane, room: r }) {
   const pid = paneProjectId(r);
-  return html`${TABS.slice(1).filter((t) => t.id !== 'board' || pid).map((t) => html`<${IconButton} key=${t.id} icon=${t.icon} label=${t.label} active=${pane === t.id}
+  const repos = useGitRepos(placeParams(r));
+  return html`${paneTabs(pid, repos).slice(1).map((t) => html`<${IconButton} key=${t.id} icon=${t.icon} label=${t.label} active=${pane === t.id}
     aria-pressed=${pane === t.id} onClick=${() => setPane(pane === t.id ? null : t.id)} />`)}`;
 }
 
@@ -68,7 +94,9 @@ export function SidePane({ room: r, browser, pane, setPane }) {
   const place = placeParams(r);
   const scope = scopeKey(r);
   const pid = paneProjectId(r);
+  const repos = useGitRepos(place);
   const tabs = mounted.scope === scope ? mounted.tabs : {};
+  const shown = paneTabs(pid, repos);
   const roots = useRoots(r, pane === 'files' || pane === 'terminal');
   useEffect(() => { if (pane) setMounted((m) => ({ scope, tabs: { ...(m.scope === scope ? m.tabs : {}), [pane]: true } })); }, [pane, scope]);
   if (!pane) return null;
@@ -77,17 +105,16 @@ export function SidePane({ room: r, browser, pane, setPane }) {
     class="thread-sidepane fixed inset-0 z-30 flex flex-col bg-bg lg:relative lg:z-auto lg:shrink-0 lg:border-l lg:border-line">
     <${PaneSplitter} edge="right" label="Resize thread side pane" panelRef=${aside} pref="threadSidePaneWidth" />
     <div class="flex items-center gap-1 h-12 px-2 border-b border-line shrink-0" role="tablist">
-      ${TABS.filter((t) => t.id !== 'board' || pid).map((t) => html`<button key=${t.id} type="button" role="tab" aria-selected=${pane === t.id} onClick=${() => setPane(t.id)}
-        class=${cx('inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-[13px]', pane === t.id ? 'bg-hover text-fg' : 'text-muted hover:text-fg hover:bg-hover')}>
-        <${Icon} name=${t.icon} size=${14} />${t.label}
+      ${shown.map((t) => html`<${TabButton} key=${t.id} tab=${t} active=${pane === t.id} onClick=${() => setPane(t.id)}>
         ${t.id === 'browser' && browser.open && html`<span class="size-1.5 rounded-full bg-ok"></span>`}
-      </button>`)}
+      <//>`)}
       <div class="flex-1"></div>
       <${IconButton} icon="x" label="Close the side pane" onClick=${() => setPane(null)} />
     </div>
     ${pane === 'browser' && html`<${BrowserPanel} room=${r} browser=${browser} />`}
     ${(tabs.files || pane === 'files') && html`<div key=${'files' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'files' ? 'flex' : 'hidden')}><${FilesPane} room=${r} place=${place} roots=${roots} /></div>`}
-    ${(tabs.board || pane === 'board') && html`<div key=${'board' + pid} class=${cx('flex-1 min-h-0 flex-col', pane === 'board' ? 'flex' : 'hidden')}><${BoardPane} room=${r} projectId=${pid} /></div>`}
+    ${(tabs.git || pane === 'git') && html`<div key=${'git' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'git' ? 'flex' : 'hidden')}><${GitPane} place=${place} /></div>`}
+    ${(tabs.board || pane === 'board') && html`<div key=${'board' + pid} class=${cx('flex-1 min-h-0 flex-col', pane === 'board' ? 'flex' : 'hidden')}><${BoardPane} room=${r} projectId=${pid} open=${r.boardOpen} /></div>`}
     ${(tabs.terminal || pane === 'terminal') && html`<div key=${'terminal' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'terminal' ? 'flex' : 'hidden')}><${TerminalPane} room=${r} place=${place} roots=${roots} active=${pane === 'terminal'} /></div>`}
   </aside>`;
 }
@@ -97,9 +124,6 @@ const attachable = (r, f) => !r.id && (ATTACHES[studioKind(r)] || []).includes(m
 
 const fmtSize = (n) => (n < 1024 ? n + ' B' : n < 1 << 20 ? (n / 1024).toFixed(1) + ' KB' : (n / (1 << 20)).toFixed(1) + ' MB');
 
-// rootOf is the thread folder a path sits in, or '' when none of them holds it.
-const rootOf = (list, path) => list.find((x) => path === x || path.startsWith(x + '/')) || '';
-
 // A Files row drags the selection a "/" pick would write: the path relative to
 // the folder it sits in, which referenceLabel makes ./path. Outside every folder
 // the thread works in, the absolute path is the only name the row has.
@@ -107,20 +131,6 @@ const fileCandidate = (roots, kind, f) => {
   const root = rootOf(roots.list || [], f.path);
   return { kind, id: f.path, name: f.name, detail: root ? f.path.slice(root.length + 1) : f.path };
 };
-
-// RootPicker shows the folder in use and switches between the thread's
-// folders when it has more than one.
-export function RootPicker({ roots, path, onPick }) {
-  const list = roots.list || [];
-  if (list.length < 2) return html`<span class="flex items-center gap-1.5 min-w-0 text-[12px] text-muted" title=${path}><${Icon} name="folder" size=${13} class="shrink-0" /><bdi class="truncate">${path}</bdi></span>`;
-  const root = rootOf(list, path);
-  return html`<span class="flex items-center gap-1.5 min-w-0 text-[12px] text-muted">
-    <${Icon} name="folder" size=${13} class="shrink-0" />
-    <${Select} dense label="Folder" class="w-40" value=${root} onChange=${onPick}
-      options=${[...(!root ? [{ value: '', text: 'Other folder' }] : []), ...list.map((x) => ({ value: x, text: x.split('/').pop() || x }))]} />
-    ${path !== root && html`<bdi class="truncate" title=${path}>${root ? path.slice(root.length) : path}</bdi>`}
-  </span>`;
-}
 
 function FilesPane({ room: r, place, roots }) {
   const [path, setPath] = useState('');

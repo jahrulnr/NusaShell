@@ -16,7 +16,10 @@ import (
 // conversation without parsing its message history — conversation lists,
 // pagination headers, and inspection UIs consume it.
 type ConversationInfo struct {
-	ID         string
+	ID string
+	// Generation is the room incarnation's identity; empty only on a
+	// projection of a record written before the field existed.
+	Generation string
 	Title      string
 	ProviderID string
 	ModelID    string
@@ -86,6 +89,13 @@ type ConversationInfo struct {
 	Terminal string
 	// Failure is the public outcome behind a failed terminal; nil otherwise.
 	Failure *valueobject.TurnFailure
+	// Interruption is the outcome behind an interrupted terminal; nil
+	// otherwise. For a stored running it is the restart synthesis — the
+	// word means a live turn or one the process died under, and only the
+	// caller's liveness check tells them apart.
+	Interruption *valueobject.TurnInterruption
+	// AutoContinue is the room's resume pick; inherit when unset.
+	AutoContinue enum.AutoContinue
 }
 
 // Kind is the room's runtime. A projection that already carries one wins,
@@ -346,6 +356,12 @@ type Conversation interface {
 
 	// Info returns the lightweight projection for one conversation.
 	Info(ctx context.Context, convID string) (ConversationInfo, error)
+
+	// RoomGeneration returns the room incarnation's identity — the value
+	// every durable input record is scoped to (ADR-0006). A room whose
+	// record predates the field gets one minted and persisted on first
+	// ask; the answer is stable for the life of the room directory.
+	RoomGeneration(ctx context.Context, convID string) (string, error)
 
 	// Sidekick returns the sidekick room stored for leadID, or false when
 	// its first handoff has not opened one. The lookup is indexed; it must

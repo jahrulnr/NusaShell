@@ -1,9 +1,11 @@
 package job
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
@@ -318,6 +320,12 @@ func (d Deps) rescueSteers(convID string, box *SteeringInput, origin valueobject
 			// hook (the CLI's) has no queue to hand it to.
 			if d.NextTurn == nil {
 				continue
+			}
+			if e.input.InputID != "" && d.Inputs != nil {
+				// This turn's acceptance is withdrawn; the next turn
+				// accepts the same words as a new record, so the durable
+				// queue never holds two acceptances for one input.
+				_ = d.Inputs.Recall(context.Background(), e.input.InputID, time.Now())
 			}
 			if err := d.NextTurn(convID, e.input, origin); err != nil {
 				d.rescueFailed(convID, "next turn", e.input.InputID, err)

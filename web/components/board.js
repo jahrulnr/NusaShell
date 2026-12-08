@@ -12,11 +12,15 @@ import { onBoardChanged, ticketCandidate, filterQuery, activeFilterChips, defaul
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { setDrag } from '../lib/dnd.js';
 import { openPreview } from './preview.js';
+import { MdEditor } from './mdeditor.js';
 import { Icon } from './icons.js';
 import { cx, Button, IconButton, Spinner, ErrorBlock, Popover, Select, Checkbox, Toggle, relTime } from './ui.js';
 
 const PAGE = 50;
+// MAX_FILES is what one request carries; MAX_TICKET_FILES is what a ticket's
+// description may hold in all (the server's aggregate cap).
 const MAX_FILES = 10;
+const MAX_TICKET_FILES = 20;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
@@ -54,7 +58,7 @@ function useThreads(pid) {
 
 // ---------- the pane root ----------
 
-export function BoardPane({ projectId }) {
+export function BoardPane({ projectId, open }) {
   useStore();
   const [view, setView] = useState({ name: 'list' });
   const [filters, setFilters] = useState(defaultFilters);
@@ -103,6 +107,10 @@ export function BoardPane({ projectId }) {
 
   const openTicket = (ref) => { detailRef.current = String(ref).replace(/^#/, ''); setView({ name: 'ticket', ref: detailRef.current }); };
   const back = () => setView({ name: 'list' });
+
+  // A "#N" link in a message asks the pane to open that ticket — each new
+  // open stamp opens it again, even the same ref twice.
+  useEffect(() => { if (open?.ref != null && open?.at) openTicket(open.ref); }, [open?.at]);
 
   // The initial list load and every filter change. The search input debounces
   // itself; other filter writes land at once.
@@ -597,7 +605,7 @@ function TicketBody({ detail, projectId, threads, reloadQuiet, mutateDetail, rel
         <${TitleLine} t=${t} readonly=${readonly} patch=${patch} editing=${editingTitle} setEditing=${setEditingTitle} />
         <${FieldsGrid} t=${t} readonly=${readonly} patch=${patch} threads=${threads} />
         <${MetaLine} t=${t} detail=${detail} threads=${threads} />
-        <${Description} t=${t} readonly=${readonly} patch=${patch} />
+        <${Description} t=${t} projectId=${projectId} readonly=${readonly} patch=${patch} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />
         <${Timeline} detail=${detail} projectId=${projectId} t=${t} threads=${threads} />
       </div>
     </div>
@@ -699,34 +707,129 @@ function MetaLine({ t, detail, threads }) {
   </div>`;
 }
 
-function Description({ t, readonly, patch }) {
+// Description is the ticket's markdown body and its own attachments. Files
+// attach to the ticket the moment they are picked — while reading or while
+// editing — so a draft never holds bytes the server has not taken.
+function Description({ t, projectId, readonly, patch, reloadQuiet, reloadList }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const picker = useRef();
+  const files = t.files || [];
   const save = () => {
     setEditing(false);
     if (draft !== (t.body || '')) patch({ body: draft });
   };
+  const attach = async (list) => {
+    const picked = [...list];
+    if (!picked.length || readonly) return;
+    if (files.length + picked.length > MAX_TICKET_FILES) {
+      toast(`A ticket holds at most ${MAX_TICKET_FILES} files. Put more in a comment.`, 'error');
+      return;
+    }
+    const big = picked.find((f) => f.size > MAX_FILE_BYTES);
+    if (big) { toast(`${big.name} is over 25 MB.`, 'error'); return; }
+    setUploading(true);
+    try {
+      for (let i = 0; i < picked.length; i += MAX_FILES) {
+        const form = new FormData();
+        for (const f of picked.slice(i, i + MAX_FILES)) form.append('files', f, f.name);
+        await api.attachTicketFiles(projectId, t.number, form);
+      }
+    } catch (e) {
+      toast('Could not attach: ' + errorText(e), 'error');
+    }
+    setUploading(false);
+    reloadQuiet();
+    reloadList();
+  };
+  const detach = async (f) => {
+    const yes = await askConfirm({ title: `Remove ${f.name}?`, body: 'The file is deleted from this ticket.', confirm: 'Remove', danger: true });
+    if (!yes) return;
+    try {
+      await api.detachTicketFile(projectId, t.number, f.id);
+      reloadQuiet();
+      reloadList();
+    } catch (e) {
+      toast('Could not remove: ' + errorText(e), 'error');
+    }
+  };
+  const attachments = files.length > 0 || uploading
+    ? html`<div class="flex flex-wrap items-center gap-1.5">
+        <${FileChips} files=${files} projectId=${projectId} t=${t} onRemove=${readonly ? null : detach} />
+        ${uploading && html`<span class="inline-flex items-center gap-1.5 h-8 px-2 text-[12px] text-faint"><${Spinner} size=${12} /> Uploading…</span>`}
+      </div>`
+    : null;
+
   if (editing && !readonly) {
     return html`<div class="flex flex-col gap-1.5">
-      <textarea class="w-full min-h-32 rounded-lg bg-raised border border-line px-2.5 py-2 text-[13px] outline-none focus:border-accent resize-y"
-        value=${draft} autofocus aria-label="Description" onInput=${(e) => setDraft(e.target.value)}
-        onKeyDown=${(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) save(); if (e.key === 'Escape') setEditing(false); e.stopPropagation(); }} />
+      <${MdEditor} value=${draft} onInput=${setDraft} onSubmit=${save} onCancel=${() => setEditing(false)} onFiles=${attach}
+        autofocus placeholder="What is the work? Use the toolbar, or write markdown." footer=${attachments} />
       <div class="flex gap-1.5 justify-end">
         <${Button} class="h-7 text-[12px]" onClick=${() => setEditing(false)}>Cancel<//>
         <${Button} kind="primary" class="h-7 text-[12px]" onClick=${save}>Save<//>
       </div>
     </div>`;
   }
-  return html`<div>
-    <div class="flex items-center gap-2 mb-1">
+  return html`<div class="flex flex-col gap-1.5"
+    onDragOver=${(e) => { if (!readonly) e.preventDefault(); }}
+    onDrop=${(e) => { if (!readonly && e.dataTransfer?.files?.length) { e.preventDefault(); attach(e.dataTransfer.files); } }}>
+    <div class="flex items-center gap-2">
       <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Description</span>
       ${!readonly && html`<button type="button" class="text-[11px] text-faint hover:text-fg inline-flex items-center gap-0.5"
-        onClick=${() => { setDraft(t.body || ''); setEditing(true); }}><${Icon} name="pencil" size=${11} /> Edit</button>`}
+        onClick=${() => { setDraft(t.body || ''); setEditing(true); }}><${Icon} name="pencil" size=${11} /> Edit</button>
+        <button type="button" class="text-[11px] text-faint hover:text-fg inline-flex items-center gap-0.5" disabled=${uploading}
+          onClick=${() => picker.current?.click()}><${Icon} name="paperclip" size=${11} /> Attach</button>
+        <input ref=${picker} type="file" multiple class="hidden" aria-hidden="true" tabindex="-1"
+          onChange=${(e) => { if (e.target.files?.length) attach(e.target.files); e.target.value = ''; }} />`}
     </div>
     ${(t.body || '').trim()
       ? html`<${Markdown} text=${t.body} class="text-[13px]" />`
-      : html`<button type="button" class="text-[13px] text-faint hover:text-muted" disabled=${readonly}
+      : html`<button type="button" class="text-[13px] text-faint hover:text-muted text-left" disabled=${readonly}
           onClick=${() => { setDraft(''); setEditing(true); }}>No description. Add one.</button>`}
+    ${attachments}
+  </div>`;
+}
+
+// FileChips renders stored attachments — a description's or a comment's:
+// images as thumbnails that open the preview, everything else as a download
+// chip. onRemove, when given, puts a remove control on each.
+function FileChips({ files, projectId, t, onRemove }) {
+  return html`<div class="flex flex-wrap gap-1.5">
+    ${files.map((f) => {
+      const url = api.ticketFileURL(projectId, t.number, f.id);
+      const remove = onRemove && html`<button type="button" aria-label=${'Remove ' + f.name} title="Remove"
+        class="absolute -top-1.5 -right-1.5 size-5 grid place-items-center rounded-full bg-panel border border-line text-muted hover:text-bad hidden group-hover:grid group-focus-within:grid"
+        onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onRemove(f); }}><${Icon} name="x" size=${10} /></button>`;
+      if (f.mediaType?.startsWith('image/')) {
+        return html`<span key=${f.id} class="relative group shrink-0">
+          <button type="button" class="size-20 rounded-lg overflow-hidden border border-line hover:border-accent bg-hover block"
+            title=${f.name} onClick=${() => openPreview(url, f.name)}>
+            <img src=${url} alt=${f.name} class="size-full object-cover" loading="lazy" />
+          </button>${remove}
+        </span>`;
+      }
+      return html`<span key=${f.id} class="relative group max-w-full">
+        <a href=${url} download=${f.name}
+          class="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-line bg-panel hover:border-accent text-[12px] max-w-full" title=${f.name}>
+          <${Icon} name=${fileIcon(f.mediaType)} size=${13} class="text-muted shrink-0" />
+          <span class="truncate max-w-32">${f.name}</span>
+          <span class="text-faint shrink-0">${fmtSize(f.size)}</span>
+        </a>${remove}
+      </span>`;
+    })}
+  </div>`;
+}
+
+// PendingFiles lists files picked but not yet sent, each removable.
+function PendingFiles({ files, onRemove }) {
+  return html`<div class="flex flex-wrap gap-1">
+    ${files.map((f, i) => html`<span key=${i} class="inline-flex items-center gap-1 h-6 pl-2 pr-0.5 rounded-full bg-hover text-[11.5px] text-muted max-w-full">
+      <${Icon} name="paperclip" size=${11} class="shrink-0" /><span class="truncate max-w-28">${f.name}</span>
+      <span class="text-faint shrink-0">${fmtSize(f.size)}</span>
+      <button type="button" class="hover:text-fg p-0.5" aria-label=${'Remove ' + f.name} onClick=${() => onRemove(i)}>
+        <${Icon} name="x" size=${11} /></button>
+    </span>`)}
   </div>`;
 }
 
@@ -752,6 +855,8 @@ const ACTIVITY_TEXT = {
   blocked: (a) => (a.field === 'blockedReason' && a.to ? `edited the blocked reason` : (a.to === 'true' || a.to === true ? 'marked it blocked' : 'cleared the block')),
   archived: (a) => (a.to === 'true' || a.to === true ? 'archived the ticket' : 'restored the ticket'),
   edited: (a) => (a.field === 'body' ? 'edited the description' : 'edited the ticket'),
+  attached: (a) => `attached ${a.to}`,
+  detached: (a) => `removed the attachment ${a.from}`,
 };
 
 function activityText(a) {
@@ -809,23 +914,7 @@ function CommentItem({ c, projectId, t, threads }) {
     </div>
     <div class="px-2.5 py-2 flex flex-col gap-2">
       ${(c.body || '').trim() && html`<${Markdown} text=${c.body} class="text-[13px]" />`}
-      ${(c.files || []).length > 0 && html`<div class="flex flex-wrap gap-1.5">
-        ${c.files.map((f) => {
-          const url = api.ticketFileURL(projectId, t.number, f.id);
-          if (f.mediaType?.startsWith('image/')) {
-            return html`<button key=${f.id} type="button" class="size-20 rounded-lg overflow-hidden border border-line hover:border-accent shrink-0 bg-hover"
-              title=${f.name} onClick=${() => openPreview(url, f.name)}>
-              <img src=${url} alt=${f.name} class="size-full object-cover" loading="lazy" />
-            </button>`;
-          }
-          return html`<a key=${f.id} href=${url} download=${f.name}
-            class="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-line bg-panel hover:border-accent text-[12px] max-w-full" title=${f.name}>
-            <${Icon} name=${fileIcon(f.mediaType)} size=${13} class="text-muted shrink-0" />
-            <span class="truncate max-w-32">${f.name}</span>
-            <span class="text-faint shrink-0">${fmtSize(f.size)}</span>
-          </a>`;
-        })}
-      </div>`}
+      ${(c.files || []).length > 0 && html`<${FileChips} files=${c.files} projectId=${projectId} t=${t} />`}
     </div>
   </div>`;
 }
@@ -898,14 +987,7 @@ function Composer({ projectId, t, reloadQuiet, reloadList }) {
   return html`<div ref=${root} class="shrink-0 border-t border-line bg-panel px-2.5 py-2"
     onDragOver=${(e) => { e.preventDefault(); }}
     onDrop=${(e) => { e.preventDefault(); if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files); }}>
-    ${files.length > 0 && html`<div class="flex flex-wrap gap-1 mb-1.5">
-      ${files.map((f, i) => html`<span key=${i} class="inline-flex items-center gap-1 h-6 pl-2 pr-0.5 rounded-full bg-hover text-[11.5px] text-muted max-w-full">
-        <${Icon} name="paperclip" size=${11} class="shrink-0" /><span class="truncate max-w-28">${f.name}</span>
-        <span class="text-faint shrink-0">${fmtSize(f.size)}</span>
-        <button type="button" class="hover:text-fg p-0.5" aria-label=${'Remove ' + f.name} onClick=${() => setFiles(files.filter((_, j) => j !== i))}>
-          <${Icon} name="x" size=${11} /></button>
-      </span>`)}
-    </div>`}
+    ${files.length > 0 && html`<div class="mb-1.5"><${PendingFiles} files=${files} onRemove=${(i) => setFiles(files.filter((_, j) => j !== i))} /></div>`}
     ${error && html`<div class="text-[12px] text-bad mb-1">${error}</div>`}
     <div class="flex items-end gap-1.5">
       <${IconButton} icon="paperclip" size=${15} label="Attach files" class="size-8 shrink-0" disabled=${busy}
@@ -936,8 +1018,22 @@ function NewTicket({ projectId, threads, onCancel, onCreated }) {
   const [assignee, setAssignee] = useState('');
   const [labels, setLabels] = useState([]);
   const [body, setBody] = useState('');
+  const [files, setFiles] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  // Picked files wait here and go up with the ticket in one call; a create
+  // carries one request's worth, and more can be attached once it exists.
+  const addFiles = (list) => {
+    setError('');
+    const next = [...files];
+    for (const f of list) {
+      if (next.length >= MAX_FILES) { setError(`At most ${MAX_FILES} files on create. Attach more once the ticket exists.`); break; }
+      if (f.size > MAX_FILE_BYTES) { setError(`${f.name} is over 25 MB.`); continue; }
+      next.push(f);
+    }
+    setFiles(next);
+  };
 
   const create = async () => {
     if (!title.trim() || busy) return;
@@ -947,7 +1043,13 @@ function NewTicket({ projectId, threads, onCancel, onCreated }) {
       const doc = { title: title.trim(), kind, priority, status, labels };
       if (body.trim()) doc.body = body;
       if (assignee) doc.assignee = assignee;
-      const t = await api.createTicket(projectId, doc);
+      let payload = doc;
+      if (files.length) {
+        payload = new FormData();
+        payload.set('ticket', JSON.stringify(doc));
+        for (const f of files) payload.append('files', f, f.name);
+      }
+      const t = await api.createTicket(projectId, payload);
       toast(`${t.ref} created`, 'success');
       onCreated(t);
     } catch (e) {
@@ -989,10 +1091,12 @@ function NewTicket({ projectId, threads, onCancel, onCreated }) {
         ${field('Assignee', html`<${Select} dense label="Assignee" value=${assignee} options=${assigneeOptions} onChange=${setAssignee} />`)}
       </div>
       <${LabelsEditor} labels=${labels} readonly=${false} onSave=${setLabels} />
-      ${field('Description', html`<textarea rows=${5} value=${body}
-        class="w-full rounded-lg bg-raised border border-line px-2.5 py-2 text-[13px] outline-none focus:border-accent resize-y"
-        placeholder="What is the work? Markdown works." aria-label="Description"
-        onInput=${(e) => setBody(e.target.value)} />`)}
+      <div class="flex flex-col gap-1 min-w-0">
+        <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Description</span>
+        <${MdEditor} value=${body} onInput=${setBody} onSubmit=${create} onFiles=${addFiles} rows=${7} disabled=${busy}
+          placeholder="What is the work? Use the toolbar, or write markdown."
+          footer=${files.length > 0 ? html`<${PendingFiles} files=${files} onRemove=${(i) => setFiles(files.filter((_, j) => j !== i))} />` : null} />
+      </div>
       ${error && html`<div class="text-[12.5px] text-bad">${error}</div>`}
     </div>
     <div class="shrink-0 border-t border-line px-3 py-2 flex justify-end gap-1.5">

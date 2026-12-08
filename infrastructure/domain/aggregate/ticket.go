@@ -32,6 +32,9 @@ const (
 	MaxTicketLabels = 10
 	// MaxTicketLabel bounds one label in runes.
 	MaxTicketLabel = 32
+	// MaxTicketFiles bounds the attachments a ticket's description carries;
+	// evidence beyond that belongs in comments.
+	MaxTicketFiles = 20
 )
 
 // Ticket is one board ticket in a project. The number is the human reference
@@ -48,6 +51,7 @@ type Ticket struct {
 	labels        []string
 	assignee      valueobject.BoardActor // zero = unassigned
 	reporter      valueobject.BoardActor
+	files         []entity.TicketFile
 	blocked       bool
 	blockedReason string
 	ownerUnread   bool
@@ -301,6 +305,54 @@ func (t *Ticket) NoteComment(by valueobject.BoardActor, now time.Time) entity.Ti
 	return entity.TicketActivity{TicketID: t.id, Actor: by, Kind: enum.TicketActivityCommented, At: now}
 }
 
+// Attach adds stored files to the ticket's description, in order. It is one
+// activity naming every file, and like any edit it is refused on an archived
+// ticket and unread for the owner when another thread made it.
+func (t *Ticket) Attach(files []entity.TicketFile, by valueobject.BoardActor, now time.Time) (entity.TicketActivity, error) {
+	if t.Archived() {
+		return entity.TicketActivity{}, fmt.Errorf("%w: restore the ticket before changing it", ErrTicketArchived)
+	}
+	if len(files) == 0 {
+		return entity.TicketActivity{}, fmt.Errorf("%w: attach at least one file", ErrTicketInvalid)
+	}
+	if len(t.files)+len(files) > MaxTicketFiles {
+		return entity.TicketActivity{}, fmt.Errorf("%w: a ticket carries at most %d files; put more evidence in a comment", ErrTicketInvalid, MaxTicketFiles)
+	}
+	if err := entity.ValidTicketFiles(files); err != nil {
+		return entity.TicketActivity{}, fmt.Errorf("%w: %w", ErrTicketInvalid, err)
+	}
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = f.Name
+	}
+	t.files = append(slices.Clone(t.files), files...)
+	t.updatedAt = now
+	if !by.IsOwner() {
+		t.ownerUnread = true
+	}
+	return entity.TicketActivity{TicketID: t.id, Actor: by, Kind: enum.TicketActivityAttached, Field: "files", To: strings.Join(names, ", "), At: now}, nil
+}
+
+// Detach removes one file from the ticket's description and answers the
+// removed record, so the caller can drop its stored bytes once the change
+// commits. Comment files are not the ticket's and are never detached here.
+func (t *Ticket) Detach(fileID string, by valueobject.BoardActor, now time.Time) (entity.TicketFile, entity.TicketActivity, error) {
+	if t.Archived() {
+		return entity.TicketFile{}, entity.TicketActivity{}, fmt.Errorf("%w: restore the ticket before changing it", ErrTicketArchived)
+	}
+	i := slices.IndexFunc(t.files, func(f entity.TicketFile) bool { return f.ID == fileID })
+	if i < 0 {
+		return entity.TicketFile{}, entity.TicketActivity{}, fmt.Errorf("%w: file %s is not attached to %s", ErrTicketNotFound, fileID, t.Ref())
+	}
+	removed := t.files[i]
+	t.files = slices.Delete(slices.Clone(t.files), i, i+1)
+	t.updatedAt = now
+	if !by.IsOwner() {
+		t.ownerUnread = true
+	}
+	return removed, entity.TicketActivity{TicketID: t.id, Actor: by, Kind: enum.TicketActivityDetached, Field: "files", From: removed.Name, At: now}, nil
+}
+
 // MarkSeenByOwner clears the owner-unread mark. It is not a ticket edit and
 // does not touch updatedAt.
 func (t *Ticket) MarkSeenByOwner() { t.ownerUnread = false }
@@ -310,8 +362,8 @@ func (t *Ticket) SetNumber(number int) { t.number = number }
 
 // SetStored hydrates the persisted state after NewTicket rebuilt identity,
 // content, and reporter.
-func (t *Ticket) SetStored(status enum.TicketStatus, labels []string, assignee valueobject.BoardActor, blocked bool, blockedReason string, ownerUnread bool, archivedAt, createdAt, updatedAt time.Time) {
-	t.status, t.labels, t.assignee = status, labels, assignee
+func (t *Ticket) SetStored(status enum.TicketStatus, labels []string, files []entity.TicketFile, assignee valueobject.BoardActor, blocked bool, blockedReason string, ownerUnread bool, archivedAt, createdAt, updatedAt time.Time) {
+	t.status, t.labels, t.files, t.assignee = status, labels, files, assignee
 	t.blocked, t.blockedReason, t.ownerUnread = blocked, blockedReason, ownerUnread
 	t.archivedAt, t.createdAt, t.updatedAt = archivedAt, createdAt, updatedAt
 }
@@ -346,6 +398,7 @@ func (t Ticket) Priority() enum.TicketPriority    { return t.priority }
 func (t Ticket) Labels() []string                 { return t.labels }
 func (t Ticket) Assignee() valueobject.BoardActor { return t.assignee }
 func (t Ticket) Reporter() valueobject.BoardActor { return t.reporter }
+func (t Ticket) Files() []entity.TicketFile       { return t.files }
 func (t Ticket) Blocked() bool                    { return t.blocked }
 func (t Ticket) BlockedReason() string            { return t.blockedReason }
 func (t Ticket) OwnerUnread() bool                { return t.ownerUnread }

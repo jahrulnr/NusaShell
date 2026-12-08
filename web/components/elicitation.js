@@ -107,7 +107,7 @@ export function ElicitationCard({ room, seg }) {
       <div class="flex-1 min-w-0">
         <div class="font-medium break-words">${r.message || (isURL ? 'The agent asks you to open a page' : drawn ? 'The agent needs some input' : 'The agent asked for input this panel cannot draw')}</div>
         ${!pending && html`<div class="text-muted mt-1">
-          ${seg.status === 'answered' ? OUTCOME[seg.action] || seg.action : 'Withdrawn — the turn ended before an answer.'}
+          ${seg.status === 'answered' ? `${OUTCOME[seg.action] || seg.action}${seg.by === 'lead' ? ' by the lead' : ''}` : 'Withdrawn — the turn ended before an answer.'}
         </div>`}
       </div>
     </div>

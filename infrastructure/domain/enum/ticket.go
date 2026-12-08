@@ -91,6 +91,8 @@ const (
 	TicketActivityArchived   TicketActivityKind = "archived"
 	TicketActivityRestored   TicketActivityKind = "restored"
 	TicketActivityCommented  TicketActivityKind = "commented"
+	TicketActivityAttached   TicketActivityKind = "attached"
+	TicketActivityDetached   TicketActivityKind = "detached"
 )
 
 func (k TicketActivityKind) String() string { return string(k) }
@@ -99,7 +101,8 @@ func ParseTicketActivityKind(v string) (TicketActivityKind, bool) {
 	switch k := TicketActivityKind(v); k {
 	case TicketActivityCreated, TicketActivityEdited, TicketActivityStatus, TicketActivityPriority,
 		TicketActivityTicketKind, TicketActivityLabels, TicketActivityAssigned, TicketActivityBlocked,
-		TicketActivityArchived, TicketActivityRestored, TicketActivityCommented:
+		TicketActivityArchived, TicketActivityRestored, TicketActivityCommented, TicketActivityAttached,
+		TicketActivityDetached:
 		return k, true
 	}
 	return "", false

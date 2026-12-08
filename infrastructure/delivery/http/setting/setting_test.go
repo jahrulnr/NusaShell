@@ -370,3 +370,42 @@ func TestSkillsImprovementLeafIsWritableAndValidated(t *testing.T) {
 		t.Fatalf("the refused mode rewrote the setting: %s", got)
 	}
 }
+
+// The auto-continue default is an ordinary boolean leaf: readable with the
+// rest of the conversation settings and writable as a JSON boolean, with a
+// string refused like every other typed leaf.
+func TestAutoContinueLeafRoundTrips(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	rec := do(r, "GET", "/api/settings")
+	if rec.Code != 200 {
+		t.Fatalf("GET = %d: %s", rec.Code, rec.Body.String())
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	conv, _ := doc["conversation"].(map[string]any)
+	if conv["auto_continue"] != false {
+		t.Fatalf("GET conversation.auto_continue = %v, want the off default", conv["auto_continue"])
+	}
+
+	rec = doBody(t, r, "PATCH", "/api/settings", `{"values":{"conversation.auto_continue":true}}`)
+	if rec.Code != 200 {
+		t.Fatalf("PATCH = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = do(r, "GET", "/api/settings")
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if conv, _ = doc["conversation"].(map[string]any); conv["auto_continue"] != true {
+		t.Fatalf("auto_continue after PATCH = %v", conv["auto_continue"])
+	}
+
+	rec = doBody(t, r, "PATCH", "/api/settings", `{"values":{"conversation.auto_continue":"yes"}}`)
+	if rec.Code != 400 {
+		t.Fatalf("string for a boolean leaf = %d, want 400", rec.Code)
+	}
+}

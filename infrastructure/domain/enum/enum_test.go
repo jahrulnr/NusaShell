@@ -29,14 +29,24 @@ func TestParseRoundtrips(t *testing.T) {
 			t.Fatalf("ToolPermission %q roundtrip failed", v)
 		}
 	}
-	for _, v := range []TurnOriginKind{TurnOriginWeb, TurnOriginChannel, TurnOriginAutomation, TurnOriginConversation} {
+	for _, v := range []TurnOriginKind{TurnOriginWeb, TurnOriginChannel, TurnOriginAutomation, TurnOriginConversation, TurnOriginContinue} {
 		if got, f := ParseTurnOriginKind(v.String()); !f || got != v {
 			t.Fatalf("TurnOriginKind %q roundtrip failed", v)
 		}
 	}
-	for _, v := range []LLMUserType{LLMUserTypeOrigin, LLMUserTypeSystem, LLMUserTypeCompaction, LLMUserTypeRelay} {
+	for _, v := range []LLMUserType{LLMUserTypeOrigin, LLMUserTypeSystem, LLMUserTypeCompaction, LLMUserTypeRelay, LLMUserTypeEvent, LLMUserTypeHarness} {
 		if got, f := ParseLLMUserType(v.String()); !f || got != v {
 			t.Fatalf("LLMUserType %q roundtrip failed", v)
+		}
+	}
+	for _, v := range []InterruptCause{InterruptCauseRestart, InterruptCauseUser, InterruptCauseCallerGone, InterruptCauseTransient} {
+		if got, f := ParseInterruptCause(v.String()); !f || got != v {
+			t.Fatalf("InterruptCause %q roundtrip failed", v)
+		}
+	}
+	for _, v := range []AutoContinue{AutoContinueInherit, AutoContinueOn, AutoContinueOff} {
+		if got, f := ParseAutoContinue(v.String()); !f || got != v {
+			t.Fatalf("AutoContinue %q roundtrip failed", v)
 		}
 	}
 	for _, v := range []FinishReason{FinishReasonStop, FinishReasonToolCalls, FinishReasonLength, FinishReasonContentFilter, FinishReasonInterrupted} {

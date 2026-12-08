@@ -1,0 +1,1049 @@
+package appgit
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/prompt"
+)
+
+const folder = "/w/repo"
+
+// fakeGit is the host's git as a test scripts it. Each answer is set by the
+// test, and every call is recorded in order.
+type fakeGit struct {
+	calls []string
+
+	located   map[string]dservice.GitRepo
+	locateErr map[string]error
+
+	// statuses answers Status in order; the last one repeats.
+	statuses   []dservice.GitStatus
+	statusErr  error
+	statusRead int
+
+	// mutErr answers Stage, Unstage, Restore, and Delete.
+	mutErr error
+
+	stagedOut   string
+	stagedCut   bool
+	stagedErr   error
+	stagedLimit int
+
+	statsOut []dservice.GitStat
+	statsErr error
+
+	commitsOut []dservice.GitCommitText
+	commitsErr error
+
+	contents      map[dservice.GitRevision]dservice.GitFile
+	contentErr    error
+	contentLimits []int
+
+	commitOut dservice.GitCommit
+	commitErr error
+
+	netOut string
+	netErr error
+}
+
+func (f *fakeGit) record(name string, args ...string) {
+	f.calls = append(f.calls, strings.Join(append([]string{name}, args...), " "))
+}
+
+func (f *fakeGit) Locate(_ context.Context, dir string) (dservice.GitRepo, error) {
+	f.record("Locate", dir)
+	if err := f.locateErr[dir]; err != nil {
+		return dservice.GitRepo{}, err
+	}
+	repo, ok := f.located[dir]
+	if !ok {
+		return dservice.GitRepo{}, &dservice.GitUnavailable{Reason: dservice.GitNotRepo}
+	}
+	return repo, nil
+}
+
+func (f *fakeGit) Status(_ context.Context, root string) (dservice.GitStatus, error) {
+	f.record("Status", root)
+	if f.statusErr != nil {
+		return dservice.GitStatus{}, f.statusErr
+	}
+	if len(f.statuses) == 0 {
+		return dservice.GitStatus{Root: root}, nil
+	}
+	i := min(f.statusRead, len(f.statuses)-1)
+	f.statusRead++
+	return f.statuses[i], nil
+}
+
+func (f *fakeGit) Stage(_ context.Context, root string, paths []string) error {
+	f.record("Stage", append([]string{root}, paths...)...)
+	return f.mutErr
+}
+
+func (f *fakeGit) StageAll(_ context.Context, root string) error {
+	f.record("StageAll", root)
+	return f.mutErr
+}
+
+func (f *fakeGit) Unstage(_ context.Context, root string, paths []string) error {
+	f.record("Unstage", append([]string{root}, paths...)...)
+	return f.mutErr
+}
+
+func (f *fakeGit) UnstageAll(_ context.Context, root string) error {
+	f.record("UnstageAll", root)
+	return f.mutErr
+}
+
+func (f *fakeGit) Restore(_ context.Context, root string, paths []string) error {
+	f.record("Restore", append([]string{root}, paths...)...)
+	return f.mutErr
+}
+
+func (f *fakeGit) Delete(_ context.Context, root string, paths []string) error {
+	f.record("Delete", append([]string{root}, paths...)...)
+	return f.mutErr
+}
+
+func (f *fakeGit) Content(_ context.Context, root, path string, rev dservice.GitRevision, limit int) (dservice.GitFile, error) {
+	f.record("Content", root, path, string(rev))
+	f.contentLimits = append(f.contentLimits, limit)
+	if f.contentErr != nil {
+		return dservice.GitFile{}, f.contentErr
+	}
+	return f.contents[rev], nil
+}
+
+func (f *fakeGit) Staged(_ context.Context, root string, limit int) (string, bool, error) {
+	f.record("Staged", root)
+	f.stagedLimit = limit
+	return f.stagedOut, f.stagedCut, f.stagedErr
+}
+
+func (f *fakeGit) StagedStat(_ context.Context, root string) ([]dservice.GitStat, error) {
+	f.record("StagedStat", root)
+	return f.statsOut, f.statsErr
+}
+
+func (f *fakeGit) RecentCommits(_ context.Context, root string, n int) ([]dservice.GitCommitText, error) {
+	f.record("RecentCommits", root)
+	return f.commitsOut, f.commitsErr
+}
+
+func (f *fakeGit) Commit(_ context.Context, root, message string) (dservice.GitCommit, error) {
+	f.record("Commit", root, message)
+	return f.commitOut, f.commitErr
+}
+
+func (f *fakeGit) Pull(_ context.Context, root string) (string, error) {
+	f.record("Pull", root)
+	return f.netOut, f.netErr
+}
+
+func (f *fakeGit) Push(_ context.Context, root string) (string, error) {
+	f.record("Push", root)
+	return f.netOut, f.netErr
+}
+
+// fakePlaces answers the folders of the place.
+type fakePlaces struct {
+	roots []string
+	err   error
+}
+
+func (f *fakePlaces) Roots(context.Context, appconversation.Place) (drepo.Workspace, []string, error) {
+	return nil, f.roots, f.err
+}
+
+// fakeText is the utility model: one canned answer, and what it was asked.
+type fakeText struct {
+	answer, convID, system, user string
+	err                          error
+	calls                        int
+
+	window, maxOutput int
+	windowErr         error
+	windowCalls       int
+}
+
+func (f *fakeText) Utility(_ context.Context, convID, system, user string) (string, error) {
+	f.calls++
+	f.convID, f.system, f.user = convID, system, user
+	return f.answer, f.err
+}
+
+func (f *fakeText) UtilityWindow(context.Context) (int, int, error) {
+	f.windowCalls++
+	return f.window, f.maxOutput, f.windowErr
+}
+
+// rig wires the use case over the fakes. The fakes stay reachable so a test
+// can change an answer after New, which is also how settings reach the app.
+type rig struct {
+	app    *App
+	git    *fakeGit
+	places *fakePlaces
+	text   *fakeText
+}
+
+func newRig(roots ...string) *rig {
+	if len(roots) == 0 {
+		roots = []string{folder}
+	}
+	g := &fakeGit{
+		located:   map[string]dservice.GitRepo{},
+		locateErr: map[string]error{},
+		contents:  map[dservice.GitRevision]dservice.GitFile{},
+	}
+	for _, root := range roots {
+		g.located[root] = dservice.GitRepo{Root: root}
+	}
+	places := &fakePlaces{roots: roots}
+	txt := &fakeText{}
+	return &rig{app: New(Options{Git: g, Places: places, Text: txt}), git: g, places: places, text: txt}
+}
+
+var thread = appconversation.Place{ConversationID: "c_thread"}
+
+func status(changes ...dservice.GitChange) dservice.GitStatus {
+	return dservice.GitStatus{Root: folder, Branch: "main", Changes: changes}
+}
+
+// wantAppError fails unless err is an AppError with the status, and whose
+// detail contains the given words.
+func wantAppError(t *testing.T, err error, status int, detail string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("want status %d, got no error", status)
+	}
+	ae, ok := errors.AsType[apperror.IAppError](err)
+	if !ok {
+		t.Fatalf("want an AppError (status %d), got %T: %v", status, err, err)
+	}
+	if ae.StatusCode() != status {
+		t.Fatalf("status = %d, want %d (detail %q)", ae.StatusCode(), status, ae.Error())
+	}
+	if !strings.Contains(ae.Error(), detail) {
+		t.Fatalf("detail %q does not contain %q", ae.Error(), detail)
+	}
+}
+
+func wantCalls(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("calls\n got: %q\nwant: %q", got, want)
+	}
+}
+
+// called reports whether one recorded call is a call to name. A prefix match
+// would take Staged for Stage.
+func called(call, name string) bool {
+	verb, _, _ := strings.Cut(call, " ")
+	return verb == name
+}
+
+func TestRepos(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("answers each folder in order with its repository", func(t *testing.T) {
+		r := newRig("/w/a", "/w/b", "/w/c")
+		r.git.locateErr["/w/b"] = &dservice.GitUnavailable{Reason: dservice.GitNotRepo, Detail: "fatal: not a git repository"}
+		r.git.locateErr["/w/c"] = &dservice.GitUnavailable{Reason: dservice.GitMissingBinary, Detail: "executable file not found"}
+		got, err := r.app.Repos(ctx, thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []RepoView{
+			{Path: "/w/a", Available: true, RepoRoot: "/w/a"},
+			{Path: "/w/b", Reason: dservice.GitNotRepo, Detail: "fatal: not a git repository"},
+			{Path: "/w/c", Reason: dservice.GitMissingBinary, Detail: "executable file not found"},
+		}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("repos\n got: %+v\nwant: %+v", got, want)
+		}
+	})
+
+	t.Run("a locate error that is not git's own becomes reason error", func(t *testing.T) {
+		r := newRig("/w/a")
+		r.git.locateErr["/w/a"] = errors.New("boom")
+		got, err := r.app.Repos(ctx, thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Available || got[0].Reason != "error" || got[0].Detail != "boom" {
+			t.Fatalf("repos = %+v", got)
+		}
+	})
+
+	t.Run("a roots error propagates", func(t *testing.T) {
+		r := newRig()
+		sentinel := errors.New("no environment")
+		r.places.err = sentinel
+		if _, err := r.app.Repos(ctx, thread); !errors.Is(err, sentinel) {
+			t.Fatalf("err = %v, want the roots error", err)
+		}
+	})
+
+	t.Run("no folders answers an empty list", func(t *testing.T) {
+		r := newRig()
+		r.places.roots = nil
+		got, err := r.app.Repos(ctx, thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got == nil || len(got) != 0 {
+			t.Fatalf("repos = %#v, want an empty non-nil list", got)
+		}
+	})
+
+	// A request that was canceled is not a folder that is not a repository:
+	// the list fails, rather than answering every folder with the cancel.
+	t.Run("a canceled request fails the list", func(t *testing.T) {
+		r := newRig()
+		r.git.locateErr[folder] = context.Canceled
+		_, err := r.app.Repos(ctx, thread)
+		wantAppError(t, err, 408, "the request was canceled")
+	})
+}
+
+func TestRootGuard(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("a folder outside the place is 400 and nothing is run", func(t *testing.T) {
+		r := newRig()
+		_, err := r.app.Status(ctx, thread, "/etc")
+		wantAppError(t, err, 400, "that folder is not one of this place's folders")
+		wantCalls(t, r.git.calls)
+	})
+
+	t.Run("a cleaned-but-equal root is accepted under the place's spelling", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status()}
+		got, err := r.app.Status(ctx, thread, folder+"/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Root != folder || got.RepoRoot != folder {
+			t.Fatalf("root %q repo %q, want %q", got.Root, got.RepoRoot, folder)
+		}
+		wantCalls(t, r.git.calls, "Locate "+folder, "Status "+folder)
+	})
+
+	t.Run("an empty root is 400 and nothing is run", func(t *testing.T) {
+		r := newRig()
+		_, err := r.app.Status(ctx, thread, "")
+		wantAppError(t, err, 400, "that folder is not one of this place's folders")
+		wantCalls(t, r.git.calls)
+	})
+}
+
+func TestStatus(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("maps the branch, the upstream position, and every change field", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{{
+			Root: folder, Branch: "feature", Upstream: "origin/feature", Ahead: 2, Behind: 1, Truncated: true,
+			Changes: []dservice.GitChange{
+				{Path: "a.go", Index: "M", Worktree: "M"},
+				{Path: "new.txt", Untracked: true},
+				{Path: "clash.go", Conflict: true},
+				{Path: "gone.go", Index: "D"},
+				{Path: "gone.go", Untracked: true},
+			},
+		}}
+		got, err := r.app.Status(ctx, thread, folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Branch != "feature" || got.Upstream != "origin/feature" || got.Ahead != 2 || got.Behind != 1 || !got.Truncated || got.Detached {
+			t.Fatalf("status = %+v", got)
+		}
+		want := []ChangeView{
+			{Path: "a.go", Index: "M", Worktree: "M"},
+			{Path: "new.txt", Untracked: true},
+			{Path: "clash.go", Conflict: true},
+			{Path: "gone.go", Index: "D"},
+			{Path: "gone.go", Untracked: true},
+		}
+		if fmt.Sprint(got.Changes) != fmt.Sprint(want) {
+			t.Fatalf("changes\n got: %+v\nwant: %+v", got.Changes, want)
+		}
+	})
+
+	t.Run("a detached reading carries no branch", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{{Root: folder, Detached: true}}
+		got, err := r.app.Status(ctx, thread, folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got.Detached || got.Branch != "" {
+			t.Fatalf("detached %v branch %q", got.Detached, got.Branch)
+		}
+	})
+
+	t.Run("an empty reading answers an empty change list, not nil", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status()}
+		got, err := r.app.Status(ctx, thread, folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Changes == nil || len(got.Changes) != 0 {
+			t.Fatalf("changes = %#v", got.Changes)
+		}
+	})
+}
+
+// The second reading is the answer of every mutation, so the fake changes its
+// status between the two reads.
+func TestStage(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("refuses a path that is not stageable and names it, without a port call", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "a.go", Index: "M"})}
+		_, err := r.app.Stage(ctx, thread, folder, []string{"a.go"})
+		wantAppError(t, err, 409, "a.go changed since it was listed")
+		wantCalls(t, r.git.calls, "Locate "+folder, "Status "+folder)
+	})
+
+	t.Run("names the first blocking path and checks the whole batch first", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "ok.go", Untracked: true})}
+		_, err := r.app.Stage(ctx, thread, folder, []string{"ok.go", "gone.go", "also-gone.go"})
+		wantAppError(t, err, 409, "gone.go changed since it was listed")
+		if strings.Contains(err.Error(), "also-gone.go") {
+			t.Fatalf("detail names a later path: %v", err)
+		}
+		for _, call := range r.git.calls {
+			if called(call, "Stage") {
+				t.Fatalf("port was called with a refused batch: %v", r.git.calls)
+			}
+		}
+	})
+
+	t.Run("a conflicted path is stageable", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "c.go", Conflict: true}), status()}
+		if _, err := r.app.Stage(ctx, thread, folder, []string{"c.go"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("sends exactly the requested paths and answers the second reading", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{
+			status(dservice.GitChange{Path: "a.go", Worktree: "M"}, dservice.GitChange{Path: "b.go", Untracked: true}),
+			status(dservice.GitChange{Path: "a.go", Index: "M"}),
+		}
+		got, err := r.app.Stage(ctx, thread, folder, []string{"a.go", "b.go"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, r.git.calls,
+			"Locate "+folder, "Status "+folder, "Stage "+folder+" a.go b.go", "Status "+folder)
+		if fmt.Sprint(got.Changes) != fmt.Sprint([]ChangeView{{Path: "a.go", Index: "M"}}) {
+			t.Fatalf("answer is not the second reading: %+v", got.Changes)
+		}
+	})
+}
+
+func TestUnstage(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("refuses a path with no index change", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "a.go", Worktree: "M"})}
+		_, err := r.app.Unstage(ctx, thread, folder, []string{"a.go"})
+		wantAppError(t, err, 409, "a.go changed since it was listed")
+		for _, call := range r.git.calls {
+			if called(call, "Unstage") {
+				t.Fatalf("port was called: %v", r.git.calls)
+			}
+		}
+	})
+
+	t.Run("sends the paths and answers the second reading", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{
+			status(dservice.GitChange{Path: "a.go", Index: "M"}),
+			status(dservice.GitChange{Path: "a.go", Worktree: "M"}),
+		}
+		got, err := r.app.Unstage(ctx, thread, folder, []string{"a.go"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, r.git.calls, "Locate "+folder, "Status "+folder, "Unstage "+folder+" a.go", "Status "+folder)
+		if fmt.Sprint(got.Changes) != fmt.Sprint([]ChangeView{{Path: "a.go", Worktree: "M"}}) {
+			t.Fatalf("answer is not the second reading: %+v", got.Changes)
+		}
+	})
+}
+
+func TestStageAllUnstageAll(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("StageAll refuses a live conflict before the port runs", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "c.go", Conflict: true})}
+		_, err := r.app.StageAll(ctx, thread, folder)
+		wantAppError(t, err, 409, "Resolve the conflicted files first")
+		wantCalls(t, r.git.calls, "Locate "+folder, "Status "+folder)
+	})
+
+	t.Run("StageAll stages the whole index and answers the second reading", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{
+			status(dservice.GitChange{Path: "a.go", Worktree: "M"}, dservice.GitChange{Path: "b.go", Untracked: true}),
+			status(dservice.GitChange{Path: "a.go", Index: "M"}, dservice.GitChange{Path: "b.go", Index: "A"}),
+		}
+		got, err := r.app.StageAll(ctx, thread, folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, r.git.calls, "Locate "+folder, "Status "+folder, "StageAll "+folder, "Status "+folder)
+		if len(got.Changes) != 2 {
+			t.Fatalf("answer is not the second reading: %+v", got.Changes)
+		}
+	})
+
+	t.Run("UnstageAll drops the index and answers the second reading", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{
+			status(dservice.GitChange{Path: "a.go", Index: "M"}, dservice.GitChange{Path: "b.go", Index: "A"}),
+			status(dservice.GitChange{Path: "a.go", Worktree: "M"}, dservice.GitChange{Path: "b.go", Untracked: true}),
+		}
+		got, err := r.app.UnstageAll(ctx, thread, folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, r.git.calls, "Locate "+folder, "Status "+folder, "UnstageAll "+folder, "Status "+folder)
+		if len(got.Changes) != 2 {
+			t.Fatalf("answer is not the second reading: %+v", got.Changes)
+		}
+	})
+
+	t.Run("a port failure surfaces git's own words", func(t *testing.T) {
+		r := newRig()
+		r.git.mutErr = &dservice.GitError{Command: "git add", Code: 1, Message: "fatal: Unable to create"}
+		r.git.statuses = []dservice.GitStatus{status()}
+		_, err := r.app.StageAll(ctx, thread, folder)
+		wantAppError(t, err, 409, "fatal: Unable to create")
+	})
+}
+
+func TestDiscard(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("tracked discard refuses untracked and conflicted paths", func(t *testing.T) {
+		for _, change := range []dservice.GitChange{{Path: "b.go", Untracked: true}, {Path: "b.go", Conflict: true}} {
+			r := newRig()
+			r.git.statuses = []dservice.GitStatus{status(change)}
+			_, err := r.app.Discard(ctx, thread, folder, []string{"b.go"}, false)
+			wantAppError(t, err, 409, "b.go changed since it was listed")
+			for _, call := range r.git.calls {
+				if called(call, "Restore") || called(call, "Delete") {
+					t.Fatalf("port was called for %+v: %v", change, r.git.calls)
+				}
+			}
+		}
+	})
+
+	t.Run("tracked discard restores the working tree and answers the second reading", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{
+			status(dservice.GitChange{Path: "a.go", Worktree: "M"}),
+			status(),
+		}
+		got, err := r.app.Discard(ctx, thread, folder, []string{"a.go"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, r.git.calls, "Locate "+folder, "Status "+folder, "Restore "+folder+" a.go", "Status "+folder)
+		if len(got.Changes) != 0 {
+			t.Fatalf("answer is not the second reading: %+v", got.Changes)
+		}
+	})
+
+	t.Run("untracked discard refuses a tracked change", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "a.go", Worktree: "M"})}
+		_, err := r.app.Discard(ctx, thread, folder, []string{"a.go"}, true)
+		wantAppError(t, err, 409, "a.go changed since it was listed")
+	})
+
+	t.Run("untracked discard deletes the untracked path", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{
+			status(dservice.GitChange{Path: "newdir/", Untracked: true}),
+			status(),
+		}
+		if _, err := r.app.Discard(ctx, thread, folder, []string{"newdir/"}, true); err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, r.git.calls, "Locate "+folder, "Status "+folder, "Delete "+folder+" newdir/", "Status "+folder)
+	})
+}
+
+func TestDiff(t *testing.T) {
+	ctx := context.Background()
+
+	// The baseline table: which revisions the port is asked for, in order.
+	t.Run("staged diff compares HEAD with the index", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "a.go", Index: "M"})}
+		r.git.contents[dservice.GitHead] = dservice.GitFile{Text: "old\n"}
+		r.git.contents[dservice.GitIndex] = dservice.GitFile{Text: "new\n"}
+		got, err := r.app.Diff(ctx, thread, folder, "a.go", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, r.git.calls,
+			"Locate "+folder, "Status "+folder, "Content "+folder+" a.go head", "Content "+folder+" a.go index")
+		assertDiff(t, got, DiffView{Path: "a.go", Staged: true, Before: SideView{Text: "old\n"}, After: SideView{Text: "new\n"}})
+	})
+
+	t.Run("conflicted unstaged diff compares HEAD with the work tree", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "c.go", Conflict: true})}
+		r.git.contents[dservice.GitHead] = dservice.GitFile{Text: "base\n"}
+		r.git.contents[dservice.GitWorktree] = dservice.GitFile{Text: "merged\n"}
+		got, err := r.app.Diff(ctx, thread, folder, "c.go", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, r.git.calls,
+			"Locate "+folder, "Status "+folder, "Content "+folder+" c.go head", "Content "+folder+" c.go worktree")
+		assertDiff(t, got, DiffView{Path: "c.go", Before: SideView{Text: "base\n"}, After: SideView{Text: "merged\n"}})
+	})
+
+	t.Run("worktree change compares the index with the work tree", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "a.go", Index: "M", Worktree: "M"})}
+		r.git.contents[dservice.GitIndex] = dservice.GitFile{Text: "staged\n"}
+		r.git.contents[dservice.GitWorktree] = dservice.GitFile{Text: "scratch\n"}
+		got, err := r.app.Diff(ctx, thread, folder, "a.go", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, r.git.calls,
+			"Locate "+folder, "Status "+folder, "Content "+folder+" a.go index", "Content "+folder+" a.go worktree")
+		assertDiff(t, got, DiffView{Path: "a.go", Before: SideView{Text: "staged\n"}, After: SideView{Text: "scratch\n"}})
+	})
+
+	t.Run("untracked diff compares a missing index with the work tree", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "new.go", Untracked: true})}
+		r.git.contents[dservice.GitIndex] = dservice.GitFile{Missing: true}
+		r.git.contents[dservice.GitWorktree] = dservice.GitFile{Text: "package x\n"}
+		got, err := r.app.Diff(ctx, thread, folder, "new.go", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, r.git.calls,
+			"Locate "+folder, "Status "+folder, "Content "+folder+" new.go index", "Content "+folder+" new.go worktree")
+		assertDiff(t, got, DiffView{Path: "new.go", Before: SideView{Missing: true}, After: SideView{Text: "package x\n"}})
+	})
+
+	t.Run("both reads use the diff limit", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "a.go", Index: "M"})}
+		if _, err := r.app.Diff(ctx, thread, folder, "a.go", true); err != nil {
+			t.Fatal(err)
+		}
+		if fmt.Sprint(r.git.contentLimits) != fmt.Sprint([]int{diffLimit, diffLimit}) {
+			t.Fatalf("limits = %v, want %d twice", r.git.contentLimits, diffLimit)
+		}
+	})
+
+	t.Run("staged diff refuses a path with no index record", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "a.go", Worktree: "M"})}
+		_, err := r.app.Diff(ctx, thread, folder, "a.go", true)
+		wantAppError(t, err, 409, "a.go changed since it was listed")
+		wantCalls(t, r.git.calls, "Locate "+folder, "Status "+folder)
+	})
+
+	t.Run("unstaged diff refuses a path with only an index record", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "a.go", Index: "M"})}
+		_, err := r.app.Diff(ctx, thread, folder, "a.go", false)
+		wantAppError(t, err, 409, "a.go changed since it was listed")
+	})
+
+	t.Run("a blank path is 400", func(t *testing.T) {
+		r := newRig()
+		_, err := r.app.Diff(ctx, thread, folder, " ", true)
+		wantAppError(t, err, 400, "a path is required")
+		wantCalls(t, r.git.calls)
+	})
+}
+
+func assertDiff(t *testing.T, got, want DiffView) {
+	t.Helper()
+	if fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
+		t.Fatalf("diff\n got: %+v\nwant: %+v", got, want)
+	}
+}
+
+func TestCommit(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("a blank message is 400 before any port call", func(t *testing.T) {
+		r := newRig()
+		_, err := r.app.Commit(ctx, thread, folder, "  \n ")
+		wantAppError(t, err, 400, "a commit message is required")
+		wantCalls(t, r.git.calls)
+	})
+
+	// git receives the message as one argument; a longer one is refused before
+	// any port call, so no process starts for it.
+	t.Run("a message over 32 KiB is 400 before any port call", func(t *testing.T) {
+		r := newRig()
+		_, err := r.app.Commit(ctx, thread, folder, strings.Repeat("a", 200<<10))
+		wantAppError(t, err, 400, "a commit message is at most 32 KiB")
+		wantCalls(t, r.git.calls)
+	})
+
+	t.Run("a message of exactly 32 KiB still commits, and one byte more does not", func(t *testing.T) {
+		msg := strings.Repeat("a", 32<<10)
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "a.go", Index: "M"}), status()}
+		if _, err := r.app.Commit(ctx, thread, folder, msg); err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, r.git.calls, "Locate "+folder, "Status "+folder, "Commit "+folder+" "+msg, "Status "+folder)
+		over := newRig()
+		_, err := over.app.Commit(ctx, thread, folder, msg+"a")
+		wantAppError(t, err, 400, "a commit message is at most 32 KiB")
+		wantCalls(t, over.git.calls)
+	})
+
+	t.Run("nothing staged is 409 and no commit is made", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "a.go", Worktree: "M"})}
+		_, err := r.app.Commit(ctx, thread, folder, "Add the thing")
+		wantAppError(t, err, 409, "there is nothing staged to commit")
+		for _, call := range r.git.calls {
+			if called(call, "Commit") {
+				t.Fatalf("commit ran with nothing staged: %v", r.git.calls)
+			}
+		}
+	})
+
+	t.Run("git's refusal is 409 with git's message", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "a.go", Index: "M"})}
+		r.git.commitErr = &dservice.GitError{Command: "git commit", Code: 1, Message: "Aborting commit due to empty commit message."}
+		_, err := r.app.Commit(ctx, thread, folder, "x")
+		wantAppError(t, err, 409, "Aborting commit due to empty commit message.")
+	})
+
+	t.Run("success answers the hash, the subject, and a fresh reading", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "a.go", Index: "M"}), status()}
+		r.git.commitOut = dservice.GitCommit{Hash: "abc1234", Subject: "Add the thing"}
+		got, err := r.app.Commit(ctx, thread, folder, "Add the thing\n\nbody")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, r.git.calls,
+			"Locate "+folder, "Status "+folder, "Commit "+folder+" Add the thing\n\nbody", "Status "+folder)
+		if got.Hash != "abc1234" || got.Subject != "Add the thing" || len(got.Status.Changes) != 0 {
+			t.Fatalf("commit = %+v", got)
+		}
+	})
+}
+
+func TestMessage(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("nothing staged is 409 and the model is not asked", func(t *testing.T) {
+		r := newRig()
+		_, err := r.app.Message(ctx, thread, folder)
+		wantAppError(t, err, 409, "stage some changes first")
+		if r.text.calls != 0 {
+			t.Fatalf("utility model was asked %d times", r.text.calls)
+		}
+	})
+
+	t.Run("writes from the staged diff under the branch and never commits", func(t *testing.T) {
+		r := newRig()
+		r.text.window, r.text.maxOutput = 64000, 0
+		r.git.stagedOut = "diff --git a/x.go b/x.go\n+added\n"
+		r.git.statsOut = []dservice.GitStat{{Path: "x.go", Added: 1}}
+		r.git.statuses = []dservice.GitStatus{{Root: folder, Branch: "feature", Changes: nil}}
+		r.text.answer = "```text\n\"Add the thing\"\n```"
+		got, err := r.app.Message(ctx, thread, folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != "Add the thing" {
+			t.Fatalf("message = %q", got)
+		}
+		wantLimit := min(messageBudget(r.text.window, r.text.maxOutput, len(prompt.SystemPrompt("commit-message")))+(1<<20), maxDiffRead)
+		if r.git.stagedLimit != wantLimit {
+			t.Fatalf("staged limit = %d, want %d", r.git.stagedLimit, wantLimit)
+		}
+		if r.text.convID != "c_thread" {
+			t.Fatalf("convID = %q", r.text.convID)
+		}
+		if r.text.system != prompt.SystemPrompt("commit-message") || r.text.system == "" {
+			t.Fatal("the commit-message system prompt was not sent")
+		}
+		if !strings.HasPrefix(r.text.user, "Branch: feature\n\n") || !strings.Contains(r.text.user, "Staged diff:\n") || !strings.Contains(r.text.user, "+added") {
+			t.Fatalf("user text = %q", r.text.user)
+		}
+		for _, call := range r.git.calls {
+			if called(call, "Commit") || called(call, "Stage") || called(call, "Unstage") {
+				t.Fatalf("message changed the repository: %v", r.git.calls)
+			}
+		}
+	})
+
+	t.Run("a detached HEAD is named in the user text", func(t *testing.T) {
+		r := newRig()
+		r.git.stagedOut = "+x\n"
+		r.git.statuses = []dservice.GitStatus{{Root: folder, Detached: true}}
+		r.text.answer = "Fix it"
+		if _, err := r.app.Message(ctx, thread, folder); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(r.text.user, "Branch: (detached)\n\n") {
+			t.Fatalf("user text = %q", r.text.user)
+		}
+	})
+
+	t.Run("an answer over the bound is cut with the ellipsis inside it", func(t *testing.T) {
+		r := newRig()
+		r.git.stagedOut = "+x\n"
+		r.git.statuses = []dservice.GitStatus{status()}
+		r.text.answer = strings.Repeat("é", 2500)
+		got, err := r.app.Message(ctx, thread, folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := utf8.RuneCountInString(got); n != messageMaxRunes {
+			t.Fatalf("message has %d runes, want %d", n, messageMaxRunes)
+		}
+		if !strings.HasSuffix(got, "…") {
+			t.Fatalf("message %q does not end with the ellipsis", got)
+		}
+	})
+
+	t.Run("an answer that cleans to nothing is 502", func(t *testing.T) {
+		r := newRig()
+		r.git.stagedOut = "+x\n"
+		r.git.statuses = []dservice.GitStatus{status()}
+		r.text.answer = "```\n```"
+		_, err := r.app.Message(ctx, thread, folder)
+		wantAppError(t, err, 502, "the model gave no commit message")
+	})
+
+	t.Run("the utility model's own 409 passes through unchanged", func(t *testing.T) {
+		r := newRig()
+		r.git.stagedOut = "+x\n"
+		r.git.statuses = []dservice.GitStatus{status()}
+		r.text.err = apperror.New(409, "no utility model is assigned — Settings → Models", nil)
+		_, err := r.app.Message(ctx, thread, folder)
+		wantAppError(t, err, 409, "Settings → Models")
+	})
+
+	t.Run("a deadline inside the model call is 504", func(t *testing.T) {
+		r := newRig()
+		r.git.stagedOut = "+x\n"
+		r.git.statuses = []dservice.GitStatus{status()}
+		r.text.err = context.DeadlineExceeded
+		_, err := r.app.Message(ctx, thread, folder)
+		wantAppError(t, err, 504, "the utility model did not answer in time")
+	})
+
+	// A raw diff that hit the read bound tells the model files past that point
+	// are not in view; a whole one is not marked.
+	t.Run("a diff cut at the read limit says so", func(t *testing.T) {
+		r := newRig()
+		r.git.stagedOut = "diff --git a/x.go b/x.go\n+added\n"
+		r.git.stagedCut = true
+		r.git.statsOut = []dservice.GitStat{{Path: "x.go", Added: 1}}
+		r.git.statuses = []dservice.GitStatus{status()}
+		r.text.answer = "Trim the cut"
+		if _, err := r.app.Message(ctx, thread, folder); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(r.text.user, "[the staged diff is larger than") || !strings.Contains(r.text.user, "files past that point are not shown]") {
+			t.Fatalf("user text lacks the cut note: %q", r.text.user[len(r.text.user)-120:])
+		}
+	})
+
+	t.Run("a whole diff is not marked cut", func(t *testing.T) {
+		r := newRig()
+		r.git.stagedOut = "+x\n"
+		r.git.statuses = []dservice.GitStatus{status()}
+		r.text.answer = "Add x"
+		if _, err := r.app.Message(ctx, thread, folder); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(r.text.user, "files past that point are not shown") {
+			t.Fatal("a whole diff was marked cut")
+		}
+	})
+
+	t.Run("a missing utility window fails before git is read", func(t *testing.T) {
+		r := newRig()
+		r.text.windowErr = apperror.New(409, "no utility model is assigned — Settings → Models", nil)
+		_, err := r.app.Message(ctx, thread, folder)
+		wantAppError(t, err, 409, "Settings → Models")
+		if r.text.calls != 0 {
+			t.Fatal("the model was asked anyway")
+		}
+	})
+
+	t.Run("unreadable recent commits still produce a message", func(t *testing.T) {
+		r := newRig()
+		r.git.stagedOut = "diff --git a/x.go b/x.go\n+added\n"
+		r.git.statsOut = []dservice.GitStat{{Path: "x.go", Added: 1}}
+		r.git.commitsErr = errors.New("git log failed")
+		r.git.statuses = []dservice.GitStatus{status()}
+		r.text.answer = "Add x"
+		if _, err := r.app.Message(ctx, thread, folder); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(r.text.user, "Recent commits: none") {
+			t.Fatalf("user text lacks the empty commits section: %q", r.text.user)
+		}
+	})
+}
+
+func TestCleanMessage(t *testing.T) {
+	cases := map[string]string{
+		"Add the thing":                   "Add the thing",
+		"  Add the thing \n":              "Add the thing",
+		"```\nAdd the thing\n```":         "Add the thing",
+		"```text\nAdd the thing\n```":     "Add the thing",
+		"```Add the thing```":             "Add the thing",
+		"```go\nAdd it\n\nbody line\n```": "Add it\n\nbody line",
+		"\"Add the thing\"":               "Add the thing",
+		"“Add the thing”":                 "Add the thing",
+		"‘Add the thing’":                 "Add the thing",
+		"\"quoted\" in the middle":        "\"quoted\" in the middle",
+		"\"":                              "\"",
+		"":                                "",
+		"```\n```":                        "",
+	}
+	for in, want := range cases {
+		if got := cleanMessage(in); got != want {
+			t.Errorf("cleanMessage(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPullAndPush(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("pull answers its output and a fresh reading", func(t *testing.T) {
+		r := newRig()
+		r.git.statuses = []dservice.GitStatus{status(dservice.GitChange{Path: "x.go", Untracked: true})}
+		r.git.netOut = "Fast-forward\n"
+		got, err := r.app.Pull(ctx, thread, folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, r.git.calls, "Locate "+folder, "Pull "+folder, "Status "+folder)
+		if got.Output != "Fast-forward\n" || len(got.Status.Changes) != 1 {
+			t.Fatalf("op = %+v", got)
+		}
+	})
+
+	t.Run("a push refusal is 409 with git's message", func(t *testing.T) {
+		r := newRig()
+		r.git.netErr = &dservice.GitError{Command: "git push", Code: 1, Message: "! [rejected] main"}
+		_, err := r.app.Push(ctx, thread, folder)
+		wantAppError(t, err, 409, "! [rejected] main")
+	})
+}
+
+// The adapter's own failures reach the owner through one mapping. These cases
+// drive it through Status, the simplest public call that reaches the port.
+func TestGitErrorMapping(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		err    error
+		status int
+		detail string
+	}{
+		{
+			name:   "git missing",
+			err:    &dservice.GitUnavailable{Reason: dservice.GitMissingBinary, Detail: "exec: git not found"},
+			status: 409,
+			detail: "git is not installed on this machine, or not on the server's PATH\nexec: git not found",
+		},
+		{
+			name:   "folder missing with no detail",
+			err:    &dservice.GitUnavailable{Reason: dservice.GitMissingDir},
+			status: 409,
+			detail: "the folder does not exist",
+		},
+		{
+			name:   "not a repository",
+			err:    &dservice.GitUnavailable{Reason: dservice.GitNotRepo, Detail: "fatal: not a git repository"},
+			status: 409,
+			detail: "this folder is not inside a git repository\nfatal: not a git repository",
+		},
+		{
+			name:   "any other unavailable reason",
+			err:    &dservice.GitUnavailable{Reason: dservice.GitFailed},
+			status: 409,
+			detail: "git could not read this repository",
+		},
+		{
+			name:   "git's refusal carries its message",
+			err:    &dservice.GitError{Command: "git status", Code: 128, Message: "  fatal: index is locked  "},
+			status: 409,
+			detail: "fatal: index is locked",
+		},
+		{
+			name:   "a refusal with no message",
+			err:    &dservice.GitError{Command: "git status", Code: 1},
+			status: 409,
+			detail: "git refused the operation",
+		},
+		{
+			name:   "a deadline",
+			err:    context.DeadlineExceeded,
+			status: 504,
+			detail: "git did not finish in time",
+		},
+		{
+			name:   "a cancellation",
+			err:    context.Canceled,
+			status: 408,
+			detail: "the request was canceled",
+		},
+		{
+			name:   "anything else is the server's failure",
+			err:    errors.New("exec: resource temporarily unavailable"),
+			status: 500,
+			detail: "git failed",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig()
+			r.git.statusErr = c.err
+			_, err := r.app.Status(ctx, thread, folder)
+			wantAppError(t, err, c.status, c.detail)
+		})
+	}
+}

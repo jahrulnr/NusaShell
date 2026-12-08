@@ -18,6 +18,13 @@ import (
 type SendResult struct {
 	ConversationID       string
 	UserMessagePersisted bool
+	// Queued reports the acceptance stayed in the durable queue instead of
+	// running: older records waited ahead of it, or the record was held or
+	// recalled before its job could claim it. No turn ran and nothing
+	// failed — the input delivers through the drain or the owner's resume.
+	Queued bool
+	// InputID is the durable acceptance's id when one was committed.
+	InputID string
 }
 
 // Send delivers one user turn and returns the conversation id it landed
@@ -51,7 +58,7 @@ func (app *ConversationApp) Send(
 	opts appjob.SendOptions,
 	onEvent event.TurnEventHandler,
 ) (SendResult, error) {
-	if opts.Origin.Kind != enum.TurnOriginCompletion {
+	if opts.Origin.Kind != enum.TurnOriginCompletion && opts.Origin.Kind != enum.TurnOriginContinue {
 		// An owner, relay, channel, or automation turn intervenes: the wake
 		// budget fills again.
 		app.noteOwnerTurn(convID)
@@ -98,11 +105,42 @@ func (app *ConversationApp) Send(
 		OnEvent:     onEvent,
 	}
 	j.Result = res
+	// ADR-0006: the acceptance record commits before the job is posted —
+	// and long before the response that acks it. A storage failure is a
+	// refusal here, with the draft still in the caller's hands. An owner
+	// send first releases the room's failure holds — they drain in
+	// sequence and this input queues behind them (ADR-0006 §5 amended).
+	if durableInput(opts) {
+		if ownerLiveSend(opts) {
+			app.releaseFailedInputs(ctx, convID)
+		}
+		if err := app.acceptOwnerInput(ctx, convID, j); err != nil {
+			return SendResult{}, err
+		}
+	}
+	// A new acceptance never overtakes an older record: while the room
+	// generation has other open inputs, this one waits as waiting and the
+	// drain delivers it in sequence. Only an input alone in the queue may
+	// post straight to the worker.
+	// A deferred accept has no generation yet — the job commits it after
+	// Save mints the room, so there is no queue to wait behind.
+	if j.InputID != "" && !j.AcceptInput {
+		waits, err := app.inputWaits(ctx, convID, j.InputID)
+		if err != nil {
+			app.recallQueuedInput(ctx, j)
+			return SendResult{}, err
+		}
+		if waits {
+			app.notifyQueue(convID)
+			return SendResult{ConversationID: convID, Queued: true, InputID: j.InputID}, nil
+		}
+	}
 	app.post(convID, j)
-	result := SendResult{ConversationID: convID}
+	result := SendResult{ConversationID: convID, InputID: j.InputID}
 	select {
 	case err := <-res:
 		result.UserMessagePersisted = receipt.UserMessagePersisted()
+		result.Queued = j.Deferred
 		return result, err
 	case <-ctx.Done():
 		// A queued send has not appended its user line — return now so
@@ -111,11 +149,13 @@ func (app *ConversationApp) Send(
 		// wait for the job so a partial assistant reply is on disk
 		// before the terminal frame is emitted.
 		result.UserMessagePersisted = receipt.UserMessagePersisted()
+		result.Queued = j.Deferred
 		if !result.UserMessagePersisted {
 			return result, apperror.New(408, "send canceled", ctx.Err())
 		}
 		err := <-res
 		result.UserMessagePersisted = receipt.UserMessagePersisted()
+		result.Queued = j.Deferred
 		if err != nil {
 			return result, err
 		}

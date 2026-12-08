@@ -625,7 +625,23 @@ func builtinSkillsNote(dir string) string {
 		" as ordinary files with your own file tools.\n"
 }
 
-// Prompt runs one agent turn and appends its assistant message.
+// sessionLostError carries the agent's "unknown session" answer inside the
+// error chain: errors.Is finds dservice.ErrAgentSessionLost for the caller,
+// while Unwrap keeps the *acp.RPCError reachable for classifyPromptError.
+type sessionLostError struct{ cause error }
+
+func (e sessionLostError) Error() string { return e.cause.Error() }
+func (e sessionLostError) Unwrap() error { return e.cause }
+func (e sessionLostError) Is(target error) bool {
+	return target == dservice.ErrAgentSessionLost
+}
+
+// Prompt runs one agent turn and appends its assistant message. A callback
+// that runs on a non-turn goroutine may pass a value, never touch the
+// aggregate; Prompt may call Conversation methods on its caller's goroutine
+// only, and it may establish a session but not invalidate one — a session
+// the agent lost is reported through dservice.ErrAgentSessionLost and the
+// caller drops the stored handle.
 func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent event.TurnEventHandler, approve dservice.Approver) (err error) {
 	defer func() { err = classifyPromptError(err) }()
 	if in.Agent == nil || in.Conversation == nil {
@@ -866,8 +882,10 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		}
 		if acp.IsUnknownSession(err) {
 			// The agent lost the session; the next prompt opens a new one.
+			// The room's stored handle is the caller's to drop — the
+			// sentinel in the chain is how it learns the session is gone.
 			r.Release(context.WithoutCancel(ctx), in.Conversation.ID())
-			in.Conversation.SetAgentSession("")
+			return apperror.New(502, "agent turn failed", sessionLostError{err})
 		}
 		return apperror.New(502, "agent turn failed", err)
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/worker"
 )
 
 // recordsInHistory counts the messages a wake turn wrote.
@@ -41,8 +42,11 @@ func TestCompletionWakesAnIdleRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.OnCompletion("c_wake", dservice.Completion{Source: "session", ID: "4242", Status: "exited", Detail: "exit 0\nall done"})
+	// The record's line lands when the wake turn starts; the pending entry
+	// clears only after the turn saved (or its hydration rendered it). Wait
+	// for the later of the two, or the assert below races the turn.
 	waitFor(t, "the wake turn landing the record", func() bool {
-		return recordsInHistory(t, app, "c_wake") == 1
+		return recordsInHistory(t, app, "c_wake") == 1 && len(app.PendingCompletions("c_wake")) == 0
 	})
 	if got := app.PendingCompletions("c_wake"); len(got) != 0 {
 		t.Fatalf("the record stayed pending after it was read: %+v", got)
@@ -120,10 +124,15 @@ func TestOneRecordIsClaimedByOneWake(t *testing.T) {
 	if err != nil || !recorded {
 		t.Fatalf("parking the record = %v, %v", recorded, err)
 	}
+	// The room's worker is the one that went idle: whichever it is now — still
+	// mapped or already evicted — its identity is what the wake may settle for.
+	app.mu.Lock()
+	idle := app.workers["c_claim"]
+	app.mu.Unlock()
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			app.wake("c_claim", true)
+			app.wake("c_claim", idle)
 		})
 	}
 	wg.Wait()
@@ -140,6 +149,61 @@ func TestOneRecordIsClaimedByOneWake(t *testing.T) {
 		t.Fatalf("the record was read in %d wake messages, want 1", n)
 	}
 	waitIdle(t, app, "c_claim")
+}
+
+// A stale OnIdle must not spend a wake behind the worker that replaced it. Worker
+// A went idle and evicted itself; worker B was then spawned by a new post and is
+// running a job with an empty queue. A's wake, arriving late with the pending
+// record already saved, used to see B, skip its Running check because the caller
+// said "settled", and queue a Wake that only duplicated what B's hydration reads —
+// one of the room's three machine turns spent on nothing.
+func TestStaleIdleWakeDoesNotQueueBehindTheNewWorker(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "c_stale", "gw1", "m1", "hi", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, app, "c_stale")
+	// A new post replaces the room's worker; B runs the hold job, its queue empty.
+	hold := newWedgeJob()
+	app.post("c_stale", hold)
+	select {
+	case <-hold.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the replacement worker never started the job")
+	}
+	// The record lands while B works: pending, with nothing queued on B.
+	if _, err := app.depsSnapshot().Convs.SaveCompletions(ctx, "c_stale",
+		[]dservice.Completion{{Source: "session", ID: "1", Status: "exited", Detail: "exit 0"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.PendingCompletions("c_stale"); len(got) != 1 {
+		t.Fatalf("the record did not park: %+v", got)
+	}
+	// Worker A — the one that went idle — reports its wake now, after B started.
+	// A fresh worker stands in for it: the wake settles only for the worker the
+	// map still holds, and this is not it.
+	stale := worker.New(worker.Options{QueueCap: 1})
+	t.Cleanup(func() { stale.Terminate() })
+	app.wakeIfPending("c_stale", stale)
+	if depth := app.QueueDepth("c_stale"); depth != 0 {
+		t.Fatalf("the stale idle wake queued %d jobs behind the running worker, want 0", depth)
+	}
+	app.mu.Lock()
+	claimed := app.machineTurns["c_stale"]
+	app.mu.Unlock()
+	if claimed != 0 {
+		t.Fatalf("the stale idle wake claimed %d turns, want 0", claimed)
+	}
+	// The record still lands through the real path: releasing the hold lets B
+	// finish, its own OnIdle wakes on the pending record, and the turn reads it.
+	close(hold.release)
+	waitFor(t, "the record read after the room really went idle", func() bool {
+		return len(app.PendingCompletions("c_stale")) == 0
+	})
+	if n := recordsInHistory(t, app, "c_stale"); n != 1 {
+		t.Fatalf("the record was read in %d wake messages, want 1", n)
+	}
 }
 
 // The wake budget is three consecutive machine turns: the fourth completion keeps

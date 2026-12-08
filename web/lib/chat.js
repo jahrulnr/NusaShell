@@ -47,10 +47,17 @@ function blankRoom(key, id) {
   return {
     key, id,
     info: null, infoStatus: id ? 'loading' : 'ready', infoError: null,
-    sidekick: null,
+    sidekick: null, lead: null,
     messages: [], hist: { status: id ? 'loading' : 'ready', error: null, start: 0, total: 0, more: false },
     live: null, pendingOpen: null, settling: false,
-    failed: null, queue: [], steers: [],
+    failed: null, steers: [],
+    // The durable input queue (ADR-0006) is the server's, not the tab's:
+    // queueState mirrors the room record's inputs projection — the waiting
+    // count and held head — and inputItems is the detailed list GET
+    // /inputs answers for the tray. queuePosting counts this tab's
+    // in-flight queue POSTs so a second send queues behind the first
+    // instead of racing it onto turn.send.
+    queueState: null, inputItems: null, inputFlight: null, inputAgain: false, queuePosting: 0,
     // command is the native command running on this room right now (its name),
     // and catalog what the server says this room offers: the native commands
     // and its agent's own, with availability. Both follow the room, not a tab.
@@ -137,6 +144,37 @@ export const roomBusy = (r) => isBusy(r) || !!r.command;
 // field is a server that predates the declaration, and the lossless default
 // is to queue.
 export const canSteer = (live) => !!(live && !live.terminal && live.steerable === true);
+
+// inputState is the room's durable-queue projection as this tab last heard
+// it — the room record's inputs leaf or a conversation.queued frame's. The
+// browser keeps no queue of its own: this summary and the fetched list are
+// the whole of it.
+const inputState = (r) => r.queueState || { waiting: 0, held: null };
+
+// hasOpenInputs reports whether the room's durable queue holds anything —
+// a waiting record, a held one, or this tab's own queue POST still in
+// flight. It routes an ordinary send to POST /inputs instead of turn.send,
+// and it is what the composer's send control reads for its label.
+export const hasOpenInputs = (r) => {
+  const q = inputState(r);
+  return q.waiting > 0 || !!q.held || (r.queuePosting || 0) > 0;
+};
+
+// noteQueueState records the projection a room read or frame carried. It
+// answers whether render-relevant state moved — the open/closed shape or
+// the held head — so callers emit on that and not on every count tick.
+function noteQueueState(r, inputs) {
+  if (!inputs || typeof inputs !== 'object') return false;
+  const waiting = Math.max(0, Math.trunc(Number(inputs.waiting) || 0));
+  const held = inputs.held && typeof inputs.held === 'object' ? inputs.held : null;
+  const prev = r.queueState || { waiting: 0, held: null };
+  const wasOpen = prev.waiting > 0 || !!prev.held;
+  const open = waiting > 0 || !!held;
+  const heldId = held?.inputId || '';
+  const wasHeldId = prev.held?.inputId || '';
+  r.queueState = { waiting, held };
+  return open !== wasOpen || heldId !== wasHeldId;
+}
 
 // watching answers whether a room has a turn this tab can watch right now —
 // the fact every surface must read from the same source: the record's
@@ -980,16 +1018,15 @@ export async function openRoom(id) {
   loadView(r);
   // The command catalog is the room's: another room has another set.
   loadCommands(r);
-  if (r.live) { loadInfo(r); return; }
+  if (r.live) { loadInfo(r); loadInputs(r); return; }
   await Promise.all([loadInfo(r), loadHistory(r)]);
   if (r.info?.activeTurnId && !r.live) watch(r, r.info.activeTurnId, r.info.activeTurnKind, -1);
   fetchContext(r);
   loadAgentOptions(r);
-  // A queue this room was left with (a command that moved the route, a turn
-  // that ended elsewhere) waits for the owner to come back: opening the room
-  // is that moment, so it sends rather than sitting there for good. A queue
-  // the owner put on hold stays held.
-  if (!r.held && !roomBusy(r) && r.queue.length) resumeQueue(r);
+  // The durable queue needs no local resume: the drain is the server's.
+  // This read covers a room whose info was still fresh — the list may be
+  // older than the frames that moved the queue while the room was away.
+  loadInputs(r);
 }
 
 // fresh reports whether a load timestamp is still inside the TTL.
@@ -1010,7 +1047,7 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
     let raced = 0;
     do {
       r.infoAgain = false;
-      const shown = [r.info, r.infoStatus, r.infoError];
+      const shown = [r.info, r.infoStatus, r.infoError, r.queueState];
       for (let attempt = 0; ; attempt++) {
         const seen = writes;
         try {
@@ -1027,6 +1064,10 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
           // any frame that arrived before it, so it seeds the line — and a leaf
           // the record omits means the queue is empty, not unknown.
           setQueued(r.id, info.waiting ?? 0);
+          // The durable queue's own projection rides the same record; the
+          // tray's detailed list is read only for the room on screen.
+          noteQueueState(r, info.inputs);
+          if (state.route.view === 'chat' && state.route.id === r.id) loadInputs(r);
           syncBlindPoll();
           r.infoStatus = 'ready';
           r.infoError = null;
@@ -1051,11 +1092,40 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
       // here, so a read that leaves those as they were asks for no render. The
       // queue poll re-reads the open room every few seconds; each emit re-renders
       // the composer and any popover open on it.
-      if (r.info !== shown[0] || r.infoStatus !== shown[1] || r.infoError !== shown[2]) emit();
+      if (r.info !== shown[0] || r.infoStatus !== shown[1] || r.infoError !== shown[2] || r.queueState !== shown[3]) emit();
     } while (r.infoAgain);
   })();
   r.infoFlight = flight;
   try { await flight; } finally { if (r.infoFlight === flight) r.infoFlight = null; }
+}
+
+// loadInputs reads the room's open acceptances — the detailed list the
+// tray renders behind the queue projection. Only the room on screen pays
+// for it, and only while the projection says something waits; an empty
+// queue clears the rows without a request. Concurrent triggers share one
+// flight, and a trigger that lands mid-flight queues one follow-up — the
+// same dedupe the room reads use, because every trigger here wants the
+// post-transition list, never the one already in the air.
+async function loadInputs(r) {
+  const q = inputState(r);
+  if (!(q.waiting > 0 || q.held)) {
+    if (r.inputItems?.length) { r.inputItems = []; emit(); }
+    return;
+  }
+  if (r.inputFlight) { r.inputAgain = true; return r.inputFlight; }
+  const flight = (async () => {
+    do {
+      r.inputAgain = false;
+      try {
+        const res = await api.conversationInputs(r.id);
+        if (state.rooms[r.id] !== r) return;
+        r.inputItems = Array.isArray(res?.data) ? res.data : [];
+        emit();
+      } catch { /* the next frame or open reads it again */ }
+    } while (r.inputAgain);
+  })();
+  r.inputFlight = flight;
+  try { await flight; } finally { if (r.inputFlight === flight) r.inputFlight = null; }
 }
 
 // loadHistory replaces the newest page — deduped and TTL-gated like
@@ -1718,7 +1788,7 @@ function commandDecided(r, name) {
 // with the same rules as a catalog that was already here. A second Enter
 // while this wait is open does nothing. A catalog that fails, or that is
 // still out when the bound ends, is said; the text is not sent and not cleared.
-function holdForCatalog(r, text, refs, files, steerTurnId) {
+function holdForCatalog(r, text, refs, files, steerTurnId, queue) {
   if (r.commandHold) return;
   const draft = r.draft;
   r.commandHold = true;
@@ -1732,7 +1802,7 @@ function holdForCatalog(r, text, refs, files, steerTurnId) {
     if (r.draft !== draft) return;
     const name = parseCommand(text)?.name;
     if (which === 'answered' && commandDecided(r, name)) {
-      const sent = submit(r, text, refs, files, steerTurnId);
+      const sent = submit(r, text, refs, files, steerTurnId, queue);
       // submit leaves a turn's draft for the composer to clear. The composer
       // already returned, so the hold clears it — and only if it is still the
       // line that was held.
@@ -1755,7 +1825,7 @@ function holdForCatalog(r, text, refs, files, steerTurnId) {
 // steerable, queue behind a busy room, or send now. refs are the draft's
 // selections (editor offsets); files are the uploads attached to the draft.
 // All three modes carry the same message — they differ only in timing.
-export function submit(r, text, refs = [], files = [], steerTurnId = '') {
+export function submit(r, text, refs = [], files = [], steerTurnId = '', queue = false) {
   // A native command is an action, not a turn: recognized on the draft's first
   // line, it never becomes a message to the model or the agent — not even when
   // the room refuses it. The caller keeps the draft; only the server's 200
@@ -1768,7 +1838,7 @@ export function submit(r, text, refs = [], files = [], steerTurnId = '') {
       toast('Commands are unavailable: ' + (r.catalog.error || 'the server did not answer'), 'info');
       return false;
     }
-    holdForCatalog(r, text, refs, files, steerTurnId);
+    holdForCatalog(r, text, refs, files, steerTurnId, queue);
     return false;
   }
   if (cmd && isNativeCommand(r, cmd.name)) {
@@ -1812,22 +1882,43 @@ export function submit(r, text, refs = [], files = [], steerTurnId = '') {
     emit();
     return true;
   }
-  return placeOrdinary(r, message);
+  return placeOrdinary(r, message, { queue });
 }
 
-// placeOrdinary is one ordinary send: onto the room queue while the room is
-// busy, or out immediately when it is idle. It answers whether the input
-// was taken. A path that cannot take it leaves the input where the caller
-// can still restore it.
-function placeOrdinary(r, message) {
-  if (roomBusy(r) || r.queue.length) {
-    r.queue.push({ ...message, id: newRequestId() });
-    // An explicit send in an idle room releases a held queue, oldest first.
-    if (!roomBusy(r)) resumeQueue(r);
-    emit();
-    return true;
-  }
+// placeOrdinary is one ordinary send: onto the room's durable queue when
+// the owner asked for it (Ctrl/⌘+Enter, the menu's Add to queue), when the
+// room is busy, or when its queue already holds inputs — and out as a
+// turn.send only for an idle room with an empty queue. It answers whether
+// the input was taken. A path that cannot take it leaves the input where
+// the caller can still restore it.
+function placeOrdinary(r, message, { queue = false } = {}) {
+  if (!r.id) return sendNow(r, message);
+  if (queue || roomBusy(r) || hasOpenInputs(r)) return queueAccepted(r, message);
   return sendNow(r, message);
+}
+
+// queueAccepted posts the draft to the room's durable queue — POST
+// /inputs with the same payload turn.send would carry plus the
+// client-minted inputId that makes a retry idempotent. The 2xx spends the
+// draft; any refusal hands the whole message back to it. The tray's server
+// list is the record from here — the browser keeps no copy.
+function queueAccepted(r, message) {
+  const inputId = newRequestId();
+  const payload = turnPayload(r, messagePayload(message));
+  payload.inputId = inputId;
+  r.queuePosting = (r.queuePosting || 0) + 1;
+  api.queueInput(r.id, payload).then(() => {
+    loadInputs(r);
+  }, (err) => {
+    restoreDraft(r, message.text, message.references, message.files, message.recording);
+    if (err instanceof ApiError && err.status === 429 && err.code === 'queue_full') toast("This room's queue is full.", 'error');
+    else toast(errorText(err), 'error');
+    emit();
+  }).finally(() => {
+    r.queuePosting = Math.max(0, (r.queuePosting || 0) - 1);
+    emit();
+  });
+  return true;
 }
 
 // steerUnaccepted is a turn.steer the server stored nothing for. Those three
@@ -1870,7 +1961,7 @@ function sendNow(r, message) {
     payload: turnPayload(r, extra),
   }, text);
   if (!requestId) return false;
-  r.pendingOpen = { requestId, text, references: message.references || [], files: message.files || [], recording: message.recording || null, kind: 'send', queued: message.id ? message : null };
+  r.pendingOpen = { requestId, text, references: message.references || [], files: message.files || [], recording: message.recording || null, kind: 'send' };
   r.failed = null;
   emit();
   return true;
@@ -2004,19 +2095,104 @@ export function editMessage(r, msg, text) {
   return true;
 }
 
-export function removeQueued(r, id) {
-  r.queue = r.queue.filter((q) => q.id !== id);
-  emit();
+// ---------- durable input queue ----------
+
+// heldInputs are the room's held acceptances in the order the server list
+// gives — the banner's rows and the Resume/Cancel targets.
+const heldInputs = (r) => (r.inputItems || []).filter((x) => x.status === 'held');
+
+// recallOne posts the recall and says what the answer meant. True when the
+// record was withdrawn; a 409 means it was already claimed — the message
+// started, so the toast says that and the list refetches.
+async function recallOne(r, inputId) {
+  try {
+    await api.recallInput(r.id, inputId);
+    return true;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409) toast('That message already started.', 'info');
+    else toast(errorText(err), 'error');
+    return false;
+  }
 }
-export function restoreQueued(r, id) {
-  const q = r.queue.find((x) => x.id === id);
-  if (!q) return;
-  const at = r.draft ? r.draft.length + 1 : 0;
-  r.draft = r.draft ? r.draft + '\n' + q.text : q.text;
-  r.refs = [...liveReferences(r.draft, r.refs), ...referencesToDraft(q.text, q.references, at)];
-  r.files = [...r.files, ...(q.files || [])];
-  if (q.recording && !r.recording) r.recording = q.recording;
-  removeQueued(r, id);
+
+// recallQueuedInput is the tray row's ✕: discard the acceptance, no
+// confirm — the same discard the local queue's remove was.
+export async function recallQueuedInput(r, item) {
+  const ok = await recallOne(r, item.inputId);
+  loadInputs(r);
+  return ok;
+}
+
+// editQueuedInput is the tray row's ↩: recall, then put the item's stored
+// input back into the draft — text, references, attachments and
+// annotation screenshots as file chips, annotation marks as note lines,
+// and the recording. The server resolved what still exists; what it
+// could not restore is named in input.missing and said, not dropped.
+export async function editQueuedInput(r, item) {
+  if (!await recallQueuedInput(r, item)) return false;
+  const input = item.input || {};
+  const notes = (Array.isArray(input.notes) ? input.notes : []).map((n) => n?.text).filter(Boolean);
+  const text = [item.text, ...notes].filter(Boolean).join('\n');
+  restoreDraft(r, text, input.references, queuedFileChips(item.inputId, input), storedRecording(input.recording));
+  const missing = (Array.isArray(input.missing) ? input.missing : []).filter(Boolean);
+  if (missing.length) toast(`Some parts couldn't be restored: ${missing.join(', ')}`, 'info');
+  emit();
+  return true;
+}
+
+// queuedFileChips rebuilds draft file chips from a stored input's
+// resolved fields: attachments and each note's screenshot are already
+// live upload refs — the server dropped what no longer exists into
+// input.missing, so every ref here can be sent again as uploads.
+function queuedFileChips(inputId, input) {
+  const files = [];
+  const push = (prefix, ref, i) => {
+    if (!ref?.id) return;
+    files.push({ key: prefix + inputId + i, id: ref.id, name: ref.name || 'attachment', mediaType: ref.mediaType || '', size: ref.size || 0, status: 'ready' });
+  };
+  (Array.isArray(input.attachments) ? input.attachments : []).forEach((a, i) => push('q', a, i));
+  (Array.isArray(input.notes) ? input.notes : []).forEach((n, i) => { if (n?.screenshot) push('qs', n.screenshot, i); });
+  return files;
+}
+
+// storedRecording maps the kept recording ref back to the draft chip's
+// shape — its summary is the model's note, not the chip's label.
+function storedRecording(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = raw.id;
+  if (!id) return null;
+  return { id, status: raw.status || '', label: 'Browser recording' };
+}
+
+// resumeHeldInputs is the banner's Resume: each held record returns to
+// waiting in the order the list gives, and the server's drain offers the
+// head once the last one lands.
+export async function resumeHeldInputs(r) {
+  for (const item of heldInputs(r)) {
+    try {
+      await api.resumeInput(r.id, item.inputId);
+    } catch (err) {
+      toast(errorText(err), 'error');
+    }
+  }
+  loadInputs(r);
+}
+
+// cancelHeldInputs is the banner's Cancel: confirm, then recall each held
+// record — a recall is the cancel of a held input (ADR-0006 §5).
+export async function cancelHeldInputs(r) {
+  const held = heldInputs(r);
+  if (!held.length) return;
+  const n = held.length;
+  const ok = await askConfirm({
+    title: `Cancel ${n} held message${n === 1 ? '' : 's'}?`,
+    body: 'They will not be sent.',
+    confirm: 'Cancel',
+    danger: true,
+  });
+  if (!ok) return;
+  for (const item of held) await recallOne(r, item.inputId);
+  loadInputs(r);
 }
 
 function watch(r, turnId, kind, afterSeq) {
@@ -2105,7 +2281,6 @@ function reattach() {
       if (r.pendingOpen.kind === 'resume') {
         r.unconfirmedRetry = { requestId: r.pendingOpen.requestId, failure: r.failed };
       }
-      if (r.pendingOpen.queued && r.queue.length) r.held = true;
       toast(r.pendingOpen.kind === 'resume'
         ? 'Connection dropped before the server confirmed the retry. Check the thread before retrying.'
         : 'Connection dropped before the server confirmed your message. Check the thread before resending.', 'error', 0);
@@ -2157,6 +2332,13 @@ function onFrame(f) {
       const drained = waiting === 0 && queuedRooms.delete(id);
       if (waiting) queuedRooms.add(id);
       setQueued(id, waiting);
+      // The durable queue's projection rides the same frame; the tray's
+      // list refetches for the room on screen.
+      const qr = state.rooms[id];
+      if (qr) {
+        if (noteQueueState(qr, f.payload?.inputs)) emit();
+        if (state.route.view === 'chat' && state.route.id === id) loadInputs(qr);
+      }
       syncBlindPoll();
       if (drained) readQueuedRoom(id, { force: true });
       return;
@@ -2257,8 +2439,23 @@ function onFrame(f) {
   }
   // A provider call reports the size it was sent; an agent's figure comes from its own reports.
   if (f.type === 'turn.step_finished' && f.payload?.usage && r.ctx && selection(r).runtime !== 'agent') r.ctx.live = f.payload.usage.totalInputTokens;
-  if (f.type === 'turn.completed' || f.type === 'turn.failed') onTerminal(r, f);
+  if (f.type === 'turn.queued') onQueuedTerminal(r, f);
+  else if (f.type === 'turn.completed' || f.type === 'turn.failed') onTerminal(r, f);
   emit();
+}
+
+// onQueuedTerminal closes a send the durable queue deferred: the input was
+// accepted — turn.queued's inputId names it — no turn ran, and nothing
+// failed, so there is no card and the draft stays spent. A turn.opened may
+// have opened a shell for it first; the shell closes the same way. The
+// input runs later through the drain as its own server-initiated turn.
+function onQueuedTerminal(r, f) {
+  requests.delete(f.requestId);
+  r.pendingOpen = null;
+  if (r.live && !r.live.terminal) r.live = null;
+  r.settling = false;
+  loadInfo(r);
+  loadInputs(r);
 }
 
 function onOpened(f) {
@@ -2303,7 +2500,6 @@ function onOpened(f) {
   r.failureDismissed = null;
   if (req.kind === 'resume') {
     r.failed = null;
-    r.held = false;
   }
   // A live turn turns every native command off for the room.
   loadCommands(r, { force: true });
@@ -2325,17 +2521,15 @@ function onError(f) {
   if (req.kind === 'send' || req.kind === 'edit' || req.kind === 'resume') {
     const mine = r.pendingOpen?.requestId === f.requestId ? r.pendingOpen : null;
     if (mine) r.pendingOpen = null;
-    if (mine?.queued) {
-      r.queue.unshift(mine.queued);
-      r.held = true;
-    } else if (req.kind === 'send') restoreDraft(r, req.text, mine?.references, mine?.files, mine?.recording);
+    if (req.kind === 'send') restoreDraft(r, req.text, mine?.references, mine?.files, mine?.recording);
   } else if (req.kind === 'steer') {
     const s = r.steers.find((x) => x.inputId === f.requestId);
     if (s) r.steers = r.steers.filter((x) => x !== s);
-    // Never accepted: one ordinary send, and no toast. The server stored
-    // nothing and does not also queue. A refusal this path cannot place
-    // (the room queue will not take it) falls through to the error.
-    if (s && steerUnaccepted(f) && placeOrdinary(r, {
+    // Never accepted: one durable queue post, and no toast. The server
+    // stored nothing and does not also queue. A refusal the post cannot
+    // place falls through to the error — the post restores the draft
+    // itself when the room refuses it.
+    if (s && steerUnaccepted(f) && queueAccepted(r, {
       text: s.text, references: s.references || [], files: s.files || [], recording: s.recording || null,
     })) return;
     if (s) restoreDraft(r, s.text, s.references, s.files, s.recording);
@@ -2401,14 +2595,16 @@ function onResync(f) {
 
 function onActivity(f) {
   refreshConversationsSoon();
-  // A sidekick's turn moving changes its lead's tray. The sidekick is often a
-  // room this tab never opened, so its lead is found by the id it names; a
-  // lead whose first handoff is opening the sidekick right now does not name
-  // it yet, and reads its own record again to learn it.
-  for (const lead of Object.values(state.rooms)) {
-    if (!lead.info?.fusionId || lead.id === f.conversationId) continue;
-    if (lead.info.sidekickId === f.conversationId) loadSidekick(lead);
-    else if (!lead.info.sidekickId && state.route.id === lead.id) loadInfo(lead, { force: true });
+  // A fusion peer's turn moving changes the other room's tray row. The peer
+  // is often a room this tab never opened, so each side finds it by the id
+  // its own record names; a lead whose first handoff is opening the sidekick
+  // right now does not name it yet, and reads its own record again to learn it.
+  for (const room of Object.values(state.rooms)) {
+    if (room.id === f.conversationId || !room.info) continue;
+    if (room.info.sidekickOf === f.conversationId) { loadLead(room); continue; }
+    if (!room.info.fusionId) continue;
+    if (room.info.sidekickId === f.conversationId) loadSidekick(room);
+    else if (!room.info.sidekickId && state.route.id === room.id) loadInfo(room, { force: true });
   }
   const r = state.rooms[f.conversationId];
   if (!r) return;
@@ -2484,8 +2680,6 @@ async function onTerminal(r, f) {
     prependDraft(home, r.draft, r.refs, r.files);
     home.quotes = [...r.quotes, ...home.quotes];
     restoreDraft(home, live.userText, live.userRefs, live.userFiles, live.userRecording);
-    home.queue = [...r.queue, ...home.queue];
-    if (home.queue.length) home.held = true;
     home.steers = [...r.steers, ...home.steers];
     // The room is gone, so the server has no next turn to run. The inputs it
     // would have taken come home with the draft.
@@ -2536,6 +2730,7 @@ async function onTerminal(r, f) {
       // line for this turn (restoreDraft above), and no toast repeats a
       // sentence the card already shows.
       r.failed = { status: p.status, code: p.code, message: p.message || '' };
+      if (p.afterText === true) r.failed.afterText = true;
     } else if (unstarted || leaving) {
       // Say it once, keep the draft, and leave no failure card (and no Retry)
       // for a turn the server never ran to completion.
@@ -2543,6 +2738,7 @@ async function onTerminal(r, f) {
       r.failed = null;
     } else {
       r.failed = { status: p.status, code: p.code, message: p.message || '' };
+      if (p.afterText === true) r.failed.afterText = true;
       if (p.agentClass) {
         r.hideHonesty = false;
         takeHonesty(r.failed, p);
@@ -2570,28 +2766,16 @@ async function onTerminal(r, f) {
   loadCommands(r, { force: true });
   refreshConversationsSoon();
   emit();
-  // Drain only after a clean finish with readable history; otherwise keep Send next available.
-  r.held = r.queue.length > 0 && (f.type === 'turn.failed' || r.hist.status !== 'ready');
-  if (!r.held && r.queue.length) resumeQueue(r);
-}
-
-export function resumeQueue(r) {
-  if (roomBusy(r) || !r.queue.length) return;
-  const next = r.queue.shift();
-  if (sendNow(r, next)) r.held = false;
-  else {
-    r.queue.unshift(next);
-    r.held = true;
-  }
 }
 
 // ---------- fusion sidekick ----------
 
-// sidekickState is what a lead's tray says about its sidekick, read from the
-// sidekick room's own record: working while a turn runs there, how many
-// handoffs wait behind it, stopped when its last turn was interrupted, idle
-// otherwise. An unread record says nothing yet.
-export function sidekickState(info) {
+// fusionPeerState is what a fusion row says about its peer — a lead's
+// sidekick or a sidekick's lead — read from the peer room's own record:
+// working while a turn runs there, how many handoffs wait behind it, stopped
+// when its last turn was interrupted, idle otherwise. An unread record says
+// nothing yet.
+export function fusionPeerState(info) {
   if (!info) return { word: '', tone: 'faint' };
   if (info.lifecycle === 'approval') return { word: 'Waiting on you', tone: 'warn' };
   if (info.turnActive || info.activeTurnId) return { word: 'Working', tone: 'accent', busy: true };
@@ -2600,26 +2784,37 @@ export function sidekickState(info) {
   return { word: 'Idle', tone: 'faint' };
 }
 
-// loadSidekick reads the lead's sidekick record for its tray. A need that
-// lands mid-read is answered by one more read, never by the older answer.
-export async function loadSidekick(r) {
-  if (r.sidekickFlight) { r.sidekickAgain = true; return; }
-  r.sidekickFlight = true;
+// loadPeer reads one fusion peer's room record for a tray row: field names
+// the peer's id on this room's info (sidekickId on a lead, sidekickOf on a
+// sidekick) and slot is where the answer lands. A need that lands mid-read
+// is answered by one more read, never by the older answer; a failed read
+// keeps the last known state.
+async function loadPeer(r, field, slot) {
+  const flight = slot + 'Flight';
+  const again = slot + 'Again';
+  if (r[flight]) { r[again] = true; return; }
+  r[flight] = true;
   try {
     do {
-      r.sidekickAgain = false;
-      const id = r.info?.sidekickId;
+      r[again] = false;
+      const id = r.info?.[field];
       if (!id) break;
       try {
         const info = await api.conversation(id);
-        if (r.info?.sidekickId === id) r.sidekick = info;
+        if (r.info?.[field] === id) r[slot] = info;
       } catch { /* the row keeps what it last knew */ }
       emit();
-    } while (r.sidekickAgain);
+    } while (r[again]);
   } finally {
-    r.sidekickFlight = false;
+    r[flight] = false;
   }
 }
+
+// loadSidekick reads the lead's sidekick record for its tray.
+export function loadSidekick(r) { return loadPeer(r, 'sidekickId', 'sidekick'); }
+
+// loadLead reads the sidekick's lead record for its tray.
+export function loadLead(r) { return loadPeer(r, 'sidekickOf', 'lead'); }
 
 // ---------- approvals ----------
 
@@ -2787,7 +2982,6 @@ export async function runCommand(r, name, args = '', text = '') {
   r.command = { name, text: line, args, phase: 'running', error: '', retry: true, startedAt: Date.now() };
   emit();
   let ok = false;
-  let navigated = false;
   try {
     let res;
     try {
@@ -2804,9 +2998,7 @@ export async function runCommand(r, name, args = '', text = '') {
       }
       res = await api.runCommand(r.id, { name, args, confirm: true });
     }
-    const before = r.id;
     await applyCommand(r, res?.command || name, res?.conversation || null);
-    navigated = name === 'fork' || r.id !== before;
     ok = true;
   } catch (err) {
     // A refusal that names the room's state — busy, unavailable — also means
@@ -2818,8 +3010,6 @@ export async function runCommand(r, name, args = '', text = '') {
     emit();
   }
   loadCommands(r, { force: true });
-  // The queue waited for the command, not for a turn: it moves now.
-  if (!navigated) resumeQueue(r);
   return ok;
 }
 

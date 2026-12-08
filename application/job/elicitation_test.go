@@ -134,3 +134,55 @@ func TestElicitationAnswerUnknownIs404(t *testing.T) {
 		t.Fatalf("Answer(ghost) = %v, want 404", err)
 	}
 }
+
+// A fusion lead can answer its sidekick's request: the answer is recorded as
+// the lead's, on the result and on the resolved event, and the owner's later
+// answer to the same request is refused as already answered — the loser of
+// the race learns its answer was not used.
+func TestElicitationLeadAnswerIsRecordedAsTheLeadsAndWinsOnce(t *testing.T) {
+	b := NewElicitations(time.Minute)
+	var by []string
+	emit := func(ev event.TurnEvent) {
+		if ev.Kind() == enum.TurnEventElicitationResolved {
+			by = append(by, ev.ResolvedBy())
+		}
+	}
+	done := make(chan valueobject.ElicitationAnswer, 1)
+	go func() {
+		a, _ := b.ask(t.Context(), "c1", mustElicitation(t), emit)
+		done <- a
+	}()
+	for len(b.Pending("c1")) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if err := b.Answer("c1", "eli_1", valueobject.ElicitationAnswer{Action: "accept", Content: json.RawMessage(`{"env":"dev"}`), ResolvedBy: "lead"}); err != nil {
+		t.Fatal(err)
+	}
+	err := b.Answer("c1", "eli_1", valueobject.ElicitationAnswer{Action: "decline"})
+	if code := apperror.As(err).StatusCode(); code != 409 && code != 404 {
+		t.Fatalf("a second answer = %v, want 409 (or 404 once the request closed)", err)
+	}
+	a := <-done
+	if a.Action != "accept" || a.ResolvedBy != "lead" || string(a.Content) != `{"env":"dev"}` {
+		t.Fatalf("answer = %+v, want the lead's accept", a)
+	}
+	if len(by) != 1 || by[0] != "lead" {
+		t.Fatalf("resolved by = %v, want [lead]", by)
+	}
+}
+
+// While the request is still open, a second answer is 409, not a silent
+// success the caller would mistake for its own.
+func TestElicitationSecondAnswerWhileOpenIs409(t *testing.T) {
+	b := NewElicitations(time.Minute)
+	b.mu.Lock()
+	b.pending["eli_1"] = &pendingElicitation{convID: "c1", req: mustElicitation(t), answer: make(chan valueobject.ElicitationAnswer, 1)}
+	b.mu.Unlock()
+	if err := b.Answer("c1", "eli_1", valueobject.ElicitationAnswer{Action: "decline", ResolvedBy: "lead"}); err != nil {
+		t.Fatal(err)
+	}
+	err := b.Answer("c1", "eli_1", valueobject.ElicitationAnswer{Action: "decline"})
+	if apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("second answer = %v, want 409", err)
+	}
+}

@@ -106,7 +106,15 @@ func pickWhileBusy(t *testing.T, why string, fn func() (bool, error)) (bool, err
 // waitFor blocks until ok holds, naming what never happened.
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	waitForWithin(t, 5*time.Second, what, ok)
+}
+
+// waitForWithin is waitFor with an explicit budget, for cascades whose
+// hops (a continuation settling before the drain it gates) need more room
+// than a single turn under a loaded suite.
+func waitForWithin(t *testing.T, within time.Duration, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(within)
 	for !ok() {
 		if time.Now().After(deadline) {
 			t.Fatalf("%s never happened", what)
@@ -119,7 +127,16 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 func waitIdle(t *testing.T, app *ConversationApp, convID string) {
 	t.Helper()
 	waitFor(t, "the room going idle", func() bool {
-		return !app.running(convID) && app.QueueDepth(convID) == 0
+		if app.running(convID) || app.QueueDepth(convID) > 0 {
+			return false
+		}
+		// The turn count drops inside the job, before the worker clears its
+		// running slot and fires OnIdle: the room is idle only once its
+		// worker holds no job either.
+		app.mu.Lock()
+		w := app.workers[convID]
+		app.mu.Unlock()
+		return w == nil || w.Running() == nil
 	})
 }
 

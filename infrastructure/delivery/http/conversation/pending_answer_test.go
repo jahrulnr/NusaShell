@@ -50,6 +50,9 @@ type liveRoom struct {
 	histErr error
 	// compactErr is a history load that failed. Detail still answers.
 	compactErr error
+	// annotateSeen records the last annotation the write route delivered,
+	// so a test can prove a field reached the application.
+	annotateSeen appconversation.Annotation
 }
 
 func (r *liveRoom) park(fill func(p *drepo.PendingSelection)) {
@@ -133,6 +136,7 @@ func (r *liveRoom) Annotate(_ context.Context, _ string, a appconversation.Annot
 	if r.annotateErr != nil {
 		return false, r.annotateErr
 	}
+	r.annotateSeen = a
 	if a.Runtime == nil {
 		return false, nil
 	}

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -144,6 +145,7 @@ type TicketView struct {
 	Status        string     `json:"status"`
 	Priority      string     `json:"priority"`
 	Labels        []string   `json:"labels"`
+	Files         []FileView `json:"files"`
 	Assignee      *ActorView `json:"assignee"`
 	Reporter      ActorView  `json:"reporter"`
 	Blocked       bool       `json:"blocked"`
@@ -205,15 +207,22 @@ func ticketView(t *aggregate.Ticket) TicketView {
 		assignee := actorView(t.Assignee())
 		v.Assignee = &assignee
 	}
+	v.Files = fileViews(t.Files())
 	return v
 }
 
 func commentView(c entity.TicketComment) CommentView {
-	files := make([]FileView, len(c.Files()))
-	for i, f := range c.Files() {
-		files[i] = FileView{ID: f.ID, Name: f.Name, MediaType: f.MediaType, Size: f.Size}
+	return CommentView{ID: c.ID(), TicketID: c.TicketID(), Author: actorView(c.Author()), Body: c.Body(), Files: fileViews(c.Files()), CreatedAt: c.CreatedAt()}
+}
+
+// fileViews renders stored attachment records — a ticket's and a comment's
+// share the shape. Path is filled only where a reader needs the local file.
+func fileViews(files []entity.TicketFile) []FileView {
+	out := make([]FileView, len(files))
+	for i, f := range files {
+		out[i] = FileView{ID: f.ID, Name: f.Name, MediaType: f.MediaType, Size: f.Size}
 	}
-	return CommentView{ID: c.ID(), TicketID: c.TicketID(), Author: actorView(c.Author()), Body: c.Body(), Files: files, CreatedAt: c.CreatedAt()}
+	return out
 }
 
 func activityView(a entity.TicketActivity) ActivityView {
@@ -426,13 +435,17 @@ func (a *App) Get(ctx context.Context, projectID, ref string, ownerSeen bool) (T
 		return TicketDetail{}, err
 	}
 	out := TicketDetail{Ticket: ticketView(t), Comments: make([]CommentView, len(comments)), Activity: make([]ActivityView, len(activity)), Watchers: watchers}
-	for i := range comments {
-		out.Comments[i] = commentView(comments[i])
-		for j := range out.Comments[i].Files {
-			if attachment, err := a.files.Get(ctx, out.Comments[i].Files[j].ID); err == nil {
-				out.Comments[i].Files[j].Path = strings.TrimPrefix(attachment.URI(), "file://")
+	located := func(files []FileView) {
+		for j := range files {
+			if attachment, err := a.files.Get(ctx, files[j].ID); err == nil {
+				files[j].Path = strings.TrimPrefix(attachment.URI(), "file://")
 			}
 		}
+	}
+	located(out.Ticket.Files)
+	for i := range comments {
+		out.Comments[i] = commentView(comments[i])
+		located(out.Comments[i].Files)
 	}
 	for i := range activity {
 		out.Activity[i] = activityView(activity[i])
@@ -450,11 +463,20 @@ type CreateInput struct {
 	Status   string   `json:"status"`
 	Labels   []string `json:"labels"`
 	Assignee string   `json:"assignee"`
+	// Files are the description's attachments. Each delivery reads them its
+	// own way (multipart parts, workspace paths), so they never decode from
+	// the JSON body.
+	Files []FileInput `json:"-"`
 }
 
-// Create adds a ticket to a project.
+// Create adds a ticket to a project, with its description's attachments
+// stored first and removed again when the ticket never commits.
 func (a *App) Create(ctx context.Context, projectID string, by valueobject.BoardActor, in CreateInput) (TicketView, error) {
 	if err := a.requireProject(ctx, projectID); err != nil {
+		return TicketView{}, err
+	}
+	inputFiles, err := checkFiles(in.Files)
+	if err != nil {
 		return TicketView{}, err
 	}
 	kind, err := parseKind(in.Kind)
@@ -504,6 +526,21 @@ func (a *App) Create(ctx context.Context, projectID string, by valueobject.Board
 	if err != nil {
 		return TicketView{}, ruleError(err)
 	}
+	files, saved, err := a.saveFiles(ctx, inputFiles)
+	if err != nil {
+		return TicketView{}, err
+	}
+	fail := func(err error) (TicketView, error) {
+		a.deleteFiles(ctx, saved)
+		return TicketView{}, err
+	}
+	// The description's files are part of creation, like its other
+	// creation-time values: no separate activity line.
+	if len(files) > 0 {
+		if _, err := t.Attach(files, by, a.now()); err != nil {
+			return fail(ruleError(err))
+		}
+	}
 	// Creation-time values are part of creation, not changes: the only
 	// extra line worth recording is an assignment the creator handed out.
 	for _, act := range more {
@@ -512,7 +549,7 @@ func (a *App) Create(ctx context.Context, projectID string, by valueobject.Board
 		}
 	}
 	if err := a.repo.CreateTicket(ctx, t, acts); err != nil {
-		return TicketView{}, err
+		return fail(err)
 	}
 	if watchAssignee {
 		if err := a.repo.Watch(ctx, t.ID(), patch.Assignee.ID, a.now()); err != nil {
@@ -634,19 +671,9 @@ type CommentInput struct {
 // Comment adds a comment, saving its evidence files first and removing them
 // again when the comment never commits.
 func (a *App) Comment(ctx context.Context, projectID string, by valueobject.BoardActor, ref string, in CommentInput) (CommentView, error) {
-	inputFiles := make([]FileInput, len(in.Files))
-	copy(inputFiles, in.Files)
-	for i := range inputFiles {
-		if len(inputFiles[i].Data) > entity.MaxTicketFileBytes {
-			return CommentView{}, apperror.New(413, "each file is at most 25 MiB", nil)
-		}
-		inputFiles[i].MediaType = strings.TrimSpace(inputFiles[i].MediaType)
-		if inputFiles[i].MediaType == "" {
-			inputFiles[i].MediaType = http.DetectContentType(inputFiles[i].Data)
-		}
-		if _, _, err := mime.ParseMediaType(inputFiles[i].MediaType); err != nil {
-			return CommentView{}, apperror.New(400, "file media type must be a valid MIME type", nil)
-		}
+	inputFiles, err := checkFiles(in.Files)
+	if err != nil {
+		return CommentView{}, err
 	}
 
 	a.mu.Lock()
@@ -665,19 +692,13 @@ func (a *App) Comment(ctx context.Context, projectID string, by valueobject.Boar
 	if t.Archived() {
 		return CommentView{}, apperror.New(409, "restore the ticket before commenting on it", nil)
 	}
-	saved := []string{}
+	files, saved, err := a.saveFiles(ctx, inputFiles)
+	if err != nil {
+		return CommentView{}, err
+	}
 	fail := func(err error) (CommentView, error) {
 		a.deleteFiles(ctx, saved)
 		return CommentView{}, err
-	}
-	files := make([]entity.TicketFile, 0, len(inputFiles))
-	for _, inFile := range inputFiles {
-		id, attachment, err := a.files.Save(ctx, inFile.Name, inFile.MediaType, inFile.Data)
-		if err != nil {
-			return fail(err)
-		}
-		saved = append(saved, id)
-		files = append(files, entity.TicketFile{ID: id, Name: inFile.Name, MediaType: inFile.MediaType, SHA256: attachment.SHA256(), Size: int64(len(inFile.Data))})
 	}
 	comment, err := entity.NewTicketComment("", t.ID(), by, in.Body, files, a.now())
 	if err != nil {
@@ -691,6 +712,118 @@ func (a *App) Comment(ctx context.Context, projectID string, by valueobject.Boar
 	ticketID = t.ID()
 	a.queueWake(ctx, t, by, activityLines(t, []entity.TicketActivity{act}, comment))
 	return commentView(*comment), nil
+}
+
+// checkFiles bounds and types incoming attachments before anything is
+// stored — the rule every attach path (create, attach, comment) shares.
+func checkFiles(in []FileInput) ([]FileInput, error) {
+	out := make([]FileInput, len(in))
+	copy(out, in)
+	for i := range out {
+		if len(out[i].Data) > entity.MaxTicketFileBytes {
+			return nil, apperror.New(413, "each file is at most 25 MiB", nil)
+		}
+		out[i].MediaType = strings.TrimSpace(out[i].MediaType)
+		if out[i].MediaType == "" {
+			out[i].MediaType = http.DetectContentType(out[i].Data)
+		}
+		if _, _, err := mime.ParseMediaType(out[i].MediaType); err != nil {
+			return nil, apperror.New(400, "file media type must be a valid MIME type", nil)
+		}
+	}
+	return out, nil
+}
+
+// saveFiles stores checked attachments and answers their records plus the
+// stored ids, so a caller whose change does not commit can remove them. A
+// failed save removes the ones before it.
+func (a *App) saveFiles(ctx context.Context, in []FileInput) ([]entity.TicketFile, []string, error) {
+	files := make([]entity.TicketFile, 0, len(in))
+	saved := make([]string, 0, len(in))
+	for _, f := range in {
+		id, attachment, err := a.files.Save(ctx, f.Name, f.MediaType, f.Data)
+		if err != nil {
+			a.deleteFiles(ctx, saved)
+			return nil, nil, err
+		}
+		saved = append(saved, id)
+		files = append(files, entity.TicketFile{ID: id, Name: f.Name, MediaType: f.MediaType, SHA256: attachment.SHA256(), Size: int64(len(f.Data))})
+	}
+	return files, saved, nil
+}
+
+// Attach adds files to a ticket's description. The bytes are stored first
+// and removed again when the change never commits.
+func (a *App) Attach(ctx context.Context, projectID string, by valueobject.BoardActor, ref string, in []FileInput) (TicketView, error) {
+	inputFiles, err := checkFiles(in)
+	if err != nil {
+		return TicketView{}, err
+	}
+	a.mu.Lock()
+	committed := false
+	ticketID := ""
+	defer func() {
+		a.mu.Unlock()
+		if committed {
+			a.changed(projectID, ticketID)
+		}
+	}()
+	t, err := a.resolveTicket(ctx, projectID, ref)
+	if err != nil {
+		return TicketView{}, err
+	}
+	files, saved, err := a.saveFiles(ctx, inputFiles)
+	if err != nil {
+		return TicketView{}, err
+	}
+	fail := func(err error) (TicketView, error) {
+		a.deleteFiles(ctx, saved)
+		return TicketView{}, err
+	}
+	act, err := t.Attach(files, by, a.now())
+	if err != nil {
+		return fail(ruleError(err))
+	}
+	if err := a.repo.SaveTicket(ctx, t, []entity.TicketActivity{act}); err != nil {
+		return fail(storedTicketError(err))
+	}
+	committed = true
+	ticketID = t.ID()
+	a.queueWake(ctx, t, by, activityLines(t, []entity.TicketActivity{act}, nil))
+	return ticketView(t), nil
+}
+
+// Detach removes one file from a ticket's description; its bytes go only
+// after the change commits.
+func (a *App) Detach(ctx context.Context, projectID string, by valueobject.BoardActor, ref, fileID string) (TicketView, error) {
+	a.mu.Lock()
+	committed := false
+	ticketID := ""
+	defer func() {
+		a.mu.Unlock()
+		if committed {
+			a.changed(projectID, ticketID)
+		}
+	}()
+	t, err := a.resolveTicket(ctx, projectID, ref)
+	if err != nil {
+		return TicketView{}, err
+	}
+	removed, act, err := t.Detach(fileID, by, a.now())
+	if errors.Is(err, aggregate.ErrTicketNotFound) {
+		return TicketView{}, apperror.New(404, "file not found", err)
+	}
+	if err != nil {
+		return TicketView{}, ruleError(err)
+	}
+	if err := a.repo.SaveTicket(ctx, t, []entity.TicketActivity{act}); err != nil {
+		return TicketView{}, storedTicketError(err)
+	}
+	a.deleteFiles(ctx, []string{removed.ID})
+	committed = true
+	ticketID = t.ID()
+	a.queueWake(ctx, t, by, activityLines(t, []entity.TicketActivity{act}, nil))
+	return ticketView(t), nil
 }
 
 // Archive archives one live ticket. Archiving an archived ticket is a no-op.
@@ -811,28 +944,28 @@ func (a *App) watch(ctx context.Context, projectID, convID, ref string, watch bo
 	return nil
 }
 
-// File reads one attachment only after proving it belongs to a comment of
-// the requested ticket.
+// File reads one attachment only after proving it belongs to the requested
+// ticket — its description or one of its comments.
 func (a *App) File(ctx context.Context, projectID, ref, fileID string) ([]byte, string, string, error) {
 	t, err := a.resolveTicket(ctx, projectID, ref)
 	if err != nil {
 		return nil, "", "", err
 	}
-	comments, err := a.repo.Comments(ctx, t.ID())
-	if err != nil {
-		return nil, "", "", err
-	}
 	var found *entity.TicketFile
-	for i := range comments {
-		for j := range comments[i].Files() {
-			if comments[i].Files()[j].ID == fileID {
+	if i := slices.IndexFunc(t.Files(), func(f entity.TicketFile) bool { return f.ID == fileID }); i >= 0 {
+		file := t.Files()[i]
+		found = &file
+	} else {
+		comments, err := a.repo.Comments(ctx, t.ID())
+		if err != nil {
+			return nil, "", "", err
+		}
+		for i := range comments {
+			if j := slices.IndexFunc(comments[i].Files(), func(f entity.TicketFile) bool { return f.ID == fileID }); j >= 0 {
 				file := comments[i].Files()[j]
 				found = &file
 				break
 			}
-		}
-		if found != nil {
-			break
 		}
 	}
 	if found == nil {
@@ -901,7 +1034,10 @@ func (a *App) PurgeDeletedProjects(ctx context.Context, olderThan time.Duration)
 	return nil
 }
 
-// ForgetThread drops every watch of a deleted thread.
+// ForgetThread drops every watch of a deleted thread and clears its assignee
+// claim on tickets that are not done. Statuses, activity, and reporter
+// snapshots are never rewritten: an in-progress ticket stays in progress,
+// just unclaimed.
 func (a *App) ForgetThread(ctx context.Context, convID string) error {
 	type hit struct{ projectID, ticketID string }
 	var hits []hit
@@ -917,12 +1053,30 @@ func (a *App) ForgetThread(ctx context.Context, convID string) error {
 				hits = append(hits, hit{projectID: t.ProjectID(), ticketID: ticketID})
 			}
 		}
-		return a.repo.ForgetConversation(ctx, convID)
+		statuses := make([]enum.TicketStatus, 0, len(enum.TicketStatuses()))
+		for _, status := range enum.TicketStatuses() {
+			if status != enum.TicketStatusDone {
+				statuses = append(statuses, status)
+			}
+		}
+		cleared, err := a.repo.ForgetConversation(ctx, convID, statuses)
+		if err != nil {
+			return err
+		}
+		for _, loc := range cleared {
+			hits = append(hits, hit{projectID: loc.ProjectID, ticketID: loc.TicketID})
+		}
+		return nil
 	}()
 	if err != nil {
 		return err
 	}
+	seen := map[string]bool{}
 	for _, h := range hits {
+		if seen[h.ticketID] {
+			continue
+		}
+		seen[h.ticketID] = true
 		a.changed(h.projectID, h.ticketID)
 	}
 	return nil
@@ -1077,6 +1231,10 @@ func activityLine(t *aggregate.Ticket, act entity.TicketActivity, comment *entit
 		return base + "restored it"
 	case enum.TicketActivityCreated:
 		return base + "created it"
+	case enum.TicketActivityAttached:
+		return base + "attached " + act.To
+	case enum.TicketActivityDetached:
+		return base + "removed the attachment " + act.From
 	}
 	return base + "changed it"
 }

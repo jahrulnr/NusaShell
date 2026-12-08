@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -110,12 +111,21 @@ func (app *ConversationApp) RecallInput(convID, turnID, inputID string) bool {
 	}
 	box, w := app.steeringFor(convID, turnID)
 	if box != nil {
-		return box.RecallID(inputID)
+		if !box.RecallID(inputID) {
+			return false
+		}
+	} else {
+		if w == nil || !w.RecallInput(inputID) {
+			return false
+		}
 	}
-	if w == nil {
-		return false
+	// The mailbox withdrawal won the race against the fold, so the durable
+	// acceptance is still waiting — recall it too. A claimed record refuses
+	// the move and stays consumed, which is the already-consumed answer.
+	if inputs := app.depsSnapshot().Inputs; inputs != nil {
+		_ = inputs.Recall(context.Background(), inputID, time.Now())
 	}
-	return w.RecallInput(inputID)
+	return true
 }
 
 func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID string, in valueobject.UserInput) (bool, *entity.Message, *appjob.SteeringReceipt, error) {
@@ -141,10 +151,34 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 			return true, nil, nil, apperror.New(429, "that thread's steering mailbox is full — nothing was written; try again once its turn folds the input it holds", nil)
 		}
 	}
+	// ADR-0006: an owner steer commits its durable acceptance before the
+	// mailbox takes it — and long before the ack. The record's id rides
+	// in.InputID, which is also the request id the ack names. System
+	// events and agent handoffs are not the owner's words; they keep the
+	// ephemeral path.
+	durable := in.Event == nil && in.Handoff == nil
+	durableID := ""
+	inputs := app.depsSnapshot().Inputs
+	delivered := false
+	defer func() {
+		// Whatever kept the input out of the turn — a full or sealed
+		// mailbox, a lost race — withdraws the acceptance it never used,
+		// so the durable queue cannot deliver words the caller was told
+		// fell back.
+		if !delivered && durableID != "" && inputs != nil {
+			_ = inputs.Recall(context.WithoutCancel(ctx), durableID, time.Now())
+		}
+	}()
+	if durable {
+		if err := app.acceptSteerInput(ctx, convID, turnID, &in); err != nil {
+			return false, nil, nil, err
+		}
+		durableID = in.InputID
+	}
 	var record *entity.Message
 	if in.Recorded() {
 		var err error
-		record, err = app.persistAcceptedLine(ctx, convID, in, true)
+		record, err = app.persistAcceptedLine(ctx, convID, in, true, "")
 		if err != nil {
 			return false, nil, nil, err
 		}
@@ -172,6 +206,7 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 			arrival.InputID = record.ID()
 		}
 		app.noteArrival(convID, arrival, "steer")
+		delivered = true
 		return true, record, receipt, nil
 	}
 	found, raw, err := w.SteerInput(in, record)
@@ -198,6 +233,7 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 		arrival.InputID = record.ID()
 	}
 	app.noteArrival(convID, arrival, "steer")
+	delivered = true
 	return true, record, receipt, nil
 }
 
@@ -230,7 +266,13 @@ func (app *ConversationApp) noteArrival(convID string, in valueobject.UserInput,
 // frontend pairs the two and draws one bubble — and draws it as steered. A
 // line accepted into the queue is a turn's prompt, never a steer, and carries
 // none.
-func (app *ConversationApp) persistAcceptedLine(ctx context.Context, convID string, in valueobject.UserInput, steer bool) (*entity.Message, error) {
+//
+// agentOverride names the agent the delivering turn will run, "" for the
+// room's stored one. A room whose effective agent is gone refuses the line
+// before it is written — accepted input must never sit persisted for a turn
+// that cannot run. A room that does not exist yet keeps the write: the send
+// that opens it preflights the agent itself.
+func (app *ConversationApp) persistAcceptedLine(ctx context.Context, convID string, in valueobject.UserInput, steer bool, agentOverride string) (*entity.Message, error) {
 	msg, err := entity.NewUserMessage(in)
 	if err != nil {
 		return nil, apperror.New(400, "invalid recorded message", err)
@@ -245,10 +287,27 @@ func (app *ConversationApp) persistAcceptedLine(ctx context.Context, convID stri
 	default:
 		msg.SetUserType(enum.LLMUserTypeRelay)
 	}
-	if steer {
+	if steer && msg.InputID() == "" {
 		msg.SetInputID(msg.ID())
 	}
-	if _, err := app.depsSnapshot().Convs.AppendMessage(context.WithoutCancel(ctx), convID, msg); err != nil {
+	// The acceptance outlives the caller's turn, so its reads do too: a
+	// canceled sender must not sneak a line past the agent check.
+	deps := app.depsSnapshot()
+	if info, err := deps.Convs.Info(context.WithoutCancel(ctx), convID); err == nil {
+		agent := agentOverride
+		if agent == "" {
+			agent = info.AgentID
+		}
+		if agent != "" && (info.Kind() == enum.RuntimeAgent || agentOverride != "") && deps.Agents != nil {
+			if _, err := deps.Agents.Load(context.WithoutCancel(ctx), agent); err != nil {
+				if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+					return nil, apperror.NewCoded(400, "agent_unavailable", "conversation agent unavailable", err)
+				}
+				return nil, err
+			}
+		}
+	}
+	if _, err := deps.Convs.AppendMessage(context.WithoutCancel(ctx), convID, msg); err != nil {
 		return nil, apperror.New(500, "could not record the accepted message", err)
 	}
 	return &msg, nil
@@ -284,7 +343,8 @@ func (app *ConversationApp) RecallSteer(convID string) (string, bool) {
 // AcceptEvent writes the line of a system event the harness delivers to an
 // idle room — one event-typed user message carrying the event's record — and
 // answers it, so the turn it opens carries that one line. A steered event goes
-// through SteerInput instead.
-func (app *ConversationApp) AcceptEvent(ctx context.Context, convID, body string, ev valueobject.SystemEvent) (*entity.Message, error) {
-	return app.persistAcceptedLine(ctx, convID, valueobject.UserInput{Text: body, Event: &ev}, false)
+// through SteerInput instead. agentOverride names the agent the event's turn
+// will run when it differs from the room's stored one.
+func (app *ConversationApp) AcceptEvent(ctx context.Context, convID, body string, ev valueobject.SystemEvent, agentOverride string) (*entity.Message, error) {
+	return app.persistAcceptedLine(ctx, convID, valueobject.UserInput{Text: body, Event: &ev}, false, agentOverride)
 }

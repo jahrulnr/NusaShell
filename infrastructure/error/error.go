@@ -101,13 +101,13 @@ func (e *AppError) IsUpstream() bool { return e.Upstream }
 // delay here. 0 means the provider named none.
 func (e *AppError) RetryAfter() time.Duration { return e.RetryDelay }
 
-// Caused renders code + public message + internal cause for logs.
+// Caused renders code + public message + internal cause chain for logs.
 func (e *AppError) Caused() string {
-	cause := e.Cause
-	if cause == nil {
-		cause = errors.New("unknown")
+	caused := "unknown"
+	if e.Cause != nil {
+		caused = Chain(e.Cause)
 	}
-	return fmt.Sprintf("error %d: %s (caused by: %v)", e.Status, e.Message, cause)
+	return fmt.Sprintf("error %d: %s (caused by: %s)", e.Status, e.Message, caused)
 }
 
 // FromStatus adapts an upstream HTTP status into an AppError — the shared

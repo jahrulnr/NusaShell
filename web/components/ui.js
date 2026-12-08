@@ -327,8 +327,9 @@ export function usePopoverOpen(show) {
 
 // A dialog is dismissed by Escape and its close button; backdrop also closes
 // it on a click outside the panel, for the dialogs that only show something
-// (a preview), never the ones that hold a form.
-export function Dialog({ open, onClose, title, children, footer, backdrop = false, class: cls = '' }) {
+// (a preview), never the ones that hold a form. size "wide" is for content
+// that needs two columns (a diff's before and after).
+export function Dialog({ open, onClose, title, children, footer, backdrop = false, size = 'default', class: cls = '' }) {
   const ref = useRef();
   useEffect(() => {
     const d = ref.current;
@@ -339,8 +340,9 @@ export function Dialog({ open, onClose, title, children, footer, backdrop = fals
   // The dialog element is its own backdrop: a click whose target is the
   // element, not anything inside, landed outside the panel.
   const outside = (e) => { if (backdrop && e.target === ref.current) onClose(); };
+  const width = size === 'wide' ? 'w-[min(1100px,calc(100vw-24px))]' : 'w-[min(640px,calc(100vw-24px))]';
   return html`<dialog ref=${ref} onClose=${onClose} onCancel=${(e) => { e.preventDefault(); onClose(); }} onClick=${outside}
-    class=${cx('bg-panel text-fg border border-line rounded-2xl shadow-pop p-0 backdrop:bg-black/50 w-[min(640px,calc(100vw-24px))] max-h-[min(85dvh,900px)] m-auto', cls)}>
+    class=${cx('bg-panel text-fg border border-line rounded-2xl shadow-pop p-0 backdrop:bg-black/50 max-h-[min(85dvh,900px)] m-auto', width, cls)}>
     ${open && html`<div class="flex flex-col max-h-[min(85dvh,900px)]">
       <header class="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-line">
         <h2 class="text-[15px] font-semibold">${title}</h2>

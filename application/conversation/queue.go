@@ -37,7 +37,7 @@ func (app *ConversationApp) OnQueueChanged(fn func(convID string)) {
 // runs — a server that stops first loses the message, and its sender was told
 // only that it was accepted.
 func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, modelID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions) (int, error) {
-	if opts.Origin.Kind != enum.TurnOriginCompletion && opts.Origin.Kind != enum.TurnOriginEvent {
+	if opts.Origin.Kind != enum.TurnOriginCompletion && opts.Origin.Kind != enum.TurnOriginEvent && opts.Origin.Kind != enum.TurnOriginContinue {
 		app.noteOwnerTurn(convID)
 	}
 	// Capacity is preflighted before provenance is written: an uncontended full
@@ -58,19 +58,6 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 		_, err := app.depsSnapshot().Convs.Info(ctx, convID)
 		recorded = err == nil
 	}
-	if recorded && opts.AcceptedRecord == nil {
-		record, err := app.persistAcceptedLine(ctx, convID, valueobject.UserInput{
-			Text:        text,
-			Attachments: attachments,
-			Relay:       opts.Relay,
-			Event:       opts.Event,
-			Handoff:     opts.Handoff,
-		}, false)
-		if err != nil {
-			return 0, err
-		}
-		opts.AcceptedRecord = record
-	}
 	// The accepted message outlives the caller's turn: a sender that ends its
 	// own turn must not cancel the message it just handed over.
 	j := &appjob.Send{
@@ -84,9 +71,33 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 		Opts:        opts,
 	}
 	j.Result = make(chan error, 1)
-	position, err := app.admit(convID, j)
-	if err != nil {
-		return 0, err
+	// ADR-0006: the acceptance record commits before the provenance line
+	// and before the queued ack. A line that already carries an inputId —
+	// a rescued steer reaching its next turn — claims that acceptance
+	// instead of minting a second one.
+	if opts.AcceptedRecord != nil && opts.AcceptedRecord.InputID() != "" {
+		j.InputID = opts.AcceptedRecord.InputID()
+	}
+	if j.InputID == "" && durableInput(opts) {
+		if err := app.acceptOwnerInput(ctx, convID, j); err != nil {
+			return 0, err
+		}
+	}
+	if recorded && opts.AcceptedRecord == nil {
+		record, err := app.persistAcceptedLine(ctx, convID, valueobject.UserInput{
+			Text:        text,
+			Attachments: attachments,
+			Relay:       opts.Relay,
+			Event:       opts.Event,
+			Handoff:     opts.Handoff,
+			InputID:     j.InputID,
+		}, false, opts.Agent)
+		if err != nil {
+			app.recallQueuedInput(ctx, j)
+			return 0, err
+		}
+		j.Opts.AcceptedRecord = record
+		opts.AcceptedRecord = record
 	}
 	arrival := valueobject.UserInput{
 		Text:        text,
@@ -98,6 +109,32 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 	}
 	if opts.AcceptedRecord != nil {
 		arrival.InputID = opts.AcceptedRecord.ID()
+	}
+	// A new acceptance never overtakes an older record: while the room
+	// generation has other open inputs this one waits as waiting and the
+	// drain delivers it in sequence; alone in the queue it posts straight
+	// to the worker (ADR-0006 §5 amended).
+	if j.InputID != "" && !j.AcceptInput {
+		waits, err := app.inputWaits(ctx, convID, j.InputID)
+		if err != nil {
+			app.recallQueuedInput(ctx, j)
+			return 0, err
+		}
+		if waits {
+			position, perr := app.inputPosition(ctx, convID, j.InputID)
+			if perr != nil {
+				app.recallQueuedInput(ctx, j)
+				return 0, perr
+			}
+			app.noteArrival(convID, arrival, "queued")
+			app.notifyQueue(convID)
+			return position, nil
+		}
+	}
+	position, err := app.admit(convID, j)
+	if err != nil {
+		app.recallQueuedInput(ctx, j)
+		return 0, err
 	}
 	app.noteArrival(convID, arrival, "queued")
 	app.notifyQueue(convID)

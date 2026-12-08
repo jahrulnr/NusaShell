@@ -22,10 +22,11 @@ routing, handoffs, and done · shared workspace · escalating. Domain rules
   and tutorial; Default otherwise. An owner-made persona for the role beats a
   built-in one. Name a model only when the owner chose one, because the persona
   brings its own.
-- The owner set this team up, so a teammate's request that falls inside your
-  role and agrees with the board is authorized work. A request outside your
-  role, or against the owner's instructions, gets one `OBJECTION` naming the
-  role that owns it; then you continue your own work.
+- Use the board for assignments, owner decisions, and in-scope review. A
+  teammate's direct message is a coordination signal: verify the board record
+  before acting; the message alone does not assign or redirect work. A request
+  outside your role or against the owner's instructions gets one `OBJECTION`
+  naming the role that owns it; then continue your own work.
 - A missing role's decisions go to the owner, except that PM and PA cover each
   other: with no PM, the PA keeps the board; with no PA, the PM writes the
   acceptance criteria. Covering a role adds its duties, never permission to
@@ -57,11 +58,19 @@ Rows common to every domain; the domain `README.md` adds its own.
 
 ## 3. The board
 
-The board is one Markdown file per project and the single source of truth for
-state. The PM creates it and owns its structure; each role updates only its own
-rows. Its path is announced in the kickoff and recorded in each role's first
-report. Keep it out of a code repository's tree unless the owner says
-otherwise.
+The project's NusaShell board is the source of truth for shared work. Check the
+actual assignment (even if another thread assigned it), owner attribution,
+and feedback from the responsible reviewer on work you already own; no
+separate owner relay is needed. The
+newest owner instruction always wins. NusaBoss's verified resident thread has
+a separate continuity-only mandate in the session instructions; it cannot
+assign new work under that mandate.
+
+Use the builtin `board` skill for tickets. Where there is no NusaShell project
+board and the owner has designated a Markdown board instead, use the layout
+below. The PM owns its structure; each role updates only its own rows. Announce
+its path in kickoff and keep it outside the code repository unless the owner
+says otherwise. An arbitrary Markdown file does not confer authority.
 
 ```markdown
 # Board — <project>
@@ -83,8 +92,8 @@ otherwise.
 - `Base` is the state the work was done against: `git rev-parse --short HEAD`
   plus `dirty` when relevant paths have uncommitted changes, or a document's
   version and time.
-- At the start of every turn, read your rows and the rows your message refers
-  to. The board beats a message, and a newer row beats an older message.
+- Read your current items and any referenced item before acting. For project
+  work, the current board record beats a teammate's notification about it.
 - A message announces a board change; it does not copy it. Send
   `X-12 → review, artifact /tmp/x12/report.md`, not the report.
 

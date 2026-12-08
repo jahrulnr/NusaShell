@@ -1,7 +1,7 @@
 // A browser recording attaches to a message like a file does: it rides
 // the composer chip into turn.send's recordingId, survives queueing and
 // restore, and never leaves through a steer.
-import { mockApi, sockets } from './env.mjs';
+import { calls, mockApi, sleep, sockets } from './env.mjs';
 import { before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { state } from '../lib/store.js';
@@ -10,11 +10,17 @@ import { viewOf, applyView } from '../lib/views.js';
 
 let ws;
 const sentTurns = () => ws.sent.filter((c) => c.type === 'turn.send');
+const inputCalls = () => calls.filter((c) => c.method === 'POST' && /\/inputs$/.test(c.url));
+const inputActions = () => calls.filter((c) => c.method === 'POST' && /\/inputs\/[^/]+\/(recall|resume)$/.test(c.url));
 
 function serveThread(id, { messages = [] } = {}) {
   mockApi({
     [`GET /api/conversations/${id}/messages`]: () => [200, { messages, effectiveStart: 0, total: messages.length }],
     [`GET /api/conversations/${id}`]: () => ({ id, title: 'Thread', workspace: '' }),
+    [`POST /api/conversations/${id}/inputs`]: [201, { data: { inputId: 'in_q', position: 1 } }],
+    [`POST /api/conversations/${id}/inputs/in_1/recall`]: 204,
+    [`POST /api/conversations/${id}/inputs/in_1/resume`]: 204,
+    [`GET /api/conversations/${id}/inputs`]: { data: [] },
   });
 }
 
@@ -64,7 +70,7 @@ test('the pending user bubble keeps the recording chip', () => {
   assert.equal(state.rooms.c_1.live.userRecording?.id, 'rec_3');
 });
 
-test('a queued message carries its recording into the eventual send', () => {
+test('a queued message carries its recording into the durable queue post', async () => {
   serveThread('c_1');
   const r = chat.room('c_1');
   r.id = 'c_1';
@@ -72,19 +78,22 @@ test('a queued message carries its recording into the eventual send', () => {
   r.live = { turnId: 't1', kind: 'send', terminal: false }; // busy
   r.recording = { id: 'rec_4', status: 'completed' };
   assert.equal(chat.submit(r, 'queued'), true);
-  assert.equal(r.queue.length, 1);
-  assert.equal(r.queue[0].recording.id, 'rec_4');
-
-  r.live = null; // turn ends → the held queue drains oldest first
-  chat.resumeQueue(r);
-  const cmd = sentTurns().at(-1);
-  assert.equal(cmd.payload.recordingId, 'rec_4');
+  await sleep(20);
+  assert.equal(inputCalls().length, 1, 'the busy room takes a queue post, not a local queue');
+  assert.equal(inputCalls()[0].body.recordingId, 'rec_4');
+  assert.equal(sentTurns().length, 0, 'no turn.send while the room is busy');
 });
 
-test('restoring a queued message brings its recording chip back', () => {
+test('editing a queued message recalls it and brings its recording chip back', async () => {
+  serveThread('c_9');
   const r = chat.room('c_9');
-  r.queue.push({ id: 'q1', text: 'later', references: [], files: [], recording: { id: 'rec_5', status: 'completed' } });
-  chat.restoreQueued(r, 'q1');
+  r.id = 'c_9';
+  r.inputItems = [{
+    inputId: 'in_1', status: 'waiting', text: 'later',
+    input: { recording: { id: 'rec_5', status: 'completed', summary: 'a summary' } },
+  }];
+  assert.equal(await chat.editQueuedInput(r, r.inputItems[0]), true);
+  assert.equal(inputActions().some((c) => c.url.endsWith('/recall')), true, 'edit recalls first');
   assert.equal(r.recording?.id, 'rec_5');
   assert.equal(r.draft, 'later');
 });

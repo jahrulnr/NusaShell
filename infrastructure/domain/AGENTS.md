@@ -22,15 +22,20 @@ distinct invariant, or a meaningful interface boundary.
 
 ## Layout
 
-| Package | Contents |
-|---|---|
-| `aggregate/` | `Conversation` (dialogue state + providerID/modelID refs), `Provider` (endpoint surface) |
-| `entity/` | `Message`, `ToolCall`, `Model` |
-| `enum/` | Closed string sets, each with `String()` + `Parse*()` |
-| `event/` | `TurnEvent` + `TurnEventHandler` — per-turn streaming sink for `TextModelService.Send` |
-| `repository/` | Ports only — `Conversation`, `ConversationRepairer`, `Provider`, `SecretStore`, `Logger` |
-| `service/` | `TextModelService` port — one `Send` attempt; fallback/routing is app-layer work |
-| `valueobject/` | `Usage`, `Pricing`, `ToolSchema`, `Attachment` |
+The table names what each package is for, not every type in it — the
+package listing is the inventory. A new type goes where its role matches;
+if no row fits, the type is probably not domain.
+
+| Package | Role | Representative members |
+|---|---|---|
+| `aggregate/` | Consistency boundaries: one root per stored record whose invariants must hold together | `Conversation` (dialogue **and** the room's binding/configuration — provider/model/agent, persona, fusion, project, workspace/environment, outcome records), `Provider`, `Agent`, `Project`, `Ticket`, `Automation`, `Watcher`, `Persona`, `Fusion`, `Plugin`, `MCPServer`, `Memory`, skill proposal/ownership roots |
+| `entity/` | Identity-bearing parts owned by an aggregate | `Message` (+ `MessagePart`), `ToolCall`, `Model`, ticket comment/file/activity, `AutomationRun` |
+| `valueobject/` | Immutable facts compared by value | `Usage`, `Pricing`, `ToolSchema`, `Attachment`, `TurnOrigin`, `TurnFact`, `TurnFailure`, `TurnInterruption`, `Schedule`, `SystemEvent`, `RoomLabel`, `UserInput`, relay/handoff/event payloads |
+| `enum/` | Closed string sets with `String()`; `Parse*()` only where the set is read from input | `Runtime`, `Role`, `LLMUserType`, `FinishReason`, `TurnOriginKind`, `InterruptCause`, `AutoContinue`, `TurnFactResolution` |
+| `event/` | `TurnEvent` + `TurnEventHandler` — the per-turn streaming contract between runtimes and subscribers, one payload per kind | — |
+| `repository/` | Storage **ports** only. Consumers declare the narrow interface they use; these are the shared contracts and secret-key namespaces | `Conversation`, `Provider`, `SecretStore`, `Logger`, `Board`, `Skills`, `Memories`, … |
+| `service/` | External-capability **ports**: model services, agent runtime, tools, channels, browser, terminal, symbol index | `TextModelService` (one `Send` attempt — fallback/routing is application work), `AgentRuntime`, `Tool`, `Channel` |
+| `migration/` | Migration semantics and ports (surfaces, records, ledger, verification) for importing another installation — no I/O, no file format | `SurfaceID`, `RunState`, `Receipt`, `IDMap` |
 
 ## Hard rules
 
@@ -78,6 +83,21 @@ distinct invariant, or a meaningful interface boundary.
     identifies the workspace/command driver selected for this room. The
     application resolves the registered driver per turn; an unavailable
     environment must never silently fall back to local.
+12. **A turn's outcome is a record, not a message.** `Fail(TurnFailure)` and
+    `Interrupt(TurnInterruption)` store the outcome beside the terminal word;
+    neither appends an assistant line, and each clears the other. What the
+    outcome means is decided here once — `AnsweredSinceInput` (did the turn
+    write text before failing), `ContinueEligibility` (may the harness
+    continue an interrupted turn by itself, ADR-0005) — and callers read the
+    verdict instead of re-deriving it from message position.
+13. **Provenance decides who wrote a user line.** `LLMUserType` separates
+    owner input (`""`/`origin`) from relay, event, system, compaction and
+    `harness` lines. Owner-only predicates (editable, title source, memory
+    consolidation) ask `OwnerInput()`, never "not system", so a new
+    provenance is excluded by construction.
+14. **The aggregate has one writer per turn** (ADR-0008). Domain methods are
+    not safe for concurrent use and take no locks; callers on other
+    goroutines pass values to the turn's owner, never the aggregate.
 
 ## Conventions
 
@@ -108,7 +128,7 @@ distinct invariant, or a meaningful interface boundary.
 ## Verify
 
 ```sh
-make fmt-check && make test && make test-web
+make check
 ```
 
 Media fixtures live in `test/media/` — pinned by `TestMediaFixtures`.

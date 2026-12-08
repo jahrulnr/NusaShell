@@ -11,7 +11,7 @@ const THREAD = '#/c/';
 // digit there makes the run part of an address or a path (name@host, ./a@b),
 // which never links.
 const RUN = /@[a-z0-9][a-z0-9-]*/g;
-const BEFORE = /[\s([{"'*,;:!?]/;
+export const BEFORE = /[\s([{"'*,;:!?]/;
 
 // Text under these is never linked: code is literal, a link is a link already,
 // a button is a control, and a thread's own mark or a reference chip is a
@@ -20,7 +20,7 @@ const SKIP = new Set(['A', 'CODE', 'PRE', 'BUTTON']);
 const MARKED = (el) => SKIP.has(el.tagName) || el.hasAttribute('data-thread') || el.classList.contains('useref');
 
 // FNV-1a over the index entries: a short, stable key a rendered block can compare.
-const fnv = (s) => {
+export const fnv = (s) => {
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
   return (h >>> 0).toString(36);
@@ -60,14 +60,14 @@ export function mentionThread(root, href) {
 }
 
 // shielded is true when the element is, or sits inside, text a mention never links.
-function shielded(el) {
+export function shielded(el) {
   for (let n = el; n && n.nodeType === 1; n = n.parentNode) if (MARKED(n)) return true;
   return false;
 }
 
 // proseText lists the text nodes below el that are prose. The walk does not go
 // into anything MARKED names, so text under it is never a candidate.
-function proseText(el, out) {
+export function proseText(el, out) {
   for (const child of [...el.childNodes]) {
     if (child.nodeType === 3) out.push(child);
     else if (child.nodeType === 1 && !MARKED(child)) proseText(child, out);
@@ -77,7 +77,7 @@ function proseText(el, out) {
 
 // precedingText is the last character before a text node: a mention's "@" may
 // open the node, and what came before decides whether it is a mention.
-const precedingText = (node) => (node.previousSibling?.textContent || '').slice(-1);
+export const precedingText = (node) => (node.previousSibling?.textContent || '').slice(-1);
 
 // linkText replaces one text node with the same text, its mentions wrapped in
 // links. The nodes are built and placed, not split, so the text is copied exactly.

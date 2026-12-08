@@ -52,6 +52,7 @@ func (r *ConversationRepository) Clear(ctx context.Context, conv *aggregate.Conv
 
 	m := metaFor(conv)
 	m.CreatedAt = meta.CreatedAt
+	m.Generation = meta.Generation
 	m.MessageCount, m.ActiveCount, m.SealedSegments = 0, 0, 0
 	if err := writeMetaFile(stage, m); err != nil {
 		return err

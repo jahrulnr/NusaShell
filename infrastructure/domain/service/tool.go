@@ -57,9 +57,10 @@ const ToolCallDeadline = 240 * time.Second
 
 // The fusion tools a lead calls, by the names every runtime offers them under.
 const (
-	ToolSidekick     = "sidekick"
-	ToolSidekickWait = "sidekick_wait"
-	ToolSidekickStop = "sidekick_stop"
+	ToolSidekick       = "sidekick"
+	ToolSidekickWait   = "sidekick_wait"
+	ToolSidekickStop   = "sidekick_stop"
+	ToolSidekickAnswer = "sidekick_answer"
 )
 
 // Unbounded reports whether a call is exempt from ToolCallDeadline. Only a

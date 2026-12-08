@@ -39,7 +39,7 @@ func TestWorkerTurnIsWatchableLive(t *testing.T) {
 
 	// The turn the job runs: it reaches execution with no handler — the shape a
 	// queued relay message has.
-	handler, seal := h.Open("c_machine", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open("c_machine", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil || seal == nil {
 		t.Fatal("the surface refused a turn it had room for")
 	}
@@ -87,19 +87,19 @@ func TestWorkerTurnRunsBlindWhenThePoolIsFull(t *testing.T) {
 	// Fill every slot with journals the surface opened.
 	seals := make([]func(bool, error), 0, maxActiveTurns)
 	for i := range maxActiveTurns {
-		_, seal := h.Open("c_full", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+		_, seal, _ := h.Open("c_full", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 		if seal == nil {
 			t.Fatalf("slot %d was refused before the pool was full", i)
 		}
 		seals = append(seals, seal)
 	}
-	handler, seal := h.Open("c_full", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open("c_full", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler != nil || seal != nil {
 		t.Fatal("a full pool opened another journal")
 	}
 	// A slot returns when one of them finishes.
 	seals[0](true, nil)
-	handler, seal = h.Open("c_full", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ = h.Open("c_full", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil || seal == nil {
 		t.Fatal("the slot did not come back after a turn finished")
 	}
@@ -113,7 +113,7 @@ func TestWorkerTurnRunsBlindWhenThePoolIsFull(t *testing.T) {
 // no contract defines.
 func TestWorkerTurnRefusesAnUnknownKind(t *testing.T) {
 	h := newHub(t, stubSender{})
-	if handler, seal := h.Open("c_kind", "teleport", valueobject.TurnOrigin{}); handler != nil || seal != nil {
+	if handler, seal, _ := h.Open("c_kind", "teleport", valueobject.TurnOrigin{}); handler != nil || seal != nil {
 		t.Fatal("an unknown turn kind opened a journal")
 	}
 }
@@ -126,7 +126,7 @@ func TestCancelJournalOnlyTurnForwardsToTheWorker(t *testing.T) {
 	h := newHub(t, stubSender{})
 	cancelled := make(chan string, 1)
 	h.UseJobControl(func(convID string) bool { cancelled <- convID; return true }, nil, nil)
-	handler, seal := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the turn")
 	}
@@ -162,7 +162,7 @@ func TestCancelJournalOnlyTurnWithoutAWorkerIsNotAcked(t *testing.T) {
 	t.Skip("ack is UI plumbing; what must be proven first is that the job ends — see the chain test")
 	h := newHub(t, stubSender{})
 	h.UseJobControl(func(convID string) bool { return false }, nil, nil)
-	handler, seal := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the turn")
 	}
@@ -192,7 +192,7 @@ func TestHubCancelAnswersTrueOnlyWhenTheWorkerTakesIt(t *testing.T) {
 	h := newHub(t, stubSender{})
 	workerAlive := false
 	h.UseJobControl(func(convID string) bool { return workerAlive }, nil, nil)
-	handler, seal := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the turn")
 	}
@@ -216,7 +216,7 @@ func TestSteerJournalOnlyTurnForwardsToTheWorker(t *testing.T) {
 		steered <- in.Text
 		return &appjob.SteeringReceipt{}, true
 	}, nil)
-	handler, seal := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the turn")
 	}
@@ -282,7 +282,7 @@ func TestJobOwnedSteerCommandReachesTheWorkerAndRecallNamesThatInput(t *testing.
 		},
 	)
 	ws := dial(t, h)
-	handler, seal := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the turn")
 	}
@@ -327,7 +327,7 @@ func TestRefusedJobSteerStoresNothing(t *testing.T) {
 		return false
 	})
 	ws := dial(t, h)
-	handler, seal := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the turn")
 	}
@@ -376,7 +376,7 @@ func TestLiveTurnWritesSteerableEvenWhenFalse(t *testing.T) {
 		t.Fatalf("active send resync %s, want steerable true", resync.Payload)
 	}
 
-	handler, seal := h.Open("c_edit", "edit", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open("c_edit", "edit", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the edit")
 	}
@@ -395,7 +395,7 @@ func TestLiveTurnWritesSteerableEvenWhenFalse(t *testing.T) {
 
 	bare := newHub(t, stubSender{})
 	ws2 := dial(t, bare)
-	handler, seal2 := bare.Open("c_bare", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal2, _ := bare.Open("c_bare", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the bare send")
 	}

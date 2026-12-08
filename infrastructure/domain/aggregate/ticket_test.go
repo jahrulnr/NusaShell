@@ -3,10 +3,12 @@ package aggregate
 import (
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
@@ -229,5 +231,53 @@ func TestApplyAssigneeIdentityIgnoresDisplaySnapshot(t *testing.T) {
 	}
 	if !ticket.UpdatedAt().Equal(now) {
 		t.Fatal("display-only assignee difference touched updatedAt")
+	}
+}
+
+// A ticket's description carries its own files: attach adds them in order as
+// one activity, detach removes one and answers it, and an archived ticket
+// refuses both like any edit.
+func TestAttachDetachDescriptionFiles(t *testing.T) {
+	threadA := valueobject.ThreadActor("c_a", "fox", "")
+	tk := newTestTicket(t, valueobject.OwnerActor())
+	files := []entity.TicketFile{{ID: "u_1", Name: "a.png", Size: 10}, {ID: "u_2", Name: "b.pdf", Size: 20}}
+	act, err := tk.Attach(files, threadA, ticketNow.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if act.Kind != enum.TicketActivityAttached || act.To != "a.png, b.pdf" || !tk.OwnerUnread() || len(tk.Files()) != 2 {
+		t.Fatalf("attach activity = %+v files=%+v unread=%v", act, tk.Files(), tk.OwnerUnread())
+	}
+	if _, err := tk.Attach(nil, threadA, ticketNow); !errors.Is(err, ErrTicketInvalid) {
+		t.Fatalf("empty attach err = %v", err)
+	}
+	if _, err := tk.Attach([]entity.TicketFile{{Name: "no-id"}}, threadA, ticketNow); !errors.Is(err, ErrTicketInvalid) {
+		t.Fatalf("unstored file err = %v", err)
+	}
+	many := make([]entity.TicketFile, MaxTicketFiles-1)
+	for i := range many {
+		many[i] = entity.TicketFile{ID: "u_m" + strconv.Itoa(i), Name: "m"}
+	}
+	if _, err := tk.Attach(many, threadA, ticketNow); !errors.Is(err, ErrTicketInvalid) || len(tk.Files()) != 2 {
+		t.Fatalf("over-cap attach err = %v files=%d", err, len(tk.Files()))
+	}
+
+	removed, act, err := tk.Detach("u_1", valueobject.OwnerActor(), ticketNow.Add(2*time.Minute))
+	if err != nil || removed.ID != "u_1" || act.Kind != enum.TicketActivityDetached || act.From != "a.png" {
+		t.Fatalf("detach = %+v %+v %v", removed, act, err)
+	}
+	if got := tk.Files(); len(got) != 1 || got[0].ID != "u_2" {
+		t.Fatalf("files after detach = %+v", got)
+	}
+	if _, _, err := tk.Detach("u_1", valueobject.OwnerActor(), ticketNow); !errors.Is(err, ErrTicketNotFound) {
+		t.Fatalf("second detach err = %v", err)
+	}
+
+	tk.Archive(valueobject.OwnerActor(), ticketNow)
+	if _, err := tk.Attach(files[:1], threadA, ticketNow); !errors.Is(err, ErrTicketArchived) {
+		t.Fatalf("archived attach err = %v", err)
+	}
+	if _, _, err := tk.Detach("u_2", threadA, ticketNow); !errors.Is(err, ErrTicketArchived) {
+		t.Fatalf("archived detach err = %v", err)
 	}
 }

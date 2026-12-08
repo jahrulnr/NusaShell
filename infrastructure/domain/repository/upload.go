@@ -6,6 +6,15 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
+// StoredRef is the client-facing ref of one live upload — the shape a
+// message chip and a restored queue entry carry (ADR-0006).
+type StoredRef struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	MediaType string `json:"mediaType"`
+	Size      int64  `json:"size"`
+}
+
 // Uploads keeps files the owner attaches to a message before it is sent.
 // Each upload is one file under its own id; the attachment it yields
 // points at the stored bytes and pins their sha256.
@@ -13,6 +22,11 @@ type Uploads interface {
 	Save(ctx context.Context, name, mediaType string, data []byte) (id string, a valueobject.Attachment, err error)
 	// Get is not found, with a stable error identity, for an id that was never saved.
 	Get(ctx context.Context, id string) (valueobject.Attachment, error)
+	// StoredRef resolves a stored attachment URI — the file:// form this
+	// store writes — back to the live upload it names. ok is false for a
+	// URI outside this store or an upload that no longer exists; it is
+	// the read a queue entry's draft restore needs.
+	StoredRef(ctx context.Context, uri string) (ref StoredRef, ok bool, err error)
 	// Read returns the stored bytes and media type; not found, with a stable
 	// error identity, for an id that was never saved.
 	Read(ctx context.Context, id string) (data []byte, mediaType string, err error)

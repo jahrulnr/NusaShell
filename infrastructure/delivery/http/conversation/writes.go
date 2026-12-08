@@ -45,6 +45,9 @@ func (s *server) annotate(c *gin.Context) {
 		// The fusion the room leads ("" = none); it binds the room to the
 		// fusion's lead. A runtime pick without it leaves the fusion.
 		FusionID *string `json:"fusionId"`
+		// The room's resume pick for interrupted turns: "inherit" follows
+		// the server default, "on"/"off" override it.
+		AutoContinue *string `json:"autoContinue"`
 	}
 	if !transport.DecodeJSON(c, &body) {
 		return
@@ -94,6 +97,14 @@ func (s *server) annotate(c *gin.Context) {
 	a.Upstream = body.Upstream
 	a.Persona = body.PersonaID
 	a.Fusion = body.FusionID
+	if body.AutoContinue != nil {
+		ac, ok := enum.ParseAutoContinue(*body.AutoContinue)
+		if !ok {
+			transport.WriteProblem(c, 400, "invalid_argument", "autoContinue is not a known pick — inherit, on, or off")
+			return
+		}
+		a.AutoContinue = &ac
+	}
 	switch raw := bytes.TrimSpace(body.Routing); {
 	case len(raw) == 0:
 	case bytes.Equal(raw, []byte("null")):
@@ -106,8 +117,8 @@ func (s *server) annotate(c *gin.Context) {
 		}
 		a.Routing = &r
 	}
-	if a.Title == nil && a.ProjectID == nil && a.Pinned == nil && a.MemoryOff == nil && a.Label == nil && a.Routing == nil && !a.ResetRouting && a.Runtime == nil && a.Effort == nil && a.Upstream == nil && a.Persona == nil && a.Fusion == nil {
-		transport.WriteProblem(c, 400, "invalid_argument", "nothing to update — send title, projectId, pinned, memoryOff, label, routing, agentId, providerId, modelId, effort, upstream, personaId, or fusionId")
+	if a.Title == nil && a.ProjectID == nil && a.Pinned == nil && a.MemoryOff == nil && a.Label == nil && a.Routing == nil && !a.ResetRouting && a.Runtime == nil && a.Effort == nil && a.Upstream == nil && a.Persona == nil && a.Fusion == nil && a.AutoContinue == nil {
+		transport.WriteProblem(c, 400, "invalid_argument", "nothing to update — send title, projectId, pinned, memoryOff, label, routing, agentId, providerId, modelId, effort, upstream, personaId, fusionId, or autoContinue")
 		return
 	}
 	ctx := c.Request.Context()

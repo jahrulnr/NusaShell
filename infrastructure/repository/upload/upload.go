@@ -68,26 +68,75 @@ func (s *Store) Save(ctx context.Context, name, mediaType string, data []byte) (
 	return id.String(), a, err
 }
 
-func (s *Store) Get(ctx context.Context, id string) (valueobject.Attachment, error) {
+// load reads one upload's meta — the record every read path shares.
+func (s *Store) load(ctx context.Context, id string) (string, meta, error) {
 	if err := ctx.Err(); err != nil {
-		return valueobject.Attachment{}, err
+		return "", meta{}, err
 	}
 	if valueobject.ValidID(id) != nil || !strings.HasPrefix(id, "u_") {
-		return valueobject.Attachment{}, apperror.NewNotFoundError("upload "+id, nil)
+		return "", meta{}, apperror.NewNotFoundError("upload "+id, nil)
 	}
 	dir := filepath.Join(s.root, id)
 	raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return valueobject.Attachment{}, apperror.NewNotFoundError("upload "+id, err)
+		return "", meta{}, apperror.NewNotFoundError("upload "+id, err)
 	}
 	if err != nil {
-		return valueobject.Attachment{}, err
+		return "", meta{}, err
 	}
 	var m meta
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return valueobject.Attachment{}, fmt.Errorf("upload %s: %w", id, err)
+		return "", meta{}, fmt.Errorf("upload %s: %w", id, err)
+	}
+	return dir, m, nil
+}
+
+func (s *Store) Get(ctx context.Context, id string) (valueobject.Attachment, error) {
+	dir, m, err := s.load(ctx, id)
+	if err != nil {
+		return valueobject.Attachment{}, err
 	}
 	return s.attachment(dir, m)
+}
+
+// StoredRef maps a stored attachment URI back to the upload it names.
+// attachment() writes file://<root>/<id>/<file>, so the id is the first
+// segment under the root and the file name must be the one meta.json
+// recorded — a URI that only shares the directory is not this upload's
+// attachment. A missing upload answers ok=false, not an error: the
+// queue's draft restore reports it in missing rather than failing the
+// list.
+func (s *Store) StoredRef(ctx context.Context, uri string) (drepo.StoredRef, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return drepo.StoredRef{}, false, err
+	}
+	path, ok := strings.CutPrefix(uri, "file://")
+	if !ok {
+		return drepo.StoredRef{}, false, nil
+	}
+	rel, err := filepath.Rel(s.root, filepath.Clean(path))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return drepo.StoredRef{}, false, nil
+	}
+	id, _, _ := strings.Cut(rel, string(filepath.Separator))
+	if valueobject.ValidID(id) != nil || !strings.HasPrefix(id, "u_") {
+		return drepo.StoredRef{}, false, nil
+	}
+	dir, m, err := s.load(ctx, id)
+	if err != nil {
+		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+			return drepo.StoredRef{}, false, nil
+		}
+		return drepo.StoredRef{}, false, err
+	}
+	if filepath.Base(filepath.Clean(path)) != m.File {
+		return drepo.StoredRef{}, false, nil
+	}
+	var size int64
+	if info, err := os.Stat(filepath.Join(dir, m.File)); err == nil {
+		size = info.Size()
+	}
+	return drepo.StoredRef{ID: id, Name: m.Name, MediaType: m.MediaType, Size: size}, true, nil
 }
 
 // Read returns an upload's stored bytes and media type.
@@ -98,17 +147,9 @@ func (s *Store) Read(ctx context.Context, id string) ([]byte, string, error) {
 	if valueobject.ValidID(id) != nil || !strings.HasPrefix(id, "u_") {
 		return nil, "", apperror.NewNotFoundError("upload "+id, nil)
 	}
-	dir := filepath.Join(s.root, id)
-	raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, "", apperror.NewNotFoundError("upload "+id, err)
-	}
+	dir, m, err := s.load(ctx, id)
 	if err != nil {
 		return nil, "", err
-	}
-	var m meta
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, "", fmt.Errorf("upload %s: %w", id, err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, m.File))
 	if err != nil {

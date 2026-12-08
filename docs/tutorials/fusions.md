@@ -47,7 +47,9 @@ Deleting a lead thread also deletes its sidekick thread.
 
 ## How it works
 
-The lead gets three tools, `sidekick`, `sidekick_wait`, and `sidekick_stop`, from a built-in `fusion` MCP server. NusaShell attaches that server only while a thread leads a fusion: an ACP agent reaches it through its MCP relay, and an API model gets the tools directly. Picking a plain runtime detaches it.
+The lead gets four tools, `sidekick`, `sidekick_wait`, `sidekick_answer`, and `sidekick_stop`, from a built-in `fusion` MCP server. NusaShell attaches that server only while a thread leads a fusion: an ACP agent reaches it through its MCP relay, and an API model gets the tools directly. Picking a plain runtime detaches it.
+
+When the sidekick asks a question with its own ask tool, the lead's wait ends with the question. The lead answers what is within its brief with `sidekick_answer`, and brings you what needs your decision. You can also answer it yourself in the sidekick thread; the first answer counts, and an answer from the lead is marked as the lead's. A permission the sidekick asks for is always yours.
 
 Both sides also get role instructions. The lead's cover when to delegate, what a brief must contain (the goal, the settled plan, files not to touch, how to verify, what evidence to return), and how to review a report. The sidekick's cover following the lead's plan, verifying its own work, and reporting with evidence. Only briefs and reports pass between the two; each keeps its own context.
 

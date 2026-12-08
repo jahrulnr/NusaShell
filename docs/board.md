@@ -9,8 +9,12 @@ through long boards, and marks tickets with activity the owner has not
 seen yet; opening a ticket clears that mark.
 
 A ticket's detail is its record: the description, the comment thread, and
-the activity log of what changed, who changed it, and when. Comments carry
-files (at most 10 per comment, 25 MiB each); they download with safe
+the activity log of what changed, who changed it, and when. The description
+is written in a markdown editor — a toolbar for headings, lists, checklists,
+code, links, and quotes, with a Write/Preview switch — and carries its own
+files (attached on create or any time after; at most 20, 25 MiB each).
+Comments carry files too (at most 10 per comment, 25 MiB each); all of them
+download with safe
 content handling — viewable types open inline in a sandbox, the rest are
 attachments. Comments themselves are the record of discussion, so the
 activity log does not repeat them.
@@ -23,6 +27,16 @@ board event, batched over about ten seconds so a burst of edits is one
 wake, not ten. A thread never wakes itself: its own changes are already in
 its context. The owner's unread marks come from the same stream, so the
 board answers "what happened while I was away" for both.
+
+## When a thread is deleted
+
+Deleting a thread drops its watches and clears its assignee claim on every
+ticket that is not done — an in-progress ticket stays in progress, just
+unclaimed. Statuses, the activity log, and reporter snapshots are never
+rewritten, and archived non-done tickets are cleaned too, since archive is a
+visibility state rather than a terminal one; done tickets keep their
+assignment as history. Assignment is by conversation id, so a later thread
+reusing the deleted thread's label inherits nothing.
 
 ## Agent tools
 

@@ -158,3 +158,91 @@ func TestBoardHTTPFlowFiltersMultipartFileHeadersAndDelete(t *testing.T) {
 		t.Fatalf("delete %d body=%q", rec.Code, rec.Body.String())
 	}
 }
+
+// A ticket is created with its description's files in one multipart call,
+// files attach and detach on their own routes, and no response leaks a
+// local path.
+func TestBoardHTTPTicketDescriptionFiles(t *testing.T) {
+	fx := setupBoardHTTP(t)
+	base := "/api/projects/" + fx.projectID + "/tickets"
+	multipartOf := func(fields map[string]string, files map[string]string) (string, *bytes.Reader) {
+		var body bytes.Buffer
+		w := multipart.NewWriter(&body)
+		for k, v := range fields {
+			if err := w.WriteField(k, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, data := range files {
+			part, err := w.CreatePart(map[string][]string{"Content-Disposition": {`form-data; name="files"; filename="` + name + `"`}, "Content-Type": {"text/plain"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			part.Write([]byte(data))
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return w.FormDataContentType(), bytes.NewReader(body.Bytes())
+	}
+	type view struct {
+		Ref   string `json:"ref"`
+		Files []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Path string `json:"path"`
+		} `json:"files"`
+	}
+	decodeView := func(raw []byte) view {
+		var v view
+		if err := json.Unmarshal(raw, &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	ct, body := multipartOf(map[string]string{"ticket": `{"title":"Crash on save","kind":"bug"}`}, map[string]string{"trace.txt": "stack"})
+	rec := doBoardRequest(t, fx.handler, "POST", base, ct, body)
+	if rec.Code != 201 {
+		t.Fatalf("multipart create %d: %s", rec.Code, rec.Body.String())
+	}
+	created := decodeView(rec.Body.Bytes())
+	if len(created.Files) != 1 || created.Files[0].Name != "trace.txt" || created.Files[0].Path != "" {
+		t.Fatalf("created files = %+v", created.Files)
+	}
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/1/files/"+created.Files[0].ID, "", nil)
+	if rec.Code != 200 || rec.Body.String() != "stack" {
+		t.Fatalf("description file read %d: %s", rec.Code, rec.Body.String())
+	}
+
+	ct, body = multipartOf(nil, map[string]string{"more.txt": "more"})
+	rec = doBoardRequest(t, fx.handler, "POST", base+"/1/files", ct, body)
+	if rec.Code != 200 {
+		t.Fatalf("attach %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := decodeView(rec.Body.Bytes()); len(got.Files) != 2 {
+		t.Fatalf("attach files = %+v", got.Files)
+	}
+
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/1", "", nil)
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), `"path"`) {
+		t.Fatalf("detail %d leaks a path: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doBoardRequest(t, fx.handler, "DELETE", base+"/1/files/"+created.Files[0].ID, "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("detach %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := decodeView(rec.Body.Bytes()); len(got.Files) != 1 || got.Files[0].Name != "more.txt" {
+		t.Fatalf("detach files = %+v", got.Files)
+	}
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/1/files/"+created.Files[0].ID, "", nil)
+	if rec.Code != 404 {
+		t.Fatalf("detached file still served: %d", rec.Code)
+	}
+
+	ct, body = multipartOf(map[string]string{"title": "no ticket field"}, nil)
+	if rec = doBoardRequest(t, fx.handler, "POST", base, ct, body); rec.Code != 400 {
+		t.Fatalf("multipart create without ticket field = %d", rec.Code)
+	}
+}

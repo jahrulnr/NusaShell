@@ -115,6 +115,7 @@ func (s *server) project(ctx context.Context, info drepo.ConversationInfo) (conv
 	if s.turns != nil {
 		out.TurnActive = s.turns.TurnActive(info.ID)
 	}
+	out.Inputs = s.inputQueueState(ctx, info.ID)
 	// A waiting pick that cannot be read does not fail the room either: the room
 	// answers pending null and says it is unreadable, so the owner still opens it.
 	out.Pending, out.PendingUnreadable = pendingView(ctx, s.reads, info.ID)

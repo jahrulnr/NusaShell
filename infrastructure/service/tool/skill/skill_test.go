@@ -35,6 +35,7 @@ func TestBuiltinSupportFilesEmbedAndInstall(t *testing.T) {
 		"tool-creator/templates/main.py.tmpl",
 		"nusashell/SKILL.md",
 		"coding-workflow/SKILL.md",
+		"board/SKILL.md",
 		"playrole/SKILL.md",
 		"playrole/references/project/project-manager.md",
 		"playrole/references/content/content-creator.md",
@@ -104,7 +105,7 @@ func TestBuiltinCatalogAndReadThroughTools(t *testing.T) {
 	if err := json.Unmarshal([]byte(result.Text), &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Skills) != 6 || len(catalog.Diagnostics) != 0 {
+	if len(catalog.Skills) != 7 || len(catalog.Diagnostics) != 0 {
 		t.Fatalf("builtins = %+v", catalog)
 	}
 	readTool, err := NewReadSkillTool(store)

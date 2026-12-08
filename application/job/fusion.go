@@ -12,7 +12,7 @@ import (
 
 // FusionTools are the lead's tools for its sidekick, as the model runtime
 // names them. Only a room that leads a fusion is offered them.
-var FusionTools = []string{dservice.ToolSidekick, dservice.ToolSidekickWait, dservice.ToolSidekickStop}
+var FusionTools = []string{dservice.ToolSidekick, dservice.ToolSidekickWait, dservice.ToolSidekickStop, dservice.ToolSidekickAnswer}
 
 // ResetSidekickForFusionChange ends the sidekick a fusion change leaves
 // behind. The sidekick's context belongs to the fusion that opened it, not

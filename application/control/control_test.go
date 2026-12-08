@@ -29,6 +29,10 @@ type fakeRooms struct {
 	msgs      map[string][]entity.Message
 	named     map[string]string
 	approvals map[string][]valueobject.ApprovalRequest
+	// questions are the open requests for input per room; answers records
+	// each one answered, by id.
+	questions map[string][]valueobject.Elicitation
+	answers   map[string]valueobject.ElicitationAnswer
 	// histErr makes one room's history unreadable.
 	histErr map[string]error
 	// env is where the target's workspace runs; the zero value is "", which the
@@ -91,7 +95,33 @@ func (f *fakeRooms) PendingApprovals(convID string) []valueobject.ApprovalReques
 	return f.approvals[convID]
 }
 
-func (f *fakeRooms) PendingElicitations(string) []valueobject.Elicitation { return nil }
+func (f *fakeRooms) PendingElicitations(convID string) []valueobject.Elicitation {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.questions[convID]
+}
+
+// AnswerElicitation records the answer and closes the question, like the
+// broker: 404 for none open under id, 409 once answered.
+func (f *fakeRooms) AnswerElicitation(convID, id string, a valueobject.ElicitationAnswer) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.answers[id].Action != "" {
+		return apperror.New(409, "elicitation "+id+" was already answered", nil)
+	}
+	open := f.questions[convID]
+	for i, q := range open {
+		if q.ID() == id {
+			if f.answers == nil {
+				f.answers = map[string]valueobject.ElicitationAnswer{}
+			}
+			f.answers[id] = a
+			f.questions[convID] = append(open[:i:i], open[i+1:]...)
+			return nil
+		}
+	}
+	return apperror.New(404, "no pending elicitation "+id, nil)
+}
 
 func (f *fakeRooms) History(_ context.Context, id string, start, end int) ([]entity.Message, error) {
 	f.mu.Lock()

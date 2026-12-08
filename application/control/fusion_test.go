@@ -346,6 +346,122 @@ func TestHandoffWaitEndsForANewPermissionOnly(t *testing.T) {
 	}
 }
 
+func sidekickQuestion(t *testing.T, id string) valueobject.Elicitation {
+	t.Helper()
+	q, err := valueobject.NewElicitation(id, "form", "Which store?",
+		[]byte(`{"type":"object","properties":{"store":{"type":"string","enum":["sqlite","postgres"]}},"required":["store"]}`), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return q
+}
+
+// A question the sidekick asks ends the lead's wait once, carrying what the
+// lead needs to answer it; the lead's answer is recorded as the lead's, and a
+// second answer to the same question is refused. Before this, a sidekick's
+// question parked the lead forever (#28).
+func TestHandoffWaitEndsForAQuestionAndTheLeadAnswersIt(t *testing.T) {
+	app, rooms, turns := setupFusion(t, &fakeSteers{})
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	first := <-turns.runs
+	turns.setBusy(first.conv)
+	q := sidekickQuestion(t, "eli_1")
+	time.AfterFunc(700*time.Millisecond, func() {
+		rooms.mu.Lock()
+		rooms.questions = map[string][]valueobject.Elicitation{first.conv: {q}}
+		rooms.mu.Unlock()
+	})
+	waitCtx, stopWait := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stopWait()
+	out, err := app.SidekickWait(waitCtx, "c_self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, _ := out["question"].(map[string]any)
+	if out["status"] != "running" || out["released"] != "waiting_on_question" || view["id"] != "eli_1" ||
+		view["message"] != "Which store?" || view["schema"] == nil || !strings.Contains(out["next"].(string), "sidekick_answer") {
+		t.Fatalf("out = %v", out)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancel()
+	if _, err := app.SidekickWait(ctx, "c_self"); err != context.DeadlineExceeded {
+		t.Fatalf("a question already told ended the wait again: %v", err)
+	}
+	res, err := app.SidekickAnswer(t.Context(), "c_self", AnswerInput{ID: "eli_1", Action: "accept", Content: []byte(`{"store":"sqlite"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["answered"] != true || res["action"] != "accept" {
+		t.Fatalf("answer result = %v", res)
+	}
+	rooms.mu.Lock()
+	got := rooms.answers["eli_1"]
+	rooms.mu.Unlock()
+	if got.ResolvedBy != "lead" || string(got.Content) != `{"store":"sqlite"}` {
+		t.Fatalf("recorded answer = %+v, want the lead's", got)
+	}
+	_, err = app.SidekickAnswer(t.Context(), "c_self", AnswerInput{ID: "eli_1", Action: "decline"})
+	if code := apperror.As(err).StatusCode(); code != 409 {
+		t.Fatalf("a second answer = %v, want 409", err)
+	}
+}
+
+// A new question after one already told ends the wait again, and a handoff
+// that lands while a told question is still open re-tells it at once: the
+// brief cannot land until the question is answered, so waiting would only
+// run the question into its deadline.
+func TestNewQuestionAndHandoffReleaseTheWait(t *testing.T) {
+	app, rooms, turns := setupFusion(t, &fakeSteers{taken: true})
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	first := <-turns.runs
+	turns.setBusy(first.conv)
+	rooms.mu.Lock()
+	rooms.questions = map[string][]valueobject.Elicitation{first.conv: {sidekickQuestion(t, "eli_1")}}
+	rooms.mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if out, err := app.SidekickWait(ctx, "c_self"); err != nil || out["released"] != "waiting_on_question" {
+		t.Fatalf("first question: %v %v", out, err)
+	}
+	rooms.mu.Lock()
+	rooms.questions[first.conv] = append(rooms.questions[first.conv], sidekickQuestion(t, "eli_2"))
+	rooms.mu.Unlock()
+	out, err := app.SidekickWait(ctx, "c_self")
+	if view, _ := out["question"].(map[string]any); err != nil || view["id"] != "eli_2" {
+		t.Fatalf("second question: %v %v", out, err)
+	}
+	out, err = app.Sidekick(ctx, "c_self", HandoffInput{Message: "use sqlite"})
+	if view, _ := out["question"].(map[string]any); err != nil || out["delivery"] != "update" || out["released"] != "waiting_on_question" || view["id"] != "eli_1" {
+		t.Fatalf("handoff over an open question: %v %v", out, err)
+	}
+}
+
+// Only questions are the lead's to answer: an id that names no open question
+// — a permission's, say — is refused, and nothing is recorded.
+func TestSidekickAnswerRefusesWhatIsNotAnOpenQuestion(t *testing.T) {
+	app, rooms, turns := setupFusion(t, &fakeSteers{})
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	_, err := app.SidekickAnswer(t.Context(), "c_self", AnswerInput{ID: "apr_1", Action: "accept"})
+	if apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("answer to a permission id = %v, want 404", err)
+	}
+	if _, err := app.SidekickAnswer(t.Context(), "c_self", AnswerInput{Action: "accept"}); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("answer without an id = %v, want 400", err)
+	}
+	rooms.mu.Lock()
+	defer rooms.mu.Unlock()
+	if len(rooms.answers) != 0 {
+		t.Fatalf("recorded = %v", rooms.answers)
+	}
+}
+
 // A wait its caller abandons — an agent's MCP client dropping a long call —
 // leaves the sidekick working. Only the owner stopping the lead's turn stops
 // it, and only a turn that handed work off.

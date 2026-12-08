@@ -1,0 +1,671 @@
+// Package appgit is the source-control use cases of a thread's side pane:
+// read the repositories a place holds, operate one of them, and describe
+// what is staged. The host's git is behind dservice.Git; this package decides
+// what the owner may touch and what "before" and "after" mean.
+package appgit
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/prompt"
+)
+
+// Places answers the folders a place works in — *appconversation.ConversationApp
+// satisfies it.
+type Places interface {
+	Roots(ctx context.Context, p appconversation.Place) (drepo.Workspace, []string, error)
+}
+
+// Text asks the utility model for one plain answer — the seam thread titles
+// use — and reports the model's window so the request can be sized to it.
+type Text interface {
+	Utility(ctx context.Context, convID, system, user string) (string, error)
+	UtilityWindow(ctx context.Context) (window, maxOutput int, err error)
+}
+
+type Options struct {
+	Git    dservice.Git
+	Places Places
+	Text   Text
+	// Log receives warnings the use case shrugs off; nil means slog.Default.
+	Log *slog.Logger
+}
+
+// App is the source-control use case.
+type App struct {
+	git    dservice.Git
+	places Places
+	text   Text
+	log    *slog.Logger
+}
+
+// New builds the use case over the host's git, the place's folders, and the
+// utility model.
+func New(o Options) *App {
+	log := o.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	return &App{git: o.Git, places: o.Places, text: o.Text, log: log}
+}
+
+const (
+	// diffLimit bounds one side of a diff the owner reads.
+	diffLimit = 256 << 10
+	// commitMessageLimit bounds a commit message the owner commits. git receives
+	// it as one argument, so an oversized one would fail the process start; the
+	// bound refuses it as the owner's own 400 before that.
+	commitMessageLimit = 32 << 10
+	// messageMaxRunes bounds a generated commit message, the ellipsis included.
+	messageMaxRunes = 2000
+	// maxPaths bounds one batch of paths.
+	maxPaths = 200
+	// localTimeout bounds a request that only touches the local repository.
+	localTimeout = 30 * time.Second
+	// networkTimeout bounds a pull or a push.
+	networkTimeout = 2 * time.Minute
+	// messageTimeout bounds a commit message, which waits on the utility model.
+	messageTimeout = 2 * time.Minute
+)
+
+// RepoView is one of the place's folders and whether the host's git serves it.
+type RepoView struct {
+	Path      string `json:"path"`
+	Available bool   `json:"available"`
+	RepoRoot  string `json:"repoRoot,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// ChangeView is one path the reading holds; see GitChange for the letters.
+type ChangeView struct {
+	Path      string `json:"path"`
+	Index     string `json:"index,omitempty"`
+	Worktree  string `json:"worktree,omitempty"`
+	Untracked bool   `json:"untracked,omitempty"`
+	Conflict  bool   `json:"conflict,omitempty"`
+}
+
+// StatusView is one repository reading. Root is the place folder asked for,
+// RepoRoot the work-tree root git reports, and every ChangeView.Path is
+// relative to RepoRoot.
+type StatusView struct {
+	Root      string       `json:"root"`
+	RepoRoot  string       `json:"repoRoot"`
+	Branch    string       `json:"branch"`
+	Detached  bool         `json:"detached,omitempty"`
+	Upstream  string       `json:"upstream,omitempty"`
+	Ahead     int          `json:"ahead"`
+	Behind    int          `json:"behind"`
+	Truncated bool         `json:"truncated,omitempty"`
+	Changes   []ChangeView `json:"changes"`
+}
+
+// SideView is one panel of a diff: the revision's text or why there is none.
+type SideView struct {
+	Text      string `json:"text"`
+	Missing   bool   `json:"missing,omitempty"`
+	Binary    bool   `json:"binary,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+type DiffView struct {
+	Path   string   `json:"path"`
+	Staged bool     `json:"staged"`
+	Before SideView `json:"before"`
+	After  SideView `json:"after"`
+}
+
+type CommitView struct {
+	Hash    string     `json:"hash"`
+	Subject string     `json:"subject"`
+	Status  StatusView `json:"status"`
+}
+
+type OpView struct {
+	Output string     `json:"output"`
+	Status StatusView `json:"status"`
+}
+
+// Repos answers one RepoView per folder of the place, primary first. A folder
+// git does not serve is an answer, not a failure: only the request's own
+// cancellation or deadline fails the list.
+func (a *App) Repos(ctx context.Context, p appconversation.Place) ([]RepoView, error) {
+	ctx, cancel := context.WithTimeout(ctx, localTimeout)
+	defer cancel()
+	_, roots, err := a.places.Roots(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RepoView, 0, len(roots))
+	for _, root := range roots {
+		view := RepoView{Path: root}
+		repo, err := a.git.Locate(ctx, root)
+		switch {
+		case err == nil:
+			view.Available, view.RepoRoot = true, repo.Root
+		case isContextEnd(err):
+			return nil, gitError(err)
+		default:
+			view.Reason, view.Detail = locateReason(err)
+		}
+		out = append(out, view)
+	}
+	return out, nil
+}
+
+// Status reads one folder's repository.
+func (a *App) Status(ctx context.Context, p appconversation.Place, root string) (StatusView, error) {
+	ctx, cancel := context.WithTimeout(ctx, localTimeout)
+	defer cancel()
+	listed, repo, err := a.locate(ctx, p, root)
+	if err != nil {
+		return StatusView{}, err
+	}
+	st, err := a.git.Status(ctx, repo.Root)
+	if err != nil {
+		return StatusView{}, gitError(err)
+	}
+	return statusView(listed, repo.Root, st), nil
+}
+
+// Stage records each path's working-tree state in the index.
+func (a *App) Stage(ctx context.Context, p appconversation.Place, root string, paths []string) (StatusView, error) {
+	ctx, cancel := context.WithTimeout(ctx, localTimeout)
+	defer cancel()
+	return a.mutate(ctx, p, root, paths, stageable, a.git.Stage)
+}
+
+// Unstage drops each path's index change and keeps the working tree.
+func (a *App) Unstage(ctx context.Context, p appconversation.Place, root string, paths []string) (StatusView, error) {
+	ctx, cancel := context.WithTimeout(ctx, localTimeout)
+	defer cancel()
+	return a.mutate(ctx, p, root, paths, unstageable, a.git.Unstage)
+}
+
+// StageAll records every working-tree change in the index at once. A live
+// status holding a conflict refuses it: `git add -A` would stage the
+// conflicted file's working copy and mark the conflict resolved without
+// anyone having resolved it.
+func (a *App) StageAll(ctx context.Context, p appconversation.Place, root string) (StatusView, error) {
+	ctx, cancel := context.WithTimeout(ctx, localTimeout)
+	defer cancel()
+	return a.mutateAll(ctx, p, root, stageAllClear, a.git.StageAll)
+}
+
+// UnstageAll drops every index change and keeps the working tree.
+func (a *App) UnstageAll(ctx context.Context, p appconversation.Place, root string) (StatusView, error) {
+	ctx, cancel := context.WithTimeout(ctx, localTimeout)
+	defer cancel()
+	return a.mutateAll(ctx, p, root, nil, a.git.UnstageAll)
+}
+
+// stageAllClear is StageAll's veto over the live status: one conflicted path
+// is enough to refuse, because staging it would resolve the conflict silently.
+func stageAllClear(st dservice.GitStatus) error {
+	if slices.ContainsFunc(st.Changes, func(c dservice.GitChange) bool { return c.Conflict }) {
+		return apperror.NewCoded(409, "conflict", "Resolve the conflicted files first — staging them all would mark them resolved.", nil)
+	}
+	return nil
+}
+
+// mutateAll runs one whole-index operation: it reads the live status, lets
+// veto refuse it before anything is staged, runs the port verb, and answers
+// a second reading taken after it. A nil veto stages unconditionally.
+func (a *App) mutateAll(ctx context.Context, p appconversation.Place, root string,
+	veto func(dservice.GitStatus) error, act func(context.Context, string) error) (StatusView, error) {
+	listed, repo, err := a.locate(ctx, p, root)
+	if err != nil {
+		return StatusView{}, err
+	}
+	live, err := a.git.Status(ctx, repo.Root)
+	if err != nil {
+		return StatusView{}, gitError(err)
+	}
+	if veto != nil {
+		if err := veto(live); err != nil {
+			return StatusView{}, err
+		}
+	}
+	if err := act(ctx, repo.Root); err != nil {
+		return StatusView{}, gitError(err)
+	}
+	after, err := a.git.Status(ctx, repo.Root)
+	if err != nil {
+		return StatusView{}, gitError(err)
+	}
+	return statusView(listed, repo.Root, after), nil
+}
+
+// Discard throws a tracked path's working-tree change away (untracked false),
+// or deletes an untracked file or folder (untracked true).
+func (a *App) Discard(ctx context.Context, p appconversation.Place, root string, paths []string, untracked bool) (StatusView, error) {
+	ctx, cancel := context.WithTimeout(ctx, localTimeout)
+	defer cancel()
+	if untracked {
+		return a.mutate(ctx, p, root, paths, deletable, a.git.Delete)
+	}
+	return a.mutate(ctx, p, root, paths, restorable, a.git.Restore)
+}
+
+// Diff compares one path at the two revisions its live record names: the
+// staged diff is HEAD against the index, the unstaged one the index (HEAD for an
+// unmerged path) against the work tree.
+func (a *App) Diff(ctx context.Context, p appconversation.Place, root, path string, staged bool) (DiffView, error) {
+	ctx, cancel := context.WithTimeout(ctx, localTimeout)
+	defer cancel()
+	if strings.TrimSpace(path) == "" {
+		return DiffView{}, apperror.New(400, "a path is required", nil)
+	}
+	_, repo, err := a.locate(ctx, p, root)
+	if err != nil {
+		return DiffView{}, err
+	}
+	live, err := a.git.Status(ctx, repo.Root)
+	if err != nil {
+		return DiffView{}, gitError(err)
+	}
+	before, after, ok := baseline(live.Changes, path, staged)
+	if !ok {
+		return DiffView{}, changed(path)
+	}
+	left, err := a.git.Content(ctx, repo.Root, path, before, diffLimit)
+	if err != nil {
+		return DiffView{}, gitError(err)
+	}
+	right, err := a.git.Content(ctx, repo.Root, path, after, diffLimit)
+	if err != nil {
+		return DiffView{}, gitError(err)
+	}
+	return DiffView{Path: path, Staged: staged, Before: sideView(left), After: sideView(right)}, nil
+}
+
+// Commit records the staged changes under message, then answers the commit
+// and a fresh reading.
+func (a *App) Commit(ctx context.Context, p appconversation.Place, root, message string) (CommitView, error) {
+	ctx, cancel := context.WithTimeout(ctx, localTimeout)
+	defer cancel()
+	if strings.TrimSpace(message) == "" {
+		return CommitView{}, apperror.New(400, "a commit message is required", nil)
+	}
+	if len(message) > commitMessageLimit {
+		return CommitView{}, apperror.New(400, "a commit message is at most 32 KiB", nil)
+	}
+	listed, repo, err := a.locate(ctx, p, root)
+	if err != nil {
+		return CommitView{}, err
+	}
+	live, err := a.git.Status(ctx, repo.Root)
+	if err != nil {
+		return CommitView{}, gitError(err)
+	}
+	if !slices.ContainsFunc(live.Changes, unstageable) {
+		return CommitView{}, apperror.NewCoded(409, "conflict", "there is nothing staged to commit", nil)
+	}
+	made, err := a.git.Commit(ctx, repo.Root, message)
+	if err != nil {
+		return CommitView{}, gitError(err)
+	}
+	after, err := a.git.Status(ctx, repo.Root)
+	if err != nil {
+		return CommitView{}, gitError(err)
+	}
+	return CommitView{Hash: made.Hash, Subject: made.Subject, Status: statusView(listed, repo.Root, after)}, nil
+}
+
+// Pull fast-forwards the current branch from its upstream.
+func (a *App) Pull(ctx context.Context, p appconversation.Place, root string) (OpView, error) {
+	ctx, cancel := context.WithTimeout(ctx, networkTimeout)
+	defer cancel()
+	return a.transfer(ctx, p, root, a.git.Pull)
+}
+
+// Push sends the current branch to its upstream.
+func (a *App) Push(ctx context.Context, p appconversation.Place, root string) (OpView, error) {
+	ctx, cancel := context.WithTimeout(ctx, networkTimeout)
+	defer cancel()
+	return a.transfer(ctx, p, root, a.git.Push)
+}
+
+// Message asks the utility model for a commit message for the staged
+// changes. The prompt is sized to the model's context window: the file list
+// and recent commits always fit, and the diff excerpts take what remains.
+// It never commits and never stages.
+func (a *App) Message(ctx context.Context, p appconversation.Place, root string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, messageTimeout)
+	defer cancel()
+	_, repo, err := a.locate(ctx, p, root)
+	if err != nil {
+		return "", err
+	}
+	window, maxOutput, err := a.text.UtilityWindow(ctx)
+	if err != nil {
+		return "", err
+	}
+	system := prompt.SystemPrompt("commit-message")
+	budget := messageBudget(window, maxOutput, len(system))
+	readLimit := min(budget+(1<<20), maxDiffRead)
+	staged, cut, err := a.git.Staged(ctx, repo.Root, readLimit)
+	if err != nil {
+		return "", gitError(err)
+	}
+	if strings.TrimSpace(staged) == "" {
+		return "", apperror.NewCoded(409, "conflict", "stage some changes first — there is nothing to describe", nil)
+	}
+	live, err := a.git.Status(ctx, repo.Root)
+	if err != nil {
+		return "", gitError(err)
+	}
+	branch := live.Branch
+	if live.Detached {
+		branch = "(detached)"
+	}
+	commits, err := a.git.RecentCommits(ctx, repo.Root, messageCommits)
+	if err != nil {
+		a.log.Warn("recent commits unreadable; generating the message without them", "error", err)
+		commits = nil
+	}
+	stats, err := a.git.StagedStat(ctx, repo.Root)
+	if err != nil {
+		return "", gitError(err)
+	}
+	user := messageInput(branch, commits, stats, staged, cut, budget, readLimit)
+	answer, err := a.text.Utility(ctx, p.ConversationID, system, user)
+	if err != nil {
+		return "", textError(err)
+	}
+	message := cleanMessage(answer)
+	if message == "" {
+		return "", apperror.New(502, "the model gave no commit message", nil)
+	}
+	return message, nil
+}
+
+// locate resolves root to the place's own folder and to the repository git
+// reports for it. The place's spelling is kept, so answers name the folder the
+// way the place lists it.
+func (a *App) locate(ctx context.Context, p appconversation.Place, root string) (string, dservice.GitRepo, error) {
+	listed, err := a.placeFolder(ctx, p, root)
+	if err != nil {
+		return "", dservice.GitRepo{}, err
+	}
+	repo, err := a.git.Locate(ctx, listed)
+	if err != nil {
+		return "", dservice.GitRepo{}, gitError(err)
+	}
+	return listed, repo, nil
+}
+
+// placeFolder returns the place's own spelling of root. Both sides are cleaned
+// before they are compared, so a trailing slash does not matter.
+func (a *App) placeFolder(ctx context.Context, p appconversation.Place, root string) (string, error) {
+	if strings.TrimSpace(root) == "" {
+		return "", notPlaceFolder()
+	}
+	_, roots, err := a.places.Roots(ctx, p)
+	if err != nil {
+		return "", err
+	}
+	want := filepath.Clean(root)
+	for _, listed := range roots {
+		if filepath.Clean(listed) == want {
+			return listed, nil
+		}
+	}
+	return "", notPlaceFolder()
+}
+
+func notPlaceFolder() error {
+	return apperror.New(400, "that folder is not one of this place's folders", nil)
+}
+
+// mutate runs one operation over a batch of paths. Every path must still hold
+// a record of the kind the operation acts on in the live status, and the whole
+// batch is checked before the port is called. The answer is a second reading,
+// taken after the operation.
+func (a *App) mutate(ctx context.Context, p appconversation.Place, root string, paths []string,
+	holds func(dservice.GitChange) bool, act func(context.Context, string, []string) error) (StatusView, error) {
+	if err := checkBatch(paths); err != nil {
+		return StatusView{}, err
+	}
+	listed, repo, err := a.locate(ctx, p, root)
+	if err != nil {
+		return StatusView{}, err
+	}
+	live, err := a.git.Status(ctx, repo.Root)
+	if err != nil {
+		return StatusView{}, gitError(err)
+	}
+	for _, path := range paths {
+		if !slices.ContainsFunc(live.Changes, func(c dservice.GitChange) bool { return c.Path == path && holds(c) }) {
+			return StatusView{}, changed(path)
+		}
+	}
+	if err := act(ctx, repo.Root, paths); err != nil {
+		return StatusView{}, gitError(err)
+	}
+	after, err := a.git.Status(ctx, repo.Root)
+	if err != nil {
+		return StatusView{}, gitError(err)
+	}
+	return statusView(listed, repo.Root, after), nil
+}
+
+// transfer runs a network command over the repository and answers its output
+// with a fresh reading.
+func (a *App) transfer(ctx context.Context, p appconversation.Place, root string,
+	run func(context.Context, string) (string, error)) (OpView, error) {
+	listed, repo, err := a.locate(ctx, p, root)
+	if err != nil {
+		return OpView{}, err
+	}
+	out, err := run(ctx, repo.Root)
+	if err != nil {
+		return OpView{}, gitError(err)
+	}
+	after, err := a.git.Status(ctx, repo.Root)
+	if err != nil {
+		return OpView{}, gitError(err)
+	}
+	return OpView{Output: out, Status: statusView(listed, repo.Root, after)}, nil
+}
+
+// The records a mutation may act on. A path is operable only while the live
+// status holds a record of the kind the operation needs.
+func stageable(c dservice.GitChange) bool   { return c.Worktree != "" || c.Untracked || c.Conflict }
+func unstageable(c dservice.GitChange) bool { return c.Index != "" }
+func restorable(c dservice.GitChange) bool  { return c.Worktree != "" && !c.Untracked && !c.Conflict }
+func deletable(c dservice.GitChange) bool   { return c.Untracked }
+
+// checkBatch refuses an empty batch, a batch past maxPaths, and a blank path.
+func checkBatch(paths []string) error {
+	switch {
+	case len(paths) == 0:
+		return apperror.New(400, "choose at least one path", nil)
+	case len(paths) > maxPaths:
+		return apperror.New(400, fmt.Sprintf("at most %d paths at once", maxPaths), nil)
+	}
+	for _, path := range paths {
+		if strings.TrimSpace(path) == "" {
+			return apperror.New(400, "a path is required", nil)
+		}
+	}
+	return nil
+}
+
+// baseline picks the two revisions a diff of path compares, from the first
+// live record the diff applies to. ok is false when none does.
+func baseline(changes []dservice.GitChange, path string, staged bool) (before, after dservice.GitRevision, ok bool) {
+	for _, c := range changes {
+		if c.Path != path {
+			continue
+		}
+		switch {
+		case staged && c.Index != "":
+			return dservice.GitHead, dservice.GitIndex, true
+		case !staged && c.Conflict:
+			return dservice.GitHead, dservice.GitWorktree, true
+		case !staged && (c.Worktree != "" || c.Untracked):
+			return dservice.GitIndex, dservice.GitWorktree, true
+		}
+	}
+	return "", "", false
+}
+
+// changed is the refusal for a path the live status no longer holds.
+func changed(path string) error {
+	return apperror.NewCoded(409, "conflict", path+" changed since it was listed — refresh and try again", nil)
+}
+
+func sideView(f dservice.GitFile) SideView {
+	return SideView{Text: f.Text, Missing: f.Missing, Binary: f.Binary, Truncated: f.Truncated}
+}
+
+// statusView projects one git reading onto the wire view, under the place's
+// spelling of the folder.
+func statusView(root, repoRoot string, st dservice.GitStatus) StatusView {
+	view := StatusView{
+		Root:      root,
+		RepoRoot:  repoRoot,
+		Branch:    st.Branch,
+		Detached:  st.Detached,
+		Upstream:  st.Upstream,
+		Ahead:     st.Ahead,
+		Behind:    st.Behind,
+		Truncated: st.Truncated,
+		Changes:   make([]ChangeView, 0, len(st.Changes)),
+	}
+	for _, c := range st.Changes {
+		view.Changes = append(view.Changes, ChangeView{
+			Path:      c.Path,
+			Index:     c.Index,
+			Worktree:  c.Worktree,
+			Untracked: c.Untracked,
+			Conflict:  c.Conflict,
+		})
+	}
+	return view
+}
+
+// locateReason names why git does not serve a folder: the port's own reason
+// when it has one.
+func locateReason(err error) (reason, detail string) {
+	if u, ok := errors.AsType[*dservice.GitUnavailable](err); ok {
+		return u.Reason, u.Detail
+	}
+	return "error", err.Error()
+}
+
+func isContextEnd(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// gitError turns a port failure into the answer the owner reads: a sentence
+// for a folder git does not serve, git's own words for a refusal, and the
+// request's own end for a deadline or a cancellation. Anything else is a
+// failure of the server.
+func gitError(err error) error {
+	if u, ok := errors.AsType[*dservice.GitUnavailable](err); ok {
+		sentence := unavailableSentence(u.Reason)
+		if detail := strings.TrimSpace(u.Detail); detail != "" {
+			sentence += "\n" + detail
+		}
+		return apperror.NewCoded(409, "conflict", sentence, err)
+	}
+	if refusal, ok := errors.AsType[*dservice.GitError](err); ok {
+		detail := strings.TrimSpace(refusal.Message)
+		if detail == "" {
+			detail = "git refused the operation"
+		}
+		return apperror.NewCoded(409, "conflict", detail, err)
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return apperror.New(504, "git did not finish in time", err)
+	case errors.Is(err, context.Canceled):
+		return apperror.New(408, "the request was canceled", err)
+	}
+	return apperror.New(500, "git failed", err)
+}
+
+func unavailableSentence(reason string) string {
+	switch reason {
+	case dservice.GitMissingBinary:
+		return "git is not installed on this machine, or not on the server's PATH"
+	case dservice.GitMissingDir:
+		return "the folder does not exist"
+	case dservice.GitNotRepo:
+		return "this folder is not inside a git repository"
+	}
+	return "git could not read this repository"
+}
+
+// textError keeps the utility model's own answer — a 409 that names the
+// missing model, a provider's failure — and gives a context's end the status it
+// means.
+func textError(err error) error {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return apperror.New(504, "the utility model did not answer in time", err)
+	case errors.Is(err, context.Canceled):
+		return apperror.New(408, "the request was canceled", err)
+	}
+	return err
+}
+
+// cleanMessage keeps the commit message a model wrote: without a fence or
+// quotes wrapped around it, and bounded to messageMaxRunes runes.
+func cleanMessage(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 6 && strings.HasPrefix(s, "```") && strings.HasSuffix(s, "```") {
+		inner := s[3 : len(s)-3]
+		if first, rest, found := strings.Cut(inner, "\n"); found && languageWord(first) {
+			inner = rest
+		}
+		s = strings.TrimSpace(inner)
+	}
+	if first, size := utf8.DecodeRuneInString(s); isQuote(first) {
+		if last, lsize := utf8.DecodeLastRuneInString(s); isQuote(last) && len(s) > size+lsize {
+			s = strings.TrimSpace(s[size : len(s)-lsize])
+		}
+	}
+	return clip(s, messageMaxRunes)
+}
+
+// languageWord reports whether a fence's first line only names a language, or
+// names none.
+func languageWord(line string) bool {
+	for _, r := range strings.TrimSpace(line) {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("+-._", r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isQuote(r rune) bool {
+	return strings.ContainsRune(`"'“”‘’`, r)
+}
+
+// clip keeps at most n runes of s, the ellipsis counted inside n — the cut
+// thread titles use too.
+func clip(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return strings.TrimSpace(string(r[:n-1])) + "…"
+}

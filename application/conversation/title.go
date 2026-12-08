@@ -42,6 +42,35 @@ func (app *ConversationApp) Utility(ctx context.Context, convID, system, user st
 	return app.depsSnapshot().Generate(ctx, convID, providerID, modelID, system, user)
 }
 
+// UtilityWindow answers the assigned utility model's context window and max
+// output in tokens; 0 means the catalog does not know. 409 like Utility when
+// none is assigned. Callers sizing a request to the model read this instead
+// of assuming a window.
+func (app *ConversationApp) UtilityWindow(ctx context.Context) (window, maxOutput int, err error) {
+	app.mu.Lock()
+	utility := app.utility
+	app.mu.Unlock()
+	providerID, modelID := "", ""
+	if utility != nil {
+		providerID, modelID = utility()
+	}
+	if providerID == "" || modelID == "" {
+		return 0, 0, apperror.New(409, "no utility model is assigned — Settings → Models", nil)
+	}
+	prov, err := app.depsSnapshot().Providers.Load(ctx, providerID)
+	if err != nil {
+		return 0, 0, err
+	}
+	model, ok := prov.Model(modelID)
+	if !ok {
+		return 0, 0, nil
+	}
+	if out := model.MaxOutputTokens(); out != nil {
+		maxOutput = *out
+	}
+	return model.ContextWindow(), maxOutput, nil
+}
+
 // AutoTitle names a thread after its first exchange, using the utility
 // model. It does nothing (and answers nil) when no utility model is set,
 // when the thread is past its first turn, or when its title is no longer
@@ -68,7 +97,7 @@ func (app *ConversationApp) AutoTitle(ctx context.Context, convID string) error 
 	users := 0
 	for _, m := range conv.Messages() {
 		switch {
-		case m.Role() == enum.RoleUser && !m.UserType().SystemPayload():
+		case m.Role() == enum.RoleUser && m.UserType().OwnerInput():
 			users++
 			if users == 1 {
 				asked = m.Content()

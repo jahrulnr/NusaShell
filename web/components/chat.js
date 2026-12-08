@@ -140,7 +140,7 @@ export function ChatView({ id }) {
   <div class="flex-1 flex flex-col h-full min-w-0">
     <${Header} room=${r} browser=${browser} pane=${pane} setPane=${setPane} />
     ${isBossRoom({ id: r.id, ...r.info }) && html`<${BossStrip} room=${r} />`}
-    ${r.info?.sidekickOf && html`<${SidekickStrip} room=${r} />`}
+    ${r.info?.sidekickOf && html`<${SidekickStrip} />`}
     ${r.infoStatus === 'error' && html`<div class="px-4 pt-3"><${ErrorBlock} title="Could not load thread details" message=${r.infoError} onRetry=${() => openRoom(r.id)} /></div>`}
     <div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto">
       <div class="mx-auto w-full max-w-3xl px-4 sm:px-6">
@@ -166,20 +166,19 @@ export function ChatView({ id }) {
 // SidekickStrip marks a fusion's sidekick thread: it is reached from its
 // lead, stays out of the thread list, and what the owner types here goes to
 // the sidekick directly — the lead does not see it.
-function SidekickStrip({ room: r }) {
-  const lead = r.info.sidekickOf;
+function SidekickStrip() {
   const full = 'Fusion sidekick. Its lead hands it work here; a message you type goes to the sidekick only.';
   // The long sentence clipped to "…a" on a phone and dropped the one fact
   // that matters there: what you type does not reach the lead. Mobile gets a
   // shorter line that says exactly that, and the strip grows to hold it
-  // instead of squeezing it into the desktop bar height.
+  // instead of squeezing it into the desktop bar height. The way back to the
+  // lead lives in the composer tray, beside the field it explains.
   return html`<div class="flex items-start sm:items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-0 sm:h-9 border-b border-line bg-raised text-[12px] shrink-0">
     <${Icon} name="link" size=${13} class="text-accent shrink-0 mt-0.5 sm:mt-0" />
     <span class="flex-1 min-w-0 text-muted leading-snug sm:truncate" title=${full}>
       <span class="sm:hidden">Sidekick thread — what you type here goes to the sidekick, not the lead.</span>
       <span class="hidden sm:inline">${full}</span>
     </span>
-    <a href=${'#/c/' + encodeURIComponent(lead)} title="Back to the lead" class="shrink-0 text-accent hover:underline whitespace-nowrap">Back to the lead</a>
   </div>`;
 }
 

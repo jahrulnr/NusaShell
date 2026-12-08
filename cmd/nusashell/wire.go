@@ -37,6 +37,7 @@ import (
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 	repofusion "github.com/jahrulnr/nusashell/infrastructure/repository/fusion"
+	repoinputqueue "github.com/jahrulnr/nusashell/infrastructure/repository/inputqueue"
 	repolog "github.com/jahrulnr/nusashell/infrastructure/repository/log"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/mediadescription"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
@@ -576,7 +577,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithMedia(mediaModels, cfg.Boss.WorkspaceDir),
 		appconversation.WithToolOutputs(toolOutputs),
 		appconversation.WithChannelLinks(repochannel.New(db)),
-		appconversation.WithUploads(uploads, picks))
+		appconversation.WithUploads(uploads, picks),
+		appconversation.WithInputs(repoinputqueue.New(db)))
 	conversations.UseMediaDescriptions(descriptions)
 	// Accepts re-check the catalog budget in every mode: pending proposals
 	// stay decidable after the loop is switched off.

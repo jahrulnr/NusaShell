@@ -70,7 +70,7 @@ type Rooms interface {
 
 // Inbox is the room's input side: the accept-then-deliver path a relay uses.
 type Inbox interface {
-	AcceptEvent(ctx context.Context, convID, body string, ev valueobject.SystemEvent) (*entity.Message, error)
+	AcceptEvent(ctx context.Context, convID, body string, ev valueobject.SystemEvent, agentOverride string) (*entity.Message, error)
 	SteerInput(ctx context.Context, convID string, in valueobject.UserInput) (bool, *entity.Message, error)
 	Enqueue(ctx context.Context, convID, providerID, modelID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions) (int, error)
 	QueueDepth(convID string) int
@@ -282,6 +282,19 @@ type App struct {
 	watchMu      sync.Mutex
 	watchers     []*aggregate.Watcher
 	watchRunning map[string]bool
+
+	// The finished-turn hook decides in memory and enqueues deliverWork
+	// here; deliverWorker — one goroutine started with Start — is the
+	// single consumer, and Close drains what remains inside
+	// deliverDrainBound. deliverQMu guards the queue and the closed and
+	// worker-on flags; deliverDrain keeps one drainer at a time.
+	deliverQMu      sync.Mutex
+	deliverQ        []deliverWork
+	deliverClosed   bool
+	deliverWorkerOn bool
+	deliverSig      chan struct{}
+	deliverDone     chan struct{}
+	deliverDrain    sync.Mutex
 }
 
 // Route is a runtime binding: an agent, or a provider and model.
@@ -329,7 +342,8 @@ func New(d Deps) *App {
 		dataDir: d.DataDir, log: log.With("component", "boss"), now: time.Now, tick: time.Minute,
 		incidents: map[string]*Incident{}, crashSeen: map[string]time.Time{}, crashTimes: map[string][]time.Time{},
 		streaks: map[string]*failureStreak{}, wake: make(chan struct{}, 1), enabled: true,
-		watchStore: d.Watchers, probe: d.Probe, watchRunning: map[string]bool{}}
+		watchStore: d.Watchers, probe: d.Probe, watchRunning: map[string]bool{},
+		deliverSig: make(chan struct{}, 1), deliverDone: make(chan struct{})}
 }
 
 // ConversationID is the resident room's id, "" before Ensure ran.
@@ -643,6 +657,11 @@ func (a *App) Start(ctx context.Context) {
 			}
 		}
 	}()
+	// The finished-turn delivery worker: the hook enqueues, this drains.
+	a.deliverQMu.Lock()
+	a.deliverWorkerOn = true
+	a.deliverQMu.Unlock()
+	go a.deliverWorker(ctx)
 }
 
 // wakeDeliveries asks the delivery worker for an attempt now; it never waits.
@@ -731,6 +750,38 @@ func (a *App) Close(ctx context.Context) {
 	a.run.AliveAt = a.now()
 	a.mu.Unlock()
 	a.save(ctx)
+	// The delivery worker drains what the hook queued, inside its own
+	// bound — not the hub's turn grace. An instruction still queued at
+	// process exit is lost, logged with the same honesty as unheard
+	// finished-turn calls.
+	a.deliverQMu.Lock()
+	a.deliverClosed = true
+	a.deliverQMu.Unlock()
+	select {
+	case a.deliverSig <- struct{}{}:
+	default:
+	}
+	a.deliverQMu.Lock()
+	workerOn := a.deliverWorkerOn
+	a.deliverQMu.Unlock()
+	if workerOn {
+		select {
+		case <-a.deliverDone:
+		case <-time.After(deliverDrainBound):
+			a.log.Warn("NusaBoss shutdown left finished-turn deliveries unheard", "pending", a.deliverDepth())
+			return
+		}
+	}
+	// The worker is gone — exited or never started — so the remainder is
+	// this call's to drain, still bounded.
+	if a.deliverDepth() > 0 {
+		dctx, cancel := context.WithTimeout(ctx, deliverDrainBound)
+		a.drainDeliverQueue(dctx)
+		cancel()
+		if n := a.deliverDepth(); n > 0 {
+			a.log.Warn("NusaBoss shutdown left finished-turn deliveries unheard", "pending", n)
+		}
+	}
 }
 
 // save writes the state as it is now. A failed save is logged: the state in
@@ -1126,7 +1177,7 @@ func (a *App) deliver(ctx context.Context, id string, ev valueobject.SystemEvent
 				}
 			}
 		}
-		record, err := a.inbox.AcceptEvent(ctx, id, body, ev)
+		record, err := a.inbox.AcceptEvent(ctx, id, body, ev, rt.Agent)
 		if err != nil {
 			return "", err
 		}
@@ -1299,110 +1350,36 @@ func humanBytes(n uint64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
-// TurnFinished hears every finished turn. Another room's turn feeds the
-// failure streak of its runtime. For an event turn of the resident room it
-// reports the result: nothing for the quiet acknowledgement, else a desktop
-// alert and a trip to each linked chat; a failed one is reported by the
-// harness (eventFailed). Streaks count outcomes in a row, so calls must come
-// one at a time in the order turns ended — the hub's OnFinishedInOrder.
-func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, _ bool, err error) {
+// TurnFinished hears every finished turn and decides in memory only: another
+// room's turn feeds the failure streak of its runtime, and for an event turn
+// of the resident or watch room it queues the report. The store reads —
+// Info, Load, boundOrDefault, syncWorkspace, the inbox writes, the turn
+// start, the chat list — all run on the delivery worker, in seal order, so
+// this call never waits on the store. Streaks count outcomes in a row, so
+// calls must come one at a time in the order turns ended — the hub's
+// OnFinishedInOrder.
+func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, _ bool, err error, fact valueobject.TurnFact) {
 	if !a.refreshEnabled(context.Background()) {
 		return
 	}
-	ctx := context.Background()
-	isWatch := convID == a.watchRoom(ctx) && convID != ""
-	if convID != a.ConversationID() && !isWatch {
-		a.threadFinished(ctx, convID, origin, err)
+	// Room roles come from the cached ids Ensure settled, never a store
+	// read: the watch room's id is recovered by the tick's own watchRoom
+	// calls, so the hook only ever compares what it already holds.
+	a.mu.Lock()
+	bossID, watchID := a.convID, a.watchID
+	a.mu.Unlock()
+	isWatch := convID != "" && watchID != "" && convID == watchID
+	if convID != bossID && !isWatch {
+		a.threadFinished(convID, kind, origin, err, fact)
 		return
 	}
 	if kind != "send" || origin.Kind != enum.TurnOriginEvent {
 		return
 	}
-	// The event a failed turn was about: its line, when the room shows it.
-	failed := valueobject.NewSystemEvent(origin.Name, origin.Name, enum.EventRoutine, origin.Name+" event")
-	conv, lerr := a.rooms.Load(ctx, convID)
-	if lerr != nil {
-		if err != nil {
-			a.eventFailed(ctx, failed, "", err)
-		}
+	if err != nil && !reportable(err) {
 		return
 	}
-	msgs := conv.Messages()
-	if err != nil {
-		lineID := ""
-		for _, m := range slices.Backward(msgs) {
-
-			if m.Role() != enum.RoleUser {
-				continue
-			}
-			if e := m.Event(); e.Set() {
-				failed, lineID = e, m.ID()
-				break
-			}
-			if m.UserType() != enum.LLMUserTypeSystem {
-				break
-			}
-		}
-		a.eventFailed(ctx, failed, lineID, err)
-		return
-	}
-	a.eventSucceeded(ctx, convID)
-	// TurnOrigin carries only the source, not the incident keys. The event
-	// line's acceptance time is the turn start; occurrences last seen at or
-	// before it are the ones this successful turn carried.
-	for _, m := range slices.Backward(msgs) {
-		if m.Role() == enum.RoleUser {
-			if m.Event().Set() {
-				a.resolveOccurrences(ctx, m.CreatedAt())
-			}
-			break
-		}
-	}
-	var reply *entity.Message
-	urgent := false
-	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
-		if reply == nil && m.Role() == enum.RoleAssistant && strings.TrimSpace(m.Content()) != "" {
-			reply = &msgs[i]
-			continue
-		}
-		if reply != nil && m.Role() == enum.RoleUser {
-			if e := m.Event(); e.Set() {
-				urgent = e.Severity == enum.EventUrgent
-				break
-			}
-			if m.UserType() != enum.LLMUserTypeSystem {
-				break
-			}
-		}
-	}
-	if reply == nil || valueobject.IsQuietReply(reply.Content()) {
-		return
-	}
-	text := strings.TrimSpace(reply.Content())
-	if isWatch {
-		// A heartbeat's report reaches the owner as a copy in the resident
-		// thread, marked with the run it came from; the watch room keeps
-		// the original. A later owner turn in NusaBoss replays this text.
-		bossID := a.ConversationID()
-		if bossID != "" {
-			if m, merr := entity.NewMessage(enum.RoleAssistant, text); merr == nil {
-				m.SetHeartbeat(valueobject.HeartbeatRef{Room: convID, Run: reply.ID()})
-				if _, err := a.rooms.AppendMessage(ctx, bossID, m); err != nil {
-					a.log.Warn("a heartbeat report could not be copied into the NusaBoss thread", "error", err)
-				} else {
-					a.runner.RoomChanged(bossID)
-				}
-			}
-		}
-		if a.alerts != nil {
-			a.alerts.Report(bossID, firstLine(text), urgent)
-		}
-		return
-	}
-	if a.alerts != nil {
-		a.alerts.Report(convID, firstLine(text), urgent)
-	}
+	a.enqueueDeliver(deliverWork{outcome: &outcomeWork{convID: convID, watch: isWatch, origin: origin, err: err, fact: fact}})
 }
 
 // resolveOccurrences closes one-off incidents whose latest sample the turn

@@ -5,12 +5,33 @@ root and `infrastructure/domain/AGENTS.md` before changing behavior here.
 
 ## Ownership
 
-- `conversation/` brokers calls to per-conversation workers. Queue order,
-  preemption, cancellation, and worker lifecycle belong here with `worker/`.
-- `job/` runs Send/Edit/Delete and the turn/compaction flows. It chooses
-  routes, calls ports, persists each result, executes tools, and emits events.
-- `provider/` handles provider management input, key-reference writes, and
-  sanitized read projections.
+The turn path:
+
+- `conversation/` brokers calls to per-room workers. Queue order,
+  preemption, cancellation, worker lifecycle, accepted-input recording
+  (`persistAcceptedLine` is the one writer of relay/event/handoff/steer
+  lines, and refuses a room whose effective agent is gone), completion
+  wakes, and the auto-continue engine (ADR-0005) belong here with
+  `infrastructure/worker`.
+- `job/` runs the turn jobs — Send, Edit, Resume, Wake, Compact, Delete,
+  Fork — and the turn/compaction flows. It chooses routes, calls ports,
+  persists each result and outcome (`failConversation`, the interruption
+  cause), executes tools, emits events, and produces the finished-turn fact
+  (`turnfact.go`, ADR-0009) every listener reads.
+
+Every other package is a use case of its own; its package comment says what
+it owns. By plane:
+
+| Plane | Packages |
+|---|---|
+| Rooms working together | `control` (thread tools), `fusion` (lead + sidekick), `board` (project tickets and watches), `project` |
+| Resident and background work | `boss` (NusaBoss: heartbeats, incidents, finished-turn listener with its own FIFO delivery worker), `automation`, `notify`, `channel` (WhatsApp/Telegram links) |
+| Runtimes and capabilities | `provider`, `agent`, `mcp`, `plugin`, `media`, `websearch`, `browser`, `planusage`, `skill`, `memory` |
+| Owner and installation | `auth`, `profile`, `persona`, `setting`, `setup`, `update`, `migration`, `transcript` |
+
+A finished-turn listener runs on the ordered hook and must not touch
+storage or the network: it decides from the `TurnFact` it is handed and
+queues I/O to a worker (`boss/deliver.go` is the pattern).
 
 Keep domain invariants in the domain: for example, whether a message is
 editable, whether a tool schema permits an agent call, or how usage adds up.
@@ -35,6 +56,17 @@ The execution environment is bound per conversation. `job.Deps.Environments`
 selects one driver bundle for its workspace, tool executors, and text adapters
 on every Send/Edit/Compact; never combine components from different entries
 or fall back to local when the room's selected driver is unavailable.
+
+For the duration of a turn, the room's aggregate belongs to the goroutine
+that runs the job — the single-writer rule the worker already keeps, carried
+through the turn's own callbacks. An agent runtime calls back from its own
+goroutines, so the turn's event handler only records the events that would
+write the room (usage, agent context, agent title) and forwards every event;
+`applyTurnReturn` replays the records in arrival order when `Prompt`
+returns, then applies the session outcome. Nothing on a callback path may
+call a `Conversation` method; the runtime establishes a session on the
+caller's goroutine but never invalidates one — a lost session arrives as
+`dservice.ErrAgentSessionLost` and the job drops the stored handle.
 
 ## Method shape
 

@@ -54,10 +54,19 @@ func (r *ConversationRepository) Save(ctx context.Context, conv *aggregate.Conve
 		m.MessageCount = prev.MessageCount
 		m.ActiveCount = prev.ActiveCount
 		m.SealedSegments = prev.SealedSegments
+		m.Generation = prev.Generation
 	case apperror.As(prevErr).StatusCode() == apperror.StatusNotFound:
 		m.CreatedAt = time.Now()
 	default:
 		return prevErr
+	}
+	// The incarnation identity is minted once and preserved: a fresh room
+	// gets one here, and a record predating the field heals on its next
+	// save — before that, RoomGeneration mints it on first ask.
+	if m.Generation == "" {
+		if m.Generation, err = mintGeneration(); err != nil {
+			return err
+		}
 	}
 	if err := r.assignLabel(conv, &m, fresh, prev); err != nil {
 		return err
@@ -72,7 +81,8 @@ func (r *ConversationRepository) Save(ctx context.Context, conv *aggregate.Conve
 	return r.writeMeta(conv.ID(), m)
 }
 
-// SaveOutcome rewrites the stored terminal and failure of an existing room.
+// SaveOutcome rewrites the stored terminal, failure, and interruption of an
+// existing room — the turn's outcome triple, nothing else.
 func (r *ConversationRepository) SaveOutcome(ctx context.Context, conv *aggregate.Conversation) error {
 	if err := validID(conv.ID()); err != nil {
 		return err
@@ -89,7 +99,7 @@ func (r *ConversationRepository) SaveOutcome(ctx context.Context, conv *aggregat
 		return err
 	}
 	outcome := metaFor(conv)
-	m.Terminal, m.Failure = outcome.Terminal, outcome.Failure
+	m.Terminal, m.Failure, m.Interruption = outcome.Terminal, outcome.Failure, outcome.Interruption
 	return r.writeMeta(conv.ID(), m)
 }
 

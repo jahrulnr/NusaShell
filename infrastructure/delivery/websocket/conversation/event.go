@@ -309,11 +309,12 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 		t.live.elicitations[e.ID()] = p
 		t.live.push(p)
 	case enum.TurnEventElicitationResolved:
-		if !h.emitLocked(t, "turn.elicitation_resolved", elicitationResolvedPayload{ID: ev.Elicitation().ID(), Action: ev.Delta()}, false) {
+		if !h.emitLocked(t, "turn.elicitation_resolved", elicitationResolvedPayload{ID: ev.Elicitation().ID(), Action: ev.Delta(), By: ev.ResolvedBy()}, false) {
 			h.markOverflowedLocked(t)
 		}
 		if p := t.live.elicitations[ev.Elicitation().ID()]; p != nil {
 			p.Action = ev.Delta()
+			p.By = ev.ResolvedBy()
 			if ev.Delta() != "" {
 				p.Status = "answered"
 			} else {

@@ -40,8 +40,8 @@ func (r runAlerts) AutomationRan(name string, status enum.RunStatus, note string
 
 // turnEnds is where finished turns are heard: the hub.
 type turnEnds interface {
-	OnFinished(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error))
-	OnFinishedInOrder(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error))
+	OnFinished(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact))
+	OnFinishedInOrder(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact))
 }
 
 // startBoss brings NusaBoss up beside the hub: its room, its hearing of

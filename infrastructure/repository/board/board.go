@@ -29,12 +29,13 @@ func New(db *sql.DB) *Repository { return &Repository{db: db} }
 
 var _ drepo.Board = (*Repository)(nil)
 
-const ticketCols = `t.id, t.project_id, t.number, t.title, t.body, t.kind, t.status, t.priority, t.labels,
+const ticketCols = `t.id, t.project_id, t.number, t.title, t.body, t.kind, t.status, t.priority, t.labels, t.files,
 	t.assignee_kind, t.assignee_id, t.assignee_name, t.reporter_kind, t.reporter_id, t.reporter_name,
 	t.blocked, t.blocked_reason, t.owner_unread, t.archived_at, t.created_at, t.updated_at`
 
 // CreateTicket assigns the project's next number and commits ticket plus
-// activity in one transaction.
+// activity in one transaction. The description's files ride on the ticket
+// row as a JSON array of stored-file records, the same shape comments use.
 func (r *Repository) CreateTicket(ctx context.Context, t *aggregate.Ticket, acts []entity.TicketActivity) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -64,13 +65,17 @@ func insertTicket(ctx context.Context, tx *sql.Tx, t *aggregate.Ticket) error {
 	if err != nil {
 		return err
 	}
+	files, err := encodeFiles(t.Files())
+	if err != nil {
+		return err
+	}
 	assignee, reporter := t.Assignee(), t.Reporter()
 	_, err = tx.ExecContext(ctx, `INSERT INTO board_tickets
-		(id, project_id, number, title, body, kind, status, priority, labels,
+		(id, project_id, number, title, body, kind, status, priority, labels, files,
 		 assignee_kind, assignee_id, assignee_name, reporter_kind, reporter_id, reporter_name,
 		 blocked, blocked_reason, owner_unread, archived_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID(), t.ProjectID(), t.Number(), t.Title(), t.Body(), t.Kind().String(), t.Status().String(), t.Priority().String(), string(labels),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID(), t.ProjectID(), t.Number(), t.Title(), t.Body(), t.Kind().String(), t.Status().String(), t.Priority().String(), string(labels), files,
 		assignee.Kind, assignee.ID, assignee.Name, reporter.Kind, reporter.ID, reporter.Name,
 		t.Blocked(), t.BlockedReason(), t.OwnerUnread(), ms(t.ArchivedAt()), ms(t.CreatedAt()), ms(t.UpdatedAt()))
 	return err
@@ -81,13 +86,17 @@ func updateTicket(ctx context.Context, tx *sql.Tx, t *aggregate.Ticket) error {
 	if err != nil {
 		return err
 	}
+	files, err := encodeFiles(t.Files())
+	if err != nil {
+		return err
+	}
 	assignee, reporter := t.Assignee(), t.Reporter()
 	res, err := tx.ExecContext(ctx, `UPDATE board_tickets SET
-		project_id = ?, number = ?, title = ?, body = ?, kind = ?, status = ?, priority = ?, labels = ?,
+		project_id = ?, number = ?, title = ?, body = ?, kind = ?, status = ?, priority = ?, labels = ?, files = ?,
 		assignee_kind = ?, assignee_id = ?, assignee_name = ?, reporter_kind = ?, reporter_id = ?, reporter_name = ?,
 		blocked = ?, blocked_reason = ?, owner_unread = ?, archived_at = ?, created_at = ?, updated_at = ?
 		WHERE id = ?`,
-		t.ProjectID(), t.Number(), t.Title(), t.Body(), t.Kind().String(), t.Status().String(), t.Priority().String(), string(labels),
+		t.ProjectID(), t.Number(), t.Title(), t.Body(), t.Kind().String(), t.Status().String(), t.Priority().String(), string(labels), files,
 		assignee.Kind, assignee.ID, assignee.Name, reporter.Kind, reporter.ID, reporter.Name,
 		t.Blocked(), t.BlockedReason(), t.OwnerUnread(), ms(t.ArchivedAt()), ms(t.CreatedAt()), ms(t.UpdatedAt()), t.ID())
 	if err != nil {
@@ -152,13 +161,13 @@ func (r *Repository) TicketByNumber(ctx context.Context, projectID string, numbe
 }
 
 func scanTicket(s interface{ Scan(...any) error }) (*aggregate.Ticket, error) {
-	var id, projectID, title, body, kind, status, priority, labelsJSON string
+	var id, projectID, title, body, kind, status, priority, labelsJSON, filesJSON string
 	var assigneeKind, assigneeID, assigneeName, reporterKind, reporterID, reporterName string
 	var blockedReason string
 	var number int
 	var blocked, ownerUnread bool
 	var archived, created, updated int64
-	if err := s.Scan(&id, &projectID, &number, &title, &body, &kind, &status, &priority, &labelsJSON,
+	if err := s.Scan(&id, &projectID, &number, &title, &body, &kind, &status, &priority, &labelsJSON, &filesJSON,
 		&assigneeKind, &assigneeID, &assigneeName, &reporterKind, &reporterID, &reporterName,
 		&blocked, &blockedReason, &ownerUnread, &archived, &created, &updated); err != nil {
 		return nil, err
@@ -166,6 +175,10 @@ func scanTicket(s interface{ Scan(...any) error }) (*aggregate.Ticket, error) {
 	var labels []string
 	if err := json.Unmarshal([]byte(labelsJSON), &labels); err != nil {
 		return nil, fmt.Errorf("ticket %q corrupt labels: %w", id, err)
+	}
+	files, err := decodeFiles(filesJSON)
+	if err != nil {
+		return nil, fmt.Errorf("ticket %q corrupt files: %w", id, err)
 	}
 	kindValue, ok := enum.ParseTicketKind(kind)
 	if !ok {
@@ -186,7 +199,7 @@ func scanTicket(s interface{ Scan(...any) error }) (*aggregate.Ticket, error) {
 	}
 	assignee := valueobject.BoardActor{Kind: assigneeKind, ID: assigneeID, Name: assigneeName}
 	t.SetNumber(number)
-	t.SetStored(statusValue, labels, assignee, blocked, blockedReason, ownerUnread, at(archived), at(created), at(updated))
+	t.SetStored(statusValue, labels, files, assignee, blocked, blockedReason, ownerUnread, at(archived), at(created), at(updated))
 	return t, nil
 }
 
@@ -430,14 +443,16 @@ func (r *Repository) Activity(ctx context.Context, ticketID string, limit int) (
 }
 
 // DeleteTicket removes every row of one ticket and returns the stored files
-// its comments referenced so the caller can remove their bytes too.
+// its description and comments referenced so the caller can remove their
+// bytes too.
 func (r *Repository) DeleteTicket(ctx context.Context, id string) ([]string, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	fileIDs, err := commentFileIDs(ctx, tx, `ticket_id = ?`, id)
+	fileIDs, err := storedFileIDs(ctx, tx, `SELECT files FROM board_tickets WHERE id = ?
+		UNION ALL SELECT files FROM board_comments WHERE ticket_id = ?`, id, id)
 	if err != nil {
 		return nil, err
 	}
@@ -494,7 +509,7 @@ func (r *Repository) ProjectDeletedAt(ctx context.Context, projectID string) (ti
 
 // PurgeDeletedProjects permanently removes boards whose deletion marker is
 // older than before, including their counters, and returns every stored file
-// their comments referenced.
+// their tickets and comments referenced.
 func (r *Repository) PurgeDeletedProjects(ctx context.Context, before time.Time) ([]string, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -536,7 +551,8 @@ func (r *Repository) PurgeDeletedProjects(ctx context.Context, before time.Time)
 
 func deleteProjectTx(ctx context.Context, tx *sql.Tx, projectID string) ([]string, error) {
 	ticketMatch := `ticket_id IN (SELECT id FROM board_tickets WHERE project_id = ?)`
-	fileIDs, err := commentFileIDs(ctx, tx, ticketMatch, projectID)
+	fileIDs, err := storedFileIDs(ctx, tx, `SELECT files FROM board_tickets WHERE project_id = ?
+		UNION ALL SELECT files FROM board_comments WHERE `+ticketMatch, projectID, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -558,8 +574,10 @@ func deleteProjectTx(ctx context.Context, tx *sql.Tx, projectID string) ([]strin
 	return fileIDs, nil
 }
 
-func commentFileIDs(ctx context.Context, tx *sql.Tx, where string, args ...any) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT files FROM board_comments WHERE `+where, args...)
+// storedFileIDs reads every stored-file id out of the JSON file arrays query
+// selects — ticket rows and comment rows keep the same shape.
+func storedFileIDs(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -610,9 +628,52 @@ func (r *Repository) Watching(ctx context.Context, convID string) ([]string, err
 	return scanStrings(rows)
 }
 
-func (r *Repository) ForgetConversation(ctx context.Context, convID string) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM board_watches WHERE conversation_id = ?`, convID)
-	return err
+// ForgetConversation atomically drops every watch of a deleted thread and
+// clears its assignee claim on the tickets whose status is in
+// unassignStatuses, answering which tickets lost the claim. Statuses,
+// activity, and reporter snapshots are never rewritten.
+func (r *Repository) ForgetConversation(ctx context.Context, convID string, unassignStatuses []enum.TicketStatus) ([]drepo.TicketLocation, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var cleared []drepo.TicketLocation
+	if len(unassignStatuses) > 0 {
+		args := make([]any, 0, len(unassignStatuses)+1)
+		args = append(args, convID)
+		for _, status := range unassignStatuses {
+			args = append(args, status.String())
+		}
+		rows, err := tx.QueryContext(ctx, `UPDATE board_tickets
+			SET assignee_kind = '', assignee_id = '', assignee_name = ''
+			WHERE assignee_kind = 'thread' AND assignee_id = ? AND status IN (`+marks(len(unassignStatuses))+`)
+			RETURNING id, project_id`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var loc drepo.TicketLocation
+			if err := rows.Scan(&loc.TicketID, &loc.ProjectID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			cleared = append(cleared, loc)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM board_watches WHERE conversation_id = ?`, convID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return cleared, nil
 }
 
 func scanStrings(rows *sql.Rows) ([]string, error) {

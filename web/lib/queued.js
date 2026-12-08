@@ -63,18 +63,10 @@ export function forgetQueued(roomId) {
 }
 
 // queuedNote is the room's line for that count. It names what waits — jobs to
-// run — and not who sent them: an ordinary send or an edit is in the same
-// number. The composer's tray says whose messages those are ("of yours"); the
+// run — and not who sent them: an ordinary send, an edit, or a durable input
+// all count the same. The composer's tray lists the inputs themselves; the
 // two lines sit on one screen at times, so they must not read as one counter.
 export const queuedNote = (n) => (n == null ? 'waiting to run' : `${n} waiting to run`);
-
-// ownNote is the tray's line for the messages this tab queued behind the turn.
-// The tray's number is the owner's own queue, not the worker's depth, so it
-// says whose it is and never uses queuedNote's words.
-export function ownNote(n, { held = false, command = false } = {}) {
-  const when = held ? 'on hold' : command ? 'it sends when the command finishes' : 'it sends when this turn ends';
-  return `${n} of yours queued — ${when}`;
-}
 
 // watchQueued hears every change; it returns the unsubscribe.
 export function watchQueued(fn) {

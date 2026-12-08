@@ -5,6 +5,7 @@ import (
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/worker"
 )
 
 // maxMachineTurns bounds consecutive machine-origin turns: reaching it stops the
@@ -34,17 +35,17 @@ func (app *ConversationApp) OnCompletion(convID string, c dservice.Completion) {
 // wakeFor queues one wake turn when the room is idle and under the cap. A busy or
 // queued room keeps the record pending without a job of its own: the running turn
 // renders it on its next hydration step.
-//
-// settled says the caller knows the room's turn just ended, so a worker that still
-// reports it running (the frame between the job returning and the loop clearing it)
-// is not a reason to refuse.
-func (app *ConversationApp) wakeFor(convID string) { app.wake(convID, false) }
+func (app *ConversationApp) wakeFor(convID string) { app.wake(convID, nil) }
 
 // wakeIfPending retries the wake at the moment a turn released the room: the record
-// that arrived under that turn has had nothing to read it until now.
-func (app *ConversationApp) wakeIfPending(convID string) { app.wake(convID, true) }
+// that arrived under that turn has had nothing to read it until now. idle is the
+// worker whose queue just drained — "the room settled" belongs to that worker, not
+// to whatever worker the map happens to hold when the wake reads it.
+func (app *ConversationApp) wakeIfPending(convID string, idle *worker.Worker) {
+	app.wake(convID, idle)
+}
 
-func (app *ConversationApp) wake(convID string, settled bool) {
+func (app *ConversationApp) wake(convID string, idle *worker.Worker) {
 	app.mu.Lock()
 	machine := app.machineTurns[convID]
 	queued := app.wakeQueued[convID]
@@ -56,9 +57,12 @@ func (app *ConversationApp) wake(convID string, settled bool) {
 	}
 	// The worker is the truth: a running job (a turn, a fold, a delete) or a queue
 	// with something in it means the room works — the record waits inside that
-	// work, and no turn is spent on it.
+	// work, and no turn is spent on it. settled only excuses the worker that went
+	// idle itself: between its OnIdle and this read the map may already hold a
+	// different worker running a new job, and that job is not settled.
 	app.mu.Lock()
 	w := app.workers[convID]
+	settled := idle != nil && w == idle
 	app.mu.Unlock()
 	if w != nil && (w.Depth() > 0 || (!settled && w.Running() != nil)) {
 		return
@@ -81,7 +85,7 @@ func (app *ConversationApp) wake(convID string, settled bool) {
 	app.machineTurns[convID]++
 	app.wakeQueued[convID] = true
 	app.mu.Unlock()
-	if _, err := app.post(convID, &appjob.Wake{Ctx: context.Background(), Deps: app.depsSnapshot()}); err != nil {
+	if _, err := app.postIdle(convID, &appjob.Wake{Ctx: context.Background(), Deps: app.depsSnapshot()}); err != nil {
 		// Nothing was queued, so nothing was spent: the slot and the turn both go
 		// back, and the record waits for the next natural turn.
 		app.mu.Lock()
@@ -100,8 +104,11 @@ func (app *ConversationApp) hasPending(convID string) bool {
 }
 
 // noteOwnerTurn resets the machine-turn streak: an owner, relay, channel, or
-// automation turn intervenes, so the next completion may wake again.
+// automation turn intervenes, so the next completion may wake again. The
+// same input cancels a pending automatic continuation — the owner took the
+// room back (ADR-0005 decision 10).
 func (app *ConversationApp) noteOwnerTurn(convID string) {
+	app.dropContinuePending(convID)
 	app.mu.Lock()
 	if app.machineTurns[convID] != 0 {
 		delete(app.machineTurns, convID)
@@ -143,5 +150,6 @@ func (app *ConversationApp) forgetCompletions(convID string) {
 	app.mu.Lock()
 	delete(app.machineTurns, convID)
 	delete(app.wakeQueued, convID)
+	delete(app.continuePending, convID)
 	app.mu.Unlock()
 }

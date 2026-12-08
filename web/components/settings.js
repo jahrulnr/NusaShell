@@ -473,13 +473,14 @@ const mediaKind = (m) => m.modelType in MEDIA_TAB ? m.modelType
 
 // ---------------- General ----------------
 
-const FIELDS = [
+export const FIELDS = [
   { group: 'Conversation', note: 'Applies to the next turn.', items: [
     { key: 'conversation.max_turn_steps', label: 'Max steps per turn', desc: 'Model calls one turn may make before it stops.', type: 'int' },
     { key: 'conversation.compact_budget_pct', label: 'Auto-compact threshold', desc: 'Percent of the context window that triggers compaction.', type: 'int', suffix: '%' },
     { key: 'conversation.compact_keep_tail', label: 'Messages kept on compaction', desc: 'Most recent messages left verbatim.', type: 'int' },
     { key: 'conversation.mailbox_cap', label: 'Room queue size', desc: 'Pending jobs a thread may hold.', type: 'int' },
     { key: 'conversation.prompt_cache_ttl', label: 'Prompt cache TTL', desc: 'Empty is off. 5m or 1h is kept. Anything else is refused.', type: 'text' },
+    { key: 'conversation.auto_continue', label: 'Auto continue interrupted turns', desc: 'Off by default. Each room can override it from its interruption card.', type: 'bool' },
   ] },
   { group: 'Agents', note: 'Checked every minute.', items: [
     { key: 'agents.idle_timeout', label: 'Stop idle agents after', desc: 'How long an agent may run no turn before it stops; the next message starts it again. At least 1m, e.g. 5m. Agents set to start with the server stay.', type: 'duration' },
@@ -524,6 +525,25 @@ function SettingField({ field, value, onSaved }) {
       setTimeout(() => setSt((x) => (x.s === 'saved' ? { s: 'idle' } : x)), 1500);
     } catch (e) { setSt({ s: 'error', m: errorText(e) }); }
   };
+  if (field.type === 'bool') {
+    const flip = async (on) => {
+      setSt({ s: 'saving' });
+      try {
+        onSaved(await api.setSetting(field.key, on === true));
+        setSt({ s: 'saved' });
+        setTimeout(() => setSt((x) => (x.s === 'saved' ? { s: 'idle' } : x)), 1500);
+      } catch (e) { setSt({ s: 'error', m: errorText(e) }); }
+    };
+    return html`<${Row} title=${field.label} desc=${field.desc}>
+      <div class="flex items-center gap-2">
+        <input type="checkbox" class="size-4 accent-accent" aria-label=${field.label} checked=${value === true} disabled=${st.s === 'saving'} onChange=${(e) => flip(e.target.checked)} />
+        <span class="w-4 flex justify-center">
+          ${st.s === 'saving' && html`<${Spinner} size=${13} />`}
+          ${st.s === 'saved' && html`<${Icon} name="check" size=${14} class="text-ok" />`}
+        </span>
+      </div>
+    </${Row}>`;
+  }
   return html`<${Row} title=${field.label} desc=${field.desc}>
     <div class="flex flex-col items-stretch sm:items-end gap-1 w-full sm:w-auto">
       <div class="flex items-center gap-2">

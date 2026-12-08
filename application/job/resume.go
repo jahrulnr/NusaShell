@@ -31,6 +31,7 @@ type Resume struct {
 
 	exec   turnExecutor
 	steers SteeringInput
+	fact   *turnFact
 }
 
 // Steer buffers user input for the resumed turn — same contract as
@@ -78,8 +79,14 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		defer d.Turns.EndTurn(convID)
 	}
 	// A turn no socket admitted still has an audience — its room.
-	onEvent, sealLive := liveTurn(d, convID, "resume", j.Opts.Origin, j.OnEvent)
+	onEvent, sealLive, liveID := liveTurn(d, convID, "resume", j.Opts.Origin, j.OnEvent)
 	defer func() { sealLive(false, err) }()
+	factTurnID := j.Opts.LiveTurn
+	if factTurnID == "" {
+		factTurnID = liveID
+	}
+	j.fact = newTurnFact(d.TurnSurface, factTurnID, convID, "resume", j.Opts.Origin, d.Log)
+	defer j.fact.publish()
 	// Released after the closure returned nil only — i.e. after the turn's save —
 	// so a failed save leaves both the file and the projection honest.
 	defer func() {
@@ -95,6 +102,7 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err // 404 — nothing to resume
 		}
+		j.fact.loaded(conv)
 		if len(conv.Messages()) == 0 {
 			return apperror.New(400, "nothing to resume", nil)
 		}
@@ -104,6 +112,7 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
+		j.fact.bound(conv, j.ProviderID, j.ModelID)
 		driver, err := d.environment(conv)
 		if err != nil {
 			return err

@@ -32,6 +32,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/control"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/conversation"
 	fsboundary "github.com/jahrulnr/nusashell/infrastructure/delivery/http/fs"
+	httpgit "github.com/jahrulnr/nusashell/infrastructure/delivery/http/git"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/hook"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	httpmcp "github.com/jahrulnr/nusashell/infrastructure/delivery/http/mcp"
@@ -146,6 +147,9 @@ type Deps struct {
 	// leaves both routes unregistered.
 	Updates  update.Checker
 	FileTree drepo.FileTree
+
+	// Git is a thread's source control; nil registers nothing.
+	Git httpgit.Deps
 	// Jobs is the server-lifecycle context for accepted background work
 	// (delete, compact) — decoupled from any single request so a client
 	// disconnect can't cancel accepted work; nil means Background.
@@ -161,6 +165,12 @@ type Deps struct {
 	// a fork. It is what a surface reads to say "working" when no turn is
 	// watchable. Nil omits the field.
 	TurnActive conversation.TurnLiveness
+	// Continuing reports an outstanding automatic continuation for a room —
+	// pending on a gate or cap, or its Resume running. Nil omits the field.
+	Continuing conversation.Continuation
+	// Inputs serves the durable acceptance queue — list, recall, resume —
+	// and its state on room projections (ADR-0006). Nil omits both.
+	Inputs conversation.InputSurface
 	// Authorities are configured host:port pairs accepted in Host and
 	// Origin headers. The listener address remains a separate loopback bind.
 	Authorities []string
@@ -195,6 +205,8 @@ func NewHandler(d Deps) *gin.Engine {
 		LiveTurns:       d.LiveTurns,
 		Queue:           d.Queue,
 		Turns:           d.TurnActive,
+		Continuing:      d.Continuing,
+		Inputs:          d.Inputs,
 		Approvals:       d.Approvals,
 		Elicitations:    d.Elicitations,
 		Workspace:       d.Workspace,
@@ -246,6 +258,7 @@ func NewHandler(d Deps) *gin.Engine {
 	if d.FileTree != nil {
 		fsboundary.Register(api, d.FileTree)
 	}
+	httpgit.Register(api, d.Git)
 	if d.WS != nil {
 		api.GET("/ws", d.WS)
 	}

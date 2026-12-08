@@ -22,6 +22,9 @@ type ConversationConfig struct {
 	// contract admits. The option is still absent unless the model's catalog
 	// declares that token under capabilities.prompt_cache.ttl.
 	PromptCacheTTL string `json:"prompt_cache_ttl"`
+	// AutoContinue is the server default for resuming a turn the harness
+	// cut: a room on inherit follows it, on/off override it per room.
+	AutoContinue bool `json:"auto_continue"`
 }
 
 // Normalize clamps invalid values back to unconfigured, then fills zeros

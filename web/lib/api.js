@@ -9,6 +9,10 @@
 // long budget instead of failing before the backend does.
 export const TIMEOUT_MS = 30_000;
 export const LONG_TIMEOUT_MS = 10 * 60_000;
+// GIT_TIMEOUT_MS is how long the owner's git reads and mutations are waited
+// for: above the server's own 30 s deadline, so git's 504 is the answer that
+// reaches the owner when git runs long, not this client's timeout.
+const GIT_TIMEOUT_MS = 60_000;
 
 export class ApiError extends Error {
   constructor(status, code, message, problem = false) {
@@ -127,6 +131,8 @@ export const api = {
   // Project-board tickets. `ref` is the display ref ("#12"), its number, or
   // the ticket id; the server path never carries the '#'.
   tickets: (pid, f) => request('GET', `/api/projects/${id(pid)}/tickets` + q(f || {})),
+  // createTicket sends JSON, or FormData whose `ticket` field is that JSON
+  // and whose repeatable `files` are the description's attachments.
   createTicket: (pid, doc) => request('POST', `/api/projects/${id(pid)}/tickets`, { body: doc }),
   ticket: (pid, ref, opts = {}) => request('GET', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}` + q({ seen: opts.seen ? 1 : undefined })),
   updateTicket: (pid, ref, patch) => request('PATCH', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}`, { body: patch }),
@@ -137,6 +143,8 @@ export const api = {
   archiveTicket: (pid, ref) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/archive`, { body: {} }),
   restoreTicket: (pid, ref) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/restore`, { body: {} }),
   deleteTicket: (pid, ref) => request('DELETE', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}`),
+  attachTicketFiles: (pid, ref, form) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/files`, { body: form }),
+  detachTicketFile: (pid, ref, fid) => request('DELETE', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/files/${id(fid)}`),
   ticketFileURL: (pid, ref, fid) => `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/files/${id(fid)}`,
   createProject: (doc) => request('POST', '/api/projects', { body: doc }),
   updateProject: (pid, doc) => request('PUT', `/api/projects/${id(pid)}`, { body: doc }),
@@ -227,6 +235,14 @@ export const api = {
   notifications: () => request('GET', '/api/notifications'),
   testNotification: () => request('POST', '/api/notifications/test'),
   links: (cid) => request('GET', `/api/conversations/${id(cid)}/links`),
+  // inputs is the room's durable acceptance queue (ADR-0006): the open
+  // records waiting or held, plus the owner's recall of one before its
+  // claim and the resume of a held one. queueInput takes the turn.send
+  // payload plus a client-minted inputId, so a retry is idempotent.
+  conversationInputs: (cid) => request('GET', `/api/conversations/${id(cid)}/inputs`),
+  queueInput: (cid, body) => request('POST', `/api/conversations/${id(cid)}/inputs`, { body }),
+  recallInput: (cid, inputId) => request('POST', `/api/conversations/${id(cid)}/inputs/${id(inputId)}/recall`, { body: {} }),
+  resumeInput: (cid, inputId) => request('POST', `/api/conversations/${id(cid)}/inputs/${id(inputId)}/resume`, { body: {} }),
   agentOptions: (cid) => request('GET', `/api/conversations/${id(cid)}/agent-options`),
   // agentOptionsFor reads the agent's own session options before a thread
   // exists — the modes and config it reports for a fresh session.
@@ -345,6 +361,26 @@ export const api = {
   deleteMcpServer: (sid) => request('DELETE', `/api/mcp-servers/${id(sid)}`),
   browse: (path) => request('GET', '/api/fs/browse' + q({ path })),
   list: (path) => request('GET', '/api/fs/list' + q({ path })),
+  // Source control of a place's folders. Every path is relative to the
+  // repository the selected root resolves to, and a mutation answers the
+  // fresh status. Pull and push reach a remote; the server gives them two
+  // minutes.
+  gitRepos: (place) => request('GET', '/api/git' + q(place), { timeout: GIT_TIMEOUT_MS }),
+  gitStatus: (place, root) => request('GET', '/api/git/status' + q({ ...place, root }), { timeout: GIT_TIMEOUT_MS }),
+  // staged reads a staged record's own sides — HEAD against the index — instead
+  // of the working tree's.
+  gitDiff: (place, root, path, staged) => request('GET', '/api/git/diff' + q({ ...place, root, path, staged: staged ? 1 : undefined }), { timeout: GIT_TIMEOUT_MS }),
+  gitStage: (place, body) => request('POST', '/api/git/stage' + q(place), { body, timeout: GIT_TIMEOUT_MS }),
+  gitUnstage: (place, body) => request('POST', '/api/git/unstage' + q(place), { body, timeout: GIT_TIMEOUT_MS }),
+  // untracked:true deletes an untracked file or folder; false restores a
+  // tracked path's working-tree change.
+  gitDiscard: (place, body) => request('POST', '/api/git/discard' + q(place), { body, timeout: GIT_TIMEOUT_MS }),
+  gitCommit: (place, body) => request('POST', '/api/git/commit' + q(place), { body, timeout: GIT_TIMEOUT_MS }),
+  gitPull: (place, body) => request('POST', '/api/git/pull' + q(place), { body, timeout: LONG_TIMEOUT_MS }),
+  gitPush: (place, body) => request('POST', '/api/git/push' + q(place), { body, timeout: LONG_TIMEOUT_MS }),
+  // message asks the utility model for a commit message for the staged
+  // changes; it never commits.
+  gitMessage: (place, body) => request('POST', '/api/git/message' + q(place), { body, timeout: LONG_TIMEOUT_MS }),
 
   usage: () => request('GET', '/api/usage'),
   refreshUsage: (kind, subjectId) => request('POST', `/api/usage/${id(kind)}/${id(subjectId)}/refresh`, { timeout: 60_000 }),

@@ -19,7 +19,7 @@ const FusionServer = "fusion"
 // sidekick. The tool names are the job's, so the model runtime's gate and
 // this server agree on which tools a lead alone is offered.
 func Fusion(app *appcontrol.App) Catalog {
-	sidekick, wait, stop := appjob.FusionTools[0], appjob.FusionTools[1], appjob.FusionTools[2]
+	sidekick, wait, stop, answer := appjob.FusionTools[0], appjob.FusionTools[1], appjob.FusionTools[2], appjob.FusionTools[3]
 	return Catalog{
 		Name:    FusionServer,
 		Purpose: "Hand work to this fusion's sidekick",
@@ -30,8 +30,9 @@ func Fusion(app *appcontrol.App) Catalog {
 				continue the same context. The call waits until the sidekick finishes, with no time limit, and returns
 				status completed, failed, or stopped with its report. While you wait you spend nothing and cannot act —
 				that is the point; do not check on the sidekick's work. The wait ends early with status "running" when new
-				input reaches you (answer it, then call sidekick_wait — or sidekick to redirect the work) or when the
-				sidekick needs the owner's permission (tell the owner, then call sidekick_wait). With wait false the call
+				input reaches you (answer it, then call sidekick_wait — or sidekick to redirect the work), when the
+				sidekick needs the owner's permission (tell the owner, then call sidekick_wait), or when the sidekick
+				asks a question (answer it with sidekick_answer, or take it to the owner). With wait false the call
 				returns status "running" as soon as the brief is delivered, so you can do independent work meanwhile; then
 				call sidekick_wait for the report. Calling this while the sidekick is still working folds your
 				message into that work as an update, never a second sidekick. The message is the brief: goal, settled plan
@@ -42,13 +43,25 @@ func Fusion(app *appcontrol.App) Catalog {
 					"wait":    flag("false returns as soon as the brief is delivered, so you can do independent work meanwhile; then call sidekick_wait. Default true."),
 				}, "message")},
 			{Name: wait, Description: oneLine(`Wait again for the report of the sidekick's current handoff, after a wait
-				ended early for new input or a permission. Waits until the sidekick finishes, with no time limit, and
-				returns completed, failed, or stopped with the report; it ends early only for the same two reasons. When
-				the sidekick is idle it returns its last report.`),
+				ended early for new input, a permission, or a question. Waits until the sidekick finishes, with no time
+				limit, and returns completed, failed, or stopped with the report; it ends early only for the same three
+				reasons. When the sidekick is idle it returns its last report.`),
 				InputSchema: schema(map[string]any{})},
 			{Name: stop, Description: oneLine(`Stop the sidekick's running work. Its context stays, so the next sidekick
 				call continues it; files it already touched stay as they are.`),
 				InputSchema: schema(map[string]any{})},
+			{Name: answer, Description: oneLine(`Answer the question your sidekick asked — the one a wait released on
+				with released "waiting_on_question". Answer it yourself when the answer is yours to give: implementation,
+				design inside the brief, a direction you set. When it needs the owner's decision (scope, a product
+				preference, anything outside your brief), ask the owner first and answer in their words. accept carries
+				content matching the question's schema; decline refuses; cancel withdraws it. The answer is recorded as
+				yours in the sidekick's thread. A permission is never answered here — it stays the owner's. 409 when the
+				owner answered first.`),
+				InputSchema: schema(map[string]any{
+					"id":      str("The question id from the release's question.id"),
+					"action":  map[string]any{"type": "string", "enum": []string{"accept", "decline", "cancel"}, "description": "accept answers; decline refuses; cancel withdraws the question"},
+					"content": map[string]any{"type": "object", "description": "For accept on a form question: the answer, one key per field of question.schema"},
+				}, "id", "action")},
 		},
 		Call: func(ctx context.Context, self, tool string, args json.RawMessage) (mcp.Result, error) {
 			switch tool {
@@ -62,6 +75,12 @@ func Fusion(app *appcontrol.App) Catalog {
 				return jsonResult(app.SidekickWait(ctx, self))
 			case stop:
 				return jsonResult(app.SidekickStop(ctx, self))
+			case answer:
+				var in appcontrol.AnswerInput
+				if err := decode(args, &in); err != nil {
+					return mcp.Result{}, err
+				}
+				return jsonResult(app.SidekickAnswer(ctx, self, in))
 			}
 			return mcp.Result{}, fmt.Errorf("unknown tool %q", tool)
 		},

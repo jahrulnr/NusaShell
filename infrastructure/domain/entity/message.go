@@ -29,11 +29,14 @@ type Message struct {
 	chat            valueobject.ChatSource             // the linked chat that delivered this line; unset = none
 	bindingFallback *valueobject.BindingFallbackNotice // fallback routing provenance; nil = none
 	finishReason    enum.FinishReason
-	parts           []MessagePart
-	toolCalls       []ToolCall
-	attachments     []valueobject.Attachment
-	references      []valueobject.Reference
-	annotations     []valueobject.Annotation
+	// interruptCause is why the harness cut this reply, when it did; unset
+	// on every message a turn finished or never started.
+	interruptCause enum.InterruptCause
+	parts          []MessagePart
+	toolCalls      []ToolCall
+	attachments    []valueobject.Attachment
+	references     []valueobject.Reference
+	annotations    []valueobject.Annotation
 	// recording is the browser recording the owner attached — the ref
 	// holds id/status/summary, replayed to a model as a context note.
 	recording       *valueobject.RecordingRef
@@ -192,17 +195,11 @@ func (m Message) Editable() bool {
 }
 
 // EditableMessage is the same rule on the storage tuple — wire records
-// (repository rewrite) hold role/userType before hydration. A system payload
-// and another thread's relayed prompt are not the owner's words in this room,
-// so neither is rewritable here.
+// (repository rewrite) hold role/userType before hydration. Only the
+// owner's own words are rewritable here: a system payload, a relayed
+// prompt, and a harness line are not the owner's words in this room.
 func EditableMessage(role enum.Role, userType enum.LLMUserType) bool {
-	if role != enum.RoleUser {
-		return false
-	}
-	if userType.SystemPayload() || userType == enum.LLMUserTypeRelay {
-		return false
-	}
-	return true
+	return role == enum.RoleUser && userType.OwnerInput()
 }
 
 // SetContent replaces the message text — the edit primitive. Only the
@@ -398,6 +395,16 @@ func (m *Message) SetBindingFallback(f valueobject.BindingFallbackNotice) {
 // SetFinishReason records the normalized reason the model ended this turn.
 func (m *Message) SetFinishReason(r enum.FinishReason) {
 	m.finishReason = r
+}
+
+// InterruptCause is why the harness cut this reply; unset when the turn
+// was not interrupted.
+func (m Message) InterruptCause() enum.InterruptCause { return m.interruptCause }
+
+// SetInterruptCause records why the harness cut this reply — the partial
+// answer a stopped or broken turn leaves behind.
+func (m *Message) SetInterruptCause(c enum.InterruptCause) {
+	m.interruptCause = c
 }
 
 // SetParts records the ordered assistant response content.

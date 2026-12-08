@@ -28,23 +28,25 @@ func (f *failingConversations) Load(context.Context, string) (*aggregate.Convers
 
 func TestWireSkillObserveOffRegistersNothing(t *testing.T) {
 	hooks := 0
-	edits := wireSkillObserve("off", func(func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error)) { hooks++ }, nil, nil)
+	edits := wireSkillObserve("off", func(func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact)) {
+		hooks++
+	}, nil, nil)
 	if edits != nil || hooks != 0 {
 		t.Fatalf("off: edit evidence %v and %d finished hooks; want neither", edits, hooks)
 	}
 }
 
 func TestWireSkillObserveRegistersOneHookThatLogsOnce(t *testing.T) {
-	var hooks []func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error)
+	var hooks []func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact)
 	store := &failingConversations{}
 	var buf bytes.Buffer
-	edits := wireSkillObserve("observe", func(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error)) {
+	edits := wireSkillObserve("observe", func(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact)) {
 		hooks = append(hooks, fn)
 	}, store, slog.New(slog.NewTextHandler(&buf, nil)))
 	if edits == nil || len(hooks) != 1 {
 		t.Fatalf("observe: edit evidence %v and %d finished hooks; want evidence and one hook", edits, len(hooks))
 	}
-	hooks[0]("room", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	hooks[0]("room", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	if store.loads != 1 {
 		t.Fatalf("the hook read the room %d times, want once", store.loads)
 	}

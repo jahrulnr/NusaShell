@@ -38,7 +38,9 @@ func TestRunIsAWebVisibleTurn(t *testing.T) {
 	}, nil)
 	ws := dial(t, h)
 	finished := make(chan bool, 2)
-	h.OnFinished(func(_, _ string, _ valueobject.TurnOrigin, external bool, _ error) { finished <- external })
+	h.OnFinished(func(_, _ string, _ valueobject.TurnOrigin, external bool, _ error, _ valueobject.TurnFact) {
+		finished <- external
+	})
 
 	var seen []enum.TurnEventKind
 	done := make(chan error, 1)
@@ -136,7 +138,7 @@ func TestFinishedReportsTheTurnKind(t *testing.T) {
 	})
 	ws := dial(t, h)
 	kind := make(chan string, 1)
-	h.OnFinished(func(_, k string, _ valueobject.TurnOrigin, _ bool, _ error) { kind <- k })
+	h.OnFinished(func(_, k string, _ valueobject.TurnOrigin, _ bool, _ error, _ valueobject.TurnFact) { kind <- k })
 	sendCommand(t, ws, `{"type":"turn.edit","requestId":"e","conversationId":"c_1","payload":{"messageId":"m_1","content":"redo"}}`)
 	for f := readFrame(t, ws); f.Type != "turn.completed"; f = readFrame(t, ws) {
 		if f.Type == "error" || f.Type == "turn.failed" {

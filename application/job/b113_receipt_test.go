@@ -9,11 +9,13 @@ import (
 
 type receiptSealSurface struct{ persisted []bool }
 
-func (s *receiptSealSurface) Open(string, string, valueobject.TurnOrigin) (event.TurnEventHandler, func(bool, error)) {
+func (s *receiptSealSurface) Open(string, string, valueobject.TurnOrigin) (event.TurnEventHandler, func(bool, error), string) {
 	return func(event.TurnEvent) {}, func(persisted bool, _ error) {
 		s.persisted = append(s.persisted, persisted)
-	}
+	}, "t_fake"
 }
+
+func (s *receiptSealSurface) PublishTurnFact(string, valueobject.TurnFact) bool { return true }
 
 // The job-owned journal seals with the receipt committed by the send's append
 // step. This is the exact B-113 regression point: before the fix Execute sealed

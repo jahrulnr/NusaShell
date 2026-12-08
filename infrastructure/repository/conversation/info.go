@@ -33,10 +33,27 @@ func (r *ConversationRepository) Info(ctx context.Context, convID string) (drepo
 func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 	var failure *valueobject.TurnFailure
 	if meta.Terminal == "failed" && meta.Failure != nil {
-		failure = &valueobject.TurnFailure{Status: meta.Failure.Status, Code: meta.Failure.Code, Message: meta.Failure.Message, At: meta.Failure.At}
+		failure = &valueobject.TurnFailure{Status: meta.Failure.Status, Code: meta.Failure.Code, Message: meta.Failure.Message, At: meta.Failure.At, AfterText: meta.Failure.AfterText}
+	}
+	var interruption *valueobject.TurnInterruption
+	switch {
+	case meta.Terminal == "running":
+		// The same synthesis Load makes: a stored running read with no
+		// live turn is a restart interruption. Consumers gate on liveness —
+		// a live turn's own running word must not read as one.
+		interruption = &valueobject.TurnInterruption{Cause: enum.InterruptCauseRestart, At: meta.UpdatedAt}
+	case meta.Terminal == "interrupted" && meta.Interruption != nil:
+		if cause, ok := enum.ParseInterruptCause(meta.Interruption.Cause); ok {
+			interruption = &valueobject.TurnInterruption{Cause: cause, At: meta.Interruption.At, Attempted: meta.Interruption.Attempted}
+		}
+	}
+	autoContinue := enum.AutoContinue(meta.AutoContinue)
+	if autoContinue != enum.AutoContinueOn && autoContinue != enum.AutoContinueOff {
+		autoContinue = enum.AutoContinueInherit
 	}
 	return drepo.ConversationInfo{
 		ID:             meta.ID,
+		Generation:     meta.Generation,
 		Title:          meta.Title,
 		ProviderID:     meta.ProviderID,
 		ModelID:        meta.ModelID,
@@ -67,6 +84,8 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		SealedSegments: meta.SealedSegments,
 		Terminal:       meta.Terminal,
 		Failure:        failure,
+		Interruption:   interruption,
+		AutoContinue:   autoContinue,
 		CreatedAt:      meta.CreatedAt,
 		UpdatedAt:      meta.UpdatedAt,
 	}

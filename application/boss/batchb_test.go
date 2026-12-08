@@ -23,7 +23,8 @@ func finishEventAt(t *testing.T, r *rig, key string, at time.Time, err error) {
 	conv.Append(line)
 	ans, _ := entity.NewMessage(enum.RoleAssistant, valueobject.QuietReply)
 	conv.Append(ans)
-	r.app.TurnFinished(conv.ID(), "send", valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "crash"}, true, err)
+	r.app.TurnFinished(conv.ID(), "send", valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "crash"}, true, err, eventFact(line, &ans))
+	r.deliver()
 }
 
 func TestNotifyOwnerRoomGateLinksAndOff(t *testing.T) {
@@ -133,7 +134,7 @@ func TestOffGatesEventInputsAndWatchers(t *testing.T) {
 	}
 	room := otherRoom(t, r.rig)
 	for range threadFailingAfter {
-		r.app.TurnFinished(room, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, simpleError("boom"))
+		r.app.TurnFinished(room, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, simpleError("boom"), valueobject.TurnFact{})
 	}
 	for range threadFailingAfter {
 		r.app.AutomationRan("nightly", enum.RunFailed, "boom")

@@ -16,7 +16,7 @@ func watchSteerFrames(t *testing.T, h *Hub, convID string, ev event.TurnEvent) [
 	// The socket must be attached before Open: the activity edge is a live
 	// broadcast, and a dial that lands after it never learns the turn id.
 	ws := dial(t, h)
-	handler, seal := h.Open(convID, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open(convID, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the turn")
 	}
@@ -161,7 +161,7 @@ func TestRelaySteerResyncSnapshotCarriesProvenance(t *testing.T) {
 
 	h := newHub(t, stubSender{})
 	ws := dial(t, h)
-	handler, seal := h.Open("c_resyncrelay", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open("c_resyncrelay", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the turn")
 	}

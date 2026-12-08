@@ -77,6 +77,11 @@ func (r *ConversationRepository) Fork(ctx context.Context, srcID string, dst *ag
 	// describe exactly the streams just copied.
 	m := metaFor(dst)
 	m.CreatedAt = time.Now()
+	// A fork is a new room incarnation: it mints its own generation so an
+	// input accepted under the source can never run here (ADR-0006 §4).
+	if m.Generation, err = mintGeneration(); err != nil {
+		return err
+	}
 	m.MessageCount, m.ActiveCount, m.SealedSegments = src.MessageCount, src.ActiveCount, src.SealedSegments
 	if err := writeMetaFile(stage, m); err != nil {
 		return err

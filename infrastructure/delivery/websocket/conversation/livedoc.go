@@ -30,10 +30,13 @@ type livePart struct {
 	Final   bool   `json:"final,omitempty"`
 	// steerOrigin is a steer part's provenance; empty on every other kind.
 	steerOrigin
-	Entries     json.RawMessage     `json:"entries,omitempty"`
-	Request     any                 `json:"request,omitempty"`
-	OptionID    string              `json:"optionId,omitempty"`
-	Action      string              `json:"action,omitempty"`
+	Entries  json.RawMessage `json:"entries,omitempty"`
+	Request  any             `json:"request,omitempty"`
+	OptionID string          `json:"optionId,omitempty"`
+	Action   string          `json:"action,omitempty"`
+	// By names who resolved an elicitation part, as on
+	// turn.elicitation_resolved.
+	By          string              `json:"by,omitempty"`
 	Attachments []attachmentPayload `json:"attachments,omitempty"`
 	// Keys is the acp.subagent family. A later tool_call replaces it
 	// on this same part. Ordinary tools omit it.

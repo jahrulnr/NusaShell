@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -70,6 +71,13 @@ type Conversation struct {
 	// failure is the public outcome behind a failed terminal. It is not a
 	// message: a failed turn has no assistant answer to replay.
 	failure *valueobject.TurnFailure
+	// interruption is the outcome behind an interrupted terminal — why the
+	// turn was cut and when. Like failure it is room state, not a message:
+	// a turn cut before its reply has no assistant line to carry the cause.
+	interruption *valueobject.TurnInterruption
+	// autoContinue is the room's pick for resuming an interrupted turn;
+	// "" inherits the server default.
+	autoContinue enum.AutoContinue
 	// promptCacheRejected marks that this turn's provider refused the optional
 	// prompt-cache TTL object. It is turn-scoped, not room state: the aggregate
 	// is loaded per turn and this field is never persisted, so the next turn
@@ -139,6 +147,7 @@ func (c Conversation) Fork() (*Conversation, error) {
 		return nil, err
 	}
 	fork.memoryOff = c.memoryOff
+	fork.autoContinue = c.autoContinue
 	return fork, nil
 }
 
@@ -331,6 +340,38 @@ func (c *Conversation) Last() *entity.Message {
 	return &c.messages[len(c.messages)-1]
 }
 
+// AnsweredSinceInput reports whether an assistant message with text follows
+// the room's latest input line. The input line is the newest user-role
+// message whose type is not system or compaction (origin, relay and event all
+// count). Text means non-empty content after TrimSpace, or a text part with
+// non-empty text.
+func (c *Conversation) AnsweredSinceInput() bool {
+	for i := len(c.messages) - 1; i >= 0; i-- {
+		m := c.messages[i]
+		if m.Role() != enum.RoleUser {
+			continue
+		}
+		if t := m.UserType(); t == enum.LLMUserTypeSystem || t == enum.LLMUserTypeCompaction {
+			continue
+		}
+		for _, a := range c.messages[i+1:] {
+			if a.Role() != enum.RoleAssistant {
+				continue
+			}
+			if strings.TrimSpace(a.Content()) != "" {
+				return true
+			}
+			for _, p := range a.Parts() {
+				if p.Kind == entity.MessagePartText && strings.TrimSpace(p.Text) != "" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return false
+}
+
 // maxTitleRunes bounds a display title.
 const maxTitleRunes = 80
 
@@ -359,7 +400,7 @@ func (c *Conversation) SetTitle(title string) {
 // model, or an agent.
 func (c Conversation) TitleIsDefault() bool {
 	for _, m := range c.messages {
-		if m.Role() == enum.RoleUser && !m.UserType().SystemPayload() {
+		if m.Role() == enum.RoleUser && m.UserType().OwnerInput() {
 			return c.title == titleFrom(m.Content())
 		}
 	}
@@ -428,11 +469,15 @@ func (c *Conversation) Terminal() string { return c.terminal }
 // SetTerminal records the last turn's outcome. The list reads it back; a
 // word it does not know is kept so the list can say the terminal is
 // unreadable instead of inventing a completed turn. Anything but a failed
-// outcome clears the stored failure.
+// outcome clears the stored failure, and anything but an interrupted one
+// clears the stored interruption.
 func (c *Conversation) SetTerminal(v string) {
 	c.terminal = v
 	if v != "failed" {
 		c.failure = nil
+	}
+	if v != "interrupted" {
+		c.interruption = nil
 	}
 }
 
@@ -440,6 +485,15 @@ func (c *Conversation) SetTerminal(v string) {
 func (c *Conversation) Fail(f valueobject.TurnFailure) {
 	c.terminal = "failed"
 	c.failure = &f
+	c.interruption = nil
+}
+
+// Interrupt records the turn's interrupted outcome and what cut it. The
+// two stored outcomes are exclusive: recording one clears the other.
+func (c *Conversation) Interrupt(v valueobject.TurnInterruption) {
+	c.terminal = "interrupted"
+	c.interruption = &v
+	c.failure = nil
 }
 
 // Failure is the stored outcome behind a failed terminal. ok is false when
@@ -449,6 +503,143 @@ func (c *Conversation) Failure() (valueobject.TurnFailure, bool) {
 		return valueobject.TurnFailure{}, false
 	}
 	return *c.failure, true
+}
+
+// Interruption is the stored outcome behind an interrupted terminal. ok is
+// false when the last outcome was not an interruption or none was stored —
+// a room interrupted before causes were recorded reads interrupted with no
+// record.
+func (c *Conversation) Interruption() (valueobject.TurnInterruption, bool) {
+	if c.interruption == nil {
+		return valueobject.TurnInterruption{}, false
+	}
+	return *c.interruption, true
+}
+
+// SetAutoContinue records the room's pick for resuming an interrupted
+// turn; the empty value inherits the server default.
+func (c *Conversation) SetAutoContinue(v enum.AutoContinue) error {
+	switch v {
+	case "", enum.AutoContinueInherit, enum.AutoContinueOn, enum.AutoContinueOff:
+		c.autoContinue = v
+		return nil
+	}
+	return fmt.Errorf("autoContinue %q is not a value — inherit, on, or off", v)
+}
+
+// AutoContinue is the room's pick, inherit when unset.
+func (c Conversation) AutoContinue() enum.AutoContinue {
+	if c.autoContinue == "" {
+		return enum.AutoContinueInherit
+	}
+	return c.autoContinue
+}
+
+// AutoContinueOn resolves the room's pick against the server default:
+// on resumes, off never does, and inherit follows global.
+func (c Conversation) AutoContinueOn(global bool) bool {
+	switch c.AutoContinue() {
+	case enum.AutoContinueOn:
+		return true
+	case enum.AutoContinueOff:
+		return false
+	}
+	return global
+}
+
+// ContinueReason words are the stable machine vocabulary a refused
+// eligibility reports — for logs and tests, never for the wire.
+const (
+	ContinueReasonRuntime        = "runtime"
+	ContinueReasonNoInterruption = "no_interruption"
+	ContinueReasonAttempted      = "attempted"
+	ContinueReasonCause          = "cause"
+	ContinueReasonWindow         = "window"
+	ContinueReasonPermission     = "permission"
+	ContinueReasonTail           = "tail"
+)
+
+// ContinueVerdict says whether the harness may continue an interrupted
+// turn by itself, and whether the continuation needs the harness nudge:
+// a reply the model could read as finished gets one, a prompt it never
+// answered does not.
+type ContinueVerdict struct {
+	OK     bool
+	Nudge  bool
+	Reason string
+}
+
+// continueWindow bounds how long after the cut an automatic continuation
+// may still run — measured from the interruption's own stamp.
+const continueWindow = 60 * time.Minute
+
+// ContinueEligibility is the aggregate's half of the auto-continue
+// predicate (ADR-0005 decision 6): the room kind, the stored interruption,
+// its cause and age, the permission resolved against the caller's global,
+// and the tail's shape. The gates only the application can see — a live
+// worker, a non-empty queue, a bound provider — are the engine's.
+func (c *Conversation) ContinueEligibility(now time.Time, globalOn bool) ContinueVerdict {
+	no := func(reason string) ContinueVerdict { return ContinueVerdict{Reason: reason} }
+	if c.Runtime() != enum.RuntimeHarness {
+		return no(ContinueReasonRuntime)
+	}
+	i, ok := c.Interruption()
+	if !ok {
+		return no(ContinueReasonNoInterruption)
+	}
+	if i.Attempted {
+		return no(ContinueReasonAttempted)
+	}
+	if i.Cause != enum.InterruptCauseRestart && i.Cause != enum.InterruptCauseTransient {
+		return no(ContinueReasonCause)
+	}
+	if now.Sub(i.At) > continueWindow {
+		return no(ContinueReasonWindow)
+	}
+	if !c.AutoContinueOn(globalOn) {
+		return no(ContinueReasonPermission)
+	}
+	msgs := c.Messages()
+	if len(msgs) == 0 {
+		return no(ContinueReasonTail)
+	}
+	tail := msgs[len(msgs)-1]
+	switch {
+	case tail.Role() == enum.RoleAssistant && tail.FinishReason() == enum.FinishReasonInterrupted:
+		// An interrupted reply the model could read as finished needs the
+		// nudge — unless a tool call it made still waits for its result,
+		// which Resume would run again (decision 8 forbids that).
+		for _, call := range tail.ToolCalls() {
+			if call.Type() == enum.TooltypeOrigin && !call.HasOutput() {
+				return no(ContinueReasonTail)
+			}
+		}
+		return ContinueVerdict{OK: true, Nudge: true}
+	case tail.Role() == enum.RoleUser && continueTailInput(tail.UserType()):
+		// A prompt with no reply: the model has nothing to conclude from,
+		// so a plain resume is correct.
+		return ContinueVerdict{OK: true}
+	}
+	return no(ContinueReasonTail)
+}
+
+// continueTailInput reports whether a user-role tail is a prompt the room
+// owes an answer to — the owner's own words, a relayed prompt, or a system
+// event. Payload notes (system, compaction) and harness lines are not.
+func continueTailInput(t enum.LLMUserType) bool {
+	return t.OwnerInput() || t == enum.LLMUserTypeRelay || t == enum.LLMUserTypeEvent
+}
+
+// MarkContinueAttempted spends the interruption's one automatic attempt:
+// persisted before the continuation posts, so a crash can never run it
+// twice.
+func (c *Conversation) MarkContinueAttempted() {
+	if c.interruption == nil {
+		return
+	}
+	v := *c.interruption
+	v.Attempted = true
+	c.interruption = &v
 }
 
 // SetPersona names the persona the room runs. The default one is stored as
@@ -780,9 +971,11 @@ func (c *Conversation) SetAgentSession(session string) {
 
 // ReportAgentContext keeps the latest account the bound agent gave of its
 // session's context. It replaces the previous report; a room with no agent
-// has no such session, so the report is ignored.
+// has no such session, so the report is ignored — and a report that arrives
+// while the room holds no session is ignored the same way, because a context
+// belongs to a session.
 func (c *Conversation) ReportAgentContext(a valueobject.AgentContext) {
-	if c.Runtime().QueriesAgentSessionOptions() {
+	if c.agentSession != "" && c.Runtime().QueriesAgentSessionOptions() {
 		c.agentContext = a
 	}
 }

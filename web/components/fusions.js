@@ -235,9 +235,9 @@ function FusionEditor({ fusion }) {
 
       <div class="rounded-xl bg-raised px-4 py-3 text-xs text-muted flex flex-col gap-1">
         <span class="font-medium text-fg text-[12px]">How a fusion thread runs</span>
-        <span>The lead gets the <code class="font-mono">sidekick</code>, <code class="font-mono">sidekick_wait</code>, and <code class="font-mono">sidekick_stop</code> tools — an agent lead through NusaShell's <code class="font-mono">fusion</code> MCP server, attached only while the thread runs this fusion.</span>
+        <span>The lead gets the <code class="font-mono">sidekick</code>, <code class="font-mono">sidekick_wait</code>, <code class="font-mono">sidekick_answer</code>, and <code class="font-mono">sidekick_stop</code> tools — an agent lead through NusaShell's <code class="font-mono">fusion</code> MCP server, attached only while the thread runs this fusion.</span>
         <span>The first handoff opens the sidekick thread; later ones continue it. It stays out of the thread list — open it from the Sidekick row above the lead's composer, which also says whether it is working.</span>
-        <span>A permission the sidekick asks for waits in the sidekick thread — the lead tells you when one does.</span>
+        <span>A permission the sidekick asks for waits in the sidekick thread — the lead tells you when one does. A question the sidekick asks goes to the lead: it answers what is within its brief and brings you what needs your decision. You can also answer in the sidekick thread.</span>
         <span>Each side runs with the options set here; the thread's model picker shows them but does not change them.</span>
       </div>
 

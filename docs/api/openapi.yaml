@@ -131,6 +131,8 @@ tags:
     description: A thread's browser - live view, annotations, saved logins, recordings, and installing one.
   - name: workspace
     description: Files, references, and uploads inside a thread's folders.
+  - name: git
+    description: Source control of a thread's folders through the host's git binary.
   - name: skills
     description: The Skills page — learned skills, levels, deletes, waiting proposals, and decision history.
   - name: memory
@@ -526,7 +528,9 @@ paths:
         still queued on the room die with `410`. The repository delete runs
         on a server-scoped context: abandoning the HTTP request mid-flight
         cannot half-delete a room. Afterwards the id is free — a new
-        `turn.send` with the same id mints a fresh room.
+        `turn.send` with the same id mints a fresh room. Its board state is
+        forgotten as well: watches drop and non-done tickets it was
+        assigned are unassigned, while statuses and history stay untouched.
         Requires a same-origin `Origin` header.
       responses:
         "204": { description: Deleted. }
@@ -611,6 +615,133 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/conversations/{conversationId}/inputs:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    get:
+      operationId: listAcceptedInputs
+      tags: [conversations]
+      summary: The room's durable input queue
+      description: |
+        The owner inputs committed to the durable acceptance store but not
+        yet run (ADR-0006) — `waiting` and `held` records in strict FIFO
+        order, after hold evaluation. A held record blocks everything
+        behind it until the owner resumes or recalls it; terminal records
+        never list because their canonical lines already carry `inputId`
+        in message history. The same state rides room projections as
+        `inputs`.
+      responses:
+        "200":
+          description: The open acceptances, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/AcceptedInput" }
+                additionalProperties: false
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    post:
+      operationId: queueAcceptedInput
+      tags: [conversations]
+      summary: Submit an input to the durable queue
+      description: |
+        The explicit queue submission (ADR-0006 §5 as amended
+        2026-12-08): the `turn.send` payload shape plus a required
+        client-minted `inputId` — the client's request id, so a retried
+        POST dedupes. The acceptance commits before the answer: `201`
+        `{inputId, position}` on a new record, `200` with the same
+        answer when the same inputId and payload arrive again, `409`
+        on the same inputId with a different payload, `429`
+        `queue_full` at the acceptance caps, `410` on a deleted room.
+        A new input never overtakes an older waiting or held record —
+        it queues behind them and the drain delivers in sequence.
+        Requires a same-origin `Origin` header.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TurnSendPayload"
+      responses:
+        "200":
+          description: The inputId was already accepted with this payload — the same answer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QueuedInput" }
+        "201":
+          description: The input was accepted into the durable queue.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QueuedInput" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "410": { description: The conversation is gone. }
+        "429": { $ref: "#/components/responses/QueueFull" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/conversations/{conversationId}/inputs/{inputId}/recall:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+      - name: inputId
+        in: path
+        required: true
+        schema: { type: string, minLength: 1 }
+        description: The acceptance's inputId — the dedupe identity its ack carried.
+    post:
+      operationId: recallAcceptedInput
+      tags: [conversations]
+      summary: Withdraw an accepted input before claim
+      description: |
+        Recalls a `waiting` or `held` acceptance — the recall of a waiting
+        input and the cancel of a held one are the same move (ADR-0006
+        §3/§5). A `claimed` or `persisted` record is already consumed and
+        answers `409`. Requires a same-origin `Origin` header.
+      responses:
+        "204": { description: Recalled. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/conversations/{conversationId}/inputs/{inputId}/resume:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+      - name: inputId
+        in: path
+        required: true
+        schema: { type: string, minLength: 1 }
+        description: The acceptance's inputId — the dedupe identity its ack carried.
+    post:
+      operationId: resumeAcceptedInput
+      tags: [conversations]
+      summary: Return a held input to the FIFO
+      description: |
+        Resumes a `held` acceptance to `waiting` at its original sequence
+        position, then offers the room's head to the drain — a resumed
+        record otherwise waits for the next natural idle (ADR-0006 §5).
+        Anything not held answers `409`. Requires a same-origin `Origin`
+        header.
+      responses:
+        "204": { description: Resumed. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
@@ -1488,21 +1619,40 @@ paths:
       operationId: createTicket
       tags: [board]
       summary: Create a ticket
-      description: The owner is the reporter. A ticket created with an assignee records both activities; status, priority, kind, and labels at creation are part of the creation, not separate activities.
+      description: |
+        The owner is the reporter. A ticket created with an assignee records
+        both activities; status, priority, kind, labels, and description files
+        at creation are part of the creation, not separate activities.
+
+        Either the JSON document, or multipart form data whose `ticket` field
+        is that same JSON and whose repeatable `files` field carries the
+        description's attachments (at most 10 per request, 25 MiB each, 20 on
+        a ticket in all). Files saved for a create that is then refused are
+        removed again.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: "#/components/schemas/TicketCreate" }
+          multipart/form-data:
+            schema:
+              type: object
+              required: [ticket]
+              properties:
+                ticket: { type: string, description: The TicketCreate JSON document. }
+                files:
+                  type: array
+                  items: { type: string, format: binary }
       responses:
         "201":
-          description: The new ticket.
+          description: The new ticket; file entries carry no host path.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Ticket" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/projects/{projectId}/tickets/{ref}:
@@ -1639,15 +1789,70 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /api/projects/{projectId}/tickets/{ref}/files:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: ref, in: path, required: true, schema: { type: string, minLength: 1 }, description: Ticket number or ticket id. }
+    post:
+      operationId: attachTicketFiles
+      tags: [board]
+      summary: Attach files to a ticket's description
+      description: |
+        Multipart form data with a repeatable `files` field: at most 10 per
+        request, 25 MiB each, 20 on a ticket in all (evidence beyond that
+        belongs in comments). One `attached` activity names every file and
+        wakes the ticket's watchers. Refused (409) on an archived ticket.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                files:
+                  type: array
+                  items: { type: string, format: binary }
+      responses:
+        "200":
+          description: The ticket with its files; file entries carry no host path.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ticket" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+
   /api/projects/{projectId}/tickets/{ref}/files/{fileId}:
     parameters:
       - { name: projectId, in: path, required: true, schema: { type: string, minLength: 1 } }
       - { name: ref, in: path, required: true, schema: { type: string, minLength: 1 }, description: Ticket number or ticket id. }
       - { name: fileId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    delete:
+      operationId: detachTicketFile
+      tags: [board]
+      summary: Remove a file from a ticket's description
+      description: |
+        Removes one description file and deletes its stored bytes once the
+        change commits; records a `detached` activity. Comment files are not
+        the description's and answer 404 here. Refused (409) on an archived
+        ticket.
+      responses:
+        "200":
+          description: The ticket without the file.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ticket" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
     get:
       operationId: downloadTicketFile
       tags: [board]
-      summary: Download a comment file
+      summary: Download a ticket or comment file
       description: |
         Answered with the file's stored media type and
         `X-Content-Type-Options: nosniff`. PDF, plain text, and image (except
@@ -3625,6 +3830,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /api/conversations/{conversationId}/agent-options:
     parameters:
@@ -4005,6 +4211,408 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/git:
+    get:
+      operationId: listGitRepositories
+      tags: [git]
+      summary: The folders a place holds, each with whether git serves it
+      description: |
+        One entry per folder of the place, primary first. `available` says the
+        host's git serves the folder. When it does not, `reason` names why —
+        `git_missing` (no git on this machine or the server's PATH), `missing`
+        (the folder does not exist), `not_a_repository`, or `error` — and
+        `detail` carries the reason's own words — git's for a refusal, the OS's or the executor's otherwise. The Git tab appears only when some
+        folder is served.
+      parameters:
+        - $ref: "#/components/parameters/PlaceConversation"
+        - $ref: "#/components/parameters/PlaceProject"
+        - $ref: "#/components/parameters/PlaceWorkspace"
+      responses:
+        "200":
+          description: One entry per folder; an empty list when the place has none.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [roots]
+                properties:
+                  roots:
+                    type: array
+                    items:
+                      type: object
+                      required: [path, available]
+                      properties:
+                        path: { type: string }
+                        available: { type: boolean }
+                        repoRoot: { type: string }
+                        reason: { type: string, enum: [git_missing, missing, not_a_repository, error] }
+                        detail: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
+
+  /api/git/status:
+    get:
+      operationId: getGitStatus
+      tags: [git]
+      summary: One repository's branch, upstream position, and changed paths
+      description: |
+        `root` is one of the place's folders, as `GET /api/git` lists it. Every
+        change path is relative to `repoRoot`. A folder git does not serve is
+        `409 conflict` with the reason in `detail`.
+      parameters:
+        - { name: root, in: query, required: true, schema: { type: string } }
+        - $ref: "#/components/parameters/PlaceConversation"
+        - $ref: "#/components/parameters/PlaceProject"
+        - $ref: "#/components/parameters/PlaceWorkspace"
+      responses:
+        "200":
+          description: The reading.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
+
+  /api/git/diff:
+    get:
+      operationId: getGitDiff
+      tags: [git]
+      summary: The two sides of one changed path
+      description: |
+        The sides are chosen from the path's live record. A staged diff
+        (`staged=1`) compares HEAD with the index; an unstaged one compares the
+        index with the work tree, or HEAD with the work tree for a conflicted
+        path. Each side is bounded to 256 KiB. A path the status no longer holds
+        is `409 conflict`.
+      parameters:
+        - { name: root, in: query, required: true, schema: { type: string } }
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: staged, in: query, schema: { type: string, enum: ["1", "0", "true", "false"] }, description: "`1` (or `true`) for the staged diff; absent, `0`, or `false` for the unstaged one." }
+        - $ref: "#/components/parameters/PlaceConversation"
+        - $ref: "#/components/parameters/PlaceProject"
+        - $ref: "#/components/parameters/PlaceWorkspace"
+      responses:
+        "200":
+          description: Both sides of the diff.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [path, staged, before, after]
+                properties:
+                  path: { type: string }
+                  staged: { type: boolean }
+                  before: { $ref: "#/components/schemas/GitSide" }
+                  after: { $ref: "#/components/schemas/GitSide" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
+
+  /api/git/stage:
+    post:
+      operationId: stageGitPaths
+      tags: [git]
+      summary: Stage paths in the index
+      description: |
+        Each path must still hold a change that can be staged — a work-tree
+        change, an untracked path, or a conflict. The whole batch is checked
+        before git runs; the first path that is no longer listed is
+        `409 conflict` and names it. `all: true` is the whole-index
+        alternative to `paths` — never both — and stages every work-tree
+        change at once; it is `409 conflict` while an unresolved conflict is
+        live, because staging it would mark the conflict resolved. The
+        answer is a fresh reading.
+      parameters:
+        - $ref: "#/components/parameters/PlaceConversation"
+        - $ref: "#/components/parameters/PlaceProject"
+        - $ref: "#/components/parameters/PlaceWorkspace"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [root]
+              additionalProperties: false
+              properties:
+                root: { type: string, minLength: 1 }
+                all: { type: boolean, description: "Stage every work-tree change; exclusive with paths" }
+                paths: { type: array, minItems: 1, maxItems: 200, items: { type: string, minLength: 1 } }
+      responses:
+        "200":
+          description: The fresh reading.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
+
+  /api/git/unstage:
+    post:
+      operationId: unstageGitPaths
+      tags: [git]
+      summary: Drop paths' index changes, keeping the work tree
+      description: |
+        Each path must hold an index change; the batch is checked before git
+        runs. Without a commit in the repository the path leaves the index and
+        stays on disk. `all: true` is the whole-index alternative to `paths`
+        — never both — and drops every index change at once. The answer is a
+        fresh reading.
+      parameters:
+        - $ref: "#/components/parameters/PlaceConversation"
+        - $ref: "#/components/parameters/PlaceProject"
+        - $ref: "#/components/parameters/PlaceWorkspace"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [root]
+              additionalProperties: false
+              properties:
+                root: { type: string, minLength: 1 }
+                all: { type: boolean, description: "Drop every index change; exclusive with paths" }
+                paths: { type: array, minItems: 1, maxItems: 200, items: { type: string, minLength: 1 } }
+      responses:
+        "200":
+          description: The fresh reading.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
+
+  /api/git/discard:
+    post:
+      operationId: discardGitPaths
+      tags: [git]
+      summary: Throw a change away, or delete an untracked path
+      description: |
+        `untracked: false` restores each tracked path's working-tree change from
+        the index; the path must have one, and an untracked or conflicted path is
+        refused. `untracked: true` deletes each untracked file or folder from
+        disk, and nothing is kept; a tracked path is refused. A path outside the
+        repository is refused. The answer is a fresh reading.
+      parameters:
+        - $ref: "#/components/parameters/PlaceConversation"
+        - $ref: "#/components/parameters/PlaceProject"
+        - $ref: "#/components/parameters/PlaceWorkspace"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [root, paths, untracked]
+              additionalProperties: false
+              properties:
+                root: { type: string, minLength: 1 }
+                paths: { type: array, minItems: 1, maxItems: 200, items: { type: string, minLength: 1 } }
+                untracked: { type: boolean }
+      responses:
+        "200":
+          description: The fresh reading.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
+
+  /api/git/commit:
+    post:
+      operationId: commitGitChanges
+      tags: [git]
+      summary: Commit what is staged
+      description: |
+        The message is required. With nothing staged the answer is
+        `409 conflict`. git's own refusal — an empty message, a refusing hook —
+        is `409 conflict` with git's words in `detail`. The answer names the new
+        commit and carries a fresh reading.
+      parameters:
+        - $ref: "#/components/parameters/PlaceConversation"
+        - $ref: "#/components/parameters/PlaceProject"
+        - $ref: "#/components/parameters/PlaceWorkspace"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [root, message]
+              additionalProperties: false
+              properties:
+                root: { type: string, minLength: 1 }
+                message: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: The new commit and the fresh reading.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [hash, subject, status]
+                properties:
+                  hash: { type: string, description: "The abbreviated hash git reports." }
+                  subject: { type: string }
+                  status: { $ref: "#/components/schemas/GitStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
+
+  /api/git/pull:
+    post:
+      operationId: pullGitBranch
+      tags: [git]
+      summary: Fast-forward the current branch from its upstream
+      description: |
+        `--ff-only`: a branch that would need a merge commit or a rebase is
+        refused with git's words, and nothing moves. git's terminal credential
+        prompts are off (`GIT_TERMINAL_PROMPT=0`), so a missing HTTPS credential
+        fails rather than waiting. The answer is git's output and a fresh reading.
+      parameters:
+        - $ref: "#/components/parameters/PlaceConversation"
+        - $ref: "#/components/parameters/PlaceProject"
+        - $ref: "#/components/parameters/PlaceWorkspace"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [root]
+              additionalProperties: false
+              properties:
+                root: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: git's output and the fresh reading.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [output, status]
+                properties:
+                  output: { type: string, description: "git's output, bounded to its last 64 KiB." }
+                  status: { $ref: "#/components/schemas/GitStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
+
+  /api/git/push:
+    post:
+      operationId: pushGitBranch
+      tags: [git]
+      summary: Send the current branch to its upstream
+      description: |
+        A branch without an upstream, a rejected push, or a missing HTTP
+        credential is `409 conflict` with git's words in `detail`. The answer is
+        git's output and a fresh reading.
+      parameters:
+        - $ref: "#/components/parameters/PlaceConversation"
+        - $ref: "#/components/parameters/PlaceProject"
+        - $ref: "#/components/parameters/PlaceWorkspace"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [root]
+              additionalProperties: false
+              properties:
+                root: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: git's output and the fresh reading.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [output, status]
+                properties:
+                  output: { type: string, description: "git's output, bounded to its last 64 KiB." }
+                  status: { $ref: "#/components/schemas/GitStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
+
+  /api/git/message:
+    post:
+      operationId: generateGitCommitMessage
+      tags: [git]
+      summary: Draft a commit message for the staged changes
+      description: |
+        The utility model is sent the branch, the recent commits (root commit
+        excluded), the staged files' line counts, and per-file diff excerpts,
+        sized to the model's context window, and answers a commit message. It
+        only fills the message: nothing is staged, committed, or saved. With
+        no staged changes the answer is `409 conflict`. Without a utility
+        model the `409` says so, naming Settings → Models, and that answer
+        passes through unchanged.
+      parameters:
+        - $ref: "#/components/parameters/PlaceConversation"
+        - $ref: "#/components/parameters/PlaceProject"
+        - $ref: "#/components/parameters/PlaceWorkspace"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [root]
+              additionalProperties: false
+              properties:
+                root: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: The drafted message.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message]
+                properties:
+                  message: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
 
   /api/conversations/{conversationId}/terminal:
     parameters:
@@ -5474,6 +6082,36 @@ components:
       description: Place the call in this folder, before any thread exists.
 
   schemas:
+    GitChange:
+      type: object
+      required: [path]
+      properties:
+        path: { type: string, description: "Relative to the repository's root." }
+        index: { type: string, description: "git's status letter for the index side (M, A, D, T, C); absent when unchanged." }
+        worktree: { type: string, description: "git's status letter for the work-tree side (M, A, D, T, C); absent when unchanged." }
+        untracked: { type: boolean }
+        conflict: { type: boolean, description: "An unmerged path; carries neither letter." }
+    GitStatus:
+      type: object
+      required: [root, repoRoot, branch, ahead, behind, changes]
+      properties:
+        root: { type: string, description: "The place's folder, spelled the way the place lists it." }
+        repoRoot: { type: string, description: "The work-tree root git reports." }
+        branch: { type: string, description: "Empty when HEAD is detached." }
+        detached: { type: boolean }
+        upstream: { type: string }
+        ahead: { type: integer }
+        behind: { type: integer }
+        truncated: { type: boolean, description: "The reading was cut at 2,000 changes or at the bound on git's output." }
+        changes: { type: array, items: { $ref: "#/components/schemas/GitChange" } }
+    GitSide:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string }
+        missing: { type: boolean, description: "The revision does not hold the path." }
+        binary: { type: boolean, description: "The content is not text; text is empty." }
+        truncated: { type: boolean }
     PluginSource:
       type: object
       required: [kind]
@@ -6356,6 +6994,178 @@ components:
           description: The agent's words for this hold, truncated and redacted. Present only with agentClass. Never the stock line "unknown error".
         pending:
           $ref: "#/components/schemas/Pending"
+        inputs:
+          $ref: "#/components/schemas/InputQueueState"
+      additionalProperties: false
+
+    InputQueueState:
+      type: object
+      required: [waiting]
+      description: |
+        The durable acceptance queue's state on a room projection
+        (ADR-0006): owner inputs committed to the store but not yet run.
+        `waiting` counts the FIFO's waiting records; `held` is the first
+        held record in order — the head-of-line blocker strict FIFO
+        produces — absent when nothing is held. Present on detail and
+        list items when the server wires the queue, omitted otherwise and
+        when the read fails rather than failing the room.
+      properties:
+        waiting: { type: integer, minimum: 0 }
+        held: { $ref: "#/components/schemas/AcceptedInput" }
+      additionalProperties: false
+
+    AcceptedInput:
+      type: object
+      required: [inputId, status, text, acceptedAt]
+      description: |
+        One durable owner-input acceptance (ADR-0006). The queue list
+        carries open records only, so `status` is `waiting` or `held`;
+        `holdReason` names the rule that held it — `aged` (past the hold
+        window) or `failed` (the room's last turn ended failed or
+        owner-stopped). `targetTurnId` names the turn a steer targeted
+        when it was accepted; `origin` is the acceptance's provenance
+        kind. `input` carries the restorable submission resolved for the
+        draft — references, live upload refs, annotation notes, the
+        recording, and `missing` naming what could not be restored — so
+        a recalled input returns to the draft as it was sent.
+      properties:
+        inputId:
+          type: string
+          description: The acceptance's dedupe identity — also the inputId the committed user line carries.
+        status: { type: string, enum: [waiting, held] }
+        text: { type: string }
+        origin: { type: string }
+        targetTurnId: { type: string }
+        acceptedAt: { type: string, format: date-time }
+        heldAt: { type: string, format: date-time }
+        holdReason: { type: string, enum: [aged, failed] }
+        input: { $ref: "#/components/schemas/AcceptedInputPayload" }
+      additionalProperties: false
+
+    AcceptedInputPayload:
+      type: object
+      description: |
+        The stored submission resolved for draft restore. References use
+        the turn.send reference shape. `attachments` and each note's
+        `screenshot` are live upload refs (`{id, name, mediaType, size}` —
+        the composer chip shape) resolved server-side from the stored
+        file:// URI; an upload that no longer exists is omitted and named
+        in `missing` instead. `notes` is one readable line per stored
+        annotation — the pick id is gone, so a mark restores as text,
+        never as a live annotation — with its screenshot as an upload
+        ref when it still exists. `recording` appears only while the
+        recording still resolves; what cannot come back is named in
+        `missing`, never silently dropped.
+      properties:
+        references:
+          type: array
+          items:
+            type: object
+            required: [kind, id, label, start, end]
+            properties:
+              kind: { type: string }
+              id: { type: string }
+              label: { type: string }
+              start: { type: integer }
+              end: { type: integer }
+        attachments:
+          type: array
+          items: { $ref: "#/components/schemas/Upload" }
+        notes:
+          type: array
+          items:
+            type: object
+            required: [text]
+            properties:
+              text: { type: string, description: "The mark as a readable draft line — badge number, the owner's comment, and what the mark named." }
+              screenshot: { $ref: "#/components/schemas/Upload" }
+        recording:
+          type: object
+          required: [id, status]
+          properties:
+            id: { type: string }
+            status: { type: string }
+            summary: { type: string }
+        missing:
+          type: array
+          items: { type: string }
+          description: Names of stored parts that no longer resolve — deleted uploads, a gone recording, an unpaired annotation screenshot.
+      additionalProperties: false
+
+    QueuedInput:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [inputId, position]
+          properties:
+            inputId:
+              type: string
+              description: The client-minted acceptance id the POST carried.
+            position:
+              type: integer
+              minimum: 1
+              description: The input's 1-based place in the room's open FIFO.
+          additionalProperties: false
+      additionalProperties: false
+
+    TurnSendPayload:
+      type: object
+      required: [content, inputId]
+      description: |
+        The `turn.send` WebSocket payload shape plus the required
+        client-minted `inputId` — see docs/api/websocket.md for the
+        command's field semantics. Per-turn selections (providerId,
+        modelId, effort, upstream, workspace, environment, agentId,
+        personaId, fusionId, agentOptions, projectId, studio,
+        studioOptions, studioParams) behave exactly as they do on
+        `turn.send`; an existing room ignores the new-room-only fields.
+      properties:
+        content: { type: string }
+        inputId:
+          type: string
+          minLength: 1
+          description: Client-minted dedupe identity — the request id the client already uses.
+        providerId: { type: string }
+        modelId: { type: string }
+        effort: { type: string }
+        upstream: { type: string }
+        workspace: { type: string }
+        environment: { type: string }
+        agentId: { type: string }
+        personaId: { type: string }
+        fusionId: { type: string }
+        agentOptions: { type: object }
+        projectId: { type: string }
+        studio: { type: string, enum: [image, video, speech] }
+        studioOptions: { $ref: "#/components/schemas/MediaOptions" }
+        studioParams: { type: object }
+        references:
+          type: array
+          items:
+            type: object
+            required: [kind, id, label, start, end]
+            properties:
+              kind: { type: string }
+              id: { type: string }
+              label: { type: string }
+              start: { type: integer }
+              end: { type: integer }
+        uploads:
+          type: array
+          items: { type: string }
+          description: File ids stored through POST /api/uploads.
+        annotations:
+          type: array
+          items:
+            type: object
+            required: [pickId]
+            properties:
+              pickId: { type: string }
+              comment: { type: string }
+              screenshot: { type: boolean }
+        recordingId: { type: string }
       additionalProperties: false
 
     Page:
@@ -7378,7 +8188,7 @@ components:
         path: { type: string, description: Always empty over HTTP; internal storage reference. }
     Ticket:
       type: object
-      required: [id, number, ref, projectId, title, body, kind, status, priority, labels, reporter, blocked, ownerUnread, archived, createdAt, updatedAt]
+      required: [id, number, ref, projectId, title, body, kind, status, priority, labels, files, reporter, blocked, ownerUnread, archived, createdAt, updatedAt]
       properties:
         id: { type: string }
         number: { type: integer, minimum: 1, description: Per-project sequence. }
@@ -7390,6 +8200,7 @@ components:
         status: { type: string, enum: [backlog, todo, in_progress, review, done] }
         priority: { type: string, enum: [low, medium, high, urgent] }
         labels: { type: array, items: { type: string } }
+        files: { type: array, items: { $ref: "#/components/schemas/BoardFile" }, description: The description's attachments, in attach order. }
         assignee: { $ref: "#/components/schemas/BoardActor" }
         reporter: { $ref: "#/components/schemas/BoardActor" }
         blocked: { type: boolean }
@@ -7414,7 +8225,7 @@ components:
       required: [actor, kind, field, from, to, at]
       properties:
         actor: { $ref: "#/components/schemas/BoardActor" }
-        kind: { type: string, description: created, assigned, status, priority, kind, labels, blocked, archived, restored, and the like. }
+        kind: { type: string, description: created, assigned, status, priority, kind, labels, blocked, archived, restored, attached (`to` names the files), detached (`from` names the file), and the like. }
         field: { type: string }
         from: { type: string, description: Display label of the old value. }
         to: { type: string, description: Display label of the new value. }

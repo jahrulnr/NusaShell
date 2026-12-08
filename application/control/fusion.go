@@ -2,6 +2,7 @@ package appcontrol
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -146,6 +147,12 @@ func (a *App) Sidekick(ctx context.Context, self string, in HandoffInput) (resul
 		return nil, err
 	}
 	a.handedOff(self)
+	// A brief cannot land while the sidekick is parked on a question, so a
+	// handoff re-tells any open one: the wait below releases on it at once
+	// instead of sitting until the question expires.
+	a.mu.Lock()
+	delete(a.toldQuestions, side.ID)
+	a.mu.Unlock()
 	runtime := sidekickRuntime(f)
 	if in.Wait != nil && !*in.Wait {
 		a.awaitLanding(ctx, side.ID, before)
@@ -371,9 +378,11 @@ func (a *App) SidekickStop(ctx context.Context, self string) (result map[string]
 // between, so settling counts only once the room holds more than before
 // messages. There is no clock (see dservice.Unbounded): the lead spends
 // nothing while it waits, and it cannot poll. The wait ends early, with
-// status "running", for the two things the lead must answer itself — new
-// input reached the lead (the owner, a chat, another thread), or the
-// sidekick asks the owner for a permission it did not ask before. The input
+// status "running", for the things the lead must act on itself — new input
+// reached the lead (the owner, a chat, another thread), the sidekick asks
+// the owner for a permission it did not ask before, or the sidekick asks a
+// question no wait has released on yet (waiting_on_question: the lead
+// answers it with sidekick_answer or takes it to the owner). The input
 // release names the newest arrival and how it reached the room, so the lead
 // can tell a steer it already saw from a queued prompt it has not. A wait the
 // caller abandons returns without touching the sidekick: TurnEnded decides
@@ -443,12 +452,117 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int) 
 			}
 			return out, err
 		}
+		if q, ok := a.untoldQuestion(sideID); ok {
+			out, err := a.report(ctx, self, sideID, false)
+			if out != nil {
+				view := map[string]any{"id": q.ID(), "mode": q.Mode(), "message": q.Message()}
+				if len(q.Schema()) > 0 {
+					view["schema"] = q.Schema()
+				}
+				if q.URL() != "" {
+					view["url"] = q.URL()
+				}
+				if d := q.Deadline(); !d.IsZero() {
+					view["expiresAt"] = d
+				}
+				out["released"] = "waiting_on_question"
+				out["question"] = view
+				next := "The sidekick asked a question and waits for the answer: \"" + cut(q.Message(), 300) + "\". "
+				if q.Mode() == "url" {
+					next += "It asks a person to open a page, which you cannot do: tell the owner to open it from the sidekick's thread, or decline it with sidekick_answer if the work does not need it. "
+				} else {
+					next += "When the answer is yours to give — implementation, design inside the brief, a direction you set — answer it yourself with sidekick_answer (content must match question.schema). When it needs the owner's decision — scope, a product preference, anything outside your brief — ask the owner, then answer with sidekick_answer in their words, or let them answer it in the sidekick's thread. "
+				}
+				out["next"] = next + "Then call sidekick_wait; it keeps waiting while the question is open."
+			}
+			return out, err
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-tick.C:
 		}
 	}
+}
+
+// untoldQuestion answers the first open request for input in the sidekick
+// room that no wait has released on yet, and marks it told. It is its own
+// step because it reads and prunes state shared by every wait of the lead
+// under a.mu: a question told once does not end a later wait again, and a
+// closed one leaves the set.
+func (a *App) untoldQuestion(sideID string) (valueobject.Elicitation, bool) {
+	open := a.rooms.PendingElicitations(sideID)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	told := a.toldQuestions[sideID]
+	keep := map[string]bool{}
+	var found *valueobject.Elicitation
+	for i, q := range open {
+		if told[q.ID()] {
+			keep[q.ID()] = true
+			continue
+		}
+		if found == nil {
+			found = &open[i]
+			keep[q.ID()] = true
+		}
+	}
+	if a.toldQuestions == nil {
+		a.toldQuestions = map[string]map[string]bool{}
+	}
+	if len(keep) == 0 {
+		delete(a.toldQuestions, sideID)
+	} else {
+		a.toldQuestions[sideID] = keep
+	}
+	if found == nil {
+		return valueobject.Elicitation{}, false
+	}
+	return *found, true
+}
+
+// AnswerInput is a lead's answer to its sidekick's open question: the
+// question id from a waiting_on_question release, accept with content
+// matching its form, or decline or cancel.
+type AnswerInput struct {
+	ID      string          `json:"id"`
+	Action  string          `json:"action"`
+	Content json.RawMessage `json:"content,omitempty"`
+}
+
+// SidekickAnswer answers the sidekick's open question in the lead's name.
+// Only requests for input are answerable here — a permission stays the
+// owner's — and the answer is recorded as the lead's, so the sidekick's
+// thread never shows a lead's decision as the owner's. When the owner
+// answered first the call is 409.
+func (a *App) SidekickAnswer(ctx context.Context, self string, in AnswerInput) (result map[string]any, err error) {
+	target := ""
+	defer func(start time.Time) { a.note(self, "sidekick_answer", target, start, err) }(time.Now())
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		return nil, apperror.New(400, "id is required: the question id from the waiting_on_question release", nil)
+	}
+	_, f, err := a.lead(ctx, self)
+	if err != nil {
+		return nil, err
+	}
+	side, ok, err := a.sidekicks.Sidekick(ctx, self)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, apperror.New(400, "there is no sidekick yet — the first sidekick call opens it", nil)
+	}
+	target = side.ID
+	answer := valueobject.ElicitationAnswer{Action: in.Action, Content: in.Content, ResolvedBy: "lead"}
+	if err := a.rooms.AnswerElicitation(side.ID, id, answer); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"answered": true, "id": id, "action": in.Action,
+		"sidekick": a.thread(ctx, self, side), "runtime": sidekickRuntime(f),
+		"next": "The sidekick continues with your answer. Call sidekick_wait for its report.",
+	}, nil
 }
 
 // report reads the sidekick's thread since its latest handoff: the report when

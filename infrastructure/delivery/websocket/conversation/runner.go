@@ -2,6 +2,8 @@ package wsconversation
 
 import (
 	"context"
+	"reflect"
+	"runtime"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -154,11 +156,12 @@ func (h *Hub) Busy(convID string) bool {
 
 // OnFinished adds fn to run after every turn ends; kind is the command
 // that opened it — "send", "edit", or "resume" — origin is where the turn
-// started (web, channel, automation, conversation, completion), and
-// external says the turn came through Run. Each call runs on its own
+// started (web, channel, automation, conversation, completion),
+// external says the turn came through Run, and fact is what the turn's job
+// reported about the binding it ran. Each call runs on its own
 // goroutine, so calls may run in any order. Register listeners before turns
 // start.
-func (h *Hub) OnFinished(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error)) {
+func (h *Hub) OnFinished(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact)) {
 	h.mu.Lock()
 	h.finished = append(h.finished, &finishHook{fn: fn})
 	h.mu.Unlock()
@@ -166,11 +169,23 @@ func (h *Hub) OnFinished(fn func(convID, kind string, origin valueobject.TurnOri
 
 // OnFinishedInOrder adds fn like OnFinished, for a listener that reads
 // outcomes in a row: its calls run one at a time, off the turn's goroutine,
-// in the order turns sealed. A slow fn holds back only its own later calls.
-func (h *Hub) OnFinishedInOrder(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error)) {
+// in the order turns sealed. A slow fn holds back only its own later calls;
+// one still running past the hub's watchdog threshold warns once while it
+// runs (see finishHook.call).
+func (h *Hub) OnFinishedInOrder(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact)) {
 	h.mu.Lock()
-	h.finished = append(h.finished, &finishHook{fn: fn, ordered: true})
+	h.finished = append(h.finished, &finishHook{fn: fn, ordered: true, name: finishListenerName(fn), warnAfter: h.finishWarnAfter, warn: h.onSlowFinish})
 	h.mu.Unlock()
+}
+
+// finishListenerName gives the watchdog's warn something to name: the
+// listener's function, so a slow call says who it was.
+func finishListenerName(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact)) string {
+	name := runtime.FuncForPC(reflect.ValueOf(fn).Pointer()).Name()
+	if name == "" {
+		return "unknown"
+	}
+	return name
 }
 
 // OnEvent adds fn to see every turn event of every room, after the web

@@ -35,6 +35,7 @@ type Edit struct {
 
 	exec   turnExecutor
 	steers SteeringInput
+	fact   *turnFact
 }
 
 // Steer buffers user input for the regenerated turn — same contract as
@@ -83,8 +84,14 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		defer d.Turns.EndTurn(convID)
 	}
 	// A turn no socket admitted still has an audience — its room.
-	onEvent, sealLive := liveTurn(d, convID, "edit", j.Opts.Origin, j.OnEvent)
+	onEvent, sealLive, liveID := liveTurn(d, convID, "edit", j.Opts.Origin, j.OnEvent)
 	defer func() { sealLive(false, err) }()
+	factTurnID := j.Opts.LiveTurn
+	if factTurnID == "" {
+		factTurnID = liveID
+	}
+	j.fact = newTurnFact(d.TurnSurface, factTurnID, convID, "edit", j.Opts.Origin, d.Log)
+	defer j.fact.publish()
 	// Released after the closure returned nil only — after the turn's save — so
 	// a failed save leaves both the file and the projection honest.
 	defer func() {
@@ -100,6 +107,7 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err // 404 — a room that isn't there has nothing to edit
 		}
+		j.fact.loaded(conv)
 		// The session the agent holds for the room goes with the rewrite;
 		// remember it to remove once the agent has a new one.
 		prevAgent, prevSession := conv.AgentID(), conv.AgentSession()
@@ -135,6 +143,7 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
+		j.fact.bound(conv, j.ProviderID, j.ModelID)
 		// Refused before the rewrite below is stored, the same rule Send applies.
 		ex, err := executorFor(conv.Runtime())
 		if err != nil {

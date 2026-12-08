@@ -279,7 +279,7 @@ func TestWatchUnwatchForgetAndDeleteProject(t *testing.T) {
 	if watchers, _ := r.Watchers(ctx, tk.ID()); !reflect.DeepEqual(watchers, []string{"c_b"}) {
 		t.Fatalf("after unwatch watchers=%v", watchers)
 	}
-	if err := r.ForgetConversation(ctx, "c_b"); err != nil {
+	if _, err := r.ForgetConversation(ctx, "c_b", nil); err != nil {
 		t.Fatal(err)
 	}
 	if watchers, _ := r.Watchers(ctx, tk.ID()); len(watchers) != 0 {
@@ -315,5 +315,99 @@ func TestWatchUnwatchForgetAndDeleteProject(t *testing.T) {
 	create(t, r, fresh)
 	if fresh.Number() != 1 {
 		t.Fatalf("project counter was not purged; first fresh number = %d", fresh.Number())
+	}
+}
+
+// ForgetConversation clears a deleted thread's assignee claim on every
+// ticket whose status is passed, atomically with its watch deletion. Done
+// tickets and other actors' assignments are never touched, and no other
+// ticket field moves.
+func TestForgetConversationClearsNonDoneAssignments(t *testing.T) {
+	r, ctx := open(t), context.Background()
+	owner := valueobject.OwnerActor()
+	fox := valueobject.ThreadActor("c_a", "fox", "Fox room")
+	bear := valueobject.ThreadActor("c_b", "bear", "Bear room")
+	status := func(s enum.TicketStatus) *enum.TicketStatus { return &s }
+	assignee := func(a valueobject.BoardActor) *valueobject.BoardActor { return &a }
+
+	wip := ticket(t, "p_1", "fox wip", "", owner)
+	create(t, r, wip)
+	applyAndSave(t, r, wip, aggregate.TicketPatch{Status: status(enum.TicketStatusInProgress), Assignee: assignee(fox)}, owner)
+
+	finished := ticket(t, "p_1", "fox done", "", owner)
+	create(t, r, finished)
+	applyAndSave(t, r, finished, aggregate.TicketPatch{Status: status(enum.TicketStatusDone), Assignee: assignee(fox)}, owner)
+	doneBefore, err := r.GetTicket(ctx, finished.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	archived := ticket(t, "p_1", "fox archived", "", owner)
+	create(t, r, archived)
+	applyAndSave(t, r, archived, aggregate.TicketPatch{Status: status(enum.TicketStatusTodo), Assignee: assignee(fox)}, owner)
+	act, changed := archived.Archive(owner, repoNow.Add(3*time.Minute))
+	if !changed {
+		t.Fatal("archive did not change ticket")
+	}
+	if err := r.SaveTicket(ctx, archived, []entity.TicketActivity{act}); err != nil {
+		t.Fatal(err)
+	}
+
+	other := ticket(t, "p_1", "bear work", "", owner)
+	create(t, r, other)
+	applyAndSave(t, r, other, aggregate.TicketPatch{Assignee: assignee(bear)}, owner)
+
+	owned := ticket(t, "p_1", "owner work", "", owner)
+	create(t, r, owned)
+	applyAndSave(t, r, owned, aggregate.TicketPatch{Assignee: assignee(owner)}, owner)
+
+	if err := r.Watch(ctx, other.ID(), "c_a", repoNow); err != nil {
+		t.Fatal(err)
+	}
+
+	unassign := []enum.TicketStatus{enum.TicketStatusBacklog, enum.TicketStatusTodo, enum.TicketStatusInProgress, enum.TicketStatusReview}
+	cleared, err := r.ForgetConversation(ctx, "c_a", unassign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, loc := range cleared {
+		got[loc.TicketID] = loc.ProjectID
+	}
+	if len(got) != 2 || got[wip.ID()] != "p_1" || got[archived.ID()] != "p_1" {
+		t.Fatalf("cleared locations = %+v, want wip and archived in p_1", cleared)
+	}
+
+	for _, id := range []string{wip.ID(), archived.ID()} {
+		tk, err := r.GetTicket(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !tk.Assignee().IsZero() {
+			t.Fatalf("ticket %s still assigned to %+v", id, tk.Assignee())
+		}
+	}
+	if tk, _ := r.GetTicket(ctx, wip.ID()); tk.Status() != enum.TicketStatusInProgress {
+		t.Fatalf("wip status rewritten to %s", tk.Status())
+	}
+	if tk, _ := r.GetTicket(ctx, archived.ID()); tk.Status() != enum.TicketStatusTodo || !tk.Archived() {
+		t.Fatalf("archived ticket status=%s archived=%v", tk.Status(), tk.Archived())
+	}
+
+	doneAfter, err := r.GetTicket(ctx, finished.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(*doneBefore, *doneAfter) {
+		t.Fatalf("done ticket changed: before=%+v after=%+v", doneBefore, doneAfter)
+	}
+	if tk, _ := r.GetTicket(ctx, other.ID()); tk.Assignee() != bear {
+		t.Fatalf("other thread's assignment touched: %+v", tk.Assignee())
+	}
+	if tk, _ := r.GetTicket(ctx, owned.ID()); tk.Assignee() != owner {
+		t.Fatalf("owner assignment touched: %+v", tk.Assignee())
+	}
+	if watchers, _ := r.Watchers(ctx, other.ID()); len(watchers) != 0 {
+		t.Fatalf("watch rows survived forget: %v", watchers)
 	}
 }

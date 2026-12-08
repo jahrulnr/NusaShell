@@ -49,26 +49,21 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 		picks = side.Options()
 	}
 	// The runtime calls back from its own goroutines; subscribers expect
-	// one ordered stream. Usage rides the finished event onto the room, and
-	// the agent's report on its context window rides the context event.
-	// lastUpdate is the last agent update's stamp. While it stays zero the
-	// prompt has produced nothing, which is the only stretch a rate limit
-	// may retry.
+	// one ordered stream. The callback only records the events that would
+	// write the room — usage, the agent's context report, its title — and
+	// forwards every event; the aggregate's one writer, this goroutine,
+	// replays the list when Prompt returns. lastUpdate is the last agent
+	// update's stamp. While it stays zero the prompt has produced nothing,
+	// which is the only stretch a rate limit may retry.
 	var mu sync.Mutex
 	var lastUpdate int64
 	var rateAttempts int
+	var reports turnReports
 	emit := func(ev event.TurnEvent) {
 		mu.Lock()
 		defer mu.Unlock()
+		reports.record(ev)
 		switch ev.Kind() {
-		case enum.TurnEventFinished:
-			conv.AddUsage(ev.Usage())
-		case enum.TurnEventContext:
-			conv.ReportAgentContext(ev.AgentContext())
-		case enum.TurnEventTitle:
-			// An agent names a room nobody has named; the room is saved
-			// with the turn.
-			conv.AdoptAgentTitle(ev.Delta())
 		case enum.TurnEventClock:
 			if ev.LastUpdateAt() > 0 {
 				lastUpdate = ev.LastUpdateAt()
@@ -148,7 +143,7 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	// An explicit Retry skips the pause once. A later automatic retry
 	// of this same turn still waits.
 	release := pauseReleased(ctx)
-	defer func() { d.settleOutcome(ctx, conv, err) }()
+	defer func() { d.settleOutcome(ctx, convID, conv, err) }()
 	for {
 		if perr := waitAgentPause(ctx, agent.ID(), conv.ModelID(), conv.Upstream(), release); perr != nil {
 			ClearAgentHold(convID)
@@ -181,6 +176,15 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 					return
 				case <-ready:
 				}
+				// ADR-0006: one claim id owns every durable claim this
+				// turn's steer loop makes, so a refused delivery can hand
+				// its record back without touching anyone else's.
+				steerClaim := ""
+				if d.Inputs != nil {
+					if id, err := valueobject.NewID("cl", ""); err == nil {
+						steerClaim = id.String()
+					}
+				}
 				for {
 					select {
 					case <-live.Done():
@@ -192,12 +196,28 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 					}
 					entries := steers.claim()
 					for i, in := range entries {
+						// The durable acceptance is claimed with the
+						// mailbox entry; a recalled or consumed record
+						// is never steered.
+						if in.input.InputID != "" && d.Inputs != nil {
+							if _, err := d.Inputs.Claim(ctx, in.input.InputID, steerClaim, time.Now()); err != nil {
+								continue
+							}
+						}
 						settle := func() {
 							if in.receipt != nil {
 								in.receipt.markPersisted()
 							}
+							if in.input.InputID != "" && d.Inputs != nil {
+								if err := d.Inputs.MarkPersisted(ctx, in.input.InputID, time.Now()); err == nil && d.InputQueueChanged != nil {
+									d.InputQueueChanged(convID)
+								}
+							}
 						}
 						if !d.AgentRuntime.Steer(live, convID, in.input, in.record, settle) {
+							if in.input.InputID != "" && d.Inputs != nil {
+								_ = d.Inputs.ReleaseClaim(ctx, in.input.InputID, steerClaim)
+							}
 							steers.requeue(entries[i:])
 							if in.input.Event != nil {
 								// A system event never cuts the agent's
@@ -228,6 +248,14 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin}, emit, approve)
 		stopLive()
 		steering.Wait()
+		mu.Lock()
+		pending := reports.drain()
+		mu.Unlock()
+		applied, invalidated := applyTurnReturn(conv, pending, err)
+		if d.Log != nil {
+			d.Log.Debug("agent turn return applied", "conversation", convID, "reports", len(pending),
+				"contextUsed", applied.Used(), "contextSize", applied.Size(), "sessionInvalidated", invalidated)
+		}
 		if err != nil && modelNotOffered(err) {
 			if model != "" && priorModel != model {
 				conv.SetModelID(priorModel)
@@ -266,10 +294,23 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 		}
 		// The stored word is what a later list reads. A refusal must say
 		// failed, and a stop must say interrupted — neither is a completed turn.
-		if turnTerminal(err, conv, before) == "failed" {
+		terminal := turnTerminal(err, conv, before)
+		if terminal == "failed" {
 			failConversation(conv, err)
+		} else if terminal == "interrupted" {
+			cause := interruptCause(ctx, err)
+			conv.Interrupt(valueobject.TurnInterruption{Cause: cause, At: time.Now()})
+			// The reply the runtime kept is the interrupted assistant
+			// message — the last one this turn appended.
+			msgs := conv.Messages()
+			for i := len(msgs) - 1; i >= before; i-- {
+				if msgs[i].Role() == enum.RoleAssistant {
+					msgs[i].SetInterruptCause(cause)
+					break
+				}
+			}
 		} else {
-			conv.SetTerminal(turnTerminal(err, conv, before))
+			conv.SetTerminal(terminal)
 		}
 		// The runtime appends the reply even when the turn broke off —
 		// partial output is history the owner already watched stream.
@@ -299,6 +340,29 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 		if len(claimed) == 0 {
 			return nil
 		}
+		// ADR-0006: claim each durable acceptance with its mailbox entry;
+		// a recalled or consumed record is never delivered.
+		if d.Inputs != nil {
+			claimID, err := valueobject.NewID("cl", "")
+			if err != nil {
+				return err
+			}
+			deliverable := claimed[:0]
+			for _, e := range claimed {
+				if e.input.InputID == "" {
+					deliverable = append(deliverable, e)
+					continue
+				}
+				if _, err := d.Inputs.Claim(ctx, e.input.InputID, claimID.String(), time.Now()); err != nil {
+					continue
+				}
+				deliverable = append(deliverable, e)
+			}
+			claimed = deliverable
+			if len(claimed) == 0 {
+				return nil
+			}
+		}
 		// One accepted message is one line, forever. An input the accept path
 		// already persisted keeps that line: the follow-up prompts with it
 		// instead of writing a second one for the same words.
@@ -326,6 +390,11 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 			if in.receipt != nil && committed {
 				in.receipt.markPersisted()
 			}
+			if committed && in.input.InputID != "" && d.Inputs != nil {
+				if err := d.Inputs.MarkPersisted(ctx, in.input.InputID, time.Now()); err == nil && d.InputQueueChanged != nil {
+					d.InputQueueChanged(convID)
+				}
+			}
 		}
 		for _, in := range claimed {
 			if in.record != nil {
@@ -350,6 +419,58 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 			input = joined
 		}
 	}
+}
+
+// turnReports is the turn-local mailbox for the events that write the
+// room's aggregate. The agent's callback runs on the runtime's own
+// goroutines and only records; the job's goroutine drains and replays the
+// list when Prompt returns, so the aggregate keeps one writer for the
+// whole turn. The turn's mutex guards it — the type takes none of its own.
+type turnReports []event.TurnEvent
+
+// record keeps the events that would write the aggregate, in arrival
+// order. Callers hold the turn's mutex.
+func (r *turnReports) record(ev event.TurnEvent) {
+	switch ev.Kind() {
+	case enum.TurnEventFinished, enum.TurnEventContext, enum.TurnEventTitle:
+		*r = append(*r, ev)
+	}
+}
+
+// drain hands the recorded events to the owner goroutine and empties the
+// mailbox. Callers hold the turn's mutex.
+func (r *turnReports) drain() []event.TurnEvent {
+	out := *r
+	*r = nil
+	return out
+}
+
+// applyTurnReturn is the one place a Prompt return lands on the aggregate:
+// it replays the turn's recorded reports in arrival order on the job's own
+// goroutine, then drops the session handle when the agent reported the
+// session gone, and answers what it applied — the context that stood after
+// the replay, and whether it invalidated. Every Prompt return goes through
+// it, before any branch that can skip the turn's end, so a retried attempt
+// cannot strand its reports and the replay always precedes the clear.
+func applyTurnReturn(conv *aggregate.Conversation, reports []event.TurnEvent, err error) (valueobject.AgentContext, bool) {
+	for _, ev := range reports {
+		switch ev.Kind() {
+		case enum.TurnEventFinished:
+			conv.AddUsage(ev.Usage())
+		case enum.TurnEventContext:
+			conv.ReportAgentContext(ev.AgentContext())
+		case enum.TurnEventTitle:
+			// An agent names a room nobody has named; the room is saved
+			// with the turn.
+			conv.AdoptAgentTitle(ev.Delta())
+		}
+	}
+	applied := conv.AgentContext()
+	if !errors.Is(err, dservice.ErrAgentSessionLost) {
+		return applied, false
+	}
+	conv.ForgetAgentSession()
+	return applied, true
 }
 
 // writeThreadTranscript writes the room's whole history before inputID,

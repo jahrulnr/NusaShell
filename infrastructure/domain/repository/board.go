@@ -34,6 +34,12 @@ type TicketCounts struct {
 	ByStatus map[enum.TicketStatus]int `json:"byStatus"`
 }
 
+// TicketLocation locates one ticket by durable id inside its project.
+type TicketLocation struct {
+	ProjectID string
+	TicketID  string
+}
+
 // Board keeps project tickets, their comments, activity, watches, and
 // per-project number counters.
 type Board interface {
@@ -64,6 +70,8 @@ type Board interface {
 	Watchers(ctx context.Context, ticketID string) ([]string, error)
 	// Watching lists ticket ids a conversation watches (for a thread's own view).
 	Watching(ctx context.Context, convID string) ([]string, error)
-	// ForgetConversation drops every watch of a deleted thread.
-	ForgetConversation(ctx context.Context, convID string) error
+	// ForgetConversation drops every watch of a deleted thread and clears its
+	// assignee fields on tickets in unassignStatuses, atomically. It returns the
+	// tickets whose assignee was cleared.
+	ForgetConversation(ctx context.Context, convID string, unassignStatuses []enum.TicketStatus) ([]TicketLocation, error)
 }

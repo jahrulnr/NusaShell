@@ -142,6 +142,9 @@ export class Element extends Node {
   removeAttribute(name) { delete this.attributes[name]; }
   hasAttribute(name) { return name in this.attributes; }
   focus() { doc.activeElement = this; }
+  // Text controls keep a selection the way the browser does, so an editor
+  // that transforms the selected text can be driven from a test.
+  setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
   blur() { if (doc.activeElement === this) doc.activeElement = doc.body; }
   click() { this.dispatchEvent(new Ev('click', { bubbles: true })); }
   // Modal dialogs are elements in the shim too: open is the only state the
@@ -190,12 +193,15 @@ export class Element extends Node {
 }
 function parseSimple(s) {
   const m = { tag: null, classes: [], attrs: [] };
-  const re = /(^[a-zA-Z][\w-]*)|(\.[\w-]+)|(\[[\w-]+(?:="[^"]*")?\])/g;
+  const re = /(^[a-zA-Z][\w-]*)|(\.[\w-]+)|(\[[\w-]+(?:[*^$~]?=(?:"[^"]*"|'[^']*'|[^\]"']+))?\])/g;
   let x;
   while ((x = re.exec(s))) {
     if (x[1]) m.tag = x[1].toLowerCase();
     else if (x[2]) m.classes.push(x[2].slice(1));
-    else if (x[3]) { const inner = x[3].slice(1, -1); const [name, val] = inner.split('='); m.attrs.push([name, val ? val.replace(/"/g, '') : null]); }
+    else if (x[3]) {
+      const am = /^([\w-]+)(?:([*^$~])?=(?:"([^"]*)"|'([^']*)'|([^\]"']+)))?$/.exec(x[3].slice(1, -1));
+      if (am) m.attrs.push([am[1], am[2] || '=', am[3] ?? am[4] ?? am[5] ?? null]);
+    }
   }
   return m;
 }
@@ -203,9 +209,14 @@ function matchSimple(el, m) {
   if (!el.tagName) return false;
   if (m.tag && el.localName !== m.tag) return false;
   for (const c of m.classes) if (!el.classList.contains(c)) return false;
-  for (const [name, val] of m.attrs) {
+  for (const [name, op, val] of m.attrs) {
     const v = el.getAttribute(name);
-    if (val == null ? v == null : v !== val) return false;
+    if (val == null) { if (v == null) return false; continue; }
+    if (v == null) return false;
+    const s = String(v);
+    const bad = op === '^' ? !s.startsWith(val) : op === '$' ? !s.endsWith(val)
+      : op === '*' ? !s.includes(val) : op === '~' ? !s.split(/\s+/).includes(val) : s !== val;
+    if (bad) return false;
   }
   return true;
 }

@@ -1965,3 +1965,64 @@ func TestBoardChangedBroadcastsServerLevelNotice(t *testing.T) {
 		t.Fatalf("payload = %+v", payload)
 	}
 }
+
+// The queued notice carries the durable queue's own projection beside the
+// worker depth — the same {waiting, held?} the room DTO renders, so a tab
+// never reads two truths.
+func TestQueuedNoticeCarriesDurableInputs(t *testing.T) {
+	h := newHub(t, stubSender{})
+	held, err := entity.NewAcceptedInput("in_held", "c_room", "gen1", "app", "", "held words", `{"kind":"send"}`, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := held.Hold(time.Now(), enum.InputHoldReasonFailed); err != nil {
+		t.Fatal(err)
+	}
+	h.UseInputQueue(func(string) appconversation.InputQueueState {
+		return appconversation.InputQueueState{Waiting: 2, Held: &held}
+	})
+	ws := dial(t, h)
+
+	h.QueueChanged("c_room")
+	f := readFrame(t, ws)
+	if f.Type != "conversation.queued" {
+		t.Fatalf("frame = %q, want conversation.queued", f.Type)
+	}
+	var p queuedPayload
+	if err := json.Unmarshal(f.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Inputs == nil || p.Inputs.Waiting != 2 {
+		t.Fatalf("inputs = %+v, want waiting 2", p.Inputs)
+	}
+	if p.Inputs.Held == nil || p.Inputs.Held.InputID != "in_held" || p.Inputs.Held.HoldReason != "failed" {
+		t.Fatalf("held = %+v", p.Inputs.Held)
+	}
+}
+
+// A send whose durable acceptance stayed queued — held or behind older
+// records — seals as turn.queued, not a fabricated completed turn: the
+// inputId names the acceptance the drain will run later.
+func TestDeferredSendSealsTurnQueued(t *testing.T) {
+	h := newHub(t, stubSender{fn: func(_ context.Context, convID, _, _, _ string, onEvent event.TurnEventHandler) (appconversation.SendResult, error) {
+		return appconversation.SendResult{ConversationID: convID, Queued: true, InputID: "in_deferred"}, nil
+	}})
+	ws := dial(t, h)
+	sendCommand(t, ws, `{"type":"turn.send","requestId":"q1","payload":{"content":"wait please"}}`)
+	for {
+		f := readFrame(t, ws)
+		if f.Type == "turn.queued" {
+			var p terminalPayload
+			if err := json.Unmarshal(f.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			if !p.Queued || p.InputID != "in_deferred" {
+				t.Fatalf("queued terminal = %+v", p)
+			}
+			return
+		}
+		if f.Type == "turn.failed" || f.Type == "turn.completed" {
+			t.Fatalf("deferred send sealed as %s", f.Type)
+		}
+	}
+}

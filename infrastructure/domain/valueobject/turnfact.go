@@ -1,0 +1,48 @@
+package valueobject
+
+import "github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+
+// TurnFact is what one finished turn knows about the binding it ran — or
+// meant to run — built by the turn job while it still holds the aggregate,
+// and carried to the finished-turn listener by the hub. It exists so the
+// listener never has to re-read the room's store projection: by the time a
+// turn seals, the stored binding may already belong to a different turn.
+//
+// AgentID, ProviderID and ModelID name the intended binding — the room's
+// binding with this turn's pick applied — never the fallback that answered.
+// FallbackProviderID/FallbackModelID are set only for resolution=fallback.
+type TurnFact struct {
+	Resolution enum.TurnFactResolution `json:"resolution"`
+	// Runtime is the room's runtime kind — harness, agent, or studio — as the
+	// turn resolved it. The listener asks it instead of reading an empty
+	// agent id to decide behaviour.
+	Runtime    enum.Runtime `json:"runtime,omitempty"`
+	AgentID    string       `json:"agentId,omitempty"`
+	ProviderID string       `json:"providerId,omitempty"`
+	ModelID    string       `json:"modelId,omitempty"`
+	// FallbackProviderID/FallbackModelID name what actually answered when
+	// resolution is fallback; they stay empty otherwise.
+	FallbackProviderID string `json:"fallbackProviderId,omitempty"`
+	FallbackModelID    string `json:"fallbackModelId,omitempty"`
+	// BindingSource says whether the intended binding was the room's stored
+	// one or a pick this turn carried.
+	BindingSource enum.TurnBindingSource `json:"bindingSource,omitempty"`
+	// Title is the room's title as loaded.
+	Title string `json:"title,omitempty"`
+	// FactsLost marks a fact the hub could not take from the job — the turn
+	// was already sealed. The listener counts nothing for it.
+	FactsLost bool `json:"factsLost,omitempty"`
+	// EventName, EventSeverity and EventLineID describe the event line the
+	// turn answered; they stay empty for a turn no person or event prompted.
+	EventName     string `json:"eventName,omitempty"`
+	EventSeverity string `json:"eventSeverity,omitempty"`
+	EventLineID   string `json:"eventLineId,omitempty"`
+	// ReplyID and ReplyText are the answer's message id and text, set only
+	// for an event turn that produced one.
+	ReplyID   string `json:"replyId,omitempty"`
+	ReplyText string `json:"replyText,omitempty"`
+	// AfterText marks a turn that failed after it had already written
+	// assistant text — the partial answer stays in history, so the failure
+	// surface must not pretend the turn produced nothing.
+	AfterText bool `json:"afterText,omitempty"`
+}

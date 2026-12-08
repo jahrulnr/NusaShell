@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -71,6 +75,9 @@ type boardFixture struct {
 	files *repoupload.Store
 	waker *fakeWaker
 	delay time.Duration
+	// uploadDir is where the upload store keeps bytes, for tests that prove
+	// nothing was left behind.
+	uploadDir string
 }
 
 func setupBoard(t *testing.T) boardFixture {
@@ -95,7 +102,7 @@ func setupBoard(t *testing.T) boardFixture {
 		"c_none":  {ID: "c_none", ProjectID: "", Label: "free", Title: "Free room"},
 	}, files, waker, Options{WakeDelay: delay})
 	t.Cleanup(app.Close)
-	return boardFixture{app: app, repo: repo, files: files, waker: waker, delay: delay}
+	return boardFixture{app: app, repo: repo, files: files, waker: waker, delay: delay, uploadDir: filepath.Join(dir, "uploads")}
 }
 
 func status(err error) int {
@@ -425,5 +432,243 @@ func TestCreateRecordsOnlyCreationAndAssignment(t *testing.T) {
 	}
 	if len(detail2.Activity) != 1 || detail2.Activity[0].Kind != "created" {
 		t.Fatalf("plain creation activity = %+v, want exactly one created line", detail2.Activity)
+	}
+}
+
+// A ticket created with files carries them on its description: they read
+// back through File and Get, attach and detach move them as activity, and
+// deleting the ticket removes the stored bytes of every one of them.
+func TestTicketDescriptionFilesLifecycle(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{Title: "With files", Body: "see attached", Files: []FileInput{{Name: "shot.png", MediaType: "image/png", Data: []byte("png")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Files) != 1 || v.Files[0].Name != "shot.png" || v.Files[0].Path != "" {
+		t.Fatalf("created files = %+v", v.Files)
+	}
+	first := v.Files[0].ID
+	got, mediaType, name, err := fx.app.File(ctx, "p_1", v.Ref, first)
+	if err != nil || string(got) != "png" || mediaType != "image/png" || name != "shot.png" {
+		t.Fatalf("description file read %q %q %q %v", got, mediaType, name, err)
+	}
+	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Ticket.Files) != 1 || detail.Ticket.Files[0].Path == "" {
+		t.Fatalf("detail files lack a local path: %+v", detail.Ticket.Files)
+	}
+	if len(detail.Activity) != 1 || detail.Activity[0].Kind != "created" {
+		t.Fatalf("creation-time files added activity: %+v", detail.Activity)
+	}
+
+	thread := valueobject.ThreadActor("c_a", "fox", "")
+	v, err = fx.app.Attach(ctx, "p_1", thread, v.Ref, []FileInput{{Name: "log.txt", Data: []byte("log")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Files) != 2 || !v.OwnerUnread {
+		t.Fatalf("attach view = %+v", v)
+	}
+	second := v.Files[1].ID
+	if _, err := fx.app.Attach(ctx, "p_1", thread, v.Ref, nil); status(err) != 400 {
+		t.Fatalf("empty attach status = %d %v", status(err), err)
+	}
+
+	v, err = fx.app.Detach(ctx, "p_1", valueobject.OwnerActor(), v.Ref, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Files) != 1 || v.Files[0].ID != second {
+		t.Fatalf("detach view files = %+v", v.Files)
+	}
+	if _, _, err := fx.files.Read(ctx, first); status(err) != 404 {
+		t.Fatalf("detached file bytes survived: %d %v", status(err), err)
+	}
+	if _, err := fx.app.Detach(ctx, "p_1", valueobject.OwnerActor(), v.Ref, first); status(err) != 404 {
+		t.Fatalf("second detach status = %d %v", status(err), err)
+	}
+	detail, err = fx.app.Get(ctx, "p_1", v.Ref, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := []string{}
+	for _, a := range detail.Activity {
+		kinds = append(kinds, a.Kind)
+	}
+	if !slices.Contains(kinds, "attached") || !slices.Contains(kinds, "detached") {
+		t.Fatalf("activity kinds = %v", kinds)
+	}
+
+	if err := fx.app.Delete(ctx, "p_1", valueobject.OwnerActor(), v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := fx.files.Read(ctx, second); status(err) != 404 {
+		t.Fatalf("description file survived ticket delete: %d %v", status(err), err)
+	}
+}
+
+// A create whose ticket is refused stores nothing: the files saved ahead of
+// the domain's file-cap check are removed again.
+func TestRefusedCreateLeavesNoFiles(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	before, err := os.ReadDir(fx.uploadDir)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	files := make([]FileInput, aggregate.MaxTicketFiles+1)
+	for i := range files {
+		files[i] = FileInput{Name: "a.txt", Data: []byte("a")}
+	}
+	_, err = fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{Title: "Too many", Files: files})
+	if status(err) != 400 {
+		t.Fatalf("over-cap create status = %d %v", status(err), err)
+	}
+	after, err := os.ReadDir(fx.uploadDir)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("refused create left stored files: %d → %d", len(before), len(after))
+	}
+}
+
+// ForgetThread drops a deleted thread's watches and clears its assignee
+// claim on non-done tickets. Statuses stay as they were, the activity log
+// and reporter snapshots are never rewritten, done tickets are untouched
+// bit-for-bit, and cleanup keys on the conversation id — never the label.
+func TestForgetThreadClearsDeadAssignee(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+
+	inProgress, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{
+		Title: "fox wip", Status: "in_progress", Assignee: "@fox",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneTicket, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{
+		Title: "fox done", Status: "done", Assignee: "@fox",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archivedTicket, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{
+		Title: "fox archived", Status: "todo", Assignee: "@fox",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.app.Archive(ctx, "p_1", valueobject.OwnerActor(), archivedTicket.Ref); err != nil {
+		t.Fatal(err)
+	}
+	other, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{
+		Title: "bear work", Assignee: "@bear",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reported, err := fx.app.Create(ctx, "p_1", valueobject.ThreadActor("c_a", "fox", "Fox room"), CreateInput{
+		Title: "fox report",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot := func(ref string) TicketDetail {
+		t.Helper()
+		d, err := fx.app.Get(ctx, "p_1", ref, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	before := map[string]TicketDetail{}
+	for _, v := range []TicketView{inProgress, doneTicket, archivedTicket, other, reported} {
+		before[v.Ref] = snapshot(v.Ref)
+	}
+
+	// Cleanup is keyed by conversation id: forgetting a different thread
+	// leaves c_a's claims alone.
+	if err := fx.app.ForgetThread(ctx, "c_new"); err != nil {
+		t.Fatal(err)
+	}
+	if d := snapshot(inProgress.Ref); d.Ticket.Assignee == nil || d.Ticket.Assignee.ID != "c_a" {
+		t.Fatalf("forgetting c_new cleared c_a's claim: %+v", d.Ticket.Assignee)
+	}
+
+	var mu sync.Mutex
+	notify := map[string]int{}
+	fx.app.OnChange(func(projectID, ticketID string) {
+		mu.Lock()
+		notify[ticketID]++
+		mu.Unlock()
+	})
+	if err := fx.app.ForgetThread(ctx, "c_a"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, ref := range []string{inProgress.Ref, archivedTicket.Ref} {
+		after := snapshot(ref)
+		if after.Ticket.Assignee != nil {
+			t.Fatalf("%s still assigned after forget: %+v", ref, after.Ticket.Assignee)
+		}
+		want := before[ref].Ticket
+		want.Assignee = nil
+		if !reflect.DeepEqual(after.Ticket, want) {
+			t.Fatalf("%s changed beyond its assignee:\nbefore=%+v\nafter=%+v", ref, before[ref].Ticket, after.Ticket)
+		}
+		if after.Ticket.Status != before[ref].Ticket.Status {
+			t.Fatalf("%s status rewritten: %s → %s", ref, before[ref].Ticket.Status, after.Ticket.Status)
+		}
+		if !reflect.DeepEqual(after.Activity, before[ref].Activity) {
+			t.Fatalf("%s activity changed by forget:\nbefore=%+v\nafter=%+v", ref, before[ref].Activity, after.Activity)
+		}
+		if len(after.Watchers) != 0 {
+			t.Fatalf("%s watchers after forget = %v", ref, after.Watchers)
+		}
+	}
+	if got := snapshot(inProgress.Ref).Ticket.Status; got != "in_progress" {
+		t.Fatalf("in_progress ticket status = %s", got)
+	}
+
+	afterDone := snapshot(doneTicket.Ref)
+	if !reflect.DeepEqual(afterDone.Ticket, before[doneTicket.Ref].Ticket) {
+		t.Fatalf("done ticket changed bit-for-bit:\nbefore=%+v\nafter=%+v", before[doneTicket.Ref].Ticket, afterDone.Ticket)
+	}
+	if afterDone.Ticket.Assignee == nil || afterDone.Ticket.Assignee.ID != "c_a" {
+		t.Fatalf("done ticket lost its assignee: %+v", afterDone.Ticket.Assignee)
+	}
+	if !reflect.DeepEqual(afterDone.Activity, before[doneTicket.Ref].Activity) {
+		t.Fatalf("done ticket activity changed")
+	}
+	if len(afterDone.Watchers) != 0 {
+		t.Fatalf("done ticket watchers after forget = %v", afterDone.Watchers)
+	}
+
+	afterOther := snapshot(other.Ref)
+	if !reflect.DeepEqual(afterOther.Ticket, before[other.Ref].Ticket) {
+		t.Fatalf("other thread's ticket changed:\nbefore=%+v\nafter=%+v", before[other.Ref].Ticket, afterOther.Ticket)
+	}
+	if len(afterOther.Watchers) != 1 || afterOther.Watchers[0] != "c_b" {
+		t.Fatalf("other thread's watchers = %v", afterOther.Watchers)
+	}
+
+	afterReported := snapshot(reported.Ref)
+	if afterReported.Ticket.Reporter != (ActorView{Kind: "thread", ID: "c_a", Name: "@fox"}) {
+		t.Fatalf("reporter snapshot changed: %+v", afterReported.Ticket.Reporter)
+	}
+	if !reflect.DeepEqual(afterReported.Ticket, before[reported.Ref].Ticket) {
+		t.Fatalf("reporter-only ticket changed:\nbefore=%+v\nafter=%+v", before[reported.Ref].Ticket, afterReported.Ticket)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	wantNotify := map[string]int{inProgress.ID: 1, archivedTicket.ID: 1, doneTicket.ID: 1}
+	if !reflect.DeepEqual(notify, wantNotify) {
+		t.Fatalf("change notifications = %+v, want each affected ticket once: %+v", notify, wantNotify)
 	}
 }

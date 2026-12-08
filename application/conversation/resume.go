@@ -32,6 +32,10 @@ func (app *ConversationApp) Resume(
 		OnEvent:    onEvent,
 	}
 	j.Result = res
+	// An explicit resume is the owner taking the turn back: a pending
+	// automatic continuation for the same interruption is dropped, not
+	// duplicated (ADR-0005 decision 10).
+	app.dropContinuePending(convID)
 	app.post(convID, j)
 	select {
 	case err := <-res:

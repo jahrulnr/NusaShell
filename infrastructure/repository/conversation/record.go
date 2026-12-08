@@ -14,7 +14,11 @@ import (
 // metaRecord is meta.json — conversation-level state plus the counters
 // Info serves, so inspection never scans message files.
 type metaRecord struct {
-	ID             string                       `json:"id"`
+	ID string `json:"id"`
+	// Generation is the room incarnation's identity (ADR-0006): minted
+	// once, preserved by every rewrite, and the scope every durable input
+	// record carries so an old input can never run under a reused room id.
+	Generation     string                       `json:"generation,omitempty"`
 	Title          string                       `json:"title,omitempty"`
 	ProviderID     string                       `json:"providerId,omitempty"`
 	ModelID        string                       `json:"modelId,omitempty"`
@@ -55,6 +59,12 @@ type metaRecord struct {
 	Terminal string `json:"terminal,omitempty"`
 	// Failure is the outcome behind a failed terminal; omitted otherwise.
 	Failure *turnFailureRecord `json:"failure,omitempty"`
+	// Interruption is the outcome behind an interrupted terminal; omitted
+	// otherwise — including rooms interrupted before causes were recorded.
+	Interruption *turnInterruptionRecord `json:"interruption,omitempty"`
+	// AutoContinue is the room's resume pick; absent = inherit the server
+	// default, so on/off are the only words ever stored.
+	AutoContinue string `json:"autoContinue,omitempty"`
 }
 
 type turnFailureRecord struct {
@@ -62,6 +72,17 @@ type turnFailureRecord struct {
 	Code    string    `json:"code,omitempty"`
 	Message string    `json:"message"`
 	At      time.Time `json:"at"`
+	// AfterText marks a failure that landed after the turn had already
+	// written assistant text; omitted when it had not.
+	AfterText bool `json:"afterText,omitempty"`
+}
+
+type turnInterruptionRecord struct {
+	Cause string    `json:"cause"`
+	At    time.Time `json:"at"`
+	// Attempted marks that an automatic resume already ran for this
+	// interruption; omitted until one has.
+	Attempted bool `json:"attempted,omitempty"`
 }
 
 // mediaOptionsRecord stores a studio room's generation options in the same
@@ -126,7 +147,13 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		// the binary, so it is applied in memory, never persisted.
 	}
 	if f, ok := conv.Failure(); ok {
-		m.Failure = &turnFailureRecord{Status: f.Status, Code: f.Code, Message: f.Message, At: f.At}
+		m.Failure = &turnFailureRecord{Status: f.Status, Code: f.Code, Message: f.Message, At: f.At, AfterText: f.AfterText}
+	}
+	if i, ok := conv.Interruption(); ok {
+		m.Interruption = &turnInterruptionRecord{Cause: i.Cause.String(), At: i.At, Attempted: i.Attempted}
+	}
+	if v := conv.AutoContinue(); v != enum.AutoContinueInherit {
+		m.AutoContinue = v.String()
 	}
 	if o := conv.StudioOptions(); !o.IsZero() {
 		m.StudioOptions = &mediaOptionsRecord{Endpoint: o.Endpoint(), Options: o.Values(), ProviderOptions: o.ProviderOptions()}
@@ -218,9 +245,12 @@ type messageRecord struct {
 	// InputID names the client request that submitted the message — a steer's
 	// requestId. Absent on every other message, and on records written before
 	// the field existed.
-	InputID         string              `json:"inputId,omitempty"`
-	Author          *authorRecord       `json:"author,omitempty"`
-	FinishReason    string              `json:"finishReason,omitempty"`
+	InputID      string        `json:"inputId,omitempty"`
+	Author       *authorRecord `json:"author,omitempty"`
+	FinishReason string        `json:"finishReason,omitempty"`
+	// InterruptCause is why the harness cut this reply; present only on an
+	// interrupted assistant message.
+	InterruptCause  string              `json:"interruptCause,omitempty"`
 	Parts           []messagePartRecord `json:"parts,omitempty"`
 	CreatedAt       time.Time           `json:"createdAt"`
 	ToolCalls       []toolCallRecord    `json:"toolCalls,omitempty"`
@@ -314,6 +344,7 @@ func encodeMessage(m entity.Message) messageRecord {
 		BindingFallback: bindingFallbackOf(m),
 		InputID:         m.InputID(),
 		FinishReason:    m.FinishReason().String(),
+		InterruptCause:  m.InterruptCause().String(),
 		CreatedAt:       m.CreatedAt(),
 		OptionalContent: m.OptionalContent(),
 	}
@@ -466,6 +497,13 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 			return entity.Message{}, fmt.Errorf("unknown finishReason %q", r.FinishReason)
 		}
 		m.SetFinishReason(fr)
+	}
+	if r.InterruptCause != "" {
+		ic, ok := enum.ParseInterruptCause(r.InterruptCause)
+		if !ok {
+			return entity.Message{}, fmt.Errorf("unknown interruptCause %q", r.InterruptCause)
+		}
+		m.SetInterruptCause(ic)
 	}
 	m.SetCreatedAt(r.CreatedAt)
 	for _, a := range r.Attachments {

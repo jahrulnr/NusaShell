@@ -253,3 +253,25 @@ func TestThreadOptOut(t *testing.T) {
 		t.Fatalf("index %q %v", idx, err)
 	}
 }
+
+// A harness line — the runtime's own nudge or resume prompt — is not the
+// owner's words: it never reaches the consolidation model, so no memory
+// can quote it back as something the owner said.
+func TestConsolidateSkipsHarnessLines(t *testing.T) {
+	app, _, _ := setup(t, nil)
+	model := &fakeModel{reply: "```json\n" + ops() + "\n```"}
+	app.UseGenerator(model.generate)
+	msgs := sealed(t)
+	nudge := msg(t, enum.RoleUser, "m_h", "Continue where you left off.")
+	nudge.SetUserType(enum.LLMUserTypeHarness)
+	msgs = append(msgs, nudge)
+	if _, err := app.Consolidate(context.Background(), "c_web", msgs); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(model.input, "left off") || strings.Contains(model.input, "m_h") {
+		t.Fatalf("harness line reached the consolidation model:\n%s", model.input)
+	}
+	if !strings.Contains(model.input, "[owner #m_1]") {
+		t.Fatalf("owner line missing from consolidation input:\n%s", model.input)
+	}
+}

@@ -1,0 +1,149 @@
+package service
+
+import "context"
+
+// Git runs the host's git for one repository. A repository is named by the
+// work-tree root git itself reports (never by a path's depth), and every
+// path an operation carries is relative to that root, spelled the way
+// `git status` reports it.
+type Git interface {
+	// Locate answers the repository that serves dir, or a *GitUnavailable
+	// explaining why the host's git cannot serve it.
+	Locate(ctx context.Context, dir string) (GitRepo, error)
+	// Status reads the repository's branch, its upstream position, and every
+	// changed path.
+	Status(ctx context.Context, root string) (GitStatus, error)
+	// Stage records paths' current working-tree state in the index.
+	Stage(ctx context.Context, root string, paths []string) error
+	// StageAll records every working-tree change in the index — modified,
+	// deleted, and untracked paths, honoring .gitignore.
+	StageAll(ctx context.Context, root string) error
+	// Unstage drops paths' index changes, keeping the working tree.
+	Unstage(ctx context.Context, root string, paths []string) error
+	// UnstageAll drops every index change, keeping the working tree.
+	UnstageAll(ctx context.Context, root string) error
+	// Restore discards a tracked path's working-tree change, leaving the
+	// index as it is.
+	Restore(ctx context.Context, root string, paths []string) error
+	// Delete removes untracked paths from the working tree — a file, or a
+	// directory and everything under it. It refuses a tracked path.
+	Delete(ctx context.Context, root string, paths []string) error
+	// Content reads one path at one revision, bounded to limit bytes.
+	Content(ctx context.Context, root, path string, rev GitRevision, limit int) (GitFile, error)
+	// Staged reads the index against HEAD as a unified diff, bounded to limit
+	// bytes; cut reports the diff was longer than the bound. A repository
+	// without a commit reads its whole index as additions.
+	Staged(ctx context.Context, root string, limit int) (string, bool, error)
+	// StagedStat counts each staged path's added and removed lines, or marks
+	// it Binary when git cannot count them.
+	StagedStat(ctx context.Context, root string) ([]GitStat, error)
+	// RecentCommits reads up to n earlier commit messages, newest first,
+	// skipping merges and the root commit. A repository without commits
+	// answers none.
+	RecentCommits(ctx context.Context, root string, n int) ([]GitCommitText, error)
+	Commit(ctx context.Context, root, message string) (GitCommit, error)
+	// Pull fast-forwards the current branch from its upstream. It never
+	// merges and never rebases.
+	Pull(ctx context.Context, root string) (string, error)
+	// Push sends the current branch to its configured upstream.
+	Push(ctx context.Context, root string) (string, error)
+}
+
+// GitRepo is the repository git reports for a folder.
+type GitRepo struct{ Root string }
+
+// GitStatus is one reading of a repository. Branch is empty when HEAD is
+// detached; Upstream, Ahead, and Behind are empty/zero without one.
+type GitStatus struct {
+	Root      string
+	Branch    string
+	Detached  bool
+	Upstream  string
+	Ahead     int
+	Behind    int
+	Changes   []GitChange
+	Truncated bool
+}
+
+// GitChange is one path the reading holds. Index and Worktree carry git's
+// own status letter for each side of the index — M, A, D, R, C, T — and ""
+// means unchanged. Untracked marks a path git does not track at all;
+// Conflict marks an unmerged one. Those two states leave both sides off, so
+// a conflicted path carries neither an Index nor a Worktree letter.
+type GitChange struct {
+	Path      string
+	Index     string
+	Worktree  string
+	Untracked bool
+	Conflict  bool
+}
+
+// GitRevision names a side of the index a Content read takes.
+type GitRevision string
+
+const (
+	GitHead     GitRevision = "head"
+	GitIndex    GitRevision = "index"
+	GitWorktree GitRevision = "worktree"
+)
+
+// GitFile is one path's content at one revision. Missing reports a revision
+// that does not hold the path, Binary content that is not text (Text is
+// then empty), Truncated content over the caller's limit.
+type GitFile struct {
+	Text      string
+	Binary    bool
+	Missing   bool
+	Truncated bool
+}
+
+// GitCommit is what a commit produced: the new commit's abbreviated hash and
+// its subject line.
+type GitCommit struct {
+	Hash    string
+	Subject string
+}
+
+// GitStat is one staged file's size of change: lines added and removed,
+// or Binary when git cannot count lines.
+type GitStat struct {
+	Path           string
+	Added, Deleted int
+	Binary         bool
+}
+
+// GitCommitText is one earlier commit's message.
+type GitCommitText struct{ Subject, Body string }
+
+// GitUnavailable is why the host's git cannot serve a directory. Reason is
+// machine-readable and one of the constants below; Detail is git's own words
+// when it has any.
+type GitUnavailable struct {
+	Reason string
+	Detail string
+}
+
+const (
+	GitMissingBinary = "git_missing"
+	GitMissingDir    = "missing"
+	GitNotRepo       = "not_a_repository"
+	GitFailed        = "error"
+)
+
+func (e *GitUnavailable) Error() string {
+	if e.Detail != "" {
+		return e.Detail
+	}
+	return e.Reason
+}
+
+// GitError is git's own refusal: the argv it ran, its exit code, and the
+// message it printed. Callers show Message; the application maps it onto an
+// answer the owner reads.
+type GitError struct {
+	Command string
+	Code    int
+	Message string
+}
+
+func (e *GitError) Error() string { return e.Message }

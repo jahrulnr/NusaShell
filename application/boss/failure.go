@@ -36,8 +36,9 @@ const (
 // in any room, or an automation whose runs do, is a routine event for
 // NusaBoss to diagnose — once per incident; a success closes it.
 const (
-	threadFailingAfter = 3
-	failureSamples     = 5
+	threadFailingAfter       = 3
+	failureSamples           = 5
+	internalFailureSampleTag = "[internal NusaShell error, not the provider]"
 )
 
 // Sources of the failure incidents.
@@ -45,6 +46,9 @@ const (
 	SourceNusaBoss   = "nusaboss"
 	SourceThreads    = "threads"
 	SourceAutomation = "automation"
+	// SourceHarness marks an incident the harness itself detected — a fact
+	// the finished-turn pipeline lost — rather than a runtime's failures.
+	SourceHarness = "harness"
 )
 
 // failureStreak is consecutive failures of one runtime or automation.
@@ -230,20 +234,36 @@ func (a *App) report(ctx context.Context, convID, messageID, text string, urgent
 
 // threadFinished watches the turns of every other room: one runtime failing
 // threadFailingAfter turns in a row is an incident NusaBoss is told about.
-func (a *App) threadFinished(ctx context.Context, convID string, origin valueobject.TurnOrigin, err error) {
+// The streak key and the sample come from the turn's fact — what its job
+// reported about the binding it ran — never a fresh read of the room's store
+// projection, which by seal time may already belong to a different turn. A
+// none-before-load fact is the one silent case: the room was never read, so
+// there is no binding to count; a factsLost one counts nothing either, but
+// its loss is loud — one harness incident naming the room and kind.
+func (a *App) threadFinished(convID, kind string, origin valueobject.TurnOrigin, err error, fact valueobject.TurnFact) {
+	if fact.FactsLost {
+		room := fact.Title
+		if room == "" {
+			room = convID
+		}
+		title := fmt.Sprintf("A finished %s turn's fact was lost in %s", kind, room)
+		body := fmt.Sprintf("A %s turn in %s (%s) finished but the fact its job published never reached the journal — the turn was already sealed or evicted. This is a NusaShell defect, not a provider failure: the turn counted nothing toward any streak, and the loss is logged and counted on the job side.",
+			kind, room, convID)
+		a.noteIncident(valueobject.NewSystemEvent("turn.fact.lost."+slug(convID), SourceHarness, enum.EventRoutine, title), body)
+		return
+	}
 	if err != nil && !reportable(err) {
 		return
 	}
-	info, ierr := a.rooms.Info(ctx, convID)
-	if ierr != nil {
+	if fact.Resolution == enum.TurnFactNoneBeforeLoad {
 		return
 	}
 	key, name := "", ""
 	switch {
-	case info.Kind() == enum.RuntimeAgent:
-		key, name = "runtime.failing.agent."+slug(info.AgentID), "agent "+info.AgentID
-	case info.ProviderID != "":
-		key, name = "runtime.failing.provider."+slug(info.ProviderID), "provider "+info.ProviderID
+	case fact.Runtime == enum.RuntimeAgent:
+		key, name = "runtime.failing.agent."+slug(fact.AgentID), "agent "+fact.AgentID
+	case fact.ProviderID != "":
+		key, name = "runtime.failing.provider."+slug(fact.ProviderID), "provider "+fact.ProviderID
 	default:
 		return
 	}
@@ -251,22 +271,46 @@ func (a *App) threadFinished(ctx context.Context, convID string, origin valueobj
 		a.streakEnded(key)
 		return
 	}
-	room := info.Title
+	room := fact.Title
 	if room == "" {
 		room = "Untitled thread"
 	}
-	kind := string(origin.Kind)
-	if kind == "" {
-		kind = "web"
+	originKind := string(origin.Kind)
+	if originKind == "" {
+		originKind = "web"
 	}
-	sample := fmt.Sprintf("%s (%s, %s): %s", room, convID, kind, firstLine(apperror.As(err).Error()))
-	if info.ModelID != "" && info.Kind() != enum.RuntimeAgent {
-		sample = "model " + info.ModelID + " in " + sample
+	appErr := apperror.As(err)
+	classTag := ""
+	switch {
+	case appErr.StatusCode() >= 500 && !appErr.IsUpstream():
+		classTag = " " + internalFailureSampleTag
+	case appErr.IsUpstream():
+		classTag = fmt.Sprintf(" [upstream %d]", appErr.StatusCode())
 	}
-	a.streakFailed(ctx, key, SourceThreads, sample, func(count int, samples []string) (string, string) {
+	// classTag stays the sample's tail: the diagnosis reads the internal
+	// marker by suffix, so nothing may be appended after it.
+	sample := fmt.Sprintf("%s (%s, %s): %s", room, convID, originKind, firstLine(appErr.Error()))
+	if fact.ModelID != "" && fact.Runtime != enum.RuntimeAgent {
+		sample = "model " + fact.ModelID + " in " + sample
+	}
+	if fact.Resolution == enum.TurnFactFallback && fact.FallbackModelID != "" {
+		sample += " (answered by fallback " + fact.FallbackModelID + ")"
+	}
+	if fact.BindingSource == enum.TurnBindingOverride {
+		sample += " (picked for this turn)"
+	}
+	sample += classTag
+	a.streakFailed(key, SourceThreads, sample, func(count int, samples []string) (string, string) {
 		title := fmt.Sprintf("Turns on %s failed %d times in a row", name, count)
-		body := fmt.Sprintf("Turns on %s failed %d times in a row across NusaShell threads, with no success in between. Latest:\n- %s\n\nFind out why — credentials, quota, the upstream, the binding — and tell the owner what to do. A success on %s closes this.",
-			name, count, strings.Join(samples, "\n- "), name)
+		diagnosis := "Find out why — credentials, quota, the upstream, the binding — and tell the owner what to do."
+		for _, sample := range samples {
+			if strings.HasSuffix(sample, internalFailureSampleTag) {
+				diagnosis = "Samples marked internal are NusaShell's own failure, not the provider's: read the panic and stack in `journalctl --user -u nusashell` by the conversation id, and report it as a NusaShell bug; credentials and quota are not the cause."
+				break
+			}
+		}
+		body := fmt.Sprintf("Turns on %s failed %d times in a row across NusaShell threads, with no success in between. Latest:\n- %s\n\n%s A success on %s closes this.",
+			name, count, strings.Join(samples, "\n- "), diagnosis, name)
 		return title, body
 	})
 }
@@ -283,7 +327,7 @@ func (a *App) AutomationRan(name string, status enum.RunStatus, note string) {
 		a.streakEnded(key)
 	case enum.RunFailed:
 		sample := a.now().Format("2006-01-02 15:04") + ": " + firstLine(note)
-		a.streakFailed(context.Background(), key, SourceAutomation, sample, func(count int, samples []string) (string, string) {
+		a.streakFailed(key, SourceAutomation, sample, func(count int, samples []string) (string, string) {
 			title := fmt.Sprintf("Automation %q failed %d runs in a row", name, count)
 			body := fmt.Sprintf("The automation %q failed %d runs in a row. Latest:\n- %s\n\nFind out why and tell the owner what to change. Its next successful run closes this.",
 				name, count, strings.Join(samples, "\n- "))
@@ -292,9 +336,10 @@ func (a *App) AutomationRan(name string, status enum.RunStatus, note string) {
 	}
 }
 
-// streakFailed counts one failure and, from the threshold on, emits the
-// incident; Emit coalesces the repeats, so NusaBoss hears it once.
-func (a *App) streakFailed(ctx context.Context, key, source, sample string, describe func(count int, samples []string) (title, body string)) {
+// streakFailed counts one failure and, from the threshold on, notes the
+// incident and queues its delivery — only news reaches the worker; the
+// incident's save and Deliver run there, never in the hook.
+func (a *App) streakFailed(key, source, sample string, describe func(count int, samples []string) (title, body string)) {
 	a.mu.Lock()
 	s := a.streaks[key]
 	if s == nil {
@@ -312,16 +357,20 @@ func (a *App) streakFailed(ctx context.Context, key, source, sample string, desc
 		return
 	}
 	title, body := describe(count, samples)
-	if _, err := a.Emit(ctx, valueobject.NewSystemEvent(key, source, enum.EventRoutine, title), body); err != nil {
-		a.log.Warn("a failing streak was not delivered to NusaBoss", "key", key, "error", err)
-	}
+	a.noteIncident(valueobject.NewSystemEvent(key, source, enum.EventRoutine, title), body)
 }
 
-// streakEnded resets a streak on a success and closes its incident — which a
-// restart may have kept without the count that opened it.
+// streakEnded resets a streak on a success and closes its incident in
+// memory — which a restart may have kept without the count that opened it.
+// The save is queued for the delivery worker like every other hook-side
+// write, so the finished-turn hook never waits on the store.
 func (a *App) streakEnded(key string) {
 	a.mu.Lock()
 	delete(a.streaks, key)
+	_, open := a.incidents[key]
+	delete(a.incidents, key)
 	a.mu.Unlock()
-	a.Resolve(key)
+	if open {
+		a.enqueueDeliver(deliverWork{resolve: key})
+	}
 }

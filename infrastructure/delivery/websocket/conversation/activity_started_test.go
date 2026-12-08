@@ -16,7 +16,7 @@ import (
 func TestActivityCarriesTheOpenedStartedAt(t *testing.T) {
 	h := newHub(t, stubSender{})
 	ws := dial(t, h)
-	handler, seal := h.Open("c_time", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open("c_time", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the turn")
 	}

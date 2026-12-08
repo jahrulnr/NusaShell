@@ -32,9 +32,11 @@ upgrade — it does not define frames.
   `conversation.activity` when a room gains or loses a live turn, so a
   second tab discovers the activity (a new room, an attachable turn, a
   settled room) without re-opening it; and `conversation.queued`
-  (`{conversationId, waiting}`) whenever a room's queue depth changes —
-  a message accepted from another thread, or the queue draining back to
-  zero. `waiting` is the worker's queue depth read when the frame is
+  (`{conversationId, waiting, inputs?}`) whenever a room's queue depth
+  or durable input queue changes — a message accepted from another
+  thread, the queue draining back to zero, or an input accepted, held,
+  resumed, recalled, or persisted. `waiting` is the worker's queue
+  depth read when the frame is
   emitted, never a counter kept beside it, and the frame belongs to no
   turn: it carries no `seq` and never appears in a `turn.watch` replay,
   so it is a nudge, not the record: a tab that missed it reads the
@@ -214,8 +216,18 @@ Common envelope fields:
 - A syntactically valid command is **accepted**: the server allocates a
   `turnId`, emits `turn.opened`, and schedules an asynchronous
   submission. From that point the turn always ends with exactly one
-  terminal `turn.completed` or `turn.failed` — including submission-time
-  failures such as a full room queue (`429`) or a deleted room (`410`).
+  terminal — `turn.completed`, `turn.failed`, or `turn.queued` (a send
+  whose durable acceptance stayed queued instead of running) —
+  including submission-time failures such as a full room queue (`429`)
+  or a deleted room (`410`).
+- The message's acceptance is **durable** (ADR-0006): before the turn
+  runs, the input commits to the room's stored queue, and the committed
+  user line carries `inputId` — the acceptance's dedupe identity,
+  visible in message history. A server that stops first does not lose
+  it: the record drains in FIFO order once the room is idle, and an
+  input that waits twelve hours turns `held`, blocking the queue head
+  until the owner resumes or recalls it (`GET`/`POST
+  /api/conversations/{id}/inputs…` — contract.md).
 
 ### `turn.edit` — rewrite a user message and regenerate
 
@@ -361,7 +373,12 @@ Common envelope fields:
 - A journaled `turn.steer_ack` records acceptance for watchers —
   **accepted is never consumed**. The issuing socket also gets an
   answer: the sequenced frame when it is subscribed, an unsequenced
-  command reply when it is not, so acceptance is never silent. The
+  command reply when it is not, so acceptance is never silent. Like
+  `turn.send`, the acceptance is **durable** (ADR-0006): it commits to
+  the room's stored queue before the ack leaves, so a restart never
+  loses it — the record drains FIFO once the room is idle and settles
+  `persisted` when its line commits. Recall stays valid only before
+  claim; after it the REST recall answers already-consumed. The
   input is consumed only when the turn folds it at an inference safe
   point and persists it as an ordinary user message (surfacing as a
   `turn.steer` stream chunk). In an agent room the agent's own loop has
@@ -693,9 +710,25 @@ reproduces it.
   queue when the frame is emitted. It rises as messages are accepted and
   returns to `0` when the queue drains; it is never a counter kept beside the
   queue, so a stale count cannot outlive the queue it describes.
+- `inputs` — the durable acceptance queue's own projection, present when
+  the server wires the store (ADR-0006): `{ "waiting": n, "held": {...} }`
+  where `waiting` counts open `waiting` records and `held` is the first
+  held record blocking strict FIFO — the same shape `GET
+  /api/conversations/{id}/inputs` lists and the room projection's
+  `inputs` field carries, including `holdReason` (`aged` | `failed`).
+  It is emitted on every durable-queue transition — accept, claim and
+  persist, hold, resume, recall, purge — so a tab renders the server's
+  list, never a queue of its own.
 - A queued message is an **acceptance, not a promise**: nothing here says when
-  its turn runs, and a server that stops first loses it. The sender's tool
-  reply says the same.
+  its turn runs — but it is a *durable* one (ADR-0006): the record survives
+  a restart and drains in FIFO order once the room is idle. A turn that
+  ends failed or owner-stopped holds the room's waiting inputs with
+  reason `failed`; an owner send releases those holds in sequence and
+  queues behind them, while `aged` holds wait for an explicit resume or
+  cancel — and a new input never overtakes an older waiting or held one.
+  `waiting` counts the room's worker queue; the durable queue's own state
+  rides room projections as `inputs` and lists at `GET
+  /api/conversations/{id}/inputs`. The sender's tool reply says the same.
 
 ### Plan usage
 
@@ -1018,8 +1051,12 @@ visit (`mode: "url"`). The owner answers over HTTP with
 `POST /api/conversations/{id}/elicitations/{elicitationId}`
 `{"action": "accept" | "decline" | "cancel", "content": {…}}`.
 `turn.elicitation_resolved` closes it with the `action`, or `""` when the
-turn ended first. What the owner entered is never stored; the room's
-history keeps the request and its outcome.
+turn ended first, and `by`: who resolved it — `owner`, `lead` when a fusion
+lead answered its sidekick's question with `sidekick_answer`, or the machine
+resolution `expired` / `unanswered`. What the owner entered is never stored;
+the room's history keeps the request and its outcome, with the same source
+as `resolvedBy` on the recorded `elicitation` part. A replayed live
+`elicitation` part carries `by` once it is resolved.
 
 ```json
 {
@@ -1094,7 +1131,35 @@ composer footer and is not part of the transcript; an agent that sends no
 
 ### Terminal frames
 
-Exactly one per turn, always the last frame.
+Exactly one per turn, always the last frame — `turn.completed`,
+`turn.failed`, or `turn.queued`.
+
+`turn.queued` — a `turn.send` whose durable acceptance stayed in the
+queue instead of running a turn (ADR-0006 §5 as amended): the input was
+accepted behind older waiting or held records, or its record was held
+or recalled before its job could claim it. No turn ran and nothing
+failed — the input delivers later through the drain as its own
+server-initiated turn, announced by `conversation.activity` like any
+room job. The terminal carries `queued: true` and `inputId` — the
+acceptance's dedupe identity, also listed at
+`GET /api/conversations/{id}/inputs` — plus `userMessagePersisted:
+false` and `resyncRequired: true`.
+
+```json
+{
+  "type": "turn.queued",
+  "requestId": "req-01",
+  "conversationId": "c_k4j9xm2p8q1vz7w0t6nb5r3yhd",
+  "turnId": "t_3kd9xm2p8q1vz7w0t6nb5r4yhf",
+  "seq": 1,
+  "payload": {
+    "queued": true,
+    "inputId": "in_9f2kq7mz",
+    "userMessagePersisted": false,
+    "resyncRequired": true
+  }
+}
+```
 
 `turn.completed` — emitted **only** after the application call returned
 success and all persistence for the turn finalized. A `turn.step_finished`
@@ -1185,6 +1250,12 @@ allocation gets `error`, not this frame — there is no turn to fail.)
   is the saved-or-not flag; no other field. On edit and resume turns
   it is absent, never claimed. No `turn.failed` means no receipt; the
   client does not say the line was saved.
+- `afterText` — present and `true` only when the failed turn had already
+  written assistant text before it died: the partial answer stays in
+  history and is incomplete, so the failure surface says so rather than
+  offering an empty retry. Absent on every other terminal — a turn that
+  failed before answering, an interrupted (408) turn, and a shutdown
+  casualty never carry it.
 - `agentClass`, `retry`, `retryAt`, `agentMessage` — on an agent
   failure that holds the room, the same four fields as the list and
   detail rows (Agent honesty). Omitted when no hold applies.

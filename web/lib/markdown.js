@@ -12,6 +12,7 @@ import { renderImage, localTarget, baseName } from './mdlinks.js';
 import { CHROME_ATTRS, CHROME_CLASSES, NONCE_ATTR, newNonce, stripForeignChrome, diagramParts } from './mdchrome.js';
 import { fileURL } from './api.js';
 import { mentionThread } from './mentions.js';
+import { linkTickets } from './tickets.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const DIAGRAM_LANGS = new Set(['mermaid', 'mmd']);
@@ -131,6 +132,9 @@ let fileHref = globalFileHref;
 // linked after its reference highlights, so renderUserInto leaves this null while
 // its blocks build.
 let mentionHref = null;
+// The ticket index of the render in progress (lib/tickets.js) — same per-pass
+// slot as mentionHref, null while a pass runs without one.
+let ticketIdx = null;
 
 // A link to a local file (lib/mdlinks.js localTarget) opens the file
 // preview; its href serves the file for a middle click. The path is read
@@ -311,8 +315,10 @@ function decorate(wrap, reuse) {
     }
   }
   // A finished block is where a mention in its prose becomes a link to the
-  // thread it names; the pass runs last, after the embeds and the highlight.
+  // thread it names, and a "#N" becomes a link to the ticket it names; the
+  // passes run last, after the embeds and the highlight.
   if (mentionHref) mentionThread(wrap, mentionHref);
+  if (ticketIdx) linkTickets(wrap, ticketIdx);
 }
 
 function dispose(node) {
@@ -352,16 +358,17 @@ const fileHrefFor = (conversationId) => (conversationId ? (path) => fileURL(conv
 // their raw text is unchanged; the trailing block re-renders while streaming.
 // conversationId names the thread whose workspace local paths resolve in;
 // mention is the index that links "@label" to the thread it names.
-export function renderInto(root, source, { conversationId = '', mention = null } = {}) {
+export function renderInto(root, source, { conversationId = '', mention = null, ticket = null } = {}) {
   let tokens;
   nonce = newNonce();
   fileHref = fileHrefFor(conversationId);
   mentionHref = mention?.href ?? null;
+  ticketIdx = ticket;
   const { src, notes } = extractFootnotes(cleanFences(source));
   footnotes = notes;
-  // Blocks re-render when the footnote set or the mention index changes, since
-  // references in them resolve against it.
-  const sig = conversationId + '\u0003' + (mention?.key ?? '') + '\u0003'
+  // Blocks re-render when the footnote set, the mention index, or the ticket
+  // index changes, since references in them resolve against it.
+  const sig = conversationId + '\u0003' + (mention?.key ?? '') + '\u0003' + (ticket?.key ?? '') + '\u0003'
     + [...notes].map(([id, v]) => id + '\u0001' + v.n + '\u0001' + v.text).join('\u0002');
   try { tokens = marked.lexer(src); } catch { tokens = [{ type: 'paragraph', raw: src, text: src, tokens: [{ type: 'text', raw: src, text: src }] }]; }
   const blocks = tokens.filter((t) => t.type !== 'space');
@@ -373,10 +380,11 @@ export function renderInto(root, source, { conversationId = '', mention = null }
 // newlines break, a typed "[^id]:" or ```mermaid fence stays literal,
 // and reference selections ride the parse as sentinels so the same
 // sanitized block cache can reconcile them before they become spans.
-export function renderUserInto(root, source, refs, { conversationId = '', mention = null } = {}) {
+export function renderUserInto(root, source, refs, { conversationId = '', mention = null, ticket = null } = {}) {
   nonce = newNonce();
   fileHref = fileHrefFor(conversationId);
   mentionHref = null;
+  ticketIdx = null;
   const src = cleanFences(withRefSentinels(source, refs));
   const { tokens, fallback } = lexUser(src);
   // A message that fell back to plain text carries a marker, so the failure is visible in the DOM.
@@ -385,11 +393,12 @@ export function renderUserInto(root, source, refs, { conversationId = '', mentio
   // The profile is built for this pass: its chrome must carry this pass's
   // nonce, the one renderBlock strips against.
   const profile = userMarked(nonce);
-  reconcile(root, blocks, conversationId + '\u0003' + (mention?.key ?? ''), (t) => renderBlock(t, tokens.links, profile));
+  reconcile(root, blocks, conversationId + '\u0003' + (mention?.key ?? '') + '\u0003' + (ticket?.key ?? ''), (t) => renderBlock(t, tokens.links, profile));
   applyRefHighlights(root, refs);
   // Typed "@label" links after the reference highlights, so a selection that
-  // already names a thread keeps its own chip.
+  // already names a thread keeps its own chip. "#N" links run beside them.
   if (mention) mentionThread(root, mention.href);
+  if (ticket) linkTickets(root, ticket);
 }
 
 function renderFootnotes(notes, links) {

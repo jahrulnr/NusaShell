@@ -129,7 +129,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	if err := d.startOutcome(ctx, conv); err != nil {
 		return err
 	}
-	defer func() { d.settleOutcome(ctx, conv, err) }()
+	defer func() { d.settleOutcome(ctx, convID, conv, err) }()
 	for step := 0; step < ccfg.MaxTurnStep; step++ {
 		if err := ctx.Err(); err != nil {
 			return apperror.New(408, "turn canceled", err)
@@ -159,7 +159,24 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		// also returned an error — while claimed-but-uncommitted entries
 		// stay claimed so a terminal snapshot reports them unconsumed.
 		if steers != nil {
+			var steerClaim string
+			if d.Inputs != nil {
+				id, err := valueobject.NewID("cl", "")
+				if err != nil {
+					return err
+				}
+				steerClaim = id.String()
+			}
 			for _, input := range steers.claim() {
+				// ADR-0006: the durable acceptance is claimed with the
+				// mailbox entry. A record already recalled or consumed
+				// stays undelivered — its receipt remains claimed, an
+				// honest "unconsumed".
+				if input.input.InputID != "" && d.Inputs != nil {
+					if _, err := d.Inputs.Claim(ctx, input.input.InputID, steerClaim, time.Now()); err != nil {
+						continue
+					}
+				}
 				if input.record != nil {
 					// The room wrote this line when it accepted the prompt. The
 					// turn appends it to its own view — so the model reads it on
@@ -170,6 +187,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 					}
 					if input.receipt != nil {
 						input.receipt.markPersisted()
+					}
+					if input.input.InputID != "" && d.Inputs != nil {
+						// The acceptance's line was committed when the room
+						// accepted it — the claim completes here.
+						_ = d.Inputs.MarkPersisted(ctx, input.input.InputID, time.Now())
 					}
 					if onEvent != nil {
 						onEvent(event.NewSteerRecordEvent(*input.record))
@@ -190,6 +212,9 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				committed, err := d.Convs.AppendMessage(ctx, convID, user)
 				if input.receipt != nil && committed {
 					input.receipt.markPersisted()
+				}
+				if committed && input.input.InputID != "" && d.Inputs != nil {
+					_ = d.Inputs.MarkPersisted(ctx, input.input.InputID, time.Now())
 				}
 				if err != nil {
 					return err
@@ -427,9 +452,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 					return perr
 				}
 				if ok {
+					cause := interruptCause(ctx, err)
 					partial.SetAuthor(author)
+					partial.SetInterruptCause(cause)
 					conv.Append(partial)
-					conv.SetTerminal("interrupted")
+					conv.Interrupt(valueobject.TurnInterruption{Cause: cause, At: time.Now()})
 					if _, perr := d.Convs.AppendMessage(ctx, convID, partial); perr != nil {
 						return perr
 					}
@@ -450,14 +477,16 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				// as an interrupted message before the turn reports the cancel,
 				// sealed with the cause that cut it. A restart that erased the
 				// partial would make the owner's last screen a lie.
+				cause := interruptCause(ctx, err)
 				if partial, ok, perr := interruptedReply(parts); perr != nil {
 					return perr
 				} else if ok {
 					partial.SetAuthor(author)
+					partial.SetInterruptCause(cause)
 					if perr := stampInterrupted(ctx, &partial); perr != nil {
 						return perr
 					}
-					conv.SetTerminal("interrupted")
+					conv.Interrupt(valueobject.TurnInterruption{Cause: cause, At: time.Now()})
 					if _, perr := d.Convs.AppendMessage(context.WithoutCancel(ctx), convID, partial); perr != nil {
 						return perr
 					}
@@ -465,7 +494,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 						return perr
 					}
 				} else {
-					conv.SetTerminal("interrupted")
+					conv.Interrupt(valueobject.TurnInterruption{Cause: cause, At: time.Now()})
 					_ = d.Convs.Save(context.WithoutCancel(ctx), conv)
 				}
 				return apperror.New(408, "turn canceled", ctx.Err())
@@ -488,10 +517,12 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		}
 		persistCtx := ctx
 		if canceled || ctx.Err() != nil {
+			cause := interruptCause(ctx, err)
 			if err := stampInterrupted(ctx, conv.Last()); err != nil {
 				return err
 			}
-			conv.SetTerminal("interrupted")
+			conv.Last().SetInterruptCause(cause)
+			conv.Interrupt(valueobject.TurnInterruption{Cause: cause, At: time.Now()})
 			// The partial reply and interrupted markers are history, not
 			// speculative work — they must commit even though the turn
 			// ctx just died; a ctx-honoring store would drop them.
@@ -579,17 +610,62 @@ func (d Deps) startOutcome(ctx context.Context, conv *aggregate.Conversation) er
 
 // settleOutcome gives a turn that returned an error without recording an
 // outcome one: interrupted for a stop, a restart, or a caller that left,
-// failed for anything else. A turn that recorded its own keeps it.
-func (d Deps) settleOutcome(ctx context.Context, conv *aggregate.Conversation, err error) {
-	if err == nil || conv.Terminal() != "running" {
+// failed for anything else. A turn that recorded its own keeps it. Either
+// way the room's durable inputs hear the verdict before the job returns to
+// its worker — a failed or owner-stopped turn holds them (ADR-0006 §5 as
+// amended), so the next queued send never fires into a room the owner is
+// still watching.
+func (d Deps) settleOutcome(ctx context.Context, convID string, conv *aggregate.Conversation, err error) {
+	if err != nil && conv.Terminal() == "running" {
+		if interruptedTurn(err) || ctx.Err() != nil {
+			conv.Interrupt(valueobject.TurnInterruption{Cause: interruptCause(ctx, err), At: time.Now()})
+		} else {
+			failConversation(conv, err)
+		}
+		_ = d.Convs.SaveOutcome(context.WithoutCancel(ctx), conv)
+	}
+	d.holdInputsForOutcome(ctx, convID, conv)
+}
+
+// holdInputsForOutcome holds the room generation's waiting inputs when the
+// turn's settled outcome is failed or interrupted by the owner — never on
+// restart, transient, or caller-gone interruptions, which ADR-0005's
+// continuation owns. A storage failure only logs: the turn's own outcome
+// is already honest, and the next idle's hold evaluation still applies.
+func (d Deps) holdInputsForOutcome(ctx context.Context, convID string, conv *aggregate.Conversation) {
+	if d.Inputs == nil || d.Convs == nil {
 		return
 	}
-	if interruptedTurn(err) || ctx.Err() != nil {
-		conv.SetTerminal("interrupted")
-	} else {
-		failConversation(conv, err)
+	hold := false
+	if _, ok := conv.Failure(); ok {
+		hold = true
 	}
-	_ = d.Convs.SaveOutcome(context.WithoutCancel(ctx), conv)
+	if i, ok := conv.Interruption(); ok && i.Cause == enum.InterruptCauseUser {
+		hold = true
+	}
+	if !hold {
+		return
+	}
+	// The turn's ctx may already be dead — an owner stop canceled it —
+	// and the hold is housekeeping that must still land.
+	ctx = context.WithoutCancel(ctx)
+	generation, err := d.Convs.RoomGeneration(ctx, convID)
+	if err != nil {
+		if d.Log != nil {
+			d.Log.Warn("input hold skipped: no room generation", "conversation", convID, "error", err)
+		}
+		return
+	}
+	held, err := d.Inputs.HoldRoom(ctx, convID, generation, enum.InputHoldReasonFailed, time.Now())
+	if err != nil {
+		if d.Log != nil {
+			d.Log.Warn("input hold failed", "conversation", convID, "error", err)
+		}
+		return
+	}
+	if held > 0 && d.InputQueueChanged != nil {
+		d.InputQueueChanged(convID)
+	}
 }
 
 // failConversation stores a failed turn outcome beside its terminal word.
@@ -597,7 +673,7 @@ func (d Deps) settleOutcome(ctx context.Context, conv *aggregate.Conversation, e
 // turn could not answer, so a resume replays the honest boundary.
 func failConversation(conv *aggregate.Conversation, err error) {
 	ae := apperror.As(err)
-	conv.Fail(valueobject.TurnFailure{Status: ae.StatusCode(), Code: ae.Code(), Message: ae.Error(), At: time.Now()})
+	conv.Fail(valueobject.TurnFailure{Status: ae.StatusCode(), Code: ae.Code(), Message: ae.Error(), At: time.Now(), AfterText: conv.AnsweredSinceInput()})
 }
 
 // finishPending runs origin calls that still have no output and patches
@@ -606,7 +682,9 @@ func failConversation(conv *aggregate.Conversation, err error) {
 func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, model entity.Model, last *entity.Message, onEvent event.TurnEventHandler, hitMediaLimit bool) (bool, error) {
 	for _, call := range pendingCalls(*last) {
 		if err := ctx.Err(); err != nil {
-			conv.SetTerminal("interrupted")
+			cause := interruptCause(ctx, err)
+			last.SetInterruptCause(cause)
+			conv.Interrupt(valueobject.TurnInterruption{Cause: cause, At: time.Now()})
 			_ = d.Convs.Save(context.WithoutCancel(ctx), conv)
 			if err := d.persistInterrupted(ctx, convID, last); err != nil {
 				return hitMediaLimit, err
@@ -769,7 +847,9 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 		}()
 		if err != nil {
 			if ctx.Err() != nil {
-				conv.SetTerminal("interrupted")
+				cause := interruptCause(ctx, err)
+				last.SetInterruptCause(cause)
+				conv.Interrupt(valueobject.TurnInterruption{Cause: cause, At: time.Now()})
 				_ = d.Convs.Save(context.WithoutCancel(ctx), conv)
 				if stampErr := d.persistInterrupted(ctx, convID, last); stampErr != nil {
 					return hitMediaLimit, stampErr
@@ -784,7 +864,9 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 		// already written it above; the turn still ends canceled — with the
 		// captured output in history instead of a marker over it.
 		if ctx.Err() != nil {
-			conv.SetTerminal("interrupted")
+			cause := interruptCause(ctx, nil)
+			last.SetInterruptCause(cause)
+			conv.Interrupt(valueobject.TurnInterruption{Cause: cause, At: time.Now()})
 			_ = d.Convs.Save(context.WithoutCancel(ctx), conv)
 			if err := d.persistInterrupted(ctx, convID, last); err != nil {
 				return hitMediaLimit, err
@@ -831,6 +913,38 @@ func (d Deps) resolveProvider(ctx context.Context, convID string, conv *aggregat
 		return nil, model, nil, apperror.New(500, "no adapter for wire style", fmt.Errorf("style %s unregistered", style))
 	}
 	return prov, m, svc, nil
+}
+
+// interruptCause classifies why a turn was cut, for the room's stored
+// interruption record and the partial reply's marker. The context's cause
+// names a deliberate stop — a restart, the owner's Stop — while a live
+// context that still failed means the stream itself broke. Every seal site
+// that records "interrupted" goes through here so the persisted cause and
+// the message marker can never disagree.
+func interruptCause(ctx context.Context, err error) enum.InterruptCause {
+	cause := context.Cause(ctx)
+	if cause == nil {
+		cause = err
+	}
+	switch {
+	case errors.Is(cause, dservice.ErrServerRestarted):
+		return enum.InterruptCauseRestart
+	case errors.Is(cause, dservice.ErrInterruptedByUser):
+		return enum.InterruptCauseUser
+	case errors.Is(cause, context.Canceled), errors.Is(cause, context.DeadlineExceeded):
+		return enum.InterruptCauseCallerGone
+	case ctx.Err() != nil:
+		// Canceled with an unnamed cause — an agent's abort lands here
+		// too. Caller-gone is the honest bucket: nobody's verdict cut it,
+		// and it must never read as worth an automatic resume.
+		return enum.InterruptCauseCallerGone
+	case err != nil:
+		// The context lived but the call failed — a transport or upstream
+		// error cut the stream.
+		return enum.InterruptCauseTransient
+	default:
+		return enum.InterruptCauseCallerGone
+	}
 }
 
 // stampInterrupted marks origin calls that never received a result, and a

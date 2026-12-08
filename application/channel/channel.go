@@ -705,7 +705,7 @@ func (a *App) Unlink(ctx context.Context, convID, key string) error {
 // from a chat (the web) to the room's linked chats, when the room mirrors.
 // Edit and resume turns regenerate replies, not new answers — they are
 // not mirrored.
-func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, external bool, err error) {
+func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact) {
 	if external {
 		return
 	}
@@ -722,7 +722,7 @@ func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, e
 	// not in a turn-origin filter.
 	// An event turn is the resident assistant's: it delivers its own report
 	// to its chats, with its own retry, and keeps a quiet heartbeat silent.
-	if origin.Kind == enum.TurnOriginCompletion || origin.Kind == enum.TurnOriginEvent {
+	if origin.Kind == enum.TurnOriginCompletion || origin.Kind == enum.TurnOriginEvent || origin.Kind == enum.TurnOriginContinue {
 		return
 	}
 	info, ierr := a.rooms.Info(ctx, convID)

@@ -327,3 +327,42 @@ func TestElicitationLiveAnswerAfterResolve404(t *testing.T) {
 	}
 	t.Logf("late answer refused with %v", err)
 }
+
+// A fusion lead's answer to its sidekick's question runs the real agent turn
+// end to end: the agent gets the content, and the transcript and the resolved
+// event both name the lead — never the owner (#28).
+func TestElicitationLiveLeadAnswerIsRecordedAsTheLeads(t *testing.T) {
+	d, conv, broker := liveElicitDeps(t, 15*time.Minute)
+	asked := make(chan valueobject.Elicitation, 1)
+	var by []string
+	emit := func(ev event.TurnEvent) {
+		switch ev.Kind() {
+		case enum.TurnEventElicitation:
+			asked <- ev.Elicitation()
+		case enum.TurnEventElicitationResolved:
+			by = append(by, ev.ResolvedBy())
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- d.runAgentTurn(t.Context(), conv.ID(), conv, nil, livePrompt(t, "elicit-demo"), emit, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}, "")
+	}()
+	e := <-asked
+	if err := broker.Answer(conv.ID(), e.ID(), valueobject.ElicitationAnswer{Action: "accept", Content: []byte(`{"environment":"staging","replicas":2}`), ResolvedBy: "lead"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if reply := conv.Last().Content(); !strings.Contains(reply, `"environment":"staging"`) {
+		t.Fatalf("the lead's answer did not reach the agent: %s", reply)
+	}
+	part := elicitPart(t, conv)
+	t.Logf("transcript part: %s", part)
+	if !strings.Contains(part, `"action":"accept"`) || !strings.Contains(part, `"resolvedBy":"lead"`) {
+		t.Fatalf("part = %s, want accept/lead", part)
+	}
+	if len(by) != 1 || by[0] != "lead" {
+		t.Fatalf("resolved by = %v, want [lead]", by)
+	}
+}

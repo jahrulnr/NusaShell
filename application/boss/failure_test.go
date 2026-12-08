@@ -27,7 +27,8 @@ func failWith(t *testing.T, r *rig, ev valueobject.SystemEvent, err error) strin
 	line.SetUserType(enum.LLMUserTypeEvent)
 	line.SetEvent(ev)
 	conv.Append(line)
-	r.app.TurnFinished(conv.ID(), "send", valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: ev.Source}, true, err)
+	r.app.TurnFinished(conv.ID(), "send", valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: ev.Source}, true, err, eventFact(line, nil))
+	r.deliver()
 	r.worker()
 	return line.ID()
 }
@@ -141,7 +142,10 @@ func TestTurnRefusedBeforeItOpenedIsReported(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		r.worker()
-		if len(r.alerts.reports) == 1 {
+		r.alerts.mu.Lock()
+		n := len(r.alerts.reports)
+		r.alerts.mu.Unlock()
+		if n == 1 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -169,18 +173,49 @@ func otherRoom(t *testing.T, r *rig) string {
 	return c.ID()
 }
 
+// providerFact is the finished-turn fact a turn on otherRoom's binding
+// publishes: resolved on provider p, model m — what the job reports, so the
+// listener never reads the store for it.
+func providerFact() valueobject.TurnFact {
+	return valueobject.TurnFact{Resolution: enum.TurnFactResolved, Runtime: enum.RuntimeHarness, ProviderID: "p", ModelID: "m"}
+}
+
+// agentFact is the same for a room bound to agent id.
+func agentFact(id string) valueobject.TurnFact {
+	return valueobject.TurnFact{Resolution: enum.TurnFactResolved, Runtime: enum.RuntimeAgent, AgentID: id}
+}
+
+// eventFact is the finished-turn fact an event turn's job publishes: the
+// event line it answered and, when the turn replied, that reply — so the
+// delivery worker reports this turn's own outcome rather than scanning the
+// room's tail at delivery time. reply may be nil for a turn that failed
+// before answering.
+func eventFact(line entity.Message, reply *entity.Message) valueobject.TurnFact {
+	fact := valueobject.TurnFact{Resolution: enum.TurnFactResolved, Runtime: enum.RuntimeAgent, EventLineID: line.ID()}
+	if ev := line.Event(); ev.Set() {
+		fact.EventName = ev.Source
+		fact.EventSeverity = ev.Severity.String()
+	}
+	if reply != nil {
+		fact.ReplyID = reply.ID()
+		fact.ReplyText = reply.Content()
+	}
+	return fact
+}
+
 func TestRuntimeFailingInOtherThreadsReachesNusaBoss(t *testing.T) {
 	r := newRig(t)
 	room := otherRoom(t, r)
 	auto := valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "nightly"}
 	for i := 1; i < threadFailingAfter; i++ {
-		r.app.TurnFinished(room, "send", auto, true, apperror.New(401, "invalid api key", nil))
+		r.app.TurnFinished(room, "send", auto, true, apperror.New(401, "invalid api key", nil), providerFact())
 	}
-	r.app.TurnFinished(room, "send", auto, true, apperror.New(408, "stopped", nil))
+	r.app.TurnFinished(room, "send", auto, true, apperror.New(408, "stopped", nil), providerFact())
 	if len(r.runner.runs) != 0 || incident(r, "runtime.failing.provider.p") != nil {
 		t.Fatal("NusaBoss was told before the streak reached its threshold")
 	}
-	r.app.TurnFinished(room, "send", auto, true, apperror.New(401, "invalid api key", nil))
+	r.app.TurnFinished(room, "send", auto, true, apperror.New(401, "invalid api key", nil), providerFact())
+	r.deliver()
 	select {
 	case opts := <-r.runner.runs:
 		ev := opts.AcceptedRecord.Event()
@@ -194,13 +229,70 @@ func TestRuntimeFailingInOtherThreadsReachesNusaBoss(t *testing.T) {
 		t.Fatal("a runtime failing in a row never reached NusaBoss")
 	}
 	// Repeats coalesce into the open incident.
-	r.app.TurnFinished(room, "send", auto, true, apperror.New(401, "invalid api key", nil))
+	r.app.TurnFinished(room, "send", auto, true, apperror.New(401, "invalid api key", nil), providerFact())
+	r.deliver()
 	if len(r.runner.runs) != 0 {
 		t.Fatal("a repeat started another turn")
 	}
-	r.app.TurnFinished(room, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, nil)
+	r.app.TurnFinished(room, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, nil, providerFact())
 	if incident(r, "runtime.failing.provider.p") != nil {
 		t.Fatal("a success left the runtime incident open")
+	}
+}
+
+func TestRuntimeFailureSampleNamesInternalErrorAndRedirectsDiagnosis(t *testing.T) {
+	r := newRig(t)
+	room := otherRoom(t, r)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
+	for range threadFailingAfter - 1 {
+		r.app.TurnFinished(room, "send", origin, true, apperror.FromStatus(502, "provider bad gateway", errors.New("EOF")), providerFact())
+	}
+	r.app.TurnFinished(room, "send", origin, true, apperror.New(500, "internal broken", errors.New("panic: boom")), providerFact())
+	r.deliver()
+	select {
+	case opts := <-r.runner.runs:
+		body := opts.AcceptedRecord.Content()
+		for _, want := range []string{
+			"[internal NusaShell error, not the provider]",
+			"[upstream 502]",
+			"Samples marked internal are NusaShell's own failure, not the provider's",
+			"read the panic and stack in `journalctl --user -u nusashell` by the conversation id",
+			"credentials and quota are not the cause",
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("incident body lacks %q:\n%s", want, body)
+			}
+		}
+		if strings.Contains(body, "Find out why — credentials, quota, the upstream, the binding —") {
+			t.Fatalf("internal incident kept the provider-diagnosis instruction:\n%s", body)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a runtime failing in a row never reached NusaBoss")
+	}
+}
+
+func TestRuntimeFailureSampleNamesUpstreamStatus(t *testing.T) {
+	r := newRig(t)
+	room := otherRoom(t, r)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
+	for range threadFailingAfter {
+		r.app.TurnFinished(room, "send", origin, true, apperror.FromStatus(502, "provider bad gateway", errors.New("EOF")), providerFact())
+	}
+	r.deliver()
+	select {
+	case opts := <-r.runner.runs:
+		body := opts.AcceptedRecord.Content()
+		if !strings.Contains(body, "[upstream 502]") {
+			t.Fatalf("incident body lacks the upstream class:\n%s", body)
+		}
+		if !strings.Contains(body, "Find out why — credentials, quota, the upstream, the binding —") {
+			t.Fatalf("upstream incident lost the provider-diagnosis instruction:\n%s", body)
+		}
+		if strings.Contains(body, internalFailureSampleTag) || strings.Contains(body, "Samples marked internal") {
+			t.Fatalf("upstream incident was misclassified as internal:\n%s", body)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a runtime failing in a row never reached NusaBoss")
 	}
 }
 
@@ -218,9 +310,10 @@ func TestRuntimeFailingKindSelectsAgentOrProviderIncident(t *testing.T) {
 	r.rooms.convs[agentConv.ID()] = agentConv
 	r.rooms.mu.Unlock()
 	for range threadFailingAfter {
-		r.app.TurnFinished(providerRoom, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, apperror.New(401, "invalid api key", nil))
-		r.app.TurnFinished(agentConv.ID(), "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, apperror.New(401, "invalid api key", nil))
+		r.app.TurnFinished(providerRoom, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, apperror.New(401, "invalid api key", nil), providerFact())
+		r.app.TurnFinished(agentConv.ID(), "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, apperror.New(401, "invalid api key", nil), agentFact("claude"))
 	}
+	r.deliver()
 	seen := map[string]bool{}
 	for range 2 {
 		select {
@@ -240,6 +333,7 @@ func TestAutomationFailingInARowReachesNusaBoss(t *testing.T) {
 	for range threadFailingAfter {
 		r.app.AutomationRan("Nightly report", enum.RunFailed, "the thread's provider is gone")
 	}
+	r.deliver()
 	select {
 	case opts := <-r.runner.runs:
 		if ev := opts.AcceptedRecord.Event(); ev.Key != "automation.failing.nightly_report" {
@@ -263,14 +357,14 @@ func TestStreakOnTheHubReadsTurnsInSealOrder(t *testing.T) {
 	room := otherRoom(t, r)
 	var calls atomic.Int32
 	release := make(chan struct{})
-	r.rooms.onInfo = func(id string) {
-		if id == room && calls.Add(1) == 1 {
-			<-release
-		}
-	}
 	hub := wsconversation.NewHub(t.Context(), nil)
 	t.Cleanup(hub.Shutdown)
-	hub.OnFinishedInOrder(r.app.TurnFinished)
+	hub.OnFinishedInOrder(func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact) {
+		if calls.Add(1) == 1 {
+			<-release
+		}
+		r.app.TurnFinished(convID, kind, origin, external, err, fact)
+	})
 	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "nightly"}
 	for _, err := range []error{
 		apperror.New(401, "invalid api key", nil),
@@ -278,9 +372,12 @@ func TestStreakOnTheHubReadsTurnsInSealOrder(t *testing.T) {
 		apperror.New(401, "invalid api key", nil),
 		nil,
 	} {
-		_, seal := hub.Open(room, "send", origin)
+		_, seal, turnID := hub.Open(room, "send", origin)
 		if seal == nil {
 			t.Fatal("the hub refused a turn")
+		}
+		if !hub.PublishTurnFact(turnID, providerFact()) {
+			t.Fatal("the hub refused the turn's fact")
 		}
 		seal(true, err)
 	}
@@ -298,6 +395,7 @@ func TestStreakOnTheHubReadsTurnsInSealOrder(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	r.deliver()
 	select {
 	case opts := <-r.runner.runs:
 		if ev := opts.AcceptedRecord.Event(); ev.Key != "runtime.failing.provider.p" {
@@ -355,7 +453,10 @@ func TestHeldChatSendDoesNotHoldTheNextFinishedTurns(t *testing.T) {
 	room := otherRoom(t, r)
 	auto := valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "nightly"}
 	for range threadFailingAfter {
-		_, seal := hub.Open(room, "send", auto)
+		_, seal, turnID := hub.Open(room, "send", auto)
+		if !hub.PublishTurnFact(turnID, providerFact()) {
+			t.Fatal("the hub refused the turn's fact")
+		}
 		seal(true, apperror.New(401, "invalid api key", nil))
 	}
 	select {
@@ -376,5 +477,198 @@ func TestHeldChatSendDoesNotHoldTheNextFinishedTurns(t *testing.T) {
 			t.Fatalf("the held send never landed: %+v", r.app.Status().Deliveries)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// threadFinished builds its streak key and sample from the turn's fact; it
+// never reads the room's store projection. This rig records every Info call:
+// a turn that reaches the listener must make none.
+func TestThreadFinishedReadsNoStoreForTheFact(t *testing.T) {
+	r := newRig(t)
+	room := otherRoom(t, r)
+	var infos atomic.Int32
+	r.rooms.onInfo = func(id string) {
+		if id == room {
+			infos.Add(1)
+		}
+	}
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
+	for range threadFailingAfter {
+		r.app.TurnFinished(room, "send", origin, true, apperror.New(401, "invalid api key", nil), providerFact())
+	}
+	r.deliver()
+	select {
+	case opts := <-r.runner.runs:
+		if ev := opts.AcceptedRecord.Event(); ev.Key != "runtime.failing.provider.p" {
+			t.Fatalf("event = %+v; want the provider incident", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the fact-fed streak never reached NusaBoss")
+	}
+	if n := infos.Load(); n != 0 {
+		t.Fatalf("threadFinished called Info %d times; want zero", n)
+	}
+}
+
+// A turn that ended before its room was read has no binding to count: no
+// streak entry, no sample, no store read — the one deliberate silence, and
+// distinguishable from a lost fact by factsLost staying false.
+func TestNoneBeforeLoadFactIsSilent(t *testing.T) {
+	r := newRig(t)
+	room := otherRoom(t, r)
+	var infos atomic.Int32
+	r.rooms.onInfo = func(id string) {
+		if id == room {
+			infos.Add(1)
+		}
+	}
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
+	fact := valueobject.TurnFact{Resolution: enum.TurnFactNoneBeforeLoad}
+	for range threadFailingAfter + 1 {
+		r.app.TurnFinished(room, "send", origin, true, apperror.New(401, "invalid api key", nil), fact)
+	}
+	r.app.mu.Lock()
+	streaks := len(r.app.streaks)
+	r.app.mu.Unlock()
+	if streaks != 0 {
+		t.Fatalf("%d streak(s) opened for a none-before-load fact; want none", streaks)
+	}
+	if incident(r, "runtime.failing.provider.p") != nil {
+		t.Fatal("a none-before-load fact opened an incident")
+	}
+	if n := infos.Load(); n != 0 {
+		t.Fatalf("threadFinished called Info %d times; want zero", n)
+	}
+	if fact.FactsLost {
+		t.Fatal("the test fact claims factsLost; the silent case must not")
+	}
+}
+
+// A fact the hub marked lost counts nothing toward any streak — there is
+// no binding the listener can honestly name — but the loss is loud: exactly
+// one harness incident, queued through the worker, naming the room and the
+// turn's kind. Repeats coalesce into it.
+func TestFactsLostFactRaisesOneHarnessIncident(t *testing.T) {
+	r := newRig(t)
+	room := otherRoom(t, r)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
+	fact := providerFact()
+	fact.FactsLost = true
+	fact.Title = "Room that lost its fact"
+	for range threadFailingAfter + 1 {
+		r.app.TurnFinished(room, "send", origin, true, apperror.New(401, "invalid api key", nil), fact)
+	}
+	// The hook noted the incident in memory and queued its delivery; no
+	// streak opened and nothing reached NusaBoss yet.
+	key := "turn.fact.lost." + slug(room)
+	in := incident(r, key)
+	if in == nil || in.Source != SourceHarness {
+		t.Fatalf("incident = %+v; want one harness incident under %q", in, key)
+	}
+	r.app.mu.Lock()
+	streaks := len(r.app.streaks)
+	r.app.mu.Unlock()
+	if streaks != 0 {
+		t.Fatalf("%d streak(s) opened for a lost fact; want none", streaks)
+	}
+	if len(r.runner.runs) != 0 {
+		t.Fatal("the incident was delivered before the worker drained")
+	}
+	r.deliver()
+	select {
+	case opts := <-r.runner.runs:
+		if ev := opts.AcceptedRecord.Event(); ev.Key != key {
+			t.Fatalf("event = %+v; want the fact-loss incident", ev)
+		}
+		body := opts.AcceptedRecord.Content()
+		for _, want := range []string{"Room that lost its fact", "send", room} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("incident body lacks %q:\n%s", want, body)
+			}
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the fact-loss incident never reached NusaBoss")
+	}
+	// A second drain delivers nothing more: repeats coalesced, not requeued.
+	r.deliver()
+	if len(r.runner.runs) != 0 {
+		t.Fatal("a repeated lost fact queued another incident")
+	}
+}
+
+// Two turns on one room carry their own facts: a rebind between them puts
+// each failure on the binding that turn actually ran, never the room's
+// current one.
+func TestEachTurnKeysOnItsOwnFact(t *testing.T) {
+	r := newRig(t)
+	room := otherRoom(t, r)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
+	other := providerFact()
+	other.ProviderID, other.ModelID = "q", "m2"
+	for range threadFailingAfter {
+		r.app.TurnFinished(room, "send", origin, true, apperror.New(401, "invalid api key", nil), providerFact())
+		r.app.TurnFinished(room, "send", origin, true, apperror.New(401, "invalid api key", nil), other)
+	}
+	r.deliver()
+	seen := map[string]bool{}
+	for range 2 {
+		select {
+		case opts := <-r.runner.runs:
+			seen[opts.AcceptedRecord.Event().Key] = true
+		case <-time.After(time.Second):
+			t.Fatalf("missing runtime incident; saw %v", seen)
+		}
+	}
+	if !seen["runtime.failing.provider.p"] || !seen["runtime.failing.provider.q"] {
+		t.Fatalf("incidents = %v; want one per turn's own binding", seen)
+	}
+}
+
+// A turn that ran on a per-turn pick fails against the pick, marked override
+// — not against the room's stored binding.
+func TestOverrideFactKeysOnThePick(t *testing.T) {
+	r := newRig(t)
+	room := otherRoom(t, r)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
+	fact := providerFact()
+	fact.ProviderID, fact.ModelID = "gw2", "m2"
+	fact.BindingSource = enum.TurnBindingOverride
+	for range threadFailingAfter {
+		r.app.TurnFinished(room, "send", origin, true, apperror.New(401, "invalid api key", nil), fact)
+	}
+	r.deliver()
+	select {
+	case opts := <-r.runner.runs:
+		body := opts.AcceptedRecord.Content()
+		if ev := opts.AcceptedRecord.Event(); ev.Key != "runtime.failing.provider.gw2" {
+			t.Fatalf("event = %+v; want the override provider's incident", ev)
+		}
+		if !strings.Contains(body, "picked for this turn") {
+			t.Fatalf("incident body lacks the override mark:\n%s", body)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("an override turn's failures never reached NusaBoss")
+	}
+}
+
+// An intended fact — the room was read and the turn ended before a runtime
+// ran — still counts: the binding is broken or unreachable, which is exactly
+// what the streak exists to surface.
+func TestIntendedFactCountsAsFailure(t *testing.T) {
+	r := newRig(t)
+	room := otherRoom(t, r)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
+	fact := valueobject.TurnFact{Resolution: enum.TurnFactIntended, Runtime: enum.RuntimeAgent, AgentID: "claude"}
+	for range threadFailingAfter {
+		r.app.TurnFinished(room, "send", origin, true, apperror.New(400, "agent unavailable", nil), fact)
+	}
+	r.deliver()
+	select {
+	case opts := <-r.runner.runs:
+		if ev := opts.AcceptedRecord.Event(); ev.Key != "runtime.failing.agent.claude" {
+			t.Fatalf("event = %+v; want the agent incident", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("an intended binding's failures never reached NusaBoss")
 	}
 }

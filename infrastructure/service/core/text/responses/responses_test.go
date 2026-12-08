@@ -3,6 +3,7 @@ package textresponses
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1158,5 +1159,49 @@ func TestResponsesNeverSendsPromptCacheOptions(t *testing.T) {
 	}
 	if captured["prompt_cache_key"] != conv.ID() {
 		t.Fatalf("prompt_cache_key = %v, want %q", captured["prompt_cache_key"], conv.ID())
+	}
+}
+
+func TestStreamInterleavedParallelFunctionCalls(t *testing.T) {
+	var sse strings.Builder
+	add := func(format string, args ...any) {
+		fmt.Fprintf(&sse, format+"\n\n", args...)
+	}
+	callItem := func(i int, args string) string {
+		return fmt.Sprintf(`{"type":"function_call","call_id":"call_%d","name":"fn%d","arguments":%q}`, i, i, args)
+	}
+	for i := range 4 {
+		add(`data: {"type":"response.output_item.added","output_index":%d,"item":{"type":"function_call","call_id":"call_%d","name":"fn%d","arguments":""}}`, i, i, i)
+		add(`data: {"type":"response.function_call_arguments.delta","output_index":%d,"delta":"{\"n\":%d"}`, i, i)
+	}
+	for i := range 4 {
+		add(`data: {"type":"response.function_call_arguments.delta","output_index":%d,"delta":"}"}`, i)
+	}
+	for i := range 4 {
+		add(`data: {"type":"response.output_item.done","output_index":%d,"item":%s}`, i, callItem(i, fmt.Sprintf(`{"n":%d}`, i)))
+	}
+	add(`data: {"type":"response.completed","response":{"id":"r","status":"completed","output":[],"usage":{"input_tokens":5,"output_tokens":8}}}`)
+	add(`data: [DONE]`)
+
+	svc, prov, _ := newService(t, true, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte(sse.String()))
+	})
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "hi")
+	conv.Append(m)
+	model, _ := entity.NewModel("gpt-x")
+	if err := svc.Send(t.Context(), conv, prov, model, nil); err != nil {
+		t.Fatal(err)
+	}
+	calls := conv.Last().ToolCalls()
+	if len(calls) != 4 {
+		t.Fatalf("calls: %+v", calls)
+	}
+	for i, tc := range calls {
+		want := fmt.Sprintf(`{"n":%d}`, i)
+		if tc.ID() != fmt.Sprintf("call_%d", i) || tc.Name() != fmt.Sprintf("fn%d", i) || tc.Input() != want {
+			t.Fatalf("call %d = %s %s %s, want %s", i, tc.ID(), tc.Name(), tc.Input(), want)
+		}
 	}
 }

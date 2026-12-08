@@ -16,10 +16,23 @@ Before changing behavior, identify the rule's owner and inspect that layer's
   projections, and other persistence mechanics.
 - `infrastructure/service`: provider protocol translation, network/process
   I/O, and tool execution. Storage I/O goes through repository ports.
+- `infrastructure/delivery`: transport boundaries — HTTP, the conversation
+  WebSocket hub, the MCP tool servers, admin CLI. Parse, call the
+  application, render; no policy.
 - `infrastructure/config`, `infrastructure/worker`, `infrastructure/prompt`,
   `infrastructure/error`, `infrastructure/redact`, `infrastructure/system`,
   `cmd`: supporting mechanisms and composition, not homes for conversation
   or provider policy.
+- `web/`: the embedded browser client. It renders what the server's
+  contract says (`docs/api/`); it never infers a state the server did not
+  send. See `web/AGENTS.md`.
+- `migration/`: the application database's SQL schema, applied in order by
+  `infrastructure/repository/store`.
+
+Accepted design decisions live in `docs/adr/`. An ADR whose status says it
+is in force binds the code it names; read it before changing that
+behavior, and when the code and the ADR disagree, report the drift instead
+of silently following either.
 
 When a change spans layers, put each decision at its owner and update its
 callers. If ownership is unclear, trace the behavior from use case through

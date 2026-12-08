@@ -10,13 +10,15 @@ import { Attachments, ToolMedia } from './media.js';
 import { ElicitationCard } from './elicitation.js';
 import { referencesFromStored } from '../lib/references.js';
 import { mentionIndex } from '../lib/mentions.js';
-import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, workingBlind, isBossRoom } from '../lib/chat.js';
+import { ticketIndex } from '../lib/tickets.js';
+import { paneProjectId } from './sidepane.js';
+import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, workingBlind, isBossRoom, applyRoomInfo } from '../lib/chat.js';
 import { BossIntro } from './boss.js';
-import { emit, state, useStore } from '../lib/store.js';
+import { emit, state, toast, useStore } from '../lib/store.js';
 import { openPreview } from './preview.js';
-import { fileURL } from '../lib/api.js';
+import { api, errorText, fileURL } from '../lib/api.js';
 import { Icon } from './icons.js';
-import { cx, Button, ErrorBlock, Marker } from './ui.js';
+import { cx, Button, Checkbox, ErrorBlock, Marker } from './ui.js';
 import { fallbackNoticeText } from '../lib/binding.js';
 
 // Expansion state survives re-renders and remounts, keyed by item id.
@@ -57,7 +59,19 @@ function openEmbed(ev) {
   openPreview(b.dataset.mediaUrl, b.dataset.mediaName);
   return true;
 }
-const onMarkdownClick = (e) => { if (!openEmbed(e) && !openThreadLink(e) && !openLinkedFile(e)) handleCopyClick(e); };
+// openTicketLink follows a "#N" ticket link to the room's board pane: the
+// pane opens on that ticket. The link's own href is "#" — the click is the
+// whole navigation.
+function openTicketLink(ev, room) {
+  const a = ev.target.closest?.('a[data-ticket]');
+  if (!a || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return false;
+  ev.preventDefault();
+  room.pane = 'board';
+  room.boardOpen = { ref: a.dataset.ticket, at: Date.now() };
+  emit();
+  return true;
+}
+const onMarkdownClick = (e, room) => { if (!openEmbed(e) && !openThreadLink(e) && !openTicketLink(e, room) && !openLinkedFile(e)) handleCopyClick(e); };
 
 // quote marks a reply's prose as text the selection bar may quote. room
 // is the thread whose workspace the message's local paths resolve in.
@@ -67,9 +81,12 @@ export function Markdown({ text, room, class: cls = '', quote = false }) {
   // A mention links a thread the list names. The index is cached per list, and
   // its key moves when a label does, which re-renders the blocks that link it.
   const mention = mentionIndex(useStore().convs.items, room);
-  useLayoutEffect(() => { renderInto(ref.current, text, { conversationId, mention }); }, [text, conversationId, mention.key]);
+  // "#N" links only exist for a room whose project the board knows — a
+  // projectless room's ticket index is the empty one and links nothing.
+  const ticket = ticketIndex(paneProjectId(room));
+  useLayoutEffect(() => { renderInto(ref.current, text, { conversationId, mention, ticket }); }, [text, conversationId, mention.key, ticket.key]);
   useEffect(() => () => ref.current && disposeTree(ref.current), []);
-  return html`<div ref=${ref} class=${cx('md', cls)} data-quote=${quote ? '' : undefined} onClick=${onMarkdownClick}></div>`;
+  return html`<div ref=${ref} class=${cx('md', cls)} data-quote=${quote ? '' : undefined} onClick=${(e) => onMarkdownClick(e, room)}></div>`;
 }
 
 // UserMarkdown renders owner-typed text: the usermark profile keeps
@@ -81,9 +98,10 @@ function UserMarkdown({ text, refs, room }) {
   const conversationId = room?.id || '';
   const key = (refs || []).map((r) => r.start + ',' + r.end + ',' + r.kind + ',' + r.id).join(';');
   const mention = mentionIndex(useStore().convs.items, room);
-  useLayoutEffect(() => { renderUserInto(ref.current, text, refs, { conversationId, mention }); }, [text, key, conversationId, mention.key]);
+  const ticket = ticketIndex(paneProjectId(room));
+  useLayoutEffect(() => { renderUserInto(ref.current, text, refs, { conversationId, mention, ticket }); }, [text, key, conversationId, mention.key, ticket.key]);
   useEffect(() => () => ref.current && disposeTree(ref.current), []);
-  return html`<div ref=${ref} class="md" data-quote="" onClick=${onMarkdownClick}></div>`;
+  return html`<div ref=${ref} class="md" data-quote="" onClick=${(e) => onMarkdownClick(e, room)}></div>`;
 }
 
 // OriginHead heads a prompt that is not the owner's own words: who sent it,
@@ -589,21 +607,93 @@ export function FailedCard({ room }) {
   }
   // What a retry would send again: the prompt still waiting for an answer.
   const prompt = waitingPrompt(room);
+  // A turn that failed after it started answering has no prompt to retry —
+  // the answer above is real but incomplete, and Continue resumes the turn
+  // instead. An agent room gets no Continue: rerunning an agent turn can
+  // repeat its side effects.
+  const afterText = f.afterText === true && !prompt;
   // What the provider said is the explanation; the status and machine code
-  // are the facts underneath it, never a substitute for it.
+  // are the facts underneath it, never a substitute for it. Held queue
+  // entries are the server's — the tray's banner decides them.
+  const heldCount = (room.inputItems || []).filter((x) => x.status === 'held').length || (room.queueState?.held ? 1 : 0);
   return html`<div role="alert" class="rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-[13px]">
     <div class="flex items-start gap-2.5">
       <${Icon} name="alert" class="text-bad mt-0.5" />
       <div class="flex-1 min-w-0">
-        <div class="font-medium">${f.code === 'offline' ? 'No internet connection' : 'Turn failed'}</div>
+        <div class="font-medium">${afterText ? 'Turn failed after it started answering' : f.code === 'offline' ? 'No internet connection' : 'Turn failed'}</div>
         <div class="text-muted mt-0.5 break-words">${f.message || 'The frame carried no message — only the status below.'}</div>
+        ${afterText && html`<div class="text-muted mt-1">The answer above is incomplete.</div>`}
         ${(f.status || f.code) && html`<div class="text-faint text-[11px] mt-1 font-mono">${[f.status, f.code].filter(Boolean).join(' · ')}</div>`}
-        ${room.queue.length > 0 && html`<div class="text-faint mt-1">${room.queue.length} queued ${room.queue.length === 1 ? 'message is' : 'messages are'} on hold.</div>`}
+        ${heldCount > 0 && html`<div class="text-faint mt-1">${heldCount} queued ${heldCount === 1 ? 'message is' : 'messages are'} on hold.</div>`}
       </div>
     </div>
     <div class="flex justify-end gap-2 mt-2">
       <${Button} kind="ghost" onClick=${() => dismissFailure(room)}>Dismiss</${Button}>
       ${prompt && html`<${Button} onClick=${() => retry(room)}><${Icon} name="refresh" size=${14} /> Retry</${Button}>`}
+      ${afterText && room.info?.runtime !== 'agent' && html`<${Button} onClick=${() => retry(room)}><${Icon} name="refresh" size=${14} /> Continue</${Button}>`}
+    </div>
+  </div>`;
+}
+
+// interruptionFor is the card's source of truth: the interruption the room
+// projection recorded, while its lifecycle still reads interrupted. The
+// dismissal key is the interruption's own stamp — a later cut is a new
+// occurrence and shows again.
+function interruptionFor(room) {
+  const i = room.info?.lifecycle === 'interrupted' ? room.info.interruption : null;
+  if (!i) return null;
+  return room.interruptionDismissed === i.at ? null : i;
+}
+
+function dismissInterruption(room) {
+  const i = interruptionFor(room);
+  if (i) room.interruptionDismissed = i.at;
+  emit();
+}
+
+const INTERRUPTION_TITLES = {
+  restart: 'Interrupted by a restart',
+  transient: 'Interrupted by a network drop',
+  user: 'You stopped this turn',
+  'caller-gone': 'The turn was cut off',
+};
+
+// InterruptedCard is the honest outcome of a cut turn: what happened, and
+// for a provider room the permission that lets the harness finish it. The
+// Auto-continue checkbox is the room's pick — on, off, or inherit the
+// server default — and PATCHes autoContinue like every other annotation.
+// Agent and studio rooms get no controls: the harness cannot continue
+// their turns, so only Dismiss remains.
+export function InterruptedCard({ room }) {
+  const i = interruptionFor(room);
+  if (!i) return null;
+  const provider = room.info?.runtime === 'harness';
+  const [globalOn, setGlobalOn] = useState(null);
+  const pick = room.info?.autoContinue || 'inherit';
+  const checked = pick === 'on' || (pick === 'inherit' && globalOn === true);
+  useEffect(() => {
+    if (!provider || pick !== 'inherit' || globalOn !== null) return;
+    api.settings().then((d) => setGlobalOn(d?.conversation?.auto_continue === true), () => {});
+  }, [provider, pick]);
+  const setPick = async (on) => {
+    try {
+      applyRoomInfo(await api.annotate(room.id, { autoContinue: on ? 'on' : 'off' }));
+    } catch (e) {
+      toast(errorText(e));
+    }
+  };
+  return html`<div class="rounded-xl border border-warn/30 bg-warn/10 px-4 py-3 text-[13px]">
+    <div class="flex items-start gap-2.5">
+      <${Icon} name="alert" class="text-warn mt-0.5" />
+      <div class="flex-1 min-w-0">
+        <div class="font-medium">${INTERRUPTION_TITLES[i.cause] || 'Turn interrupted'}</div>
+        ${room.info?.continuing && html`<div class="text-muted mt-0.5">Continuing automatically…</div>`}
+      </div>
+    </div>
+    <div class="flex items-center justify-end gap-3 mt-2">
+      ${provider && html`<${Checkbox} checked=${checked} onChange=${setPick} class="text-muted">Auto continue</${Checkbox}>`}
+      <${Button} kind="ghost" onClick=${() => dismissInterruption(room)}>Dismiss</${Button}>
+      ${provider && html`<${Button} onClick=${() => retry(room)}><${Icon} name="refresh" size=${14} /> Continue now</${Button}>`}
     </div>
   </div>`;
 }
@@ -785,10 +875,13 @@ export function Transcript({ room, scroller }) {
   };
 
   // waitingPrompt gates the ordinary failure card, because a Retry needs a
-  // prompt the room has not answered. The missing-agent card (B-144) is not a
-  // retry and has nothing to resend: the send was refused before a line was
-  // written, so a room with history and no waiting prompt is exactly the state
-  // it must explain. That code alone bypasses the gate; every other failure
+  // prompt the room has not answered — but a turn that failed after it
+  // started answering (afterText) has something to say even with the prompt
+  // answered: the partial answer is incomplete. The missing-agent card
+  // (B-144) is not a retry and has nothing to resend: the send was refused
+  // before a line was written, so a room with history and no waiting prompt
+  // is exactly the state it must explain. agent_unavailable and afterText
+  // bypass the prompt gate on their own codes/flags; every other failure
   // keeps it.
   const empty = !hist.length && !r.live && !r.pendingOpen;
   // A studio room's edit path is its regeneration: the same prompt runs the
@@ -825,6 +918,7 @@ export function Transcript({ room, scroller }) {
       </${Button}>
     </div>`}
     ${typeof r.agentTime === 'number' && !r.live && r.info?.runtime === 'agent' && html`<p class="text-xs text-faint">Agent time ${r.agentTime}s</p>`}
-    ${honestyCard(r) ? html`<${HonestyCard} room=${r} />` : failureFor(r) && !failureFor(r).agentClass && !isBusy(r) && (failureFor(r).code === 'agent_unavailable' || waitingPrompt(r) || !r.messages.length) && html`<${FailedCard} room=${r} />`}
+    ${honestyCard(r) ? html`<${HonestyCard} room=${r} />` : failureFor(r) && !failureFor(r).agentClass && !isBusy(r) && (failureFor(r).code === 'agent_unavailable' || waitingPrompt(r) || failureFor(r).afterText || !r.messages.length) && html`<${FailedCard} room=${r} />`}
+    ${!honestyCard(r) && !isBusy(r) && interruptionFor(r) && html`<${InterruptedCard} room=${r} />`}
   </div>`;
 }

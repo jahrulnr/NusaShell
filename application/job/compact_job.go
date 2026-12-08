@@ -110,6 +110,9 @@ type Annotate struct {
 	// Fusion makes the room the lead of a fusion ("" = none); the caller
 	// already checked that it exists and set Runtime to its lead.
 	Fusion *string
+	// AutoContinue is the room's pick for resuming an interrupted turn;
+	// inherit follows the server default.
+	AutoContinue *enum.AutoContinue
 }
 
 // RuntimeBinding is the picker's selection applied to a room on its own,
@@ -256,6 +259,11 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 		}
 		if j.MemoryOff != nil {
 			conv.SetMemoryOff(*j.MemoryOff)
+		}
+		if j.AutoContinue != nil {
+			if err := conv.SetAutoContinue(*j.AutoContinue); err != nil {
+				return apperror.New(400, "invalid autoContinue", err)
+			}
 		}
 		if j.Label != nil {
 			label, err := d.checkLabel(ctx, conv.ID(), *j.Label)

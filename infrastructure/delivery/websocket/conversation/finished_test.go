@@ -1,14 +1,18 @@
 package wsconversation
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 type finishedCall struct {
@@ -20,7 +24,7 @@ type finishedCall struct {
 
 func finishRecorder(h *Hub) chan finishedCall {
 	calls := make(chan finishedCall, 8)
-	h.OnFinished(func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error) {
+	h.OnFinished(func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact) {
 		calls <- finishedCall{convID, kind, origin, external, err}
 	})
 	return calls
@@ -47,7 +51,7 @@ func oneCall(t *testing.T, calls chan finishedCall) finishedCall {
 func TestFinishedFiresOnceForAJobTurn(t *testing.T) {
 	h := newHub(t, stubSender{})
 	calls := finishRecorder(h)
-	handler, seal := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the turn")
 	}
@@ -89,7 +93,7 @@ func TestFinishedFiresOnceForAnAdmittedTurn(t *testing.T) {
 func TestFinishedCarriesTheTurnsRealError(t *testing.T) {
 	h := newHub(t, stubSender{})
 	calls := finishRecorder(h)
-	handler, seal := h.Open("c_err", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open("c_err", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the turn")
 	}
@@ -105,12 +109,12 @@ func TestFinishedCarriesTheTurnsRealError(t *testing.T) {
 func TestFinishedSurvivesADuplicateSeal(t *testing.T) {
 	h := newHub(t, stubSender{})
 	calls := finishRecorder(h)
-	handler, seal := h.Open("c_dup", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	handler, seal, _ := h.Open("c_dup", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the turn")
 	}
 	seal(true, nil)
-	h.sealTurn(mustTurn(t, h, "c_dup"), true, nil)
+	h.sealTurn(mustTurn(t, h, "c_dup"), true, false, "", nil)
 	oneCall(t, calls)
 }
 
@@ -133,7 +137,7 @@ func mustTurn(t *testing.T, h *Hub, convID string) *turn {
 func TestFinishedCarriesTheTurnsOrigin(t *testing.T) {
 	h := newHub(t, stubSender{})
 	calls := finishRecorder(h)
-	handler, seal := h.Open("c_org", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginCompletion})
+	handler, seal, _ := h.Open("c_org", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginCompletion})
 	if handler == nil {
 		t.Fatal("surface refused the turn")
 	}
@@ -151,16 +155,18 @@ func TestOrderedFinishedHookHearsSealOrder(t *testing.T) {
 	h := newHub(t, stubSender{})
 	release := make(chan struct{})
 	heard := make(chan string, 8)
-	h.OnFinishedInOrder(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error) {
+	h.OnFinishedInOrder(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error, _ valueobject.TurnFact) {
 		if convID == "c_one" {
 			<-release
 		}
 		heard <- convID
 	})
 	unordered := make(chan string, 8)
-	h.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error) { unordered <- convID })
+	h.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error, _ valueobject.TurnFact) {
+		unordered <- convID
+	})
 	for _, id := range []string{"c_one", "c_two", "c_three"} {
-		_, seal := h.Open(id, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
+		_, seal, _ := h.Open(id, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
 		seal(true, nil)
 	}
 	for range 3 {
@@ -199,7 +205,7 @@ func TestStopTurnsLetsOrderedListenersHearSealedTurns(t *testing.T) {
 	slow := make(chan struct{})
 	var heard []string
 	var mu sync.Mutex
-	h.OnFinishedInOrder(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error) {
+	h.OnFinishedInOrder(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error, _ valueobject.TurnFact) {
 		if convID == "c_one" {
 			<-slow
 		}
@@ -208,7 +214,7 @@ func TestStopTurnsLetsOrderedListenersHearSealedTurns(t *testing.T) {
 		mu.Unlock()
 	})
 	for _, id := range []string{"c_one", "c_two"} {
-		_, seal := h.Open(id, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
+		_, seal, _ := h.Open(id, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
 		seal(true, nil)
 	}
 	time.AfterFunc(100*time.Millisecond, func() { close(slow) })
@@ -224,12 +230,41 @@ func TestStopTurnsLetsOrderedListenersHearSealedTurns(t *testing.T) {
 	stuck.turnGrace = 100 * time.Millisecond
 	never := make(chan struct{})
 	t.Cleanup(func() { close(never) })
-	stuck.OnFinishedInOrder(func(string, string, valueobject.TurnOrigin, bool, error) { <-never })
-	_, seal := stuck.Open("c_stuck", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
+	stuck.OnFinishedInOrder(func(string, string, valueobject.TurnOrigin, bool, error, valueobject.TurnFact) { <-never })
+	_, seal, _ := stuck.Open("c_stuck", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
 	seal(true, nil)
 	start := time.Now()
 	stuck.StopTurns()
 	if waited := time.Since(start); waited > time.Second {
 		t.Fatalf("StopTurns waited %s on a stuck listener; want the 100ms grace", waited)
+	}
+}
+
+func TestSealTurnLogsEvery5xxFailure(t *testing.T) {
+	var logBuf bytes.Buffer
+	previousLog := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(previousLog) })
+
+	h := newHub(t, stubSender{})
+	_, seal, _ := h.Open("c_internal", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
+	seal(true, apperror.New(500, "internal broken", errors.New("nil pointer")))
+	_, seal, _ = h.Open("c_upstream", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
+	seal(true, apperror.FromStatus(502, "provider unavailable", errors.New("connect refused")))
+	_, seal, _ = h.Open("c_upstream500", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
+	seal(true, apperror.FromStatus(500, "provider internal", errors.New("upstream panic")))
+
+	logged := logBuf.String()
+	for _, want := range []string{
+		"turn failed with an internal error", "level=ERROR", "conversation=c_internal",
+		"turn failed upstream", "level=WARN", "conversation=c_upstream ", "status=502",
+		"conversation=c_upstream500", "status=500",
+	} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("terminal failure log lacks %q:\n%s", want, logged)
+		}
+	}
+	if got := strings.Count(logged, "turn failed upstream"); got != 2 {
+		t.Fatalf("upstream failure log count = %d, want 2:\n%s", got, logged)
 	}
 }

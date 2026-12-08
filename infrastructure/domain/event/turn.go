@@ -21,6 +21,7 @@ type TurnEvent struct {
 	wait             time.Duration
 	approval         valueobject.ApprovalRequest
 	elicitation      valueobject.Elicitation
+	resolvedBy       string
 	agentContext     valueobject.AgentContext
 	notice           enum.NoticeSeverity
 	title            string
@@ -157,13 +158,18 @@ func NewElicitationEvent(e valueobject.Elicitation) TurnEvent {
 	return TurnEvent{kind: enum.TurnEventElicitation, elicitation: e}
 }
 
-// NewElicitationResolvedEvent reports the answer's action ("" withdrawn).
-func NewElicitationResolvedEvent(e valueobject.Elicitation, action string) TurnEvent {
-	return TurnEvent{kind: enum.TurnEventElicitationResolved, elicitation: e, delta: action}
+// NewElicitationResolvedEvent reports the answer's action ("" withdrawn) and
+// who resolved it (valueobject.ElicitationAnswer.ResolvedBy).
+func NewElicitationResolvedEvent(e valueobject.Elicitation, action, resolvedBy string) TurnEvent {
+	return TurnEvent{kind: enum.TurnEventElicitationResolved, elicitation: e, delta: action, resolvedBy: resolvedBy}
 }
 
 // Elicitation is the request of an elicitation event.
 func (e TurnEvent) Elicitation() valueobject.Elicitation { return e.elicitation }
+
+// ResolvedBy names who resolved an elicitation: "owner", "lead", or a
+// machine resolution ("expired", "unanswered").
+func (e TurnEvent) ResolvedBy() string { return e.resolvedBy }
 
 // NewPlanEvent carries an agent's current plan as JSON entries.
 func NewPlanEvent(entries string) TurnEvent {

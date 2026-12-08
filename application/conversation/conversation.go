@@ -67,6 +67,17 @@ type ConversationApp struct {
 	// the room's sidecar, not here — they must outlive this process.
 	wakeQueued   map[string]bool
 	machineTurns map[string]int
+	// continuePending marks rooms with an automatic continuation owed —
+	// eligible but gated, cap-waiting, or already running. continueRunning
+	// is the in-flight count the cap reads; continueActive is the
+	// per-room at-most-once claim. See autocontinue.go.
+	continuePending map[string]bool
+	continueRunning int
+	continueActive  map[string]bool
+	// drainActive marks a room whose durable input head is being offered
+	// to the worker right now — the drain's one-claim-per-room mark,
+	// exclusive with the continuation's pending/active pair.
+	drainActive map[string]bool
 	// arrivals holds the latest input each room accepted in this process: a
 	// steer its turn took or a message its queue took. See LastArrival.
 	arrivals map[string]valueobject.InputArrival
@@ -147,20 +158,26 @@ func New(
 			Terminals:     terminals,
 			SummaryTool:   summaryTool,
 		},
-		workers:      map[string]*worker.Worker{},
-		turning:      map[string]int{},
-		consumed:     map[string]time.Time{},
-		steering:     map[string]map[string]*appjob.SteeringInput{},
-		wakeQueued:   map[string]bool{},
-		arrivals:     map[string]valueobject.InputArrival{},
-		machineTurns: map[string]int{},
-		stopGrace:    10 * time.Second,
+		workers:         map[string]*worker.Worker{},
+		turning:         map[string]int{},
+		consumed:        map[string]time.Time{},
+		steering:        map[string]map[string]*appjob.SteeringInput{},
+		wakeQueued:      map[string]bool{},
+		continuePending: map[string]bool{},
+		continueActive:  map[string]bool{},
+		drainActive:     map[string]bool{},
+		arrivals:        map[string]valueobject.InputArrival{},
+		machineTurns:    map[string]int{},
+		stopGrace:       10 * time.Second,
 	}
 	// The turn claim is the app's own: a job reports the room busy for exactly
 	// as long as its turn runs, which is what a pick has to respect.
 	app.deps.Turns = app
 	app.deps.Sidekicks = app
 	app.deps.Log = slog.Default()
+	// A job-side queue transition — hold, persist, purge — announces the
+	// room's queue exactly like an app-side one does.
+	app.deps.InputQueueChanged = app.notifyQueue
 	// A line the room already wrote reaches a following turn through the same
 	// accept path: the job carries the record, so no second line is written.
 	app.deps.FollowUp = func(convID string, rec entity.Message) error {
@@ -224,6 +241,13 @@ func WithMedia(media appjob.StudioMedia, studioRoot func() (string, error)) Opti
 // channel-born room's interactive send would use.
 func WithChannelLinks(links drepo.ChannelLink) Option {
 	return func(app *ConversationApp) { app.channelLinks = links }
+}
+
+// WithInputs wires the durable acceptance queue (ADR-0006): every owner
+// submission commits its record before its ack, and the room's worker
+// claims records as it runs them.
+func WithInputs(q drepo.InputQueue) Option {
+	return func(app *ConversationApp) { app.deps.Inputs = q }
 }
 
 // OnDeleted adds fn to run after a room is deleted. Use cases built
@@ -375,17 +399,33 @@ func (app *ConversationApp) depsSnapshot() appjob.Deps {
 // post only reports admission, never the turn's outcome. Its caller waits on
 // the job, so a post from the room's own running job is refused.
 func (app *ConversationApp) post(convID string, j queuedJob) (int, error) {
-	return app.submit(convID, j, false)
+	return app.submit(convID, j, false, nil)
 }
 
 // admit enqueues a job its caller never waits on. Queuing behind the running
 // job cannot deadlock, so the room's own turn may hand work onward — the
 // steer its final answer never reached becomes the next turn this way.
 func (app *ConversationApp) admit(convID string, j queuedJob) (int, error) {
-	return app.submit(convID, j, true)
+	return app.submit(convID, j, true, nil)
 }
 
-func (app *ConversationApp) submit(convID string, j queuedJob, detached bool) (int, error) {
+// errRoomBusy refuses a guarded post: the room's worker had work at the
+// moment of the enqueue. The job was never admitted, so the caller unclaims
+// whatever it spent and the work waits for the next idle.
+var errRoomBusy = errors.New("conversation room is busy")
+
+// postIdle enqueues a machine-initiated job — a completion wake, an
+// automatic continuation — only while the room's worker is idle at the
+// enqueue itself. The busy read and the queueing are one critical section:
+// a job that landed after the caller's earlier check cannot slip this turn
+// into a room that just became busy, where a preempt job would cut it.
+func (app *ConversationApp) postIdle(convID string, j queuedJob) (int, error) {
+	return app.submit(convID, j, false, func(w *worker.Worker) bool {
+		return w.Depth() > 0 || w.Running() != nil
+	})
+}
+
+func (app *ConversationApp) submit(convID string, j queuedJob, detached bool, refuseIf func(*worker.Worker) bool) (int, error) {
 	app.refreshConfig()
 	for {
 		app.mu.Lock()
@@ -428,8 +468,15 @@ func (app *ConversationApp) submit(convID string, j queuedJob, detached bool) (i
 					app.evict(convID, idle)
 					// A record that arrived while the room worked had no turn
 					// to read it; the room going idle is what retries. The
-					// record waited, not the room.
-					app.wakeIfPending(convID)
+					// record waited, not the room. idle names the worker that
+					// settled — a replacement already running is not settled.
+					app.wakeIfPending(convID, idle)
+					// An interrupted turn the room is owed may continue now
+					// that nothing runs — the same idle moment retries it.
+					app.continueIfEligible(convID, idle)
+					// Accepted owner inputs drain last: only when the room
+					// is idle and no continuation claimed it (ADR-0006 §3).
+					app.drainIfPending(convID)
 				},
 				OnTerminate: func(term *worker.Worker, drained []worker.Job) {
 					// A self-terminated worker (a delete job retired it):
@@ -469,6 +516,14 @@ func (app *ConversationApp) submit(convID string, j queuedJob, detached bool) (i
 			return 0, refusal
 		}
 
+		// The guarded post re-reads the room under this same hold: nothing
+		// can enqueue between the check and the submit, so a machine turn
+		// never lands behind — or preempts — work that arrived since the
+		// caller looked.
+		if refuseIf != nil && refuseIf(w) {
+			app.mu.Unlock()
+			return 0, errRoomBusy
+		}
 		j.Bind(convID, w)
 		var err error
 		position := 0

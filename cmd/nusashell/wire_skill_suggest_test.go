@@ -59,8 +59,8 @@ func TestSkillPassSerializesOneRoomAndOverlapsTwo(t *testing.T) {
 			entered <- struct{}{}
 			<-release
 		}}
-		pass.hook("room", "send", origin, false, nil)
-		pass.hook("room", "send", origin, false, nil)
+		pass.hook("room", "send", origin, false, nil, valueobject.TurnFact{})
+		pass.hook("room", "send", origin, false, nil, valueobject.TurnFact{})
 		<-entered
 		select {
 		case <-entered:
@@ -90,8 +90,8 @@ func TestSkillPassSerializesOneRoomAndOverlapsTwo(t *testing.T) {
 			time.Sleep(30 * time.Millisecond)
 			in.Add(-1)
 		}}
-		pass.hook("a", "send", origin, false, nil)
-		pass.hook("b", "send", origin, false, nil)
+		pass.hook("a", "send", origin, false, nil, valueobject.TurnFact{})
+		pass.hook("b", "send", origin, false, nil, valueobject.TurnFact{})
 		time.Sleep(20 * time.Millisecond)
 		close(start)
 		wg.Wait()
@@ -101,8 +101,8 @@ func TestSkillPassSerializesOneRoomAndOverlapsTwo(t *testing.T) {
 	})
 	ran := 0
 	pass := &skillPass{run: func(string, string, valueobject.TurnOrigin) { ran++ }}
-	pass.hook("room", "send", origin, false, context.Canceled)
-	pass.hook("", "send", origin, false, nil)
+	pass.hook("room", "send", origin, false, context.Canceled, valueobject.TurnFact{})
+	pass.hook("", "send", origin, false, nil, valueobject.TurnFact{})
 	time.Sleep(20 * time.Millisecond)
 	if ran != 0 {
 		t.Fatalf("a failed turn or an empty room ran %d passes", ran)

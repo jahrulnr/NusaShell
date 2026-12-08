@@ -13,24 +13,45 @@ into their consumers; repository implementations may be swapped without
 changing tool or use-case logic. Network transports and command execution are
 not storage and remain outside this tree.
 
+Storage comes in four shapes; pick the one the data's access pattern needs,
+and say which in the package comment:
+
+| Shape | Packages |
+|---|---|
+| Per-room directory (`meta.json` + segmented JSONL history) | `conversation/` |
+| Application database (`nusashell.db`, opened by `store/`) | `auth/`, `automation/`, `approvalrule/`, `board/`, `browserhistory/`, `browserlogin/`, `channel/`, `chatindex/` (FTS5), `fusion/`, `mcpserver/`, `memory/` (FTS5), `persona/`, `project/`, `threadview/`, and `secret/` (its own SQLite, AES-GCM sealed) |
+| One JSON document per record, written atomically | `agent/`, `provider/`, `boss/`, `pick/`, `config/` |
+| Files and folders the record is | `upload/`, `recording/`, `mediadescription/`, `symbolmap/`, `profile/` (user.md, soul.md), `skill/`, `plugin/`, `browserprofile/`, `binary/`, `runtime/`, `appicon/`, `log/` (rotating JSONL) |
+
+Package notes:
+
 - `conversation/` stores metadata and JSONL history. `Compact` and
   `RewriteFrom` perform segment surgery while preserving the domain's
   message semantics. `rewriteCut` applies the shared editability rule
   (`entity.EditableMessage`) on storage tuples before hydration — the
   same rule `Message.Editable` delegates to. Extend it there rather
-  than adding a repository-side variant.
+  than adding a repository-side variant. The stored turn outcome
+  (terminal word, failure, interruption) is one triple written by
+  `SaveOutcome`; a new outcome field goes into that triple. A stored
+  `running` with no live turn hydrates as an interruption with cause
+  `restart` — reads synthesize it, boot writes nothing.
 - `provider/` stores provider/model records, resolves key references for live
   loads, and offers raw-ref inspection for management. Keep key material out
   of read projections.
-- `agent/` stores agent records; literal launch environment values move
-  into the secret store and the record keeps the reference.
-- `store/` opens the application database (`nusashell.db`) and applies the
-  embedded `migration/` files. A schema change is a new
-  `migration/NNNN_description.sql`; never edit a file that has shipped.
-  `auth/` and later relational repositories build on the opened handle.
+- `agent/`, `mcpserver/`, `browserlogin/`: literal secret values move into
+  the secret store and the record keeps the reference.
+- `store/` opens the application database and applies the embedded SQL
+  migrations in the repository-root `migration/` directory. A schema change
+  is a new `migration/NNNN_description.sql` with the next number; never edit
+  a file that has shipped.
+- `migration/` (here) is the NusaMation importer's storage side — source
+  readers (`nusamation/`), target writers (`target/`), and run control —
+  not the SQL schema.
+- `storagelease/` coordinates whole-storage access across NusaShell
+  processes; the OS lock is the authority.
 - `secret/` and `log/` are storage implementations, not policy owners.
-- `config/` and `filetree/` implement config documents and directory
-  metadata access.
+- `filetree/` and `hostcredentials/` read host state (directory metadata,
+  agent CLI sign-in material); they write nothing.
 - `workspace/` owns workspace-scoped file access and path confinement.
 
 Boundary validation may protect a filesystem path or storage format (for

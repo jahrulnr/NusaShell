@@ -6,10 +6,9 @@
 // then the next prompt, not the ordinary queue. Stop is always its own control.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, emit, toast } from '../lib/store.js';
-import { submit, cancel, isBusy, roomBusy, canSteer, selection, retryCommand, dismissCommand, recallSteer, removeQueued, restoreQueued, resumeQueue, attachFiles, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, sidekickState, studioKind, studioModel } from '../lib/chat.js';
+import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, resumeHeldInputs, cancelHeldInputs, attachFiles, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, fusionPeerState, studioKind, studioModel } from '../lib/chat.js';
 import { openPreview } from './preview.js';
 import { api, errorText } from '../lib/api.js';
-import { ownNote } from '../lib/queued.js';
 import { Icon } from './icons.js';
 import { cx, Popover, Kbd, Spinner, Marker, usePopoverOpen } from './ui.js';
 import { ModelPicker, WorkspacePicker, ContextMeter } from './pickers.js';
@@ -105,37 +104,49 @@ const TRAY_FOLD = 2;
 
 const TONE = { accent: 'text-accent', muted: 'text-muted', warn: 'text-warn', faint: 'text-faint' };
 
-// SidekickRow is a fusion lead's sidekick in the tray: what it is doing now,
-// read from its own room, and the way into that room — the sidekick stays out
-// of the thread list, so this row is where the owner finds it.
-function SidekickRow({ room }) {
-  const id = room.info.sidekickId;
-  const side = room.sidekick;
-  const state = sidekickState(side);
-  const name = side?.label ? '@' + side.label : '';
-  return html`<div data-tray-row="sidekick" class="flex items-center gap-2 min-w-0">
+// FusionPeerRow is one fusion peer in the tray — a lead's sidekick or a
+// sidekick's lead: what the peer is doing now, read from its own room, and
+// the way into that room. A fusion peer stays out of the thread list, so
+// this row is where the owner finds their way between the two.
+function FusionPeerRow({ room: r, kind }) {
+  const lead = kind === 'lead';
+  const id = lead ? r.info.sidekickOf : r.info.sidekickId;
+  const peer = lead ? r.lead : r.sidekick;
+  const state = fusionPeerState(peer);
+  const label = peer?.label ? '@' + peer.label : '';
+  // The lead's row names its thread when it has no label; the sidekick row
+  // keeps the label alone, as it always has.
+  const name = label || (lead ? peer?.title || '' : '');
+  const noun = lead ? 'Lead' : 'Sidekick';
+  const hint = lead
+    ? "Back to the lead's thread — the room that hands this one its work"
+    : "Open the sidekick's thread — what it was handed and what it did";
+  return html`<div data-tray-row=${kind} class="flex items-center gap-2 min-w-0">
     ${state.busy ? html`<${Spinner} size=${14} />` : html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`}
-    <span class="shrink-0">Sidekick</span>
+    <span class="shrink-0">${noun}</span>
     ${name && html`<span class="min-w-0 truncate font-mono text-[12px] text-muted">${name}</span>`}
     <span class="flex-1"></span>
     ${state.word && html`<span class=${cx('text-xs shrink-0', TONE[state.tone])}>${state.word}</span>`}
-    <a href=${'#/c/' + encodeURIComponent(id)} title="Open the sidekick's thread — what it was handed and what it did"
+    <a href=${'#/c/' + encodeURIComponent(id)} title=${hint}
       class="text-xs text-muted hover:text-fg px-1.5 h-6 inline-flex items-center rounded hover:bg-hover shrink-0">Open</a>
   </div>`;
 }
 
-// Tray stacks what rides beside the composer: the fusion sidekick, inputs
-// steered into the running turn, and messages queued after it. Past
-// TRAY_FOLD rows it folds to the first one and a line that counts the rest;
-// opening it lists them all.
-function Tray({ room }) {
+// Tray stacks what rides beside the composer: the fusion peer, inputs
+// steered into the running turn, and the room's durable queue — the
+// server's list, with held records named for the owner's decision. Past
+// TRAY_FOLD rows it folds to the first one and a line that counts the
+// rest; opening it lists them all.
+export function Tray({ room }) {
   const r = room;
   const [open, setOpen] = useState(false);
   const sideId = r.info?.sidekickId || '';
+  const leadId = r.info?.sidekickOf || '';
   useEffect(() => { if (sideId) loadSidekick(r); }, [r.id, sideId]);
+  useEffect(() => { if (leadId) loadLead(r); }, [r.id, leadId]);
   // A file-only input still reads as something: the names it carried.
   const inputLabel = (input) => input.text || (input.files || []).map((f) => f.name).join(', ');
-  // Status names the path — steered / queued / next turn — and never claims
+  // Status names the path — steered / queued / held — and never claims
   // "sent" before the turn folds or yields the input.
   const agentRoom = selection(r).runtime === 'agent';
   const stateLabel = {
@@ -145,7 +156,10 @@ function Tray({ room }) {
     pending: agentRoom ? 'Waits for tools — then the next turn' : 'Steered',
     unknown: 'Delivery unknown — check the thread',
   };
-  const sideRows = sideId && !studioKind(r) ? [html`<${SidekickRow} key="sidekick" room=${r} />`] : [];
+  const sideRows = !studioKind(r)
+    ? [sideId && html`<${FusionPeerRow} key="sidekick" room=${r} kind="sidekick" />`,
+       leadId && html`<${FusionPeerRow} key="lead" room=${r} kind="lead" />`].filter(Boolean)
+    : [];
   const steerRows = r.steers.map((s) => html`<div key=${'s:' + s.inputId} data-tray-row="steer" class="flex items-center gap-2 min-w-0">
       <${Icon} name="steer" size=${14} class="text-accent shrink-0" />
       <span class="flex-1 truncate">${inputLabel(s)}</span>
@@ -153,32 +167,49 @@ function Tray({ room }) {
       ${s.state === 'pending' && html`<button type="button" onClick=${() => recallSteer(r, s.inputId)} class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover">Recall</button>`}
       ${s.state === 'unknown' && html`<button type="button" onClick=${() => { r.steers = r.steers.filter((x) => x !== s); emit(); }} class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover">Dismiss</button>`}
     </div>`);
-  const queueRows = r.queue.map((q) => html`<div key=${'q:' + q.id} data-tray-row="queued" class="flex items-center gap-2 min-w-0">
-      <${Icon} name="queue" size=${14} class="text-faint shrink-0" />
-      <span class="flex-1 truncate text-muted">${inputLabel(q)}</span>
-      <span class="text-xs text-faint shrink-0">Queued</span>
-      <button type="button" title="Move back to the draft" onClick=${() => restoreQueued(r, q.id)} class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover">Edit</button>
-      <button type="button" aria-label="Remove from queue" onClick=${() => removeQueued(r, q.id)} class="text-faint hover:text-fg size-6 inline-flex items-center justify-center rounded hover:bg-hover"><${Icon} name="x" size=${13} /></button>
-    </div>`);
+  const inputItems = r.inputItems || [];
+  const heldItems = inputItems.filter((x) => x.status === 'held');
+  const queueRows = inputItems.map((item) => {
+    const held = item.status === 'held';
+    const names = (item.input?.attachments || []).map((a) => a.name).filter(Boolean);
+    const preview = item.text || names.join(', ');
+    return html`<div key=${'i:' + item.inputId} data-tray-row="queued" class="flex items-center gap-2 min-w-0">
+      <${Icon} name="queue" size=${14} class=${cx('shrink-0', held ? 'text-warn' : 'text-faint')} />
+      <span class="flex-1 truncate ${held ? '' : 'text-muted'}">${preview || 'Message'}</span>
+      <span class=${cx('text-xs shrink-0', held ? 'text-warn' : 'text-faint')}>${held ? 'Held' : 'Queued'}</span>
+      <button type="button" title="Move back to the draft" onClick=${() => editQueuedInput(r, item)} class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover">Edit</button>
+      <button type="button" aria-label="Remove from queue" onClick=${() => recallQueuedInput(r, item)} class="text-faint hover:text-fg size-6 inline-flex items-center justify-center rounded hover:bg-hover"><${Icon} name="x" size=${13} /></button>
+    </div>`;
+  });
   const rows = [...sideRows, ...steerRows, ...queueRows];
   if (!rows.length) return null;
+  // The held banner heads the tray whenever the server list holds records
+  // the owner must decide on — Resume returns them to waiting in order,
+  // Cancel recalls each. The reason line names the rule that held them.
+  const heldReason = { failed: 'Held because the last turn failed or was stopped.', aged: 'Held because it waited more than 12 hours.' }[heldItems[0]?.holdReason] || '';
+  const heldBanner = heldItems.length > 0 && html`<div data-tray-row="held" class="flex flex-col gap-1.5 rounded-lg border border-warn/40 bg-warn/5 px-2.5 py-2">
+    <div class="text-[13px]">${heldItems.length === 1 ? '1 message is waiting for your decision' : `${heldItems.length} messages are waiting for your decision`}</div>
+    ${heldReason && html`<div class="text-xs text-muted">${heldReason}</div>`}
+    <div class="flex items-center gap-2">
+      <button type="button" onClick=${() => resumeHeldInputs(r)} class="text-xs text-accent hover:underline">Resume</button>
+      <button type="button" onClick=${() => cancelHeldInputs(r)} class="text-xs text-muted hover:text-fg">Cancel</button>
+    </div>
+  </div>`;
   const folds = rows.length > TRAY_FOLD;
   const folded = folds && !open;
-  const sendNext = r.held && !isBusy(r) && html`<button type="button" onClick=${() => resumeQueue(r)} class="text-accent hover:underline shrink-0">Send next</button>`;
-  // The folded line names what it hides, by kind, so a held queue or a
-  // steer still waiting is never out of sight.
+  // The folded line names what it hides, by kind, so held messages or a
+  // steer still waiting are never out of sight.
   const hidden = rows.slice(1);
   const count = (kind) => hidden.filter((x) => x.key.startsWith(kind)).length;
   const hiddenWords = [
     count('s:') && `${count('s:')} steered`,
-    count('q:') && `${count('q:')} queued`,
+    count('i:') && `${count('i:')} queued`,
+    heldItems.length > 0 && `${heldItems.length} held`,
   ].filter(Boolean).join(' · ');
   return html`<div data-tray class="mx-3 mb-0 rounded-t-xl border border-b-0 border-line bg-panel/80 px-3 py-2 flex flex-col gap-1.5 text-[13px]">
+    ${heldBanner}
     ${folded ? rows[0] : html`<div class="flex flex-col gap-1.5 max-h-48 overflow-y-auto">
       ${sideRows}${steerRows}
-      ${queueRows.length > 0 && !folds && html`<div class="flex items-center justify-between gap-2 text-xs text-faint">
-        <span>${ownNote(r.queue.length, { held: r.held, command: !!r.command })}</span>${sendNext}
-      </div>`}
       ${queueRows}
     </div>`}
     ${folds && html`<div class="flex items-center gap-2 text-xs text-faint">
@@ -187,8 +218,6 @@ function Tray({ room }) {
         <${Icon} name=${open ? 'chevronUp' : 'chevronDown'} size=${13} />
         ${open ? 'Show less' : `${hidden.length} more${hiddenWords ? ' — ' + hiddenWords : ''}`}
       </button>
-      ${r.queue.length > 0 && html`<span class="ml-auto min-w-0 truncate">${ownNote(r.queue.length, { held: r.held, command: !!r.command })}</span>`}
-      ${sendNext}
     </div>`}
   </div>`;
 }
@@ -410,9 +439,9 @@ export function Composer({ room, hero = false }) {
   // The draft delivers as steer (into the running turn), queue, or send —
   // one payload, its quotes written ahead of its text; the caller picks
   // the timing. Only a successful submit clears it.
-  const deliver = (turnId = '') => {
+  const deliver = (turnId = '', queue = false) => {
     const out = quotedDraft(r.quotes, r.draft, refs);
-    if (submit(r, out.text, out.refs, r.files, turnId)) {
+    if (submit(r, out.text, out.refs, r.files, turnId, queue)) {
       r.draft = '';
       r.refs = [];
       r.files = [];
@@ -503,7 +532,10 @@ export function Composer({ room, hero = false }) {
     if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
     if (e.shiftKey) return;
     e.preventDefault();
-    if ((e.ctrlKey || e.metaKey) && steering) deliver();
+    // Ctrl/⌘+Enter always queues — into the durable queue, behind whatever
+    // the room already holds; plain Enter steers a steerable turn and
+    // otherwise takes the room's own routing.
+    if (e.ctrlKey || e.metaKey) deliver('', true);
     else primary();
   };
 
@@ -511,8 +543,12 @@ export function Composer({ room, hero = false }) {
   // when the turn is busy and not steerable. Queue copy never covers a
   // steerable turn — that path is Cmd/Ctrl+Enter only (menu below).
   const studioPlaceholder = studio === 'image' ? 'Describe the image…' : studio === 'video' ? 'Describe the video…' : studio === 'speech' ? 'Text to read aloud…' : '';
-  const placeholder = steering ? 'Steer this turn…' : busy ? 'Queue a follow-up…' : studioPlaceholder || (hero ? 'What should we work on?' : 'Reply…');
-  const primaryLabel = native ? `Run /${native}` : steering ? 'Steer' : busy ? 'Add to queue' : 'Send';
+  // The send control names where Enter puts the draft: steer into a turn
+  // that declared it, queue behind a busy room or one already holding
+  // inputs, send only into an idle room with an empty queue.
+  const queues = busy || hasOpenInputs(r);
+  const placeholder = steering ? 'Steer this turn…' : queues ? 'Queue a follow-up…' : studioPlaceholder || (hero ? 'What should we work on?' : 'Reply…');
+  const primaryLabel = native ? `Run /${native}` : steering ? 'Steer' : queues ? 'Add to queue' : 'Send';
   const primaryTitle = primaryLabel + ' (Enter)';
 
   return html`<div class=${cx('w-full', hero ? '' : 'pb-[max(12px,env(safe-area-inset-bottom))]')}>
@@ -522,7 +558,7 @@ export function Composer({ room, hero = false }) {
     <div onDragOver=${onDragOver}
       onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDrop(''); }}
       onDrop=${onDrop}
-      class=${cx('relative rounded-2xl border border-line bg-raised shadow-sm focus-within:border-[color-mix(in_srgb,var(--accent)_45%,var(--line))] transition-colors', (r.steers.length || r.queue.length) && 'rounded-t-xl', drop && 'border-accent')}>
+      class=${cx('relative rounded-2xl border border-line bg-raised shadow-sm focus-within:border-[color-mix(in_srgb,var(--accent)_45%,var(--line))] transition-colors', (r.steers.length || (r.inputItems?.length || 0)) && 'rounded-t-xl', drop && 'border-accent')}>
       ${drop && html`<div class="absolute inset-0 z-10 rounded-[inherit] bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] border-2 border-dashed border-accent flex items-center justify-center text-sm text-accent pointer-events-none">${DROP_LINE[drop]}</div>`}
       ${r.quotes.length > 0 && html`<div class="flex flex-col gap-1.5 px-3 pt-2.5">
         ${r.quotes.map((q) => html`<${QuoteChip} key=${q.key} room=${r} q=${q} />`)}
@@ -632,7 +668,7 @@ export function Composer({ room, hero = false }) {
             class=${cx('h-8 shrink-0 inline-flex items-center justify-center transition',
               steering ? 'w-8 rounded-l-full pl-1' : 'size-8 rounded-full',
               canSend ? 'bg-fg text-bg hover:opacity-90' : 'bg-panel text-faint border border-line')}>
-            ${r.command ? html`<${Spinner} size=${14} />` : html`<${Icon} name=${busy && !steering ? 'queue' : 'arrowUp'} size=${16} stroke=${2.25} />`}
+            ${r.command ? html`<${Spinner} size=${14} />` : html`<${Icon} name=${queues && !steering ? 'queue' : 'arrowUp'} size=${16} stroke=${2.25} />`}
           </button>
           ${steering && html`<button type="button" onClick=${() => setMenu(!menu)} aria-label="More send options" aria-expanded=${menu}
             class=${cx('h-8 w-6 shrink-0 inline-flex items-center justify-center rounded-r-full -ml-px',
@@ -644,7 +680,7 @@ export function Composer({ room, hero = false }) {
               class="w-full flex items-center justify-between gap-3 px-3 h-9 hover:bg-hover disabled:opacity-50">
               <span>Steer this turn</span><${Kbd}>↵</${Kbd}>
             </button>
-            <button type="button" onClick=${() => { setMenu(false); deliver(); }} disabled=${!canSend}
+            <button type="button" onClick=${() => { setMenu(false); deliver('', true); }} disabled=${!canSend}
               class="w-full flex items-center justify-between gap-3 px-3 h-9 hover:bg-hover disabled:opacity-50">
               <span>Add to queue</span><span class="flex gap-1"><${Kbd}>${MOD}</${Kbd}><${Kbd}>↵</${Kbd}></span>
             </button>

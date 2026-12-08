@@ -1,0 +1,180 @@
+package job
+
+import (
+	"log/slog"
+	"sync/atomic"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+)
+
+// turnFactMisses counts fact publishes that found no live turn to take them —
+// each one a defect: the id was wrong, or the turn sealed and evicted before
+// the job finished. A lost fact is loud, never a silent fallback read.
+var turnFactMisses atomic.Int64
+
+// turnFact accumulates the finished-turn fact one turn job publishes once, at
+// exit, to the live-turn surface that journaled it. The job builds it from
+// the aggregate it already owns: none-before-load until the room is read,
+// intended once the binding is known, resolved or fallback at dispatch. A
+// turn refused before its job ran keeps the admission default — the same
+// value, distinguishable from a lost publish by factsLost.
+type turnFact struct {
+	sink   TurnSurface
+	turnID string
+	convID string
+	kind   string
+	origin valueobject.TurnOrigin
+	log    *slog.Logger
+
+	conv         *aggregate.Conversation
+	storedAgent  string
+	storedProv   string
+	storedModel  string
+	failedBefore valueobject.TurnFailure
+	hadFailure   bool
+	fact         valueobject.TurnFact
+}
+
+// newTurnFact binds the fact to the turn the job runs under: opts.LiveTurn for
+// a socket-admitted turn, the id the surface's Open returned for one the job
+// opened itself. An empty id or a nil surface means the turn is unjournaled —
+// nothing will ever hear the fact, so publish stays a no-op.
+func newTurnFact(sink TurnSurface, turnID, convID, kind string, origin valueobject.TurnOrigin, log *slog.Logger) *turnFact {
+	return &turnFact{
+		sink:   sink,
+		turnID: turnID,
+		convID: convID,
+		kind:   kind,
+		origin: origin,
+		log:    log,
+		fact:   valueobject.TurnFact{Resolution: enum.TurnFactNoneBeforeLoad},
+	}
+}
+
+// loaded records the room as read: the stored binding and title the turn
+// started from, and the intended resolution. A turn that ends before this —
+// a canceled context, a load error — keeps none-before-load and counts
+// nothing.
+func (f *turnFact) loaded(conv *aggregate.Conversation) {
+	if f == nil {
+		return
+	}
+	f.conv = conv
+	f.failedBefore, f.hadFailure = conv.Failure()
+	f.storedAgent, f.storedProv, f.storedModel = conv.AgentID(), conv.ProviderID(), conv.ModelID()
+	f.fact.Title = conv.Title()
+	f.fact.Resolution = enum.TurnFactIntended
+	f.fact.BindingSource = enum.TurnBindingStored
+	f.fact.Runtime = conv.Runtime()
+	f.fact.AgentID, f.fact.ProviderID, f.fact.ModelID = f.storedAgent, f.storedProv, f.storedModel
+}
+
+// bound refines the intended binding once this turn's picks are applied:
+// providerID/modelID are the request's, "" meaning the room's. The effective
+// binding — stored with the override applied — is what the fact carries and
+// what the streak keys on; bindingSource says which side it came from.
+func (f *turnFact) bound(conv *aggregate.Conversation, providerID, modelID string) {
+	if f == nil {
+		return
+	}
+	agent := conv.AgentID()
+	prov, model := conv.ProviderID(), conv.ModelID()
+	if providerID != "" {
+		prov = providerID
+	}
+	if modelID != "" {
+		model = modelID
+	}
+	f.fact.AgentID, f.fact.ProviderID, f.fact.ModelID = agent, prov, model
+	f.fact.Runtime = conv.Runtime()
+	f.fact.BindingSource = enum.TurnBindingStored
+	if agent != f.storedAgent || prov != f.storedProv || model != f.storedModel {
+		f.fact.BindingSource = enum.TurnBindingOverride
+	}
+}
+
+// eventLine records the event line this turn answers, when the origin says
+// one prompted it.
+func (f *turnFact) eventLine(user entity.Message) {
+	if f == nil {
+		return
+	}
+	origin, ok := f.origin.Normalized()
+	if !ok || origin.Kind != enum.TurnOriginEvent {
+		return
+	}
+	ev := user.Event()
+	if !ev.Set() {
+		return
+	}
+	f.fact.EventName = ev.Source
+	if f.fact.EventName == "" {
+		f.fact.EventName = ev.Key
+	}
+	f.fact.EventSeverity = ev.Severity.String()
+	f.fact.EventLineID = user.ID()
+}
+
+// dispatched marks the runtime chosen: resolved, or fallback when a BL-35
+// cover answered — providerID/modelID then name what answered, kept in the
+// fallback fields so the intended binding above them stays untouched.
+func (f *turnFact) dispatched(providerID, modelID string, usedFallback bool) {
+	if f == nil {
+		return
+	}
+	if usedFallback {
+		f.fact.Resolution = enum.TurnFactFallback
+		f.fact.FallbackProviderID, f.fact.FallbackModelID = providerID, modelID
+		return
+	}
+	f.fact.Resolution = enum.TurnFactResolved
+}
+
+// publish is the deferred close of every turn exit, panic included: it fills
+// the reply half of an event fact, then hands the fact to the surface by
+// turn id. A miss is a defect — logged at error level and counted — never a
+// fallback read of the store.
+func (f *turnFact) publish() {
+	if f == nil {
+		return
+	}
+	// AfterText is the stored failure's own word, never a re-derivation: a
+	// turn refused before its line was written leaves the room's previous
+	// outcome in place, and only a failure recorded during this turn — a
+	// new At — may set the flag.
+	if f.conv != nil {
+		if fl, ok := f.conv.Failure(); ok && f.conv.Terminal() == "failed" && (!f.hadFailure || !fl.At.Equal(f.failedBefore.At)) {
+			f.fact.AfterText = fl.AfterText
+		}
+	}
+	if f.fact.EventLineID != "" && f.conv != nil {
+		// Only an answer to THIS event line counts: an assistant message from
+		// an earlier turn would otherwise be reported as this turn's reply.
+		afterLine := false
+		for _, m := range f.conv.Messages() {
+			if m.ID() == f.fact.EventLineID {
+				afterLine = true
+				continue
+			}
+			if afterLine && m.Role() == enum.RoleAssistant {
+				f.fact.ReplyID = m.ID()
+				f.fact.ReplyText = m.Content()
+			}
+		}
+	}
+	if f.turnID == "" || f.sink == nil {
+		return
+	}
+	if f.sink.PublishTurnFact(f.turnID, f.fact) {
+		return
+	}
+	turnFactMisses.Add(1)
+	log := f.log
+	if log == nil {
+		log = slog.Default()
+	}
+	log.Error("finished-turn fact found no live turn", "conversation", f.convID, "kind", f.kind, "phase", f.fact.Resolution, "turn", f.turnID)
+}

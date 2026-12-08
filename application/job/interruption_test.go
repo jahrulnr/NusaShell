@@ -1,0 +1,131 @@
+package job
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/config"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
+)
+
+// The one mapping every interrupted seal site shares: the context's named
+// cause decides restart and owner-stop, a plain cancel is the caller
+// leaving, and a live context that still failed is a broken stream.
+func TestInterruptCauseMapping(t *testing.T) {
+	live := context.Background()
+
+	restartCtx, restart := context.WithCancelCause(context.Background())
+	restart(dservice.ErrServerRestarted)
+	userCtx, user := context.WithCancelCause(context.Background())
+	user(dservice.ErrInterruptedByUser)
+	plainCtx, plain := context.WithCancel(context.Background())
+	plain()
+	deadlineCtx, deadline := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer deadline()
+
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want enum.InterruptCause
+	}{
+		{"restart", restartCtx, nil, enum.InterruptCauseRestart},
+		{"owner stop", userCtx, nil, enum.InterruptCauseUser},
+		{"plain cancel", plainCtx, nil, enum.InterruptCauseCallerGone},
+		{"deadline", deadlineCtx, nil, enum.InterruptCauseCallerGone},
+		{"dead ctx unnamed cause", plainCtx, context.Canceled, enum.InterruptCauseCallerGone},
+		{"live ctx transport failure", live, errors.New("upstream reset"), enum.InterruptCauseTransient},
+		{"nothing at all", live, nil, enum.InterruptCauseCallerGone},
+	} {
+		if got := interruptCause(tc.ctx, tc.err); got != tc.want {
+			t.Fatalf("%s: interruptCause = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A turn cut while its tools run seals the room interrupted with the cause
+// the context names, and the stored record carries it for the reload a
+// client makes before it offers Continue. The owner's Stop names itself;
+// a plain cancel — a closed tab, a dropped socket — is caller-gone.
+func TestRunTurnCancelStoresNamedInterruption(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop func(context.CancelCauseFunc)
+		want enum.InterruptCause
+	}{
+		{"owner stop", func(c context.CancelCauseFunc) { c(dservice.ErrInterruptedByUser) }, enum.InterruptCauseUser},
+		{"caller gone", func(c context.CancelCauseFunc) { c(nil) }, enum.InterruptCauseCallerGone},
+		{"restart", func(c context.CancelCauseFunc) { c(dservice.ErrServerRestarted) }, enum.InterruptCauseRestart},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := canceledTurnInterruption(t, tc.stop)
+			if got.Cause != tc.want {
+				t.Fatalf("stored cause = %q, want %q", got.Cause, tc.want)
+			}
+			if got.At.IsZero() {
+				t.Fatal("stored interruption has no time")
+			}
+		})
+	}
+}
+
+// canceledTurnInterruption drives one turn whose first tool cancels the ctx
+// with the given stop, then reads the room's stored outcome back.
+func canceledTurnInterruption(t *testing.T, stop func(context.CancelCauseFunc)) valueobject.TurnInterruption {
+	t.Helper()
+	repo := repoconversation.NewConversationRepository(t.TempDir())
+	d := Deps{
+		SummaryTool: mustSummaryTool(t),
+		Convs:       honoringConvs{repo},
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+	}
+	conv, _ := aggregate.NewConversation("room")
+	user, _ := entity.NewMessage(enum.RoleUser, "hi")
+	conv.Append(user)
+	if err := repo.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AppendMessage(t.Context(), "room", user); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	schema, _ := valueobject.NewToolSchema("push", "test tool", nil, true, enum.ToolPermissionAgent)
+	driver := EnvironmentBundle{Tools: map[string]dservice.Tool{
+		"push": cancelCauseTool{schema: schema, do: func() { stop(cancel) }},
+	}}
+	svc := &twoPendingSvc{}
+	_ = d.runTurn(ctx, "room", conv, driver, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{})
+	stored, err := repo.Load(context.Background(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Terminal() != "interrupted" {
+		t.Fatalf("terminal = %q, want interrupted", stored.Terminal())
+	}
+	got, ok := stored.Interruption()
+	if !ok {
+		t.Fatal("no stored interruption")
+	}
+	return got
+}
+
+// cancelCauseTool cancels the turn ctx mid-execution — the shape of a stop
+// landing inside a running tool.
+type cancelCauseTool struct {
+	schema valueobject.ToolSchema
+	do     func()
+}
+
+func (t cancelCauseTool) Schema() valueobject.ToolSchema { return t.schema }
+func (t cancelCauseTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservice.ToolEmitter) (dservice.ToolResult, error) {
+	t.do()
+	return dservice.ToolResult{}, ctx.Err()
+}

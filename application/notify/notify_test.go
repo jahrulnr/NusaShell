@@ -148,8 +148,8 @@ func approvalEvent(t *testing.T, id string) event.TurnEvent {
 
 func TestSourceClassificationAndStandaloneKeyShapes(t *testing.T) {
 	app, s := setup(t, true)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
-	app.TurnFinished("c_1", "edit", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, apperror.New(502, "upstream is down", nil))
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
+	app.TurnFinished("c_1", "edit", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, apperror.New(502, "upstream is down", nil), valueobject.TurnFact{})
 	app.TurnEvent("c_1", approvalEvent(t, "apr_1"))
 	app.Report("c_1", "routine report", false)
 	app.Report("c_1", "urgent report", true)
@@ -195,7 +195,7 @@ func TestStandaloneDeliveriesAreUniqueAndContainNoPresentation(t *testing.T) {
 	app, s := setup(t, true)
 	secret := "credential-must-not-be-in-key"
 	for range 3 {
-		app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, apperror.New(502, secret, nil))
+		app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, apperror.New(502, secret, nil), valueobject.TurnFact{})
 		app.TurnEvent("c_1", approvalEvent(t, "apr_same"))
 		app.Report("c_1", secret, true)
 	}
@@ -228,11 +228,11 @@ func TestStandaloneSequenceIsUniqueAcrossAppInstances(t *testing.T) {
 
 func TestRoutineKeyIsStablePerRoom(t *testing.T) {
 	app, s := setup(t, true)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	first := waitFor(t, s, 1)[0]
-	app.TurnFinished("c_1", "edit", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app.TurnFinished("c_1", "edit", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	second := waitFor(t, s, 2)[1]
-	app.TurnFinished("c_2", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app.TurnFinished("c_2", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	third := waitFor(t, s, 3)[2]
 	if first.Key != "reply-ready:c_1" || second.Key != first.Key {
 		t.Fatalf("same-room routine keys = %q, %q", first.Key, second.Key)
@@ -244,9 +244,9 @@ func TestRoutineKeyIsStablePerRoom(t *testing.T) {
 
 func TestMachineTurnsStaySilent(t *testing.T) {
 	app, s := setup(t, true)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginCompletion}, false, nil)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "nightly"}, false, nil)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginEvent}, false, nil)
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginCompletion}, false, nil, valueobject.TurnFact{})
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "nightly"}, false, nil, valueobject.TurnFact{})
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginEvent}, false, nil, valueobject.TurnFact{})
 	app.TurnEvent("c_1", event.TurnEvent{})
 	assertSilent(t, s)
 }
@@ -255,7 +255,7 @@ func TestConversationTurnStillNotifies(t *testing.T) {
 	for _, kind := range []enum.TurnOriginKind{enum.TurnOriginConversation, enum.TurnOriginBoard} {
 		t.Run(kind.String(), func(t *testing.T) {
 			app, s := setup(t, true)
-			app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: kind}, false, nil)
+			app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: kind}, false, nil, valueobject.TurnFact{})
 			got := waitFor(t, s, 1)
 			if len(got) != 1 || got[0].Category != dservice.CategoryReplyReady {
 				t.Fatalf("a %s turn's reply should notify: %+v", kind, got)
@@ -266,7 +266,7 @@ func TestConversationTurnStillNotifies(t *testing.T) {
 
 func TestWebTurnEndNotifiesWithRoomTitle(t *testing.T) {
 	app, s := setup(t, true)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	got := waitFor(t, s, 1)
 	if len(got) != 1 || got[0].Title != "Reply ready" || got[0].Body != "Refactor the hub" {
 		t.Fatalf("got %+v", got)
@@ -278,14 +278,14 @@ func TestWebTurnEndNotifiesWithRoomTitle(t *testing.T) {
 
 func TestExternalAndCancelledTurnsStaySilent(t *testing.T) {
 	app, s := setup(t, true)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, nil)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, apperror.New(408, "turn canceled", nil))
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, nil, valueobject.TurnFact{})
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, apperror.New(408, "turn canceled", nil), valueobject.TurnFact{})
 	assertSilent(t, s)
 }
 
 func TestFailedTurnIsProtectedNormalUrgencyError(t *testing.T) {
 	app, s := setup(t, true)
-	app.TurnFinished("c_1", "edit", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, apperror.New(502, "upstream is down", nil))
+	app.TurnFinished("c_1", "edit", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, apperror.New(502, "upstream is down", nil), valueobject.TurnFact{})
 	got := waitFor(t, s, 1)
 	if len(got) != 1 || got[0].Title != "Turn failed" || got[0].Category != dservice.CategoryTurnFailed {
 		t.Fatalf("got %+v", got)
@@ -331,13 +331,13 @@ func TestAutomationOutcomes(t *testing.T) {
 
 func TestMutedDisabledAndUnavailableSendNothing(t *testing.T) {
 	app, s := setup(t, false)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	app2, s2 := setup(t, true)
 	app2.Mute()
-	app2.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app2.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	app3, s3 := setup(t, true)
 	s3.available.Store(false)
-	app3.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app3.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	assertSilent(t, s, s2, s3)
 }
 
@@ -371,7 +371,7 @@ func TestRoomTitleFailureKeepsRoutineIdentity(t *testing.T) {
 	s := newFakeSender()
 	rooms := &fakeRooms{titles: map[string]string{}}
 	app := New(s, func() bool { return true }, rooms, "NusaShell", nil)
-	app.TurnFinished("missing", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app.TurnFinished("missing", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	got := waitFor(t, s, 1)
 	if got[0].Body != "Untitled thread" || got[0].Key != "reply-ready:missing" {
 		t.Fatalf("fallback changed identity or title: %+v", got[0])
@@ -392,14 +392,14 @@ func TestRoutineSuccessorSupersedesOnlyPendingRevision(t *testing.T) {
 	}
 	rooms := &changingRooms{titles: []string{"first", "successor", "must-not-lookup"}}
 	app := New(s, func() bool { return true }, rooms, "NusaShell", nil)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
 		t.Fatal("first routine send did not start")
 	}
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	if got := s.take(); len(got) != 1 {
 		t.Fatalf("routine sends overlapped: %+v", got)
 	}
@@ -435,13 +435,13 @@ func TestDifferentRoutineRoomsDoNotShareALossyQueue(t *testing.T) {
 		return nil
 	}
 	app := setupWithSender(t, true, s)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
 		t.Fatal("first room did not start")
 	}
-	app.TurnFinished("c_2", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app.TurnFinished("c_2", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	got := waitFor(t, s, 2)
 	if len(got) != 2 || got[1].Key != "reply-ready:c_2" {
 		t.Fatalf("second room waited behind first: %+v", got)
@@ -461,14 +461,14 @@ func TestProtectedAndStandaloneDeliveriesBypassRoutineLane(t *testing.T) {
 		return nil
 	}
 	app := setupWithSender(t, true, s)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
 		t.Fatal("routine did not start")
 	}
 	app.TurnEvent("c_1", approvalEvent(t, "apr_1"))
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, apperror.New(502, "boom", nil))
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, apperror.New(502, "boom", nil), valueobject.TurnFact{})
 	app.Report("c_1", "urgent", true)
 	got := waitFor(t, s, 4)
 	if len(got) != 4 {
@@ -488,7 +488,7 @@ func TestBackendFailureIsNotRetried(t *testing.T) {
 	s := newFakeSender()
 	s.hook = func(context.Context, dservice.Notification) error { return errors.New("daemon rejected") }
 	app := setupWithSender(t, true, s)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	waitFor(t, s, 1)
 	time.Sleep(30 * time.Millisecond)
 	if got := s.take(); len(got) != 1 {
@@ -515,7 +515,7 @@ func TestConcurrentRoutineAdmissionKeepsOneInFlightAndOneSuccessor(t *testing.T)
 		return nil
 	}
 	app := setupWithSender(t, true, s)
-	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
@@ -524,7 +524,7 @@ func TestConcurrentRoutineAdmissionKeepsOneInFlightAndOneSuccessor(t *testing.T)
 	var wg sync.WaitGroup
 	for i := range 100 {
 		wg.Go(func() {
-			app.TurnFinished("c_1", fmt.Sprintf("send-%d", i), valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil)
+			app.TurnFinished("c_1", fmt.Sprintf("send-%d", i), valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 		})
 	}
 	wg.Wait()

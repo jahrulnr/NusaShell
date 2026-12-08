@@ -67,6 +67,7 @@ var leaves = map[string]bool{
 	// declaration is not: this leaf is the setting, per-model declarations ride
 	// the provider write.
 	"conversation.prompt_cache_ttl": true,
+	"conversation.auto_continue":    true,
 	"service.header_timeout":        true,
 	"service.idle_timeout":          true,
 	"agents.idle_timeout":           true,

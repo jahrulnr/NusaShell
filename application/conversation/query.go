@@ -246,6 +246,9 @@ type Annotation struct {
 	// fusion's lead as the room's runtime; a runtime pick that names no
 	// fusion takes the room out of the one it leads.
 	Fusion *string
+	// AutoContinue is the room's pick for resuming an interrupted turn;
+	// inherit follows the server default.
+	AutoContinue *enum.AutoContinue
 }
 
 // RuntimeBinding is the picker's selection. It is the job's type: the
@@ -289,7 +292,7 @@ func (app *ConversationApp) Annotate(ctx context.Context, convID string, a Annot
 	res := make(chan error, 1)
 	j := &appjob.Annotate{Ctx: ctx, Title: a.Title, IfTitle: a.IfTitle, ProjectID: a.ProjectID, FromProjectID: a.FromProjectID, Pinned: a.Pinned, MemoryOff: a.MemoryOff,
 		Label: a.Label, Routing: a.Routing, ResetRouting: a.ResetRouting, AgentOptions: a.AgentOptions, Runtime: a.Runtime,
-		Effort: a.Effort, Upstream: a.Upstream, Persona: a.Persona, Fusion: a.Fusion}
+		Effort: a.Effort, Upstream: a.Upstream, Persona: a.Persona, Fusion: a.Fusion, AutoContinue: a.AutoContinue}
 	j.Result = res
 	app.post(convID, j)
 	select {
@@ -435,7 +438,7 @@ func (app *ConversationApp) withPersona(ctx context.Context, a Annotation) (Anno
 // was just parked.
 func (a Annotation) nothingElse() bool {
 	return a.Title == nil && a.ProjectID == nil && a.Pinned == nil && a.MemoryOff == nil &&
-		a.Label == nil && a.Routing == nil && !a.ResetRouting
+		a.Label == nil && a.Routing == nil && !a.ResetRouting && a.AutoContinue == nil
 }
 
 // parkSelection writes the pick where the next turn will find it, validating a

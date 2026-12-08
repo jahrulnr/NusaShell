@@ -30,6 +30,11 @@ func (s *server) applyLifecycle(ctx context.Context, info drepo.ConversationInfo
 	terminal, readable := s.readTerminal(ctx, info)
 	dto.Lifecycle = appconversation.Lifecycle(live, waiting, readable, terminal)
 	dto.Failure = nil
+	dto.Interruption = nil
+	dto.Continuing = s.continuing != nil && s.continuing.Continuing(info.ID)
+	if dto.Lifecycle == appconversation.LifecycleInterrupted && info.Interruption != nil {
+		dto.Interruption = &interruptionDTO{Cause: info.Interruption.Cause.String(), At: info.Interruption.At, Attempted: info.Interruption.Attempted}
+	}
 	if dto.Lifecycle == appconversation.LifecycleFailed && info.Failure != nil {
 		// Turn failures are provider-facing outcomes, so a 429 keeps the same
 		// upstream classification the terminal frame would have had.
@@ -39,7 +44,7 @@ func (s *server) applyLifecycle(ctx context.Context, info drepo.ConversationInfo
 			Message:  info.Failure.Message,
 			Upstream: true,
 		})
-		dto.Failure = &failureDTO{Status: info.Failure.Status, Code: code, Message: info.Failure.Message, At: info.Failure.At}
+		dto.Failure = &failureDTO{Status: info.Failure.Status, Code: code, Message: info.Failure.Message, At: info.Failure.At, AfterText: info.Failure.AfterText}
 	}
 	if hold, ok := appjob.CurrentAgentHold(info.ID); ok {
 		dto.AgentClass = hold.Class

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -182,6 +183,13 @@ const (
 	OptionsSourceAgentDefault OptionsSource = "agent-default"
 	OptionsSourceNone         OptionsSource = ""
 )
+
+// ErrAgentSessionLost marks a Prompt failure the agent reported for a
+// session it no longer has. The runtime releases its own session state and
+// wraps this sentinel into the returned error chain, so the caller can drop
+// the room's stored session handle with errors.Is — without inspecting the
+// wire error or its status.
+var ErrAgentSessionLost = errors.New("agent session lost")
 
 // AgentRuntime runs turns on external agents — the agent-side counterpart
 // of TextModelService. One Prompt is one agent turn: the agent runs its own

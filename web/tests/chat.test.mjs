@@ -10,12 +10,18 @@ import { historyItems, liveHistory, liveSegments } from '../lib/turn.js';
 
 let ws;
 const sentTurns = () => ws.sent.filter((c) => c.type === 'turn.send');
+// inputCalls are the durable-queue POSTs this tab made — the queue is the
+// server's, so "queued" in these tests means this request went out.
+const inputCalls = () => calls.filter((c) => c.method === 'POST' && /\/inputs$/.test(c.url));
 
-// serveThread answers the reads a thread view makes for id.
+// serveThread answers the reads a thread view makes for id. The durable
+// queue's POST answers 201 by default — a busy-room submit is a queue post
+// now, and tests about its refusals override the route themselves.
 function serveThread(id, { infoFails = 0, messages = [], info = {} } = {}, extra = {}) {
   let infoCalls = 0;
   mockApi({
     ...extra,
+    [`POST /api/conversations/${id}/inputs`]: [201, { data: { inputId: 'in_q', position: 1 } }],
     [`GET /api/conversations/${id}/messages`]: () => [200, { messages, effectiveStart: 0, total: messages.length }],
     [`GET /api/conversations/${id}`]: () => (++infoCalls <= infoFails ? [404, { code: 'not_found', detail: 'no such thread' }] : { id, title: 'Thread', workspace: '', ...info }),
   });
@@ -408,16 +414,15 @@ test('a bind refused while busy puts the room value back', async () => {
 });
 
 test('a message queued behind the turn still carries the choice, beside the bind', async () => {
-  const { r, cmd } = await openBusyThread();
+  const { r } = await openBusyThread();
   calls.length = 0;
   chat.setSelection(r, { runtime: 'harness', providerId: 'p2', modelId: 'm2' });
   assert.equal(chat.submit(r, 'next'), true);
-  terminal(cmd, 'turn.completed', 'c_1', { userMessagePersisted: true }, 't2');
-  await sleep(60);
-  const next = sentTurns().at(-1);
-  assert.equal(next.payload.content, 'next');
-  assert.deepEqual([next.payload.providerId, next.payload.modelId], ['p2', 'm2']);
-  assert.equal(patches().length, 1, 'the pick binds at once; the queued turn carries it too');
+  await sleep(30);
+  assert.equal(inputCalls().length, 1, 'the busy room takes a durable queue post');
+  assert.equal(inputCalls()[0].body.content, 'next');
+  assert.deepEqual([inputCalls()[0].body.providerId, inputCalls()[0].body.modelId], ['p2', 'm2'], 'the queue post carries the pick the way turn.send would');
+  assert.equal(patches().length, 1, 'the pick binds at once');
 });
 
 test('the context meter follows the stream, keeps its size between turns, and asks again after a fold', async () => {
@@ -870,7 +875,6 @@ test('an unacked Stop unlocks on reconnect without a replay; an acked one stays 
 test('retry while the socket is unavailable sends nothing and keeps the failure', async () => {
   const r = chat.room('c_retryoff');
   r.failed = { status: 502, code: 'upstream', message: 'upstream down' };
-  r.held = true;
   const ready = ws.readyState;
   ws.readyState = 3;
   try {
@@ -878,7 +882,6 @@ test('retry while the socket is unavailable sends nothing and keeps the failure'
     assert.equal(resumes().length, 0);
     assert.equal(r.pendingOpen, null);
     assert.equal(r.failed.message, 'upstream down');
-    assert.equal(r.held, true);
   } finally {
     ws.readyState = ready;
   }
@@ -888,7 +891,6 @@ test('retry clears the failure only once the server accepts; a reject restores i
   serveThread('c_retry');
   const r = chat.room('c_retry');
   r.failed = { status: 502, code: 'upstream', message: 'upstream down' };
-  r.held = true;
 
   chat.retry(r);
   chat.retry(r); // busy now: no second resume
@@ -897,12 +899,10 @@ test('retry clears the failure only once the server accepts; a reject restores i
   assert.equal(r.pendingOpen?.requestId, first.requestId);
   // The original failure is retained while the resume is unconfirmed.
   assert.equal(r.failed.message, 'upstream down');
-  assert.equal(r.held, true);
 
   ws.serve({ type: 'error', requestId: first.requestId, code: 'no_turn', message: 'nothing to resume' });
   assert.equal(r.pendingOpen, null);
   assert.equal(r.failed.message, 'upstream down', 'the rejection keeps the failure card');
-  assert.equal(r.held, true);
 
   chat.retry(r);
   assert.equal(resumes().length, 2);
@@ -910,7 +910,6 @@ test('retry clears the failure only once the server accepts; a reject restores i
   opened(second, 'c_retry', 't_res');
   await sleep(10);
   assert.equal(r.failed, null);
-  assert.equal(r.held, false);
   assert.equal(r.pendingOpen, null);
 });
 
@@ -918,7 +917,6 @@ test('a resume in flight when the connection drops keeps the failure and explain
   serveThread('c_retrydc');
   const r = chat.room('c_retrydc');
   r.failed = { status: 502, code: 'upstream', message: 'upstream down' };
-  r.held = true;
   chat.retry(r);
   assert.equal(r.pendingOpen?.kind, 'resume');
 
@@ -928,93 +926,7 @@ test('a resume in flight when the connection drops keeps the failure and explain
   assert.equal(r.pendingOpen, null);
   assert.equal(resumes().length, 0);
   assert.equal(r.failed.message, 'upstream down');
-  assert.equal(r.held, true);
   assert.ok(state.toasts.some((t) => /server confirmed the retry/.test(t.message)));
-});
-
-test('a queued item unavailable at drain keeps the queue, the failure and the hold', async () => {
-  const r = chat.room('c_queuedoff');
-  r.queue.push({ id: 'q1', text: 'next', references: [], files: [] });
-  r.failed = { status: 500, code: 'x', message: 'boom' };
-  r.held = true;
-
-  const ready = ws.readyState;
-  ws.readyState = 3;
-  try {
-    chat.resumeQueue(r);
-    assert.equal(r.queue.length, 1, 'the item goes back to the head of the queue');
-    assert.equal(r.queue[0].id, 'q1');
-    assert.equal(r.failed.message, 'boom');
-    assert.equal(r.held, true);
-    assert.equal(sentTurns().length, 0);
-  } finally {
-    ws.readyState = ready;
-  }
-
-  chat.resumeQueue(r);
-  assert.equal(r.queue.length, 0);
-  assert.equal(r.held, false);
-  assert.equal(sentTurns().length, 1);
-  assert.equal(sentTurns()[0].payload.content, 'next');
-});
-
-test('a queue head refused before open keeps its place and the queue stays held', async () => {
-  const r = chat.room('c_qhead');
-  const a = { id: 'qa', text: 'first', references: [], files: [] };
-  const b = { id: 'qb', text: 'second', references: [], files: [] };
-  r.queue.push(a, b);
-  r.held = true;
-  r.draft = 'keep me';
-
-  chat.resumeQueue(r);
-  assert.equal(sentTurns().length, 1);
-  assert.equal(sentTurns()[0].payload.content, 'first');
-
-  ws.serve({ type: 'error', requestId: sentTurns()[0].requestId, code: 'queue_full', message: 'too many active turns' });
-  await sleep(10);
-  assert.equal(sentTurns().length, 1, 'a refused head is not replayed');
-  assert.equal(r.draft, 'keep me', 'a queued send refused before open does not touch the draft');
-  assert.deepEqual(r.queue, [a, b], 'the refused head is back first, before later items');
-  assert.equal(r.held, true);
-
-  chat.resumeQueue(r);
-  assert.equal(sentTurns().length, 2);
-  assert.equal(sentTurns()[1].payload.content, 'first', 'Send next retries the head, not a later item');
-});
-
-test('a socket drop during terminal refresh holds the queue until Send next', async () => {
-  const { r, cmd } = await liveRoom('c_gate');
-  const next = { id: 'qn', text: 'after', references: [], files: [] };
-  r.queue.push(next);
-
-  // Let the terminal begin its refresh, but finish it after the socket drops.
-  let release;
-  const gate = new Promise((resolve) => { release = resolve; });
-  mockApi({
-    [`GET /api/conversations/c_gate/messages`]: () => gate.then(() => ({ messages: [{ id: 'm1', role: 'user', content: 'first' }], effectiveStart: 0, total: 1 })),
-    [`GET /api/conversations/c_gate`]: { id: 'c_gate', title: 'Thread', workspace: '' },
-    'GET /api/context': { estimate: 0, total: 1000 },
-  });
-  terminal(cmd, 'turn.completed', 'c_gate', { userMessagePersisted: true }, 't_run');
-  const ready = ws.readyState;
-  ws.readyState = 3;
-  try {
-    release();
-    await sleep(40);
-  } finally {
-    ws.readyState = ready;
-  }
-
-  assert.equal(!!r.live, false, 'the completed turn is no longer live');
-  assert.equal(chat.isBusy(r), false);
-  assert.equal(sentTurns().filter((c) => c.payload.content === 'after').length, 0, 'nothing dispatched while disconnected');
-  assert.deepEqual(r.queue, [next], 'the queued head is kept');
-  assert.equal(r.hist.status, 'ready');
-  assert.equal(r.held, true);
-
-  chat.resumeQueue(r);
-  assert.equal(sentTurns().at(-1).payload.content, 'after');
-  assert.equal(r.held, false);
 });
 
 test('a replayed terminal confirms a retry whose opening reply was lost', async () => {
@@ -1026,7 +938,6 @@ test('a replayed terminal confirms a retry whose opening reply was lost', async 
   const r = state.rooms.c_replay;
   const failure = { status: 502, code: 'upstream', message: 'upstream down' };
   r.failed = failure;
-  r.held = true;
 
   chat.retry(r);
   const resumeCmd = resumes().at(-1);
@@ -1115,7 +1026,7 @@ test('an unconsumed attachment-only steer stays off the draft and does not start
   assert.equal(r.steers.length, 0);
   assert.equal(r.draft, draft);
   assert.deepEqual(r.files, kept);
-  assert.equal(r.queue.length, 0);
+  assert.equal(inputCalls().length, 0, 'a pending steer is not a queue post');
   assert.equal(sentTurns().length, 1, 'a pending steer must not start a turn');
   assert.equal(state.toasts.some((t) => /back in the draft/.test(t.message)), false);
   assert.equal(state.toasts.some((t) => t.kind === 'error'), false);
@@ -1132,22 +1043,21 @@ test('an explicit recall returns that steer to the draft', async () => {
   assert.equal(sentTurns().length, 1, 'a recall does not start a turn');
 });
 
-test('a steer the server never accepted is one ordinary send after the turn ends', async () => {
+test('a steer the server never accepted becomes one durable queue post', async () => {
   const { r, cmd } = await openBusyThread();
   const files = [{ key: 'k1', status: 'ready', id: 'u_1', name: 'shot.png' }];
   assert.equal(chat.submit(r, '', [], files, 't2'), true);
   const steer = ws.sent.at(-1);
   terminal(cmd, 'turn.completed', 'c_1', { userMessagePersisted: true }, 't2');
   assert.equal(r.steers[0]?.state, 'unknown');
-  assert.equal(r.queue.length, 0);
   ws.serve({ type: 'error', requestId: steer.requestId, code: 'not_found', message: 'no live turn with that id' });
+  await sleep(20);
   assert.equal(r.steers.length, 0);
-  assert.equal(r.queue.length, 1, 'a steer the server never accepted is one ordinary send');
-  assert.deepEqual(r.queue[0].files, files);
+  assert.equal(inputCalls().length, 1, 'a steer the server never accepted is one queue post');
+  assert.deepEqual(inputCalls()[0].body.uploads, ['u_1']);
+  assert.equal(inputCalls()[0].body.inputId.length > 0, true, 'the post carries a client-minted inputId');
   assert.equal(state.toasts.length, 0, 'that failover has no toast');
-  await sleep(80);
-  assert.equal(r.queue.length, 0, 'the room takes that one send once the turn has ended');
-  assert.deepEqual(sentTurns().at(-1).payload.uploads, ['u_1']);
+  assert.equal(sentTurns().length, 1, 'the queue post is not a turn.send');
 });
 
 test('only a declared steerable turn is steered; kind send is not enough', async () => {
@@ -1158,17 +1068,17 @@ test('only a declared steerable turn is steered; kind send is not enough', async
   const steers = () => ws.sent.filter((c) => c.type === 'turn.steer');
   assert.equal(chat.submit(r, 'follow up', [], [], r.live.turnId), true);
   assert.equal(steers().length, 0, 'an absent flag queues');
-  assert.equal(r.queue.at(-1).text, 'follow up');
+  assert.equal(inputCalls().at(-1).body.content, 'follow up');
 
   r.live.steerable = false;
   assert.equal(chat.submit(r, 'still no', [], [], r.live.turnId), true);
   assert.equal(steers().length, 0, 'false queues the same way');
-  assert.equal(r.queue.at(-1).text, 'still no');
+  assert.equal(inputCalls().at(-1).body.content, 'still no');
 
   r.live.steerable = '';
   assert.equal(chat.submit(r, 'blank flag', [], [], r.live.turnId), true);
   assert.equal(steers().length, 0, 'an empty flag is absence');
-  assert.equal(r.queue.at(-1).text, 'blank flag');
+  assert.equal(inputCalls().at(-1).body.content, 'blank flag');
   assert.equal(state.toasts.length, 0);
 
   r.live.kind = 'edit';
@@ -1178,11 +1088,11 @@ test('only a declared steerable turn is steered; kind send is not enough', async
   assert.equal(steers().at(-1).payload.content, 'declared', 'kind is not what grants the steer');
 
   r.live.terminal = { type: 'turn.completed' };
-  const queued = r.queue.length;
+  const queued = inputCalls().length;
   assert.equal(chat.submit(r, 'after the end', [], [], r.live.turnId), true);
   assert.equal(steers().at(-1).payload.content, 'declared', 'an ended turn is not steered again');
-  assert.equal(r.queue.at(-1).text, 'after the end');
-  assert.equal(r.queue.length, queued + 1);
+  assert.equal(inputCalls().at(-1).body.content, 'after the end');
+  assert.equal(inputCalls().length, queued + 1);
   assert.equal(state.toasts.length, 0, 'an ended turn queues with no toast');
 });
 
@@ -1207,10 +1117,10 @@ test('a watched turn takes steerable from the opening frame and the active snaps
     payload: { turn: 'active', steerable: false },
   });
   assert.equal(r.live.steerable, false, 'a declared no replaces the earlier yes');
-  const queued = r.queue.length;
+  const queued = inputCalls().length;
   assert.equal(chat.submit(r, 'after the no', [], [], 't9'), true);
   assert.notEqual(ws.sent.at(-1).type, 'turn.steer');
-  assert.equal(r.queue.length, queued + 1);
+  assert.equal(inputCalls().length, queued + 1);
 
   ws.open();
   await sleep(40);
@@ -1231,14 +1141,15 @@ test('a steer the server never accepted is queued once, with no toast', async ()
   ];
   for (const err of cases) {
     const before = state.toasts.length;
-    const n = r.queue.length;
+    const n = inputCalls().length;
     assert.equal(chat.submit(r, 'line ' + err.code, [], [], 't2'), true);
     const steer = ws.sent.at(-1);
     assert.equal(steer.type, 'turn.steer');
     ws.serve({ type: 'error', requestId: steer.requestId, code: err.code, message: err.message });
+    await sleep(20);
     assert.equal(r.steers.length, 0);
-    assert.equal(r.queue.length, n + 1);
-    assert.equal(r.queue.at(-1).text, 'line ' + err.code);
+    assert.equal(inputCalls().length, n + 1, err.code + ' becomes one queue post');
+    assert.equal(inputCalls().at(-1).body.content, 'line ' + err.code);
     assert.equal(state.toasts.length, before, err.code + ' does not toast');
     assert.equal(ws.sent.filter((c) => c.type === 'turn.steer' && c.payload.content === 'line ' + err.code).length, 1);
   }
@@ -1247,7 +1158,7 @@ test('a steer the server never accepted is queued once, with no toast', async ()
   const bad = ws.sent.at(-1);
   ws.serve({ type: 'error', requestId: bad.requestId, code: 'invalid_argument', message: 'turn.steer payload is invalid' });
   assert.equal(r.draft, 'bad payload', 'a malformed steer returns to the draft');
-  assert.equal(r.queue.some((q) => q.text === 'bad payload'), false);
+  assert.equal(inputCalls().some((c) => c.body.content === 'bad payload'), false);
   assert.equal(state.toasts.at(-1).kind, 'error');
 });
 
@@ -1266,7 +1177,7 @@ test('steer receipts after reconnect reconcile pending, then a failed snapshot',
     payload: { turn: 'active', steering: [{ inputId: steer.requestId, state: 'pending' }] },
   });
   assert.equal(r.steers[0]?.state, 'pending');
-  assert.equal(r.queue.length, 0);
+  assert.equal(inputCalls().length, 0, 'a pending steer is not a queue post');
   assert.equal(r.files.length, 0);
 
   ws.open(); // reconnect again: this time the snapshot is terminal
@@ -1281,7 +1192,7 @@ test('steer receipts after reconnect reconcile pending, then a failed snapshot',
   await sleep(60);
   assert.equal(r.failed?.status, 502);
   assert.equal(r.steers.length, 0);
-  assert.equal(r.queue.length, 0);
+  assert.equal(inputCalls().length, 0);
   assert.equal(r.draft, 'newer', 'a reconnect does not restore a claimed steer into the draft');
   assert.equal(r.files.length, 0);
   assert.equal(r.refs.length, 0);
@@ -1289,7 +1200,7 @@ test('steer receipts after reconnect reconcile pending, then a failed snapshot',
   assert.equal(state.toasts.some((t) => /back in the draft/.test(t.message)), false);
 });
 
-test('a never-saved first turn returns its queue, steers, and draft to home', async () => {
+test('a never-saved first turn returns its draft, steers, and files home — the queue stays the server\'s', async () => {
   serveThread('c_1', { infoFails: 99 });
   const cmd = firstSend('hello');
   opened(cmd, 'c_1', 't1', { steerable: true });
@@ -1299,6 +1210,8 @@ test('a never-saved first turn returns its queue, steers, and draft to home', as
   assert.equal(chat.submit(r, '', [], files, 't1'), true);
   const steer = ws.sent.at(-1);
   assert.equal(chat.submit(r, 'later'), true, 'a later send queues behind the busy turn');
+  await sleep(20);
+  assert.equal(inputCalls().length, 1, 'the later send is a durable queue post');
   r.draft = '  @cat  ';
   r.refs = [{ kind: 'conversation', id: 'c_cat', label: '@cat', start: 2, end: 6 }];
 
@@ -1311,8 +1224,7 @@ test('a never-saved first turn returns its queue, steers, and draft to home', as
   assert.equal(home.draft, 'hello\n  @cat  ');
   const cr = home.refs.find((x) => x.id === 'c_cat');
   assert.deepEqual([cr.start, cr.end], [8, 12]);
-  assert.equal(home.held, true);
-  assert.deepEqual(home.queue.map((q) => q.text), ['later']);
+  assert.equal(home.draft.includes('later'), false, 'the queued input is the server\'s record — a dropped room takes it, the draft does not');
   assert.deepEqual(home.files, files);
   assert.equal(sentTurns().length, 1, 'no automatic send after the move home');
 });
@@ -1690,18 +1602,45 @@ test('a real failure on an unanswered prompt keeps the card and its retry', asyn
   assert.ok(chat.waitingPrompt(r), 'the prompt has no answer, so it can be sent again');
 });
 
-test('a failure after the answer finished offers nothing to retry', async () => {
+// A turn that wrote text and then failed is a different failure than one that
+// never answered: the frame's afterText reaches the room so the card can say
+// the answer above is incomplete instead of offering an empty retry.
+test('a failure after the answer started carries afterText for the card', async () => {
   const { r, cmd } = await openBusyThread();
-  terminal(cmd, 'turn.failed', 'c_1', { status: 500, code: 'internal', message: 'boom', userMessagePersisted: true }, 't2');
+  terminal(cmd, 'turn.failed', 'c_1', { status: 502, code: 'upstream_error', message: 'stream broke', userMessagePersisted: true, afterText: true }, 't2');
   await sleep(60);
-  assert.equal(r.failed.status, 500, 'the failure is on file …');
-  // … but the room ends with the answer to that prompt, and the card is
-  // rendered on waitingPrompt (transcript.js), so neither it nor Retry shows.
+  assert.equal(r.failed.status, 502);
+  assert.equal(r.failed.afterText, true, 'the frame afterText did not reach the room');
+  // The room ends with the answer to that prompt, and the card is rendered on
+  // afterText now — waitingPrompt alone would still hide it.
   r.messages = [
     { id: 'm1', role: 'user', content: 'work' },
-    { id: 'a1', role: 'assistant', content: 'done — nothing left to ask' },
+    { id: 'a1', role: 'assistant', content: 'half an answer' },
   ];
   assert.equal(chat.waitingPrompt(r), null, 'no Retry for work that is done');
+});
+
+// An interrupted turn is not a failure that answered: the 408 terminal never
+// carries afterText, and a bare stop leaves no failure card at all.
+test('an interrupted turn never carries afterText', async () => {
+  const { r, cmd } = await openBusyThread();
+  terminal(cmd, 'turn.failed', 'c_1', { status: 408, code: 'interrupted', message: 'stopped', userMessagePersisted: true, afterText: true }, 't2');
+  await sleep(60);
+  assert.equal(r.failed, null, 'a bare stop is not a failure card — afterText or not');
+});
+
+// A send refused before its line was written fails a turn that never ran:
+// the room's earlier answer is not this turn's, so the frame carries no
+// afterText — and an unstarted failure leaves no card to render.
+test('a refusal before the line was written leaves no after-text card', async () => {
+  const { r, cmd } = await openBusyThread();
+  r.messages = [
+    { id: 'm1', role: 'user', content: 'work' },
+    { id: 'a1', role: 'assistant', content: 'the answer' },
+  ];
+  terminal(cmd, 'turn.failed', 'c_1', { status: 400, code: 'invalid_argument', message: 'invalid persona', userMessagePersisted: false }, 't2');
+  await sleep(60);
+  assert.equal(r.failed, null, 'a turn that never started must not leave a failure card');
 });
 
 test('a tool-only step is not an answer to the prompt', () => {
@@ -2128,13 +2067,13 @@ test('a bare 408 stop keeps no honesty card (B-140)', async () => {
 // ---------- fusion sidekick ----------
 
 test('the sidekick row says what the sidekick room is doing', () => {
-  assert.equal(chat.sidekickState(null).word, '');
-  assert.deepEqual(chat.sidekickState({ turnActive: true, waiting: 2 }), { word: 'Working', tone: 'accent', busy: true });
-  assert.deepEqual(chat.sidekickState({ activeTurnId: 't1' }), { word: 'Working', tone: 'accent', busy: true });
-  assert.deepEqual(chat.sidekickState({ lifecycle: 'approval', turnActive: true }), { word: 'Waiting on you', tone: 'warn' });
-  assert.equal(chat.sidekickState({ waiting: 2, lifecycle: 'interrupted' }).word, '2 waiting');
-  assert.equal(chat.sidekickState({ lifecycle: 'interrupted' }).word, 'Stopped');
-  assert.equal(chat.sidekickState({ lifecycle: 'idle' }).word, 'Idle');
+  assert.equal(chat.fusionPeerState(null).word, '');
+  assert.deepEqual(chat.fusionPeerState({ turnActive: true, waiting: 2 }), { word: 'Working', tone: 'accent', busy: true });
+  assert.deepEqual(chat.fusionPeerState({ activeTurnId: 't1' }), { word: 'Working', tone: 'accent', busy: true });
+  assert.deepEqual(chat.fusionPeerState({ lifecycle: 'approval', turnActive: true }), { word: 'Waiting on you', tone: 'warn' });
+  assert.equal(chat.fusionPeerState({ waiting: 2, lifecycle: 'interrupted' }).word, '2 waiting');
+  assert.equal(chat.fusionPeerState({ lifecycle: 'interrupted' }).word, 'Stopped');
+  assert.equal(chat.fusionPeerState({ lifecycle: 'idle' }).word, 'Idle');
 });
 
 test('a lead reads its sidekick record and reads it again when the sidekick moves', async () => {
@@ -2148,13 +2087,13 @@ test('a lead reads its sidekick record and reads it again when the sidekick move
   const r = state.rooms.c_lead;
   await chat.loadSidekick(r);
   assert.equal(r.sidekick.id, 'c_side');
-  assert.equal(chat.sidekickState(r.sidekick).word, 'Idle');
+  assert.equal(chat.fusionPeerState(r.sidekick).word, 'Idle');
   const before = sideReads;
   busy = true;
   ws.serve({ type: 'conversation.activity', conversationId: 'c_side', turnId: 't1', payload: { state: 'opened', kind: 'send' } });
   await sleep(30);
   assert.equal(sideReads, before + 1, 'the sidekick moving reads its record once');
-  assert.equal(chat.sidekickState(r.sidekick).word, 'Working');
+  assert.equal(chat.fusionPeerState(r.sidekick).word, 'Working');
 });
 
 test('a lead that names no sidekick yet learns it from its own record when a room moves', async () => {

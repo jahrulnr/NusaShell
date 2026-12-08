@@ -120,7 +120,29 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	}
 	c.SetTerminal(meta.Terminal)
 	if meta.Terminal == "failed" && meta.Failure != nil {
-		c.Fail(valueobject.TurnFailure{Status: meta.Failure.Status, Code: meta.Failure.Code, Message: meta.Failure.Message, At: meta.Failure.At})
+		c.Fail(valueobject.TurnFailure{Status: meta.Failure.Status, Code: meta.Failure.Code, Message: meta.Failure.Message, At: meta.Failure.At, AfterText: meta.Failure.AfterText})
+	}
+	switch {
+	case meta.Terminal == "running":
+		// A stored running with no live turn is a turn the process died
+		// under — the same read Lifecycle makes of the word, with the
+		// cause named. Synthesized here so no boot-time write is needed.
+		c.Interrupt(valueobject.TurnInterruption{Cause: enum.InterruptCauseRestart, At: meta.UpdatedAt})
+	case meta.Terminal == "interrupted" && meta.Interruption != nil:
+		cause, ok := enum.ParseInterruptCause(meta.Interruption.Cause)
+		if !ok {
+			return nil, fmt.Errorf("conversation %s: unknown interruption cause %q", meta.ID, meta.Interruption.Cause)
+		}
+		c.Interrupt(valueobject.TurnInterruption{Cause: cause, At: meta.Interruption.At, Attempted: meta.Interruption.Attempted})
+	}
+	if meta.AutoContinue != "" {
+		ac, ok := enum.ParseAutoContinue(meta.AutoContinue)
+		if !ok {
+			return nil, fmt.Errorf("conversation %s: unknown autoContinue %q", meta.ID, meta.AutoContinue)
+		}
+		if err := c.SetAutoContinue(ac); err != nil {
+			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+		}
 	}
 	if err := c.SetLabel(meta.Label); err != nil {
 		return nil, err

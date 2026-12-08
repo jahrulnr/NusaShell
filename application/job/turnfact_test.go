@@ -1,0 +1,298 @@
+package job
+
+import (
+	"context"
+	"sync"
+	"testing"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+)
+
+// factSurface is a TurnSurface that records every published fact and answers
+// Open with a fixed turn id, so a job's fact lands somewhere assertable.
+type factSurface struct {
+	mu        sync.Mutex
+	turnID    string
+	miss      bool
+	published []valueobject.TurnFact
+}
+
+func (s *factSurface) Open(string, string, valueobject.TurnOrigin) (event.TurnEventHandler, func(bool, error), string) {
+	return func(event.TurnEvent) {}, func(bool, error) {}, s.turnID
+}
+
+func (s *factSurface) PublishTurnFact(_ string, fact valueobject.TurnFact) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.miss {
+		return false
+	}
+	s.published = append(s.published, fact)
+	return true
+}
+
+func (s *factSurface) last(t *testing.T) valueobject.TurnFact {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.published) == 0 {
+		t.Fatal("no fact was published")
+	}
+	return s.published[len(s.published)-1]
+}
+
+// boundRoom seeds room with a stored provider binding, the way a room that
+// already ran turns looks to the next send.
+func boundRoom(t *testing.T, convs repository.Conversation, convID, providerID, modelID string) {
+	t.Helper()
+	conv, err := aggregate.NewConversation(convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.SetProviderID(providerID)
+	conv.SetModelID(modelID)
+	if err := convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A turn that runs publishes the fact its finish will carry: resolved on the
+// room's stored binding, titled as loaded.
+func TestSendPublishesResolvedFactOnStoredBinding(t *testing.T) {
+	d := hydrationDeps(t, &selectionSpy{})
+	boundRoom(t, d.Convs, "room", "gw1", "m1")
+	surface := &factSurface{turnID: "t_1"}
+	d.TurnSurface = surface
+	if err := send(t, d, nil, SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	fact := surface.last(t)
+	if fact.Resolution != enum.TurnFactResolved {
+		t.Fatalf("resolution = %q, want resolved", fact.Resolution)
+	}
+	if fact.ProviderID != "gw1" || fact.ModelID != "m1" || fact.AgentID != "" {
+		t.Fatalf("binding = agent %q provider %q model %q; want gw1/m1", fact.AgentID, fact.ProviderID, fact.ModelID)
+	}
+	if fact.BindingSource != enum.TurnBindingStored {
+		t.Fatalf("bindingSource = %q, want stored", fact.BindingSource)
+	}
+	if fact.FactsLost {
+		t.Fatal("factsLost on a fact the surface took")
+	}
+}
+
+// A turn refused before its room was read keeps the admission default:
+// none-before-load, factsLost false — silence by design, not a lost fact.
+func TestCanceledSendKeepsNoneBeforeLoad(t *testing.T) {
+	d := hydrationDeps(t, &selectionSpy{})
+	surface := &factSurface{turnID: "t_1"}
+	d.TurnSurface = surface
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	j := &Send{Deps: d, Ctx: ctx, Receipt: NewPersistenceReceipt(), ProviderID: "gw1", ModelID: "m1", Message: "hi"}
+	j.Result = make(chan error, 1)
+	j.Bind("room", nil)
+	_ = j.Execute(ctx)
+	if err := <-j.Result; err == nil {
+		t.Fatal("a canceled send succeeded")
+	}
+	fact := surface.last(t)
+	if fact.Resolution != enum.TurnFactNoneBeforeLoad {
+		t.Fatalf("resolution = %q, want none-before-load", fact.Resolution)
+	}
+	if fact.FactsLost {
+		t.Fatal("factsLost on a fact that was never lost")
+	}
+}
+
+// The stored agent deleted before the turn is the intended binding failing:
+// the fact stays intended — the room was read, no runtime ran — and still
+// names the agent, so the listener counts it.
+func TestMissingAgentPublishesIntendedFact(t *testing.T) {
+	d := hydrationDeps(t, nil)
+	useAgent(t, &d)
+	conv, err := aggregate.NewConversation("room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.BindAgent("claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Agents.Delete(t.Context(), "claude"); err != nil {
+		t.Fatal(err)
+	}
+	surface := &factSurface{turnID: "t_1"}
+	d.TurnSurface = surface
+	j := &Send{Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(), Message: "hi"}
+	j.Result = make(chan error, 1)
+	j.Bind("room", nil)
+	_ = j.Execute(t.Context())
+	if err := <-j.Result; err == nil {
+		t.Fatal("a send on a deleted agent succeeded")
+	}
+	fact := surface.last(t)
+	if fact.Resolution != enum.TurnFactIntended {
+		t.Fatalf("resolution = %q, want intended", fact.Resolution)
+	}
+	if fact.AgentID != "claude" {
+		t.Fatalf("agentID = %q, want claude", fact.AgentID)
+	}
+	if fact.BindingSource != enum.TurnBindingStored {
+		t.Fatalf("bindingSource = %q, want stored", fact.BindingSource)
+	}
+}
+
+// A turn carrying its own provider pick keys on the override, not the room's
+// stored binding — drift of intent is the wrong classification this fact
+// exists to remove.
+func TestOverrideSendPublishesOverrideFact(t *testing.T) {
+	d := hydrationDeps(t, &selectionSpy{})
+	boundRoom(t, d.Convs, "room", "gw1", "m1")
+	// A second provider the pick can name.
+	prov2, err := aggregate.NewProvider("gw2", "stub", "http://unused", enum.StyleCompletion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := entity.NewModel("m2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov2.SetModels([]entity.Model{m2})
+	if err := d.Providers.Save(t.Context(), &prov2); err != nil {
+		t.Fatal(err)
+	}
+	surface := &factSurface{turnID: "t_1"}
+	d.TurnSurface = surface
+	j := &Send{Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(), ProviderID: "gw2", ModelID: "m2", Message: "hi"}
+	j.Result = make(chan error, 1)
+	j.Bind("room", nil)
+	if err := j.Execute(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-j.Result; err != nil {
+		t.Fatal(err)
+	}
+	fact := surface.last(t)
+	if fact.Resolution != enum.TurnFactResolved {
+		t.Fatalf("resolution = %q, want resolved", fact.Resolution)
+	}
+	if fact.ProviderID != "gw2" || fact.ModelID != "m2" {
+		t.Fatalf("binding = %q/%q, want the override gw2/m2", fact.ProviderID, fact.ModelID)
+	}
+	if fact.BindingSource != enum.TurnBindingOverride {
+		t.Fatalf("bindingSource = %q, want override", fact.BindingSource)
+	}
+}
+
+// A publish that finds no live turn is a defect: counted, and the job says
+// so at error level — never a silent drop, never a fallback read.
+func TestFactPublishMissIsCounted(t *testing.T) {
+	before := turnFactMisses.Load()
+	surface := &factSurface{turnID: "t_gone", miss: true}
+	fact := newTurnFact(surface, "t_gone", "room", "send", valueobject.TurnOrigin{}, nil)
+	fact.loaded(mustConversation(t))
+	fact.publish()
+	if got := turnFactMisses.Load() - before; got != 1 {
+		t.Fatalf("turnFactMisses delta = %d, want 1", got)
+	}
+}
+
+func mustConversation(t *testing.T) *aggregate.Conversation {
+	t.Helper()
+	conv, err := aggregate.NewConversation("room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conv
+}
+
+// A binding that never resolves — the pick names a provider the store does
+// not have — is the band between load and dispatch: intended, named by the
+// effective pick, so the listener counts the runtime the turn meant to run.
+func TestUnresolvedBindingPublishesIntendedFact(t *testing.T) {
+	d := hydrationDeps(t, &selectionSpy{})
+	boundRoom(t, d.Convs, "room", "gw1", "m1")
+	surface := &factSurface{turnID: "t_1"}
+	d.TurnSurface = surface
+	j := &Send{Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(), ProviderID: "ghost", ModelID: "m9", Message: "hi"}
+	j.Result = make(chan error, 1)
+	j.Bind("room", nil)
+	_ = j.Execute(t.Context())
+	if err := <-j.Result; err == nil {
+		t.Fatal("a send on a missing provider succeeded")
+	}
+	fact := surface.last(t)
+	if fact.Resolution != enum.TurnFactIntended {
+		t.Fatalf("resolution = %q, want intended", fact.Resolution)
+	}
+	if fact.ProviderID != "ghost" || fact.BindingSource != enum.TurnBindingOverride {
+		t.Fatalf("binding = %q source %q; want the ghost pick, override", fact.ProviderID, fact.BindingSource)
+	}
+}
+
+// An event turn's fact carries the event line it answered and, at publish,
+// the reply the room produced — the fields a resident-room listener reads.
+func TestEventTurnFactCarriesLineAndReply(t *testing.T) {
+	conv := mustConversation(t)
+	line, err := entity.NewUserMessage(valueobject.UserInput{Text: "body"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line.SetUserType(enum.LLMUserTypeEvent)
+	line.SetEvent(valueobject.NewSystemEvent("disk.full", "disk", enum.EventUrgent, "Disk full"))
+	conv.Append(line)
+	answer, err := entity.NewMessage(enum.RoleAssistant, "the disk is almost full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.Append(answer)
+
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "disk"}
+	f := newTurnFact(nil, "", "room", "send", origin, nil)
+	f.loaded(conv)
+	f.eventLine(line)
+	f.fact.Resolution = enum.TurnFactResolved
+	f.publish()
+	if f.fact.EventName != "disk" || f.fact.EventSeverity != enum.EventUrgent.String() || f.fact.EventLineID != line.ID() {
+		t.Fatalf("event fields = %+v", f.fact)
+	}
+	if f.fact.ReplyID != answer.ID() || f.fact.ReplyText != "the disk is almost full" {
+		t.Fatalf("reply = %q %q; want the assistant line", f.fact.ReplyID, f.fact.ReplyText)
+	}
+}
+
+// An event turn that ends before it replies carries no reply — the assistant
+// line an earlier turn left in the room is not this turn's answer.
+func TestEventTurnWithoutReplyCarriesNone(t *testing.T) {
+	conv := mustConversation(t)
+	older, err := entity.NewMessage(enum.RoleAssistant, "an earlier answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.Append(older)
+	line, err := entity.NewUserMessage(valueobject.UserInput{Text: "body"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line.SetUserType(enum.LLMUserTypeEvent)
+	line.SetEvent(valueobject.NewSystemEvent("disk.full", "disk", enum.EventUrgent, "Disk full"))
+	conv.Append(line)
+
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "disk"}
+	f := newTurnFact(nil, "", "room", "send", origin, nil)
+	f.loaded(conv)
+	f.eventLine(line)
+	f.fact.Resolution = enum.TurnFactIntended // failed before a runtime ran
+	f.publish()
+	if f.fact.ReplyID != "" || f.fact.ReplyText != "" {
+		t.Fatalf("reply = %q %q; want empty — the older assistant line is not this turn's", f.fact.ReplyID, f.fact.ReplyText)
+	}
+}

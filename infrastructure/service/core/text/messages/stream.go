@@ -55,7 +55,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 	go readSSE(resp.Body, done, events, errs)
 
 	var (
-		blocks   []blockAcc
+		blocks   []*blockAcc
 		finish   string
 		usage    *UsageBody
 		stopSeen bool
@@ -158,14 +158,14 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 }
 
 // startBlock opens the accumulator at index — bounded, sparse-tolerant.
-func startBlock(blocks []blockAcc, i int, head ContentBlock) []blockAcc {
+func startBlock(blocks []*blockAcc, i int, head ContentBlock) []*blockAcc {
 	if i < 0 || i > maxBlockIndex {
 		return blocks
 	}
 	for len(blocks) <= i {
-		blocks = append(blocks, blockAcc{})
+		blocks = append(blocks, &blockAcc{})
 	}
-	blocks[i] = blockAcc{kind: head.Type, id: head.ID, name: head.Name}
+	blocks[i] = &blockAcc{kind: head.Type, id: head.ID, name: head.Name}
 	if head.Type != "text" && head.Type != "thinking" && head.Type != "tool_use" {
 		raw, _ := json.Marshal(head) // redacted_thinking, server blocks…
 		blocks[i].raw = raw
@@ -183,8 +183,8 @@ func startBlock(blocks []blockAcc, i int, head ContentBlock) []blockAcc {
 // argument delta never finished, and a thinking block whose signature never
 // arrived — Anthropic rejects an unsigned thinking block, so committing
 // one poisons every later turn.
-func replayableBlocks(blocks []blockAcc) []blockAcc {
-	kept := make([]blockAcc, 0, len(blocks))
+func replayableBlocks(blocks []*blockAcc) []*blockAcc {
+	kept := make([]*blockAcc, 0, len(blocks))
 	for _, b := range blocks {
 		if b.kind == "tool_use" && !toolUseComplete(b) {
 			continue
@@ -197,7 +197,7 @@ func replayableBlocks(blocks []blockAcc) []blockAcc {
 	return kept
 }
 
-func toolUseComplete(b blockAcc) bool {
+func toolUseComplete(b *blockAcc) bool {
 	if b.id == "" || b.name == "" {
 		return false
 	}
@@ -208,7 +208,7 @@ func toolUseComplete(b blockAcc) bool {
 	return json.Valid([]byte(args))
 }
 
-func blocksHaveContent(blocks []blockAcc) bool {
+func blocksHaveContent(blocks []*blockAcc) bool {
 	for _, b := range blocks {
 		if b.text.Len() > 0 || b.thinking.Len() > 0 || b.kind == "tool_use" || len(b.raw) > 0 {
 			return true
@@ -220,7 +220,7 @@ func blocksHaveContent(blocks []blockAcc) bool {
 // applyDelta folds one delta into the accumulator at index and emits the
 // live events the port promises — text and thinking stream through, tool
 // arguments assemble silently (surfaced as a call at commit).
-func applyDelta(blocks []blockAcc, i int, d DeltaBody, onEvent event.TurnEventHandler) {
+func applyDelta(blocks []*blockAcc, i int, d DeltaBody, onEvent event.TurnEventHandler) {
 	if i < 0 || i > maxBlockIndex || i >= len(blocks) {
 		return
 	}
@@ -240,7 +240,7 @@ func applyDelta(blocks []blockAcc, i int, d DeltaBody, onEvent event.TurnEventHa
 
 // commitStream turns the accumulated blocks into the assistant message
 // exactly once — called on clean close after message_stop.
-func (s *Service) commitStream(conv *aggregate.Conversation, onEvent event.TurnEventHandler, blocks []blockAcc, finish string, usage *UsageBody, logged []json.RawMessage) error {
+func (s *Service) commitStream(conv *aggregate.Conversation, onEvent event.TurnEventHandler, blocks []*blockAcc, finish string, usage *UsageBody, logged []json.RawMessage) error {
 	raw := make([]json.RawMessage, 0, len(blocks))
 	for _, b := range blocks {
 		switch b.kind {

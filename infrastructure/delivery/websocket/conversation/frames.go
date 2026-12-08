@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
+	"github.com/jahrulnr/nusashell/infrastructure/delivery/turninput"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -58,78 +60,13 @@ func decodeStrict(raw []byte, v any) bool {
 	return dec.Decode(&extra) == io.EOF
 }
 
-// sendPayload carries the picker's per-turn selections beside the text:
-// effort is an enum word, provider an aggregator upstream name (empty =
-// the provider routes), and environment/workspace bind the room's execution
-// target. The selected driver validates the workspace path when the job runs.
-type sendPayload struct {
-	ProviderID  string `json:"providerId"`
-	ModelID     string `json:"modelId"`
-	Effort      string `json:"effort,omitempty"`
-	Upstream    string `json:"upstream,omitempty"`
-	Workspace   string `json:"workspace,omitempty"`
-	Environment string `json:"environment,omitempty"`
-	// Agent runs the turn on a configured external agent instead of the
-	// provider; modelId then names the agent's model.
-	AgentID string `json:"agentId,omitempty"`
-	// PersonaID is the persona a new room starts on; ignored for an
-	// existing room, which switches through PATCH /api/conversations/{id}.
-	PersonaID string `json:"personaId,omitempty"`
-	// FusionID is the fusion a new room leads; the picker already set the
-	// runtime to its lead. Ignored for an existing room, which switches
-	// through PATCH /api/conversations/{id}.
-	FusionID string `json:"fusionId,omitempty"`
-	// AgentOptions are the agent's session options picked before the room
-	// existed (its mode, for one). An existing room keeps its own, set
-	// through PUT /api/conversations/{id}/agent-options.
-	AgentOptions valueobject.ConfigSelections `json:"agentOptions,omitempty"`
-	// ProjectID opens a new room inside a project; ignored for an
-	// existing room.
-	ProjectID string `json:"projectId,omitempty"`
-	// Studio opens a new room as a direct image, video, or speech generation
-	// room. Existing rooms ignore it.
-	Studio string `json:"studio,omitempty"`
-	// StudioOptions replaces the room's capability-checked generation options;
-	// absent keeps the room's. It uses the Settings → Models mediaOptions shape.
-	StudioOptions *mediacodec.Options `json:"studioOptions,omitempty"`
-	// StudioParams replaces the room's call-owned generation fields; absent
-	// keeps the room's.
-	StudioParams *mediacodec.Params `json:"studioParams,omitempty"`
-	// The user input body is shared with turn.steer — send, queue and
-	// steer carry the same payload and differ only in timing.
-	messageInputPayload
-}
-
-// messageInputPayload is the user-input body shared by turn.send and
-// turn.steer: text plus the selections, uploads, and page marks it
-// carries.
-type messageInputPayload struct {
-	Content string `json:"content"`
-	// References are the selections made in content, by byte offset.
-	References []referencePayload `json:"references,omitempty"`
-	// Uploads names files stored through POST /api/uploads.
-	Uploads []string `json:"uploads,omitempty"`
-	// Annotations names picks made through the live view's annotate
-	// route; each screenshot rides after the uploads, in order.
-	Annotations []annotationPayload `json:"annotations,omitempty"`
-	// RecordingID names a browser recording to attach; turn.steer
-	// rejects it — a recording belongs to a new message.
-	RecordingID string `json:"recordingId,omitempty"`
-}
-
-type annotationPayload struct {
-	PickID     string `json:"pickId"`
-	Comment    string `json:"comment,omitempty"`
-	Screenshot bool   `json:"screenshot,omitempty"`
-}
-
-type referencePayload struct {
-	Kind  string `json:"kind"`
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Start int    `json:"start"`
-	End   int    `json:"end"`
-}
+// The send/steer/queue payload shapes live in delivery/turninput — the
+// one parser REST's POST /inputs shares. Aliases keep the command
+// handlers' names.
+type (
+	sendPayload         = turninput.SendPayload
+	messageInputPayload = turninput.MessageInputPayload
+)
 
 // editPayload carries the same optional per-turn selections as
 // sendPayload — a rewrite re-runs the turn under the picker's current
@@ -249,17 +186,60 @@ func resyncFrame(requestID, convID, turnID string, payload resyncPayload) server
 // queuedPayload is the conversation.queued body: how many messages wait in the
 // room. It is a room-level notice, not a turn frame — no seq, no journal — so
 // the count a tab sees is the current one.
+// queuedPayload is the conversation.queued body: the room's worker
+// depth beside the durable queue's own projection — the same
+// {waiting, held?} the room DTO carries, so a tab renders one truth.
 type queuedPayload struct {
-	Waiting int `json:"waiting"`
+	Waiting int            `json:"waiting"`
+	Inputs  *inputsPayload `json:"inputs,omitempty"`
 }
 
-// queuedFrame announces a room's waiting count; conversationId rides the
-// envelope so one broadcast serves every room's tab.
-func queuedFrame(convID string, waiting int) serverFrame {
+// inputsPayload mirrors the REST queue projection: open waiting count
+// and the held record blocking strict FIFO.
+type inputsPayload struct {
+	Waiting int               `json:"waiting"`
+	Held    *heldInputPayload `json:"held,omitempty"`
+}
+
+// heldInputPayload is the held head as the room DTO renders it.
+type heldInputPayload struct {
+	InputID      string     `json:"inputId"`
+	Status       string     `json:"status"`
+	Text         string     `json:"text"`
+	Origin       string     `json:"origin,omitempty"`
+	TargetTurnID string     `json:"targetTurnId,omitempty"`
+	AcceptedAt   time.Time  `json:"acceptedAt"`
+	HeldAt       *time.Time `json:"heldAt,omitempty"`
+	HoldReason   string     `json:"holdReason,omitempty"`
+}
+
+func heldInputFrame(rec entity.AcceptedInput) *heldInputPayload {
+	out := &heldInputPayload{
+		InputID:      rec.InputID(),
+		Status:       rec.Status().String(),
+		Text:         rec.Text(),
+		Origin:       rec.Origin(),
+		TargetTurnID: rec.TargetTurnID(),
+		AcceptedAt:   rec.AcceptedAt(),
+	}
+	if held := rec.HeldAt(); !held.IsZero() {
+		at := held
+		out.HeldAt = &at
+	}
+	if reason := rec.HoldReason(); reason != "" {
+		out.HoldReason = reason.String()
+	}
+	return out
+}
+
+// queuedFrame announces a room's waiting count and durable queue state;
+// conversationId rides the envelope so one broadcast serves every room's
+// tab.
+func queuedFrame(convID string, waiting int, inputs *inputsPayload) serverFrame {
 	return serverFrame{
 		Type:           "conversation.queued",
 		ConversationID: convID,
-		Payload:        queuedPayload{Waiting: waiting},
+		Payload:        queuedPayload{Waiting: waiting, Inputs: inputs},
 	}
 }
 
@@ -421,12 +401,17 @@ type stepFinishedPayload struct {
 // submitted, with its state: persisted, claimed (drained but
 // unconsumed), pending (never drained), or recalled.
 type terminalPayload struct {
-	Status               int                 `json:"status,omitempty"`
-	Code                 string              `json:"code,omitempty"`
-	Message              string              `json:"message,omitempty"`
-	UserMessagePersisted *bool               `json:"userMessagePersisted,omitempty"`
-	Steering             []steerStatePayload `json:"steering,omitempty"`
-	ResyncRequired       bool                `json:"resyncRequired"`
+	Status               int    `json:"status,omitempty"`
+	Code                 string `json:"code,omitempty"`
+	Message              string `json:"message,omitempty"`
+	UserMessagePersisted *bool  `json:"userMessagePersisted,omitempty"`
+	// AfterText marks a failed turn that had already written assistant
+	// text: the partial answer stays in history, so the card says it is
+	// incomplete rather than offering an empty retry. Set only on
+	// turn.failed; never on interrupted or shutdown terminals.
+	AfterText      bool                `json:"afterText,omitempty"`
+	Steering       []steerStatePayload `json:"steering,omitempty"`
+	ResyncRequired bool                `json:"resyncRequired"`
 	// AgentClass, Retry, RetryAt, and AgentMessage are the hold. They are
 	// omitted when the agent is not holding the room. RetryAt is present
 	// only when the agent named a delay. PromptedAt and LastUpdateAt are
@@ -437,6 +422,11 @@ type terminalPayload struct {
 	AgentMessage string `json:"agentMessage,omitempty"`
 	PromptedAt   *int64 `json:"promptedAt,omitempty"`
 	LastUpdateAt *int64 `json:"lastUpdateAt,omitempty"`
+	// Queued and InputID mark a turn.queued terminal: the send's durable
+	// acceptance stayed in the queue — held, or behind older records —
+	// and no turn ran. The input delivers through the drain.
+	Queued  bool   `json:"queued,omitempty"`
+	InputID string `json:"inputId,omitempty"`
 }
 
 // marshalFrame serializes a frame and enforces the outbound size cap —
@@ -480,10 +470,13 @@ type elicitationPayload struct {
 }
 
 // elicitationResolvedPayload closes a request: action is the answer
-// (accept, decline, cancel), "" when it was withdrawn.
+// (accept, decline, cancel), "" when it was withdrawn; by names who
+// resolved it — "owner", "lead" (a fusion lead answering its sidekick), or
+// the machine resolution "expired" / "unanswered".
 type elicitationResolvedPayload struct {
 	ID     string `json:"id"`
 	Action string `json:"action"`
+	By     string `json:"by,omitempty"`
 }
 
 // approvalResolvedPayload closes a request: optionId is the chosen answer,

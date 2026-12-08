@@ -61,6 +61,9 @@ type conversationDTO struct {
 	Resident  bool   `json:"resident,omitempty"`
 	MemoryOff bool   `json:"memoryOff,omitempty"`
 	Label     string `json:"label,omitempty"`
+	// AutoContinue is the room's pick for resuming an interrupted turn:
+	// inherit follows the server default, on/off override it.
+	AutoContinue string `json:"autoContinue"`
 	// Routing is the room's reply routing override; absent = the default.
 	Routing        *valueobject.Routing   `json:"routing,omitempty"`
 	Workspace      string                 `json:"workspace,omitempty"`
@@ -117,6 +120,19 @@ type conversationDTO struct {
 	// outcome behind a failed lifecycle and null on every other state.
 	Lifecycle string      `json:"lifecycle"`
 	Failure   *failureDTO `json:"failure"`
+	// Interruption is the stored outcome behind an interrupted lifecycle —
+	// why the turn was cut — and null on every other state.
+	Interruption *interruptionDTO `json:"interruption"`
+	// Continuing is true while an automatic continuation is outstanding
+	// for the room — waiting on a gate or cap, or its Resume running.
+	// Omitted otherwise.
+	Continuing bool `json:"continuing,omitempty"`
+	// Inputs is the durable acceptance queue's state — the waiting count
+	// and the held record blocking the FIFO head (ADR-0006). Set on detail
+	// and list projections when the composition wires the queue; absent
+	// otherwise, and absent when the read fails rather than failing the
+	// room.
+	Inputs *inputQueueDTO `json:"inputs,omitempty"`
 	// AgentClass is written while an agent failure holds the room, and
 	// omitted when it does not. Retry is auto during a retry and none
 	// once the turn has ended in that class. RetryAt is the unix
@@ -139,6 +155,19 @@ type failureDTO struct {
 	Code    string    `json:"code"`
 	Message string    `json:"message"`
 	At      time.Time `json:"at"`
+	// AfterText marks a failure that landed after the turn had already
+	// written assistant text — the partial answer is real but incomplete.
+	AfterText bool `json:"afterText,omitempty"`
+}
+
+// interruptionDTO is the owner-visible outcome of an interrupted turn —
+// the cause the harness recorded, beside lifecycle like failure is.
+type interruptionDTO struct {
+	Cause string    `json:"cause"`
+	At    time.Time `json:"at"`
+	// Attempted marks that an automatic resume already ran for this
+	// interruption.
+	Attempted bool `json:"attempted,omitempty"`
 }
 
 type agentOptionsDTO struct {
@@ -246,6 +275,16 @@ func deref(s *string) string {
 	return *s
 }
 
+// autoContinueWord is the room's pick as the wire spells it: only on and
+// off override, so anything else — including an unprojected zero — reads
+// inherit, the same rule the repository applies to stored meta.
+func autoContinueWord(a enum.AutoContinue) string {
+	if a == enum.AutoContinueOn || a == enum.AutoContinueOff {
+		return a.String()
+	}
+	return enum.AutoContinueInherit.String()
+}
+
 func toConversation(i drepo.ConversationInfo) conversationDTO {
 	return conversationDTO{
 		ID:              i.ID,
@@ -270,6 +309,7 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		Resident:        i.Resident,
 		MemoryOff:       i.MemoryOff,
 		Label:           i.Label,
+		AutoContinue:    autoContinueWord(i.AutoContinue),
 		Routing:         i.Routing,
 		Workspace:       i.Workspace,
 		Environment:     i.Environment,
@@ -388,12 +428,15 @@ type messageDTO struct {
 	// requestId — so a reloaded history line can be matched against the live
 	// steering bubble the turn journal replays. Present on steer-written user
 	// messages only.
-	InputID     string          `json:"inputId,omitempty"`
-	Finish      string          `json:"finishReason,omitempty"`
-	ToolCalls   []toolCallDTO   `json:"toolCalls,omitempty"`
-	Attachments []attachmentDTO `json:"attachments,omitempty"`
-	References  []referenceDTO  `json:"references,omitempty"`
-	Annotations []annotationDTO `json:"annotations,omitempty"`
+	InputID string `json:"inputId,omitempty"`
+	Finish  string `json:"finishReason,omitempty"`
+	// InterruptCause is why the harness cut this reply; present only on an
+	// interrupted assistant message.
+	InterruptCause string          `json:"interruptCause,omitempty"`
+	ToolCalls      []toolCallDTO   `json:"toolCalls,omitempty"`
+	Attachments    []attachmentDTO `json:"attachments,omitempty"`
+	References     []referenceDTO  `json:"references,omitempty"`
+	Annotations    []annotationDTO `json:"annotations,omitempty"`
 	// Recording is the browser recording a user message attached; only
 	// id and status reach the UI — the summary is model context.
 	Recording *recordingDTO `json:"recording,omitempty"`
@@ -430,6 +473,9 @@ func toMessage(m entity.Message) messageDTO {
 		Content:   m.Content(),
 		Finish:    m.FinishReason().String(),
 		CreatedAt: m.CreatedAt(),
+	}
+	if m.InterruptCause() != "" {
+		out.InterruptCause = m.InterruptCause().String()
 	}
 	// userType is only meaningful on user-role messages — it marks real
 	// input ("origin") vs synthetic artifacts like compaction checkpoints.

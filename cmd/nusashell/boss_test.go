@@ -77,12 +77,12 @@ type hearing struct {
 	ordered, unordered int
 }
 
-func (h *hearing) OnFinished(fn func(string, string, valueobject.TurnOrigin, bool, error)) {
+func (h *hearing) OnFinished(fn func(string, string, valueobject.TurnOrigin, bool, error, valueobject.TurnFact)) {
 	h.unordered++
 	h.Hub.OnFinished(fn)
 }
 
-func (h *hearing) OnFinishedInOrder(fn func(string, string, valueobject.TurnOrigin, bool, error)) {
+func (h *hearing) OnFinishedInOrder(fn func(string, string, valueobject.TurnOrigin, bool, error, valueobject.TurnFact)) {
 	h.ordered++
 	h.Hub.OnFinishedInOrder(fn)
 }
@@ -141,7 +141,10 @@ func TestStartBossHearsFinishedTurnsInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		_, seal := hub.Open(room.ID(), "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
+		_, seal, turnID := hub.Open(room.ID(), "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
+		if !hub.PublishTurnFact(turnID, valueobject.TurnFact{Resolution: enum.TurnFactResolved, ProviderID: "p", ModelID: "m"}) {
+			t.Fatal("the hub refused the turn's fact")
+		}
 		seal(true, apperror.New(401, "invalid api key", nil))
 	}
 	deadline := time.Now().Add(3 * time.Second)

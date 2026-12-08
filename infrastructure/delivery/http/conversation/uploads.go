@@ -64,7 +64,7 @@ func uploadPath(svc Uploader, c *gin.Context) {
 	if !transport.DecodeJSON(c, &body) {
 		return
 	}
-	p, ok := place(c)
+	p, ok := transport.Place(c)
 	if !ok {
 		return
 	}

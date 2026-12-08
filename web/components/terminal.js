@@ -4,7 +4,7 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { Icon } from './icons.js';
 import { cx, IconButton, Spinner } from './ui.js';
-import { RootPicker } from './sidepane.js';
+import { RootPicker } from './pickers.js';
 
 let xterm = null;
 function loadXterm() {

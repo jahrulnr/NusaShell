@@ -356,6 +356,7 @@ func (e studioExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.C
 	if last == nil {
 		return apperror.New(409, "a studio edit needs a prompt to regenerate", nil)
 	}
+	j.fact.dispatched(rt.providerID, rt.modelID, rt.fallback != nil)
 	if err := e.run(ctx, d, convID, conv, driver, *last, rt, onEvent, &j.steers, j.Opts.Origin, j.ModelID); err != nil {
 		return err
 	}

@@ -14,13 +14,13 @@ import (
 // nothing: no store, no observer, no hook. Observe registers one finished hook,
 // which the hub runs on its own goroutine, and returns the edit evidence the
 // room broker records into.
-func wireSkillObserve(mode string, onFinished func(func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error)), convs drepo.Conversation, log *slog.Logger) appjob.EditEvidence {
+func wireSkillObserve(mode string, onFinished func(func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact)), convs drepo.Conversation, log *slog.Logger) appjob.EditEvidence {
 	if mode != "observe" {
 		return nil
 	}
 	ev := skill.NewEvidence()
 	obs := skill.NewObserver(convs, ev, redact.String, log)
-	onFinished(func(convID, kind string, origin valueobject.TurnOrigin, _ bool, err error) {
+	onFinished(func(convID, kind string, origin valueobject.TurnOrigin, _ bool, err error, _ valueobject.TurnFact) {
 		obs.Observe(convID, kind, origin, err)
 	})
 	return ev

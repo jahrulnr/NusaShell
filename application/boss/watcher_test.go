@@ -86,7 +86,7 @@ func newWatchRigWithStore(t *testing.T, store drepo.WatcherRepository) *watchRig
 	if store == nil {
 		store = repoboss.NewWatchers(path)
 	}
-	r.app = New(Deps{Rooms: r.rooms, Inbox: r.inbox, Runner: r.runner, Chats: fakeLinks{}, Sender: r.sender, Alerts: r.alerts,
+	r.app = New(Deps{Rooms: r.rooms, Inbox: r.inbox, Runner: r.runner, Chats: &fakeLinks{}, Sender: r.sender, Alerts: r.alerts,
 		Settings: func() (config.BossConfig, error) { return *r.cfg, nil },
 		Route:    func() Route { return Route{Provider: "p", Model: "m"} },
 		Watchers: store, Probe: probe})

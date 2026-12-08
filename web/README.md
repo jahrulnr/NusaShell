@@ -74,6 +74,11 @@ lib/
   views.js            a thread's draft and side pane, kept on the server
   turn.js             frames/history → transcript items; tool summaries
   markdown.js         block-incremental Markdown → sanitized DOM
+  mdedit.js           markdown editing as selection transforms (toolbar, list Enter)
+  board.js            board filters, labels, and the `board.changed` fan-out
+  git.js              which folders git serves (per place), the two-list split, row letters, commit gate reasons
+  gitdiff.js          line-up of a file's two sides for the diff dialog
+  tickets.js          a project's ticket index; links `#N` in prose
   diagram.js          Pele seam: preflight gate, SVG scrubber, locked options
   providers.js        provider API styles, named once for every form
   settings.js         the settings document a page edits, and dotted reads
@@ -85,10 +90,13 @@ components/
   selectionbar.js     card over selected message text: reply as a quote, dictate, side chat
   toolcard.js         tool call row + terminal-style input/output card
   composer.js         draft, send/steer/queue/stop, pending tray, voice input
-  pickers.js          model picker, workspace browser, context meter
+  pickers.js          model picker, workspace browser, folder switcher, context meter
   settings.js         providers, general settings (account, password), tools, about/update
   agents.js           agents: edit, process status, sign-in (in a terminal here)
   terminal.js         xterm terminals: a thread's shell, an agent's sign-in
+  board.js            project board pane: list, ticket view, timeline, new ticket
+  git.js              Git tab: status, stage/unstage/discard (+ all), commit message, diff dialog
+  mdeditor.js         markdown editor: toolbar, Write/Preview, file intake
   browser.js          thread's browser: live view, address bar with history, console, agent pointer, marks, recording
   fields.js           NumberField, DateTimeField, TimeField
   player.js           video/audio player for the preview overlay
@@ -105,13 +113,17 @@ not-found view (`MissingView`).
 
 - **Send, steer, queue, stop.** Idle: Enter sends. While a send turn runs,
   Enter steers that exact turn (`turn.steer`) and Ctrl/⌘+Enter queues for
-  after it; while anything else keeps the room busy, Enter queues. Stop
-  cancels the room's turn. Send, Queue, and Steer carry the same text,
-  selected references, and attachments. The queue is per room and in memory only; it
-  drains oldest-first after a clean finish and is held after a failure or
-  stop until the user sends or presses *Send next*. A head the server
-  refused before opening goes back to the front, ahead of later messages;
-  when dispatch isn't possible the queue stays on hold for *Send next*.
+  after it; while anything else keeps the room busy — or its queue already
+  holds inputs — Enter queues too. Stop cancels the room's turn. Send,
+  Queue, and Steer carry the same text, selected references, and
+  attachments. The queue is the server's durable acceptance queue
+  (`POST /api/conversations/:id/inputs`, ADR-0006): it survives a restart,
+  drains oldest-first, and a turn that fails or is owner-stopped holds
+  what waited — the tray's banner then offers *Resume* or *Cancel* (aged
+  holds wait the same way). An owner Send releases failure holds before
+  its own input runs; nothing the tab queued is ever dispatched by the
+  tab itself. A refused queue post keeps the draft; only an accepted one
+  spends it.
 - **Steering receipts.** Pending steers can be recalled; a fold removes them
   from the tray. Recall and a terminal snapshot that confirms a steer was not
   consumed return its complete input to the draft, not to the queue. An
@@ -201,7 +213,8 @@ not-found view (`MissingView`).
   clicks, hovers, or scrolls, a labeled cursor glides to the spot and
   fades after 3.5 s of stillness.
 - **Side panels.** On desktop the threads sidebar and the thread's side
-  pane (Browser/Files/Terminal) drag from a divider on the panel's edge
+  pane (Browser/Files/Git/Board/Terminal; Board only in a project, Git only
+  when a folder of the place is a repository) drag from a divider on the panel's edge
   next to the chat; the handle also takes arrow keys (Shift for bigger
   steps, Home/End for the bounds), and the width is remembered. The chat
   keeps at least the space its CSS reserves. The browser panel's device
@@ -210,6 +223,29 @@ not-found view (`MissingView`).
   fixed presets and Custom keep their viewport. On narrow screens the
   sidebar is a drawer (under `md`) and the side pane an overlay (under
   `lg`), and no divider shows.
+- **Git.** The side pane's Git tab is the source control of the thread's
+  folders, drawn from `GET /api/git`: it lists the folders git serves (the
+  primary folder first, a folder switcher when there are several) and is
+  absent when none is a repository. A reading shows the branch chip — Pull
+  and Push carry the ↓/↑ counts when the branch is behind or ahead — and two
+  collapsible sections, **Staged Changes** (hidden while empty; `−` unstages,
+  or **Unstage all**) and **Changes** (`+` stages, `↶` discards or deletes,
+  or **Stage all** — refused while a conflict is unresolved). A row reads
+  name first, then its muted folder, and ends in git's letter toned by what
+  it says; a deleted path's name is struck. Every mutation answers the
+  reading taken after it, so the pane never guesses a move. A row opens a
+  before/after diff that says which two versions it compares (HEAD→index for
+  a staged row, index→working tree otherwise, HEAD→working tree for a
+  conflict). Discarding asks first and names the file; discarding an
+  untracked path deletes it, and the question says so. The message box is
+  one rounded field with **Generate** as an icon inside it — it asks the
+  utility model for a message from the staged diff and only fills the box
+  (its `409` names Settings → Models when none is assigned); Ctrl/⌘+Enter
+  commits through the same gate as the button. **Commit** is disabled
+  without a message, without staged changes, or while a conflict is
+  unresolved, and a disabled Commit names the reason on hover; Pull is
+  `--ff-only`, so a diverged branch is refused instead of merged, and git's
+  own words land in a dismissable strip above the lists.
 - **Preferences** (theme, last model) are the only thing in localStorage.
 - **Delete all.** Settings → General → Data holds a "Delete all threads"
   action guarded by typing `DELETE`: `DELETE /api/conversations` removes

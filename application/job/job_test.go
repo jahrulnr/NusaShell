@@ -1,8 +1,10 @@
 package job
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"runtime"
 	"strconv"
 	"strings"
@@ -307,7 +309,13 @@ func TestReplyNilResultIsNoop(t *testing.T) {
 }
 
 func TestFinishPanicBecomes500(t *testing.T) {
+	var logBuf bytes.Buffer
+	previousLog := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(previousLog) })
+
 	b := &Base{Result: make(chan error, 1)}
+	b.Bind("c_panic", nil)
 	err := func() (err error) {
 		defer b.finish(&err)
 		panic("boom")
@@ -315,8 +323,24 @@ func TestFinishPanicBecomes500(t *testing.T) {
 	if apperror.As(err).StatusCode() != 500 {
 		t.Fatalf("panic → %v, want 500", err)
 	}
+	const public = "NusaShell hit an internal bug (panic) while running this turn; the stack trace is in the server log"
+	if got := apperror.As(err).Error(); got != public {
+		t.Fatalf("panic message = %q, want %q", got, public)
+	}
+	if strings.Contains(apperror.As(err).Error(), "boom") {
+		t.Fatalf("public panic message leaked the panic value: %q", apperror.As(err).Error())
+	}
+	if got := apperror.As(err).Caused(); !strings.Contains(got, "panic: boom") {
+		t.Fatalf("panic cause = %q, want the panic value server-side", got)
+	}
 	if got := <-b.Result; apperror.As(got).StatusCode() != 500 {
 		t.Fatalf("reply → %v, want 500", got)
+	}
+	logged := logBuf.String()
+	for _, want := range []string{"job panicked", "conversation=c_panic", "panic=boom", "stack=", "TestFinishPanicBecomes500"} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("panic log lacks %q: %s", want, logged)
+		}
 	}
 }
 

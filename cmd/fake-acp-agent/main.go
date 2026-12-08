@@ -80,6 +80,8 @@ type server struct {
 	// clientCaps is the clientCapabilities object of the latest initialize —
 	// agents gate offered options on what the client says it understands.
 	clientCaps map[string]any
+	// spamOnce starts the FAKE_ACP_UPDATE_SPAM reporter once per process.
+	spamOnce sync.Once
 }
 
 type mcpServer struct {
@@ -356,6 +358,9 @@ func (s *server) handle(msg message) {
 			})
 		}
 		s.respond(msg.ID, s.sessionResult(id))
+		if os.Getenv("FAKE_ACP_UPDATE_SPAM") == "1" {
+			s.spamOnce.Do(func() { go s.spamUpdates() })
+		}
 	case "session/load", "session/resume":
 		traceSessionPrompt(msg.Method, msg.Params)
 		if os.Getenv("FAKE_ACP_REJECT_LOAD") == "1" {
@@ -622,6 +627,17 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 	if len(prompt) > 0 && strings.Contains(prompt[len(prompt)-1].Text, "prompt-fails") {
 		s.write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{
 			"code": -32603, "message": "this prompt fails on purpose",
+		}})
+		return
+	}
+	if len(prompt) > 0 && strings.Contains(prompt[len(prompt)-1].Text, "session-lost-test") {
+		// The session existed for session/new but the agent no longer has
+		// it: reports first, then the unknown-session answer a real agent
+		// gives (-32002), so the turn's records must survive the clear.
+		s.update(map[string]any{"sessionUpdate": "usage_update", "used": 640, "size": 200000})
+		s.update(map[string]any{"sessionUpdate": "session_info_update", "title": "Session lost title"})
+		s.write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{
+			"code": -32002, "message": "session not found",
 		}})
 		return
 	}
@@ -1183,6 +1199,17 @@ func (s *server) reasonsDemo(id json.RawMessage) {
 		}
 	}
 	s.respond(id, map[string]any{"stopReason": "end_turn"})
+}
+
+// spamUpdates reports context and title updates on a short interval until
+// the process exits — the steady stream a concurrency test needs inside the
+// window between a session opening and its first prompt render. FAKE_ACP_UPDATE_SPAM=1.
+func (s *server) spamUpdates() {
+	for {
+		time.Sleep(time.Millisecond)
+		s.update(map[string]any{"sessionUpdate": "usage_update", "used": 640, "size": 200000})
+		s.update(map[string]any{"sessionUpdate": "session_info_update", "title": "Spammed title"})
+	}
 }
 
 func (s *server) update(update map[string]any) {

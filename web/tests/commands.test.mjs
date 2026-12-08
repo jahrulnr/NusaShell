@@ -11,6 +11,7 @@ import { parseCommand, isNativeCommand, commandChoices, catalogRow, firstEnabled
 let ws;
 const sentTurns = () => ws.sent.filter((c) => c.type === 'turn.send');
 const commandPosts = () => calls.filter((c) => c.method === 'POST' && c.url.endsWith('/commands'));
+const inputPosts = () => calls.filter((c) => c.method === 'POST' && /\/inputs$/.test(c.url));
 const catalogReads = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/commands'));
 
 const native = (name, extra = {}) => ({ name, description: `${name} the room`, hint: '', source: 'native', enabled: true, reason: '', ...extra });
@@ -25,6 +26,7 @@ function serveRoom(ids, extra = {}, rows = [native('compact'), native('clear'), 
   for (const id of [].concat(ids)) {
     table[`GET /api/conversations/${id}/messages`] = { messages: [{ id: 'm_' + id, role: 'user', content: 'first' }], effectiveStart: 0, total: 1 };
     table[`GET /api/conversations/${id}`] = { id, title: id === 'c_1' ? 'Thread' : 'Thread (fork)', providerId: 'p', modelId: 'm', workspace: '' };
+    table[`POST /api/conversations/${id}/inputs`] = [201, { data: { inputId: 'in_q', position: 1 } }];
   }
   Object.assign(table, {
     'GET /api/commands': () => catalog(...rows),
@@ -305,15 +307,18 @@ test('a command in the composer needs a thread first', async () => {
 
 const running = (name = 'compact') => ({ name, text: `/${name}`, args: '', phase: 'running', error: '', retry: true, startedAt: Date.now() });
 
-test('a message typed while a command runs waits in the queue', async () => {
+test('a message typed while a command runs is a durable queue post, not a turn.send', async () => {
   const r = await openThread('c_1');
   r.command = running();
   assert.equal(chat.submit(r, 'hello'), true);
-  assert.equal(r.queue.length, 1, 'queued, not sent into a refusal');
+  await sleep(20);
+  assert.equal(inputPosts().length, 1, 'the durable queue takes it — the server orders it behind the command');
+  assert.equal(inputPosts()[0].body.content, 'hello');
   assert.equal(sentTurns().length, 0, 'no turn.send while the command holds the room');
 
-  // the same room, idle: it goes out as a turn again
+  // the same room, idle with an empty queue: it goes out as a turn again
   r.command = null;
+  r.queueState = null;
   assert.equal(chat.submit(r, 'again'), true);
   assert.equal(sentTurns().length, 1);
 });
@@ -388,48 +393,22 @@ test('an unanswered command while the box is busy keeps the receipt without retr
   assert.equal(state.toasts.length, 0);
 });
 
-test('the queue moves when the command settles, not before', async () => {
-  let release;
-  const gate = new Promise((res) => { release = res; });
-  const r = await openThread('c_1', {
-    'POST /api/conversations/c_1/commands': async () => { await gate; return { command: 'compact' }; },
-  });
-  chat.submit(r, '/compact');
-  r.queue = [{ id: 'q1', text: 'queued hello', references: [], files: [], recording: null }];
-  assert.equal(chat.resumeQueue(r), undefined);
-  assert.equal(sentTurns().length, 0, 'nothing sends while the command runs');
-  release();
-  await sleep(60);
-  assert.equal(sentTurns().length, 1, 'and it sends when the command is done');
-  assert.equal(sentTurns()[0].payload.content, 'queued hello');
-  assert.equal(r.queue.length, 0);
-});
-
-// A fork moves the route; the old room keeps whatever was queued for it. That
-// queue must not run in a thread nobody is watching, and must not be orphaned
-// either: coming back is what sends it.
-test('a queue a fork left behind sends when the owner comes back', async () => {
+// A fork moves the route; the queue a room holds is the server's, so it
+// drains on the server's own schedule — this tab never dispatches it, in
+// the room the owner is watching or the one they left.
+test('a fork navigates; the durable queue is never this tab\'s to send', async () => {
   serveRoom(['c_1', 'c_2'], {
     'POST /api/conversations/c_1/commands': () => ({ command: 'fork', conversation: { id: 'c_2', title: 'Thread (fork)', providerId: 'p', modelId: 'm' } }),
   });
   chat.navigate('#/c/c_1');
   await sleep(30);
   const r = state.rooms.c_1;
-  r.queue = [{ id: 'q1', text: 'left behind', references: [], files: [], recording: null }];
 
   r.draft = '/fork';
   chat.submit(r, '/fork');
   await sleep(400);
   assert.equal(location.hash, '#/c/c_2');
-  assert.equal(sentTurns().length, 0, 'nothing runs in the room nobody is looking at');
-  assert.equal(r.queue.length, 1, 'the queue waits for its room');
-
-  // the tray says so when the owner is back — and the message goes
-  chat.navigate('#/c/c_1');
-  await sleep(80);
-  assert.equal(sentTurns().length, 1, 'coming back releases it');
-  assert.equal(sentTurns()[0].payload.content, 'left behind');
-  assert.equal(r.queue.length, 0);
+  assert.equal(sentTurns().length, 0, 'the tab sends nothing on its own');
 });
 
 // A name the catalog has not classified yet is neither a command nor a

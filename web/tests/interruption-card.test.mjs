@@ -1,0 +1,138 @@
+import { calls, mockApi, sockets } from './env.mjs';
+import { doc, installDOM } from './dom.mjs';
+import { before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+
+installDOM();
+const purify = (await import('/vendor/dompurify/purify.es.mjs')).default;
+if (!purify.addHook) purify.addHook = () => {};
+if (typeof purify.sanitize !== 'function') purify.sanitize = (h) => String(h);
+const { html, render } = await import('/vendor/preact/htm-preact.mjs');
+const { state } = await import('../lib/store.js');
+const chat = await import('../lib/chat.js');
+const { Transcript } = await import('../components/transcript.js');
+const { FIELDS } = await import('../components/settings.js');
+
+let ws;
+const mount = (node) => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(node, host);
+  return host;
+};
+const unmount = (host) => { render(null, host); host.remove(); };
+const button = (root, text) => [...root.querySelectorAll('button')].find((b) => b.textContent.trim() === text);
+const interruptedRoom = (over = {}) => ({
+  id: 'c_cut',
+  messages: [{ id: 'u1', role: 'user', content: 'answer this' }],
+  info: {
+    runtime: 'harness', lifecycle: 'interrupted', autoContinue: 'inherit',
+    interruption: { cause: 'restart', at: '2026-12-08T02:00:00Z' },
+  },
+  queue: [],
+  hist: { items: [], more: false },
+  ...over,
+});
+
+before(() => {
+  mockApi({
+    'GET /api/settings': { conversation: { auto_continue: false } },
+    'PATCH /api/conversations': (call) => [200, { id: call.url.split('/').pop(), ...call.body }],
+  });
+  chat.start();
+  ws = sockets[0];
+  ws.open();
+});
+
+beforeEach(() => {
+  state.rooms = {};
+  state.toasts = [];
+  ws.sent.length = 0;
+  calls.length = 0;
+  chat.navigate('#/');
+});
+
+test('each cause titles the card its own way', () => {
+  const titles = { restart: 'Interrupted by a restart', transient: 'Interrupted by a network drop', user: 'You stopped this turn', 'caller-gone': 'The turn was cut off' };
+  for (const [cause, title] of Object.entries(titles)) {
+    const r = chat.room('c_' + cause);
+    Object.assign(r, interruptedRoom({ id: 'c_' + cause, info: { ...interruptedRoom().info, interruption: { cause, at: '2026-12-08T02:00:00Z' } } }));
+    const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+    try {
+      assert.match(host.textContent, new RegExp(title), cause);
+    } finally { unmount(host); }
+  }
+});
+
+test('the checkbox PATCHes the room autoContinue pick', async () => {
+  const r = chat.room('c_cut');
+  Object.assign(r, interruptedRoom());
+  const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+  try {
+    const box = host.querySelector('[role="checkbox"]');
+    assert.ok(box, 'provider room got no Auto continue checkbox');
+    assert.equal(box.getAttribute('aria-checked'), 'false', 'inherit under a false global should read unchecked');
+    box.click();
+    await new Promise((res) => setTimeout(res, 0));
+    const patch = calls.find((c) => c.method === 'PATCH' && c.url.includes('/api/conversations/'));
+    assert.deepEqual(patch.body, { autoContinue: 'on' });
+  } finally { unmount(host); }
+});
+
+test('Continue now sends turn.resume; Dismiss hides by interruption.at', () => {
+  const r = chat.room('c_cut');
+  Object.assign(r, interruptedRoom());
+  const scroller = { current: doc.createElement('div') };
+  const host = mount(html`<${Transcript} room=${r} scroller=${scroller} />`);
+  try {
+    button(host, 'Continue now').click();
+    const resume = ws.sent.findLast((c) => c.type === 'turn.resume');
+    assert.ok(resume, 'Continue now did not send turn.resume');
+    assert.equal(resume.conversationId, 'c_cut');
+    // The resume marks the room busy; clear it so the dismissal check
+    // reads the card gate, not the busy gate.
+    r.live = null; r.pendingOpen = false; r.settling = false;
+
+    button(host, 'Dismiss').click();
+    render(html`<${Transcript} room=${r} scroller=${scroller} />`, host);
+    assert.equal(host.textContent.includes('Interrupted by a restart'), false, 'dismissed card redrew');
+
+    r.info = { ...r.info, interruption: { ...r.info.interruption, at: '2026-12-08T03:00:00Z' } };
+    render(html`<${Transcript} room=${r} scroller=${scroller} />`, host);
+    assert.ok(host.textContent.includes('Interrupted by a restart'), 'a new interruption did not show again');
+  } finally { unmount(host); }
+});
+
+test('an agent room gets no checkbox and no Continue now', () => {
+  const r = chat.room('c_agent');
+  Object.assign(r, interruptedRoom({
+    id: 'c_agent',
+    info: { runtime: 'agent', lifecycle: 'interrupted', autoContinue: 'inherit', interruption: { cause: 'restart', at: '2026-12-08T02:00:00Z' } },
+  }));
+  const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+  try {
+    assert.equal(host.querySelector('[role="checkbox"]'), null, 'agent room drew the checkbox');
+    assert.equal(button(host, 'Continue now'), undefined, 'agent room drew Continue now');
+    assert.ok(button(host, 'Dismiss'), 'agent room lost Dismiss');
+  } finally { unmount(host); }
+});
+
+test('continuing says the harness is on it', () => {
+  const r = chat.room('c_cont');
+  Object.assign(r, interruptedRoom({
+    id: 'c_cont',
+    info: { ...interruptedRoom().info, continuing: true },
+  }));
+  const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+  try {
+    assert.match(host.textContent, /Continuing automatically/);
+  } finally { unmount(host); }
+});
+
+test('the settings page carries the global auto-continue toggle', () => {
+  const convo = FIELDS.find((g) => g.group === 'Conversation');
+  const leaf = convo.items.find((f) => f.key === 'conversation.auto_continue');
+  assert.ok(leaf, 'conversation.auto_continue missing from settings');
+  assert.equal(leaf.type, 'bool');
+  assert.match(leaf.desc, /Off by default/);
+});

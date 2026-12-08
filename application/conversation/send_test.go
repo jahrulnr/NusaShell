@@ -120,6 +120,15 @@ func fixtureAt(t *testing.T, dir string, handler http.HandlerFunc, wrap func(dre
 
 		nil,
 	)
+	// Every worker stops — its last job and its OnIdle chain included —
+	// before the data directory goes: t.TempDir registered its removal
+	// earlier, so it runs after this. A worker left running past its test
+	// writes the store (its .lock) while RemoveAll walks the tree.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = app.Shutdown(ctx)
+	})
 	return app, &prov
 }
 

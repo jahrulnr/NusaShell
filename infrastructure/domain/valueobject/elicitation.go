@@ -176,7 +176,8 @@ func (e Elicitation) Check(content json.RawMessage) error {
 
 // ElicitationAnswer is the owner's reply: accept (with content for a
 // form), decline, or cancel. ResolvedBy records who produced it —
-// "owner", or the machine resolution "expired" (answer deadline),
+// "owner", "lead" (a fusion lead answering its sidekick's question), or
+// the machine resolution "expired" (answer deadline),
 // "unanswered" (the turn died), "unattended" (no answer surface) — so the
 // transcript never reads a machine cancel as an owner's refusal. It never
 // reaches the agent's wire reply.

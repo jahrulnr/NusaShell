@@ -7,11 +7,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
 	deliverymcp "github.com/jahrulnr/nusashell/infrastructure/delivery/mcp"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 
@@ -27,6 +29,7 @@ import (
 var version = "dev"
 
 func main() {
+	slog.SetDefault(slog.New(apperror.LogHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))))
 	// automaxprocs sizes GOMAXPROCS from the container's CPU quota. Its
 	// default logger announces the outcome on every start ("Leaving
 	// GOMAXPROCS=12: CPU quota undefined"), which is noise for a local

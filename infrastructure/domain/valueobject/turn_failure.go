@@ -12,4 +12,8 @@ type TurnFailure struct {
 	Code    string
 	Message string
 	At      time.Time
+	// AfterText marks a turn that failed after it had already written
+	// assistant text: the answer above the card is real but incomplete, so
+	// the surface says so instead of offering an empty retry.
+	AfterText bool
 }

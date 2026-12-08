@@ -35,6 +35,9 @@ type Rooms interface {
 	History(ctx context.Context, id string, start, end int) ([]entity.Message, error)
 	PendingApprovals(convID string) []valueobject.ApprovalRequest
 	PendingElicitations(convID string) []valueobject.Elicitation
+	// AnswerElicitation resolves an open request for input; a fusion lead
+	// answers its sidekick's through it (sidekick_answer).
+	AnswerElicitation(convID, id string, a valueobject.ElicitationAnswer) error
 	Annotate(ctx context.Context, convID string, a appconversation.Annotation) (bool, error)
 	// Environment is where the target's workspace and commands run: a path
 	// only means something to a local target, so the attachment form depends
@@ -136,6 +139,10 @@ type App struct {
 	// sidekickLocks serializes the first-handoff check-and-open per lead;
 	// without it parallel handoffs can both see no sidekick and open two.
 	sidekickLocks map[string]*sync.Mutex
+	// toldQuestions holds, per sidekick room, the open requests for input a
+	// lead's wait already released on, so a later wait does not end again
+	// for the same question. Entries leave once the request closes.
+	toldQuestions map[string]map[string]bool
 	// ctx outlives a single call: turns a send starts keep running after
 	// the tool answers.
 	ctx context.Context

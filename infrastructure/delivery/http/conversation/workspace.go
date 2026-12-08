@@ -37,28 +37,8 @@ func registerWorkspace(api *gin.RouterGroup, svc WorkspaceSurface) {
 	api.GET("/conversations/:id/files", w.file)
 }
 
-// place reads where the owner is composing from the query: a room, or a
-// draft's project or workspace.
-func place(c *gin.Context) (appconversation.Place, bool) {
-	p := appconversation.Place{
-		ConversationID: strings.TrimSpace(c.Query("conversationId")),
-		ProjectID:      strings.TrimSpace(c.Query("projectId")),
-		Workspace:      strings.TrimSpace(c.Query("workspace")),
-	}
-	for _, id := range []string{p.ConversationID, p.ProjectID} {
-		if id == "" {
-			continue
-		}
-		if err := valueobject.ValidID(id); err != nil {
-			transport.RespondError(c, apperror.New(400, "invalid id", err))
-			return p, false
-		}
-	}
-	return p, true
-}
-
 func (w *workspace) references(c *gin.Context) {
-	p, ok := place(c)
+	p, ok := transport.Place(c)
 	if !ok {
 		return
 	}
@@ -74,7 +54,7 @@ func (w *workspace) references(c *gin.Context) {
 }
 
 func (w *workspace) roots(c *gin.Context) {
-	p, ok := place(c)
+	p, ok := transport.Place(c)
 	if !ok {
 		return
 	}
@@ -96,7 +76,7 @@ func (w *workspace) roots(c *gin.Context) {
 // or download=1, downloads. Range requests work, so a preview can read
 // just the head of a large file.
 func (w *workspace) file(c *gin.Context) {
-	p, ok := place(c)
+	p, ok := transport.Place(c)
 	if !ok {
 		return
 	}

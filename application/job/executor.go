@@ -165,6 +165,7 @@ func (harnessExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Co
 			return err
 		}
 	}
+	j.fact.dispatched(providerID, modelID, fallback != nil)
 	if err := d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, &j.steers, j.Opts.Origin); err != nil {
 		return err
 	}
@@ -206,6 +207,7 @@ func (harnessExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregat
 			return err
 		}
 	}
+	j.fact.dispatched(providerID, modelID, fallback != nil)
 	if err := d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, &j.steers, j.Opts.Origin); err != nil {
 		return err
 	}
@@ -272,6 +274,7 @@ func (agentExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conv
 			return err
 		}
 	}
+	j.fact.dispatched("", "", false)
 	err := d.runAgentTurn(ctx, convID, conv, driver, *conv.Last(), onEvent, &j.steers, j.Opts.Origin, "")
 	d.retireAgentSession(convID, prevAgent, prevSession, conv)
 	if err != nil {
@@ -285,6 +288,7 @@ func (agentExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.
 	if last.Role() != enum.RoleUser || !last.Editable() {
 		return apperror.New(409, "nothing to retry — send a new message to the agent", nil)
 	}
+	j.fact.dispatched("", "", false)
 	if err := d.runAgentTurn(releasePause(ctx), j.ConvID(), conv, driver, *last, onEvent, &j.steers, j.Opts.Origin, ""); err != nil {
 		return err
 	}

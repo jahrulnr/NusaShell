@@ -207,6 +207,19 @@ type Send struct {
 	Opts        SendOptions
 	OnEvent     event.TurnEventHandler
 
+	// InputID is the durable acceptance this job runs (ADR-0006). Empty
+	// means no record — internal turns and compositions without the queue.
+	InputID string
+	// AcceptInput defers the acceptance commit to the job: the send opens
+	// the room, so no generation existed to record against at accept time.
+	// The job commits once Save has minted it, then claims as usual.
+	AcceptInput bool
+	// Deferred marks a job whose acceptance stayed in the durable queue
+	// instead of running: the record was held or recalled before the job
+	// could claim it. The send ended without a turn and without a failure —
+	// the input waits for the owner's decision (ADR-0006 §3 as amended).
+	Deferred bool
+
 	steers SteeringInput
 }
 
@@ -290,9 +303,17 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 	}
 	// A turn no socket admitted still has an audience — its room. The seal runs
 	// on every exit, so a failed turn closes its journal too.
-	onEvent, sealLive := liveTurn(d, convID, "send", j.Opts.Origin, j.OnEvent)
+	onEvent, sealLive, liveID := liveTurn(d, convID, "send", j.Opts.Origin, j.OnEvent)
 	persisted := false
 	defer func() { sealLive(persisted, err) }()
+	// The finished-turn fact publishes before the seal above it in the defer
+	// stack: the journal must hold it when the terminal frame goes out.
+	factTurnID := j.Opts.LiveTurn
+	if factTurnID == "" {
+		factTurnID = liveID
+	}
+	fact := newTurnFact(d.TurnSurface, factTurnID, convID, "send", j.Opts.Origin, d.Log)
+	defer fact.publish()
 	err = func() error {
 		if err := ctx.Err(); err != nil {
 			return apperror.New(408, "send canceled", err)
@@ -310,6 +331,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			}
 			fresh = true
 		}
+		fact.loaded(conv)
 		// A pick taken while this room was busy waits for exactly this moment:
 		// it applies before anything reads the room's runtime, so the turn that
 		// runs next — from any thread — is the one it changes. A brand-new room
@@ -382,6 +404,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				}
 			}
 		}
+		fact.bound(conv, j.ProviderID, j.ModelID)
 		ex, err := executorFor(conv.Runtime())
 		if err != nil {
 			return err
@@ -435,6 +458,12 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// File tools reach the project's other folders by absolute path.
 		ctx = dservice.WithExtraFolders(ctx, extra)
 
+		// The durable acceptance this turn runs — ADR-0006. The app set it
+		// when it committed the record; a deferred accept (fresh room) set
+		// it too, and the commit happens once Save has minted the
+		// generation below.
+		inputID := j.InputID
+
 		var user entity.Message
 		if j.Opts.AcceptedRecord != nil {
 			// The accepting path wrote this line before it answered the sender.
@@ -483,9 +512,13 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				}
 			}
 		}
+		if inputID != "" {
+			user.SetInputID(inputID)
+		}
 		if !hasMessage(conv, user.ID()) {
 			conv.Append(user)
 		}
+		fact.eventLine(user)
 		if fresh {
 			// Bind before the first write — a failed send still leaves a
 			// room that can retry with providerID/modelID "". An agent
@@ -523,6 +556,47 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if j.Receipt == nil {
 			return apperror.NewInternalError("send persistence receipt missing", nil)
 		}
+		// ADR-0006: the durable acceptance is claimed before the turn runs
+		// it. A room this send opens commits its record here — the app had
+		// no generation to record against before Save minted one.
+		if inputID != "" && d.Inputs != nil {
+			if j.AcceptInput {
+				in := valueobject.UserInput{
+					Text:        j.Message,
+					Attachments: j.Attachments,
+					References:  j.Opts.References,
+					Annotations: j.Opts.Annotations,
+					Recording:   j.Opts.Recording,
+					Chat:        j.Opts.Chat,
+					InputID:     inputID,
+				}
+				if _, _, err := d.AcceptOwnerInput(ctx, convID, j.Opts.Origin, "", in, OwnerInputPayload(j)); err != nil {
+					return err
+				}
+				if d.InputQueueChanged != nil {
+					d.InputQueueChanged(convID)
+				}
+			}
+			claimID, err := valueobject.NewID("cl", "")
+			if err != nil {
+				return err
+			}
+			if _, err := d.Inputs.Claim(ctx, inputID, claimID.String(), time.Now()); err != nil {
+				// A record that is no longer claimable — held by a failed
+				// turn, recalled by the owner, or already resolved — ends
+				// the job quietly: no turn runs, nothing fails visibly,
+				// and the record stays where it is for the owner's next
+				// move (ADR-0006 §3 as amended).
+				if errors.Is(err, entity.ErrInputTransition) || apperror.As(err).StatusCode() == apperror.StatusNotFound {
+					j.Deferred = true
+					if d.Log != nil {
+						d.Log.Debug("accepted input not claimable; job defers", "conversation", convID, "input", inputID, "error", err)
+					}
+					return nil
+				}
+				return apperror.New(409, "accepted input is no longer pending", err)
+			}
+		}
 		// A room whose stored agent is gone cannot run this prompt. Refuse it
 		// before the user line commits; runAgentTurn checks again because the
 		// agent can disappear after this pre-flight.
@@ -544,6 +618,14 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			return d.Convs.AppendMessage(ctx, convID, user)
 		})
 		persisted = j.Receipt.UserMessagePersisted()
+		if persisted && inputID != "" && d.Inputs != nil {
+			// The canonical line carrying this inputId is committed; a
+			// lost mark is reconciled by claimed-record recovery, which
+			// never re-runs a line that exists.
+			if err := d.Inputs.MarkPersisted(ctx, inputID, time.Now()); err == nil && d.InputQueueChanged != nil {
+				d.InputQueueChanged(convID)
+			}
+		}
 		if appendErr != nil {
 			if fresh && !persisted {
 				// The caller's ctx may already be canceled. A store that
@@ -558,6 +640,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				return err
 			}
 		}
+		fact.dispatched(rt.providerID, rt.modelID, rt.fallback != nil)
 		err = ex.run(ctx, d, convID, conv, driver, user, rt, onEvent, j.mailbox(), j.Opts.Origin, j.ModelID)
 		if ex.retireUnconditionally() {
 			ex.retire(d, convID, prevAgent, prevSession, conv)

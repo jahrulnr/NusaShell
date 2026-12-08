@@ -1,0 +1,710 @@
+package appconversation
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+)
+
+// ownerLiveSend reports whether the submission is the owner typing into
+// the room — a socket turn.send or a channel inbound send. Those release
+// the room's failure holds before accepting (ADR-0006 §5 amended); the
+// explicit queue endpoint, relay, event, automation, and machine turns do
+// not — a parked input must not wake a held backlog.
+func ownerLiveSend(opts appjob.SendOptions) bool {
+	switch opts.Origin.Kind {
+	case enum.TurnOriginWeb, enum.TurnOriginChannel:
+		return true
+	}
+	return false
+}
+
+// releaseFailedInputs returns the room generation's failure-held records
+// to waiting in sequence order. Aged holds are untouched — the owner
+// decides those explicitly. The records then drain ahead of the send
+// being accepted, which is what "queues behind them" means.
+func (app *ConversationApp) releaseFailedInputs(ctx context.Context, convID string) {
+	deps := app.depsSnapshot()
+	if deps.Inputs == nil || deps.Convs == nil {
+		return
+	}
+	generation, err := deps.Convs.RoomGeneration(ctx, convID)
+	if err != nil {
+		if deps.Log != nil {
+			deps.Log.Warn("failed-hold release skipped: no room generation", "conversation", convID, "error", err)
+		}
+		return
+	}
+	resumed, err := deps.Inputs.ResumeReason(ctx, convID, generation, enum.InputHoldReasonFailed)
+	if err != nil {
+		if deps.Log != nil {
+			deps.Log.Warn("failed-hold release failed", "conversation", convID, "error", err)
+		}
+		return
+	}
+	if resumed > 0 {
+		app.notifyQueue(convID)
+		// The resumed records and this send's own acceptance both wait
+		// on the drain — offer it now rather than at the next natural
+		// idle, which may be never in a quiet room.
+		app.drainIfPending(convID)
+	}
+}
+
+// inputWaits reports whether the just-accepted input must wait for the
+// drain rather than post to the worker: true while the room generation
+// has other open records, or this record itself is not plainly waiting.
+// A record that already resolved — dedupe hit a persisted acceptance —
+// is not waiting on anything; its job's claim answers for it.
+func (app *ConversationApp) inputWaits(ctx context.Context, convID, inputID string) (bool, error) {
+	open, err := app.AcceptedInputs(ctx, convID)
+	if err != nil {
+		return false, err
+	}
+	for _, rec := range open {
+		if rec.InputID() != inputID {
+			return true, nil
+		}
+		if len(open) != 1 || rec.Status() != enum.InputStatusWaiting {
+			return true, nil
+		}
+		return false, nil
+	}
+	return false, nil
+}
+
+// InputQueueState is the room's durable-queue projection — the waiting
+// count and the held record blocking the FIFO head — shared by the room
+// DTO and the conversation.queued frame so both tell one truth.
+type InputQueueState struct {
+	Waiting int
+	Held    *entity.AcceptedInput
+}
+
+// InputQueueProjection reads the room generation's open records into the
+// queue state both delivery surfaces render.
+func (app *ConversationApp) InputQueueProjection(ctx context.Context, convID string) (InputQueueState, error) {
+	open, err := app.AcceptedInputs(ctx, convID)
+	if err != nil {
+		return InputQueueState{}, err
+	}
+	var out InputQueueState
+	for i := range open {
+		rec := open[i]
+		switch rec.Status() {
+		case enum.InputStatusWaiting:
+			out.Waiting++
+		case enum.InputStatusHeld:
+			if out.Held == nil {
+				held := rec
+				out.Held = &held
+			}
+		}
+	}
+	return out, nil
+}
+
+// inputPosition is the input's 1-based place in the room's open FIFO —
+// what the explicit queue endpoint reports as position.
+func (app *ConversationApp) inputPosition(ctx context.Context, convID, inputID string) (int, error) {
+	open, err := app.AcceptedInputs(ctx, convID)
+	if err != nil {
+		return 0, err
+	}
+	for i, rec := range open {
+		if rec.InputID() == inputID {
+			return i + 1, nil
+		}
+	}
+	return len(open), nil
+}
+
+// QueueInput accepts a client-queued send through the durable queue —
+// the POST /inputs use case. It runs the same acceptance as Enqueue with
+// owner origin, but the client mints the inputId so a retried POST
+// dedupes: same id + same payload answers the same position again
+// (created=false → the caller's 200); same id + different payload is the
+// repository's 409. It never releases failure holds — the explicit queue
+// is not an owner send (ADR-0006 §5 amended).
+func (app *ConversationApp) QueueInput(ctx context.Context, convID, providerID, modelID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions, inputID string) (int, bool, error) {
+	if inputID == "" {
+		return 0, false, apperror.New(400, "inputId is required", nil)
+	}
+	if err := valueobject.ValidID(inputID); err != nil {
+		return 0, false, apperror.New(400, "invalid inputId", err)
+	}
+	if _, err := app.depsSnapshot().Convs.Info(ctx, convID); err != nil {
+		return 0, false, err
+	}
+	j := &appjob.Send{
+		Deps:        app.depsSnapshot(),
+		Ctx:         context.WithoutCancel(ctx),
+		Receipt:     appjob.NewPersistenceReceipt(),
+		ProviderID:  providerID,
+		ModelID:     modelID,
+		Message:     text,
+		Attachments: attachments,
+		Opts:        opts,
+	}
+	j.Result = make(chan error, 1)
+	created, err := app.acceptOwnerInputAs(ctx, convID, j, inputID)
+	if err != nil {
+		return 0, false, err
+	}
+	if !created {
+		// Dedupe hit: the acceptance already exists — never a second job.
+		// Offer the drain so a record still waiting without a job (a
+		// restart left it) is delivered.
+		app.drainIfPending(convID)
+		position, perr := app.inputPosition(ctx, convID, j.InputID)
+		return position, false, perr
+	}
+	arrival := valueobject.UserInput{
+		Text:        text,
+		Attachments: attachments,
+		Relay:       opts.Relay,
+		Event:       opts.Event,
+		Handoff:     opts.Handoff,
+		Chat:        opts.Chat,
+		InputID:     j.InputID,
+	}
+	app.noteArrival(convID, arrival, "queued")
+	// The same no-overtake rule as every acceptance: alone in the open
+	// queue it may post; behind older records it waits for the drain.
+	waits, err := app.inputWaits(ctx, convID, j.InputID)
+	if err != nil {
+		app.recallQueuedInput(ctx, j)
+		return 0, false, err
+	}
+	if waits {
+		position, perr := app.inputPosition(ctx, convID, j.InputID)
+		if perr != nil {
+			app.recallQueuedInput(ctx, j)
+			return 0, false, perr
+		}
+		app.notifyQueue(convID)
+		return position, true, nil
+	}
+	if _, err := app.admit(convID, j); err != nil {
+		app.recallQueuedInput(ctx, j)
+		return 0, false, err
+	}
+	position, err := app.inputPosition(ctx, convID, j.InputID)
+	if err != nil {
+		return 0, false, err
+	}
+	app.notifyQueue(convID)
+	return position, true, nil
+}
+
+// durableInput reports whether the submission is an owner input the
+// durable queue must record before its ack (ADR-0006 §1). Server
+// payloads, system events, agent handoffs, and machine turns keep their
+// own paths — they are not the owner's words waiting in a queue.
+func durableInput(opts appjob.SendOptions) bool {
+	if opts.SystemPayload || opts.Event != nil || opts.Handoff != nil {
+		return false
+	}
+	switch opts.Origin.Kind {
+	case enum.TurnOriginCompletion, enum.TurnOriginContinue, enum.TurnOriginEvent:
+		return false
+	}
+	return true
+}
+
+// acceptOwnerInput commits the durable acceptance record before the
+// caller's ack — ADR-0006 §1: storage failure is a visible refusal and
+// the draft stays with the sender. A send that opens the room defers the
+// commit to the job: no generation exists to record against until Save
+// mints one, and the job accepts under the same inputId.
+func (app *ConversationApp) acceptOwnerInput(ctx context.Context, convID string, j *appjob.Send) error {
+	_, err := app.acceptOwnerInputAs(ctx, convID, j, "")
+	return err
+}
+
+// acceptOwnerInputAs is acceptOwnerInput with a caller-minted input id —
+// "" mints one. It answers whether the acceptance is new; a dedupe hit
+// reports false so the explicit queue endpoint can answer 200, not 201.
+func (app *ConversationApp) acceptOwnerInputAs(ctx context.Context, convID string, j *appjob.Send, inputID string) (bool, error) {
+	in := valueobject.UserInput{
+		Text:        j.Message,
+		Attachments: j.Attachments,
+		References:  j.Opts.References,
+		Annotations: j.Opts.Annotations,
+		Recording:   j.Opts.Recording,
+		Relay:       j.Opts.Relay,
+		Chat:        j.Opts.Chat,
+		InputID:     inputID,
+	}
+	if in.InputID == "" {
+		id, err := valueobject.NewID("in", "")
+		if err != nil {
+			return false, err
+		}
+		in.InputID = id.String()
+	}
+	accepted, created, err := app.depsSnapshot().AcceptOwnerInput(ctx, convID, j.Opts.Origin, "", in, appjob.OwnerInputPayload(j))
+	if err != nil {
+		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+			j.AcceptInput = true
+			j.InputID = in.InputID
+			return true, nil
+		}
+		return false, err
+	}
+	j.InputID = accepted
+	app.notifyQueue(convID)
+	return created, nil
+}
+
+// acceptSteerInput commits the durable acceptance for one steer before
+// the mailbox takes it (ADR-0006 §1/§4). The record targets the turn it
+// steers into; in.InputID — the transport's request id when it issued
+// one — is the dedupe identity the ack already names, and it is minted
+// here when the caller brought none. The input itself is the replay
+// document: a drain rebuilds the submission from it.
+func (app *ConversationApp) acceptSteerInput(ctx context.Context, convID, turnID string, in *valueobject.UserInput) error {
+	accepted, _, err := app.depsSnapshot().AcceptOwnerInput(ctx, convID, valueobject.TurnOrigin{}, turnID, *in, appjob.SteerInputPayload(in))
+	if err != nil {
+		return err
+	}
+	// "" means this composition wires no queue: the input keeps whatever
+	// id the caller brought and runs unrecorded, exactly as before.
+	if accepted != "" {
+		in.InputID = accepted
+	}
+	return nil
+}
+
+// recallQueuedInput withdraws a committed acceptance whose delivery was
+// refused after the commit — a provenance line that failed, a queue that
+// would not take the job. A deferred accept (fresh room) committed
+// nothing yet, so there is nothing to withdraw.
+func (app *ConversationApp) recallQueuedInput(ctx context.Context, j *appjob.Send) {
+	if j.InputID == "" || j.AcceptInput {
+		return
+	}
+	if inputs := app.depsSnapshot().Inputs; inputs != nil {
+		_ = inputs.Recall(context.WithoutCancel(ctx), j.InputID, time.Now())
+	}
+}
+
+// drainIfPending offers the room's head acceptance to the worker when the
+// room is idle and no ADR-0005 continuation owns it — the same one-claim
+// discipline the wake and continue paths keep (ADR-0006 §3). The drain
+// itself claims nothing durable: it reads the queue head and posts the
+// replay as an ordinary send carrying the record's inputId, so the job's
+// own claim decides at run time. A recall or hold landing in between
+// fails that claim and the input simply waits for the next idle.
+func (app *ConversationApp) drainIfPending(convID string) {
+	deps := app.depsSnapshot()
+	if deps.Inputs == nil {
+		return
+	}
+	app.mu.Lock()
+	if app.drainActive[convID] || app.continuePending[convID] || app.continueActive[convID] {
+		app.mu.Unlock()
+		return
+	}
+	app.drainActive[convID] = true
+	app.mu.Unlock()
+	defer func() {
+		app.mu.Lock()
+		delete(app.drainActive, convID)
+		app.mu.Unlock()
+	}()
+
+	ctx := context.Background()
+	generation, err := deps.Convs.RoomGeneration(ctx, convID)
+	if err != nil {
+		return
+	}
+	open, err := deps.Inputs.Queue(ctx, convID, generation, time.Now())
+	if err != nil || len(open) == 0 {
+		return
+	}
+	head := open[0]
+	if head.Status() != enum.InputStatusWaiting {
+		// A held head blocks the room until the owner resumes or cancels
+		// it; strict FIFO means nothing behind it may pass.
+		return
+	}
+	j, err := replayAcceptedInput(deps, convID, head)
+	if err != nil {
+		return
+	}
+	// postIdle's guarded submit is the atomic check: a turn, wake, or
+	// continuation that claimed the room since the read above refuses
+	// this post, and the next idle offers the head again.
+	_, _ = app.postIdle(convID, j)
+}
+
+// replayAcceptedInput rebuilds the submission a durable record describes
+// — the send path for a send document, and for a steer whose target turn
+// no longer exists, a send carrying the same words and selections.
+func replayAcceptedInput(deps appjob.Deps, convID string, rec entity.AcceptedInput) (*appjob.Send, error) {
+	var doc appjob.InputDoc
+	if err := json.Unmarshal([]byte(rec.Payload()), &doc); err != nil {
+		return nil, apperror.New(500, "decode accepted input", err)
+	}
+	attachments := make([]valueobject.Attachment, 0, len(doc.Attachments))
+	for _, ref := range doc.Attachments {
+		a, err := valueobject.NewAttachment(ref.URI, ref.MediaType)
+		if err != nil {
+			continue
+		}
+		a.SetName(ref.Name)
+		a.SetSHA256(ref.SHA256)
+		attachments = append(attachments, a)
+	}
+	refs, err := doc.Refs()
+	if err != nil {
+		return nil, apperror.New(500, "decode accepted input references", err)
+	}
+	// A recorded line — relay, event, handoff, or a rescued steer — was
+	// written before its job ran and carries this input's id. Reusing it
+	// keeps the replay on the recorded path: without it a relayed send
+	// fails its provenance check and the drain would retry forever.
+	var recorded *entity.Message
+	if conv, lerr := deps.Convs.Load(context.Background(), convID); lerr == nil {
+		for _, m := range conv.Messages() {
+			if m.InputID() == rec.InputID() {
+				line := m
+				recorded = &line
+				break
+			}
+		}
+	}
+	j := &appjob.Send{
+		Deps:        deps,
+		Ctx:         context.Background(),
+		Receipt:     appjob.NewPersistenceReceipt(),
+		ProviderID:  doc.ProviderID,
+		ModelID:     doc.ModelID,
+		Message:     rec.Text(),
+		Attachments: attachments,
+		Opts: appjob.SendOptions{
+			Effort:         doc.Effort,
+			Upstream:       doc.Upstream,
+			Workspace:      doc.Workspace,
+			Environment:    doc.Environment,
+			Project:        doc.Project,
+			Agent:          doc.Agent,
+			Studio:         doc.Studio,
+			StudioOptions:  doc.StudioOptions,
+			StudioParams:   doc.StudioParams,
+			Persona:        doc.Persona,
+			Fusion:         doc.Fusion,
+			SidekickOf:     doc.SidekickOf,
+			Title:          doc.Title,
+			AgentOptions:   doc.AgentOptions,
+			SystemPayload:  doc.SystemPayload,
+			Origin:         doc.Origin,
+			References:     refs,
+			Annotations:    doc.Annotations,
+			Recording:      doc.Recording,
+			Relay:          doc.Relay,
+			Event:          doc.Event,
+			Handoff:        doc.Handoff,
+			Chat:           doc.Chat,
+			AcceptedRecord: recorded,
+		},
+		InputID: rec.InputID(),
+	}
+	j.Result = make(chan error, 1)
+	return j, nil
+}
+
+// InputSweep is the boot pass for ADR-0006: prune expired tombstones,
+// recover claims a restart orphaned, then offer every room's waiting
+// head to the drain — each under the same idle discipline a live room's
+// OnIdle keeps, so a room still owed a continuation waits for it.
+func (app *ConversationApp) InputSweep(ctx context.Context) {
+	deps := app.depsSnapshot()
+	if deps.Inputs == nil {
+		return
+	}
+	_ = deps.Inputs.Prune(ctx, time.Now())
+	app.recoverInputs(ctx)
+	infos, err := deps.Convs.List(ctx)
+	if err != nil {
+		return
+	}
+	for _, info := range infos {
+		app.drainIfPending(info.ID)
+	}
+}
+
+// AcceptedInputs lists the room generation's open acceptances — waiting
+// and held, in FIFO order after hold evaluation — for the owner surface
+// (ADR-0006). The list is the queue's truth: a held head appears in
+// place, never skipped.
+func (app *ConversationApp) AcceptedInputs(ctx context.Context, convID string) ([]entity.AcceptedInput, error) {
+	deps := app.depsSnapshot()
+	if deps.Inputs == nil {
+		return nil, apperror.New(503, "accepted inputs are not available", nil)
+	}
+	generation, err := deps.Convs.RoomGeneration(ctx, convID)
+	if err != nil {
+		return nil, err
+	}
+	return deps.Inputs.Queue(ctx, convID, generation, time.Now())
+}
+
+// inputForRoom resolves one acceptance and proves it belongs to this
+// room — an inputId names a record globally, but a recall or resume must
+// never reach across rooms.
+func (app *ConversationApp) inputForRoom(ctx context.Context, convID, inputID string) (entity.AcceptedInput, error) {
+	deps := app.depsSnapshot()
+	if deps.Inputs == nil {
+		return entity.AcceptedInput{}, apperror.New(503, "accepted inputs are not available", nil)
+	}
+	rec, err := deps.Inputs.Get(ctx, inputID)
+	if err != nil {
+		return entity.AcceptedInput{}, err
+	}
+	if rec.RoomID() != convID {
+		return entity.AcceptedInput{}, apperror.NewNotFoundError("accepted input "+inputID, nil)
+	}
+	return rec, nil
+}
+
+// RecallAcceptedInput withdraws a waiting or held acceptance before its
+// claim — the owner-facing recall, which is also the cancel of a held
+// input (ADR-0006 §3/§5). A claimed or persisted record answers
+// already-consumed.
+func (app *ConversationApp) RecallAcceptedInput(ctx context.Context, convID, inputID string) error {
+	if _, err := app.inputForRoom(ctx, convID, inputID); err != nil {
+		return err
+	}
+	if err := app.depsSnapshot().Inputs.Recall(ctx, inputID, time.Now()); err != nil {
+		if errors.Is(err, entity.ErrInputTransition) {
+			return apperror.New(409, "accepted input already consumed", err)
+		}
+		return err
+	}
+	app.notifyQueue(convID)
+	return nil
+}
+
+// ResumeAcceptedInput returns a held acceptance to waiting at its FIFO
+// position, then offers the room's head to the drain — a resumed record
+// otherwise waits for the next natural idle (ADR-0006 §5).
+func (app *ConversationApp) ResumeAcceptedInput(ctx context.Context, convID, inputID string) error {
+	if _, err := app.inputForRoom(ctx, convID, inputID); err != nil {
+		return err
+	}
+	if err := app.depsSnapshot().Inputs.Resume(ctx, inputID); err != nil {
+		if errors.Is(err, entity.ErrInputTransition) {
+			return apperror.New(409, "accepted input is not held", err)
+		}
+		return err
+	}
+	app.notifyQueue(convID)
+	app.drainIfPending(convID)
+	return nil
+}
+
+// recoverInputs resolves claimed records a restart left behind (ADR-0006
+// §3): a claim whose canonical line — carrying the same inputId — is in
+// the room's history becomes persisted, never re-run; one without a line
+// returns to waiting for the drain, unless nothing can own it. At boot
+// no execution is live, so every claimed record is orphaned; the sweep
+// runs before any continuation is armed.
+func (app *ConversationApp) recoverInputs(ctx context.Context) {
+	deps := app.depsSnapshot()
+	infos, err := deps.Convs.List(ctx)
+	if err != nil {
+		return
+	}
+	for _, info := range infos {
+		convID := info.ID
+		generation, err := deps.Convs.RoomGeneration(ctx, convID)
+		if err != nil {
+			continue
+		}
+		claimed, err := deps.Inputs.Claimed(ctx, convID, generation)
+		if err != nil || len(claimed) == 0 {
+			continue
+		}
+		conv, err := deps.Convs.Load(ctx, convID)
+		if err != nil {
+			continue
+		}
+		lines := map[string]bool{}
+		for _, m := range conv.Messages() {
+			if id := m.InputID(); id != "" {
+				lines[id] = true
+			}
+		}
+		now := time.Now()
+		for _, rec := range claimed {
+			if lines[rec.InputID()] {
+				_ = deps.Inputs.MarkPersisted(ctx, rec.InputID(), now)
+			} else {
+				_ = deps.Inputs.ReleaseClaim(ctx, rec.InputID(), rec.ClaimID())
+			}
+		}
+	}
+}
+
+// ---------- draft restore (GET /inputs' input field) ----------
+
+// StoredInput is the draft-restorable form of a stored input document:
+// live upload refs for what still exists, one readable note per
+// annotation — the pick id is gone at resolve time, so a mark returns
+// as text and its screenshot as a file chip, never as a live annotation —
+// the recording ref while it still resolves, and Missing naming
+// everything that could not come back.
+type StoredInput struct {
+	References  []appjob.InputReference `json:"references,omitempty"`
+	Attachments []Upload                `json:"attachments,omitempty"`
+	Notes       []InputNote             `json:"notes,omitempty"`
+	Recording   *RecordingRestore       `json:"recording,omitempty"`
+	Missing     []string                `json:"missing,omitempty"`
+}
+
+// InputNote is one annotation's draft line; Screenshot is the mark's
+// image as a file chip when its upload still exists.
+type InputNote struct {
+	Text       string  `json:"text"`
+	Screenshot *Upload `json:"screenshot,omitempty"`
+}
+
+// RecordingRestore is the recording ref a draft chip carries back.
+type RecordingRestore struct {
+	ID      string `json:"id"`
+	Status  string `json:"status"`
+	Summary string `json:"summary,omitempty"`
+}
+
+// InputRestore resolves a stored input document's client-meaningful
+// fields for the queue list (ADR-0006). Stored attachments are file://
+// URIs; each resolves back to its live upload, and what no longer exists
+// is named in Missing rather than silently dropped.
+func (app *ConversationApp) InputRestore(ctx context.Context, convID string, doc appjob.InputDoc) (*StoredInput, error) {
+	out := &StoredInput{References: doc.References}
+	var missing []string
+
+	// Resolve appends an annotation's screenshot after the message's own
+	// uploads, in annotation order — the tail of Attachments is the
+	// screenshots, paired with Screenshot marks in order. A document too
+	// short to hold them loses the pairing: every mark reports its
+	// screenshot missing and every stored attachment stays a file.
+	shotCount := 0
+	for _, an := range doc.Annotations {
+		if an.Screenshot {
+			shotCount++
+		}
+	}
+	shotAt := len(doc.Attachments) - shotCount
+	if shotCount > len(doc.Attachments) {
+		shotAt = len(doc.Attachments)
+	}
+	regularEnd := shotAt
+
+	for _, att := range doc.Attachments[:regularEnd] {
+		ref, ok, err := app.storedUpload(ctx, att.URI, att.Name)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out.Attachments = append(out.Attachments, ref)
+		} else {
+			missing = append(missing, attachmentName(att.Name, att.URI))
+		}
+	}
+	for _, an := range doc.Annotations {
+		note := InputNote{Text: annotationNote(an)}
+		if an.Screenshot {
+			if shotAt < len(doc.Attachments) {
+				att := doc.Attachments[shotAt]
+				shotAt++
+				ref, ok, err := app.storedUpload(ctx, att.URI, att.Name)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					note.Screenshot = &ref
+				} else {
+					missing = append(missing, attachmentName(att.Name, att.URI))
+				}
+			} else {
+				missing = append(missing, note.Text)
+			}
+		}
+		out.Notes = append(out.Notes, note)
+	}
+	if doc.Recording != nil && doc.Recording.ID != "" {
+		rec, err := app.Recorded(ctx, convID, doc.Recording.ID)
+		if err != nil || rec == nil {
+			missing = append(missing, "browser recording")
+		} else {
+			out.Recording = &RecordingRestore{ID: rec.ID, Status: rec.Status, Summary: rec.Summary}
+		}
+	}
+	out.Missing = missing
+	return out, nil
+}
+
+// storedUpload resolves one stored attachment URI to the live upload
+// ref a draft chip carries; the stored name stands in when the live
+// record has none.
+func (app *ConversationApp) storedUpload(ctx context.Context, uri, storedName string) (Upload, bool, error) {
+	if app.uploads == nil {
+		return Upload{}, false, nil
+	}
+	ref, ok, err := app.uploads.StoredRef(ctx, uri)
+	if err != nil || !ok {
+		return Upload{}, ok, err
+	}
+	name := ref.Name
+	if name == "" {
+		name = storedName
+	}
+	return Upload{ID: ref.ID, Name: name, MediaType: ref.MediaType, Size: int(ref.Size)}, true, nil
+}
+
+// attachmentName is what missing calls a gone attachment: its stored
+// name, or the URI's tail when the document kept none.
+func attachmentName(stored, uri string) string {
+	if stored = strings.TrimSpace(stored); stored != "" {
+		return stored
+	}
+	if i := strings.LastIndex(uri, "/"); i >= 0 && i+1 < len(uri) {
+		return uri[i+1:]
+	}
+	return "attachment"
+}
+
+// annotationNote is the draft line a stored annotation becomes: the
+// badge number and the owner's comment, with what the mark named when
+// the descriptor still says it.
+func annotationNote(an valueobject.Annotation) string {
+	var b strings.Builder
+	if an.Marker > 0 {
+		fmt.Fprintf(&b, "[%d]", an.Marker)
+	}
+	if comment := strings.TrimSpace(an.Comment); comment != "" {
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(comment)
+	}
+	if label := an.Descriptor.Label(); label != "" && label != "page" {
+		if b.Len() > 0 {
+			b.WriteString(" — ")
+		}
+		b.WriteString(label)
+	}
+	return b.String()
+}

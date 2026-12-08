@@ -42,7 +42,7 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 		logged   []json.RawMessage
 		text     strings.Builder
 		reason   strings.Builder
-		fns      []fnAcc
+		fns      []*fnAcc
 	)
 	timer := time.NewTimer(s.idle)
 	defer timer.Stop()
@@ -158,17 +158,17 @@ type fnAcc struct {
 	done     bool
 }
 
-func fnSlot(fns *[]fnAcc, i int) *fnAcc {
+func fnSlot(fns *[]*fnAcc, i int) *fnAcc {
 	if i < 0 || i > 64 {
 		return nil
 	}
 	for len(*fns) <= i {
-		*fns = append(*fns, fnAcc{})
+		*fns = append(*fns, &fnAcc{})
 	}
-	return &(*fns)[i]
+	return (*fns)[i]
 }
 
-func noteFunctionCall(fns *[]fnAcc, index int, raw json.RawMessage, done bool) {
+func noteFunctionCall(fns *[]*fnAcc, index int, raw json.RawMessage, done bool) {
 	var it ItemShape
 	if json.Unmarshal(raw, &it) != nil || it.Type != "function_call" {
 		return
@@ -192,7 +192,7 @@ func noteFunctionCall(fns *[]fnAcc, index int, raw json.RawMessage, done bool) {
 	}
 }
 
-func fnComplete(c fnAcc) bool {
+func fnComplete(c *fnAcc) bool {
 	if c.id == "" || c.name == "" {
 		return false
 	}
@@ -209,7 +209,7 @@ func fnComplete(c fnAcc) bool {
 // synthesized status stays empty: a caller cancel is not truncation, so
 // the partial must reach the turn with no verdict and be stamped
 // interrupted there — not read as a settled "length" reply.
-func (s *Service) commitCanceled(conv *aggregate.Conversation, onEvent event.TurnEventHandler, text, reasoning string, calls []fnAcc, usage *UsageBody, logged []json.RawMessage) error {
+func (s *Service) commitCanceled(conv *aggregate.Conversation, onEvent event.TurnEventHandler, text, reasoning string, calls []*fnAcc, usage *UsageBody, logged []json.RawMessage) error {
 	var output []json.RawMessage
 	if text != "" {
 		raw, err := json.Marshal(map[string]any{

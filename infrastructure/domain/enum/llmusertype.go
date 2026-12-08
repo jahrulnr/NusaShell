@@ -6,9 +6,12 @@ package enum
 // checkpoint that fold leaves behind (a system payload too, but one the UI
 // draws as the boundary between sealed history and the live tail), relay is a
 // prompt another thread sent into this room — user content the owner did not
-// type here, so the room never offers to edit it — and event is an operational
+// type here, so the room never offers to edit it — event is an operational
 // event the harness delivered to the resident assistant (a heartbeat tick or a
-// monitoring source), a system payload the UI draws as its own card.
+// monitoring source), a system payload the UI draws as its own card — and
+// harness is a line the harness itself wrote into the room (an auto-continue
+// nudge, a resume prompt): server payload like system, but never the owner's
+// words, so no title, edit, or memory may quote it.
 type LLMUserType string
 
 const (
@@ -26,6 +29,10 @@ const (
 	// event for a system event the harness delivered to the resident
 	// assistant; the message carries its SystemEvent record.
 	LLMUserTypeEvent LLMUserType = "event"
+	// harness for a line the harness wrote into the room itself — an
+	// auto-continue nudge or a resume prompt. It prompts the model like
+	// owner input but is never the owner's words.
+	LLMUserTypeHarness LLMUserType = "harness"
 )
 
 func (t LLMUserType) String() string {
@@ -38,12 +45,21 @@ func (t LLMUserType) String() string {
 // differ only on the wire, where a checkpoint's boundary is drawn and a plain
 // note's is not.
 func (t LLMUserType) SystemPayload() bool {
-	return t == LLMUserTypeSystem || t == LLMUserTypeCompaction || t == LLMUserTypeEvent
+	return t == LLMUserTypeSystem || t == LLMUserTypeCompaction || t == LLMUserTypeEvent || t == LLMUserTypeHarness
+}
+
+// OwnerInput reports whether the line is the owner's own words in this room —
+// the only text an edit, a title, or a memory may quote. The empty type is an
+// old record's owner line; "origin" is the explicit mark. A relayed prompt is
+// input the model answers but not the owner's words here, so it is not owner
+// input either.
+func (t LLMUserType) OwnerInput() bool {
+	return t == "" || t == LLMUserTypeOrigin
 }
 
 func ParseLLMUserType(v string) (LLMUserType, bool) {
 	switch t := LLMUserType(v); t {
-	case LLMUserTypeOrigin, LLMUserTypeSystem, LLMUserTypeCompaction, LLMUserTypeRelay, LLMUserTypeEvent:
+	case LLMUserTypeOrigin, LLMUserTypeSystem, LLMUserTypeCompaction, LLMUserTypeRelay, LLMUserTypeEvent, LLMUserTypeHarness:
 		return t, true
 	}
 	return "", false

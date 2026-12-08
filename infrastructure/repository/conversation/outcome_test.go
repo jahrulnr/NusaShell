@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -40,8 +41,18 @@ func TestSaveOutcomeWritesOnlyTheOutcome(t *testing.T) {
 	if err := r.SaveOutcome(ctx, conv); err != nil {
 		t.Fatal(err)
 	}
-	if loaded, err = r.Load(ctx, "c_out"); err != nil || loaded.Terminal() != "running" {
-		t.Fatalf("terminal = %q (%v), want running", loaded.Terminal(), err)
+	// The stored word stays running — Info reports it verbatim — while
+	// Load reads it the way a dead turn reads: interrupted by restart.
+	info, err := r.Info(ctx, "c_out")
+	if err != nil || info.Terminal != "running" {
+		t.Fatalf("info terminal = %q (%v), want the stored running", info.Terminal, err)
+	}
+	loaded, err = r.Load(ctx, "c_out")
+	if err != nil || loaded.Terminal() != "interrupted" {
+		t.Fatalf("loaded terminal = %q (%v), want the synthesized interrupted", loaded.Terminal(), err)
+	}
+	if i, ok := loaded.Interruption(); !ok || i.Cause != enum.InterruptCauseRestart {
+		t.Fatalf("loaded interruption = %+v %v, want restart", i, ok)
 	}
 	if _, ok := loaded.Failure(); ok {
 		t.Fatal("a running outcome kept the old failure")

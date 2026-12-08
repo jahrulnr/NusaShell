@@ -46,6 +46,15 @@ test('an event-typed line without its record falls back to a note', () => {
   assert.equal(it.kind, 'note');
 });
 
+// A harness line — the runtime's own nudge or resume prompt — is never the
+// owner's prompt: isPrompt says no and the transcript draws it as a note.
+test('a harness line is not a prompt and draws as a note', () => {
+  const m = { id: 'm1', role: 'user', userType: 'harness', content: 'Continue where you left off.' };
+  assert.equal(isPrompt(m), false);
+  const [it] = historyItems([m]);
+  assert.equal(it.kind, 'note');
+});
+
 test('a steered event frame keeps its record on the live segment', () => {
   const t = newTurn('t1');
   applyFrame(t, { type: 'turn.steer', payload: { text: 'detail', inputId: 'm1', final: true, userType: 'event', event } });

@@ -30,6 +30,8 @@ import (
 	appbrowser "github.com/jahrulnr/nusashell/application/browser"
 	appchannel "github.com/jahrulnr/nusashell/application/channel"
 	appcontrol "github.com/jahrulnr/nusashell/application/control"
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	appgit "github.com/jahrulnr/nusashell/application/git"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	appmcp "github.com/jahrulnr/nusashell/application/mcp"
 	appnotify "github.com/jahrulnr/nusashell/application/notify"
@@ -41,6 +43,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
 	httpdelivery "github.com/jahrulnr/nusashell/infrastructure/delivery/http"
 	httpboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/board"
+	httpgit "github.com/jahrulnr/nusashell/infrastructure/delivery/http/git"
 	httpmcp "github.com/jahrulnr/nusashell/infrastructure/delivery/http/mcp"
 	deliverymcp "github.com/jahrulnr/nusashell/infrastructure/delivery/mcp"
 	wsdelivery "github.com/jahrulnr/nusashell/infrastructure/delivery/websocket"
@@ -68,6 +71,7 @@ import (
 	servicebrowser "github.com/jahrulnr/nusashell/infrastructure/service/browser"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/telegram"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/whatsapp"
+	gitlocal "github.com/jahrulnr/nusashell/infrastructure/service/git"
 	"github.com/jahrulnr/nusashell/infrastructure/service/mcp"
 	"github.com/jahrulnr/nusashell/infrastructure/service/notify"
 	"github.com/jahrulnr/nusashell/infrastructure/service/shell"
@@ -221,12 +225,21 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// The queued notice names the worker's own queue depth, read when the
 	// frame is emitted.
 	hub.UseQueueDepth(eng.conversations.QueueDepth)
+	// The queued frame's inputs field is the same projection the room DTO
+	// carries — one read, two surfaces.
+	hub.UseInputQueue(func(convID string) appconversation.InputQueueState {
+		state, err := eng.conversations.InputQueueProjection(context.Background(), convID)
+		if err != nil {
+			return appconversation.InputQueueState{}
+		}
+		return state
+	})
 	hub.UseAgentRoom(eng.conversations.AgentRoom)
 	eng.conversations.OnQueueChanged(hub.QueueChanged)
 	hub.UsePlanEvents(eng.planEvents)
 	planUsage := newPlanUsage(ctx, eng.agentRepo, eng.providerRepo, hub.PlanUsage)
 	go planUsage.RefreshAll(ctx)
-	hub.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error) {
+	hub.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error, _ valueobject.TurnFact) {
 		info, err := eng.conversations.Info(ctx, convID)
 		if err != nil {
 			return
@@ -291,7 +304,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			}
 		}()
 	})
-	hub.OnFinished(func(convID, kind string, _ valueobject.TurnOrigin, _ bool, err error) {
+	hub.OnFinished(func(convID, kind string, _ valueobject.TurnOrigin, _ bool, err error, _ valueobject.TurnFact) {
 		if kind != "send" || err != nil {
 			return
 		}
@@ -374,6 +387,14 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			return eng.conversations.RecallInput(convID, turnID, inputID)
 		},
 	)
+	// Rooms an interruption left behind find their continuation here —
+	// the sweep evaluates each stored interruption once, under the same
+	// predicate the idle path runs (ADR-0005 decision 6).
+	eng.conversations.ContinueSweep(ctx)
+	// Durable owner inputs an interrupted run left behind drain here —
+	// tombstones pruned, orphaned claims recovered, each room's waiting
+	// head offered under the same idle discipline (ADR-0006 §3).
+	eng.conversations.InputSweep(ctx)
 	// Threads work with each other and drive a browser through two
 	// built-in MCP servers. The model runtime reaches them over an
 	// in-process connection; agents start this binary as a relay that
@@ -430,9 +451,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	boardApp := appboard.New(eng.boardRepo, eng.conversations, eng.boardFiles, control, appboard.Options{Log: slog.Default()})
 	boardApp.OnChange(hub.BoardChanged)
 	defer boardApp.Close()
+	// Source control reads the host's git through the place's own folders and
+	// asks the utility model for commit messages; the board is not involved.
+	gitApp := appgit.New(appgit.Options{Git: gitlocal.Local{}, Places: eng.conversations, Text: eng.conversations, Log: slog.Default()})
 	eng.conversations.OnDeleted(func(convID string) {
 		if err := boardApp.ForgetThread(context.Background(), convID); err != nil {
-			slog.Warn("could not drop a deleted thread's board watches", "conversation", convID, "err", err)
+			slog.Warn("could not forget a deleted thread's board state", "conversation", convID, "err", err)
 		}
 	})
 	// A deleted project's board is hidden, not purged, since deleting a
@@ -459,7 +483,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			}
 		}
 	}()
-	hub.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, err error) { control.TurnEnded(convID, err) })
+	hub.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, err error, _ valueobject.TurnFact) {
+		control.TurnEnded(convID, err)
+	})
 	// A tool that quotes a time writes it in this machine's zone: the owner
 	// reads the report where the server runs, not in UTC.
 	chatLoc := time.Local
@@ -736,6 +762,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Updates:            updates,
 		PlanUsage:          planUsage,
 		FileTree:           fileTree,
+		Git:                httpgit.Deps{App: gitApp},
 		Skills:             learned.Page,
 		// Accepted delete/compaction jobs ride the server lifecycle —
 		// a client that abandons a request can't cancel them, but
@@ -744,6 +771,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		LiveTurns:   hub,
 		Queue:       eng.conversations,
 		TurnActive:  eng.conversations,
+		Continuing:  eng.conversations,
+		Inputs:      eng.conversations,
 		WS:          wsdelivery.NewHandler(hub, authorities).Serve,
 		Authorities: authorities,
 		WebAssets:   webAssets(),

@@ -2,12 +2,18 @@ package appconversation
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // titleHandler answers a turn with "pong" and the title request with a
@@ -74,6 +80,38 @@ func TestAutoTitle(t *testing.T) {
 	}
 }
 
+// UtilityWindow reports the assigned utility model's catalog window; the
+// fixture's model declares none, so a known assignment reads as unknown
+// while an unassigned one keeps Utility's 409.
+func TestUtilityWindow(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	ctx := t.Context()
+
+	if _, _, err := app.UtilityWindow(ctx); err == nil {
+		t.Fatal("want an error with no utility model assigned")
+	} else if ae, ok := errors.AsType[apperror.IAppError](err); !ok || ae.StatusCode() != 409 {
+		t.Fatalf("want the 409 Utility gives, got %v", err)
+	}
+
+	app.UseUtility(func() (string, string) { return "gw1", "m1" })
+	window, maxOut, err := app.UtilityWindow(ctx)
+	if err != nil || window != 0 || maxOut != 0 {
+		t.Fatalf("catalog-unknown model = (%d, %d, %v), want (0, 0, nil)", window, maxOut, err)
+	}
+
+	// A model the catalog does not carry reads as unknown too.
+	app.UseUtility(func() (string, string) { return "gw1", "nope" })
+	if window, maxOut, err = app.UtilityWindow(ctx); err != nil || window != 0 || maxOut != 0 {
+		t.Fatalf("missing model = (%d, %d, %v), want (0, 0, nil)", window, maxOut, err)
+	}
+
+	// An unknown provider fails the lookup itself.
+	app.UseUtility(func() (string, string) { return "nope", "m1" })
+	if _, _, err = app.UtilityWindow(ctx); err == nil {
+		t.Fatal("want the provider lookup to fail")
+	}
+}
+
 func TestCleanTitle(t *testing.T) {
 	for in, want := range map[string]string{
 		"**Fixing the login bug.**":    "Fixing the login bug",
@@ -86,5 +124,72 @@ func TestCleanTitle(t *testing.T) {
 	}
 	if got := cleanTitle(strings.Repeat("a", 200)); len([]rune(got)) != titleMaxRunes {
 		t.Fatalf("long title has %d runes", len([]rune(got)))
+	}
+}
+
+// A harness line ahead of the owner's first message is the runtime's own
+// word — the title model reads the owner's line, and the harness note
+// never counts as a user turn or leaks into the prompt.
+func TestAutoTitleSkipsHarnessLine(t *testing.T) {
+	var asked atomic.Value
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), "You name chat threads") {
+			asked.Store(string(raw))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "\"Deploy day.\""}, "finish_reason": "stop"}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "pong"}, "finish_reason": "stop"}},
+		})
+	}
+	app, _ := fixture(t, handler)
+	ctx := t.Context()
+
+	conv, err := aggregate.NewConversation("c_harness")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nudge, err := entity.NewMessage(enum.RoleUser, "Continue where you left off.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nudge.SetUserType(enum.LLMUserTypeHarness)
+	owner, err := entity.NewMessage(enum.RoleUser, "what day do we deploy?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := entity.NewMessage(enum.RoleAssistant, "Fridays.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.Append(nudge)
+	conv.Append(owner)
+	conv.Append(reply)
+	conv.SetTitle("what day do we deploy?")
+	if err := app.deps.Convs.Save(ctx, conv); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range conv.Messages() {
+		if _, err := app.deps.Convs.AppendMessage(ctx, "c_harness", m); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	app.UseUtility(func() (string, string) { return "gw1", "m1" })
+	if err := app.AutoTitle(ctx, "c_harness"); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := asked.Load().(string)
+	if raw == "" {
+		t.Fatal("the title model was never asked — the harness line must not count as the only user turn")
+	}
+	if strings.Contains(raw, "left off") {
+		t.Fatalf("harness line reached the title prompt:\n%s", raw)
+	}
+	if !strings.Contains(raw, "what day do we deploy?") {
+		t.Fatalf("owner line missing from the title prompt:\n%s", raw)
 	}
 }

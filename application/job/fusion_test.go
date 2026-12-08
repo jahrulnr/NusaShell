@@ -36,7 +36,7 @@ func TestFusionToolsAreOfferedToALeadOnly(t *testing.T) {
 	if err := lead.SetFusion("fusion_x"); err != nil {
 		t.Fatal(err)
 	}
-	if got := names(lead); !slices.Equal(got, []string{"read_file", "sidekick", "sidekick_stop", "sidekick_wait"}) {
+	if got := names(lead); !slices.Equal(got, []string{"read_file", "sidekick", "sidekick_answer", "sidekick_stop", "sidekick_wait"}) {
 		t.Fatalf("a lead is offered %v", got)
 	}
 }

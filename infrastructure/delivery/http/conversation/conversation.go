@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -82,6 +83,37 @@ type QueueDepth interface {
 	QueueDepth(convID string) int
 }
 
+// Continuation reports whether an automatic continuation is outstanding
+// for the room — pending on a gate or the cap, or its Resume already
+// running. Nil leaves the field off the projection.
+// *appconversation.ConversationApp satisfies it.
+type Continuation interface {
+	Continuing(convID string) bool
+}
+
+// InputSurface is the durable acceptance queue of ADR-0006: the room's
+// open inputs, the owner's recall of one before claim, the resume of a
+// held one, and the explicit queue submission. It also resolves the
+// files an input names — the same turninput.Resolve the socket uses.
+// Nil leaves the routes unregistered and the room projection without
+// the queue field.
+// *appconversation.ConversationApp satisfies it.
+type InputSurface interface {
+	AcceptedInputs(ctx context.Context, convID string) ([]entity.AcceptedInput, error)
+	InputQueueProjection(ctx context.Context, convID string) (appconversation.InputQueueState, error)
+	RecallAcceptedInput(ctx context.Context, convID, inputID string) error
+	ResumeAcceptedInput(ctx context.Context, convID, inputID string) error
+	QueueInput(ctx context.Context, convID, providerID, modelID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions, inputID string) (int, bool, error)
+	// InputRestore resolves a stored document's draft-restorable fields —
+	// live upload refs, annotation notes, the recording, and what is
+	// missing. The list item carries it so a recalled input returns to
+	// the draft as it was sent.
+	InputRestore(ctx context.Context, convID string, doc appjob.InputDoc) (*appconversation.StoredInput, error)
+	Uploaded(ctx context.Context, ids []string) ([]valueobject.Attachment, error)
+	Annotated(ctx context.Context, convID string, in []appconversation.AnnotationInput) ([]valueobject.Annotation, []valueobject.Attachment, error)
+	Recorded(ctx context.Context, convID, id string) (*valueobject.RecordingRef, error)
+}
+
 // Deps wires the use cases; Reads and Writes are optional — nil leaves
 // the corresponding routes unregistered.
 type Deps struct {
@@ -97,6 +129,12 @@ type Deps struct {
 	// signal a surface needs to say "working" when no turn is watchable. Nil
 	// leaves the field off the projection.
 	Turns TurnLiveness
+	// Continuing reports an outstanding automatic continuation for the
+	// room; nil leaves the field off the projection.
+	Continuing Continuation
+	// Inputs serves the durable acceptance queue — list, recall, resume;
+	// nil leaves its routes unregistered and the projection field off.
+	Inputs InputSurface
 	// Approvals answers agent permission requests; nil leaves its routes
 	// unregistered.
 	Approvals Approver
@@ -135,7 +173,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	if jobs == nil {
 		jobs = context.Background()
 	}
-	s := &server{reads: d.Reads, writes: d.Writes, jobs: jobs, live: d.LiveTurns, queue: d.Queue, turns: d.Turns, clearActivity: d.ActivityClearer, commands: d.Commands, agent: d.Agent, approvals: d.Approvals, elicitations: d.Elicitations}
+	s := &server{reads: d.Reads, writes: d.Writes, jobs: jobs, live: d.LiveTurns, queue: d.Queue, turns: d.Turns, continuing: d.Continuing, inputs: d.Inputs, clearActivity: d.ActivityClearer, commands: d.Commands, agent: d.Agent, approvals: d.Approvals, elicitations: d.Elicitations}
 	if d.Approvals != nil {
 		a := &approvals{svc: d.Approvals}
 		api.GET("/conversations/:id/approvals", a.list)
@@ -166,6 +204,12 @@ func Register(api *gin.RouterGroup, d Deps) {
 	if d.Views != nil {
 		registerViews(api, d.Views)
 	}
+	if d.Inputs != nil {
+		api.GET("/conversations/:id/inputs", s.listInputs)
+		api.POST("/conversations/:id/inputs", s.queueInput)
+		api.POST("/conversations/:id/inputs/:inputId/recall", s.recallInput)
+		api.POST("/conversations/:id/inputs/:inputId/resume", s.resumeInput)
+	}
 	if d.Reads != nil {
 		api.GET("/conversations", s.list)
 		api.GET("/conversations/:id", s.get)
@@ -193,8 +237,10 @@ type server struct {
 	live          LiveTurn
 	queue         QueueDepth
 	turns         TurnLiveness
+	continuing    Continuation
 	jobs          context.Context
 	clearActivity interface{ Clear() }
 	approvals     Approver
 	elicitations  Elicitor
+	inputs        InputSurface
 }

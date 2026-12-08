@@ -15,6 +15,7 @@ import (
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
+	"github.com/jahrulnr/nusashell/infrastructure/delivery/turninput"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
@@ -186,6 +187,9 @@ type turn struct {
 	// never bound here. Cancel and steer for it are forwarded to the worker
 	// through jobControl*, never to turnCancel.
 	jobOwned bool
+	// fact is the finished-turn fact the job published by turn id; it starts
+	// as none-before-load and seal posts whatever the turn holds.
+	fact valueobject.TurnFact
 }
 
 // Hub owns the process-scoped conversation protocol: every admitted
@@ -217,6 +221,10 @@ type Hub struct {
 	// queueDepth reads how many messages wait in a room, so a queued notice
 	// names the count at emit time rather than a number kept beside the queue.
 	queueDepth func(convID string) int
+	// inputQueue reads the room's durable queue projection — the same
+	// {waiting, held?} the room DTO carries — for the queued frame's
+	// inputs field. Nil omits it.
+	inputQueue func(convID string) appconversation.InputQueueState
 	// jobControlCancel/jobControlSteer/jobControlRecall reach the room
 	// worker that owns a journal-only turn's execution — the hub only
 	// journaled that turn, so canceling its bookkeeping context or writing
@@ -236,6 +244,13 @@ type Hub struct {
 	// every turn event (see OnEvent).
 	finished []*finishHook
 	events   []func(convID string, ev event.TurnEvent)
+	// finishWarnAfter is the ordered finished-hook watchdog's threshold: a
+	// call still running past it warns once, while it runs — a wedged
+	// listener is heard as it happens, not after the queue recovered.
+	// onSlowFinish is the warn sink; nil logs through slog. Both are hub
+	// fields so a test can shrink the threshold and observe the warn.
+	finishWarnAfter time.Duration
+	onSlowFinish    func(listener, convID, kind string, elapsed time.Duration)
 	// agentRoom reports whether a stored room runs an agent. Nil leaves
 	// the clock off until a turn event says so. A named agent on the
 	// command is enough on its own.
@@ -256,6 +271,7 @@ func NewHub(ctx context.Context, sender Sender) *Hub {
 		journalRefusals: make(map[string]int),
 		turnGrace:       shutdownTurnGrace,
 		drainGrace:      shutdownDrainGrace,
+		finishWarnAfter: 50 * time.Millisecond,
 	}
 }
 
@@ -332,6 +348,14 @@ func (h *Hub) UseQueueDepth(fn func(convID string) int) {
 	h.mu.Unlock()
 }
 
+// UseInputQueue sets how a queued notice reads the room's durable queue
+// projection; without it the frame carries only the worker depth.
+func (h *Hub) UseInputQueue(fn func(convID string) appconversation.InputQueueState) {
+	h.mu.Lock()
+	h.inputQueue = fn
+	h.mu.Unlock()
+}
+
 // QueueChanged announces a room's waiting count. The frame is unsequenced and
 // belongs to no turn, so it never enters a journal: it is a nudge, and a tab
 // that missed it — a fresh load, a reconnect, a socket dropped for being slow —
@@ -347,7 +371,15 @@ func (h *Hub) QueueChanged(convID string) {
 	if h.queueDepth != nil {
 		waiting = h.queueDepth(convID)
 	}
-	h.broadcastLocked(queuedFrame(convID, waiting))
+	var inputs *inputsPayload
+	if h.inputQueue != nil {
+		state := h.inputQueue(convID)
+		inputs = &inputsPayload{Waiting: state.Waiting}
+		if state.Held != nil {
+			inputs.Held = heldInputFrame(*state.Held)
+		}
+	}
+	h.broadcastLocked(queuedFrame(convID, waiting, inputs))
 }
 
 // SocketFull reports whether the socket bound is reached — the upgrade
@@ -476,7 +508,7 @@ func (h *Hub) turnSend(c *conn, cmd command) {
 	opts.Fusion = strings.TrimSpace(payload.FusionID)
 	opts.AgentOptions = payload.AgentOptions
 	opts.Project = strings.TrimSpace(payload.ProjectID)
-	in, ok := h.resolveMessageInput(c, cmd, convID, payload.messageInputPayload)
+	in, ok := h.resolveMessageInput(c, cmd, convID, payload.MessageInputPayload)
 	if !ok {
 		return
 	}
@@ -495,59 +527,10 @@ func (h *Hub) turnSend(c *conn, cmd command) {
 // reported on the issuing socket and ok=false; upload/annotation reads
 // can do I/O, so callers must invoke this before taking h.mu.
 func (h *Hub) resolveMessageInput(c *conn, cmd command, convID string, p messageInputPayload) (valueobject.UserInput, bool) {
-	in := valueobject.UserInput{Text: p.Content}
-	for _, r := range p.References {
-		ref, err := valueobject.NewReference(r.Kind, r.ID, r.Label, r.Start, r.End)
-		if err != nil {
-			c.push(errorFrame(cmd.RequestID, "invalid_argument", cmd.Type+" payload.references: "+err.Error()))
-			return in, false
-		}
-		in.References = append(in.References, ref)
-	}
-	if err := valueobject.CheckReferences(in.Text, in.References); err != nil {
-		c.push(errorFrame(cmd.RequestID, "invalid_argument", cmd.Type+" payload.references: "+err.Error()))
+	in, err := turninput.Resolve(h.ctx, convID, p, h.uploads)
+	if err != nil {
+		c.push(errorFrame(cmd.RequestID, "invalid_argument", cmd.Type+" "+err.Error()))
 		return in, false
-	}
-	if len(p.Uploads) > 0 {
-		if h.uploads == nil {
-			c.push(errorFrame(cmd.RequestID, "invalid_argument", "this server takes no uploads"))
-			return in, false
-		}
-		attachments, err := h.uploads.Uploaded(h.ctx, p.Uploads)
-		if err != nil {
-			c.push(errorFrame(cmd.RequestID, "invalid_argument", cmd.Type+" payload.uploads: "+apperror.As(err).Error()))
-			return in, false
-		}
-		in.Attachments = append(in.Attachments, attachments...)
-	}
-	if len(p.Annotations) > 0 {
-		if h.uploads == nil {
-			c.push(errorFrame(cmd.RequestID, "invalid_argument", "this server takes no annotations"))
-			return in, false
-		}
-		inputs := make([]appconversation.AnnotationInput, 0, len(p.Annotations))
-		for _, a := range p.Annotations {
-			inputs = append(inputs, appconversation.AnnotationInput{PickID: a.PickID, Comment: a.Comment, Screenshot: a.Screenshot})
-		}
-		anns, shots, err := h.uploads.Annotated(h.ctx, convID, inputs)
-		if err != nil {
-			c.push(errorFrame(cmd.RequestID, "invalid_argument", cmd.Type+" payload.annotations: "+apperror.As(err).Error()))
-			return in, false
-		}
-		in.Annotations = anns
-		in.Attachments = append(in.Attachments, shots...)
-	}
-	if p.RecordingID != "" {
-		if h.uploads == nil {
-			c.push(errorFrame(cmd.RequestID, "invalid_argument", "this server takes no recordings"))
-			return in, false
-		}
-		rec, err := h.uploads.Recorded(h.ctx, convID, p.RecordingID)
-		if err != nil {
-			c.push(errorFrame(cmd.RequestID, "invalid_argument", cmd.Type+" payload.recordingId: "+apperror.As(err).Error()))
-			return in, false
-		}
-		in.Recording = rec
 	}
 	return in, true
 }
@@ -721,6 +704,7 @@ func (h *Hub) admitAndRun(c *conn, requestID, convID string, job turn) {
 	// A turn a socket admitted came from the web: the notice says so, and its
 	// requestId is what lets that tab claim the frames.
 	t.origin = valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
+	t.fact = valueobject.TurnFact{Resolution: enum.TurnFactNoneBeforeLoad}
 	t.turnCtx, t.turnCancel = context.WithCancelCause(h.ctx)
 	t.startedAt = time.Now()
 	t.live = newLiveDoc()
@@ -783,7 +767,7 @@ func (h *Hub) runTurn(t *turn) {
 		t.done <- runResult{receipt: receipt, err: err}
 	}
 	h.mu.Unlock()
-	h.sealTurn(t, persisted, err)
+	h.sealTurn(t, persisted, receipt.Queued, receipt.InputID, err)
 }
 
 // sealTurn writes one turn's terminal frame and closes its journal. Both paths go
@@ -793,7 +777,7 @@ func (h *Hub) runTurn(t *turn) {
 // It takes the hub lock itself and never depends on the turn's context: a
 // shutting-down server still lands the terminal of a job that is finishing its
 // persistence, or the room would look stuck after the restart.
-func (h *Hub) sealTurn(t *turn, persisted bool, err error) {
+func (h *Hub) sealTurn(t *turn, persisted, queued bool, inputID string, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	defer h.evictJournalsLocked(time.Now())
@@ -803,6 +787,18 @@ func (h *Hub) sealTurn(t *turn, persisted bool, err error) {
 	var typ string
 	var p terminalPayload
 	switch {
+	case err == nil && queued:
+		// The send's durable acceptance stayed in the queue — held, or
+		// behind older records — so no turn ran and nothing failed. The
+		// input delivers through the drain or the owner's resume; the
+		// room's conversation.queued frame carries the live list.
+		typ = "turn.queued"
+		p = terminalPayload{
+			Queued:               true,
+			InputID:              inputID,
+			UserMessagePersisted: &persisted,
+			ResyncRequired:       true,
+		}
 	case t.overflowed:
 		// A stream frame exceeded the outbound bound — the turn dies
 		// with a sanitized 413 and the job's real receipt, never a
@@ -841,10 +837,14 @@ func (h *Hub) sealTurn(t *turn, persisted bool, err error) {
 		}
 	default:
 		status, code, message := classifyError(err)
-		if status >= http.StatusInternalServerError && code == "internal" {
-			// The tab is told only "internal error"; the cause has to land
-			// somewhere the owner can read it.
-			slog.Error("turn failed with an internal error", "conversation", t.conversationID, "turn", t.id, "error", err)
+		if status >= http.StatusInternalServerError {
+			if code == "internal" && !apperror.As(err).IsUpstream() {
+				// The tab is told only "internal error"; the cause has to land
+				// somewhere the owner can read it.
+				slog.Error("turn failed with an internal error", "conversation", t.conversationID, "turn", t.id, "error", err)
+			} else {
+				slog.Warn("turn failed upstream", "conversation", t.conversationID, "turn", t.id, "status", status, "error", err)
+			}
 		}
 		typ = "turn.failed"
 		p = terminalPayload{
@@ -852,6 +852,11 @@ func (h *Hub) sealTurn(t *turn, persisted bool, err error) {
 			Code:           code,
 			Message:        clipTerminalMessage(message),
 			ResyncRequired: true,
+		}
+		// A cancellation is not a turn that failed after answering: the
+		// owner stopped it, so afterText stays unset on 408s.
+		if status != http.StatusRequestTimeout {
+			p.AfterText = t.fact.AfterText
 		}
 	}
 	if t.kind == turnSend {
@@ -901,7 +906,7 @@ func (h *Hub) sealTurn(t *turn, persisted bool, err error) {
 	// Seals happen under h.mu, so posting here is seal order, which an
 	// ordered hook hears unchanged.
 	for _, k := range h.finished {
-		k.post(finish{t.conversationID, t.kind.String(), t.origin, t.done != nil, err})
+		k.post(finish{t.conversationID, t.kind.String(), t.origin, t.done != nil, err, t.fact})
 	}
 }
 
@@ -911,6 +916,7 @@ type finish struct {
 	origin       valueobject.TurnOrigin
 	external     bool
 	err          error
+	fact         valueobject.TurnFact
 }
 
 // finishHook runs one finished hook off the hub lock. An unordered hook
@@ -920,18 +926,23 @@ type finish struct {
 // slow ordered hook delays only its own later calls; its drain goroutine
 // exits when the queue is empty, so an idle hub holds none.
 type finishHook struct {
-	fn      func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error)
+	fn      func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact)
 	ordered bool
-	mu      sync.Mutex
-	queue   []finish
-	running bool
+	// name is the listener's identity for the watchdog's warn; warnAfter
+	// and warn are the hub's threshold and sink, copied at registration.
+	name      string
+	warnAfter time.Duration
+	warn      func(listener, convID, kind string, elapsed time.Duration)
+	mu        sync.Mutex
+	queue     []finish
+	running   bool
 	// idle closes when a drain empties the queue; StopTurns waits on it.
 	idle chan struct{}
 }
 
 func (k *finishHook) post(f finish) {
 	if !k.ordered {
-		go k.fn(f.convID, f.kind, f.origin, f.external, f.err)
+		go k.fn(f.convID, f.kind, f.origin, f.external, f.err, f.fact)
 		return
 	}
 	k.mu.Lock()
@@ -958,8 +969,32 @@ func (k *finishHook) drain() {
 		f := k.queue[0]
 		k.queue = k.queue[1:]
 		k.mu.Unlock()
-		k.fn(f.convID, f.kind, f.origin, f.external, f.err)
+		k.call(f)
 	}
+}
+
+// call runs one ordered hook call under the watchdog: the timer is armed
+// before the listener runs and fires once while it still runs, so a warn
+// says a wedged listener as it happens. The call itself is never canceled.
+func (k *finishHook) call(f finish) {
+	if k.warnAfter <= 0 {
+		k.fn(f.convID, f.kind, f.origin, f.external, f.err, f.fact)
+		return
+	}
+	start := time.Now()
+	timer := time.AfterFunc(k.warnAfter, func() {
+		k.warnSlow(f.convID, f.kind, time.Since(start))
+	})
+	k.fn(f.convID, f.kind, f.origin, f.external, f.err, f.fact)
+	timer.Stop()
+}
+
+func (k *finishHook) warnSlow(convID, kind string, elapsed time.Duration) {
+	if k.warn != nil {
+		k.warn(k.name, convID, kind, elapsed)
+		return
+	}
+	slog.Warn("finished-turn listener is slow", "listener", k.name, "conversation", convID, "kind", kind, "elapsed", elapsed)
 }
 
 // settle waits until the ordered hook has run every call posted so far, or

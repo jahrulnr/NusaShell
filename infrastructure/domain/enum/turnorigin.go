@@ -18,13 +18,16 @@ const (
 	// assistant: a heartbeat tick or an operational event. Name carries the
 	// event source.
 	TurnOriginEvent TurnOriginKind = "event"
+	// TurnOriginContinue is a turn the harness started to continue an
+	// interrupted turn by itself. It carries no owner message behind it.
+	TurnOriginContinue TurnOriginKind = "continue"
 )
 
 func (k TurnOriginKind) String() string { return string(k) }
 
 func ParseTurnOriginKind(v string) (TurnOriginKind, bool) {
 	switch k := TurnOriginKind(v); k {
-	case TurnOriginWeb, TurnOriginChannel, TurnOriginAutomation, TurnOriginConversation, TurnOriginBoard, TurnOriginCompletion, TurnOriginEvent:
+	case TurnOriginWeb, TurnOriginChannel, TurnOriginAutomation, TurnOriginConversation, TurnOriginBoard, TurnOriginCompletion, TurnOriginEvent, TurnOriginContinue:
 		return k, true
 	}
 	return "", false

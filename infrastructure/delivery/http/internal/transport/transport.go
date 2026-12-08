@@ -8,6 +8,9 @@
 package transport
 
 import (
+	"log/slog"
+	"net/http"
+
 	"github.com/gin-gonic/gin"
 
 	dtransport "github.com/jahrulnr/nusashell/infrastructure/delivery/transport"
@@ -28,6 +31,13 @@ func WriteProblem(c *gin.Context, status int, code, detail string) {
 // closed code set and renders the problem body.
 func RespondError(c *gin.Context, err error) {
 	status, code, detail := dtransport.ClassifyError(err)
+	if status >= http.StatusInternalServerError {
+		if apperror.As(err).IsUpstream() {
+			slog.Warn("request failed", "method", c.Request.Method, "path", c.FullPath(), "status", status, "error", err)
+		} else {
+			slog.Error("request failed", "method", c.Request.Method, "path", c.FullPath(), "status", status, "error", err)
+		}
+	}
 	body := dtransport.NewProblem(status, code, detail)
 	if n, ok := apperror.OverageOf(err); ok {
 		body.Overage = &n
