@@ -989,13 +989,55 @@ func TestSessionSystemPrompt(t *testing.T) {
 	if !strings.Contains(string(raw), `"systemPrompt":{"mode":"append"`) || !strings.Contains(got, "NusaShell") {
 		t.Fatalf("session/new = %s", raw)
 	}
+	if !strings.Contains(got, "`skill` MCP server") || !strings.Contains(got, "read_resource") || !strings.Contains(got, "use `list` for discovery") {
+		t.Fatalf("session instructions do not explain the skill MCP catalog: %s", raw)
+	}
 	for _, name := range []string{"nusashell", "coding-workflow", "playrole"} {
-		if path := filepath.Join(skillsDir, name, "SKILL.md"); !strings.Contains(got, path) {
-			t.Fatalf("session instructions do not name %s: %s", path, raw)
+		if path := filepath.Join(skillsDir, name, "SKILL.md"); strings.Contains(got, path) {
+			t.Fatalf("session instructions still direct skill-body file reads through %s: %s", path, raw)
 		}
 	}
 	if strings.Contains(got, "read_skill") {
 		t.Fatalf("session instructions name an API-only skill tool: %s", raw)
+	}
+}
+
+// A changed MCP server set is part of the session identity: the runtime
+// detaches the old session handle and asks the agent to resume the stored
+// session with the new set; an agent that cannot restore it opens fresh and
+// gets the recap path instead.
+func TestSessionResumesWithChangedMCPServers(t *testing.T) {
+	rt, in := setup(t, "hello")
+	trace := filepath.Join(t.TempDir(), "trace")
+	if err := in.Agent.SetEnv(map[string]string{"FAKE_ACP_RESUME": "1", "FAKE_ACP_TRACE_SESSION_PROMPT": "1", "FAKE_ACP_TRACE": trace}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	stored := in.Conversation.AgentSession()
+	user, err := entity.NewMessage(enum.RoleUser, "hello again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Conversation.Append(user)
+	in.Input = user
+	in.MCPServers = []dservice.MCPServer{{Name: "skill", Command: "nusashell", Args: []string{"mcp", "run", "skill"}}}
+	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if in.Conversation.AgentSession() != stored {
+		t.Fatalf("fake resume changed the session id %q -> %q", stored, in.Conversation.AgentSession())
+	}
+	raw, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "lifecycle session/resume") || !strings.Contains(text, `"name":"skill"`) {
+		t.Fatalf("resume did not carry the changed MCP server set: %s", raw)
 	}
 }
 

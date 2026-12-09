@@ -1,0 +1,114 @@
+package skill
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+)
+
+// WorkspaceResolver resolves the workspace the calling thread acts in. The
+// conversation application owns that resolution; this use case consumes the
+// result and never re-derives project or binding policy itself.
+type WorkspaceResolver interface {
+	Workspace(ctx context.Context, convID string) (string, error)
+}
+
+// RuntimeDeps are the reads a room's runtime skill query needs. Catalog and
+// Resources are domain ports: precedence, scanning, plugin expansion, and
+// filesystem confinement stay in the repository implementation.
+type RuntimeDeps struct {
+	Workspace WorkspaceResolver
+	Catalog   repository.Skills
+	Resources repository.SkillResources
+}
+
+// Runtime is the read-only skill query use case an agent-facing delivery
+// serves. It coordinates workspace resolution with canonical catalog reads
+// and intentionally exposes no proposal, ownership, delete, or write method.
+type Runtime struct {
+	deps RuntimeDeps
+}
+
+// NewRuntime refuses a partially wired query surface at compose time.
+func NewRuntime(deps RuntimeDeps) (*Runtime, error) {
+	if deps.Workspace == nil {
+		return nil, errors.New("skill runtime needs a workspace resolver")
+	}
+	if deps.Catalog == nil {
+		return nil, errors.New("skill runtime needs a skill catalog")
+	}
+	if deps.Resources == nil {
+		return nil, errors.New("skill runtime needs skill resources")
+	}
+	return &Runtime{deps: deps}, nil
+}
+
+// Catalog lists the effective catalog for the calling conversation.
+func (r *Runtime) Catalog(ctx context.Context, convID string) (repository.SkillCatalog, error) {
+	workspace, err := r.workspace(ctx, convID)
+	if err != nil {
+		return repository.SkillCatalog{}, err
+	}
+	return r.deps.Catalog.List(ctx, workspace)
+}
+
+// RuntimeRead is the structured body of one effective skill.
+type RuntimeRead struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Directory string `json:"directory"`
+	Source    string `json:"source"`
+	Digest    string `json:"digest"`
+	File      string `json:"file"`
+}
+
+// Read returns one effective skill with the exact full file text Read
+// resolved, including plugin variable expansion.
+func (r *Runtime) Read(ctx context.Context, convID, name string) (RuntimeRead, error) {
+	if strings.TrimSpace(name) == "" {
+		return RuntimeRead{}, apperror.New(400, "skill name is required", nil)
+	}
+	workspace, err := r.workspace(ctx, convID)
+	if err != nil {
+		return RuntimeRead{}, err
+	}
+	skill, file, err := r.deps.Catalog.Read(ctx, workspace, name)
+	if err != nil {
+		return RuntimeRead{}, err
+	}
+	return RuntimeRead{
+		Name:      skill.Name,
+		Path:      skill.Path,
+		Directory: filepath.Dir(skill.Path),
+		Source:    skill.Source,
+		Digest:    skill.Digest,
+		File:      file,
+	}, nil
+}
+
+// ReadResource returns one supporting UTF-8 text file confined by the
+// repository inside the selected skill directory.
+func (r *Runtime) ReadResource(ctx context.Context, convID, name, path string) (string, error) {
+	if strings.TrimSpace(name) == "" {
+		return "", apperror.New(400, "skill name is required", nil)
+	}
+	if strings.TrimSpace(path) == "" {
+		return "", apperror.New(400, "skill resource path is required", nil)
+	}
+	workspace, err := r.workspace(ctx, convID)
+	if err != nil {
+		return "", err
+	}
+	return r.deps.Resources.ReadResource(ctx, workspace, name, path)
+}
+
+func (r *Runtime) workspace(ctx context.Context, convID string) (string, error) {
+	if strings.TrimSpace(convID) == "" {
+		return "", apperror.New(400, "conversation id is required", nil)
+	}
+	return r.deps.Workspace.Workspace(ctx, convID)
+}

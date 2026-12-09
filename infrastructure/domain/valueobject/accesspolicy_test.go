@@ -248,3 +248,21 @@ func TestAccessRulesValidate(t *testing.T) {
 		t.Fatalf("empty rules rejected: %v", err)
 	}
 }
+
+func TestAllowsMCPServerKeepsAmbientBuiltinCatalogsClosed(t *testing.T) {
+	rules := AccessRules{MCPServers: []string{"skill", "conversation", "browser", "memory"}}
+	for _, name := range []string{"skill", "conversation"} {
+		if rules.AllowsMCPServer(name, true, "") {
+			t.Errorf("restricted contact reached ambient built-in %q", name)
+		}
+	}
+	if rules.AllowsMCPServer("memory", true, "") {
+		t.Error("memory without owner memory scope must stay closed")
+	}
+	ownerMemory := rules
+	ownerMemory.MemoryScope = MemoryScopeOwner
+	ownerMemory.Tools = []AccessCategory{AccessMemory}
+	if !ownerMemory.AllowsMCPServer("memory", true, "") {
+		t.Error("owner memory scope should delegate the memory server it names")
+	}
+}

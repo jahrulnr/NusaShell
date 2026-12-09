@@ -570,9 +570,21 @@ one root select the first directory in lexical order and report a diagnostic.
 Missing roots are empty; malformed skills and unreadable roots are reported as
 diagnostics without dropping valid entries. `read_skill` returns the original
 source and its absolute directory; supporting resources are read or executed
-from that directory as needed. ACP agents do not get the `skills`/`read_skill`
-tool catalog: their session instructions name the installed builtin-skills
-directory, and they read those `SKILL.md` files with their own file tools.
+from that directory as needed.
+
+ACP agents do not receive the provider-runtime `skills`/`read_skill` tools.
+Instead, every ACP session receives the read-only built-in `skill` MCP
+server, and composition deliberately does not duplicate that server as
+`skill_*` wrappers in the API/provider tool catalog. Its `list` answers
+the same canonical catalog JSON, `read` answers one skill's name, path, directory, source, digest, and
+exact expanded file text, and `read_resource` answers a UTF-8 supporting text
+file confined inside the selected skill directory. `read_resource` refuses
+absolute paths, `..` traversal, symlink escapes, binary or oversized files,
+and plugin command entries, which are files rather than normal skill
+directories. The server is absent from restricted contact-scoped sessions:
+the catalog crosses workspace, global, learned, and builtin roots, so the
+contact rule engine treats it like the other ambient-privilege built-ins and
+fails closed.
 
 Composition embeds and atomically installs `skill-creator`, `tool-creator`,
 `nusashell`, `coding-workflow`, and `playrole` into the application-owned

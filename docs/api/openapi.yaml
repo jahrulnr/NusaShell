@@ -3247,7 +3247,7 @@ paths:
 
   /api/mcp/{server}:
     parameters:
-      - { name: server, in: path, required: true, schema: { type: string, enum: [conversation, browser, memory, chat, board, fusion] }, description: A built-in tool server. }
+      - { name: server, in: path, required: true, schema: { type: string, enum: [conversation, browser, memory, chat, board, skill, fusion] }, description: A built-in tool server. }
     get:
       operationId: listBuiltinMcpTools
       tags: [mcp]
@@ -3255,8 +3255,8 @@ paths:
       description: |
         The relay `nusashell mcp run <server>` uses for ACP agents, so they
         reach the built-in `conversation`, `browser`, `memory`, `chat`,
-        `board`, and `fusion` tool servers. It needs no owner session: a
-        per-thread token, sent as `Authorization: Bearer <token>`,
+        `board`, `skill`, and conditionally `fusion` tool servers. It needs
+        no owner session: a per-thread token, sent as `Authorization: Bearer <token>`,
         identifies the thread; a missing or unknown token is `401`. A
         restricted contact turn's expiring token is checked against the
         turn's server grant on both listing and calling — `403 mcp_access`

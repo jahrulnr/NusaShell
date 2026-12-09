@@ -244,9 +244,11 @@ tool.
    agent can also call it to refresh the catalog. The hydration result is
    recorded exactly. Its repository owns discovery across builtin, global,
    and workspace roots. A separate `read_skill` agent tool loads the selected
-   source in the model runtime; an ACP agent gets the builtin-skills
-   directory in its session instructions and reads those `SKILL.md` files
-   with its own file tools. See
+   source in the model runtime. An ACP agent instead receives the read-only
+   built-in `skill` MCP server: `list` for catalog discovery, `read` for the
+   exact expanded text of one named skill, and `read_resource` for a confined
+   UTF-8 supporting text file. Those MCP tools are not re-registered as
+   `skill_*` duplicates in the API/provider catalog. See
    [Skill discovery](adapters.md) for layout, precedence, and diagnostics.
 
    The same executed hydration phase records `custom_tools` paths. This is a

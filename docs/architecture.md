@@ -26,7 +26,7 @@ Vocabulary used everywhere in code and docs:
 | Chat | One conversation on a channel (a DM or a group), linked to one room | a WhatsApp group |
 | Label | A room's short `@handle` that a chat uses to pick it (`/room @label`) | `@otter` |
 | Routing | Where a room's replies go: the asking chat, every linked chat, and whether approvals are asked in chat | |
-| MCP server | A tool server a room reaches over the Model Context Protocol; built in: `conversation` and `browser` | `browser` |
+| MCP server | A tool server a room reaches over the Model Context Protocol; built in: `conversation`, `browser`, `memory`, `chat`, `board`, `skill`, and conditionally `fusion` | `browser` |
 | Browser session | A room's own tab in the server's headless browser, driven by the `browser` tools and watched live | |
 
 This document describes the layers, the rules that keep them honest, and
@@ -334,9 +334,12 @@ is reused. Each iteration:
   catalog/workspace pair is not repeated in the live tail; changes, removals,
   workspace switches, and compaction that seals the last record cause a fresh
   record. Discovery runs before every provider step, including retries after
-  compaction. `read_skill` loads selected bodies on demand. The system prompt
-  teaches selection; skill metadata remains in hydration rather than being
-  appended to the system prompt.
+  compaction. `read_skill` loads selected bodies on demand in a provider
+  room. ACP rooms receive the same canonical catalog through the read-only
+  built-in `skill` MCP server (`list`, `read`, `read_resource`), scoped to the
+  thread's effective workspace; the duplicate MCP wrapper tools are deliberately
+  not exposed to provider rooms. The system prompt teaches selection; skill
+  metadata remains in hydration rather than being appended to the system prompt.
 - **Hydrate custom executable paths.** The same executed hydration phase runs
   every enabled system-callable tool on the driver — the bundle's
   `ToolContexts` renders them sorted by name — including the driver's

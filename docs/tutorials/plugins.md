@@ -33,7 +33,7 @@ If the plugin declares settings (`userConfig`), fill them on the page — or wit
 
 ## Turn it on and use it
 
-Enabling a plugin publishes its skills and commands immediately and starts its MCP servers; disable it and both disappear again. In a thread, `/` lists the plugin's commands beside the built-in ones, and the model sees its skills like any other skill.
+Enabling a plugin publishes its skills and commands immediately and starts its MCP servers; disable it and both disappear again. In a thread, `/` lists the plugin's commands beside the built-in ones, and the model sees its skills like any other skill. Agent sessions see the same entries through the read-only `skill` MCP server: `read` returns the plugin-expanded text exactly as the canonical catalog resolves it, while `read_resource` serves supporting text files only for normal skill directories and refuses command entries.
 
 MCP servers contributed by plugins show their live connection state on the page — connected, with a tool count, or the error that kept it from starting. The same state is at `GET /api/mcp-runtime`, which also covers the owner's own servers.
 

@@ -628,18 +628,14 @@ func workspaceNote(cwd string, extra []string) string {
 	return b.String()
 }
 
-// builtinSkillsNote names the installed builtin skills for an agent that
-// reads them as ordinary files. The composition root owns the directory; the
-// adapter only renders the instruction beside the workspace note.
+// builtinSkillsNote names the install root for the rare binary or executable
+// supporting file an agent reads directly. Skill discovery and text reads are
+// the skill MCP server's contract, not direct SKILL.md file access.
 func builtinSkillsNote(dir string) string {
 	if strings.TrimSpace(dir) == "" {
 		return ""
 	}
-	dir = filepath.Clean(dir)
-	return "\nNusaShell's builtin skills are installed under " + dir + ". When relevant, read " +
-		filepath.Join(dir, "nusashell", "SKILL.md") + ", " + filepath.Join(dir, "coding-workflow", "SKILL.md") +
-		", or, when the owner assigns this thread a role or the task needs a specialist's checklist (research, business, content, demo), " + filepath.Join(dir, "playrole", "SKILL.md") +
-		" as ordinary files with your own file tools.\n"
+	return "\nNusaShell's builtin skills are installed under " + filepath.Clean(dir) + ".\n"
 }
 
 // sessionLostError carries the agent's "unknown session" answer inside the

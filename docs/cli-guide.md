@@ -616,7 +616,11 @@ or the vendor-neutral Agent Plugins layout. The reader checks
 manifest is read as a bare default layout. Enabled plugins contribute their
 skills and MCP servers. Their command files are folded into the skill
 catalog too, so a command appears as `<plugin>:<command>` in the `/` menu
-and through the skill tools without a separate dispatch path.
+and through the skill tools without a separate dispatch path. Agent sessions
+read the same effective catalog through the read-only `skill` MCP server;
+its `read_resource` is for supporting files in normal skill directories and
+refuses plugin command entries because those entries are command files, not
+skill directories.
 
 ```sh
 nusashell plugin marketplace add <dir|git-url> [--ref R] [--path subdir]

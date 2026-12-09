@@ -66,8 +66,10 @@ func TestServers(t *testing.T) {
 	ctx := context.Background()
 	on := true
 
-	if _, err := app.Create(ctx, Input{Name: "browser", Command: "x"}); apperror.As(err).StatusCode() != 400 {
-		t.Fatalf("a built-in name = %v", err)
+	for _, name := range []string{"conversation", "browser", "memory", "chat", "board", "skill", "fusion"} {
+		if _, err := app.Create(ctx, Input{Name: name, Command: "x"}); apperror.As(err).StatusCode() != 400 {
+			t.Fatalf("built-in name %q = %v", name, err)
+		}
 	}
 	if _, err := app.Create(ctx, Input{Name: "gh"}); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("stdio without a command = %v", err)

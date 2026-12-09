@@ -35,5 +35,5 @@ func (app *ConversationApp) Workspace(ctx context.Context, convID string) (strin
 	if !ok || driver == nil {
 		return "", apperror.New(400, "conversation environment unavailable", nil)
 	}
-	return appjob.TurnWorkspace(conv, driver), nil
+	return appjob.ResolveTurnWorkspace(ctx, conv, driver, deps.Projects)
 }

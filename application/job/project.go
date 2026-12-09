@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -15,14 +16,48 @@ func (d Deps) applyProject(ctx context.Context, conv *aggregate.Conversation) (e
 	if conv.ProjectID() == "" || d.Projects == nil {
 		return nil, nil
 	}
-	p, err := d.Projects.Get(ctx, conv.ProjectID())
-	if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+	primary, extra, missing, err := projectFolders(ctx, d.Projects, conv.ProjectID())
+	if missing {
 		_ = conv.SetProject("")
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	conv.SetWorkspace(p.Primary())
-	return p.Extra(), nil
+	conv.SetWorkspace(primary)
+	return extra, nil
+}
+
+// projectFolders is the one project read both the mutating turn path and the
+// read-only workspace query use.
+func projectFolders(ctx context.Context, projects drepo.Project, id string) (primary string, extra []string, missing bool, err error) {
+	p, err := projects.Get(ctx, id)
+	if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+		return "", nil, true, nil
+	}
+	if err != nil {
+		return "", nil, false, err
+	}
+	return p.Primary(), p.Extra(), false, nil
+}
+
+// ResolveTurnWorkspace answers the primary working directory a turn in this
+// room would use, without mutating the room.
+func ResolveTurnWorkspace(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver, projects drepo.Project) (string, error) {
+	if conv.ProjectID() == "" || projects == nil {
+		return TurnWorkspace(conv, driver), nil
+	}
+	primary, _, missing, err := projectFolders(ctx, projects, conv.ProjectID())
+	if missing {
+		// applyProject would release the room; the stored binding it already
+		// had remains the working directory for this read.
+		return TurnWorkspace(conv, driver), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if primary != "" {
+		return primary, nil
+	}
+	return driver.FallbackRoot(), nil
 }

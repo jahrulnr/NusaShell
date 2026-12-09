@@ -154,6 +154,10 @@ func TestRestrictedToolAllowedGateTable(t *testing.T) {
 	if restrictedToolAllowed(limited, conv) {
 		t.Fatal("ambient-privilege MCP servers must fail closed")
 	}
+	skill := testSchema(t, "skill_read").WithMCPServer("skill")
+	if restrictedToolAllowed(limited, skill) {
+		t.Fatal("the skill catalog crosses workspace and owner skill roots; it must fail closed for contacts")
+	}
 	other := testSchema(t, "other_tool").WithMCPServer("other")
 	if restrictedToolAllowed(limited, other) {
 		t.Fatal("an MCP server the grant does not name must fail")

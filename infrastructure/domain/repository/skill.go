@@ -63,6 +63,15 @@ type Skills interface {
 	Read(ctx context.Context, workspace, name string) (Skill, string, error)
 }
 
+// SkillResources reads a supporting text file from the directory of the
+// skill named, selected through the same effective catalog as Skills.Read
+// (including its precedence and plugin expansion rules). The path is
+// confined inside that skill directory, and the file must be UTF-8 text.
+// It is read-only: no write or mutation operation is exposed.
+type SkillResources interface {
+	ReadResource(ctx context.Context, workspace, name, path string) (string, error)
+}
+
 // SkillProposals keeps learned-skill proposals until the owner decides them.
 // A missing proposal is not found, reported with a stable error identity.
 type SkillProposals interface {

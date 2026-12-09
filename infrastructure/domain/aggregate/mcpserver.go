@@ -17,8 +17,10 @@ import (
 // ErrMCPServerChanged rejects a write based on an out-of-date read.
 var ErrMCPServerChanged = errors.New("MCP server was changed elsewhere")
 
-// ReservedMCPNames are the built-in servers every room gets.
-var ReservedMCPNames = []string{"conversation", "browser"}
+// ReservedMCPNames are the built-in servers a room can get. fusion is
+// conditional — attached only while a thread leads a fusion — but its name is
+// still reserved because an owner server may never occupy a built-in name.
+var ReservedMCPNames = []string{"conversation", "browser", "memory", "chat", "board", "skill", "fusion"}
 
 var (
 	mcpName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)

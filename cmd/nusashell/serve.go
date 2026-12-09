@@ -38,6 +38,7 @@ import (
 	appplanusage "github.com/jahrulnr/nusashell/application/planusage"
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/application/setting"
+	appskill "github.com/jahrulnr/nusashell/application/skill"
 	appupdate "github.com/jahrulnr/nusashell/application/update"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
@@ -72,7 +73,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/telegram"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/whatsapp"
 	gitlocal "github.com/jahrulnr/nusashell/infrastructure/service/git"
-	"github.com/jahrulnr/nusashell/infrastructure/service/mcp"
 	"github.com/jahrulnr/nusashell/infrastructure/service/notify"
 	"github.com/jahrulnr/nusashell/infrastructure/service/shell"
 	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
@@ -509,37 +509,23 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	if l, lerr := time.LoadLocation(system.LocalTimezone()); lerr == nil {
 		chatLoc = l
 	}
+	skillRuntime, err := appskill.NewRuntime(appskill.RuntimeDeps{Workspace: eng.conversations, Catalog: eng.skills, Resources: eng.skillResources})
+	if err != nil {
+		return err
+	}
 	var boss *appboss.App
 	catalogs := []deliverymcp.Catalog{deliverymcp.Conversation(control), deliverymcp.Browser(browsers), deliverymcp.Memory(eng.memory), deliverymcp.Chat(chats, func(ctx context.Context, convID, text string, urgent bool) (int, error) {
 		if boss == nil {
 			return 0, errors.New("NusaBoss is not ready")
 		}
 		return boss.NotifyOwner(ctx, convID, text, urgent)
-	}, chatLoc), deliverymcp.Board(boardApp, control.ReadAttachment), deliverymcp.Fusion(control)}
+	}, chatLoc), deliverymcp.Board(boardApp, control.ReadAttachment), deliverymcp.Skill(skillRuntime), deliverymcp.Fusion(control)}
 	mcpPool := toolmcp.NewPool()
 	closeMCPPool := sync.OnceFunc(func() { mcpPool.Close() })
 	defer closeMCPPool()
-	// serverNames are the built-in servers every agent session gets; the
-	// fusion server joins only a thread that leads a fusion.
-	serverNames := make([]string, 0, len(catalogs))
-	for _, cat := range catalogs {
-		if cat.Name != deliverymcp.FusionServer {
-			serverNames = append(serverNames, cat.Name)
-		}
-		prefix := ""
-		if cat.Name == "conversation" || cat.Name == "memory" || cat.Name == "chat" || cat.Name == "board" {
-			prefix = cat.Name + "_"
-		}
-		tools, err := toolmcp.Tools(ctx, toolmcp.Server{Name: cat.Name, Prefix: prefix,
-			Connect: func(ctx context.Context, convID string) (*mcp.Client, error) {
-				return mcp.Local(ctx, cat.Server(convID), admin.CLIName, version)
-			}}, mcpPool, eng.toolOutputs)
-		if err != nil {
-			return err
-		}
-		for _, t := range tools {
-			eng.tools[t.Schema().Name()] = t
-		}
+	serverNames := builtinServerNames(catalogs)
+	if err := registerBuiltinMCPTools(ctx, catalogs, mcpPool, eng.toolOutputs, eng.tools); err != nil {
+		return err
 	}
 	// The owner's MCP servers: the model runtime connects to them in the
 	// background, agents get them with the built-in ones in each session.

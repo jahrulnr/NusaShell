@@ -108,7 +108,7 @@ func main() {
 				os.Exit(admin.MCP(args[1:], os.Stdout, os.Stderr))
 			}
 			if len(args) != 3 {
-				fmt.Fprintln(os.Stderr, "usage: nusashell mcp run <conversation|browser> (started by NusaShell for its agents)")
+				fmt.Fprintln(os.Stderr, "usage: nusashell mcp run <server> (started by NusaShell for its agents)")
 				os.Exit(2)
 			}
 			if err := deliverymcp.Relay(context.Background(), os.Stdin, os.Stdout, os.Getenv(deliverymcp.EnvURL), os.Getenv(deliverymcp.EnvToken), args[2]); err != nil {
