@@ -1,11 +1,8 @@
 package valueobject
 
 import (
-	"encoding/json"
 	"slices"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
@@ -80,7 +77,8 @@ type GuardDecision struct {
 	ID           string // the audit record id
 	Verdict      enum.GuardVerdict
 	Reason       string
-	Failed       bool // fail-closed escalate: no model, error, timeout, unparsable
+	Confidence   float64 // the pick's confidence, 0 when the model gave none
+	Failed       bool    // fail-closed escalate: no model, error, timeout, refusal
 	LatencyMS    int64
 	InputTokens  int
 	OutputTokens int
@@ -100,46 +98,10 @@ type GuardRecord struct {
 	Verdict        enum.GuardVerdict    `json:"decision"`
 	Reason         string               `json:"reason"`
 	Failed         bool                 `json:"failed"`
+	Confidence     float64              `json:"confidence"`
 	LatencyMS      int64                `json:"latencyMs"`
 	InputTokens    int                  `json:"inputTokens"`
 	OutputTokens   int                  `json:"outputTokens"`
 	Model          string               `json:"model"`
 	Resolution     enum.GuardResolution `json:"resolution"`
-}
-
-// guardReasonRunes bounds the reason ParseGuardAnswer keeps.
-const guardReasonRunes = 300
-
-// ParseGuardAnswer reads the guard model's answer: one JSON object
-// {"decision":"allow|deny|escalate","reason":"…"}, optionally inside a
-// single ``` / ```json fence and surrounding whitespace. Anything else —
-// prose around it, unknown decision, invalid JSON — is ok=false. The reason
-// is trimmed, folded to one line, and bounded to 300 runes.
-func ParseGuardAnswer(text string) (verdict enum.GuardVerdict, reason string, ok bool) {
-	body := strings.TrimSpace(text)
-	if strings.HasPrefix(body, "```") {
-		// One fence wrapping the whole answer: the trimmed text must end
-		// at the closing fence, and a second fence inside leaves text
-		// the JSON parse below refuses.
-		if len(body) < 6 || !strings.HasSuffix(body, "```") {
-			return "", "", false
-		}
-		body = strings.TrimSpace(strings.TrimPrefix(body[3:len(body)-3], "json"))
-	}
-	var answer struct {
-		Decision string `json:"decision"`
-		Reason   string `json:"reason"`
-	}
-	if err := json.Unmarshal([]byte(body), &answer); err != nil {
-		return "", "", false
-	}
-	v, valid := enum.ParseGuardVerdict(answer.Decision)
-	if !valid {
-		return "", "", false
-	}
-	reason = strings.Join(strings.Fields(answer.Reason), " ")
-	if utf8.RuneCountInString(reason) > guardReasonRunes {
-		reason = strings.TrimSpace(string([]rune(reason)[:guardReasonRunes-1])) + "…"
-	}
-	return v, reason, true
 }

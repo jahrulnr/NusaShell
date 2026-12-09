@@ -111,7 +111,7 @@ func TestServerLogRoute(t *testing.T) {
 		t.Fatalf("warn+ entries = %d, want 2", len(entries))
 	}
 	// Text filter over attrs.
-	code, body = do(t, r, "/api/telemetry/server-log?q=KITCHEN")
+	_, body = do(t, r, "/api/telemetry/server-log?q=KITCHEN")
 	entries, _ = body["entries"].([]any)
 	if len(entries) != 1 || entries[0].(map[string]any)["message"] != "careful now" {
 		t.Fatalf("q entries = %v", entries)
@@ -168,7 +168,7 @@ func TestDiagnosticsRoute(t *testing.T) {
 		t.Fatalf("page2 entries = %d, want 2", len(entries))
 	}
 	// Kind prefix filter.
-	code, body = do(t, r, "/api/telemetry/diagnostics?kind=provider.")
+	_, body = do(t, r, "/api/telemetry/diagnostics?kind=provider.")
 	entries, _ = body["entries"].([]any)
 	if len(entries) != 3 {
 		t.Fatalf("provider. entries = %d, want 3", len(entries))

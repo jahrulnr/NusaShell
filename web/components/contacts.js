@@ -148,7 +148,7 @@ function GuardLog({ contacts = [] }) {
       <span class="text-faint text-xs whitespace-nowrap" title=${d.at}>${new Date(d.at).toLocaleString()}</span>
       <span class="font-medium">${d.contactName || d.contactId || 'Unknown sender'}</span>
       <span class="text-faint">${d.checkpoint}</span>
-      <span class=${cx('text-[11px] px-1.5 py-0.5 rounded border', badge)}>${d.decision}</span>
+      <span class=${cx('text-[11px] px-1.5 py-0.5 rounded border', badge)}>${d.decision}${!d.failed && d.confidence ? ` · ${d.confidence.toFixed(2)}` : ''}</span>
       ${d.failed && d.decision === 'escalate' && html`<span class="text-[11px] text-warn">fail-closed</span>`}
       <span class="flex-1 min-w-40 text-muted">${d.reason || ''}</span>
       <span class="text-faint text-xs whitespace-nowrap">${d.latencyMs} ms · in ${d.inputTokens} · out ${d.outputTokens}</span>

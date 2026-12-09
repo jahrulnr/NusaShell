@@ -201,11 +201,12 @@ func generateStudio(ctx context.Context, d Deps, conv *aggregate.Conversation, d
 			switch a.Modality() {
 			case enum.ModalityImage:
 				images++
-				if images == 1 {
+				switch images {
+				case 1:
 					req.FirstFrame = &m
-				} else if images == 2 {
+				case 2:
 					req.LastFrame = &m
-				} else {
+				default:
 					return nil, apperror.New(400, "a video studio takes at most two image attachments: first frame, then last frame", nil)
 				}
 			case enum.ModalityAudio:

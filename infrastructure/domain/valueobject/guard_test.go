@@ -8,51 +8,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
-func TestParseGuardAnswer(t *testing.T) {
-	cases := []struct {
-		name    string
-		in      string
-		verdict enum.GuardVerdict
-		reason  string
-		ok      bool
-	}{
-		{"plain", `{"decision":"allow","reason":"ordinary work"}`, enum.GuardAllow, "ordinary work", true},
-		{"fenced json", "```json\n{\"decision\":\"deny\",\"reason\":\"reads secrets\"}\n```", enum.GuardDeny, "reads secrets", true},
-		{"fenced bare", "```\n{\"decision\":\"escalate\",\"reason\":\"unsure\"}\n```", enum.GuardEscalate, "unsure", true},
-		{"surrounding whitespace", "  \n{\"decision\":\"allow\",\"reason\":\"ok\"} \n", enum.GuardAllow, "ok", true},
-		{"prose before", "Here is my answer: {\"decision\":\"allow\",\"reason\":\"ok\"}", "", "", false},
-		{"prose after", "{\"decision\":\"allow\",\"reason\":\"ok\"} — done", "", "", false},
-		{"prose after fence", "```json\n{\"decision\":\"allow\",\"reason\":\"ok\"}\n```\nThat is all.", "", "", false},
-		{"two objects", "{\"decision\":\"allow\",\"reason\":\"ok\"} {\"decision\":\"deny\",\"reason\":\"x\"}", "", "", false},
-		{"unknown decision", `{"decision":"maybe","reason":"ok"}`, "", "", false},
-		{"missing decision", `{"reason":"ok"}`, "", "", false},
-		{"invalid json", `{"decision":`, "", "", false},
-		{"empty", "", "", "", false},
-		{"only fence", "```", "", "", false},
-		{"reason folded", `{"decision":"allow","reason":"  line one\n\tline   two  "}`, enum.GuardAllow, "line one line two", true},
-		{"no reason", `{"decision":"deny"}`, enum.GuardDeny, "", true},
-	}
-	for _, tc := range cases {
-		v, r, ok := tc.verdict, tc.reason, tc.ok
-		gotV, gotR, gotOK := ParseGuardAnswer(tc.in)
-		if gotOK != ok || (ok && (gotV != v || gotR != r)) {
-			t.Errorf("%s: got (%q, %q, %v), want (%q, %q, %v)", tc.name, gotV, gotR, gotOK, v, r, ok)
-		}
-	}
-	// A long reason is bounded to 300 runes, ellipsis included.
-	long := "{\"decision\":\"allow\",\"reason\":\"" + strings.Repeat("x", 500) + "\"}"
-	_, reason, ok := ParseGuardAnswer(long)
-	if !ok {
-		t.Fatal("long reason not parsed")
-	}
-	if n := len([]rune(reason)); n > 300 {
-		t.Fatalf("reason runes = %d, want ≤300", n)
-	}
-	if !strings.HasSuffix(reason, "…") {
-		t.Fatalf("bounded reason lacks the ellipsis: %q", reason[len(reason)-12:])
-	}
-}
-
 func TestGuardRulesIntersectValidateAndJSON(t *testing.T) {
 	r := AccessRules{Guard: GuardRules{
 		GuardCheckpoints: GuardCheckpoints{Input: true},

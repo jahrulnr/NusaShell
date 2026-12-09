@@ -177,10 +177,12 @@ label it "Persona kontak".
 
 ### 4. The guard: a decision model at three checkpoints
 
-The guard is a separate model call that answers
-`allow | deny | escalate` with a short reason. It has three checkpoints. Each
-one can be turned on or off. All three are **on by default** for non-owner
-contacts and off for the `owner` policy.
+The guard is a separate model call — a **decision model** on OpenRouter's
+Decisions API (alpha) — that answers one choice question,
+`allow | deny | escalate`, and returns no reason text: the audit reason is
+a mechanical summary of the pick and its confidence. It has three
+checkpoints. Each one can be turned on or off. All three are **on by
+default** for non-owner contacts and off for the `owner` policy.
 
 | Checkpoint | Sees | Runs on |
 |---|---|---|
@@ -202,17 +204,27 @@ The guard sits in a fixed order with other layers:
 - **No redaction.** Redaction is rejected because of its false-positive rate.
   The reply checkpoint allows, denies, or escalates the whole reply.
 - **The guard prompt.** It comes from the policy, and a contact may override it.
-- **The guard model.** It is its own slot in Settings → Models. Fast and cheap
-  is the point: @penguin's estimate is $0.17–0.34 a month, with latency, not
-  money, as the real cost. That is why the tool checkpoint covers only
-  sensitive categories.
-- **Fail closed.** An error, timeout, or unparsable answer counts as
-  `escalate`.
+- **The guard model.** It is its own slot in Settings → Models, which
+  offers only decision models — served through OpenRouter's Decisions
+  API or any host speaking the System One protocol at
+  `{endpoint}/systemone`. A host whose catalog does not type its models
+  is typed by id (`decision`, `decide`, `decider`, `systemone`) or by the
+  owner under Settings → Providers. Fast and cheap is the point:
+  @penguin's estimate is $0.17–0.34 a month, with latency, not money, as
+  the real cost. That is why the tool checkpoint covers only sensitive
+  categories.
+- **Confidence.** The answer carries the model's confidence in its pick.
+  An `allow` below 0.70 — or one the model gave no confidence for —
+  escalates instead; `deny` and `escalate` need no bar.
+- **Fail closed.** An error, timeout, refusal, or a guard slot that does
+  not name a decision model counts as `escalate`; a host that cannot
+  answer the decisions call fails the same way.
 - **Escalation.** `escalate` asks the owner on the owner's own chat or the web
   ("Bos asks to run `…` — allow?"), using the existing approval poll flow. A
   `deny` tells the contact the request was declined, without the reason.
 - **Audit.** Every decision is recorded with contact, checkpoint, decision,
-  reason, latency, and tokens, so the owner can see what the guard does.
+  confidence, the mechanical reason, latency, and tokens, so the owner can
+  see what the guard does.
 
 ### 5. A contact may have its own model
 

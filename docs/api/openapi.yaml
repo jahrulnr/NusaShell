@@ -7338,7 +7338,7 @@ components:
         sensitiveMcp: { type: array, items: { type: string }, description: "MCP servers whose calls the tool checkpoint always judges; `*` marks every server sensitive." }
     GuardRecord:
       type: object
-      required: [id, at, conversationId, channel, contactId, contactName, checkpoint, decision, reason, failed, latencyMs, inputTokens, outputTokens, model, resolution]
+      required: [id, at, conversationId, channel, contactId, contactName, checkpoint, decision, reason, failed, confidence, latencyMs, inputTokens, outputTokens, model, resolution]
       properties:
         id: { type: string }
         at: { type: string, format: date-time }
@@ -7348,8 +7348,9 @@ components:
         contactName: { type: string }
         checkpoint: { $ref: "#/components/schemas/GuardCheckpoint" }
         decision: { $ref: "#/components/schemas/GuardVerdict" }
-        reason: { type: string }
-        failed: { type: boolean, description: "The guard could not judge (no model, error, timeout, unparsable answer) and failed closed to an escalation." }
+        reason: { type: string, description: "A mechanical summary — \"<decision> at <confidence> confidence\" — or why the guard failed; the decision model returns no prose." }
+        failed: { type: boolean, description: "The guard could not judge (no model, error, timeout, or refusal) and failed closed to an escalation." }
+        confidence: { type: number, description: "The decision model's confidence in its pick, 0 when it gave none or the guard failed." }
         latencyMs: { type: integer, format: int64 }
         inputTokens: { type: integer }
         outputTokens: { type: integer }

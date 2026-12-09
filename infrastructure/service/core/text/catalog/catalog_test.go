@@ -352,6 +352,17 @@ func TestTypeFromID(t *testing.T) {
 		"text-moderation-latest":      "",
 		"grok-4-fast-non-reasoning":   "",
 		"gemini-2.5-flash-native-tts": enum.ModelTypeSpeech,
+		"gpt-6-luna-decisions":        enum.ModelTypeDecision,
+		"microsoft-decision-1":        enum.ModelTypeDecision,
+		"pplx-decider-flash-v1.3":     enum.ModelTypeDecision,
+		"solar-decide-flash":          enum.ModelTypeDecision,
+		"heygen-decision-1-turbo":     enum.ModelTypeDecision,
+		"lingdt-decision-fast-1.0":    enum.ModelTypeDecision,
+		"decide":                      enum.ModelTypeDecision,
+		"jev-1.14":                    "",
+		"d1.2":                        "",
+		"decisionmaker-chat":          "",
+		"indecisive-7b":               "",
 	} {
 		if got := typeFromID(id); got != want {
 			t.Errorf("typeFromID(%q) = %q, want %q", id, got, want)

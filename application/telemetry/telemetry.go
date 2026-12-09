@@ -116,7 +116,6 @@ func (a *App) window(rangeName string) (from, to time.Time, bucket, offset time.
 	var span time.Duration
 	switch rangeName {
 	case "", "7d":
-		rangeName = "7d"
 		span = 7 * 24 * time.Hour
 		bucket = 24 * time.Hour
 	case "24h":

@@ -59,11 +59,13 @@ test('the guard role offers provider models only, with no agent and no effort', 
   assert.equal(guard.title, 'Guard');
   assert.ok(!guard.agents, 'guard role must not take an agent');
   assert.ok(!guard.effort, 'guard role must not take an effort');
-  const providers = [{ id: 'or', name: 'OpenRouter', models: [{ id: 'fast', name: 'Fast', modelType: 'text' }] }];
+  const providers = [{ id: 'or', name: 'OpenRouter', models: [
+    { id: 'fast', name: 'Fast', modelType: 'decision' }, { id: 'chat', name: 'Chat', modelType: 'text' }] }];
   const agents = [{ id: 'claude', name: 'Claude' }];
   const options = rolePicker(guard, providers, agents, null);
   const flat = options.flatMap((o) => o.options || [o]);
   assert.ok(flat.some((o) => o.value === 'p:or\nfast'), `provider model not offered: ${JSON.stringify(flat)}`);
+  assert.ok(!flat.some((o) => o.value === 'p:or\nchat'), 'a text model was offered to the guard role');
   assert.ok(!flat.some((o) => String(o.value).startsWith('a:')), 'an agent was offered to the guard role');
   assert.deepEqual(roleLeaves(guard), ['models.guard.provider', 'models.guard.model']);
   assert.deepEqual(rolePatch(guard, { provider: 'or', model: 'fast' }), { 'models.guard.provider': 'or', 'models.guard.model': 'fast' });

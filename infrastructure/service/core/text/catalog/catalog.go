@@ -234,6 +234,7 @@ var idKinds = []struct {
 	{enum.ModelTypeSpeech, regexp.MustCompile(`(^|[-_/.:])tts($|[-_/.:\d])|text-to-speech`)},
 	{enum.ModelTypeImage, regexp.MustCompile(`(^|[-_/.:])(dall-e|gpt-image|imagen|flux|stable-diffusion|sdxl)`)},
 	{enum.ModelTypeVideo, regexp.MustCompile(`(^|[-_/.:])(sora|veo|kling)($|[-_/.:\d])`)},
+	{enum.ModelTypeDecision, regexp.MustCompile(`(^|[-_/.:])(decisions?|decide|decider|systemone)($|[-_/.:\d])`)},
 }
 
 // typeFromID reads a model's kind off its id; a name that matches none is a

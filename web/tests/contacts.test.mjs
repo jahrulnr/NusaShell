@@ -233,18 +233,20 @@ const guardRow = (n, patch = {}) => ({
   id: `guard_${n}`, at: new Date(Date.UTC(2026, 11, 9, 10, 0, n)).toISOString(),
   conversationId: 'c_1', channel: 'telegram', contactId: 'contact_owner', contactName: 'Ana',
   checkpoint: 'input', decision: 'allow', reason: 'ordinary work', failed: false,
-  latencyMs: 12, inputTokens: 100, outputTokens: 5, model: 'or/fast', resolution: '', ...patch,
+  confidence: 0.93, latencyMs: 12, inputTokens: 100, outputTokens: 5, model: 'or/fast', resolution: '', ...patch,
 });
 
 test('the guard log renders rows, the fail-closed mark, and the empty state', async () => {
   guardDecisionsReply = () => ({ decisions: [
-    guardRow(2, { decision: 'escalate', checkpoint: 'reply', failed: true, reason: 'guard call failed' }),
+    guardRow(2, { decision: 'escalate', checkpoint: 'reply', failed: true, reason: 'guard call failed', confidence: 0.5 }),
     guardRow(1),
   ] });
   const host = mount();
   try {
     await settle(() => host.textContent.includes('fail-closed'), 'guard rows never rendered');
     assert.ok(host.textContent.includes('ordinary work'));
+    assert.ok(host.textContent.includes('· 0.93'), 'decision confidence never rendered');
+    assert.ok(!host.textContent.includes('0.50'), 'a failed row showed a confidence');
     assert.ok(host.textContent.includes('or/fast'));
     assert.ok(host.textContent.includes('End of the log.'));
   } finally { render(null, host); }

@@ -294,10 +294,10 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		return c.Models.Utility.Provider, c.Models.Utility.Model
 	})
-	// The guard (ADR-0015 §4) reads its model from live config on every
-	// check, like the utility model above; nothing calls it yet — the
-	// checkpoints land with the turn wiring.
-	eng.guard = appguard.New(repoguard.New(eng.db), eng.conversations.GenerateUsage, func() (string, string) {
+	// The guard (ADR-0015 §4) is a decision model on OpenRouter's
+	// Decisions API; it reads its model from live config on every check,
+	// like the utility model above.
+	eng.guard = appguard.New(repoguard.New(eng.db), eng.providerRepo, eng.decision, eng.calls, func() (string, string) {
 		c, err := liveConfig()
 		if err != nil || !c.Models.Guard.Assigned() {
 			return "", ""

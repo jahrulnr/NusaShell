@@ -24,13 +24,13 @@ func New(db *sql.DB) *Repository { return &Repository{db: db} }
 
 var _ drepo.GuardAudit = (*Repository)(nil)
 
-const columns = `id,at_ms,conversation_id,channel,contact_id,contact_name,checkpoint,decision,reason,failed,latency_ms,input_tokens,output_tokens,model,resolution`
+const columns = `id,at_ms,conversation_id,channel,contact_id,contact_name,checkpoint,decision,reason,failed,confidence,latency_ms,input_tokens,output_tokens,model,resolution`
 
 // Record implements the repository port.
 func (r *Repository) Record(ctx context.Context, rec valueobject.GuardRecord) error {
-	_, err := r.db.ExecContext(ctx, `INSERT INTO guard_decisions(`+columns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := r.db.ExecContext(ctx, `INSERT INTO guard_decisions(`+columns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		rec.ID, rec.At.UnixMilli(), rec.ConversationID, rec.Channel, rec.ContactID, rec.ContactName,
-		string(rec.Checkpoint), string(rec.Verdict), rec.Reason, rec.Failed,
+		string(rec.Checkpoint), string(rec.Verdict), rec.Reason, rec.Failed, rec.Confidence,
 		rec.LatencyMS, rec.InputTokens, rec.OutputTokens, rec.Model, string(rec.Resolution))
 	return err
 }
@@ -53,7 +53,7 @@ func scan(row interface{ Scan(...any) error }) (valueobject.GuardRecord, error) 
 	var checkpoint, verdict, resolution string
 	var failed bool
 	if err := row.Scan(&rec.ID, &at, &rec.ConversationID, &rec.Channel, &rec.ContactID, &rec.ContactName,
-		&checkpoint, &verdict, &rec.Reason, &failed, &rec.LatencyMS, &rec.InputTokens, &rec.OutputTokens,
+		&checkpoint, &verdict, &rec.Reason, &failed, &rec.Confidence, &rec.LatencyMS, &rec.InputTokens, &rec.OutputTokens,
 		&rec.Model, &resolution); err != nil {
 		return valueobject.GuardRecord{}, err
 	}

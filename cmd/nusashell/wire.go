@@ -59,6 +59,7 @@ import (
 	repoupload "github.com/jahrulnr/nusashell/infrastructure/repository/upload"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 	serviceagent "github.com/jahrulnr/nusashell/infrastructure/service/agent"
+	coredecision "github.com/jahrulnr/nusashell/infrastructure/service/core/decision"
 	coreembedding "github.com/jahrulnr/nusashell/infrastructure/service/core/embedding"
 	coreimage "github.com/jahrulnr/nusashell/infrastructure/service/core/image"
 	coremedia "github.com/jahrulnr/nusashell/infrastructure/service/core/media"
@@ -104,6 +105,10 @@ type engine struct {
 	contacts      *appcontact.App
 	// guard is the ADR-0015 §4 use case; part 2 hands it to the jobs.
 	guard *appguard.App
+	// decision is the guard's decision-model adapter; calls is the
+	// model-call ledger its telemetry rows land in.
+	decision dservice.DecisionModelService
+	calls    drepo.ModelCalls
 	// telemetry is the model-call ledger's read side; serve starts its
 	// retention loop.
 	telemetry *apptelemetry.App
@@ -421,6 +426,9 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		HeaderTimeout: time.Duration(cfg.Service.HeaderTimeout),
 		IdleTimeout:   time.Duration(cfg.Service.IdleTimeout),
 	})
+	// The guard's decision model shares the media client's transport —
+	// OpenRouter's Decisions API is a media-style endpoint, not a chat one.
+	decision := coredecision.New(mediaClient)
 	mediaModels := appmedia.New(providers, func() (appmedia.Roles, error) {
 		live := cfg
 		if err := live.Load(repoconfig.NewLocal(), configPath); err != nil {
@@ -613,6 +621,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	return &engine{
 		conversations: conversations,
 		contacts:      contacts,
+		decision:      decision,
+		calls:         calls,
 		telemetry: apptelemetry.New(apptelemetry.Options{
 			Calls: calls, Convs: convs, Logs: logger, Ring: serverLogRing,
 			StorageDir: dir, Version: version,

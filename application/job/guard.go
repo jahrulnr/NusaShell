@@ -293,7 +293,7 @@ func (d Deps) guardDecide(ctx context.Context, scope *guardScope, q valueobject.
 	case enum.GuardDeny:
 		return false, "", nil
 	}
-	req := valueobject.ApprovalRequest{}
+	var req valueobject.ApprovalRequest
 	if supplied != nil {
 		req = *supplied
 	} else {

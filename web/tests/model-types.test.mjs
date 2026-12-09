@@ -1,4 +1,4 @@
-// BL-7: the three catalog types no role consumes yet are annotated in the
+// BL-7: the catalog types no role consumes yet are annotated in the
 // Providers type select instead of silently dead-ending the model. The note
 // is honest annotation, not a gate — the value still saves verbatim — and
 // the chat/role pickers keep filtering on modelType exactly as before.
@@ -9,9 +9,9 @@ import { MODEL_TYPES, UNUSED_MODEL_TYPES } from '../lib/providers.js';
 import { ROLES, rolePicker } from '../components/models.js';
 
 const NOTE = 'not used by a role yet';
-const UNUSED = ['audio', 'decision', 'realtime'];
+const UNUSED = ['audio', 'realtime'];
 
-test('the three role-less types carry the note', () => {
+test('the role-less types carry the note', () => {
   for (const v of UNUSED) {
     const o = MODEL_TYPES.find((x) => x.value === v);
     assert.ok(o, `${v} is still offered`);
@@ -20,7 +20,7 @@ test('the three role-less types carry the note', () => {
   }
 });
 
-test('the other eight types carry no note', () => {
+test('the role-consumed types carry no note', () => {
   const kept = MODEL_TYPES.filter((o) => !UNUSED_MODEL_TYPES.has(o.value));
   assert.equal(kept.length, MODEL_TYPES.length - UNUSED.length);
   for (const o of kept) assert.doesNotMatch(o.text, new RegExp(NOTE), `${o.value || 'undeclared'} stays plain`);

@@ -226,7 +226,7 @@ func TestMigration0034AppliesOn0033(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db2, err := store.Open(context.Background(), path, migration.Files)
+	db2, err := store.Open(context.Background(), path, fsUpTo(t, 34))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestMigration0034AppliesOn0033(t *testing.T) {
 		"input", "cache_read", "cache_write", "output", "cost_usd", "duration_ms",
 		"ttft_ms", "request_bytes", "messages", "tools", "tool_schema_bytes",
 	}
-	cols := columnNames(t, migration.Files, path, "model_calls")
+	cols := columnNames(t, fsUpTo(t, 34), path, "model_calls")
 	if len(cols) != len(want) {
 		t.Fatalf("model_calls columns = %v, want %v", cols, want)
 	}
@@ -259,5 +259,43 @@ func TestMigration0034AppliesOn0033(t *testing.T) {
 	}
 	if _, err := db2.ExecContext(context.Background(), `INSERT INTO model_calls(at_ms,runtime,runtime_id,purpose) VALUES(1,'harness','x','bogus')`); err == nil {
 		t.Fatal("purpose CHECK accepted 'bogus'")
+	}
+}
+
+// Migration 0035 applies on a database at 0034: guard_decisions gains
+// the decision's confidence column, at version 35, and rows written
+// before it read 0.
+func TestMigration0035AppliesOn0034(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(context.Background(), path, fsUpTo(t, 34))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT INTO guard_decisions(id,at_ms,conversation_id,channel,contact_id,contact_name,checkpoint,decision,reason,failed,latency_ms,input_tokens,output_tokens,model,resolution) VALUES('g1',1,'c1','telegram','ct1','Ana','input','allow','ok',0,5,1,1,'m','')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var conf float64
+	if err := db2.QueryRowContext(ctx, `SELECT confidence FROM guard_decisions WHERE id='g1'`).Scan(&conf); err != nil {
+		t.Fatal(err)
+	}
+	if conf != 0 {
+		t.Fatalf("pre-existing row confidence = %v, want 0", conf)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 35 {
+		t.Fatalf("user_version = %d, want 35", version)
 	}
 }

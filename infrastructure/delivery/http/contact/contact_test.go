@@ -14,7 +14,10 @@ import (
 
 	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	appguard "github.com/jahrulnr/nusashell/application/guard"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repocontact "github.com/jahrulnr/nusashell/infrastructure/repository/contact"
 	repoguard "github.com/jahrulnr/nusashell/infrastructure/repository/guard"
@@ -257,6 +260,30 @@ func TestContactBriefAndModelRoutes(t *testing.T) {
 	}
 }
 
+// guardProviders serves one OpenRouter provider whose catalog holds the
+// decision model the guard slot names.
+type guardProviders struct {
+	drepo.Provider
+}
+
+func (guardProviders) Load(context.Context, string) (*aggregate.Provider, error) {
+	p, err := aggregate.NewProvider("or", "", "https://openrouter.ai/api/v1", enum.StyleResponses)
+	if err != nil {
+		return nil, err
+	}
+	m, _ := entity.NewModel("fast")
+	m.SetModelType(enum.ModelTypeDecision)
+	p.SetModels([]entity.Model{m})
+	return &p, nil
+}
+
+// guardDecide answers every guard question with escalate.
+type guardDecide struct{}
+
+func (guardDecide) Choose(context.Context, *aggregate.Provider, entity.Model, valueobject.ChoiceQuestion) (valueobject.ChoiceAnswer, error) {
+	return valueobject.ChoiceAnswer{Choice: "escalate"}, nil
+}
+
 func TestGuardDecisionsRoute(t *testing.T) {
 	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
 	if err != nil {
@@ -267,9 +294,7 @@ func TestGuardDecisionsRoute(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	Register(r.Group("/api"), appcontact.New(repo, repo, nil))
-	guard := appguard.New(repoguard.New(db), func(context.Context, string, string, string, string, string) (string, valueobject.Usage, error) {
-		return `{"decision":"escalate","reason":"unsure"}`, valueobject.Usage{}, nil
-	}, func() (string, string) { return "or", "fast" }, nil)
+	guard := appguard.New(repoguard.New(db), guardProviders{}, guardDecide{}, nil, func() (string, string) { return "or", "fast" }, nil)
 	RegisterGuard(r.Group("/api"), guard)
 
 	d := guard.Check(t.Context(), valueobject.GuardQuery{
