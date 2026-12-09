@@ -318,22 +318,6 @@ func (a *App) Suggestions(ctx context.Context) ([]Suggestion, error) {
 	return out, nil
 }
 
-// OwnerIdentities answers the owner contact's channel identities —
-// where guard escalations reach the owner. No owner contact, no
-// identities.
-func (a *App) OwnerIdentities(ctx context.Context) ([]valueobject.ContactIdentity, error) {
-	cs, err := a.contacts.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, c := range cs {
-		if c.Owner() {
-			return c.Identities(), nil
-		}
-	}
-	return []valueobject.ContactIdentity{}, nil
-}
-
 // Groups answers every contact group.
 func (a *App) Groups(ctx context.Context) ([]GroupView, error) {
 	gs, err := a.access.Groups(ctx)
@@ -401,6 +385,20 @@ func (a *App) SetUnknownRule(ctx context.Context, channel, rule string) error {
 		return apperror.New(400, "unknown sender rule", nil)
 	}
 	return a.access.SetUnknownRule(ctx, channel, r)
+}
+
+// Intake answers a channel's mid-turn rule (ADR-0015 §7).
+func (a *App) Intake(ctx context.Context, channel string) (enum.ChannelIntake, error) {
+	return a.access.Intake(ctx, channel)
+}
+
+// SetIntake changes a channel's mid-turn rule: queue or steer.
+func (a *App) SetIntake(ctx context.Context, channel, raw string) error {
+	in, ok := enum.ParseChannelIntake(raw)
+	if !ok {
+		return apperror.New(400, "intake must be queue or steer", nil)
+	}
+	return a.access.SetIntake(ctx, channel, in)
 }
 
 // Requests answers senders recently turned away.

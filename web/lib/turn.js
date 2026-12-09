@@ -664,19 +664,37 @@ export function joinText(items) {
   return out;
 }
 
+// withheldReplies names the assistant messages the guard withheld: each
+// reply-checkpoint record points at the line that never reached the
+// contact. The transcript marks that bubble from this set — the server's
+// record, never a guess from prose or message order.
+export function withheldReplies(messages) {
+  const ids = new Set();
+  for (const m of messages || []) {
+    const g = m?.guard;
+    if (g && g.checkpoint === 'reply' && g.messageId) ids.add(g.messageId);
+  }
+  return ids;
+}
+
 // historyItems flattens persisted messages into transcript items:
-// { kind: 'user', msg } | { kind: 'note', msg } | segment-like items.
+// { kind: 'user', msg } | { kind: 'note', msg } | { kind: 'guard', guard }
+// | segment-like items. A guarded line and a withheld reply are drawn from
+// the server's records, never inferred from prose or position.
 export function historyItems(messages, cwd = '') {
   const out = [];
+  const withheld = withheldReplies(messages);
   for (const m of messages) {
     if (m.role === 'user') {
       out.push({
         // A compaction checkpoint is a boundary in the history, not the
         // owner's word — its own row, so it never renders as a message.
-        // A fallback notice is a typed record, not a note: it gets its own
-        // calm row and is never read from the message text.
-        id: m.id, kind: m.bindingFallback ? 'fallback' : isPrompt(m) ? 'user' : m.userType === 'compaction' ? 'compaction' : m.userType === 'event' && m.event ? 'event' : 'note', msg: m,
+        // A fallback notice and a guard denial are typed records, not
+        // notes: each gets its own calm row and is never read from the
+        // message text.
+        id: m.id, kind: m.guard ? 'guard' : m.bindingFallback ? 'fallback' : isPrompt(m) ? 'user' : m.userType === 'compaction' ? 'compaction' : m.userType === 'event' && m.event ? 'event' : 'note', msg: m,
         fallback: m.bindingFallback,
+        guard: m.guard,
         // The join key to the live bubble, and the server's own word on
         // whether this line arrived as mid-turn steering. Every durable
         // acceptance carries an inputId, so the id alone says nothing.
@@ -707,7 +725,7 @@ export function historyItems(messages, cwd = '') {
         // msg instead).
         out.push(m.heartbeat
           ? { id, kind: 'text', text: part.text, heartbeat: m.heartbeat, source: m.id }
-          : { id, kind: 'text', text: part.text, source: m.id });
+          : { id, kind: 'text', text: part.text, source: m.id, ...(withheld.has(m.id) ? { withheld: true } : {}) });
       }
       else if (part.kind === 'reasoning' && part.text) out.push({ id, kind: 'reasoning', text: part.text, done: true });
       else if (part.kind === 'plan') {
@@ -790,7 +808,7 @@ export function ghostCountText(n) {
     : `${n} agent events with no recorded detail`;
 }
 
-const TURN_EDGE = new Set(['user', 'note', 'compaction', 'event']);
+const TURN_EDGE = new Set(['user', 'note', 'compaction', 'event', 'guard']);
 
 // foldGhosts replaces the empty failed tool rows of one turn with a single
 // quiet line, placed after the last tool row that remains. A turn with none

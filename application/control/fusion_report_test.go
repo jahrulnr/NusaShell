@@ -1,6 +1,7 @@
 package appcontrol
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +9,37 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
+
+func TestSidekickWaitReleasesAfterTerminalFailure(t *testing.T) {
+	app, _, turns, _ := setupFusionRooms(t, &fakeSteers{})
+	gate := make(chan struct{})
+	turns.mu.Lock()
+	turns.gate = gate
+	turns.endErr = errors.New("provider unavailable")
+	turns.mu.Unlock()
+	wait := false
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "recover", Wait: &wait}); err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	done := make(chan map[string]any, 1)
+	go func() {
+		out, err := app.SidekickWait(t.Context(), "c_self")
+		if err != nil {
+			t.Errorf("sidekick_wait: %v", err)
+		}
+		done <- out
+	}()
+	close(gate)
+	select {
+	case out := <-done:
+		if out["status"] != "failed" {
+			t.Fatalf("terminal failure release = %v", out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("sidekick_wait did not release after terminal failure")
+	}
+}
 
 // sidekickRoom is the id of the sidekick room the lead's first handoff opened.
 func sidekickRoom(t *testing.T, rooms *fakeRooms) string {

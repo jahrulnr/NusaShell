@@ -478,8 +478,9 @@ The config file holds tunables — never credentials — under these sections:
 | `conversation.compact_budget_pct` | int | `80` | percent of the model's input budget that triggers compaction |
 | `conversation.compact_keep_tail` | int | `4` | messages kept live across a compaction |
 | `conversation.prompt_cache_ttl` | `""`/`"5m"`/`"1h"` | `""` | turns on chat-completions `prompt_cache_options` when the model's catalog (or a manual `promptCacheTtl` on the provider model) declares that token. Empty is off. Applies to the next submitted job; no restart. See [Prompt cache](api/contract.md#prompt-cache) |
-| `service.header_timeout` | duration | `"2m0s"` | deadline for the provider's first response byte |
-| `service.idle_timeout` | duration | `"90s"` | per-chunk deadline on a streaming body |
+| `service.connect_timeout` | duration | `"15s"` | deadline for DNS lookup and TCP connection; the same bound applies to the TLS handshake; read at startup, so changes require a restart |
+| `service.header_timeout` | duration | `"2m0s"` | deadline for the provider's response headers; read at startup, so changes require a restart |
+| `service.idle_timeout` | duration | `"90s"` | per-progress deadline on streaming and unary response bodies; read at startup, so changes require a restart |
 | `agents.idle_timeout` | duration | `"5m0s"` | how long an agent's process may run no turn before the server stops it (at least `1m`); the next message starts it again. Read every minute, so a change needs no restart. An agent set `--auto-start` is never stopped |
 | `storage.dir` | string | `"./data"` | the data directory above |
 | `log.max_lines` | int | `2000` | rotate `active.jsonl` past this many records |

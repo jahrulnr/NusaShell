@@ -23,3 +23,26 @@ func ParseUnknownSenderRule(v string) (UnknownSenderRule, bool) {
 	}
 	return "", false
 }
+
+// ChannelIntake is what a channel does with a message that arrives while its
+// room's turn runs (ADR-0015 §7).
+type ChannelIntake string
+
+const (
+	// ChannelIntakeQueue makes every message its own durable input, run in order.
+	ChannelIntakeQueue ChannelIntake = "queue"
+	// ChannelIntakeSteer lets an eligible plain-text message fold into the running turn.
+	ChannelIntakeSteer ChannelIntake = "steer"
+)
+
+// String returns the stored intake value.
+func (i ChannelIntake) String() string { return string(i) }
+
+// ParseChannelIntake validates a stored or input intake mode.
+func ParseChannelIntake(v string) (ChannelIntake, bool) {
+	switch i := ChannelIntake(v); i {
+	case ChannelIntakeQueue, ChannelIntakeSteer:
+		return i, true
+	}
+	return "", false
+}

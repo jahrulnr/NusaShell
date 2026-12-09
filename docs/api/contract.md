@@ -290,10 +290,10 @@ Full schemas, typed errors, and examples live in
 | `POST /api/contacts/{id}/merge` | `{from}` — moves `from`'s identities into this contact and deletes `from`; this contact keeps its name, notes, and policy. Merging the owner's contact away, or a contact into itself, is `400`. |
 | `GET /api/contact-suggestions` | `{ "items": [{ contacts: [Contact], reason: "same_name" }] }` — contacts that may be one person. Nothing is merged on its own. |
 | `GET /api/contact-groups` · `PUT /api/contact-groups` · `DELETE /api/contact-groups?channel=&chatId=` | Groups the assistant may answer in — `{ channel, chatId, name, ceiling, memberDefault, createdAt }`. `PUT` creates or updates by `channel` + `chatId`; `ceiling` is `owner`, `trusted`, or `guest` (`blocked` is `400`: use `memberDefault: "refuse"`); `memberDefault` is `refuse`, `ask`, or `guest`. |
-| `GET /api/contact-rules/{channel}` · `PUT /api/contact-rules/{channel}` | `{ channel, unknownSender }` — what a direct chat from someone who is not a contact gets: `refuse` (the default), `ask`, or `guest`. |
+| `GET /api/contact-rules/{channel}` · `PUT /api/contact-rules/{channel}` | `{ channel, unknownSender, intake }`. `unknownSender` is what a direct chat from someone who is not a contact gets: `refuse` (the default), `ask`, or `guest`. `intake` is what a message that arrives while the room's turn runs does (ADR-0015 §7): `queue` (the default) makes every message its own durable input run in order; `steer` lets an eligible plain-text message (no files, no references) fold into the running turn at its next safe point. The PUT body carries `unknownSender`, `intake`, or both — each present field is applied on its own and at least one is required (`400` when neither, or when a value is unknown) — and answers the full stored `{ channel, unknownSender, intake }`. A `steer` fold is the running turn's call, not the transport's: the sender's own access must cover the turn's, the sender must carry no daily quota, the turn must not be input-denied, and the sender's input checkpoint (when on) must allow the text; anything refused waits in the queue as its own input, exactly once. |
 | `GET /api/contact-requests` · `DELETE /api/contact-requests?channel=&externalId=` | Senders recently turned away, newest first (the newest 200 are kept) — `{ "items": [{ channel, externalId, chatId, name, group, firstAt, lastAt, count }] }`; `chatId` names the group for a group message. `DELETE` forgets every request of that identity. |
 | `GET /api/telemetry/usage?range=&runtime=&runtimeId=&model=&purpose=&conversation=` | Model-call usage over `range` (`24h`/`7d`/`30d`/`90d`, default `7d`; anything else `400`) — `{ range, from, to, bucket ("hour" for 24h, else "day"), zone, buckets[] (every bucket start the window touches, local-zone times), totals: T, previous: T (the equal window before), series: [{ at, runtime, runtimeId, model, …T }], models: [{ runtime, runtimeId, model, …T }] (by total tokens), purposes: [{ purpose, …T }] (by requests), threads: [{ conversationId, title, deleted, …T }] (top 10) }`. `T` is `{ requests, failed, input, cacheRead, cacheWrite, output, costUsd (null when nothing in the set was priced), pricedRequests, avgDurationMs, avgTtftMs }`; `input` is uncached. A room that no longer exists reads `deleted: true`, `title: ""`. |
-| `GET /api/telemetry/calls?range=&before=&limit=&runtime=&runtimeId=&model=&purpose=&conversation=&status=` | Recorded model calls in `range`, newest first — `{ calls: [{ id, at, conversationId, title, deleted, runtime, runtimeId, model, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, costUsd, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes }], next }`. `limit` defaults to 50, at most 200; `before` is a call id cursor (older rows); `next` is the last row's id on a full page, else `null`. `status=ok|error` filters failures. Bad `range`/`runtime`/`purpose`/`status`/`before`/`limit` are `400`. |
+| `GET /api/telemetry/calls?range=&before=&limit=&runtime=&runtimeId=&model=&purpose=&conversation=&status=` | Recorded model calls in `range`, newest first — `{ calls: [{ id, at, conversationId, title, deleted, runtime, runtimeId, model, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, costUsd, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes }], next }`. `at` is the attempt start. For `runtime: harness`, `durationMs` is one provider HTTP request; for `runtime: agent`, it is the full ACP turn and includes local tools and waits such as `sidekick_wait`. `ttftMs` is the first provider stream payload time for harness streams; unary and ACP rows have no TTFT sample. `limit` defaults to 50, at most 200; `before` is a call id cursor (older rows); `next` is the last row's id on a full page, else `null`. `status=ok|error` filters failures. Bad `range`/`runtime`/`purpose`/`status`/`before`/`limit` are `400`. |
 | `GET /api/telemetry/server-log?level=&q=&before=&limit=` | The server's own slog records, newest first, from a 5000-entry in-memory ring (attr values redacted at capture) — `{ entries: [{ seq, at, level ("DEBUG"|"INFO"|"WARN"|"ERROR"), message, attrs: [{ key, value }] }], next, startedAt, capacity, counts: { debug, info, warn, error } }`. `level` (`debug`/`info`/`warn`/`error`, default `debug`) is a minimum; `q` is a case-insensitive substring over message and attrs; `before` is a seq cursor; `limit` defaults to 100, at most 500; `next` is the last entry's seq on a full page, else `null`. Counts are since process start and never decrement on ring overwrite. Times are RFC3339Nano. Bad params are `400`. |
 | `GET /api/telemetry/diagnostics?kind=&q=&before=&limit=` | Diagnostic-log records (`<storage>/logs`, live file then sealed gzip archives), newest first — `{ entries: [{ at, kind, data }], next, kinds: [{ kind, count }] }`. `kind` matches exactly or as a prefix ending in `.` (e.g. `provider.`); `q` is a case-insensitive substring of the raw line; `before` is an RFC3339Nano cursor (strictly older); `limit` defaults to 100, at most 500; `next` is the last entry's timestamp on a full page, else `null`. `kinds` (every retained kind, count descending) rides only the first page (no `before`) and is `[]` after. `data` is the stored, scrubbed payload. Bad params are `400`. |
 | `GET /api/telemetry/system` | Process + storage snapshot — `{ version, goVersion, os, arch, pid, startedAt, uptimeSec, goroutines, heapAlloc, heapInuse, sys, numGc, lastGc (null before the first GC), pauseTotalMs, storageDir, storageTotal, storage: [{ name, bytes, files }] (bytes descending), measuredAt }`. Storage groups top-level entries by directory name, with `nusashell.db*`→`database`, `whatsapp.db*`→`whatsapp`, `secrets.*`→`secrets`, and any other top-level file→`other`; symlinks are not followed. The storage walk is cached for 60 s; runtime stats are fresh. |
@@ -855,6 +855,43 @@ contact by one half, the other half is added to that contact; LID digits
 are never compared with phone numbers. The linked WhatsApp account's own
 messages arrive as `IsFromMe` and are dropped before admission, so the
 owner writes from another number than the one paired with NusaShell.
+
+**Guard line** (transcript). A guard denial is a control-plane record, never
+the owner's words and never a channel message. It persists as one user-role
+line with `userType: "system"` and a `guard` record
+`{decisionId?, checkpoint, verdict, reason, confidence?, withheld, messageId?}`
+(ADR-0015 §4):
+
+- `checkpoint` — `input` when the contact's message was declined, `reply` when
+  the assistant's reply was withheld;
+- `verdict` — always `deny` (the guard is binary);
+- `reason` — the mechanical reason the audit row records;
+- `confidence` — the model's confidence in the deny, omitted when it gave none;
+- `withheld` — true: the judged action did not go through;
+- `messageId` — the message judged: the contact's input line, or the withheld
+  reply. A client marks that reply "not delivered" from this record, never by
+  guessing from prose or message order;
+- `decisionId` — the audit row, omitted when the guard was unavailable.
+
+`content` is the feedback a model reads (a tagged record, not a sentence for a
+person); clients render the line from the record, never by parsing text. The
+line never reaches a contact's chat. No new WebSocket frame: it rides
+ordinary history / live message delivery, and a reload keeps it. A withheld
+reply stays in the room's history beside its record — it is never delivered,
+files included; the channel sends a fixed refusal instead.
+
+**Guard audit.** `GET /api/guard-decisions` lists the decision rows newest
+first — the operational record behind Telemetry → Guard, not contact
+configuration. `range` is the page's shared window (`24h`, `7d`, `30d`,
+`90d`; default `7d`, anything else `400`) and selects on the row's time.
+`contact` narrows to one contact, `checkpoint` to `input`/`tool`/`reply`, and
+`verdict` to `allow`/`deny`; an unknown `checkpoint` or `verdict` is `400`.
+`before` is the RFC3339 stamp of the last row already shown (paging older),
+and `limit` defaults to 100, capped at 500. A row is
+`{id, at, conversationId, channel, contactId, contactName, checkpoint,
+decision, reason, failed, confidence, latencyMs, inputTokens, outputTokens,
+model}` — `decision` is the binary verdict, `failed` marks a fail-closed
+deny, and there is no resolution field: nothing settles a verdict later.
 
 **Owner marker boundary.** The fact that a message's sender resolved to the
 owner's contact rides the stored line as its `chat` record (`chat.owner`),

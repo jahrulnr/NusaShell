@@ -305,7 +305,6 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		return c.Models.Guard.Provider, c.Models.Guard.Model
 	}, slog.Default())
 	eng.conversations.UseGuard(eng.guard)
-	eng.conversations.UseGuardOwner(chats)
 	// After a compaction the utility model reads what the owner said in
 	// the sealed part and suggests memories for Settings → Memory. It runs
 	// beside the turn and never fails it.

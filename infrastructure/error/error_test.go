@@ -1,6 +1,7 @@
 package apperror
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -11,6 +12,21 @@ func TestAsUnwrapsAppError(t *testing.T) {
 	got := As(err)
 	if got.StatusCode() != StatusNotFound || got.Error() != "provider not found" {
 		t.Fatalf("As = %d %q", got.StatusCode(), got.Error())
+	}
+}
+
+func TestTelemetryKindDistinguishesUpstream408FromCancellation(t *testing.T) {
+	upstream := FromStatus(408, "provider timed out", errors.New("upstream read deadline"))
+	if got := TelemetryKind(upstream); got != "upstream_timeout" {
+		t.Fatalf("upstream 408 kind = %q, want upstream_timeout", got)
+	}
+	canceled := New(408, "request canceled", context.Canceled)
+	if got := TelemetryKind(canceled); got != "request_canceled" {
+		t.Fatalf("caller cancellation kind = %q, want request_canceled", got)
+	}
+	shutdown := NewCoded(408, "server_shutdown", "server shutting down", errors.New("nusashell restarted"))
+	if got := TelemetryKind(shutdown); got != "server_shutdown" {
+		t.Fatalf("server shutdown kind = %q, want server_shutdown", got)
 	}
 }
 

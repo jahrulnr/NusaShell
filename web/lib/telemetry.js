@@ -8,6 +8,7 @@ import { api } from './api.js';
 export const TABS = [
   { id: 'overview', label: 'Overview', icon: 'pulse' },
   { id: 'requests', label: 'Requests', icon: 'queue' },
+  { id: 'guard', label: 'Guard', icon: 'shield' },
   { id: 'server-log', label: 'Server log', icon: 'terminal' },
   { id: 'diagnostics', label: 'Diagnostics', icon: 'bug' },
   { id: 'activity', label: 'Cross-thread', icon: 'link' },
@@ -29,7 +30,8 @@ export const RUNTIME_LABELS = { harness: 'Provider', agent: 'Agent' };
 
 // filters is the one filter state every telemetry tab shares. runtimeId
 // and model travel with runtime (a model pick sets all three); status
-// and conversation only narrow the requests listing.
+// and conversation only narrow the requests listing, and the guard*
+// keys only the guard listing.
 export const filters = {
   range: '7d',
   runtime: '',
@@ -39,6 +41,9 @@ export const filters = {
   status: '',
   conversation: '',
   conversationTitle: '',
+  guardContact: '',
+  guardCheckpoint: '',
+  guardVerdict: '',
 };
 
 export function setFilters(patch) {
@@ -67,6 +72,18 @@ export function usageParams(f = filters) {
   };
 }
 
+// guardParams maps the guard tab's filters: the page's shared range plus
+// its own contact, checkpoint, and verdict narrowing.
+export function guardParams(f = filters, extra = {}) {
+  return {
+    range: f.range || undefined,
+    contact: f.guardContact || undefined,
+    checkpoint: f.guardCheckpoint || undefined,
+    verdict: f.guardVerdict || undefined,
+    ...extra,
+  };
+}
+
 export function callsParams(f = filters, extra = {}) {
   return {
     ...usageParams(f),
@@ -79,6 +96,7 @@ export function callsParams(f = filters, extra = {}) {
 // query strings themselves.
 export const loadUsage = (f = filters) => api.telemetryUsage(usageParams(f));
 export const loadCalls = (extra = {}, f = filters) => api.telemetryCalls(callsParams(f, extra));
+export const loadGuard = (extra = {}, f = filters) => api.guardDecisions(guardParams(f, extra));
 export const loadServerLog = (params) => api.telemetryServerLog(params);
 export const loadDiagnostics = (params) => api.telemetryDiagnostics(params);
 export const loadSystem = () => api.telemetrySystem();

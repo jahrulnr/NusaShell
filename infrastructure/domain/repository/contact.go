@@ -42,6 +42,13 @@ type ContactAccess interface {
 	ClaimTurn(ctx context.Context, actor, day string, limit int) (bool, error)
 	UnknownRule(ctx context.Context, channel string) (enum.UnknownSenderRule, error)
 	SetUnknownRule(ctx context.Context, channel string, rule enum.UnknownSenderRule) error
+	// Intake answers a channel's mid-turn rule (ADR-0015 §7); a channel
+	// with no row, or a stored value that no longer parses, is queue.
+	Intake(ctx context.Context, channel string) (enum.ChannelIntake, error)
+	// SetIntake stores a channel's mid-turn rule, creating the row with the
+	// default unknown-sender rule when it has none; an existing row keeps
+	// its unknown_sender.
+	SetIntake(ctx context.Context, channel string, intake enum.ChannelIntake) error
 	// RecordRequest upserts by (channel, externalId, chatId): count+1,
 	// last_at, name refreshed when non-empty; keeps the newest 200 rows overall.
 	RecordRequest(ctx context.Context, r valueobject.ContactRequest) error

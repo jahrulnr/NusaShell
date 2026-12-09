@@ -109,27 +109,33 @@ func New(opts Options) *App {
 	}
 }
 
+// RangeWindow resolves the telemetry pages' shared range name — the same
+// `range` parameter every tab sends — into the window it means: its span
+// and the series bucket width. Anything else is a 400. The guard audit
+// listing reads the same page range through this function, so a tab never
+// invents a second range format.
+func RangeWindow(rangeName string) (span, bucket time.Duration, err error) {
+	switch rangeName {
+	case "", "7d":
+		return 7 * 24 * time.Hour, 24 * time.Hour, nil
+	case "24h":
+		return 24 * time.Hour, time.Hour, nil
+	case "30d":
+		return 30 * 24 * time.Hour, 24 * time.Hour, nil
+	case "90d":
+		return 90 * 24 * time.Hour, 24 * time.Hour, nil
+	}
+	return 0, 0, apperror.New(400, "range must be 24h, 7d, 30d or 90d", nil)
+}
+
 // window resolves a range name to [from, to), its bucket width, and the
 // zone offset at to (so day buckets start at local midnight).
 func (a *App) window(rangeName string) (from, to time.Time, bucket, offset time.Duration, err error) {
-	to = a.now().In(a.zone)
-	var span time.Duration
-	switch rangeName {
-	case "", "7d":
-		span = 7 * 24 * time.Hour
-		bucket = 24 * time.Hour
-	case "24h":
-		span = 24 * time.Hour
-		bucket = time.Hour
-	case "30d":
-		span = 30 * 24 * time.Hour
-		bucket = 24 * time.Hour
-	case "90d":
-		span = 90 * 24 * time.Hour
-		bucket = 24 * time.Hour
-	default:
-		return time.Time{}, time.Time{}, 0, 0, apperror.New(400, "range must be 24h, 7d, 30d or 90d", nil)
+	span, bucket, err := RangeWindow(rangeName)
+	if err != nil {
+		return time.Time{}, time.Time{}, 0, 0, err
 	}
+	to = a.now().In(a.zone)
 	from = to.Add(-span)
 	_, offsetSec := to.Zone()
 	offset = time.Duration(offsetSec) * time.Second

@@ -15,8 +15,8 @@ import { paneProjectId } from './sidepane.js';
 import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, workingBlind, isBossRoom, applyRoomInfo } from '../lib/chat.js';
 import { BossIntro } from './boss.js';
 import { emit, state, toast, useStore } from '../lib/store.js';
-import { openPreview } from './preview.js';
-import { api, errorText, fileURL } from '../lib/api.js';
+import { openPreview, openFileLink } from './preview.js';
+import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, Marker } from './ui.js';
 import { fallbackNoticeText } from '../lib/binding.js';
@@ -61,7 +61,7 @@ function estimateRowHeight(it) {
   switch (it.kind) {
     case 'text': return clamp(56 + text.length / 2, 48, 6000);
     case 'user': case 'steer': return clamp(40 + text.length / 5 + media * 112, 40, 1800);
-    case 'event': case 'note': return clamp(64 + text.length / 4, 56, 2400);
+    case 'event': case 'note': case 'guard': return clamp(64 + text.length / 4, 56, 2400);
     case 'activity': return 48;
     case 'heartbeats': return 40;
     case 'heartbeatCut': return 96;
@@ -138,20 +138,6 @@ function HarnessResolution({ res }) {
   </details>`;
 }
 
-// openLinkedFile previews a file a reply links, resolved in the thread's
-// folder. A modified click keeps the browser's own handling.
-function openLinkedFile(ev) {
-  const a = ev.target.closest?.('a[data-file]');
-  if (!a || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return false;
-  ev.preventDefault();
-  const path = a.dataset.file;
-  const line = Number(/:(\d+)(?::\d+)?$/.exec(path)?.[1] || 0);
-  const id = state.route.view === 'chat' ? state.route.id : '';
-  const name = path.replace(/:\d+(?::\d+)?$/, '').split('/').pop();
-  openPreview(id ? fileURL(id, path) : a.href, name, line);
-  return true;
-}
-
 // openThreadLink follows a link to another thread (/#/c/…, as a side
 // chat's draft writes it) inside the app instead of a new tab.
 function openThreadLink(ev) {
@@ -181,7 +167,7 @@ function openTicketLink(ev, room) {
   emit();
   return true;
 }
-const onMarkdownClick = (e, room) => { if (!openEmbed(e) && !openThreadLink(e) && !openTicketLink(e, room) && !openLinkedFile(e)) handleCopyClick(e); };
+const onMarkdownClick = (e, room) => { if (!openEmbed(e) && !openThreadLink(e) && !openTicketLink(e, room) && !openFileLink(e)) handleCopyClick(e); };
 
 // quote marks a reply's prose as text the selection bar may quote. room
 // is the thread whose workspace the message's local paths resolve in.
@@ -566,6 +552,30 @@ function Activity({ room, item, live, cwd }) {
   </div>`;
 }
 
+// GuardLine is one guard denial from the server's record (ADR-0015 §4):
+// the checkpoint says what was stopped and the record's mechanical reason
+// says why. The line's stored body is the feedback a model reads — a
+// control-plane record, never the owner's words — so it is not rendered.
+export function GuardLine({ item }) {
+  const g = item?.guard || {};
+  const what = g.checkpoint === 'reply'
+    ? 'Guard withheld a reply — the contact never received it.'
+    : g.checkpoint === 'input'
+      ? 'Guard declined this message — the assistant was told to refuse it.'
+      : 'Guard declined a tool call — it never ran.';
+  // The mechanical reason already ends with the pick's confidence
+  // ("deny at 0.90 confidence"), so the record's `confidence` is not
+  // repeated here.
+  const why = g.reason || '';
+  return html`<div data-guard-line=${g.checkpoint || ''} class="flex items-start gap-2 py-1 px-1 text-[13px] text-muted">
+    <${Icon} name="shield" size=${14} class="mt-0.5 shrink-0 text-warn" />
+    <div class="min-w-0">
+      <p>${what}</p>
+      ${why && html`<p class="text-xs text-faint">${why}</p>`}
+    </div>
+  </div>`;
+}
+
 // ApprovalCard is a permission question from the running agent. Allow
 // answers lead; the card keeps the decision once the turn records it.
 export function ApprovalCard({ room, seg }) {
@@ -582,10 +592,6 @@ export function ApprovalCard({ room, seg }) {
       <div class="flex-1 min-w-0">
         <div class="font-medium break-words">${pending ? 'The agent asks to run' : 'Permission'}: ${r.title || r.action}</div>
         <div class="text-faint text-xs mt-0.5">${r.action}${r.input ? html` · <button type="button" class="underline" onClick=${() => setShowInput(!showInput)}>${showInput ? 'hide' : 'show'} input</button>` : ''}</div>
-        ${r.guard && html`<div class="mt-1.5 flex flex-wrap items-center gap-2">
-          <span class="text-[11px] px-1.5 py-0.5 rounded border border-warn text-warn">Guard</span>
-          <span class="text-xs text-muted">${r.guard.contact} · ${r.guard.checkpoint}</span>
-        </div><p class="text-muted text-xs mt-1">${r.guard.reason}</p>`}
         ${showInput && r.input && html`<pre class="rawtext mt-2 max-h-48 overflow-auto">${r.input}</pre>`}
         ${!pending && html`<div class="text-muted mt-1">
           ${seg.status === 'answered' ? html`Answered: <span class="text-fg">${chosen?.name || seg.optionId}</span>` : 'Withdrawn — the turn ended before an answer.'}
@@ -979,12 +985,18 @@ export function Transcript({ room, scroller }) {
       case 'text': {
         if (isQuietReply(it.text)) return html`<${QuietLine} key=${it.id} />`;
         const body = html`<${Markdown} key=${it.id} text=${it.text} room=${r} quote />`;
-        if (!it.heartbeat) return body;
+        // A reply the guard withheld keeps its record in the room: the owner
+        // reads what was stopped, marked from the server's withheld set —
+        // the contact never received it (ADR-0015 §4).
+        if (!it.heartbeat && !it.withheld) return body;
         return html`<div key=${it.id}>
-          <a href=${'#/c/' + encodeURIComponent(it.heartbeat.room)} data-heartbeat-report title="This report came from a heartbeat — open its run"
+          ${it.heartbeat && html`<a href=${'#/c/' + encodeURIComponent(it.heartbeat.room)} data-heartbeat-report title="This report came from a heartbeat — open its run"
             class="inline-flex items-center gap-1 mb-1 text-[11.5px] text-warn hover:underline">
             <${Icon} name="pulse" size=${11} /> from a heartbeat
-          </a>
+          </a>`}
+          ${it.withheld && html`<div data-not-delivered class="inline-flex items-center gap-1 mb-1 text-[11.5px] text-warn">
+            <${Icon} name="shield" size=${11} /> Not delivered
+          </div>`}
           ${body}
         </div>`;
       }
@@ -997,6 +1009,10 @@ export function Transcript({ room, scroller }) {
       // answer. It is a record, not a message: no avatar, no bubble, no Retry,
       // no timestamp, no danger colour.
       case 'fallback': return html`<p key=${it.id} data-fallback-line class="py-1 text-[13px] text-muted">${fallbackNoticeText(it.fallback, state)}</p>`;
+      // A guard denial is the same kind of record — drawn from the server's
+      // `guard` field, never from the line's body (that text is the feedback
+      // a model reads) and never shown to a contact.
+      case 'guard': return html`<${GuardLine} key=${it.id} item=${it} />`;
       case 'interrupted': return html`<div key=${it.id} class="text-xs text-faint">— interrupted</div>`;
       case 'ghosts': return html`<p key=${it.id} class="text-xs text-faint">${it.text}</p>`;
       case 'resync': return html`<div key=${it.id} class="text-xs text-faint">${it.text}</div>`;

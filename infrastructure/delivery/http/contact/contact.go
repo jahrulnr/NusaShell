@@ -10,7 +10,9 @@ import (
 
 	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // Service is the contact use case. *appcontact.App satisfies it.
@@ -27,6 +29,8 @@ type Service interface {
 	DeleteGroup(ctx context.Context, channel, chatID string) error
 	UnknownRule(ctx context.Context, channel string) (string, error)
 	SetUnknownRule(ctx context.Context, channel, rule string) error
+	Intake(ctx context.Context, channel string) (enum.ChannelIntake, error)
+	SetIntake(ctx context.Context, channel, intake string) error
 	Requests(ctx context.Context) ([]valueobject.ContactRequest, error)
 	DismissRequests(ctx context.Context, channel, externalID string) error
 	Policies(ctx context.Context) ([]appcontact.PolicyView, error)
@@ -159,26 +163,64 @@ func Register(api *gin.RouterGroup, svc Service) {
 		}
 		c.JSON(200, v)
 	})
+	// A channel's rules: who a stranger's direct chat gets, and what a
+	// message does when it arrives mid-turn (ADR-0015 §7).
+	rulesJSON := func(channel string, unknown string, intake string) gin.H {
+		return gin.H{"channel": channel, "unknownSender": unknown, "intake": intake}
+	}
 	api.GET("/contact-rules/:channel", func(c *gin.Context) {
-		rule, err := svc.UnknownRule(c.Request.Context(), c.Param("channel"))
+		channel := c.Param("channel")
+		rule, err := svc.UnknownRule(c.Request.Context(), channel)
 		if err != nil {
 			transport.RespondError(c, err)
 			return
 		}
-		c.JSON(200, gin.H{"channel": c.Param("channel"), "unknownSender": rule})
+		intake, err := svc.Intake(c.Request.Context(), channel)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, rulesJSON(channel, rule, intake.String()))
 	})
 	api.PUT("/contact-rules/:channel", func(c *gin.Context) {
 		var in struct {
-			UnknownSender string `json:"unknownSender"`
+			UnknownSender *string `json:"unknownSender"`
+			Intake        *string `json:"intake"`
 		}
 		if !transport.DecodeJSON(c, &in) {
 			return
 		}
-		if err := svc.SetUnknownRule(c.Request.Context(), c.Param("channel"), in.UnknownSender); err != nil {
+		if in.UnknownSender == nil && in.Intake == nil {
+			transport.RespondError(c, apperror.New(400, "nothing to change: send unknownSender, intake, or both", nil))
+			return
+		}
+		// Each present field is applied on its own; a value the application
+		// refuses stops the request there, so the checksummed field is
+		// written first and a bad one changes nothing.
+		channel := c.Param("channel")
+		if in.Intake != nil {
+			if err := svc.SetIntake(c.Request.Context(), channel, *in.Intake); err != nil {
+				transport.RespondError(c, err)
+				return
+			}
+		}
+		if in.UnknownSender != nil {
+			if err := svc.SetUnknownRule(c.Request.Context(), channel, *in.UnknownSender); err != nil {
+				transport.RespondError(c, err)
+				return
+			}
+		}
+		rule, err := svc.UnknownRule(c.Request.Context(), channel)
+		if err != nil {
 			transport.RespondError(c, err)
 			return
 		}
-		c.JSON(200, gin.H{"channel": c.Param("channel"), "unknownSender": in.UnknownSender})
+		intake, err := svc.Intake(c.Request.Context(), channel)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, rulesJSON(channel, rule, intake.String()))
 	})
 	api.GET("/contact-requests", func(c *gin.Context) {
 		v, err := svc.Requests(c.Request.Context())

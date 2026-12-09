@@ -45,10 +45,10 @@ func ReadBodyLimit(ctx context.Context, body io.ReadCloser, idle time.Duration, 
 		return raw, nil
 	}
 	switch {
-	case fired.Load():
-		return nil, apperror.New(502, "upstream body idle", nil)
 	case ctx.Err() != nil: // caller gave up — not an upstream failure
-		return nil, apperror.New(408, "request canceled or timed out", ctx.Err())
+		return nil, ContextError(ctx)
+	case fired.Load():
+		return nil, BodyIdleError()
 	case isAppError(err):
 		// Already classified — the over-cap "upstream body too large"
 		// must surface as itself, not drown under a generic transport

@@ -870,7 +870,7 @@ func (h *Hub) sealTurn(t *turn, persisted, queued bool, inputID string, err erro
 		}
 		// A cancellation is not a turn that failed after answering: the
 		// owner stopped it, so afterText stays unset on 408s.
-		if status != http.StatusRequestTimeout {
+		if status != http.StatusRequestTimeout || apperror.As(err).IsUpstream() {
 			p.AfterText = t.fact.AfterText
 		}
 	}
@@ -1351,8 +1351,8 @@ func shutdownCasualty(err error) bool {
 	if err == nil {
 		return false
 	}
-	status, _, _ := classifyError(err)
-	return status == http.StatusRequestTimeout
+	ae := apperror.As(err)
+	return ae.StatusCode() == http.StatusRequestTimeout && !ae.IsUpstream()
 }
 
 // Shutdown is the whole hub teardown on the hub's own graces — the

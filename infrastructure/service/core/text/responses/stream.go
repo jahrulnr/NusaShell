@@ -54,12 +54,18 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 			if err := s.commitCanceled(conv, onEvent, text.String(), reason.String(), fns, nil, logged); err != nil {
 				return err
 			}
-			return apperror.New(408, "request canceled or timed out", ctx.Err())
+			return wire.ContextError(ctx)
 		case <-timer.C:
 			s.logAppend(ctx, "provider.stream", logged)
-			return apperror.New(502, "upstream stream idle", nil)
+			if ctx.Err() != nil {
+				return wire.ContextError(ctx)
+			}
+			return wire.StreamIdleError()
 		case err := <-errs:
 			s.logAppend(ctx, "provider.stream", logged)
+			if ctx.Err() != nil {
+				return wire.ContextError(ctx)
+			}
 			if err != nil {
 				emit(onEvent, event.NewErrorEvent(err))
 				return err

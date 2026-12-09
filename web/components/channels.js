@@ -15,6 +15,15 @@ const POLICIES = [
 ];
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
+// Chat intake (ADR-0015 §7): what a channel does with a message that
+// arrives while its room's turn runs. The setting is the only intake rule.
+const INTAKE_LABEL = 'When a message arrives mid-turn';
+const INTAKE_OPTIONS = [
+  { value: 'queue', text: 'Queue — each message waits its turn (default)' },
+  { value: 'steer', text: 'Steer — join the running turn' },
+];
+const INTAKE_WARNING = 'Steer trades isolation for speed: a message can join a turn someone else started, and one reply may answer several people at once. It never gives anyone more access — a message whose sender has less access than the running turn, has a daily quota, or that the guard denies waits in the queue instead.';
+
 export function Channels() {
   const [list, setList] = useState({ status: 'loading', items: [], error: '' });
   const load = async () => {
@@ -61,6 +70,57 @@ function Card({ title, icon, status, children, actions }) {
     ${status?.detail && html`<p class="px-4 pt-3 text-[13px] text-muted">${status.detail}</p>`}
     <div class="px-4 py-3 flex flex-col gap-4">${children}</div>
   </section>`;
+}
+
+// useIntake loads and saves one channel's mid-turn rule. The value shown is
+// the server's: a pick takes effect only after the PUT answers.
+function useIntake(channel) {
+  const [doc, setDoc] = useState({ status: 'loading', value: 'queue', error: '' });
+  const load = async () => {
+    setDoc((d) => ({ ...d, status: 'loading' }));
+    try {
+      const r = await api.contactRule(channel);
+      setDoc({ status: 'ready', value: r.intake || 'queue', error: '' });
+    } catch (e) {
+      setDoc((d) => ({ ...d, status: 'error', error: errorText(e) }));
+    }
+  };
+  useEffect(() => { load(); }, [channel]);
+  const save = async (value) => {
+    try {
+      const r = await api.saveContactRule(channel, { intake: value });
+      setDoc({ status: 'ready', value: r.intake || value, error: '' });
+      return true;
+    } catch (e) {
+      toast(errorText(e), 'error');
+      return false;
+    }
+  };
+  return { ...doc, load, save };
+}
+
+// IntakeSetting is one channel card's mid-turn control and, when steer is
+// chosen, the trade-off stated in full.
+function IntakeSetting({ channel }) {
+  const intake = useIntake(channel);
+  const [busy, setBusy] = useState(false);
+  const pick = async (v) => {
+    setBusy(true);
+    await intake.save(v);
+    setBusy(false);
+  };
+  return html`<div class="flex flex-col gap-2 text-[13px]">
+    <div class="flex items-center justify-between gap-4">
+      <span>${INTAKE_LABEL}</span>
+      ${intake.status === 'loading'
+        ? html`<${Select} label=${INTAKE_LABEL} class="w-64" value=${intake.value} options=${INTAKE_OPTIONS} disabled=${true} onChange=${() => {}} />`
+        : intake.status === 'error'
+          ? html`<span class="flex items-center gap-2 text-xs text-bad">${intake.error}<${Button} kind="ghost" onClick=${intake.load}>Retry</${Button}></span>`
+          : html`<${Select} label=${INTAKE_LABEL} class="w-64" value=${intake.value} options=${INTAKE_OPTIONS} disabled=${busy} onChange=${pick} />`}
+    </div>
+    ${intake.status === 'ready' && intake.value === 'steer' && html`<p data-intake-warning role="note"
+      class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-muted">${INTAKE_WARNING}</p>`}
+  </div>`;
 }
 
 // useSettings loads and saves one channel's settings document.
@@ -121,6 +181,7 @@ function WhatsAppCard({ status, refresh }) {
         <span>Answer in groups</span>
         <${Select} label="Group policy" class="w-64" value=${doc.groupPolicy} options=${POLICIES} onChange=${(v) => s.save({ groupPolicy: v })} />
       </div>
+      <${IntakeSetting} channel="whatsapp" />
       <div class="flex items-center justify-between text-[13px]">
         <span>Show “typing…” while working</span>
         <${Toggle} checked=${doc.sendTyping} label="Send typing" onChange=${(v) => s.save({ sendTyping: v })} />
@@ -184,6 +245,7 @@ function TelegramCard({ status, refresh }) {
       <div class="flex items-center justify-between gap-4 text-[13px]">
         <span>Answer in groups</span>
         <${Select} label="Group policy" class="w-64" value=${doc.groupPolicy} options=${POLICIES} onChange=${(v) => s.save({ groupPolicy: v })} />
-      </div>`}
+      </div>
+      <${IntakeSetting} channel="telegram" />`}
   </${Card}>`;
 }

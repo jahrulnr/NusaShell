@@ -44,15 +44,14 @@ func New(opts coretext.Options) *Service {
 	// Options map onto the service config section — zero fields take the
 	// struct-tag defaults, so this adapter owns no literal of its own.
 	svcCfg := config.ServiceConfig{
-		HeaderTimeout: config.Duration(opts.HeaderTimeout),
-		IdleTimeout:   config.Duration(opts.IdleTimeout),
+		ConnectTimeout: config.Duration(opts.ConnectTimeout),
+		HeaderTimeout:  config.Duration(opts.HeaderTimeout),
+		IdleTimeout:    config.Duration(opts.IdleTimeout),
 	}
 	svcCfg.Normalize()
 	client := opts.Client
 	if client == nil {
-		client = &http.Client{Transport: &http.Transport{
-			ResponseHeaderTimeout: time.Duration(svcCfg.HeaderTimeout),
-		}}
+		client = coretext.NewHTTPClient(time.Duration(svcCfg.ConnectTimeout), time.Duration(svcCfg.HeaderTimeout))
 	}
 	idle := time.Duration(svcCfg.IdleTimeout)
 	return &Service{
@@ -157,12 +156,9 @@ func (s *Service) post(ctx context.Context, url string, prov *aggregate.Provider
 	if s.title != "" {
 		req.Header.Set("X-Title", s.title)
 	}
-	resp, err := s.client.Do(req)
+	resp, err := coretext.DoRequest(ctx, s.client, req)
 	if err != nil {
-		if ctx.Err() != nil { // caller gave up — not an upstream failure
-			return nil, apperror.New(408, "request canceled or timed out", ctx.Err())
-		}
-		return nil, apperror.New(502, "upstream unreachable", err)
+		return nil, err
 	}
 	return resp, nil
 }

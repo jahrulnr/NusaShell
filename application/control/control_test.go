@@ -181,6 +181,8 @@ type fakeTurns struct {
 	// spawnLabel is the @label the fake store assigns a spawned room; empty
 	// leaves it unlabelled, the state SpawnThread refuses.
 	spawnLabel string
+	// endErr models a sidekick turn that terminates after the gate opens.
+	endErr error
 }
 
 func (f *fakeTurns) Run(_ context.Context, convID, provider, model, text string, attachments []valueobject.Attachment, opts appjob.SendOptions, _ event.TurnEventHandler) (string, appconversation.SendResult, error) {
@@ -226,7 +228,18 @@ func (f *fakeTurns) Run(_ context.Context, convID, provider, model, text string,
 	if gate != nil {
 		<-gate
 	}
-	return convID, appconversation.SendResult{}, nil
+	if f.endErr != nil {
+		f.rooms.mu.Lock()
+		for i := range f.rooms.infos {
+			if f.rooms.infos[i].ID == convID {
+				f.rooms.infos[i].Terminal = "failed"
+				f.rooms.infos[i].Failure = &valueobject.TurnFailure{Status: 502, Message: f.endErr.Error()}
+				break
+			}
+		}
+		f.rooms.mu.Unlock()
+	}
+	return convID, appconversation.SendResult{}, f.endErr
 }
 
 func (f *fakeTurns) Cancel(convID string) bool {

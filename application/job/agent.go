@@ -129,6 +129,16 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	}
 	approve := func(actx context.Context, req valueobject.ApprovalRequest) (string, error) {
 		if restricted {
+			// An input-denied turn already serves a request the guard
+			// refused: every permission ask is answered with its own
+			// reject option, whatever action it carries — never judged
+			// again, never reaching the owner (ADR-0015 §4).
+			if scope := guardScopeFrom(ctx); scope != nil && scope.inputDenial() != nil {
+				if rej, ok := req.RejectAnswer(); ok {
+					return rej.ID, nil
+				}
+				return "", nil
+			}
 			ans, err := rules.ApprovalAnswer(req, dir, roots)
 			if err != nil {
 				return ans, err
@@ -139,28 +149,24 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 				// guard never sees what the policy already denied.
 				return ans, nil
 			}
+			// The guard judges an Execute or Fetch ask the policy already
+			// allowed. A deny is the agent's own permission rejection —
+			// never synthetic tool output, since no tool ran here — and
+			// the request's reject option is how it is said. With none
+			// offered, the ask fails closed on the empty answer.
 			if req.Action() == enum.ToolActionExecute || req.Action() == enum.ToolActionFetch {
 				if scope := guardScopeFrom(ctx); scope != nil {
 					scope.markTouched()
-					if scope.on(enum.GuardTool) {
-						title := req.Title()
-						if title == "" {
-							title = req.Action().String()
+					title := req.Title()
+					if title == "" {
+						title = req.Action().String()
+					}
+					subject := "tool: " + title + " (" + req.Action().String() + ")\narguments: " + req.Input() + "\nrequest: " + scope.requestText()
+					if fb := d.guardDecide(actx, scope, scope.query(enum.GuardTool, subject, "")); fb != nil {
+						if rej, ok := req.RejectAnswer(); ok {
+							return rej.ID, nil
 						}
-						subject := "tool: " + title + " (" + req.Action().String() + ")\narguments: " + req.Input() + "\nrequest: " + scope.requestText()
-						allowed, optionID, gerr := d.guardDecide(actx, scope, scope.query(enum.GuardTool, subject, ""), &req, req.Action(), emit)
-						if gerr != nil {
-							return "", gerr
-						}
-						if optionID != "" {
-							return optionID, nil
-						}
-						if !allowed {
-							if rej, ok := req.RejectAnswer(); ok {
-								return rej.ID, nil
-							}
-							return "", nil
-						}
+						return "", nil
 					}
 				}
 			}
@@ -337,7 +343,17 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 			}
 		}
 		promptStart := time.Now()
-		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ContactBrief: contactBrief, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted}, emit, approve)
+		// The input checkpoint's denial rides this prompt only when the
+		// prompt is the message it judged — a replacement round after a
+		// withheld reply carries no input denial, and repeating it there
+		// would refuse a request the agent is answering again.
+		var guardFeedback *valueobject.GuardFeedback
+		if scope := guardScopeFrom(ctx); scope != nil {
+			if fb := scope.inputDenial(); fb != nil && fb.MessageID == input.ID() {
+				guardFeedback = fb
+			}
+		}
+		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ContactBrief: contactBrief, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback}, emit, approve)
 		stopLive()
 		steering.Wait()
 		mu.Lock()
@@ -374,7 +390,7 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 				appErr := apperror.As(err)
 				call.Failed = true
 				call.StatusCode = appErr.StatusCode()
-				call.ErrorKind = apperror.StatusKind(appErr.StatusCode())
+				call.ErrorKind = apperror.TelemetryKind(err)
 				call.Error = valueobject.CutErrorMessage(appErr.Error())
 			}
 			_ = d.Calls.Record(context.WithoutCancel(ctx), call)
@@ -667,7 +683,11 @@ func interruptedTurn(err error) bool {
 	if err == nil {
 		return false
 	}
-	if apperror.As(err).StatusCode() == 408 {
+	ae := apperror.As(err)
+	if ae.IsUpstream() {
+		return false
+	}
+	if ae.StatusCode() == 408 {
 		return true
 	}
 	return errors.Is(err, dservice.ErrInterruptedByUser) || errors.Is(err, dservice.ErrServerRestarted) || errors.Is(err, context.Canceled)

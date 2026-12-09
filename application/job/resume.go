@@ -183,11 +183,23 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 			// checkpoint itself does not run again: it already passed
 			// when the message first ran.
 			if scope := guardScopeFrom(ctx); scope != nil {
-				for _, m := range slices.Backward(conv.Messages()) {
-					if m.Role() == enum.RoleUser && m.UserType().OwnerInput() {
-						scope.setRequest(m.Content())
-						break
+				msgs := conv.Messages()
+				for i := len(msgs) - 1; i >= 0; i-- {
+					m := msgs[i]
+					if m.Role() != enum.RoleUser || !m.UserType().OwnerInput() {
+						continue
 					}
+					scope.setRequest(m.Content())
+					// An input-denied turn stays denied when it resumes: its
+					// guard line sits after the input it judged, so the hard
+					// tool block holds without another guard call.
+					for _, after := range msgs[i+1:] {
+						if fb, ok := after.GuardFeedback(); ok && fb.Checkpoint == enum.GuardInput && fb.MessageID == m.ID() {
+							scope.denyInput(fb)
+							break
+						}
+					}
+					break
 				}
 			}
 		}

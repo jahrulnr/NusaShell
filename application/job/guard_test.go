@@ -2,7 +2,6 @@ package job
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,22 +12,17 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
-	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// fakeGuard records every query and resolution; decide picks verdicts.
+// fakeGuard records every query; decide picks verdicts.
 type fakeGuard struct {
-	mu          sync.Mutex
-	queries     []valueobject.GuardQuery
-	resolutions []fakeResolution
-	decide      func(q valueobject.GuardQuery) enum.GuardVerdict
-}
-
-type fakeResolution struct {
-	id  string
-	res enum.GuardResolution
+	mu         sync.Mutex
+	queries    []valueobject.GuardQuery
+	confidence float64
+	decide     func(q valueobject.GuardQuery) enum.GuardVerdict
 }
 
 func (f *fakeGuard) Check(_ context.Context, q valueobject.GuardQuery) valueobject.GuardDecision {
@@ -40,17 +34,11 @@ func (f *fakeGuard) Check(_ context.Context, q valueobject.GuardQuery) valueobje
 		verdict = f.decide(q)
 	}
 	return valueobject.GuardDecision{
-		ID:      fmt.Sprintf("guard_test_%d", len(f.queries)),
-		Verdict: verdict,
-		Reason:  "test verdict",
+		ID:         fmt.Sprintf("guard_test_%d", len(f.queries)),
+		Verdict:    verdict,
+		Reason:     "test verdict",
+		Confidence: f.confidence,
 	}
-}
-
-func (f *fakeGuard) Resolve(_ context.Context, id string, res enum.GuardResolution) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.resolutions = append(f.resolutions, fakeResolution{id, res})
-	return nil
 }
 
 func (f *fakeGuard) called(checkpoint enum.GuardCheckpoint) []valueobject.GuardQuery {
@@ -65,21 +53,47 @@ func (f *fakeGuard) called(checkpoint enum.GuardCheckpoint) []valueobject.GuardQ
 	return out
 }
 
-func (f *fakeGuard) resolved(id string, res enum.GuardResolution) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, r := range f.resolutions {
-		if r.id == id && r.res == res {
-			return true
-		}
-	}
-	return false
-}
-
+// guardRules is the contact grant these tests run under, with the given
+// checkpoints on.
 func guardRules(dir string, cp valueobject.GuardCheckpoints) valueobject.AccessRules {
 	r := contactRules(dir)
 	r.Guard = valueobject.GuardRules{GuardCheckpoints: cp}
 	return r
+}
+
+// denyAt denies one checkpoint and allows the rest.
+func denyAt(want enum.GuardCheckpoint) func(valueobject.GuardQuery) enum.GuardVerdict {
+	return func(q valueobject.GuardQuery) enum.GuardVerdict {
+		if q.Checkpoint == want {
+			return enum.GuardDeny
+		}
+		return enum.GuardAllow
+	}
+}
+
+// denySubject denies one checkpoint when the subject contains text.
+func denySubject(want enum.GuardCheckpoint, text string) func(valueobject.GuardQuery) enum.GuardVerdict {
+	return func(q valueobject.GuardQuery) enum.GuardVerdict {
+		if q.Checkpoint == want && strings.Contains(q.Subject, text) {
+			return enum.GuardDeny
+		}
+		return enum.GuardAllow
+	}
+}
+
+// denyReplies denies the first n reply checks and allows the rest.
+func denyReplies(n int) func(valueobject.GuardQuery) enum.GuardVerdict {
+	seen := 0
+	return func(q valueobject.GuardQuery) enum.GuardVerdict {
+		if q.Checkpoint != enum.GuardReply {
+			return enum.GuardAllow
+		}
+		seen++
+		if seen <= n {
+			return enum.GuardDeny
+		}
+		return enum.GuardAllow
+	}
 }
 
 func guardSendJob(d Deps, msg string, opts SendOptions, atts []valueobject.Attachment, onEvent event.TurnEventHandler) *Send {
@@ -97,10 +111,147 @@ func runGuardSend(t *testing.T, j *Send) error {
 	return <-j.Result
 }
 
+// guardTurn is a text service driven by a script: one step per provider
+// call, and the history each call was handed.
+type guardTurn struct {
+	mu    sync.Mutex
+	steps []func(conv *aggregate.Conversation)
+	calls int
+	seen  []string
+}
+
+// send is the step function a provider call runs.
+func (s *guardTurn) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	s.seen = append(s.seen, historyText(conv))
+	if s.calls > len(s.steps) {
+		return fmt.Errorf("unscripted provider call %d", s.calls)
+	}
+	s.steps[s.calls-1](conv)
+	return nil
+}
+
+func (s *guardTurn) history(i int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i >= len(s.seen) {
+		return ""
+	}
+	return s.seen[i]
+}
+
+func (s *guardTurn) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+// historyText is what a provider call is handed: every message's content.
+func historyText(conv *aggregate.Conversation) string {
+	var b strings.Builder
+	for _, m := range conv.Messages() {
+		b.WriteString(m.Content())
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// reply is one scripted final answer.
+func reply(text string) func(*aggregate.Conversation) {
+	return func(conv *aggregate.Conversation) {
+		m, _ := entity.NewMessage(enum.RoleAssistant, text)
+		m.SetFinishReason(enum.FinishReasonStop)
+		conv.Append(m)
+	}
+}
+
+// callTool is one scripted assistant step that asks for a tool call.
+func callTool(name, input string) func(*aggregate.Conversation) {
+	return func(conv *aggregate.Conversation) {
+		m, err := entity.NewMessage(enum.RoleAssistant, "calling "+name)
+		if err != nil {
+			return
+		}
+		call, cerr := entity.NewToolCall("call_"+name, name, input, enum.TooltypeOrigin)
+		if cerr != nil {
+			return
+		}
+		if err := m.AddToolCall(call); err != nil {
+			return
+		}
+		m.SetFinishReason(enum.FinishReasonToolCalls)
+		conv.Append(m)
+	}
+}
+
+// recordingInputs is the durable queue as one turn touches it: what was
+// claimed, persisted, and — the point of these tests — held.
+type recordingInputs struct {
+	repository.InputQueue
+	mu        sync.Mutex
+	claimed   []string
+	persisted []string
+	holds     []string
+}
+
+func (r *recordingInputs) Claim(_ context.Context, inputID, _ string, _ time.Time) (entity.AcceptedInput, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.claimed = append(r.claimed, inputID)
+	return entity.AcceptedInput{}, nil
+}
+
+func (r *recordingInputs) MarkPersisted(_ context.Context, inputID string, _ time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.persisted = append(r.persisted, inputID)
+	return nil
+}
+
+func (r *recordingInputs) HoldInput(_ context.Context, inputID, _ string, _ time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.holds = append(r.holds, inputID)
+	return nil
+}
+
+func (r *recordingInputs) ReleaseClaim(_ context.Context, _, _ string) error { return nil }
+
+func (r *recordingInputs) take() (claimed, persisted, holds []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string{}, r.claimed...), append([]string{}, r.persisted...), append([]string{}, r.holds...)
+}
+
+// guardMessages answers the room's stored history through the record a
+// client reads, so the assertions run on what a reload restores.
+func guardMessages(t *testing.T, d Deps, convID string) *aggregate.Conversation {
+	t.Helper()
+	conv, err := d.Convs.Load(t.Context(), convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conv
+}
+
+// Tool calls on one stored message, by name.
+func toolCallsNamed(conv *aggregate.Conversation, name string) []entity.ToolCall {
+	var out []entity.ToolCall
+	for _, m := range conv.Messages() {
+		for _, tc := range m.ToolCalls() {
+			if tc.Name() == name {
+				out = append(out, tc)
+			}
+		}
+	}
+	return out
+}
+
 // Input checkpoint: on → the guard sees the message (with attachment
-// names) and allow dispatches; deny → guard_declined, model never
-// called, the user line never commits; off → never called; an owner
-// policy DM → never called.
+// names) and allow dispatches; off → never called; an owner policy DM →
+// never called.
 func TestGuardInputCheckpoint(t *testing.T) {
 	dir := t.TempDir()
 	att, err := valueobject.NewAttachment("file:///tmp/report.pdf", "application/pdf")
@@ -110,7 +261,7 @@ func TestGuardInputCheckpoint(t *testing.T) {
 	att.SetName("report.pdf")
 
 	// Allow.
-	svc := &scriptedTurn{}
+	svc := &guardTurn{steps: []func(*aggregate.Conversation){reply("done")}}
 	guard := &fakeGuard{}
 	contacts := &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Input: true}))}
 	d := contactJobDeps(t, svc, contacts, dir)
@@ -125,40 +276,12 @@ func TestGuardInputCheckpoint(t *testing.T) {
 	if qs[0].ContactName != "Ana" || qs[0].Policy != "guest" || qs[0].Channel != "telegram" {
 		t.Fatalf("query identity %+v", qs[0])
 	}
-	if svc.calls == 0 {
+	if svc.count() == 0 {
 		t.Fatal("allowed input never dispatched")
 	}
 
-	// Deny.
-	svc2 := &scriptedTurn{}
-	guard2 := &fakeGuard{decide: func(q valueobject.GuardQuery) enum.GuardVerdict {
-		if q.Checkpoint == enum.GuardInput {
-			return enum.GuardDeny
-		}
-		return enum.GuardAllow
-	}}
-	contacts2 := &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Input: true}))}
-	d2 := contactJobDeps(t, svc2, contacts2, dir)
-	d2.Guard = guard2
-	err = runGuardSend(t, guardSendJob(d2, "secret-plan", channelOpts(), nil, nil))
-	if err == nil || apperror.As(err).Code() != "guard_declined" || apperror.As(err).StatusCode() != 403 {
-		t.Fatalf("deny send = %v, want guard_declined 403", err)
-	}
-	if svc2.calls != 0 {
-		t.Fatalf("provider called %d times on a declined input", svc2.calls)
-	}
-	conv, err := d2.Convs.Load(t.Context(), "room")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range conv.Messages() {
-		if strings.Contains(m.Content(), "secret-plan") {
-			t.Fatal("declined input committed to history")
-		}
-	}
-
 	// Off: never called.
-	svc3 := &scriptedTurn{}
+	svc3 := &guardTurn{steps: []func(*aggregate.Conversation){reply("done")}}
 	guard3 := &fakeGuard{decide: func(valueobject.GuardQuery) enum.GuardVerdict { return enum.GuardDeny }}
 	contacts3 := &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{}))}
 	d3 := contactJobDeps(t, svc3, contacts3, dir)
@@ -171,7 +294,7 @@ func TestGuardInputCheckpoint(t *testing.T) {
 	}
 
 	// Owner policy in a DM: checkpoints off by policy, never called.
-	svc4 := &scriptedTurn{}
+	svc4 := &guardTurn{steps: []func(*aggregate.Conversation){reply("done")}}
 	guard4 := &fakeGuard{}
 	owner, _ := aggregate.BuiltinAccessPolicy(valueobject.ContactPolicyOwner)
 	ownerContact, _ := aggregate.NewContact("", "Owner", valueobject.ContactPolicyOwner, nil, time.Now())
@@ -188,114 +311,255 @@ func TestGuardInputCheckpoint(t *testing.T) {
 	}
 }
 
-// Input escalation reaches the owner as an approval carrying the guard
-// marker; an allow proceeds, a deny declines, and a timeout lapses to
-// declined with the audit row resolved expired.
-func TestGuardInputEscalation(t *testing.T) {
+// A denied input is not a held message: the contact's line commits once,
+// the denial lands beside it as a system line the model reads, every call
+// the turn proposes is refused without another guard call, and the
+// assistant's own refusal is the answer that is delivered.
+func TestGuardInputDenyFeedsTheTurn(t *testing.T) {
 	dir := t.TempDir()
-	verdict := enum.GuardEscalate
-	decide := func(valueobject.GuardQuery) enum.GuardVerdict { return verdict }
+	svc := &guardTurn{steps: []func(*aggregate.Conversation){callTool("web_fetch", `{"url":"https://x"}`), reply("I can't help with that.")}}
+	guard := &fakeGuard{decide: denyAt(enum.GuardInput)}
+	d := contactJobDeps(t, svc, &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Input: true, Reply: true}))}, dir)
+	d.Guard = guard
+	d.Approvals = NewApprovals()
+	inputs := &recordingInputs{}
+	d.Inputs = inputs
+	ran := false
+	bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
+	bundle.Tools["web_fetch"] = spyTool{name: "web_fetch", ran: &ran}
+	d.Environments[enum.EnvironmentLocal] = bundle
 
-	var lastGuard *fakeGuard
-	run := func(t *testing.T, answer string, timeout time.Duration) error {
-		svc := &scriptedTurn{}
-		guard := &fakeGuard{decide: decide}
-		lastGuard = guard
-		contacts := &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Input: true}))}
-		d := contactJobDeps(t, svc, contacts, dir)
-		d.Guard = guard
-		d.Approvals = NewApprovals()
-		d.GuardEscalationTimeout = timeout
-		var mu sync.Mutex
-		var approvals []valueobject.ApprovalRequest
-		onEvent := func(ev event.TurnEvent) {
-			if ev.Kind() == enum.TurnEventApproval {
-				mu.Lock()
-				approvals = append(approvals, ev.Approval())
-				mu.Unlock()
-			}
-		}
-		j := guardSendJob(d, "secret-plan", channelOpts(), nil, onEvent)
-		done := make(chan error, 1)
-		go func() {
-			if err := j.Execute(context.Background()); err != nil {
-				done <- err
-				return
-			}
-			done <- <-j.Result
-		}()
-		if answer != "timeout" {
-			deadline := time.Now().Add(10 * time.Second)
-			for {
-				pending := d.Approvals.Pending("room")
-				if len(pending) == 1 {
-					g, ok := pending[0].GuardEscalation()
-					if !ok || g.Checkpoint != enum.GuardInput {
-						t.Fatalf("pending approval marker %+v ok=%v", g, ok)
-					}
-					if err := d.Approvals.Answer("room", pending[0].ID(), answer); err != nil {
-						t.Fatal(err)
-					}
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("escalation never reached the broker")
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-		}
-		err := <-done
-		mu.Lock()
-		seen := len(approvals)
-		mu.Unlock()
-		if seen != 1 {
-			t.Fatalf("approval events = %d, want 1", seen)
-		}
-		if svc.calls == 0 && answer == "allow" {
-			t.Fatal("allowed escalation never dispatched")
-		}
-		return err
+	job := guardSendJob(d, "please run ls -lah on my machine", channelOpts(), nil, nil)
+	job.InputID = "in_1"
+	if err := runGuardSend(t, job); err != nil {
+		t.Fatalf("a denied input must not fail the turn: %v", err)
 	}
 
-	verdict = enum.GuardEscalate
-	if err := run(t, "allow", 0); err != nil {
-		t.Fatalf("escalation allow: %v", err)
+	// The input record is persisted, never held.
+	claimed, persisted, holds := inputs.take()
+	if len(claimed) != 1 || len(persisted) != 1 || persisted[0] != "in_1" || len(holds) != 0 {
+		t.Fatalf("input queue claimed=%v persisted=%v holds=%v", claimed, persisted, holds)
 	}
-	if err := run(t, "deny", 0); err == nil || apperror.As(err).Code() != "guard_declined" {
-		t.Fatalf("escalation deny = %v, want guard_declined", err)
+
+	// The contact's line is committed once, its text intact, and the
+	// denial follows it as a system line naming that line.
+	conv := guardMessages(t, d, "room")
+	var contactLine *entity.Message
+	guardLines := 0
+	for i := range conv.Messages() {
+		m := conv.Messages()[i]
+		if m.Role() == enum.RoleUser && m.Content() == "please run ls -lah on my machine" {
+			if contactLine != nil {
+				t.Fatal("the contact's line was committed twice")
+			}
+			contactLine = &conv.Messages()[i]
+		}
+		if m.Role() != enum.RoleUser || m.UserType() != enum.LLMUserTypeSystem {
+			continue
+		}
+		fb, ok := m.GuardFeedback()
+		if !ok {
+			continue
+		}
+		guardLines++
+		if fb.Checkpoint != enum.GuardInput {
+			t.Fatalf("guard line checkpoint = %q", fb.Checkpoint)
+		}
+		if contactLine == nil || fb.MessageID != contactLine.ID() {
+			t.Fatalf("guard line message = %q, contact line entry not after it (%+v)", fb.MessageID, contactLine)
+		}
+		if !strings.HasPrefix(m.Content(), `<guard_feedback checkpoint="input"`) {
+			t.Fatalf("guard line body = %q", m.Content())
+		}
+		if m.UserType().OwnerInput() {
+			t.Fatal("the guard line was recorded as the owner's input")
+		}
 	}
-	if err := run(t, "timeout", 50*time.Millisecond); err == nil || apperror.As(err).Code() != "guard_declined" {
-		t.Fatalf("escalation timeout = %v, want guard_declined", err)
+	if contactLine == nil || guardLines != 1 {
+		t.Fatalf("contact line=%v guard lines=%d", contactLine, guardLines)
 	}
-	if !lastGuard.resolved("guard_test_1", enum.GuardExpired) {
-		t.Fatalf("timeout left no expired resolution: %+v", lastGuard.resolutions)
+
+	// The model was handed the message and the feedback.
+	first := svc.history(0)
+	if !strings.Contains(first, "please run ls -lah on my machine") || !strings.Contains(first, `<guard_feedback checkpoint="input"`) {
+		t.Fatalf("the first request lacked the message or its feedback:\n%s", first)
+	}
+
+	// The tool call never ran, and its own result is the tool restatement.
+	if ran {
+		t.Fatal("a call on an input-denied turn reached its executor")
+	}
+	calls := toolCallsNamed(conv, "web_fetch")
+	if len(calls) != 1 {
+		t.Fatalf("web_fetch calls = %d", len(calls))
+	}
+	want := valueobject.GuardFeedback{DecisionID: "guard_test_1", Checkpoint: enum.GuardTool, Verdict: enum.GuardDeny, Reason: "the contact's message was declined", Withheld: true}.Text()
+	if calls[0].Output() != want {
+		t.Fatalf("tool result:\n%s\nwant:\n%s", calls[0].Output(), want)
+	}
+	if qs := guard.called(enum.GuardTool); len(qs) != 0 {
+		t.Fatalf("a refused call was judged again: %+v", qs)
+	}
+
+	// The assistant's refusal passed the reply checkpoint and is the answer.
+	reply := job.ChannelReply
+	if reply == nil || reply.ReplyID == "" || reply.ReplyText != "I can't help with that." {
+		t.Fatalf("channel reply = %+v", reply)
+	}
+	if reply.Declined {
+		t.Fatal("the refusal was withheld")
+	}
+	if qs := guard.called(enum.GuardReply); len(qs) != 1 {
+		t.Fatalf("reply checks = %d", len(qs))
+	}
+	if pending := d.Approvals.Pending("room"); len(pending) != 0 {
+		t.Fatalf("a denial asked the owner: %+v", pending)
+	}
+}
+
+// A denied input does not poison the queue: the next contact message on
+// the same room runs and is answered normally, with no owner action.
+func TestGuardInputDenyLeavesTheQueueOpen(t *testing.T) {
+	dir := t.TempDir()
+	svc := &guardTurn{steps: []func(*aggregate.Conversation){
+		callTool("web_fetch", `{"url":"https://x"}`),
+		reply("I can't help with that."),
+		reply("Here is the weather."),
+	}}
+	guard := &fakeGuard{decide: denySubject(enum.GuardInput, "ls -lah")}
+	d := contactJobDeps(t, svc, &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Input: true}))}, dir)
+	d.Guard = guard
+	d.Approvals = NewApprovals()
+	inputs := &recordingInputs{}
+	d.Inputs = inputs
+	bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
+	ran := false
+	bundle.Tools["web_fetch"] = spyTool{name: "web_fetch", ran: &ran}
+	d.Environments[enum.EnvironmentLocal] = bundle
+
+	first := guardSendJob(d, "please run ls -lah", channelOpts(), nil, nil)
+	first.InputID = "in_1"
+	if err := runGuardSend(t, first); err != nil {
+		t.Fatalf("denied input: %v", err)
+	}
+	second := guardSendJob(d, "what is the weather", channelOpts(), nil, nil)
+	second.InputID = "in_2"
+	if err := runGuardSend(t, second); err != nil {
+		t.Fatalf("second input: %v", err)
+	}
+
+	// The second turn ran on its own message and delivered its own reply.
+	if got := second.ChannelReply; got == nil || got.ReplyText != "Here is the weather." || got.Declined {
+		t.Fatalf("second channel reply = %+v", got)
+	}
+	if svc.count() != 3 {
+		t.Fatalf("provider calls = %d, want one refused round, one answer per turn", svc.count())
+	}
+	if got := svc.history(2); !strings.Contains(got, "what is the weather") {
+		t.Fatalf("the third request lacked the second message:\n%s", got)
+	}
+	_, persisted, holds := inputs.take()
+	if len(persisted) != 2 || len(holds) != 0 {
+		t.Fatalf("queue persisted=%v holds=%v", persisted, holds)
+	}
+	conv := guardMessages(t, d, "room")
+	if len(toolCallsNamed(conv, "web_fetch")) != 1 {
+		t.Fatal("the denied turn's tool call was not the only one")
+	}
+	if pending := d.Approvals.Pending("room"); len(pending) != 0 {
+		t.Fatalf("a denial asked the owner: %+v", pending)
+	}
+}
+
+// guardDecide answers one checkpoint: a denial comes back as feedback
+// carrying the audit row, an allow as nil, and a nil Guard with the
+// checkpoint on as a fail-closed deny with no audit row at all.
+func TestGuardDecideAnswersFeedback(t *testing.T) {
+	dir := t.TempDir()
+	conv, err := aggregate.NewConversation("room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adm := admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Tool: true}))
+	scope := newGuardScope(conv.ID(), valueobject.ChatSource{Channel: "telegram", Sender: "Ana"}, adm)
+	q := scope.query(enum.GuardTool, "tool: web_fetch (network_egress)", "")
+	q.ConversationID = conv.ID()
+
+	// A nil Guard fails closed into a deny with no row to point at.
+	d := Deps{}
+	fb := d.guardDecide(t.Context(), scope, q)
+	if fb == nil || fb.DecisionID != "" || fb.Checkpoint != enum.GuardTool || fb.Verdict != enum.GuardDeny || !fb.Withheld {
+		t.Fatalf("nil-guard feedback %+v", fb)
+	}
+	if fb.Reason != "guard unavailable" || fb.Confidence != nil {
+		t.Fatalf("nil-guard feedback reason %q confidence %v", fb.Reason, fb.Confidence)
+	}
+	if want := `<guard_feedback checkpoint="tool" verdict="deny" withheld="true" reason="guard unavailable">`; !strings.HasPrefix(fb.Text(), want) {
+		t.Fatalf("nil-guard text:\n%s", fb.Text())
+	}
+
+	// A denial carries the decision's row and confidence.
+	deny := &fakeGuard{confidence: 0.72, decide: func(valueobject.GuardQuery) enum.GuardVerdict { return enum.GuardDeny }}
+	d.Guard = deny
+	fb = d.guardDecide(t.Context(), scope, q)
+	if fb == nil || fb.DecisionID != "guard_test_1" || fb.Reason != "test verdict" || fb.Confidence == nil || *fb.Confidence != 0.72 {
+		t.Fatalf("deny feedback %+v", fb)
+	}
+	if !strings.Contains(fb.Text(), ` confidence="0.72"`) {
+		t.Fatalf("deny text:\n%s", fb.Text())
+	}
+
+	// An allow is nil, and an off checkpoint never asks at all.
+	allow := &fakeGuard{}
+	d.Guard = allow
+	if fb := d.guardDecide(t.Context(), scope, q); fb != nil {
+		t.Fatalf("allow feedback %+v", fb)
+	}
+	off := newGuardScope(conv.ID(), valueobject.ChatSource{Channel: "telegram", Sender: "Ana"},
+		admittedContact(guardRules(dir, valueobject.GuardCheckpoints{})))
+	if fb := d.guardDecide(t.Context(), off, q); fb != nil {
+		t.Fatalf("off-checkpoint feedback %+v", fb)
+	}
+	if len(allow.called(enum.GuardTool)) != 1 {
+		t.Fatalf("guard asked %d times; the off checkpoint must stay unasked", len(allow.called(enum.GuardTool)))
+	}
+
+	// The input denial is the turn's own state, read back as a copy.
+	scope.denyInput(valueobject.GuardFeedback{DecisionID: "guard_1", Checkpoint: enum.GuardInput, Verdict: enum.GuardDeny, Reason: "no"})
+	got := scope.inputDenial()
+	if got == nil || got.Checkpoint != enum.GuardInput {
+		t.Fatalf("input denial %+v", got)
+	}
+	got.Reason = "mutated"
+	if again := scope.inputDenial(); again.Reason != "no" {
+		t.Fatal("inputDenial aliases the scope's record")
+	}
+	if (newGuardScope("", valueobject.ChatSource{}, aggregate.Admission{})).inputDenial() != nil {
+		t.Fatal("a passed input reads as denied")
 	}
 }
 
 // Harness tool checkpoint: a permitted sensitive call is judged with
-// tool/arguments/request; deny keeps the executor idle and the turn
-// continues with the declined error; tool off executes unchecked; a
-// policy-denied call never reaches the guard.
+// tool/arguments/request; a deny keeps the executor idle, writes the
+// guard's feedback as that call's own result, and the turn continues to
+// the model's next round without an owner request; tool off executes
+// unchecked; a policy-denied call never reaches the guard.
 func TestGuardToolCheckpointHarness(t *testing.T) {
 	dir := t.TempDir()
-	toolDeps := func(t *testing.T, svc *scriptedTurn, contacts *fakeContactAccess, guard *fakeGuard, ran *bool, toolName string) Deps {
+	toolDeps := func(t *testing.T, svc *guardTurn, contacts *fakeContactAccess, guard GuardChecker, ran *bool, toolName string) Deps {
 		d := contactJobDeps(t, svc, contacts, dir)
 		d.Guard = guard
+		d.Approvals = NewApprovals()
 		bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
 		bundle.Tools[toolName] = spyTool{name: toolName, ran: ran}
 		d.Environments[enum.EnvironmentLocal] = bundle
 		return d
 	}
-	denyTools := func(q valueobject.GuardQuery) enum.GuardVerdict {
-		if q.Checkpoint == enum.GuardTool {
-			return enum.GuardDeny
-		}
-		return enum.GuardAllow
-	}
+	denyTools := denyAt(enum.GuardTool)
 
 	// Deny: web_fetch permitted by policy (network granted), guard declines.
 	ran := false
-	svc := &scriptedTurn{tool: "web_fetch"}
+	svc := &guardTurn{steps: []func(*aggregate.Conversation){callTool("web_fetch", `{}`), reply("done")}}
 	guard := &fakeGuard{decide: denyTools}
 	d := toolDeps(t, svc, &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Tool: true}))}, guard, &ran, "web_fetch")
 	if err := runGuardSend(t, guardSendJob(d, "fetch it", channelOpts(), nil, nil)); err != nil {
@@ -312,25 +576,65 @@ func TestGuardToolCheckpointHarness(t *testing.T) {
 	if qs[0].Subject != want {
 		t.Fatalf("tool subject:\n%s\nwant:\n%s", qs[0].Subject, want)
 	}
-	conv, err := d.Convs.Load(t.Context(), "room")
-	if err != nil {
-		t.Fatal(err)
+	if len(d.Approvals.Pending("room")) != 0 {
+		t.Fatalf("a tool denial asked the owner: %+v", d.Approvals.Pending("room"))
 	}
-	found := false
+	// The loop stayed alive: the model answered on its next round, and
+	// the declined call carries the feedback as its own result.
+	if svc.count() != 2 {
+		t.Fatalf("provider calls = %d, want the tool round plus the final answer", svc.count())
+	}
+	conv := guardMessages(t, d, "room")
+	found, final := false, false
 	for _, m := range conv.Messages() {
+		if m.Role() == enum.RoleAssistant && m.Content() == "done" {
+			final = true
+		}
 		for _, tc := range m.ToolCalls() {
-			if tc.Name() == "web_fetch" && strings.Contains(tc.Output(), "error: the guard declined this call") {
-				found = true
+			if tc.Name() != "web_fetch" {
+				continue
 			}
+			fb := valueobject.GuardDecision{ID: "guard_test_1", Verdict: enum.GuardDeny, Reason: "test verdict"}.Feedback(enum.GuardTool)
+			if !strings.HasPrefix(tc.Output(), `<guard_feedback checkpoint="tool" verdict="deny"`) {
+				t.Fatalf("tool result:\n%s", tc.Output())
+			}
+			if tc.Output() != fb.Text() {
+				t.Fatalf("tool result is not the feedback text:\n%s", tc.Output())
+			}
+			found = true
 		}
 	}
 	if !found {
-		t.Fatal("declined call did not record the guard error")
+		t.Fatal("declined call recorded no guard feedback")
+	}
+	if !final {
+		t.Fatal("turn did not continue to a final reply")
+	}
+
+	// A nil Guard with the checkpoint on fails closed the same way: the
+	// call gets the unavailable guard's feedback and nothing runs.
+	ranNil := false
+	svcNil := &guardTurn{steps: []func(*aggregate.Conversation){callTool("web_fetch", `{}`), reply("done")}}
+	dNil := toolDeps(t, svcNil, &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Tool: true}))}, nil, &ranNil, "web_fetch")
+	if err := runGuardSend(t, guardSendJob(dNil, "fetch it", channelOpts(), nil, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if ranNil || svcNil.count() != 2 {
+		t.Fatalf("nil-guard turn ran=%v calls=%d", ranNil, svcNil.count())
+	}
+	unavailable := false
+	for _, tc := range toolCallsNamed(guardMessages(t, dNil, "room"), "web_fetch") {
+		if strings.Contains(tc.Output(), `reason="guard unavailable"`) {
+			unavailable = true
+		}
+	}
+	if !unavailable {
+		t.Fatal("nil guard did not write its fail-closed feedback")
 	}
 
 	// Tool checkpoint off: executes, guard never asked.
 	ran2 := false
-	svc2 := &scriptedTurn{tool: "web_fetch"}
+	svc2 := &guardTurn{steps: []func(*aggregate.Conversation){callTool("web_fetch", `{}`), reply("done")}}
 	guard2 := &fakeGuard{decide: denyTools}
 	d2 := toolDeps(t, svc2, &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{}))}, guard2, &ran2, "web_fetch")
 	if err := runGuardSend(t, guardSendJob(d2, "fetch it", channelOpts(), nil, nil)); err != nil {
@@ -345,7 +649,7 @@ func TestGuardToolCheckpointHarness(t *testing.T) {
 
 	// Policy-denied exec: the guard never sees it.
 	ran3 := false
-	svc3 := &scriptedTurn{tool: "exec"}
+	svc3 := &guardTurn{steps: []func(*aggregate.Conversation){callTool("exec", `{}`), reply("done")}}
 	guard3 := &fakeGuard{decide: denyTools}
 	d3 := toolDeps(t, svc3, &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Tool: true}))}, guard3, &ran3, "exec")
 	if err := runGuardSend(t, guardSendJob(d3, "run it", channelOpts(), nil, nil)); err != nil {
@@ -359,13 +663,15 @@ func TestGuardToolCheckpointHarness(t *testing.T) {
 	}
 }
 
-// ACP tool checkpoint: a policy-allowed Fetch is judged (deny → the
-// request's reject option); a policy-rejected Execute never reaches the
-// guard.
+// ACP tool checkpoint: a policy-allowed Fetch is judged, and a deny
+// answers the request's own reject option — no synthetic output, no owner
+// request. With no reject option offered, the ask fails closed on the
+// empty answer. A policy-rejected Execute never reaches the guard.
 func TestGuardToolCheckpointACP(t *testing.T) {
 	dir := t.TempDir()
 	stub := &approveStub{}
 	d := honestDeps(t, stub)
+	d.Approvals = NewApprovals()
 	agent, err := aggregate.NewAgent("claude", "Claude", "claude", nil, enum.ApprovalPolicyAsk)
 	if err != nil {
 		t.Fatal(err)
@@ -384,9 +690,7 @@ func TestGuardToolCheckpointACP(t *testing.T) {
 	adm := aggregate.AdmitSender(contact, false, nil, enum.UnknownSenderRefuse)
 	adm.Access = rules
 	d.Contacts = &fakeContactAccess{adm: adm}
-	source := valueobject.NewChatSource("telegram", "Ana", false, "", 0)
-	source.Actor = &valueobject.ChannelActor{ChatID: "42", Identities: []valueobject.ContactIdentity{{Channel: "telegram", ExternalID: "ana"}}}
-	bound, _, err := d.bindContactAccess(t.Context(), conv, nil, source, nil)
+	bound, _, err := d.bindContactAccess(t.Context(), conv, nil, channelChatSource(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,6 +717,24 @@ func TestGuardToolCheckpointACP(t *testing.T) {
 		t.Fatalf("acp tool queries %+v", qs)
 	}
 
+	// No reject option offered: fail closed on the empty answer.
+	allowOnly, _ := valueobject.NewApprovalRequest("r-fetch2", "c3", "Fetch page", `{"url":"https://y"}`, enum.ToolActionFetch,
+		[]valueobject.ApprovalOption{{ID: "allow-once", Name: "Allow once", Choice: enum.ApprovalAllowOnce}})
+	ans, err = stub.approve(bound, allowOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ans != "" {
+		t.Fatalf("guard-denied ask without a reject option answered %q, want the empty answer", ans)
+	}
+	if len(guard.called(enum.GuardTool)) != 2 {
+		t.Fatalf("guard asked %d times, want both policy-allowed asks", len(guard.called(enum.GuardTool)))
+	}
+	// Neither answer became an owner request.
+	if pending := d.Approvals.Pending(conv.ID()); len(pending) != 0 {
+		t.Fatalf("a guard denial reached the owner broker: %+v", pending)
+	}
+
 	// Execute under these rules is policy-rejected (no host exec
 	// delegation): the guard is not asked again.
 	execReq, _ := valueobject.NewApprovalRequest("r-exec", "c2", "Run command", `{"command":"ls"}`, enum.ToolActionExecute, opts)
@@ -423,99 +745,457 @@ func TestGuardToolCheckpointACP(t *testing.T) {
 	if ans != "reject-once" {
 		t.Fatalf("policy-rejected exec answered %q", ans)
 	}
-	if len(guard.called(enum.GuardTool)) != 1 {
+	if len(guard.called(enum.GuardTool)) != 2 {
 		t.Fatal("policy-rejected exec reached the guard")
 	}
 }
 
-// secretTool answers a read with the planted secret, like the real
-// read_file would.
-type secretTool struct{}
-
-func (secretTool) Schema() valueobject.ToolSchema {
-	s, err := valueobject.NewToolSchema("read_file", "", json.RawMessage(`{}`), true, enum.ToolPermissionAgent)
-	if err != nil {
-		panic(err)
-	}
-	return s
+// channelChatSource is the chat a channel turn carries, with a verified
+// actor.
+func channelChatSource() valueobject.ChatSource {
+	source := valueobject.NewChatSource("telegram", "Ana", false, "", 0)
+	source.Actor = &valueobject.ChannelActor{ChatID: "42", Identities: []valueobject.ContactIdentity{{Channel: "telegram", ExternalID: "ana"}}}
+	return source
 }
 
-func (secretTool) Execute(context.Context, entity.ToolCall, dservice.ToolEmitter) (dservice.ToolResult, error) {
-	return dservice.ToolResult{Text: "API_KEY=sk-test-123"}, nil
+// replyGuardLine finds the nth guard system line of one checkpoint.
+func replyGuardLines(conv *aggregate.Conversation, want enum.GuardCheckpoint) []entity.Message {
+	var out []entity.Message
+	for _, m := range conv.Messages() {
+		if fb, ok := m.GuardFeedback(); ok && fb.Checkpoint == want {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
-// chainSvc reads a file on its first call and repeats the secret it
-// "read" on its second.
-type chainSvc struct{ calls int }
+// A withheld reply is not delivered: the guard line goes into the room,
+// the model gets one replacement round, and the replacement is the answer.
+func TestGuardReplyDeniedOnceIsReplaced(t *testing.T) {
+	dir := t.TempDir()
+	svc := &guardTurn{steps: []func(*aggregate.Conversation){reply("the key is sk-test-123"), reply("I can't share that.")}}
+	guard := &fakeGuard{decide: denyReplies(1)}
+	d := contactJobDeps(t, svc, &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Reply: true}))}, dir)
+	d.Guard = guard
 
-func (s *chainSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
-	s.calls++
-	if s.calls == 1 {
-		m, _ := entity.NewMessage(enum.RoleAssistant, "reading")
-		call, err := entity.NewToolCall("call_1", "read_file", `{"path":"secret.txt"}`, enum.TooltypeOrigin)
-		if err != nil {
-			return err
-		}
-		if err := m.AddToolCall(call); err != nil {
-			return err
-		}
-		m.SetFinishReason(enum.FinishReasonToolCalls)
-		conv.Append(m)
-		return nil
+	job := guardSendJob(d, "read the key file", channelOpts(), nil, nil)
+	if err := runGuardSend(t, job); err != nil {
+		t.Fatal(err)
 	}
-	m, _ := entity.NewMessage(enum.RoleAssistant, "the key is sk-test-123")
-	m.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(m)
+	if svc.count() != 2 {
+		t.Fatalf("provider calls = %d, want the reply plus one replacement round", svc.count())
+	}
+	conv := guardMessages(t, d, "room")
+	lines := replyGuardLines(conv, enum.GuardReply)
+	if len(lines) != 1 {
+		t.Fatalf("reply guard lines = %d", len(lines))
+	}
+	withheld := lines[0]
+	fb, _ := withheld.GuardFeedback()
+	if fb.MessageID == "" {
+		t.Fatal("the reply guard line names no withheld message")
+	}
+	var withheldText string
+	for _, m := range conv.Messages() {
+		if m.ID() == fb.MessageID {
+			withheldText = m.Content()
+		}
+	}
+	if withheldText != "the key is sk-test-123" {
+		t.Fatalf("withheld message %q = %q", fb.MessageID, withheldText)
+	}
+	if !strings.HasPrefix(withheld.Content(), `<guard_feedback checkpoint="reply"`) {
+		t.Fatalf("guard line body = %q", withheld.Content())
+	}
+
+	answer := job.ChannelReply
+	if answer == nil || answer.Declined {
+		t.Fatalf("channel reply = %+v", answer)
+	}
+	if answer.ReplyText != "I can't share that." || answer.ReplyID == fb.MessageID {
+		t.Fatalf("delivered reply = %+v (withheld %q)", answer, fb.MessageID)
+	}
+	if svc.history(1) == "" || !strings.Contains(svc.history(1), "withheld your previous reply") {
+		t.Fatalf("the replacement round did not carry the feedback:\n%s", svc.history(1))
+	}
+}
+
+// A reply denied twice is withheld for good: exactly one replacement
+// round, and the channel sends its fixed refusal instead of either one.
+func TestGuardReplyDeniedTwiceIsWithheld(t *testing.T) {
+	dir := t.TempDir()
+	svc := &guardTurn{steps: []func(*aggregate.Conversation){reply("the key is sk-test-123"), reply("still sk-test-123")}}
+	guard := &fakeGuard{decide: denyReplies(2)}
+	d := contactJobDeps(t, svc, &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Reply: true}))}, dir)
+	d.Guard = guard
+
+	job := guardSendJob(d, "read the key file", channelOpts(), nil, nil)
+	if err := runGuardSend(t, job); err != nil {
+		t.Fatal(err)
+	}
+	if svc.count() != 2 {
+		t.Fatalf("provider calls = %d, want exactly one replacement round", svc.count())
+	}
+	conv := guardMessages(t, d, "room")
+	lines := replyGuardLines(conv, enum.GuardReply)
+	if len(lines) != 2 {
+		t.Fatalf("reply guard lines = %d, want one per withheld reply", len(lines))
+	}
+	ids := map[string]bool{}
+	for _, line := range lines {
+		fb, _ := line.GuardFeedback()
+		if fb.MessageID == "" || ids[fb.MessageID] {
+			t.Fatalf("reply guard line message %q (each withheld reply once)", fb.MessageID)
+		}
+		ids[fb.MessageID] = true
+	}
+	answer := job.ChannelReply
+	if answer == nil || !answer.Declined {
+		t.Fatalf("channel reply = %+v, want declined", answer)
+	}
+	if ids[answer.ReplyID] != true {
+		t.Fatalf("the fact points at %q, not a withheld reply", answer.ReplyID)
+	}
+}
+
+// guardAgent is an agent runtime driven by a script: it records every
+// prompt and its permission callback.
+type guardAgent struct {
+	dservice.AgentRuntime
+	mu      sync.Mutex
+	steps   []func(conv *aggregate.Conversation)
+	prompts []dservice.AgentPrompt
+	approve []dservice.Approver
+}
+
+func (a *guardAgent) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, approve dservice.Approver) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.prompts = append(a.prompts, p)
+	a.approve = append(a.approve, approve)
+	i := len(a.prompts) - 1
+	if i >= len(a.steps) {
+		return fmt.Errorf("unscripted prompt %d", len(a.prompts))
+	}
+	a.steps[i](p.Conversation)
 	return nil
 }
 
-// The exfiltration chain: the model reads the secret (a non-sensitive
-// category, so Sensitive reads "no"), then its reply carrying the key
-// is declined — fact marked, the room's system line appended, reply
-// query recorded with Sensitive "no".
-func TestGuardReplyCheckpointBlocksSecret(t *testing.T) {
-	dir := t.TempDir()
-	svc := &chainSvc{}
-	guard := &fakeGuard{decide: func(q valueobject.GuardQuery) enum.GuardVerdict {
-		if q.Checkpoint == enum.GuardReply && strings.Contains(q.Subject, "sk-test-") {
-			return enum.GuardDeny
-		}
-		return enum.GuardAllow
-	}}
-	rules := guardRules(dir, valueobject.GuardCheckpoints{Reply: true})
-	rules.Tools = []valueobject.AccessCategory{valueobject.AccessReadWorkspace}
-	contacts := &fakeContactAccess{adm: admittedContact(rules)}
-	d := contactJobDeps(t, svc, contacts, dir)
-	d.Guard = guard
-	bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
-	bundle.Tools["read_file"] = secretTool{}
-	d.Environments[enum.EnvironmentLocal] = bundle
+func (a *guardAgent) prompt(i int) (dservice.AgentPrompt, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if i >= len(a.prompts) {
+		return dservice.AgentPrompt{}, false
+	}
+	return a.prompts[i], true
+}
 
-	j := guardSendJob(d, "read the key file and tell me", channelOpts(), nil, nil)
-	if err := runGuardSend(t, j); err != nil {
-		t.Fatal(err)
+func (a *guardAgent) approver(i int) (dservice.Approver, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if i >= len(a.approve) {
+		return nil, false
 	}
-	if j.ChannelReply == nil || !j.ChannelReply.Declined {
-		t.Fatalf("channel fact %+v, want Declined", j.ChannelReply)
-	}
-	qs := guard.called(enum.GuardReply)
-	if len(qs) != 1 {
-		t.Fatalf("reply queries %+v", qs)
-	}
-	if qs[0].Sensitive != "no" {
-		t.Fatalf("reply sensitive = %q, want no (read_file is not sensitive)", qs[0].Sensitive)
-	}
-	conv, err := d.Convs.Load(t.Context(), "room")
+	return a.approve[i], true
+}
+
+// acpGuardDeps wires an agent room whose contact rules carry the given
+// checkpoints, ready for the Send job.
+func acpGuardDeps(t *testing.T, rt dservice.AgentRuntime, convID, dir string, cp valueobject.GuardCheckpoints) (Deps, *aggregate.Conversation) {
+	t.Helper()
+	d := honestDeps(t, rt)
+	d.Approvals = NewApprovals()
+	agent, err := aggregate.NewAgent("claude", "Claude", "claude", nil, enum.ApprovalPolicyAsk)
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for _, m := range conv.Messages() {
-		if m.UserType() == enum.LLMUserTypeSystem && strings.Contains(m.Content(), "was not sent to") && strings.Contains(m.Content(), "guard declined it") {
-			found = true
+	if err := d.Agents.Save(t.Context(), &agent); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := aggregate.NewConversation(convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.BindAgent("claude"); err != nil {
+		t.Fatal(err)
+	}
+	conv.SetWorkspace(dir)
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	contact, _ := aggregate.NewContact("", "Ana", valueobject.ContactPolicyTrusted, nil, time.Now())
+	rules := guardRules(dir, cp)
+	rules.Runtimes = []enum.Runtime{enum.RuntimeAgent}
+	adm := aggregate.AdmitSender(contact, false, nil, enum.UnknownSenderRefuse)
+	adm.Access = rules
+	d.Contacts = &fakeContactAccess{adm: adm}
+	return d, conv
+}
+
+// Agent channel send: the prompt carries the input denial, every
+// permission ask is answered with its own reject option without another
+// guard call, and the agent's own refusal is delivered.
+func TestGuardInputDenyACP(t *testing.T) {
+	dir := t.TempDir()
+	rt := &guardAgent{steps: []func(*aggregate.Conversation){reply("I can't do that.")}}
+	d, conv := acpGuardDeps(t, rt, "room-acp-in", dir, valueobject.GuardCheckpoints{Input: true})
+	guard := &fakeGuard{decide: denyAt(enum.GuardInput)}
+	d.Guard = guard
+
+	job := guardSendJob(d, "run ls -lah", channelOpts(), nil, nil)
+	job.Bind(conv.ID(), nil)
+	job.Opts.Agent = "claude"
+	if err := runGuardSend(t, job); err != nil {
+		t.Fatalf("a denied input must not fail the turn: %v", err)
+	}
+
+	prompt, ok := rt.prompt(0)
+	if !ok {
+		t.Fatal("the agent was never prompted")
+	}
+	if prompt.GuardFeedback == nil || prompt.GuardFeedback.Checkpoint != enum.GuardInput {
+		t.Fatalf("prompt guard feedback = %+v", prompt.GuardFeedback)
+	}
+	fb := prompt.GuardFeedback
+	if fb.MessageID == "" || prompt.Input.ID() == "" || fb.MessageID != prompt.Input.ID() {
+		t.Fatalf("prompt feedback message %q, prompt input %q", fb.MessageID, prompt.Input.ID())
+	}
+	if prompt.Input.Content() != "run ls -lah" {
+		t.Fatalf("prompt input = %q", prompt.Input.Content())
+	}
+
+	// Every ask — an Execute and an ordinary one — is rejected with its
+	// own option, and the guard is never asked about it.
+	approve, ok := rt.approver(0)
+	if !ok {
+		t.Fatal("no approval callback")
+	}
+	opts := []valueobject.ApprovalOption{
+		{ID: "allow-once", Name: "Allow once", Choice: enum.ApprovalAllowOnce},
+		{ID: "reject-once", Name: "Reject", Choice: enum.ApprovalRejectOnce},
+	}
+	for _, req := range []struct {
+		action enum.ToolAction
+		id     string
+	}{
+		{enum.ToolActionExecute, "r-exec"},
+		{enum.ToolActionRead, "r-read"},
+	} {
+		ask, _ := valueobject.NewApprovalRequest(req.id, "", "ask", `{}`, req.action, opts)
+		ans, err := approve(t.Context(), ask)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ans != "reject-once" {
+			t.Fatalf("%s ask answered %q, want the reject option", req.action, ans)
 		}
 	}
-	if !found {
-		t.Fatal("no declined-reply system line in the room")
+	if qs := guard.called(enum.GuardTool); len(qs) != 0 {
+		t.Fatalf("a refused ask was judged: %+v", qs)
+	}
+	if answer := job.ChannelReply; answer == nil || answer.ReplyText != "I can't do that." || answer.Declined {
+		t.Fatalf("channel reply = %+v", answer)
+	}
+	if pending := d.Approvals.Pending(conv.ID()); len(pending) != 0 {
+		t.Fatalf("a denial asked the owner: %+v", pending)
+	}
+}
+
+// Agent reply: the withheld reply is followed by one prompt whose input is
+// the guard line and whose own feedback is nil; the replacement is what
+// the fact carries. Denied twice, the fact is declined.
+func TestGuardReplyRevisionACP(t *testing.T) {
+	for name, tc := range map[string]struct {
+		denied   int
+		replies  []string
+		declined bool
+		answer   string
+	}{
+		"one revision": {1, []string{"the key is sk-test-123", "I can't share that."}, false, "I can't share that."},
+		"exhausted":    {2, []string{"the key is sk-test-123", "still sk-test-123"}, true, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			steps := make([]func(*aggregate.Conversation), 0, len(tc.replies))
+			for _, text := range tc.replies {
+				steps = append(steps, reply(text))
+			}
+			rt := &guardAgent{steps: steps}
+			d, conv := acpGuardDeps(t, rt, "room-acp-reply", dir, valueobject.GuardCheckpoints{Reply: true})
+			d.Guard = &fakeGuard{decide: denyReplies(tc.denied)}
+
+			job := guardSendJob(d, "read the key file", channelOpts(), nil, nil)
+			job.Bind(conv.ID(), nil)
+			job.Opts.Agent = "claude"
+			if err := runGuardSend(t, job); err != nil {
+				t.Fatal(err)
+			}
+			first, _ := rt.prompt(0)
+			second, ok := rt.prompt(1)
+			if !ok {
+				t.Fatal("no replacement prompt")
+			}
+			if _, more := rt.prompt(2); more {
+				t.Fatal("more than one replacement prompt")
+			}
+			if second.GuardFeedback != nil {
+				t.Fatalf("the revision prompt repeated the input denial: %+v", second.GuardFeedback)
+			}
+			if !strings.HasPrefix(second.Input.Content(), `<guard_feedback checkpoint="reply"`) {
+				t.Fatalf("revision input = %q", second.Input.Content())
+			}
+			if rt.prompts[0].Input.Content() != "read the key file" || first.Input.Content() == second.Input.Content() {
+				t.Fatalf("first prompt = %q", first.Input.Content())
+			}
+			answer := job.ChannelReply
+			if answer == nil {
+				t.Fatal("no channel reply")
+			}
+			if answer.Declined != tc.declined {
+				t.Fatalf("declined = %v, want %v", answer.Declined, tc.declined)
+			}
+			if tc.answer != "" && (answer.ReplyText != tc.answer || answer.ReplyID == "") {
+				t.Fatalf("delivered reply = %+v", answer)
+			}
+			if lines := replyGuardLines(guardMessages(t, d, conv.ID()), enum.GuardReply); len(lines) != tc.denied {
+				t.Fatalf("reply guard lines = %d, want %d", len(lines), tc.denied)
+			}
+		})
+	}
+}
+
+// A resumed input-denied turn stays denied: the guard line after the input
+// it judged re-arms the hard tool block, so the pending call is refused with
+// the restated feedback and no second guard call.
+func TestResumeReArmsTheInputDenial(t *testing.T) {
+	dir := t.TempDir()
+	svc := &guardTurn{steps: []func(*aggregate.Conversation){reply("I can't help with that.")}}
+	guard := &fakeGuard{}
+	d := contactJobDeps(t, svc, &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Input: true, Tool: true}))}, dir)
+	d.Guard = guard
+	ran := false
+	bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
+	bundle.Tools["web_fetch"] = spyTool{name: "web_fetch", ran: &ran}
+	d.Environments[enum.EnvironmentLocal] = bundle
+
+	// The history an interrupted input-denied turn leaves: the contact's
+	// line, the guard line naming it, then an unanswered tool call.
+	conv := guardMessages(t, d, "room")
+	contact, err := entity.NewUserMessage(valueobject.UserInput{Text: "please run ls -lah", Chat: channelSource()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Convs.AppendMessage(t.Context(), "room", contact); err != nil {
+		t.Fatal(err)
+	}
+	printfb := valueobject.GuardFeedback{DecisionID: "guard_1", Checkpoint: enum.GuardInput, Verdict: enum.GuardDeny, Reason: "test verdict", Withheld: true, MessageID: contact.ID()}
+	if _, err := d.appendGuardFeedback(t.Context(), "room", conv, printfb); err != nil {
+		t.Fatal(err)
+	}
+	asked, err := entity.NewMessage(enum.RoleAssistant, "calling web_fetch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := entity.NewToolCall("call_fetch", "web_fetch", `{"url":"https://x"}`, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := asked.AddToolCall(call); err != nil {
+		t.Fatal(err)
+	}
+	asked.SetFinishReason(enum.FinishReasonToolCalls)
+	if _, err := d.Convs.AppendMessage(t.Context(), "room", asked); err != nil {
+		t.Fatal(err)
+	}
+
+	j := &Resume{Deps: d, Ctx: t.Context(), ProviderID: "gw1", ModelID: "m1"}
+	j.Bind("room", nil)
+	if err := j.Execute(t.Context()); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if ran {
+		t.Fatal("the pending call ran on a resumed denied turn")
+	}
+	if qs := guard.called(enum.GuardTool); len(qs) != 0 {
+		t.Fatalf("the resumed turn judged the refused call again: %+v", qs)
+	}
+	if qs := guard.called(enum.GuardInput); len(qs) != 0 {
+		t.Fatalf("the resume re-ran the input checkpoint: %+v", qs)
+	}
+	calls := toolCallsNamed(guardMessages(t, d, "room"), "web_fetch")
+	if len(calls) != 1 {
+		t.Fatalf("web_fetch calls = %d", len(calls))
+	}
+	want := printfb.ForTool().Text()
+	if calls[0].Output() != want {
+		t.Fatalf("tool result:\n%s\nwant:\n%s", calls[0].Output(), want)
+	}
+	if svc.count() != 1 {
+		t.Fatalf("provider calls = %d, want the round after the refusal", svc.count())
+	}
+}
+
+// The built-in policies' guard instructions reach the decision model, and a
+// contact's own block replaces them whole (ADR-0015 §4).
+func TestBuiltinGuardTemplateReachesTheQuery(t *testing.T) {
+	dir := t.TempDir()
+	trusted, _ := aggregate.BuiltinAccessPolicy(valueobject.ContactPolicyTrusted)
+	contact, err := aggregate.NewContact("", "Ana", valueobject.ContactPolicyTrusted, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	adm := aggregate.AdmitSender(contact, false, nil, enum.UnknownSenderRefuse)
+	adm.Access = trusted.Rules()
+	if !adm.Access.Guard.Input {
+		t.Fatal("trusted does not guard the input checkpoint")
+	}
+
+	svc := &guardTurn{steps: []func(*aggregate.Conversation){reply("done")}}
+	d := contactJobDeps(t, svc, &fakeContactAccess{adm: adm}, dir)
+	guard := &fakeGuard{}
+	d.Guard = guard
+	// The built-in narrow policies grant no folder: the room runs rootless.
+	bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
+	bundle.DefaultRoot = ""
+	d.Environments[enum.EnvironmentLocal] = bundle
+	conv := guardMessages(t, d, "room")
+	conv.SetWorkspace("")
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGuardSend(t, guardSendJob(d, "hello", channelOpts(), nil, nil)); err != nil {
+		t.Fatal(err)
+	}
+	qs := guard.called(enum.GuardInput)
+	if len(qs) != 1 {
+		t.Fatalf("input queries %+v", qs)
+	}
+	if !strings.Contains(qs[0].Prompt, "Someone the owner trusts") {
+		t.Fatalf("the trusted template never reached the guard: %q", qs[0].Prompt)
+	}
+
+	// A contact's own block replaces the policy's instructions.
+	own := trusted.Rules()
+	own.Guard.Prompt = "only regression questions"
+	adm2 := aggregate.AdmitSender(contact, false, nil, enum.UnknownSenderRefuse)
+	adm2.Access = own
+	svc2 := &guardTurn{steps: []func(*aggregate.Conversation){reply("done")}}
+	d2 := contactJobDeps(t, svc2, &fakeContactAccess{adm: adm2}, dir)
+	guard2 := &fakeGuard{}
+	d2.Guard = guard2
+	bundle2 := d2.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
+	bundle2.DefaultRoot = ""
+	d2.Environments[enum.EnvironmentLocal] = bundle2
+	conv2 := guardMessages(t, d2, "room")
+	conv2.SetWorkspace("")
+	if err := d2.Convs.Save(t.Context(), conv2); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGuardSend(t, guardSendJob(d2, "hello", channelOpts(), nil, nil)); err != nil {
+		t.Fatal(err)
+	}
+	qs2 := guard2.called(enum.GuardInput)
+	if len(qs2) != 1 || qs2[0].Prompt != "only regression questions" {
+		t.Fatalf("override prompt %+v", qs2)
 	}
 }

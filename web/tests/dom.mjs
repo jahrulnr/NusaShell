@@ -156,6 +156,7 @@ export class Element extends Node {
     this.dispatchEvent(new Ev('close'));
   }
   getBoundingClientRect() { return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }; }
+  scrollIntoView() {}
   matches(sel) { return matchChain(this, sel.trim().split(/\s+/).map(parseSimple)); }
   closest(sel) { let n = this; while (n && n.nodeType === 1) { if (n.matches(sel)) return n; n = n.parentNode; } return null; }
   get offsetHeight() { return 0; }
@@ -301,7 +302,7 @@ const decodeEntities = (s) => s.replace(/&(#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g,
 });
 const TAG = /<(\/?)([a-zA-Z][\w-]*)((?:\s+[^\s"'<>\/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*(\/?)>/y;
 const ATTR = /([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-function parseFragment(src) {
+export function parseFragment(src) {
   const frag = new Element('div');
   const stack = [frag];
   let i = 0;

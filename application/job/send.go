@@ -523,6 +523,19 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			}
 		}
 
+		// The fold gate (ADR-0015 §7): a channel message may join this turn
+		// only when the turn's own access is no broader than the sender's.
+		// A turn no channel contact started runs with the owner's rights, so
+		// only an unrestricted sender folds into it — and a turn that runs
+		// under no scope names no guard, so its gate is the access test alone.
+		gateAccess, gateScope := ownerTurnAccess(), (*guardScope)(nil)
+		if channelTurn {
+			gateAccess, gateScope = adm.Access, guardScopeFrom(ctx)
+		}
+		j.mailbox().bindGate(func(in valueobject.UserInput) bool {
+			return d.steerAdmits(ctx, convID, gateAccess, gateScope, in)
+		})
+
 		// Route resolution runs only after the contact's grant is bound:
 		// a scoped turn must not pay resolve's side effects (workspace
 		// folders opened, anchors resolved) before authorization refuses.
@@ -697,9 +710,11 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				return err
 			}
 			// The guard's input checkpoint (ADR-0015 §4) judges the
-			// message before its line commits: a decline holds the
-			// acceptance exactly like a policy/quota refusal, so the
-			// declined text never reaches history or a later replay.
+			// message before its line commits. A decline does not refuse
+			// the turn: the message is still committed as the contact's
+			// input and the agent is told to refuse it, so the answer is
+			// the assistant's own refusal — never a held queue item and
+			// never a transport line.
 			if scope := guardScopeFrom(ctx); scope != nil && scope.on(enum.GuardInput) {
 				subject := j.Message
 				if len(j.Attachments) > 0 {
@@ -709,13 +724,8 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 					}
 					subject += "\n\nattachments: " + strings.Join(names, ", ")
 				}
-				allowed, _, gerr := d.guardDecide(ctx, scope, scope.query(enum.GuardInput, subject, ""), nil, enum.ToolActionOther, onEvent)
-				if gerr != nil {
-					return gerr
-				}
-				if !allowed {
-					accessRefused = true
-					return apperror.NewCoded(403, "guard_declined", "This request was declined.", nil)
+				if fb := d.guardDecide(ctx, scope, scope.query(enum.GuardInput, subject, "")); fb != nil {
+					scope.denyInput(*fb)
 				}
 			}
 		}
@@ -744,6 +754,19 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				_ = d.Convs.Delete(context.WithoutCancel(ctx), convID)
 			}
 			return appendErr
+		}
+
+		// The input checkpoint's denial lands beside the line it judged, once
+		// that line's id exists: the model reads the feedback as history, the
+		// web draws it from the record, and the contact never sees it.
+		if scope := guardScopeFrom(ctx); scope != nil {
+			if fb := scope.inputDenial(); fb != nil {
+				fb.MessageID = user.ID()
+				scope.denyInput(*fb)
+				if _, err := d.appendGuardFeedback(ctx, convID, conv, *fb); err != nil {
+					return err
+				}
+			}
 		}
 
 		if rt.fallback != nil {
@@ -781,45 +804,74 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		}
 		// The fact carries this turn's own reply — the last assistant line
 		// with text or media after the input — so the channel delivers the
-		// answer that ran, never a later room tail.
+		// answer that ran, never a later room tail. The scan stops at the
+		// input and at any guard line, so a replacement round reads its own
+		// answer, never the withheld one.
 		if f := fact.fact.Channel; f != nil {
-			for _, m := range slices.Backward(conv.Messages()) {
-				if m.Role() == enum.RoleUser && m.UserType().OwnerInput() {
-					break
-				}
-				if m.Role() == enum.RoleAssistant && (strings.TrimSpace(m.Content()) != "" || len(m.Media()) > 0) {
-					f.ReplyID = m.ID()
-					f.ReplyText = m.Content()
-					f.ReplyMedia = slices.Clone(m.Media())
-					break
-				}
-			}
 			// The guard's reply checkpoint (ADR-0015 §4) judges the exact
-			// reply before the channel sends it — the exfiltration stop.
-			// A decline marks the fact and leaves a system line in the
-			// room; the reply stays in history but never reaches the chat.
-			if f.ReplyID != "" {
-				if scope := guardScopeFrom(ctx); scope != nil && scope.on(enum.GuardReply) {
-					subject := f.ReplyText
-					if len(f.ReplyMedia) > 0 {
-						var b strings.Builder
-						b.WriteString(subject)
-						b.WriteString("\n\nfiles:")
-						for _, att := range f.ReplyMedia {
-							b.WriteString("\n- " + att.Name() + " (" + att.MediaType() + ")")
+			// reply before the channel sends it — the exfiltration stop. A
+			// denial withholds the reply and leaves the feedback in the room
+			// as history; the model gets one replacement round, and what it
+			// writes is checked the same way. Past that the fact stays
+			// declined and the channel sends its fixed refusal.
+			const replyRevisions = 1 // ADR-0015 §4: one replacement after a withheld reply
+			for attempt := 0; ; attempt++ {
+				f.ReplyID, f.ReplyText, f.ReplyMedia = "", "", nil
+				for _, m := range slices.Backward(conv.Messages()) {
+					if m.Role() == enum.RoleUser {
+						if m.UserType().OwnerInput() {
+							break
 						}
-						subject = b.String()
-					}
-					allowed, _, gerr := d.guardDecide(ctx, scope, scope.query(enum.GuardReply, subject, scope.sensitive()), nil, enum.ToolActionOther, onEvent)
-					if gerr != nil {
-						return gerr
-					}
-					if !allowed {
-						f.Declined = true
-						if err := d.appendGuardDeclinedNotice(ctx, convID, conv, scope); err != nil {
-							return err
+						if _, guarded := m.GuardFeedback(); guarded {
+							break
 						}
+						continue
 					}
+					if m.Role() == enum.RoleAssistant && (strings.TrimSpace(m.Content()) != "" || len(m.Media()) > 0) {
+						f.ReplyID = m.ID()
+						f.ReplyText = m.Content()
+						f.ReplyMedia = slices.Clone(m.Media())
+						break
+					}
+				}
+				if f.ReplyID == "" {
+					break
+				}
+				scope := guardScopeFrom(ctx)
+				if scope == nil || !scope.on(enum.GuardReply) {
+					f.Declined = false
+					break
+				}
+				subject := f.ReplyText
+				if len(f.ReplyMedia) > 0 {
+					var b strings.Builder
+					b.WriteString(subject)
+					b.WriteString("\n\nfiles:")
+					for _, att := range f.ReplyMedia {
+						b.WriteString("\n- " + att.Name() + " (" + att.MediaType() + ")")
+					}
+					subject = b.String()
+				}
+				fb := d.guardDecide(ctx, scope, scope.query(enum.GuardReply, subject, scope.sensitive()))
+				if fb == nil {
+					f.Declined = false
+					break
+				}
+				// Nothing withheld is ever delivered, whatever follows.
+				f.Declined = true
+				fb.MessageID = f.ReplyID
+				line, lerr := d.appendGuardFeedback(ctx, convID, conv, *fb)
+				if lerr != nil {
+					return lerr
+				}
+				if attempt == replyRevisions {
+					break // exhausted: the channel sends its fixed refusal
+				}
+				if rerr := ex.run(ctx, d, convID, conv, driver, line, rt, onEvent, nil, j.Opts.Origin, j.ModelID); rerr != nil {
+					return rerr
+				}
+				if serr := d.Convs.Save(ctx, conv); serr != nil {
+					return serr
 				}
 			}
 		}

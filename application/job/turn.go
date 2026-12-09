@@ -416,12 +416,16 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			parts = nil
 			err = svc.Send(valueobject.WithCallPurpose(ctx, enum.CallPurposeTurn), conv, prov, wireModel, captureEvent)
 			added = conv.Messages()[before:]
-			canceled = err != nil && (ctx.Err() != nil || apperror.As(err).StatusCode() == 408)
+			callError := apperror.As(err)
+			canceled = err != nil && (ctx.Err() != nil || (callError.StatusCode() == 408 && !callError.IsUpstream()))
 			if err == nil || canceled {
 				break
 			}
-			status := apperror.As(err).StatusCode()
-			transient := status == 429 || status >= 500
+			status := callError.StatusCode()
+			transient := status == 429 || status >= 500 || (status == 408 && callError.IsUpstream())
+			if callError.Code() == "dns_not_found" {
+				transient = false
+			}
 			// Only a message the call already appended blocks the retry:
 			// streamed output alone is not persistence, and the client
 			// discards its segment on the retry_wait this loop announces.
@@ -432,12 +436,18 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// offline is a wait, not a provider failure to burn retries on.
 			// Streamed output excludes the probe: once upstream answered,
 			// the failure is the provider's even when the network then drops.
-			if (status == 502 || status == 503 || status == 504) && len(parts) == 0 && d.Network != nil {
+			networkFailure := !callError.IsUpstream() && status >= 502 && status <= 504
+			dnsFailure := callError.Code() == "dns_timeout" || callError.Code() == "dns_failure"
+			if (networkFailure || dnsFailure) && len(parts) == 0 && d.Network != nil {
 				endpoint := ""
 				if prov != nil {
 					endpoint = prov.Endpoint()
 				}
-				if !d.Network.Online(ctx, endpoint) {
+				online := d.Network.Online(ctx, endpoint)
+				if dnsFailure {
+					online = d.Network.EndpointResolves(ctx, endpoint)
+				}
+				if !online {
 					if onEvent != nil {
 						onEvent(event.NewStatusEvent(enum.TurnStatusOffline, 0))
 					}
@@ -837,18 +847,23 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			// the policy gate passes — a call the policy refuses never
 			// reaches it. A sensitive call marks the turn touched even
 			// when the checkpoint is off: the reply checkpoint reads it.
-			guardDeclined := false
-			if permitted && !execDenied && registered && call.Name() != dservice.ToolAskOwner {
+			// A denial is the call's own result: the executor never runs
+			// and the loop continues with the guard's feedback.
+			//
+			// A turn whose input the guard denied serves a request that
+			// was already refused, so every call the policy would allow is
+			// refused here without another guard call — the model cannot
+			// reach the denied request by another route. Those calls never
+			// ran, so they never mark the turn touched.
+			var inputDenial, guardFeedback *valueobject.GuardFeedback
+			if permitted && !execDenied {
 				if scope := guardScopeFrom(ctx); scope != nil {
-					if category, sensitive := guardSensitive(ctx, tool.Schema(), scope.guardRules); sensitive {
-						scope.markTouched()
-						if scope.on(enum.GuardTool) {
+					inputDenial = scope.inputDenial()
+					if inputDenial == nil && registered && call.Name() != dservice.ToolAskOwner {
+						if category, sensitive := guardSensitive(ctx, tool.Schema(), scope.guardRules); sensitive {
+							scope.markTouched()
 							subject := "tool: " + call.Name() + " (" + category + ")\narguments: " + call.Input() + "\nrequest: " + scope.requestText()
-							allowed, _, gerr := d.guardDecide(ctx, scope, scope.query(enum.GuardTool, subject, ""), nil, guardActionFor(category), onEvent)
-							if gerr != nil {
-								return gerr
-							}
-							guardDeclined = !allowed
+							guardFeedback = d.guardDecide(ctx, scope, scope.query(enum.GuardTool, subject, ""))
 						}
 					}
 				}
@@ -856,8 +871,11 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			switch {
 			case !permitted || execDenied:
 				out, failed = "error: tool not permitted", true
-			case guardDeclined:
-				out, failed = "error: the guard declined this call", true
+			case inputDenial != nil:
+				denied := inputDenial.ForTool()
+				out, failed = denied.Text(), true
+			case guardFeedback != nil:
+				out, failed = guardFeedback.Text(), true
 			case call.Name() == dservice.ToolAskOwner:
 				// Harness-owned: the question parks on the elicitation
 				// broker under the owner's answer deadline — never an

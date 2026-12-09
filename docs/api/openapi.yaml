@@ -1099,7 +1099,7 @@ paths:
               example:
                 server: { port: 10994, bind: "127.0.0.1", hosts: ["127.0.0.1", "localhost"] }
                 conversation: { mailbox_cap: 128, max_turn_steps: 512, compact_budget_pct: 80, compact_keep_tail: 4 }
-                service: { header_timeout: "30s", idle_timeout: "90s" }
+                service: { connect_timeout: "15s", header_timeout: "30s", idle_timeout: "90s" }
                 agents: { idle_timeout: "5m0s" }
                 log: { max_lines: 2000, max_files: 9 }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
@@ -3546,10 +3546,10 @@ paths:
     get:
       operationId: getContactRule
       tags: [contacts]
-      summary: What a stranger's direct chat gets
+      summary: A channel's stranger rule and mid-turn intake
       responses:
         "200":
-          description: The channel's rule; `refuse` when never set.
+          description: The channel's rules; `refuse` and `queue` when never set.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ContactRule" }
@@ -3557,20 +3557,28 @@ paths:
     put:
       operationId: setContactRule
       tags: [contacts]
-      summary: Set what a stranger's direct chat gets
-      description: "`refuse` turns them away; `ask` turns them away and tells the owner, at most once a day per sender; `guest` answers them as a guest."
+      summary: Set a channel's stranger rule, its mid-turn intake, or both
+      description: >
+        Each field present is applied on its own; at least one is required.
+        `unknownSender` — `refuse` turns them away; `ask` turns them away and
+        tells the owner, at most once a day per sender; `guest` answers them
+        as a guest. `intake` — `queue` makes every message its own durable
+        input run in order; `steer` lets an eligible plain-text message fold
+        into the room's running turn, which decides at hand-off whether the
+        sender may join (ADR-0015 §7). The answer is the full stored state.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [unknownSender]
+              minProperties: 1
               properties:
                 unknownSender: { type: string, enum: [refuse, ask, guest] }
+                intake: { type: string, enum: [queue, steer] }
       responses:
         "200":
-          description: The stored rule.
+          description: The stored rules.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ContactRule" }
@@ -3609,12 +3617,21 @@ paths:
   /api/guard-decisions:
     get:
       operationId: listGuardDecisions
-      tags: [contacts]
+      tags: [telemetry]
       summary: The guard's audit log
-      description: Every guard decision (ADR-0015 §4), newest first. `contact` filters to one contact; `before` pages older rows; `limit` defaults to 100 and is capped at 500. A decision the owner answered carries its `resolution`.
+      description: >
+        Every guard decision (ADR-0015 §4), newest first — the operational
+        record behind Telemetry → Guard. `range` is the page's shared window
+        (`24h`, `7d`, `30d` or `90d`, default `7d`); `contact`, `checkpoint`,
+        and `verdict` narrow it; `before` pages older rows; `limit` defaults
+        to 100 and is capped at 500. The verdict is binary and final — a deny
+        is never settled later, so no row carries a resolution.
       parameters:
+        - { name: range, in: query, required: false, schema: { type: string, enum: [24h, 7d, 30d, 90d] }, description: Window ending now; default `7d`. }
         - { name: contact, in: query, required: false, schema: { type: string }, description: Only this contact's decisions. }
-        - { name: before, in: query, required: false, schema: { type: string, format: date-time }, description: Only decisions before this time. }
+        - { name: checkpoint, in: query, required: false, schema: { $ref: "#/components/schemas/GuardCheckpoint" } }
+        - { name: verdict, in: query, required: false, schema: { $ref: "#/components/schemas/GuardVerdict" } }
+        - { name: before, in: query, required: false, schema: { type: string, format: date-time }, description: Only decisions strictly before this time (the last row's `at` in the page it continues). }
         - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1 }, description: Most rows to return. }
       responses:
         "200":
@@ -3671,7 +3688,16 @@ paths:
       operationId: listTelemetryCalls
       tags: [telemetry]
       summary: Recorded model calls, newest first
-      description: One page of `model_calls` rows in the named range, newest first. `before` pages older rows (a call id); `next` is the last row's id when a full page came back, else `null`. `status` filters to successful (`ok`) or failed (`error`) calls. A room that no longer exists reads as deleted with an empty `title`.
+      description: |
+        One page of `model_calls` rows in the named range, newest first. `at`
+        is the attempt start. `durationMs` is one provider HTTP request for
+        `runtime: harness`, and the full ACP turn for `runtime: agent`,
+        including local tools and waits such as `sidekick_wait`. `ttftMs` is
+        the first stream payload time for harness streams; unary and ACP rows
+        have no TTFT sample. `before` pages older rows (a call id); `next` is
+        the last row's id when a full page came back, else `null`. `status`
+        filters to successful (`ok`) or failed (`error`) calls. A room that no
+        longer exists reads as deleted with an empty `title`.
       parameters:
         - { name: range, in: query, required: false, schema: { type: string, enum: [24h, 7d, 30d, 90d] }, description: Window ending now; default `7d`. }
         - { name: before, in: query, required: false, schema: { type: integer, format: int64, minimum: 0 }, description: Only calls with a smaller id. }
@@ -6906,6 +6932,40 @@ components:
         agentId: { type: string, description: Present when the role names an agent. }
         providerId: { type: string, description: Present when the role names a provider model. }
         modelId: { type: string, description: Present with providerId. }
+    GuardFeedback:
+      type: object
+      description: |
+        Present beside `userType: "system"` on a persisted user-role line that
+        records one guard denial (ADR-0015 §4). Clients render the line from
+        this record, not by parsing `content` — the body is the feedback a model
+        reads. Control-plane feedback: never the owner's words, never delivered
+        to a contact.
+      required: [checkpoint, verdict, reason, withheld]
+      properties:
+        decisionId:
+          type: string
+          description: The denial's audit row. Omitted when no row exists (the guard was unavailable).
+        checkpoint:
+          type: string
+          enum: [input, tool, reply]
+          description: What was judged.
+        verdict:
+          type: string
+          enum: [deny]
+          description: Always `deny` — the guard is binary.
+        reason:
+          type: string
+          description: The mechanical reason the audit row records.
+        confidence:
+          type: number
+          description: The model's confidence in the deny; omitted when it gave none.
+        withheld:
+          type: boolean
+          description: True when what was judged did not go through — the call was not executed, the reply was not delivered, the request is not carried out.
+        messageId:
+          type: string
+          description: The message judged — the contact's input line (`input`) or the withheld assistant reply (`reply`). Omitted for a tool denial.
+
     BindingFallbackNotice:
       type: object
       description: |
@@ -7022,10 +7082,14 @@ components:
         createdAt: { type: string, format: date-time, readOnly: true }
     ContactRule:
       type: object
-      required: [channel, unknownSender]
+      required: [channel, unknownSender, intake]
       properties:
         channel: { type: string }
         unknownSender: { type: string, enum: [refuse, ask, guest] }
+        intake:
+          type: string
+          enum: [queue, steer]
+          description: What a message that arrives while the room's turn runs does (ADR-0015 §7). `queue` (default) keeps turns isolated; `steer` lets an eligible plain-text message join the running turn when that turn's gate admits its sender.
     ContactRequest:
       type: object
       required: [channel, externalId, chatId, chatName, name, group, firstAt, lastAt, count]
@@ -7098,7 +7162,7 @@ components:
         sensitiveMcp: { type: array, items: { type: string }, description: "MCP servers whose calls the tool checkpoint always judges; `*` marks every server sensitive." }
     GuardRecord:
       type: object
-      required: [id, at, conversationId, channel, contactId, contactName, checkpoint, decision, reason, failed, confidence, latencyMs, inputTokens, outputTokens, model, resolution]
+      required: [id, at, conversationId, channel, contactId, contactName, checkpoint, decision, reason, failed, confidence, latencyMs, inputTokens, outputTokens, model]
       properties:
         id: { type: string }
         at: { type: string, format: date-time }
@@ -7109,13 +7173,12 @@ components:
         checkpoint: { $ref: "#/components/schemas/GuardCheckpoint" }
         decision: { $ref: "#/components/schemas/GuardVerdict" }
         reason: { type: string, description: "A mechanical summary — \"<decision> at <confidence> confidence\" — or why the guard failed; the decision model returns no prose." }
-        failed: { type: boolean, description: "The guard could not judge (no model, error, timeout, or refusal) and failed closed to an escalation." }
+        failed: { type: boolean, description: "The guard could not judge (no model, error, timeout, or refusal) and failed closed to a deny." }
         confidence: { type: number, description: "The decision model's confidence in its pick, 0 when it gave none or the guard failed." }
         latencyMs: { type: integer, format: int64 }
         inputTokens: { type: integer }
         outputTokens: { type: integer }
         model: { type: string, description: "`provider/model` of the guard model, empty when none." }
-        resolution: { $ref: "#/components/schemas/GuardResolution" }
     TelemetryTotals:
       type: object
       description: "Aggregated model-call totals over one set of rows. `input` is uncached input. `costUsd` is null when no call in the set carried a price. `avgTtftMs` is 0 when no call had a TTFT sample."
@@ -7267,11 +7330,7 @@ components:
       enum: [input, tool, reply]
     GuardVerdict:
       type: string
-      enum: [allow, deny, escalate]
-    GuardResolution:
-      type: string
-      enum: ["", allowed, denied, expired]
-      description: "The owner's answer to an escalation; empty until answered."
+      enum: [allow, deny]
     AccessOverride:
       type: object
       description: A contact's per-field deviation from its policy. An absent or null field inherits; a present one replaces — an explicit empty list removes every grant for that field.
@@ -7922,6 +7981,8 @@ components:
           description: 'Present on `role: "user"` messages only — `origin` is real user input, `system` is a synthetic user-role artifact (compaction instruction, or a binding-fallback notice), `compaction` is the checkpoint a fold writes, `relay` is a prompt another thread sent, `event` is a system event the harness delivered to NusaBoss.'
         bindingFallback:
           $ref: "#/components/schemas/BindingFallbackNotice"
+        guard:
+          $ref: "#/components/schemas/GuardFeedback"
         relay:
           type: object
           description: 'Present beside `userType: "relay"` and nowhere else: who sent this prompt. The stored body is the sender''s text alone — a client renders the header from this record, never by parsing the message; the head is assembled at request time only.'
@@ -8663,10 +8724,11 @@ components:
           additionalProperties: false
         service:
           type: object
-          required: [header_timeout, idle_timeout]
+          required: [connect_timeout, header_timeout, idle_timeout]
           properties:
-            header_timeout: { type: string, description: "Upstream first-byte deadline; 2m by default.", example: "2m0s" }
-            idle_timeout: { type: string, description: "Per-chunk deadline on a streaming upstream body.", example: "90s" }
+            connect_timeout: { type: string, description: "DNS/TCP connection and TLS handshake deadline for the built-in text transport; 15s by default.", example: "15s" }
+            header_timeout: { type: string, description: "Upstream response-header deadline after the request is written; 2m by default.", example: "2m0s" }
+            idle_timeout: { type: string, description: "Per-progress deadline on streaming and unary upstream response bodies.", example: "90s" }
           additionalProperties: false
         agents:
           type: object

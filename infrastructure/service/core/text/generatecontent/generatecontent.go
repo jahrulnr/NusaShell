@@ -44,15 +44,14 @@ type Service struct {
 // New builds the service — Options only; providers arrive per Send.
 func New(opts coretext.Options) *Service {
 	svcCfg := config.ServiceConfig{
-		HeaderTimeout: config.Duration(opts.HeaderTimeout),
-		IdleTimeout:   config.Duration(opts.IdleTimeout),
+		ConnectTimeout: config.Duration(opts.ConnectTimeout),
+		HeaderTimeout:  config.Duration(opts.HeaderTimeout),
+		IdleTimeout:    config.Duration(opts.IdleTimeout),
 	}
 	svcCfg.Normalize()
 	client := opts.Client
 	if client == nil {
-		client = &http.Client{Transport: &http.Transport{
-			ResponseHeaderTimeout: time.Duration(svcCfg.HeaderTimeout),
-		}}
+		client = coretext.NewHTTPClient(time.Duration(svcCfg.ConnectTimeout), time.Duration(svcCfg.HeaderTimeout))
 	}
 	return &Service{
 		client:    client,
@@ -119,12 +118,9 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 		req.Header.Set("X-Title", s.title)
 	}
 
-	resp, err := s.client.Do(req)
+	resp, err := coretext.DoRequest(ctx, s.client, req)
 	if err != nil {
-		if ctx.Err() != nil { // caller gave up — not an upstream failure
-			return apperror.New(408, "request canceled or timed out", ctx.Err())
-		}
-		return apperror.New(502, "upstream unreachable", err)
+		return err
 	}
 	defer resp.Body.Close()
 

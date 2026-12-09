@@ -386,6 +386,30 @@ func (r *Repository) SetUnknownRule(ctx context.Context, channel string, rule en
 	return err
 }
 
+// Intake implements the repository port.
+func (r *Repository) Intake(ctx context.Context, channel string) (enum.ChannelIntake, error) {
+	var v string
+	err := r.db.QueryRowContext(ctx, `SELECT intake FROM contact_channel_rules WHERE channel=?`, channel).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return enum.ChannelIntakeQueue, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	intake, ok := enum.ParseChannelIntake(v)
+	if !ok {
+		return enum.ChannelIntakeQueue, nil
+	}
+	return intake, nil
+}
+
+// SetIntake implements the repository port.
+func (r *Repository) SetIntake(ctx context.Context, channel string, intake enum.ChannelIntake) error {
+	_, err := r.db.ExecContext(ctx, `INSERT INTO contact_channel_rules(channel,unknown_sender,intake) VALUES(?,?,?)
+		ON CONFLICT(channel) DO UPDATE SET intake=excluded.intake`, channel, string(enum.UnknownSenderRefuse), string(intake))
+	return err
+}
+
 // RecordRequest implements the repository port.
 func (r *Repository) RecordRequest(ctx context.Context, q valueobject.ContactRequest) error {
 	tx, err := r.db.BeginTx(ctx, nil)

@@ -206,11 +206,39 @@ func TestBuiltinGuardDefaultsAndGroupDefault(t *testing.T) {
 	if owner.Rules().Guard.GuardCheckpoints != (valueobject.GuardCheckpoints{}) {
 		t.Fatalf("owner guard %+v, want all off", owner.Rules().Guard.GuardCheckpoints)
 	}
-	for _, id := range []valueobject.PolicyID{valueobject.ContactPolicyTrusted, valueobject.ContactPolicyGuest, valueobject.ContactPolicyBlocked} {
+	if owner.Rules().Guard.Prompt != ownerGuardTemplate {
+		t.Fatalf("owner template %q", owner.Rules().Guard.Prompt)
+	}
+	// owner does not grant anything by itself: the template is dormant words.
+	if owner.Rules().Guard.Input || owner.Rules().Guard.Tool || owner.Rules().Guard.Reply {
+		t.Fatal("owner policy turned a checkpoint on")
+	}
+	// A group ceiling (ORed checkpoints) activates the owner's own template
+	// without replacing it: the sender's instructions win.
+	ceiling := valueobject.AccessRules{Guard: valueobject.GuardRules{GuardCheckpoints: valueobject.AllGuardCheckpoints, Prompt: "ceiling words"}}
+	groupRules := owner.Rules().Intersect(ceiling)
+	if groupRules.Guard.GuardCheckpoints != valueobject.AllGuardCheckpoints {
+		t.Fatalf("owner under a ceiling group guard %+v, want all on", groupRules.Guard.GuardCheckpoints)
+	}
+	if groupRules.Guard.Prompt != ownerGuardTemplate {
+		t.Fatalf("owner under a ceiling prompt %q, want the owner template", groupRules.Guard.Prompt)
+	}
+	for id, want := range map[valueobject.PolicyID]string{
+		valueobject.ContactPolicyTrusted: trustedGuardTemplate,
+		valueobject.ContactPolicyGuest:   guestGuardTemplate,
+	} {
 		p, _ := BuiltinAccessPolicy(id)
 		if p.Rules().Guard.GuardCheckpoints != valueobject.AllGuardCheckpoints {
 			t.Fatalf("%s guard %+v, want all on", id, p.Rules().Guard.GuardCheckpoints)
 		}
+		if p.Rules().Guard.Prompt != want {
+			t.Fatalf("%s template %q", id, p.Rules().Guard.Prompt)
+		}
+	}
+	// blocked is never answered: no checkpoints, no instructions.
+	blocked, _ := BuiltinAccessPolicy(valueobject.ContactPolicyBlocked)
+	if g := blocked.Rules().Guard; g.GuardCheckpoints != (valueobject.GuardCheckpoints{}) || g.Prompt != "" || len(g.SensitiveMCP) != 0 {
+		t.Fatalf("blocked guard %+v, want no block at all", g)
 	}
 	g, err := NewContactGroup("telegram", "g1", "G", valueobject.ContactPolicyTrusted, enum.UnknownSenderRefuse, time.Now())
 	if err != nil {

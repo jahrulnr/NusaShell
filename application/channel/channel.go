@@ -96,9 +96,8 @@ type Choice struct {
 // Contacts turns a sender into an admission (application/contact).
 type Contacts interface {
 	Resolve(ctx context.Context, in appcontact.ResolveInput) (aggregate.Admission, error)
-	// OwnerIdentities answers the owner contact's channel identities —
-	// where a guard escalation reaches the owner (ADR-0015 §4).
-	OwnerIdentities(ctx context.Context) ([]valueobject.ContactIdentity, error)
+	// Intake answers a channel's mid-turn rule (ADR-0015 §7).
+	Intake(ctx context.Context, channel string) (enum.ChannelIntake, error)
 }
 
 type askedSender struct{ channel, externalID string }
@@ -531,23 +530,34 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 	if in.Inline {
 		refs = a.inlineReferences(ctx, text)
 	}
-	// A message while the room is working joins the running turn instead
-	// of waiting behind it. Steering carries text only, so a message with
-	// files or references queues its own turn. In the resident room only a
-	// turn a chat started is joined: its reply comes back here, where an
-	// event turn's (a heartbeat's) does not, so the message queues instead.
-	// Only the owner's unrestricted private-chat messages may fold into a
-	// running turn — a restricted contact's text queues as its own turn,
-	// authorized when it runs, never mixed into an already-authorized one.
-	ownerUnrestricted := adm.Owner && !in.Group && adm.Access.Unrestricted()
-	steerable := ownerUnrestricted && convID != resident
-	if convID == resident && ownerUnrestricted {
+	// Chat intake (ADR-0015 §7): in queue mode every message waits its turn;
+	// in steer mode a plain-text message may join the running turn, and the
+	// turn itself decides whether this sender may fold in — anything it
+	// refuses is queued below, once.
+	steerable := convID != "" && len(files) == 0 && len(refs) == 0 && a.intake(ctx, chat.Channel()) == enum.ChannelIntakeSteer
+	if steerable && convID == resident {
+		// The resident room folds only into a turn a chat started: a
+		// heartbeat's reply does not come back to this chat.
 		_, steerable = a.Origin(convID)
 	}
-	if convID != "" && steerable && len(files) == 0 && len(refs) == 0 && a.runner.Busy(convID) && a.runner.Steer(convID, valueobject.UserInput{Text: text, Chat: &source}) {
+	if steerable && a.runner.Busy(convID) && a.runner.Steer(convID, valueobject.UserInput{Text: text, Chat: &source}) {
 		return
 	}
 	a.runTurn(ctx, in, convID, text, source, files, refs, adm)
+}
+
+// intake answers a channel's mid-turn rule (ADR-0015 §7). A read that fails
+// is queue: the isolation default, never a silent fold.
+func (a *App) intake(ctx context.Context, channel string) enum.ChannelIntake {
+	if a.contacts == nil {
+		return enum.ChannelIntakeQueue
+	}
+	in, err := a.contacts.Intake(ctx, channel)
+	if err != nil {
+		a.log.Warn("could not read the channel's intake rule; queueing", "channel", channel, "error", err)
+		return enum.ChannelIntakeQueue
+	}
+	return in
 }
 
 // contactRuntime resolves the admitted chat's serving model to a runtime
@@ -649,10 +659,7 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 	observe := func(ev event.TurnEvent) {
 		switch ev.Kind() {
 		case enum.TurnEventApproval:
-			// A guard escalation never goes to the contact's chat,
-			// whatever the routing says: it reaches the owner through
-			// AskOwnerGuard and the web (ADR-0015 §4).
-			if _, isGuard := ev.Approval().GuardEscalation(); !isGuard && routing.NotifyApprovals {
+			if routing.NotifyApprovals {
 				a.askApproval(ctx, chat, in.SenderID, convID, ev.Approval())
 			}
 		case enum.TurnEventElicitation:
@@ -719,11 +726,7 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 // replyTurnError is the chat's answer to a turn that failed: a stop reads
 // as a stop, anything else names the failure.
 func (a *App) replyTurnError(ctx context.Context, chat valueobject.ChatRef, err error) {
-	if apperror.As(err).Code() == "guard_declined" {
-		a.reply(ctx, chat, "Sorry, I can't help with that request.")
-		return
-	}
-	if apperror.As(err).StatusCode() == 408 {
+	if ae := apperror.As(err); ae.StatusCode() == 408 && !ae.IsUpstream() {
 		a.reply(ctx, chat, "Stopped.")
 		return
 	}

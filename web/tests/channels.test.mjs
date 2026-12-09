@@ -84,3 +84,73 @@ test('the card header names the read-only state the server reports, not the sett
     }
   }
 });
+
+// Chat intake (ADR-0015 §7): the card shows the server's rule, warns when
+// steer is chosen, and writes only the field it changed.
+const intakeSelect = (root, channel) => [...root.querySelectorAll('select')]
+  .find((el) => el.getAttribute('aria-label') === 'When a message arrives mid-turn' && el.closest('section')?.textContent.includes(channel));
+
+const intakeRoutes = (intakeFor = () => 'queue', put = (call) => [200, { channel: 'whatsapp', unknownSender: 'refuse', intake: call.body.intake }]) => ({
+  'PUT /api/contact-rules/': put,
+  'GET /api/contact-rules/whatsapp': () => ({ channel: 'whatsapp', unknownSender: 'refuse', intake: intakeFor('whatsapp') }),
+  'GET /api/contact-rules/telegram': () => ({ channel: 'telegram', unknownSender: 'refuse', intake: intakeFor('telegram') }),
+  'PUT /api/channels/whatsapp/settings': (call) => [200, waSettings(call.body)],
+  'GET /api/channels/whatsapp/settings': [200, waSettings()],
+  'GET /api/channels/telegram/settings': [200, tgSettings],
+  'GET /api/channels': { data: [waStatus(), tgStatus] },
+});
+
+test('the intake control shows queue by default and no warning', async () => {
+  mockApi(intakeRoutes());
+  const host = mount(html`<${Channels} />`);
+  try {
+    await settle(() => intakeSelect(host, 'WhatsApp'), 'the intake control never rendered');
+    // The picker's options arrive with the Select's resync, one render later.
+    await settle(() => intakeSelect(host, 'WhatsApp')?._slim?.data?.length > 0, 'the intake picker never loaded its options');
+    assert.equal(intakeSelect(host, 'WhatsApp')._slim.data[0].value !== '', true, 'the picker has no options');
+    assert.equal(host.textContent.includes('Steer trades isolation for speed'), false, 'the warning showed for queue');
+    const labels = intakeSelect(host, 'WhatsApp')._slim.data.map((o) => o.text);
+    assert.deepEqual(labels, ['Queue — each message waits its turn (default)', 'Steer — join the running turn']);
+  } finally { render(null, host); }
+});
+
+test('steer shows the trade-off, and a pick writes only the intake field', async () => {
+  mockApi(intakeRoutes((channel) => (channel === 'whatsapp' ? 'steer' : 'queue')));
+  const host = mount(html`<${Channels} />`);
+  try {
+    await settle(() => intakeSelect(host, 'WhatsApp')?._slim, 'the intake control never mounted');
+    await settle(() => host.textContent.includes('Steer trades isolation for speed'), 'the warning never rendered');
+    assert.equal(host.textContent.includes('one reply may answer several people at once'), true);
+
+    // The Telegram card starts at queue: no warning of its own.
+    const telegram = intakeSelect(host, 'Telegram');
+    assert.ok(telegram, 'the Telegram card lost its intake control');
+    // Wait for the picker to carry the server's value: its change handler
+    // ignores a pick equal to what it already shows.
+    await settle(() => intakeSelect(host, 'WhatsApp')._value === 'steer', 'the picker never took the stored value');
+    intakeSelect(host, 'WhatsApp')._slim.events.afterChange([{ value: 'queue' }]);
+    await settle(() => calls.some((c) => c.method === 'PUT' && c.url.startsWith('/api/contact-rules/')), 'the pick wrote nothing');
+    const put = calls.find((c) => c.method === 'PUT' && c.url.startsWith('/api/contact-rules/'));
+    assert.equal(put.url, '/api/contact-rules/whatsapp');
+    assert.deepEqual(put.body, { intake: 'queue' }, `the write carries more than intake: ${JSON.stringify(put.body)}`);
+    await settle(() => !host.textContent.includes('Steer trades isolation for speed'), 'the warning outlived the answered value');
+  } finally { render(null, host); }
+});
+
+test('an unreadable intake rule says so inline and retries', async () => {
+  let calls0 = 0;
+  const routes = intakeRoutes();
+  routes['GET /api/contact-rules/whatsapp'] = () => {
+    calls0++;
+    return calls0 === 1 ? [500, { code: 'internal', detail: 'boom' }] : { channel: 'whatsapp', unknownSender: 'refuse', intake: 'steer' };
+  };
+  mockApi(routes);
+  const host = mount(html`<${Channels} />`);
+  try {
+    await settle(() => host.textContent.includes('boom'), 'the error never rendered');
+    const retry = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Retry');
+    assert.ok(retry, 'no retry offered');
+    retry.click();
+    await settle(() => host.textContent.includes('Steer trades isolation for speed'), 'the retry never loaded steer');
+  } finally { render(null, host); }
+});

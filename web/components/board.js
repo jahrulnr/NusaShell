@@ -6,12 +6,12 @@
 // open pane current without a poll.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
-import { state, useStore, emit, toast, askConfirm, setPref } from '../lib/store.js';
+import { state, useStore, emit, toast, askConfirm, setPref, currentRoomId } from '../lib/store.js';
 import { loadProjectThreads } from '../lib/chat.js';
 import { onBoardChanged, ticketCandidate, filterQuery, activeFilterChips, defaultFilters, STATUS, KIND, PRIORITY, STATUS_ORDER, KIND_ORDER, PRIORITY_ORDER } from '../lib/board.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { setDrag } from '../lib/dnd.js';
-import { openPreview } from './preview.js';
+import { openPreview, openFileLink } from './preview.js';
 import { MdEditor } from './mdeditor.js';
 import { Icon } from './icons.js';
 import { cx, Button, IconButton, Spinner, ErrorBlock, Popover, Select, Checkbox, Toggle, relTime } from './ui.js';
@@ -43,9 +43,10 @@ function actorName(a) {
 
 function Markdown({ text, class: cls }) {
   const ref = useRef();
-  useLayoutEffect(() => { if (ref.current) renderInto(ref.current, text || ''); }, [text]);
+  const conversationId = currentRoomId();
+  useLayoutEffect(() => { if (ref.current) renderInto(ref.current, text || '', { conversationId }); }, [text, conversationId]);
   useEffect(() => () => ref.current && disposeTree(ref.current), []);
-  return html`<div ref=${ref} class=${cx('md', cls)} onClick=${handleCopyClick}></div>`;
+  return html`<div ref=${ref} class=${cx('md', cls)} onClick=${(e) => { if (!openFileLink(e)) handleCopyClick(e); }}></div>`;
 }
 
 // useThreads makes sure the project's thread list is loaded (assignee

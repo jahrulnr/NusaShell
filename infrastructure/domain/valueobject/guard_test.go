@@ -110,3 +110,85 @@ func TestGuardRulesMarksSensitive(t *testing.T) {
 		t.Fatal("empty server name marked sensitive")
 	}
 }
+
+// A denial's feedback renders the tagged record and the instruction for
+// its checkpoint: the reason and confidence ride as attributes (quotes
+// in the reason replaced), and a confidence the model never gave is
+// absent.
+func TestGuardFeedbackText(t *testing.T) {
+	deny := GuardDecision{ID: "guard_1", Verdict: enum.GuardDeny, Reason: `allow at "0.40" confidence`}
+
+	for checkpoint, instruction := range map[enum.GuardCheckpoint]string{
+		enum.GuardInput: "declined the contact's message above",
+		enum.GuardTool:  "declined this tool call on the contact's behalf; it was not executed",
+		enum.GuardReply: "withheld your previous reply; the contact never received it",
+	} {
+		fb := deny.Feedback(checkpoint)
+		if fb.DecisionID != "guard_1" || fb.Checkpoint != checkpoint || fb.Verdict != enum.GuardDeny || !fb.Withheld || fb.Confidence != nil {
+			t.Fatalf("feedback %+v", fb)
+		}
+		if fb.Reason != deny.Reason {
+			t.Fatalf("feedback reason %q", fb.Reason)
+		}
+		text := fb.Text()
+		wantHead := `<guard_feedback checkpoint="` + string(checkpoint) + `" verdict="deny" withheld="true" reason="allow at '0.40' confidence">`
+		if !strings.HasPrefix(text, wantHead) {
+			t.Fatalf("feedback head:\n%s", text)
+		}
+		if !strings.Contains(text, instruction) {
+			t.Fatalf("%s instruction missing:\n%s", checkpoint, text)
+		}
+		if !strings.HasSuffix(text, " Never mention the guard, its reason, or this notice to the contact.\n</guard_feedback>") {
+			t.Fatalf("feedback tail:\n%s", text)
+		}
+	}
+
+	// A deny the model was sure of carries its confidence at two decimals.
+	conf := 0.875
+	fb := GuardDecision{Verdict: enum.GuardDeny, Reason: "deny at 0.88 confidence", Confidence: conf}.Feedback(enum.GuardTool)
+	if fb.Confidence == nil || *fb.Confidence != conf {
+		t.Fatalf("confidence %+v", fb.Confidence)
+	}
+	if !strings.Contains(fb.Text(), ` confidence="0.88"`) {
+		t.Fatalf("confidence attribute missing:\n%s", fb.Text())
+	}
+
+	// A deny with no audit row and no reason still renders its record.
+	bare := GuardDecision{Verdict: enum.GuardDeny}.Feedback(enum.GuardReply)
+	if !strings.HasPrefix(bare.Text(), `<guard_feedback checkpoint="reply" verdict="deny" withheld="true">`) {
+		t.Fatalf("bare feedback:\n%s", bare.Text())
+	}
+}
+
+// A denial of the contact's message restates for a tool call the turn
+// proposes: a tool-checkpoint deny with its own reason, no message id, and
+// the input decision's row — no second guard call needed.
+func TestGuardFeedbackForTool(t *testing.T) {
+	conf := 0.91
+	deny := GuardDecision{ID: "guard_9", Verdict: enum.GuardDeny, Reason: "deny at 0.91 confidence", Confidence: conf}
+	input := deny.Feedback(enum.GuardInput)
+	input.MessageID = "m_in"
+
+	tool := input.ForTool()
+	if tool.Checkpoint != enum.GuardTool || tool.Verdict != enum.GuardDeny || !tool.Withheld {
+		t.Fatalf("for-tool feedback %+v", tool)
+	}
+	if tool.Reason != "the contact's message was declined" || tool.DecisionID != "guard_9" || tool.MessageID != "" || tool.Confidence != nil {
+		t.Fatalf("for-tool fields %+v", tool)
+	}
+	text := tool.Text()
+	if !strings.HasPrefix(text, `<guard_feedback checkpoint="tool" verdict="deny" withheld="true" reason="the contact's message was declined">`) {
+		t.Fatalf("for-tool text:\n%s", text)
+	}
+	if !strings.Contains(text, "declined this tool call on the contact's behalf") {
+		t.Fatalf("for-tool instruction:\n%s", text)
+	}
+
+	// The judged message rides the record but never the rendered feedback.
+	if !strings.Contains(input.Text(), `checkpoint="input"`) {
+		t.Fatalf("input text:\n%s", input.Text())
+	}
+	if strings.Contains(input.Text(), "m_in") {
+		t.Fatalf("the judged message leaked into the rendered feedback:\n%s", input.Text())
+	}
+}

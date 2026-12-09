@@ -266,3 +266,97 @@ func TestAllowsMCPServerKeepsAmbientBuiltinCatalogsClosed(t *testing.T) {
 		t.Error("owner memory scope should delegate the memory server it names")
 	}
 }
+
+// Within is the fold's "no broader than the sender" test (ADR-0015 §7): a
+// turn's access must grant nothing the sender's own does not.
+func TestAccessRulesWithin(t *testing.T) {
+	// The built-ins' shapes, spelled here because this package cannot import
+	// the aggregate that builds them.
+	owner := AccessRules{
+		Tools: []AccessCategory{
+			AccessReadWorkspace, AccessWriteWorkspace, AccessExec, AccessNetwork,
+			AccessSendFiles, AccessBrowser, AccessMemory,
+		},
+		MCPServers: []string{"*"}, Folders: []string{"*"}, Projects: []string{"*"},
+		Runtimes:    []enum.Runtime{enum.RuntimeHarness, enum.RuntimeAgent, enum.RuntimeStudio},
+		MemoryScope: MemoryScopeOwner,
+	}
+	guest := AccessRules{Runtimes: []enum.Runtime{enum.RuntimeHarness}, Guard: GuardRules{GuardCheckpoints: AllGuardCheckpoints}}
+	trusted := AccessRules{Runtimes: []enum.Runtime{enum.RuntimeHarness, enum.RuntimeAgent}, Guard: GuardRules{GuardCheckpoints: AllGuardCheckpoints}}
+
+	if !owner.Within(owner) {
+		t.Fatal("owner not within owner")
+	}
+	if !guest.Within(owner) {
+		t.Fatal("guest not within owner")
+	}
+	if owner.Within(guest) {
+		t.Fatal("owner within guest — a narrow sender admitted a broad turn")
+	}
+	// One tool category is the whole difference here, so the tools rule is
+	// what decides.
+	withExec := AccessRules{Tools: []AccessCategory{AccessReadWorkspace, AccessExec}}
+	noExec := AccessRules{Tools: []AccessCategory{AccessReadWorkspace}}
+	if withExec.Within(noExec) {
+		t.Fatal("a grant keeping exec passed a set without it")
+	}
+	if !noExec.Within(withExec) {
+		t.Fatal("a narrower tool grant was refused by a broader one")
+	}
+	// A ceiling that removed a tool leaves the sender broader than what the
+	// group actually grants, with every other grant equal.
+	sender := trusted
+	sender.Tools = []AccessCategory{AccessReadWorkspace, AccessExec}
+	ceiling := AccessRules{Tools: []AccessCategory{AccessReadWorkspace}, Runtimes: sender.Runtimes}
+	narrowed := sender.Intersect(ceiling)
+	if sender.Within(narrowed) {
+		t.Fatal("a sender keeping exec passed a set the ceiling removed it from")
+	}
+	if !narrowed.Within(sender) {
+		t.Fatal("the narrowed set is not within its own sender")
+	}
+
+	// Wildcards: "*" in the turn needs "*" in the sender; a named grant is
+	// covered by a wildcard sender, a wildcard turn is not covered by one name.
+	broad := AccessRules{MCPServers: []string{"*"}, Folders: []string{"*"}, Projects: []string{"*"}}
+	named := AccessRules{MCPServers: []string{"files"}, Folders: []string{"/work"}, Projects: []string{"p1"}}
+	if broad.Within(named) {
+		t.Fatal("a wildcard grant passed a named sender")
+	}
+	if !named.Within(broad) {
+		t.Fatal("named grants not within a wildcard sender")
+	}
+	if !broad.Within(broad) {
+		t.Fatal("wildcard not within wildcard")
+	}
+
+	// Owner memory only when the sender holds it.
+	memory := AccessRules{MemoryScope: MemoryScopeOwner}
+	if memory.Within(AccessRules{}) {
+		t.Fatal("owner memory passed a sender without it")
+	}
+	if !memory.Within(AccessRules{MemoryScope: MemoryScopeOwner}) {
+		t.Fatal("owner memory not within owner memory")
+	}
+
+	// Guard checkpoints narrow the other way: every checkpoint the sender
+	// guards must be on for the turn. A turn guarding more than its sender
+	// judges harder, so it is still no broader.
+	turn := AccessRules{Guard: GuardRules{GuardCheckpoints: GuardCheckpoints{Input: true, Reply: true}}}
+	senderAll := AccessRules{Guard: GuardRules{GuardCheckpoints: AllGuardCheckpoints}}
+	if turn.Within(senderAll) {
+		t.Fatal("a turn without the sender's tool checkpoint was accepted")
+	}
+	turnAll := AccessRules{Guard: GuardRules{GuardCheckpoints: AllGuardCheckpoints}}
+	senderInput := AccessRules{Guard: GuardRules{GuardCheckpoints: GuardCheckpoints{Input: true}}}
+	if !turnAll.Within(senderInput) {
+		t.Fatal("a turn guarding more than its sender was refused")
+	}
+	if !turnAll.Within(turnAll) {
+		t.Fatal("a turn is not within itself")
+	}
+	// Quotas and instructions are not compared.
+	if !(AccessRules{}).Within(AccessRules{TurnsPerDay: 5, Guard: GuardRules{Prompt: "words"}}) {
+		t.Fatal("quota or prompt was compared by Within")
+	}
+}

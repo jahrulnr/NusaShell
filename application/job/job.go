@@ -196,14 +196,8 @@ type Deps struct {
 	// them: a channel input without contact access cannot be verified.
 	Contacts ContactAccess
 	// Guard is the guard use case (ADR-0015 §4). Nil with a checkpoint on
-	// fails closed: the checkpoint escalates to the owner.
+	// fails closed: the checkpoint denies.
 	Guard GuardChecker
-	// GuardOwner brings guard escalations to the owner's own chat. Nil
-	// leaves escalations to the web surface alone.
-	GuardOwner GuardOwner
-	// GuardEscalationTimeout bounds how long an escalation waits for the
-	// owner before it lapses into a deny; 0 is 30 minutes.
-	GuardEscalationTimeout time.Duration
 	// Calls is the telemetry store one agent turn records its model_calls
 	// row into (provider calls record through their adapters). Nil records
 	// nothing.

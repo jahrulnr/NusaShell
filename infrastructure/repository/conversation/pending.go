@@ -320,6 +320,16 @@ func endpointRecord(e valueobject.BindingEndpoint) bindingEndpointRecord {
 	return bindingEndpointRecord{AgentID: e.AgentID, ProviderID: e.ProviderID, ModelID: e.ModelID}
 }
 
+// guardFeedbackOf answers the record for a message's guard denial, nil when it
+// carries none.
+func guardFeedbackOf(m entity.Message) *valueobject.GuardFeedback {
+	f, ok := m.GuardFeedback()
+	if !ok {
+		return nil
+	}
+	return &f
+}
+
 // bindingFallbackOf answers the record for a message's fallback provenance,
 // nil when it carries none.
 func bindingFallbackOf(m entity.Message) *bindingFallbackRecord {

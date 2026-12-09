@@ -243,6 +243,10 @@ type messageRecord struct {
 	// BindingFallback is the routing provenance of one fallback notice. Its
 	// own record, never text inside Content.
 	BindingFallback *bindingFallbackRecord `json:"bindingFallback,omitempty"`
+	// Guard is the guard denial a system line records (ADR-0015 §4): which
+	// checkpoint, why, the message judged, and whether it was withheld. Its
+	// own record, never text inside Content.
+	Guard *valueobject.GuardFeedback `json:"guard,omitempty"`
 	// InputID names the client request that submitted the message — a steer's
 	// requestId, or the durable acceptance id an ordinary send carries. It is
 	// the join key to the live steering bubble, never a claim about how the
@@ -378,6 +382,7 @@ func encodeMessage(m entity.Message) messageRecord {
 		Heartbeat:       heartbeatOf(m.Heartbeat()),
 		Chat:            chatOf(m.Chat()),
 		BindingFallback: bindingFallbackOf(m),
+		Guard:           guardFeedbackOf(m),
 		InputID:         m.InputID(),
 		Steer:           m.Steer(),
 		FinishReason:    m.FinishReason().String(),
@@ -509,6 +514,15 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 		source := valueobject.NewChatSource(r.Chat.Channel, r.Chat.Sender, r.Chat.Owner, r.Chat.Quote, r.Chat.Lost)
 		source.Actor = r.Chat.Actor
 		m.SetChat(source)
+	}
+	if r.Guard != nil {
+		if _, ok := enum.ParseGuardCheckpoint(string(r.Guard.Checkpoint)); !ok {
+			return entity.Message{}, fmt.Errorf("unknown guard checkpoint %q", r.Guard.Checkpoint)
+		}
+		if r.Guard.Verdict != enum.GuardDeny {
+			return entity.Message{}, fmt.Errorf("unknown guard verdict %q", r.Guard.Verdict)
+		}
+		m.SetGuardFeedback(*r.Guard)
 	}
 	if r.BindingFallback != nil {
 		reason, ok := enum.ParseBindingStatus(r.BindingFallback.Reason)

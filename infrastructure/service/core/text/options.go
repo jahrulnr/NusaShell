@@ -22,8 +22,11 @@ type Options struct {
 	FileRoot    string          // root for local file:// attachments; empty disables local refs
 	FileStore   drepo.Workspace // injected storage for file:// attachments
 	IdleTimeout time.Duration   // per-chunk deadline; default 90s
-	// HeaderTimeout bounds the wait for a response's first byte on the
-	// built-in transport; ignored when Client is supplied. Default 30s.
+	// ConnectTimeout bounds DNS/TCP dialing and TLS handshake on the built-in
+	// transport; ignored when Client is supplied. Default 15s.
+	ConnectTimeout time.Duration
+	// HeaderTimeout bounds the wait for response headers on the built-in
+	// transport; ignored when Client is supplied. Default 2m.
 	HeaderTimeout time.Duration
 	// MediaReaders names the tools that can read an attachment the target
 	// model cannot take, by modality (read_media for images, transcribe for

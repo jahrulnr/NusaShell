@@ -20,3 +20,14 @@ func TestClassifyErrorMapsConflict(t *testing.T) {
 		t.Fatalf("a named 409 = %d %q, want 409 busy", status, code)
 	}
 }
+
+func TestClassifyUpstream408AsTimeout(t *testing.T) {
+	status, code, _ := ClassifyError(apperror.FromStatus(http.StatusRequestTimeout, "provider timed out", nil))
+	if status != http.StatusRequestTimeout || code != "upstream_timeout" {
+		t.Fatalf("upstream 408 = %d/%q, want 408/upstream_timeout", status, code)
+	}
+	status, code, _ = ClassifyError(apperror.New(http.StatusRequestTimeout, "owner stopped", nil))
+	if status != http.StatusRequestTimeout || code != "interrupted" {
+		t.Fatalf("local 408 = %d/%q, want 408/interrupted", status, code)
+	}
+}

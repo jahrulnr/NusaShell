@@ -12,6 +12,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 )
 
@@ -47,6 +48,17 @@ func TestInterruptCauseMapping(t *testing.T) {
 		if got := interruptCause(tc.ctx, tc.err); got != tc.want {
 			t.Fatalf("%s: interruptCause = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestUpstream408IsFailedRatherThanInterrupted(t *testing.T) {
+	err := apperror.FromStatus(408, "provider request timed out", context.DeadlineExceeded)
+	if interruptedTurn(err) {
+		t.Fatal("an upstream HTTP 408 must not be classified as a canceled turn")
+	}
+	conv, _ := aggregate.NewConversation("room")
+	if got := turnTerminal(err, conv, 0); got != "failed" {
+		t.Fatalf("upstream 408 terminal = %q, want failed", got)
 	}
 }
 

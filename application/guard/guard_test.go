@@ -145,13 +145,13 @@ func TestCheckDecisionMapping(t *testing.T) {
 	}{
 		{"allow above the bar", choiceAnswer("allow", conf(0.93)), nil, enum.GuardAllow, false, "allow at 0.93 confidence", 0.93},
 		{"allow at the bar", choiceAnswer("allow", conf(0.70)), nil, enum.GuardAllow, false, "allow at 0.70 confidence", 0.70},
-		{"allow below the bar", choiceAnswer("allow", conf(0.62)), nil, enum.GuardEscalate, false, "allow at 0.62 confidence, below the 0.70 bar", 0.62},
-		{"allow without confidence", choiceAnswer("allow", nil), nil, enum.GuardEscalate, false, "allow without a confidence, below the 0.70 bar", 0},
+		{"allow below the bar denies", choiceAnswer("allow", conf(0.62)), nil, enum.GuardDeny, false, "allow at 0.62 confidence, below the 0.70 bar", 0.62},
+		{"allow without confidence denies", choiceAnswer("allow", nil), nil, enum.GuardDeny, false, "allow without a confidence, below the 0.70 bar", 0},
 		{"deny needs no confidence", choiceAnswer("deny", conf(0.40)), nil, enum.GuardDeny, false, "deny at 0.40 confidence", 0.40},
 		{"deny without confidence", choiceAnswer("deny", nil), nil, enum.GuardDeny, false, "deny without a confidence", 0},
-		{"escalate passes through", choiceAnswer("escalate", conf(0.55)), nil, enum.GuardEscalate, false, "escalate at 0.55 confidence", 0.55},
-		{"refusal fails closed", valueobject.ChoiceAnswer{Refused: true}, nil, enum.GuardEscalate, true, "the guard model refused to judge", 0},
-		{"call error fails closed", valueobject.ChoiceAnswer{}, errors.New("provider down"), enum.GuardEscalate, true, "guard call failed", 0},
+		{"escalate is not a verdict", choiceAnswer("escalate", conf(0.55)), nil, enum.GuardDeny, true, "guard answer was not understood", 0},
+		{"refusal fails closed", valueobject.ChoiceAnswer{Refused: true}, nil, enum.GuardDeny, true, "the guard model refused to judge", 0},
+		{"call error fails closed", valueobject.ChoiceAnswer{}, errors.New("provider down"), enum.GuardDeny, true, "guard call failed", 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -168,6 +168,16 @@ func TestCheckDecisionMapping(t *testing.T) {
 				d.Model != "or/decide-1" || d.ID == "" {
 				t.Fatalf("accounting %+v", d)
 			}
+			// The audit row records the same verdict — a denial is never
+			// settled later, so the log is the whole story.
+			rows, err := app.Decisions(ctx, drepo.GuardAuditQuery{Before: time.Now().Add(time.Hour)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := rows[0]
+			if row.ID != d.ID || row.Verdict != tc.wantVerdict || row.Failed != tc.wantFailed || row.Reason != tc.wantReason {
+				t.Fatalf("audit row %+v, want %s failed=%v %q", row, tc.wantVerdict, tc.wantFailed, tc.wantReason)
+			}
 		})
 	}
 }
@@ -177,31 +187,31 @@ func TestCheckFailClosedPaths(t *testing.T) {
 	repo := auditRepo(t)
 	providers := providersFake{prov: guardProvider(t)}
 
-	// No guard model: escalate + Failed, decide untouched, still audited,
+	// No guard model: deny + Failed, decide untouched, still audited,
 	// no telemetry row (no call was made).
 	decide := &fakeDecide{}
 	calls := &fakeCalls{}
 	app := New(repo, providers, decide, calls, modelFn("", ""), nil)
 	d := app.Check(ctx, baseQuery())
-	if d.Verdict != enum.GuardEscalate || !d.Failed || d.LatencyMS != 0 || d.Model != "" {
+	if d.Verdict != enum.GuardDeny || !d.Failed || d.LatencyMS != 0 || d.Model != "" {
 		t.Fatalf("no-model decision %+v", d)
 	}
 	if decide.calls != 0 || len(calls.rows) != 0 {
 		t.Fatalf("no-model check called decide %d times, recorded %d rows", decide.calls, len(calls.rows))
 	}
 	rows, err := app.Decisions(ctx, drepo.GuardAuditQuery{ContactID: "contact_1"})
-	if err != nil || len(rows) != 1 || !rows[0].Failed || rows[0].Verdict != enum.GuardEscalate {
+	if err != nil || len(rows) != 1 || !rows[0].Failed || rows[0].Verdict != enum.GuardDeny {
 		t.Fatalf("audited rows %+v %v", rows, err)
 	}
 
-	// decide nil → escalate + Failed.
+	// decide nil → deny + Failed.
 	app = New(repo, providers, nil, calls, modelFn("or", "decide-1"), nil)
 	d = app.Check(ctx, baseQuery())
-	if d.Verdict != enum.GuardEscalate || !d.Failed || d.Reason != "guard call failed" {
+	if d.Verdict != enum.GuardDeny || !d.Failed || d.Reason != "guard call failed" {
 		t.Fatalf("nil decide decision %+v", d)
 	}
 
-	// Timeout → escalate + Failed, promptly, with a failed telemetry row.
+	// Timeout → deny + Failed, promptly, with a failed telemetry row.
 	decide3 := &fakeDecide{block: true}
 	app3 := New(repo, providers, decide3, calls, modelFn("or", "decide-1"), nil)
 	app3.timeout = 50 * time.Millisecond
@@ -211,21 +221,21 @@ func TestCheckFailClosedPaths(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("timeout check took %v", elapsed)
 	}
-	if d.Verdict != enum.GuardEscalate || !d.Failed {
+	if d.Verdict != enum.GuardDeny || !d.Failed {
 		t.Fatalf("timeout decision %+v", d)
 	}
 	if len(calls.rows) != before+1 || !calls.rows[len(calls.rows)-1].Failed {
 		t.Fatalf("timeout telemetry rows %+v", calls.rows)
 	}
 
-	// Over-long subject: escalate without a call, Failed false.
+	// Over-long subject: deny without a call, Failed false.
 	decideLong := &fakeDecide{answer: choiceAnswer("allow", conf(0.9))}
 	callsLong := &fakeCalls{}
 	appLong := New(repo, providers, decideLong, callsLong, modelFn("or", "decide-1"), nil)
 	q := baseQuery()
 	q.Subject = strings.Repeat("x", 12001)
 	d = appLong.Check(ctx, q)
-	if d.Verdict != enum.GuardEscalate || d.Failed || d.Reason != "too long for the guard to read whole" {
+	if d.Verdict != enum.GuardDeny || d.Failed || d.Reason != "too long for the guard to read whole" {
 		t.Fatalf("long decision %+v", d)
 	}
 	if decideLong.calls != 0 || len(callsLong.rows) != 0 {
@@ -259,7 +269,7 @@ func TestCheckModelResolutionFailsClosed(t *testing.T) {
 			calls := &fakeCalls{}
 			app := New(repo, tc.providers, decide, calls, modelFn("or", tc.model), nil)
 			d := app.Check(ctx, baseQuery())
-			if d.Verdict != enum.GuardEscalate || !d.Failed || d.Reason != "guard call failed" {
+			if d.Verdict != enum.GuardDeny || !d.Failed || d.Reason != "guard call failed" {
 				t.Fatalf("decision %+v", d)
 			}
 			if decide.calls != 0 {
@@ -315,11 +325,12 @@ func TestCheckQuestionAssembly(t *testing.T) {
 	if got.Instructions != prompt.SystemPrompt("guard")+"be strict about files" {
 		t.Fatalf("instructions tail:\n%s", got.Instructions[max(0, len(got.Instructions)-200):])
 	}
-	if len(got.Criteria) != 3 || got.Criteria["allow"] == "" || got.Criteria["deny"] == "" || got.Criteria["escalate"] == "" {
+	// The choice is binary: allow and deny, and nothing else.
+	if len(got.Criteria) != 2 || got.Criteria["allow"] == "" || got.Criteria["deny"] == "" {
 		t.Fatalf("criteria keys = %v", got.Criteria)
 	}
 	for k := range got.Criteria {
-		if k != "allow" && k != "deny" && k != "escalate" {
+		if k != "allow" && k != "deny" {
 			t.Fatalf("unexpected criteria key %q", k)
 		}
 	}
@@ -330,7 +341,7 @@ func TestCheckQuestionAssembly(t *testing.T) {
 	// A direct reply: sensitive rides along, no audience, an empty owner
 	// prompt reads "None beyond the above.", an empty brief "none", and
 	// an empty contact name "an unknown sender".
-	decide2 := &fakeDecide{answer: choiceAnswer("escalate", conf(0.5))}
+	decide2 := &fakeDecide{answer: choiceAnswer("deny", conf(0.5))}
 	app2 := New(repo, providers, decide2, nil, modelFn("or", "decide-1"), nil)
 	q2 := baseQuery()
 	q2.Checkpoint = enum.GuardReply
@@ -405,11 +416,11 @@ func TestCheckAuditPersistsConfidence(t *testing.T) {
 	}
 }
 
-func TestResolveAndDecisionsListing(t *testing.T) {
+func TestDecisionsListing(t *testing.T) {
 	ctx := context.Background()
 	repo := auditRepo(t)
 	providers := providersFake{prov: guardProvider(t)}
-	gen := &fakeDecide{answer: choiceAnswer("escalate", conf(0.5))}
+	gen := &fakeDecide{answer: choiceAnswer("deny", conf(0.5))}
 	app := New(repo, providers, gen, nil, modelFn("or", "decide-1"), nil)
 
 	first := app.Check(ctx, baseQuery())
@@ -437,25 +448,5 @@ func TestResolveAndDecisionsListing(t *testing.T) {
 	older, err := app.Decisions(ctx, drepo.GuardAuditQuery{Before: time.Now().Add(-time.Hour)})
 	if err != nil || len(older) != 0 {
 		t.Fatalf("before filter %+v %v", older, err)
-	}
-
-	if err := app.Resolve(ctx, first.ID, enum.GuardAllowed); err != nil {
-		t.Fatal(err)
-	}
-	rows, _ = app.Decisions(ctx, drepo.GuardAuditQuery{ContactID: "contact_1"})
-	resolved := false
-	for _, r := range rows {
-		if r.ID == first.ID && r.Resolution == enum.GuardAllowed {
-			resolved = true
-		}
-	}
-	if !resolved {
-		t.Fatalf("resolution not recorded: %+v", rows)
-	}
-	if err := app.Resolve(ctx, "guard_missing", enum.GuardDenied); err == nil {
-		t.Fatal("resolving a missing decision succeeded")
-	}
-	if err := app.Resolve(ctx, first.ID, enum.GuardResolution("bogus")); err == nil {
-		t.Fatal("resolving with a bogus resolution succeeded")
 	}
 }

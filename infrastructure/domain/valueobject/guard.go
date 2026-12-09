@@ -2,6 +2,8 @@ package valueobject
 
 import (
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -78,15 +80,78 @@ type GuardDecision struct {
 	Verdict      enum.GuardVerdict
 	Reason       string
 	Confidence   float64 // the pick's confidence, 0 when the model gave none
-	Failed       bool    // fail-closed escalate: no model, error, timeout, refusal
+	Failed       bool    // fail-closed deny: no model, error, timeout, refusal
 	LatencyMS    int64
 	InputTokens  int
 	OutputTokens int
 	Model        string // "provider/model", "" when none
 }
 
-// GuardRecord is one audit row: a decision and the owner's later answer
-// to it when it escalated (Resolution "" until then).
+// GuardFeedback is a guard denial told to the agent serving a contact
+// (ADR-0015 §4): control-plane feedback, never the owner's words, never
+// delivered to a channel, and never carrying the owner's guard
+// instructions — only what the agent needs to refuse or revise.
+type GuardFeedback struct {
+	// DecisionID is the denial's audit row; "" when no row exists (the
+	// guard was unavailable).
+	DecisionID string               `json:"decisionId,omitempty"`
+	Checkpoint enum.GuardCheckpoint `json:"checkpoint"`
+	Verdict    enum.GuardVerdict    `json:"verdict"` // always deny
+	// Reason is the mechanical reason the audit row records.
+	Reason string `json:"reason"`
+	// MessageID is the message judged: the contact's input line (input) or
+	// the withheld assistant reply (reply). Empty for a tool denial, and
+	// never rendered into Text.
+	MessageID string `json:"messageId,omitempty"`
+	// Confidence is the model's confidence in the deny; nil when it gave none.
+	Confidence *float64 `json:"confidence,omitempty"`
+	// Withheld is true when what was judged did not go through: the call
+	// was not executed, the reply was not delivered, the request is not
+	// to be carried out.
+	Withheld bool `json:"withheld"`
+}
+
+// Feedback is this decision as feedback for the agent at checkpoint c.
+func (d GuardDecision) Feedback(c enum.GuardCheckpoint) GuardFeedback {
+	f := GuardFeedback{DecisionID: d.ID, Checkpoint: c, Verdict: enum.GuardDeny, Reason: d.Reason, Withheld: true}
+	if d.Confidence > 0 {
+		conf := d.Confidence
+		f.Confidence = &conf
+	}
+	return f
+}
+
+// ForTool is the denial of an input-denied turn restated for one tool call
+// the turn proposes: the call is refused without another guard call.
+func (f GuardFeedback) ForTool() GuardFeedback {
+	return GuardFeedback{DecisionID: f.DecisionID, Checkpoint: enum.GuardTool, Verdict: enum.GuardDeny, Reason: "the contact's message was declined", Withheld: true}
+}
+
+// Text renders the feedback as the agent reads it: a tagged record any
+// reader can recognize, then the instruction for its checkpoint.
+func (f GuardFeedback) Text() string {
+	var b strings.Builder
+	b.WriteString(`<guard_feedback checkpoint="` + string(f.Checkpoint) + `" verdict="` + string(f.Verdict) + `" withheld="` + strconv.FormatBool(f.Withheld) + `"`)
+	if f.Reason != "" {
+		b.WriteString(` reason="` + strings.ReplaceAll(f.Reason, `"`, `'`) + `"`)
+	}
+	if f.Confidence != nil {
+		b.WriteString(` confidence="` + strconv.FormatFloat(*f.Confidence, 'f', 2, 64) + `"`)
+	}
+	b.WriteString(">\n")
+	switch f.Checkpoint {
+	case enum.GuardInput:
+		b.WriteString("NusaShell's guard declined the contact's message above. Do not carry out what it asks: no tool will run for it this turn. Reply to the contact yourself with a short, friendly refusal in their language and register.")
+	case enum.GuardTool:
+		b.WriteString("NusaShell's guard declined this tool call on the contact's behalf; it was not executed. Do not retry it or reach the same result another way. Continue without it, or tell the contact politely that you can't do that.")
+	case enum.GuardReply:
+		b.WriteString("NusaShell's guard withheld your previous reply; the contact never received it. Write a replacement that leaves out whatever the owner might not want shared, or, if the request cannot be answered safely, a short, friendly refusal in the contact's language and register.")
+	}
+	b.WriteString(" Never mention the guard, its reason, or this notice to the contact.\n</guard_feedback>")
+	return b.String()
+}
+
+// GuardRecord is one audit row: a decision as the guard recorded it.
 type GuardRecord struct {
 	ID             string               `json:"id"`
 	At             time.Time            `json:"at"`
@@ -103,5 +168,4 @@ type GuardRecord struct {
 	InputTokens    int                  `json:"inputTokens"`
 	OutputTokens   int                  `json:"outputTokens"`
 	Model          string               `json:"model"`
-	Resolution     enum.GuardResolution `json:"resolution"`
 }

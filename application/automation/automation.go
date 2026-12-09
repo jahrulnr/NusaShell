@@ -861,7 +861,7 @@ func (a *App) launch(ctx context.Context, au aggregate.Automation, run *entity.A
 	case ctx.Err() != nil:
 		finish(enum.RunInterrupted, "the server stopped during the run")
 		return
-	case apperror.As(err).StatusCode() == 408:
+	case apperror.As(err).StatusCode() == 408 && !apperror.As(err).IsUpstream():
 		finish(enum.RunCancelled, "stopped")
 		return
 	default:

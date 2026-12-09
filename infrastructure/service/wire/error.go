@@ -1,14 +1,51 @@
 package wire
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
+
+// ContextError classifies the cancellation source and keeps its cause for
+// internal diagnostics. Context cancellations are local interruptions, not
+// provider timeouts.
+func ContextError(ctx context.Context) error {
+	cause := context.Cause(ctx)
+	if cause == nil {
+		cause = ctx.Err()
+	}
+	kind := "caller_canceled"
+	switch {
+	case errors.Is(cause, dservice.ErrServerRestarted):
+		kind = "server_shutdown"
+	case errors.Is(cause, dservice.ErrInterruptedByUser):
+		kind = "owner_stopped"
+	case errors.Is(cause, dservice.ErrInterruptedByAgent):
+		kind = "agent_canceled"
+	case errors.Is(cause, context.DeadlineExceeded):
+		kind = "caller_deadline"
+	}
+	return apperror.NewCoded(http.StatusRequestTimeout, kind, "request canceled", cause)
+}
+
+// BodyIdleError reports a response body that stopped yielding bytes before
+// its per-progress deadline.
+func BodyIdleError() error {
+	return apperror.NewCoded(http.StatusBadGateway, "body_idle_timeout", "upstream body idle", nil)
+}
+
+// StreamIdleError reports a streaming response that stopped yielding chunks
+// before its per-progress deadline.
+func StreamIdleError() error {
+	return apperror.NewCoded(http.StatusBadGateway, "stream_idle_timeout", "upstream stream idle", nil)
+}
 
 // UpstreamError wraps a raw response body as the internal cause — never
 // let it reach a frontend-facing Message.

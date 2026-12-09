@@ -270,18 +270,10 @@ func WithContacts(contacts appjob.ContactAccess) Option {
 // UseGuard sets the guard use case the jobs judge contacts' turns with
 // (ADR-0015 §4). It is composed after the app (it needs the live config
 // and the audit store), so it arrives by setter, not a constructor
-// option. Nil leaves checkpoints fail-closed to the owner.
+// option. Nil leaves checkpoints fail-closed: they deny.
 func (app *ConversationApp) UseGuard(g appjob.GuardChecker) {
 	app.mu.Lock()
 	app.deps.Guard = g
-	app.mu.Unlock()
-}
-
-// UseGuardOwner sets where guard escalations reach the owner's own chat
-// (application/channel). Nil leaves escalations to the web alone.
-func (app *ConversationApp) UseGuardOwner(o appjob.GuardOwner) {
-	app.mu.Lock()
-	app.deps.GuardOwner = o
 	app.mu.Unlock()
 }
 

@@ -35,10 +35,18 @@ const KINDS = {
 };
 const KIND_OF = new Map(Object.entries(KINDS).flatMap(([k, exts]) => exts.map((e) => [e, k])));
 
+// fileLine splits an editor position off a linked path: "a/b.go:12" and
+// "a/b.go:12:4" name line 12 of a/b.go; a path with no position is line 0.
+export function fileLine(path) {
+  const m = /^(.*?):(\d+)(?::\d+)?$/.exec(String(path ?? ''));
+  if (!m || !m[1]) return { path: String(path ?? ''), line: 0 };
+  return { path: m[1], line: Number(m[2]) };
+}
+
 // mediaKind is 'image', 'video', 'audio', or 'pdf' by the path's extension, else ''.
 // An editor position ("clip.mp4:12") is not part of the name.
 export function mediaKind(path) {
-  const name = String(path ?? '').replace(/[?#].*$/, '').replace(/(?::\d+){1,2}$/, '');
+  const name = fileLine(String(path ?? '').replace(/[?#].*$/, '')).path;
   const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1];
   return KIND_OF.get((ext || '').toLowerCase()) || '';
 }

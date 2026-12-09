@@ -9,6 +9,8 @@ import { toolSummary, toolRoom, closeStatus, toolEnding, formatDuration, toolClo
 import { knownRoom } from '../lib/chat.js';
 import { useFollow } from '../lib/follow.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
+import { currentRoomId } from '../lib/store.js';
+import { openFileLink } from './preview.js';
 import { Icon } from './icons.js';
 import { cx, Spinner } from './ui.js';
 import { ToolMedia } from './media.js';
@@ -85,9 +87,10 @@ function CopyIcon({ text }) {
 // Same sanitized Markdown path the chat uses (lib/markdown.js) — no second parser.
 function MdBody({ text }) {
   const ref = useRef();
-  useLayoutEffect(() => { renderInto(ref.current, text); }, [text]);
+  const conversationId = currentRoomId();
+  useLayoutEffect(() => { renderInto(ref.current, text, { conversationId }); }, [text, conversationId]);
   useEffect(() => () => { if (ref.current) disposeTree(ref.current); }, []);
-  return html`<div ref=${ref} class="md text-[13px]" onClick=${handleCopyClick}></div>`;
+  return html`<div ref=${ref} class="md text-[13px]" onClick=${(e) => { if (!openFileLink(e)) handleCopyClick(e); }}></div>`;
 }
 
 // Clip shows long text with a fade toward the hidden part; a chevron expands

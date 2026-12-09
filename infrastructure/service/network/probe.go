@@ -19,6 +19,7 @@ type DialFunc func(ctx context.Context, network, address string) error
 // reachable address means the host has a network path; the rest are canceled.
 type Probe struct {
 	dial    DialFunc
+	lookup  func(context.Context, string) error
 	timeout time.Duration
 }
 
@@ -39,7 +40,14 @@ func NewProbeWithDialer(dial DialFunc) *Probe {
 			return err
 		}
 	}
-	return &Probe{dial: dial, timeout: 3 * time.Second}
+	return &Probe{
+		dial: dial,
+		lookup: func(ctx context.Context, host string) error {
+			_, err := net.DefaultResolver.LookupHost(ctx, host)
+			return err
+		},
+		timeout: 3 * time.Second,
+	}
 }
 
 var anchors = []string{"1.1.1.1:443", "8.8.8.8:443"}
@@ -73,14 +81,33 @@ func (p *Probe) Online(ctx context.Context, endpoint string) bool {
 	return false
 }
 
+// EndpointResolves reports whether the provider hostname can currently be
+// resolved. Literal IP endpoints need no DNS and are already resolvable.
+func (p *Probe) EndpointResolves(ctx context.Context, endpoint string) bool {
+	if endpoint == "" {
+		return true
+	}
+	host := endpointHost(endpoint)
+	if host == "" {
+		return false
+	}
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+	return p.lookup(lookupCtx, host) == nil
+}
+
 func endpointAddress(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" {
+	host := endpointHost(raw)
+	if host == "" {
 		return ""
 	}
+	u, _ := url.Parse(raw)
 	port := u.Port()
 	if port == "" {
 		switch u.Scheme {
@@ -93,5 +120,13 @@ func endpointAddress(raw string) string {
 	if _, err := strconv.Atoi(port); err != nil {
 		return ""
 	}
-	return net.JoinHostPort(u.Hostname(), port)
+	return net.JoinHostPort(host, port)
+}
+
+func endpointHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }

@@ -3,12 +3,15 @@ package contact
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -99,14 +102,38 @@ func TestContactRoutes(t *testing.T) {
 		t.Fatalf("delete group = %d", code)
 	}
 
-	if code, body := do(t, r, http.MethodGet, "/api/contact-rules/telegram", ""); code != 200 || body["unknownSender"] != "refuse" {
+	if code, body := do(t, r, http.MethodGet, "/api/contact-rules/telegram", ""); code != 200 || body["unknownSender"] != "refuse" || body["intake"] != "queue" {
 		t.Fatalf("default rule = %d %v", code, body)
 	}
-	if code, body := do(t, r, http.MethodPut, "/api/contact-rules/telegram", `{"unknownSender":"ask"}`); code != 200 || body["unknownSender"] != "ask" {
+	if code, body := do(t, r, http.MethodPut, "/api/contact-rules/telegram", `{"unknownSender":"ask"}`); code != 200 || body["unknownSender"] != "ask" || body["intake"] != "queue" {
 		t.Fatalf("set rule = %d %v", code, body)
 	}
 	if code, _ := do(t, r, http.MethodPut, "/api/contact-rules/telegram", `{"unknownSender":"maybe"}`); code != 400 {
 		t.Fatalf("bad rule = %d", code)
+	}
+	// The mid-turn rule (ADR-0015 §7) rides the same resource: maybe one
+	// field, maybe both, and never neither.
+	if code, body := do(t, r, http.MethodPut, "/api/contact-rules/telegram", `{"intake":"steer"}`); code != 200 || body["intake"] != "steer" || body["unknownSender"] != "ask" {
+		t.Fatalf("intake only = %d %v", code, body)
+	}
+	if code, body := do(t, r, http.MethodGet, "/api/contact-rules/telegram", ""); code != 200 || body["intake"] != "steer" || body["unknownSender"] != "ask" {
+		t.Fatalf("stored intake = %d %v", code, body)
+	}
+	// Setting only the stranger rule keeps the stored intake.
+	if code, body := do(t, r, http.MethodPut, "/api/contact-rules/telegram", `{"unknownSender":"guest"}`); code != 200 || body["intake"] != "steer" || body["unknownSender"] != "guest" {
+		t.Fatalf("rule only = %d %v", code, body)
+	}
+	if code, body := do(t, r, http.MethodPut, "/api/contact-rules/whatsapp", `{"unknownSender":"ask","intake":"steer"}`); code != 200 || body["intake"] != "steer" || body["unknownSender"] != "ask" {
+		t.Fatalf("both fields = %d %v", code, body)
+	}
+	// A fresh channel's row starts at queue.
+	if code, body := do(t, r, http.MethodGet, "/api/contact-rules/whatsapp", ""); code != 200 || body["intake"] != "steer" {
+		t.Fatalf("whatsapp rules = %d %v", code, body)
+	}
+	for _, bad := range []string{`{}`, `{"intake":"fast"}`, `{"unknownSender":"refuse","intake":""}`} {
+		if code, _ := do(t, r, http.MethodPut, "/api/contact-rules/telegram", bad); code != 400 {
+			t.Fatalf("%s = %d, want 400", bad, code)
+		}
 	}
 	if code, body := do(t, r, http.MethodGet, "/api/contact-requests", ""); code != 200 || body["items"] == nil {
 		t.Fatalf("requests = %d %v", code, body)
@@ -277,11 +304,16 @@ func (guardProviders) Load(context.Context, string) (*aggregate.Provider, error)
 	return &p, nil
 }
 
-// guardDecide answers every guard question with escalate.
-type guardDecide struct{}
+// guardDecide answers every guard question with choice (deny by default).
+type guardDecide struct{ choice string }
 
-func (guardDecide) Choose(context.Context, *aggregate.Provider, entity.Model, valueobject.ChoiceQuestion) (valueobject.ChoiceAnswer, error) {
-	return valueobject.ChoiceAnswer{Choice: "escalate"}, nil
+func (g guardDecide) Choose(context.Context, *aggregate.Provider, entity.Model, valueobject.ChoiceQuestion) (valueobject.ChoiceAnswer, error) {
+	if g.choice == "" {
+		return valueobject.ChoiceAnswer{Choice: "deny"}, nil
+	}
+	// An allow needs the confidence bar to clear (ADR-0015 §4).
+	conf := 0.9
+	return valueobject.ChoiceAnswer{Choice: g.choice, Confidence: &conf}, nil
 }
 
 func TestGuardDecisionsRoute(t *testing.T) {
@@ -313,7 +345,7 @@ func TestGuardDecisionsRoute(t *testing.T) {
 		t.Fatalf("decisions = %v", body)
 	}
 	row := decisions[0].(map[string]any)
-	if row["id"] != d.ID || row["decision"] != "escalate" || row["contactId"] != "contact_1" || row["model"] != "or/fast" {
+	if row["id"] != d.ID || row["decision"] != "deny" || row["contactId"] != "contact_1" || row["model"] != "or/fast" {
 		t.Fatalf("row = %v", row)
 	}
 	if code, _ := do(t, r, http.MethodGet, "/api/guard-decisions?contact=nobody", ""); code != 200 {
@@ -325,6 +357,107 @@ func TestGuardDecisionsRoute(t *testing.T) {
 	for _, bad := range []string{"limit=0", "limit=-1", "limit=many"} {
 		if code, _ := do(t, r, http.MethodGet, "/api/guard-decisions?"+bad, ""); code != 400 {
 			t.Fatalf("%s = %d, want 400", bad, code)
+		}
+	}
+}
+
+// The listing reads the page's shared range and filters by checkpoint and
+// verdict; an unknown value of any of them is a 400.
+func TestGuardDecisionsFilters(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	repo := repoguard.New(db)
+	guard := appguard.New(repo, guardProviders{}, guardDecide{}, nil, func() (string, string) { return "or", "fast" }, nil)
+	RegisterGuard(r.Group("/api"), guard)
+
+	// One fresh deny at each checkpoint, one fresh allow, and one row from
+	// outside the page's default window.
+	for i, checkpoint := range []enum.GuardCheckpoint{enum.GuardInput, enum.GuardTool, enum.GuardReply} {
+		d := guard.Check(t.Context(), valueobject.GuardQuery{
+			Checkpoint: checkpoint, ConversationID: "c_1", Channel: "telegram",
+			ContactID: "contact_1", ContactName: "Ana", Policy: "trusted", Subject: fmt.Sprintf("deny %d", i),
+		})
+		if d.Verdict != enum.GuardDeny {
+			t.Fatalf("deny check %s = %+v", checkpoint, d)
+		}
+	}
+	allow := appguard.New(repo, guardProviders{}, guardDecide{choice: "allow"}, nil, func() (string, string) { return "or", "fast" }, nil)
+	if d := allow.Check(t.Context(), valueobject.GuardQuery{
+		Checkpoint: enum.GuardReply, ConversationID: "c_2", Channel: "telegram",
+		ContactID: "contact_1", ContactName: "Ana", Policy: "trusted", Subject: "fine",
+	}); d.Verdict != enum.GuardAllow {
+		t.Fatalf("allow check = %+v", d)
+	}
+	// 20 days back: outside the default 7d window, inside 30d.
+	old := time.Now().Add(-20 * 24 * time.Hour)
+	if err := repo.Record(t.Context(), valueobject.GuardRecord{
+		ID: "guard_old", At: old, ConversationID: "c_old", Channel: "telegram",
+		ContactID: "contact_1", ContactName: "Ana", Checkpoint: enum.GuardInput,
+		Verdict: enum.GuardDeny, Reason: "an old deny", Model: "or/fast",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	list := func(query string) []any {
+		t.Helper()
+		code, body := do(t, r, http.MethodGet, "/api/guard-decisions?"+query, "")
+		if code != 200 {
+			t.Fatalf("%s = %d %v", query, code, body)
+		}
+		rows, _ := body["decisions"].([]any)
+		return rows
+	}
+	ids := func(rows []any) []string {
+		out := make([]string, 0, len(rows))
+		for _, row := range rows {
+			out = append(out, row.(map[string]any)["id"].(string))
+		}
+		return out
+	}
+
+	// The default range is the page's 7d; the 30-day-old row is outside it.
+	if got := ids(list("")); slices.Contains(got, "guard_old") || len(got) != 4 {
+		t.Fatalf("default range ids = %v", got)
+	}
+	if got := ids(list("range=30d")); !slices.Contains(got, "guard_old") || len(got) != 5 {
+		t.Fatalf("30d range ids = %v", got)
+	}
+	if got := ids(list("range=24h")); slices.Contains(got, "guard_old") || len(got) != 4 {
+		t.Fatalf("24h range ids = %v", got)
+	}
+	// checkpoint narrows: the one tool check.
+	tool := list("checkpoint=tool")
+	if len(tool) != 1 || tool[0].(map[string]any)["checkpoint"] != "tool" {
+		t.Fatalf("checkpoint filter = %v", tool)
+	}
+	// verdict narrows: deny is everything but the one allow.
+	deny := list("verdict=deny")
+	if len(deny) != 3 {
+		t.Fatalf("verdict deny = %d rows", len(deny))
+	}
+	for _, row := range deny {
+		if row.(map[string]any)["decision"] != "deny" {
+			t.Fatalf("verdict filter row = %v", row)
+		}
+	}
+	if got := list("verdict=allow"); len(got) != 1 {
+		t.Fatalf("verdict allow = %v", got)
+	}
+	// Filters combine.
+	if got := list("checkpoint=reply&verdict=allow"); len(got) != 1 {
+		t.Fatalf("combined filters = %v", got)
+	}
+	if got := list("checkpoint=input&verdict=allow"); len(got) != 0 {
+		t.Fatalf("combined filters = %v", got)
+	}
+	for _, bad := range []string{"checkpoint=tool-typo", "verdict=maybe", "range=1y"} {
+		if code, body := do(t, r, http.MethodGet, "/api/guard-decisions?"+bad, ""); code != 400 {
+			t.Fatalf("%s = %d %v, want 400", bad, code, body)
 		}
 	}
 }

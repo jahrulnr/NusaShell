@@ -342,7 +342,8 @@ func (a *App) TurnEnded(convID string, err error) {
 	// Only the owner's own stop takes the work down with the turn it belonged
 	// to. A completed turn, a failure, a restart, and a caller that went away
 	// all leave the sidekick working.
-	stopped := apperror.As(err).StatusCode() == 408 ||
+	ae := apperror.As(err)
+	stopped := (ae.StatusCode() == 408 && !ae.IsUpstream()) ||
 		errors.Is(err, dservice.ErrInterruptedByUser) || errors.Is(err, context.Canceled)
 	if !stopped || errors.Is(err, dservice.ErrServerRestarted) {
 		return

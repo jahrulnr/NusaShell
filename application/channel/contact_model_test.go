@@ -20,8 +20,8 @@ func (m modelContacts) Resolve(context.Context, appcontact.ResolveInput) (aggreg
 	return m.adm, nil
 }
 
-func (m modelContacts) OwnerIdentities(context.Context) ([]valueobject.ContactIdentity, error) {
-	return []valueobject.ContactIdentity{{Channel: "telegram", ExternalID: "owner"}}, nil
+func (m modelContacts) Intake(context.Context, string) (enum.ChannelIntake, error) {
+	return enum.ChannelIntakeQueue, nil
 }
 
 func modelAdmission(t *testing.T, contactModel, groupModel valueobject.ServingModel, inGroup bool) aggregate.Admission {

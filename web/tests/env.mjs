@@ -72,8 +72,9 @@ let routes = [];
 export const calls = [];
 
 // mockApi replaces the fetch routes. Each key is "METHOD /path" (a path
-// prefix); a value is a body, [status, body], or a function (request) →
-// either. Anything unrouted is a 404 problem+json.
+// prefix); a value is a body, [status, body], a Response (sent through
+// untouched, for a non-JSON body), or a function (request) → either.
+// Anything unrouted is a 404 problem+json.
 export function mockApi(table = {}) {
   routes = Object.entries(table).map(([key, value]) => {
     const [method, ...rest] = key.split(' ');
@@ -91,6 +92,7 @@ globalThis.fetch = async (url, init = {}) => {
   const hit = routes.find((r) => r.method === method && url.startsWith(r.path));
   let out = hit ? hit.value : [404, { code: 'not_found', detail: 'not found' }];
   if (typeof out === 'function') out = await out(call); // a route may answer late
+  if (out instanceof Response) return out;
   const [status, body] = Array.isArray(out) ? out : [200, out];
   return new Response(body === null || status === 204 ? null : JSON.stringify(body), { status });
 };

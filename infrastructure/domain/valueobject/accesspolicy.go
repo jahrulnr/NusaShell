@@ -246,6 +246,54 @@ func accessContains(allowed []string, value string) bool {
 	return value != "" && (slices.Contains(allowed, "*") || slices.Contains(allowed, value))
 }
 
+// Within reports whether r grants nothing c does not (ADR-0015 §7): every
+// tool category, MCP server, folder, project and runtime r allows, c allows
+// too ("*" in r needs "*" in c); owner memory only when c holds it; and every
+// guard checkpoint c turns on, r turns on as well. Quotas and guard
+// instructions are not compared.
+func (r AccessRules) Within(c AccessRules) bool {
+	for _, t := range r.Tools {
+		if !slices.Contains(c.Tools, t) {
+			return false
+		}
+	}
+	for _, list := range []struct{ mine, yours []string }{
+		{r.MCPServers, c.MCPServers},
+		{r.Folders, c.Folders},
+		{r.Projects, c.Projects},
+	} {
+		for _, name := range list.mine {
+			if name == "*" {
+				if !slices.Contains(list.yours, "*") {
+					return false
+				}
+				continue
+			}
+			if !accessContains(list.yours, name) {
+				return false
+			}
+		}
+	}
+	for _, kind := range r.Runtimes {
+		if !slices.Contains(c.Runtimes, kind) {
+			return false
+		}
+	}
+	if r.MemoryScope == MemoryScopeOwner && c.MemoryScope != MemoryScopeOwner {
+		return false
+	}
+	if c.Guard.Input && !r.Guard.Input {
+		return false
+	}
+	if c.Guard.Tool && !r.Guard.Tool {
+		return false
+	}
+	if c.Guard.Reply && !r.Guard.Reply {
+		return false
+	}
+	return true
+}
+
 // Intersect narrows two grant sets to what both allow: list grants keep
 // only shared entries with "*" absorbing the other side, owner memory
 // scope survives only when both hold it, and the daily limit is the

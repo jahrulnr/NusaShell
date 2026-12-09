@@ -187,9 +187,11 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 		// The turn's own mailbox: the job reads it whether it is queued or
 		// already running, so the input lands on the turn that was named.
 		receipt, err := box.SubmitBefore(in, app.cfg.MailboxCap, record)
-		if errors.Is(err, appjob.ErrMailboxClosed) {
+		if errors.Is(err, appjob.ErrMailboxClosed) || errors.Is(err, appjob.ErrSteerNotAdmitted) {
 			// A sealed mailbox is a dead turn, not a full one: the caller falls
 			// back to the room queue, with its acceptance record when it has one.
+			// A turn that refused the fold (ADR-0015 §7) is the same answer: the
+			// acceptance is withdrawn and the queue writes the one input that runs.
 			return false, record, nil, nil
 		}
 		if errors.Is(err, appjob.ErrMailboxFull) {
@@ -214,7 +216,7 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 	if !found {
 		return false, record, nil, nil
 	}
-	if errors.Is(err, appjob.ErrMailboxClosed) {
+	if errors.Is(err, appjob.ErrMailboxClosed) || errors.Is(err, appjob.ErrSteerNotAdmitted) {
 		return false, record, nil, nil
 	}
 	if errors.Is(err, appjob.ErrMailboxFull) {

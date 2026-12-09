@@ -68,14 +68,17 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 					return err
 				}
 			}
-			return apperror.New(408, "request canceled or timed out", ctx.Err())
+			return wire.ContextError(ctx)
 		case <-timer.C:
 			s.logAppend(ctx, "provider.stream", logged)
+			if ctx.Err() != nil {
+				return wire.ContextError(ctx)
+			}
 			// finish_reason/[DONE] already proved the turn ended — a
 			// stalled tail after the verdict is data loss only if we
 			// discard it, so the idle path commits like stream EOF.
 			if finish == "" && !doneSeen {
-				return apperror.New(502, "upstream stream idle", nil)
+				return wire.StreamIdleError()
 			}
 			if finish == "" {
 				finish = "stop"
@@ -83,6 +86,9 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 			return s.commitStream(conv, onEvent, content.String(), reasoning.String(), reasoningContent.String(), details, completeToolCalls(calls, true), finish, usage, logged)
 		case err := <-errs:
 			s.logAppend(ctx, "provider.stream", logged)
+			if ctx.Err() != nil {
+				return wire.ContextError(ctx)
+			}
 			// stream closed — only commit when a real terminal marker was
 			// seen; EOF or a transport error without one means a
 			// truncated upstream stream. A reset in the tail gap after

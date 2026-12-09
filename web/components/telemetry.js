@@ -8,7 +8,7 @@ import { useStore } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import {
   TABS, RANGES, RANGE_LABELS, PURPOSE_LABELS, RUNTIME_LABELS, filters, setFilters,
-  modelValue, parseModelValue, loadUsage, loadCalls, loadServerLog, loadDiagnostics, loadSystem,
+  modelValue, parseModelValue, loadUsage, loadCalls, loadGuard, loadServerLog, loadDiagnostics, loadSystem,
   fmtCount, fmtUsd, fmtBytes, fmtMs, fmtUptime, fmtRate, fmtPct, totalsMetric, delta, speed,
   seriesColor, seriesVar, modelKey, foldSeries, breakdownSeries, bucketTotals, bucketLabel, bucketTitle,
   clockTime, dayTime,
@@ -56,6 +56,17 @@ const STATUS_OPTIONS = [
   { value: '', text: 'All statuses' },
   { value: 'ok', text: 'OK' },
   { value: 'error', text: 'Errors' },
+];
+const CHECKPOINT_OPTIONS = [
+  { value: '', text: 'All checkpoints' },
+  { value: 'input', text: 'Input' },
+  { value: 'tool', text: 'Tool' },
+  { value: 'reply', text: 'Reply' },
+];
+const VERDICT_OPTIONS = [
+  { value: '', text: 'All verdicts' },
+  { value: 'allow', text: 'Allow' },
+  { value: 'deny', text: 'Deny' },
 ];
 
 // useModelOptions loads the model pick list from a usage read WITHOUT
@@ -147,6 +158,7 @@ export function TelemetryView() {
   const tabView = {
     overview: html`<${OverviewTab} key=${nonce} onLoaded=${onLoaded} />`,
     requests: html`<${RequestsTab} key=${nonce} onLoaded=${onLoaded} />`,
+    guard: html`<${GuardTab} key=${nonce} onLoaded=${onLoaded} />`,
     'server-log': html`<${ServerLogTab} key=${nonce} onLoaded=${onLoaded} />`,
     diagnostics: html`<${DiagnosticsTab} key=${nonce} onLoaded=${onLoaded} />`,
     activity: html`<${ActivityTab} key=${nonce} onLoaded=${onLoaded} />`,
@@ -372,9 +384,13 @@ function RequestsTab({ onLoaded }) {
     </div>`;
   }
 
-  const head = ['Time', 'Model', 'Thread', 'Purpose', 'Input', 'Cache read', 'Output', 'Cost', 'TTFT', 'Duration', 'Speed', 'Status'];
+  const elapsedScope = (c) => c.runtime === 'agent'
+    ? 'ACP agent turn elapsed; includes local tool execution and wait time'
+    : 'Harness provider request elapsed';
+  const head = ['Time', 'Model', 'Thread', 'Purpose', 'Input', 'Cache read', 'Output', 'Cost', 'TTFT', 'Elapsed', 'Speed', 'Status'];
   const detailRow = (c) => {
     const fields = [
+      ['Elapsed scope', elapsedScope(c)],
       ['Stream', c.stream ? 'yes' : 'no'],
       ['Status code', c.statusCode || '—'],
       ['Error kind', c.errorKind || '—'],
@@ -415,11 +431,11 @@ function RequestsTab({ onLoaded }) {
     </${FilterRow}>
     ${error && status === 'ready' && html`<div class="mb-3"><${ErrorBlock} title="Could not refresh" message=${error} onRetry=${() => { setError(null); load(null, false); }} /></div>`}
     <${Card} title="Model calls" flush=${true} class="overflow-hidden">
-      <div class=${cx('overflow-x-auto', refreshing && 'opacity-60')}>
+      <div role="region" tabindex="0" aria-label="Model call records" class=${cx('overflow-x-auto', refreshing && 'opacity-60')}>
         <table class="w-full text-[12px] tabular-nums">
           <thead>
             <tr class="border-y border-line text-left text-xs text-faint">
-              ${head.map((h) => html`<th key=${h} class="sticky top-0 bg-panel font-medium py-2 px-2 whitespace-nowrap">${h}</th>`)}
+              ${head.map((h) => html`<th key=${h} scope="col" class="sticky top-0 bg-panel font-medium py-2 px-2 whitespace-nowrap">${h}</th>`)}
             </tr>
           </thead>
           <tbody>
@@ -440,7 +456,10 @@ function RequestsTab({ onLoaded }) {
                 <td class="py-2 px-2 whitespace-nowrap">${fmtTok(c.output)}</td>
                 <td class="py-2 px-2 whitespace-nowrap">${fmtUsd(c.costUsd)}</td>
                 <td class="py-2 px-2 whitespace-nowrap">${c.ttftMs ? fmtMs(c.ttftMs) : '—'}</td>
-                <td class="py-2 px-2 whitespace-nowrap">${fmtMs(c.durationMs)}</td>
+                <td class="py-2 px-2 whitespace-nowrap">
+                  <div>${fmtMs(c.durationMs)}</div>
+                  <div class="text-[10px] text-faint">${c.runtime === 'agent' ? 'agent turn' : 'provider request'}</div>
+                </td>
                 <td class="py-2 px-2 whitespace-nowrap">${speed(c) != null ? `${Math.round(speed(c))} tok/s` : '—'}</td>
                 <td class="py-2 px-2 whitespace-nowrap">
                   ${c.failed
@@ -458,6 +477,146 @@ function RequestsTab({ onLoaded }) {
       ${next != null && html`<div class="px-4 py-3 border-t border-line flex justify-center">
         <${Button} onClick=${() => load(next, true)} disabled=${refreshing}>${refreshing ? html`<${Spinner} size=${13} />` : null} Load older</${Button}>
       </div>`}
+    </${Card}>
+  </div>`;
+}
+
+// ---------- guard audit ----------
+
+// guardUnavailable reports whether the audit listing is simply not on this
+// server — a route that isn't registered (404) or a service that is off
+// (503) — as opposed to a read that failed.
+const guardUnavailable = (err) => err?.status === 404 || err?.status === 503;
+
+// useContactOptions loads the contact picker's list. A failed read leaves
+// the filter empty rather than blocking the tab: the records still render
+// from their own contact name.
+function useContactOptions() {
+  const [items, setItems] = useState([]);
+  useEffect(() => {
+    let alive = true;
+    api.contacts().then((r) => { if (alive) setItems(r.items || []); }, () => {});
+    return () => { alive = false; };
+  }, []);
+  return items;
+}
+
+function GuardContactSelect({ contacts, bump }) {
+  const options = useMemo(
+    () => [{ value: '', text: 'All contacts' }, ...contacts.map((c) => ({ value: c.id, text: c.name }))],
+    [contacts],
+  );
+  return html`<${Select} dense label="Contact" value=${filters.guardContact} options=${options}
+    onChange=${(v) => { setFilters({ guardContact: v }); bump(); }} />`;
+}
+
+// GuardTab is the guard's audit listing (ADR-0015 §4): what the decision
+// model was asked, what it answered, and what it cost — the operational
+// record, never contact configuration. It renders the server's record and
+// infers nothing beyond it.
+function GuardTab({ onLoaded }) {
+  const [, setTick] = useState(0);
+  const bump = useCallback(() => setTick((t) => t + 1), []);
+  const [rows, setRows] = useState([]);
+  const [nextAt, setNextAt] = useState(null);
+  const [status, setStatus] = useState('loading'); // loading | ready | error | unavailable
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState(null);
+  const contacts = useContactOptions();
+
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const load = useCallback((before = null, append = false) => {
+    if (append || rowsRef.current.length) setRefreshing(true);
+    else setStatus('loading');
+    loadGuard(before ? { before, limit: 50 } : { limit: 50 }).then(
+      (r) => {
+        const page = r.decisions || [];
+        setRows((cur) => (append ? [...cur, ...page] : page));
+        setNextAt(page.length === 50 ? page[page.length - 1].at : null);
+        setStatus('ready');
+        setRefreshing(false);
+        onLoaded();
+      },
+      (e) => {
+        setRefreshing(false);
+        setError(errorText(e));
+        if (!append && !rowsRef.current.length) setStatus(guardUnavailable(e) ? 'unavailable' : 'error');
+      },
+    );
+  }, [onLoaded]);
+  useEffect(() => {
+    setRows([]);
+    setNextAt(null);
+    setError(null);
+    load(null, false);
+  }, [filters.range, filters.guardContact, filters.guardCheckpoint, filters.guardVerdict]);
+
+  // The model calls behind these decisions live on the requests listing,
+  // narrowed to the guard purpose.
+  const openGuardCalls = () => { setFilters({ purpose: 'guard' }); location.hash = '#/telemetry/requests'; };
+
+  const head = html`<${FilterRow}>
+    <${RangeControl} bump=${bump} />
+    <${GuardContactSelect} contacts=${contacts} bump=${bump} />
+    <${Select} dense label="Checkpoint" value=${filters.guardCheckpoint} options=${CHECKPOINT_OPTIONS}
+      onChange=${(checkpoint) => { setFilters({ guardCheckpoint: checkpoint }); bump(); }} />
+    <${Select} dense label="Verdict" value=${filters.guardVerdict} options=${VERDICT_OPTIONS}
+      onChange=${(verdict) => { setFilters({ guardVerdict: verdict }); bump(); }} />
+  </${FilterRow}>`;
+
+  const action = html`<button type="button" onClick=${openGuardCalls}
+    class="inline-flex items-center gap-1 text-xs text-muted hover:text-fg rounded-md px-1.5 py-1 hover:bg-hover">
+    <${Icon} name="queue" size=${13} /> Guard model calls →
+  </button>`;
+
+  if (status === 'unavailable') {
+    return html`<div>
+      ${head}
+      <${Card} title="Guard decisions" action=${action}>
+        <p class="text-[13px] text-muted py-6 text-center">Guard audit is not available on this server.</p>
+      </${Card}>
+    </div>`;
+  }
+  if (status === 'error') {
+    return html`<div>
+      ${head}
+      <${ErrorBlock} title="Could not load guard decisions" message=${error} onRetry=${() => load(null, false)} />
+    </div>`;
+  }
+
+  const verdictBadge = (d) => {
+    const deny = d.decision === 'deny';
+    const conf = d.failed ? '' : (typeof d.confidence === 'number' && d.confidence > 0 ? ` · ${d.confidence.toFixed(2)}` : '');
+    return html`<span class=${cx('text-[11px] px-1.5 py-0.5 rounded border whitespace-nowrap',
+      deny ? 'border-bad text-bad' : 'border-ok text-ok')}>${d.decision || '—'}${conf}</span>`;
+  };
+
+  return html`<div>
+    ${head}
+    ${error && status === 'ready' && html`<div class="mb-3"><${ErrorBlock} title="Could not refresh" message=${error} onRetry=${() => { setError(null); load(null, false); }} /></div>`}
+    <${Card} title="Guard decisions" action=${action} flush=${true}>
+      ${status === 'loading'
+        ? html`<div class="flex flex-col gap-2 px-4 pb-4">${[0, 1, 2, 3, 4].map((i) => html`<${Skeleton} key=${i} class="h-9" />`)}</div>`
+        : html`<div class=${cx('divide-y divide-line', refreshing && 'opacity-60')}>
+            ${rows.map((d) => html`<div key=${d.id} class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-[13px]">
+              <span class="text-faint text-xs whitespace-nowrap" title=${d.at}>${fmtLocal(d.at)}</span>
+              <span class="font-medium max-w-40 truncate">${d.contactName || d.contactId || 'Unknown sender'}</span>
+              <span class="text-faint">${d.checkpoint}</span>
+              ${verdictBadge(d)}
+              ${d.failed && html`<span class="text-[11px] text-warn">fail-closed</span>`}
+              <span class="flex-1 min-w-40 text-muted break-words">${d.reason || ''}</span>
+              <span class="text-faint text-xs whitespace-nowrap">${fmtMs(d.latencyMs)} · in ${fmtCount(d.inputTokens)} · out ${fmtCount(d.outputTokens)}</span>
+              ${d.model && html`<span class="text-faint text-xs font-mono">${d.model}</span>`}
+            </div>`)}
+            ${rows.length === 0 && html`<div class="px-4 py-10 text-center">
+              <p class="text-muted text-[13px]">No guard decisions in this range.</p>
+              <p class="text-faint text-xs mt-1">The guard runs on contact turns with a checkpoint on.</p>
+            </div>`}
+            ${nextAt != null && html`<div class="px-4 py-3 flex justify-center">
+              <${Button} onClick=${() => load(nextAt, true)} disabled=${refreshing}>${refreshing ? html`<${Spinner} size=${13} />` : null} Load older</${Button}>
+            </div>`}
+          </div>`}
     </${Card}>
   </div>`;
 }

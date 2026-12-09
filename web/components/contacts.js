@@ -71,7 +71,7 @@ export function Contacts() {
       ${data.error && html`<${ErrorBlock} title="Could not refresh contacts" message=${data.error} onRetry=${load} />`}
       ${!data.guardAssigned && data.policies.some((p) => p.value !== 'owner' && guardOn(p.rules?.guard)) && html`<div class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-[13px] flex items-center gap-3">
         <${Icon} name="shield" size=${16} class="text-warn shrink-0" />
-        <p class="flex-1 min-w-0">No guard model is assigned, so every guarded checkpoint asks you. Assign one in Settings → Models.</p>
+        <p class="flex-1 min-w-0">No guard model is assigned, so every guarded checkpoint denies. Assign one in Settings → Models.</p>
         <${Button} onClick=${() => { location.hash = '#/settings/models'; }}>Open Models</${Button}>
       </div>`}
       ${adding && html`<section class="rounded-xl border border-accent bg-panel px-4 py-3">
@@ -79,7 +79,6 @@ export function Contacts() {
           onSave=${async (body) => { await api.createContact(body); toast('Contact added.'); setAdding(null); load(); }} />
       </section>`}
       <${Requests} items=${data.requests} reload=${load} onAdd=${(r) => setAdding({ name: r.name || '', policy: 'trusted', notes: '', identities: [{ channel: r.channel, externalId: r.externalId }] })} />
-      <${GuardLog} contacts=${data.contacts} />
       <${Policies} policies=${data.policies} reload=${load} />
       <${Suggestions} items=${data.suggestions} reload=${load} />
       <${ContactList} contacts=${data.contacts} policies=${data.policies} reload=${load} />
@@ -119,60 +118,6 @@ function Requests({ items, reload, onAdd }) {
         <${Button} kind="ghost" onClick=${() => dismiss(r)}>Dismiss</${Button}>
       </div>`)}
     </div>
-  </${Section}>`;
-}
-
-// GuardLog is the guard's audit trail (ADR-0015 §4): every decision,
-// newest first, optionally one contact's. Loading, error, empty, and
-// end-of-list are each stated on their own terms.
-function GuardLog({ contacts = [] }) {
-  const [data, setData] = useState({ status: 'loading', error: '', rows: [], contact: '', end: false, more: false });
-  const load = async (contact, before) => {
-    const appending = !!before;
-    setData((d) => (appending ? { ...d, more: true } : { status: 'loading', error: '', rows: [], contact, end: false, more: false }));
-    try {
-      const r = await api.guardDecisions({ contact: contact || undefined, before: before || undefined, limit: 50 });
-      const rows = r.decisions || [];
-      setData((d) => ({ status: 'ready', error: '', contact, end: rows.length < 50,
-        more: false, rows: appending ? [...d.rows, ...rows] : rows }));
-    } catch (e) {
-      setData((d) => (appending
-        ? { ...d, more: false, error: errorText(e) }
-        : { status: 'error', error: errorText(e), rows: [], contact, end: false, more: false }));
-    }
-  };
-  useEffect(() => { load('', null); }, []);
-  const row = (d) => {
-    const badge = d.decision === 'allow' ? 'border-accent text-accent' : d.decision === 'deny' ? 'border-bad text-bad' : 'border-warn text-warn';
-    return html`<div key=${d.id} class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-[13px]">
-      <span class="text-faint text-xs whitespace-nowrap" title=${d.at}>${new Date(d.at).toLocaleString()}</span>
-      <span class="font-medium">${d.contactName || d.contactId || 'Unknown sender'}</span>
-      <span class="text-faint">${d.checkpoint}</span>
-      <span class=${cx('text-[11px] px-1.5 py-0.5 rounded border', badge)}>${d.decision}${!d.failed && d.confidence ? ` · ${d.confidence.toFixed(2)}` : ''}</span>
-      ${d.failed && d.decision === 'escalate' && html`<span class="text-[11px] text-warn">fail-closed</span>`}
-      <span class="flex-1 min-w-40 text-muted">${d.reason || ''}</span>
-      <span class="text-faint text-xs whitespace-nowrap">${d.latencyMs} ms · in ${d.inputTokens} · out ${d.outputTokens}</span>
-      ${d.model && html`<span class="text-faint text-xs font-mono">${d.model}</span>`}
-      ${d.resolution && html`<span class="text-xs text-muted">answered: ${d.resolution}</span>`}
-    </div>`;
-  };
-  return html`<${Section} title="Guard log" hint="Every decision the guard made for a contact's turn, newest first."
-    action=${html`<${Select} label="Guard log contact" class="w-44" dense value=${data.contact}
-      options=${[{ value: '', text: 'All contacts' }, ...contacts.map((c) => ({ value: c.id, text: c.name }))]}
-      onChange=${(v) => load(v, null)} />`}>
-    ${data.status === 'loading' && html`<div class="flex flex-col gap-3">${[1, 2].map((i) => html`<div key=${i} class="skeleton h-11 rounded-xl"></div>`)}</div>`}
-    ${data.status === 'error' && html`<${ErrorBlock} title="Could not load the guard log" message=${data.error} onRetry=${() => load(data.contact, null)} />`}
-    ${data.status === 'ready' && (data.rows.length
-      ? html`<div class="rounded-xl border border-line bg-panel divide-y divide-line">
-          ${data.rows.map(row)}
-          <div class="px-4 py-2.5 text-center">
-            ${data.end
-              ? html`<span class="text-xs text-faint">End of the log.</span>`
-              : html`<${Button} busy=${data.more} onClick=${() => load(data.contact, data.rows[data.rows.length - 1].at)}>Load more</${Button}>`}
-          </div>
-          ${data.error && html`<p class="px-4 pb-2.5 text-xs text-bad">${data.error}</p>`}
-        </div>`
-      : html`<p class="text-xs text-faint">No guard decisions yet.</p>`)}
   </${Section}>`;
 }
 
@@ -296,6 +241,8 @@ const guardSummary = (g) => {
   const on = GUARD_CHECKS.filter((c) => g?.[c.key]).map((c) => c.label.replace(/^Check /, ''));
   return on.length ? on.join(', ') : 'off';
 };
+// policyName is the display name of the picked policy id.
+const policyName = (policies, id) => policies.find((p) => p.value === id)?.text || id;
 
 // ServerList edits a list of server names as chips over an add field —
 // the same shape as the identity editor below.
@@ -401,12 +348,14 @@ function ContactForm({ initial, others = [], policies = [], onSave, onCancel, on
         placeholder="My manager; formal Indonesian, precise numbers, no small talk"></textarea>
       <span class="text-[11px] text-faint">How the assistant talks to them — relation, language, register. Shapes tone only; grants nothing.</span></label>
     <${ServingModelPicker} value=${model} runtimes=${runtimes} onChange=${setModel} />
-    <div class="flex flex-col gap-2 rounded-lg border border-line px-3 py-2.5">
+    ${policy !== 'blocked' && html`<div class="flex flex-col gap-2 rounded-lg border border-line px-3 py-2.5">
       <${Checkbox} checked=${guardOverride} onChange=${(v) => { if (v) setGuardVal(guardValue(inheritedGuard)); setGuardOverride(v); }}>Override the policy's guard</${Checkbox}>
       ${guardOverride
-        ? html`<${GuardBlock} value=${guardVal} onChange=${setGuardVal} />`
-        : html`<p class="text-xs text-muted">Inherited from the policy: ${guardSummary(inheritedGuard)}${inheritedGuard.prompt ? html` · instructions set` : ''}${inheritedGuard.sensitiveMcp.length ? html` · sensitive: ${inheritedGuard.sensitiveMcp.join(', ')}` : ''}</p>`}
-    </div>
+        ? html`<p class="text-xs text-muted">Override — replaces the policy's guard entirely</p>
+            <${GuardBlock} value=${guardVal} onChange=${setGuardVal} />`
+        : html`<p class="text-xs text-muted">Inherited from ${policyName(policies, policy)}</p>
+            <${GuardBlock} value=${inheritedGuard} readOnly onChange=${() => {}} />`}
+    </div>`}
     <div class="flex flex-col gap-1.5">
       <span class="text-muted">Addresses <span class="text-faint">· the same person on each channel</span></span>
       ${ids.length > 0 && html`<div class="flex flex-wrap gap-1.5">${ids.map((i) => html`<span key=${i.channel + i.externalId} class="inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-xs">
@@ -459,7 +408,10 @@ function Policies({ policies = [], reload }) {
           </button>
           ${open === key && html`<div class="px-4 pb-4 pt-1">
             ${p.builtIn
-              ? html`<${GuardBlock} value=${guard} readOnly onChange=${() => {}} />`
+              ? html`${key === 'owner' && html`<p class="text-xs text-muted mb-3">Dormant — the owner policy guards nothing. These instructions apply only where a group's checkpoints or a contact override turn the guard on for the owner.</p>`}
+                ${key === 'blocked'
+                  ? html`<p class="text-xs text-muted">Blocked contacts are never answered, so the guard never runs.</p>`
+                  : html`<${GuardBlock} value=${guard} readOnly onChange=${() => {}} />`}`
               : html`<${PolicyForm} id=${p.value} rules=${p.rules || {}} onCancel=${() => setOpen('')}
                   onSave=${async (id, rules) => { await api.saveAccessPolicy(id, rules); toast('Policy saved.'); setOpen(''); reload(); }} />`}
           </div>`}
@@ -630,7 +582,7 @@ function AddGroup({ existing, onDone }) {
 
 function Strangers({ rules, reload }) {
   const save = async (channel, rule) => {
-    try { await api.saveContactRule(channel, rule); reload(); } catch (e) { toast(errorText(e), 'error'); }
+    try { await api.saveContactRule(channel, { unknownSender: rule }); reload(); } catch (e) { toast(errorText(e), 'error'); }
   };
   return html`<${Section} title="Strangers" hint="A direct chat from someone who is not a contact. Whoever is turned away waits above.">
     <div class="rounded-xl border border-line bg-panel divide-y divide-line">

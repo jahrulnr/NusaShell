@@ -122,6 +122,39 @@ func TestContactAccessRepository(t *testing.T) {
 	if rule, _ := r.UnknownRule(ctx, "whatsapp"); rule != enum.UnknownSenderAsk {
 		t.Fatalf("rule %s", rule)
 	}
+	// The mid-turn rule (ADR-0015 §7): a channel without a row is queue, and
+	// storing it never rewrites the stranger rule beside it.
+	if intake, err := r.Intake(ctx, "telegram"); err != nil || intake != enum.ChannelIntakeQueue {
+		t.Fatalf("default intake %s %v", intake, err)
+	}
+	if err := r.SetIntake(ctx, "telegram", enum.ChannelIntakeSteer); err != nil {
+		t.Fatal(err)
+	}
+	if intake, _ := r.Intake(ctx, "telegram"); intake != enum.ChannelIntakeSteer {
+		t.Fatalf("intake %s", intake)
+	}
+	if rule, _ := r.UnknownRule(ctx, "telegram"); rule != enum.UnknownSenderRefuse {
+		t.Fatalf("a new intake row created the stranger rule as %s", rule)
+	}
+	if err := r.SetIntake(ctx, "whatsapp", enum.ChannelIntakeQueue); err != nil {
+		t.Fatal(err)
+	}
+	if rule, _ := r.UnknownRule(ctx, "whatsapp"); rule != enum.UnknownSenderAsk {
+		t.Fatalf("storing intake rewrote the stranger rule to %s", rule)
+	}
+	if intake, _ := r.Intake(ctx, "whatsapp"); intake != enum.ChannelIntakeQueue {
+		t.Fatalf("intake %s", intake)
+	}
+	if err := r.SetUnknownRule(ctx, "whatsapp", enum.UnknownSenderGuest); err != nil {
+		t.Fatal(err)
+	}
+	if intake, _ := r.Intake(ctx, "whatsapp"); intake != enum.ChannelIntakeQueue {
+		t.Fatalf("storing the stranger rule rewrote intake to %s", intake)
+	}
+	// The schema itself refuses a value outside the two modes.
+	if _, err := r.db.ExecContext(ctx, `UPDATE contact_channel_rules SET intake='nonsense' WHERE channel='telegram'`); err == nil {
+		t.Fatal("the intake CHECK accepted an unknown mode")
+	}
 
 	g, err := aggregate.NewContactGroup("whatsapp", "g@g.us", "Group", valueobject.ContactPolicyTrusted, enum.UnknownSenderGuest, time.Unix(10, 0))
 	if err != nil {

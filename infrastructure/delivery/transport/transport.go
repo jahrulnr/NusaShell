@@ -71,6 +71,9 @@ func codeFor(status int, upstream bool) string {
 		// own code (busy, confirmation_required, owner_exists, …).
 		return "conflict"
 	case http.StatusRequestTimeout:
+		if upstream {
+			return "upstream_timeout"
+		}
 		return "interrupted"
 	case http.StatusGone:
 		return "gone"

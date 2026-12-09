@@ -323,7 +323,7 @@ func TestMigration0036ClosesPendingSkillProposals(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db2, err := store.Open(ctx, path, migration.Files)
+	db2, err := store.Open(ctx, path, fsUpTo(t, 36))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,5 +356,94 @@ func TestMigration0036ClosesPendingSkillProposals(t *testing.T) {
 	}
 	if version != 36 {
 		t.Fatalf("user_version = %d, want 36", version)
+	}
+}
+
+// 0037 makes the guard binary: a decision written as escalate reads deny,
+// and the owner-resolution column is gone.
+func TestMigration0037MakesGuardBinary(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(context.Background(), path, fsUpTo(t, 36))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, row := range []struct{ id, decision, resolution string }{
+		{"g_escalated", "escalate", "allowed"},
+		{"g_denied", "deny", ""},
+	} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO guard_decisions(id,at_ms,conversation_id,channel,contact_id,contact_name,checkpoint,decision,reason,failed,latency_ms,input_tokens,output_tokens,model,resolution) VALUES(?,1,'c1','telegram','ct1','Ana','input',?,'ok',0,5,1,1,'m',?)`, row.id, row.decision, row.resolution); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, fsUpTo(t, 37))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	for id, want := range map[string]string{"g_escalated": "deny", "g_denied": "deny"} {
+		var decision string
+		if err := db2.QueryRowContext(ctx, `SELECT decision FROM guard_decisions WHERE id=?`, id).Scan(&decision); err != nil {
+			t.Fatal(err)
+		}
+		if decision != want {
+			t.Fatalf("%s decision = %q, want %q", id, decision, want)
+		}
+	}
+	for _, col := range columnNames(t, fsUpTo(t, 37), path, "guard_decisions") {
+		if col == "resolution" {
+			t.Fatal("guard_decisions kept its resolution column")
+		}
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 37 {
+		t.Fatalf("user_version = %d, want 37", version)
+	}
+}
+
+// 0038 adds the per-channel chat intake rule (ADR-0015 §7): every existing
+// channel row reads queue, and only the two modes are storable.
+func TestMigration0038AddsChannelIntake(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(context.Background(), path, fsUpTo(t, 37))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT INTO contact_channel_rules(channel,unknown_sender) VALUES('whatsapp','guest')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var intake, rule string
+	if err := db2.QueryRowContext(ctx, `SELECT intake, unknown_sender FROM contact_channel_rules WHERE channel='whatsapp'`).Scan(&intake, &rule); err != nil {
+		t.Fatal(err)
+	}
+	if intake != "queue" || rule != "guest" {
+		t.Fatalf("existing row = %q/%q, want queue/guest", intake, rule)
+	}
+	if _, err := db2.ExecContext(ctx, `INSERT INTO contact_channel_rules(channel,unknown_sender,intake) VALUES('telegram','refuse','fast')`); err == nil {
+		t.Fatal("the intake CHECK accepted an unknown mode")
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 38 {
+		t.Fatalf("user_version = %d, want 38", version)
 	}
 }

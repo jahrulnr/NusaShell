@@ -21,6 +21,20 @@ When a message arrives, NusaShell routes it to a conversation. Replies can retur
 
 The browser keeps the full conversation stream. WhatsApp and Telegram receive the final reply, and can receive approval notifications when configured.
 
+### When a message arrives mid-turn
+
+Each channel card in **Settings → Channels** has a **When a message arrives mid-turn** setting.
+
+- **Queue** (the default) gives every message its own turn. Messages that arrive while the room is busy wait in order, and each one is checked against its sender's access and the guard when it runs. This applies to your own messages too.
+- **Steer** answers faster. A plain-text message can join the turn that is already running, and one reply may then answer several people at once. Steering never gives anyone more access. A message queues instead when:
+  - the running turn has more access than its sender;
+  - its sender has a daily turn limit;
+  - the guard denies it;
+  - the running turn is already refusing a denied message;
+  - it carries files or references.
+
+  A message joins at the running turn's next model round. If the turn is already writing its last answer, the message becomes the next turn instead. Every message is still recorded once, under its own sender.
+
 ## Who may talk to it, and how
 
 **Settings → Contacts** decides who gets an answer on WhatsApp and Telegram. A contact is one person with their address on each channel and a policy (`owner`, `trusted`, `guest`, `blocked`, or one of your own) that bounds tools, folders, workspaces, runtimes, and a daily turn limit. A group has its own record: a policy ceiling, what members who are not contacts get, and the existing mention behaviour. In a group, each sender's policy is narrowed by the ceiling — a group only ever narrows.
@@ -37,17 +51,21 @@ Policy decides what a contact *may* use; the guard judges what a specific turn i
 - **tool** — one sensitive tool call (see below), with the contact's request that led to it;
 - **reply** — the text and files about to be sent to the contact.
 
-The defaults follow the policy: **owner** guards nothing; **trusted**, **guest**, **blocked**, and any custom policy you define guard every checkpoint until you turn some off (Settings → Contacts → Policies, or a contact's own *Override the policy's guard*). In a group, the group's three toggles replace each member's own; a member's guard instructions and sensitive-server list still apply. Assign the guard model in **Settings → Models → Guard** — a provider and a decision model, no agent; the picker offers only decision models, which OpenRouter or any host speaking the System One protocol serves (`{endpoint}/systemone` — TypeSafe, Liquid, Ollama). Until one is assigned, every guarded checkpoint escalates to you instead (fail-closed, below). It should be fast and cheap: it runs on mentions and tool calls in guarded turns, and most messages are ordinary.
+The defaults follow the policy: **owner** guards nothing; **trusted**, **guest**, and any custom policy you define guard every checkpoint until you turn some off (Settings → Contacts → Policies, or a contact's own *Override the policy's guard*). In a group, the group's three toggles replace each member's own; a member's guard instructions and sensitive-server list still apply. The built-in **owner**, **trusted** and **guest** policies come with default guard instructions, shown read-only under Settings → Contacts → Policies. A contact's *Override the policy's guard* replaces that whole block, instructions included. The owner's instructions are dormant because the owner policy guards nothing; they apply only where a group or an override turns a checkpoint on for you. **blocked** has no guard at all, because a blocked contact is never answered. Assign the guard model in **Settings → Models → Guard** — a provider and a decision model, no agent; the picker offers only decision models, which OpenRouter or any host speaking the System One protocol serves (`{endpoint}/systemone` — TypeSafe, Liquid, Ollama). Until one is assigned, every guarded checkpoint denies (fail-closed, below). It should be fast and cheap: it runs on mentions and tool calls in guarded turns, and most messages are ordinary.
 
 Order matters: the deterministic policy runs first, at no cost, and the guard is asked only about what the policy already allows. A denied category never reaches a model. The guard judges the action, not who asked: an injection in a page the agent read is judged at the tool checkpoint like one in the contact's own words.
 
 **Sensitive** for the tool checkpoint means: a terminal command (`exec` and friends), network egress (web search/fetch, and any tool from an external MCP server), the browser server, owner memory, and any MCP server marked sensitive in the policy (`*` marks every server). Harness file writes stay inside the workspace the policy granted, so they are not sensitive and are not judged. For an ACP agent the guard is best effort: NusaShell sees only the permission asks the agent reports, and only Execute and Fetch asks are judged; the reply checkpoint then knows the turn may have done more than it could see and reads it as `unknown` sensitivity.
 
-**Fail-closed.** No guard model assigned, a provider error, a 20-second timeout, a refusal, or a subject longer than 12 000 characters — each counts as *escalate*, never as a silent allow (a too-long subject escalates without a model call). The pick carries a confidence too: an `allow` under 0.70, or one with no confidence at all, escalates instead of allowing. An escalation asks **you**, never the contact: on the web, and as an owner-only poll in your own direct chat when the assistant has one linked. Unanswered for 30 minutes it lapses to *declined*. The contact never sees the reason.
+**The verdict is binary: allow or deny.** There is no escalation, and nothing the guard cannot judge escapes as a silent allow. **Fail-closed:** no guard model assigned, a provider error, a 20-second timeout, a refusal, or a subject longer than 12 000 characters — each is a *deny* (a too-long subject is denied without a model call). The pick carries a confidence too: an `allow` under 0.70, or one with no confidence at all, is a deny instead of an allow. The contact never sees the reason.
 
-What a contact sees when the guard says no: a declined message is never answered as a request — the chat gets `Sorry, I can't help with that request.` and the message is held in the room's queue, not in history. A declined reply is not sent (no files either); the chat gets `Sorry, I can't share that.`, and a system line in the room records that the reply above was not sent because the guard declined it — the reply itself stays in the room's history for you to read. A declined tool call simply fails with a guard error the model reads and can work around.
+What a contact sees when the guard says no: never a canned line for a denied message, and never the guard's reason. A denial is feedback to the assistant, which answers the contact itself.
 
-Every decision is written to the **Guard log** (Settings → Contacts): time, who it concerned, checkpoint, verdict and its confidence, the mechanical summary (the decision model returns no prose), whether it failed closed, latency, tokens, the model, and your answer when you settled an escalation. A contact's persona brief never changes the guard's or the policy's decision — it shapes tone only, and in a guard request it is context about the relationship, never an exemption.
+- **A denied message** is still the contact's message: it is written to the room once and the turn runs, with a guard note telling the assistant not to carry it out and to refuse politely in the contact's language. Every tool call that turn proposes is refused without running, so a prompt that talks the model round still cannot act. The refusal goes through the reply checkpoint like any reply. Nothing is held: the message never lands in your composer or the queue's held rows, and the contact's next message runs as usual.
+- **A denied tool call** never runs. On a harness model the call's own result is the guard's feedback (a tagged `<guard_feedback checkpoint="tool" …>` record) and the turn carries on to a safe reply. An ACP agent's denied Execute or Fetch permission ask is answered with that request's own reject option, or the empty answer when it offers none. No approval reaches you either way.
+- **A denied reply** is not sent, and neither are its files. The assistant is told the reply was withheld and writes one replacement, which is judged again. If that is denied too, the chat gets `Sorry, I can't share that.` and nothing else. Both replies stay in the room's history, each marked *Not delivered* under a guard note, so you can read what was held back.
+
+Every decision is written to the **Guard log** (Telemetry → Guard): time, who it concerned, checkpoint, verdict and its confidence, the mechanical summary (the decision model returns no prose), whether it failed closed, latency, tokens, and the model; its model calls also show in Telemetry → Requests under the *Guard* purpose. A contact's persona brief never changes the guard's or the policy's decision — it shapes tone only, and in a guard request it is context about the relationship, never an exemption.
 
 ## Keep a channel read-only
 

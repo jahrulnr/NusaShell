@@ -6,6 +6,8 @@
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { ACTIONS, continueList } from '../lib/mdedit.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
+import { currentRoomId } from '../lib/store.js';
+import { openFileLink } from './preview.js';
 import { Icon } from './icons.js';
 import { cx } from './ui.js';
 
@@ -28,9 +30,10 @@ function applyEdit(el, next, onInput) {
 
 function Preview({ text }) {
   const ref = useRef();
-  useLayoutEffect(() => { if (ref.current) renderInto(ref.current, text || ''); }, [text]);
+  const conversationId = currentRoomId();
+  useLayoutEffect(() => { if (ref.current) renderInto(ref.current, text || '', { conversationId }); }, [text, conversationId]);
   useEffect(() => () => ref.current && disposeTree(ref.current), []);
-  return html`<div ref=${ref} class="md text-[13px]" onClick=${handleCopyClick}></div>`;
+  return html`<div ref=${ref} class="md text-[13px]" onClick=${(e) => { if (!openFileLink(e)) handleCopyClick(e); }}></div>`;
 }
 
 export function MdEditor({ value, onInput, onSubmit, onCancel, onFiles, placeholder = 'Markdown works.', label = 'Description', rows = 8, autofocus = false, disabled = false, footer }) {

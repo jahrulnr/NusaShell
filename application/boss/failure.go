@@ -66,7 +66,8 @@ func reportable(err error) bool {
 	if errors.Is(err, dservice.ErrInterruptedByUser) || errors.Is(err, dservice.ErrServerRestarted) || errors.Is(err, context.Canceled) {
 		return false
 	}
-	return apperror.As(err).StatusCode() != 408
+	ae := apperror.As(err)
+	return ae.StatusCode() != 408 || ae.IsUpstream()
 }
 
 // eventFailed is the harness's answer to an event NusaBoss could not handle.

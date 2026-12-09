@@ -23,6 +23,9 @@ var (
 	// ErrRelayRecordMissing refuses a relayed input whose accepting room did not
 	// write its provenance line first.
 	ErrRelayRecordMissing = errors.New("relayed input has no acceptance record")
+	// ErrSteerNotAdmitted refuses a channel input the running turn may not fold
+	// (ADR-0015 §7); the caller queues it instead.
+	ErrSteerNotAdmitted = errors.New("steering input not admitted to this turn")
 )
 
 // SteeringState is the outcome slot one submitted input occupies.
@@ -111,9 +114,21 @@ type SteeringInput struct {
 	mu      sync.Mutex
 	pending []steeringEntry
 	closed  bool
+	// gate is the running turn's say on whether one channel-sourced input
+	// may fold in (ADR-0015 §7); nil means no channel input folds.
+	gate func(valueobject.UserInput) bool
 	// signal wakes a turn that can deliver input as it arrives (an
 	// agent that takes steering mid-turn).
 	signal chan struct{}
+}
+
+// bindGate sets the check a channel-sourced input must pass before this
+// mailbox buffers it. Without a gate a channel-sourced input is refused:
+// a turn that never said who it serves folds no one in.
+func (s *SteeringInput) bindGate(gate func(valueobject.UserInput) bool) {
+	s.mu.Lock()
+	s.gate = gate
+	s.mu.Unlock()
 }
 
 // NewSteeringInput creates an empty mailbox.
@@ -152,6 +167,19 @@ func (s *SteeringInput) Submit(input valueobject.UserInput) *SteeringReceipt {
 func (s *SteeringInput) SubmitBefore(input valueobject.UserInput, limit int, record *entity.Message) (*SteeringReceipt, error) {
 	if input.Recorded() && record == nil {
 		return nil, ErrRelayRecordMissing
+	}
+	// A channel-sourced input passes the running turn's own fold gate before
+	// it is buffered (ADR-0015 §7). The gate is read under the lock and run
+	// outside it — it may judge (a guard model call) — and nothing is
+	// buffered unless it answers true. Owner web input, events, and relays
+	// carry no chat source and are unaffected.
+	if input.Chat != nil && input.Chat.Actor != nil {
+		s.mu.Lock()
+		gate := s.gate
+		s.mu.Unlock()
+		if gate == nil || !gate(input) {
+			return nil, ErrSteerNotAdmitted
+		}
 	}
 	r := newSteeringReceipt()
 	s.mu.Lock()

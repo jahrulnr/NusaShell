@@ -26,13 +26,17 @@ func init() {
 // flakySvc fails its first scripted calls with the given status before
 // answering — the attempt count proves the retry loop engaged.
 type flakySvc struct {
-	calls  int32
-	fails  int32
-	status int
+	calls    int32
+	fails    int32
+	status   int
+	upstream bool
 }
 
 func (s *flakySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
 	if atomic.AddInt32(&s.calls, 1) <= s.fails {
+		if s.upstream {
+			return apperror.FromStatus(s.status, "provider request timed out", errors.New("provider HTTP response"))
+		}
 		return apperror.New(s.status, "upstream unreachable", errors.New("dial failed"))
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
@@ -162,8 +166,10 @@ func assistantLines(msgs []entity.Message) []entity.Message {
 // scriptProbe answers the connectivity script in order, then keeps the last
 // answer. It lets a turn prove the offline wait without touching the network.
 type scriptProbe struct {
-	calls  int32
-	online []bool
+	calls        int32
+	online       []bool
+	resolveCalls int32
+	resolves     []bool
 }
 
 func (p *scriptProbe) Online(context.Context, string) bool {
@@ -173,6 +179,15 @@ func (p *scriptProbe) Online(context.Context, string) bool {
 		idx = len(p.online) - 1
 	}
 	return p.online[idx]
+}
+
+func (p *scriptProbe) EndpointResolves(context.Context, string) bool {
+	call := atomic.AddInt32(&p.resolveCalls, 1)
+	idx := int(call) - 1
+	if idx >= len(p.resolves) {
+		idx = len(p.resolves) - 1
+	}
+	return p.resolves[idx]
 }
 
 func shrinkOffline(t *testing.T, poll, cap time.Duration) {
@@ -218,6 +233,130 @@ func TestRunTurnWaitsOfflineThenRetries(t *testing.T) {
 	if offline != 1 {
 		t.Fatalf("offline announcements = %d, want 1", offline)
 	}
+}
+
+// A temporary endpoint DNS failure waits for resolution to return without
+// consuming either bounded provider retry; it then immediately resumes.
+func TestRunTurnWaitsForDNSRecoveryThenRetries(t *testing.T) {
+	shrinkOffline(t, time.Millisecond, 20*time.Millisecond)
+	d := Deps{
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+		Network:     &scriptProbe{online: []bool{true}, resolves: []bool{false, true}},
+	}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	svc := &scriptedFailureSvc{
+		first: apperror.NewCoded(502, "dns_timeout", "provider DNS lookup timed out", context.DeadlineExceeded),
+	}
+	var offline, retryWait int
+	onEvent := func(e event.TurnEvent) {
+		if e.Kind() != enum.TurnEventStatus {
+			return
+		}
+		switch e.Status() {
+		case enum.TurnStatusOffline:
+			offline++
+		case enum.TurnStatusRetryWait:
+			retryWait++
+		}
+	}
+	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	if svc.calls != 2 || offline != 1 || retryWait != 0 {
+		t.Fatalf("provider calls=%d offline=%d retry_wait=%d, want 2, 1, 0", svc.calls, offline, retryWait)
+	}
+}
+
+func TestRunTurnDoesNotWaitForMissingProviderDNSName(t *testing.T) {
+	shrinkOffline(t, time.Millisecond, 20*time.Millisecond)
+	probe := &scriptProbe{online: []bool{false}, resolves: []bool{false}}
+	d := Deps{
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+		Network:     probe,
+	}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	svc := &scriptedFailureSvc{
+		first: apperror.NewCoded(502, "dns_not_found", "provider DNS name does not exist", nil),
+	}
+	var offline, retryWait int
+	err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, func(e event.TurnEvent) {
+		if e.Kind() == enum.TurnEventStatus {
+			switch e.Status() {
+			case enum.TurnStatusOffline:
+				offline++
+			case enum.TurnStatusRetryWait:
+				retryWait++
+			}
+		}
+	}, nil, valueobject.TurnOrigin{})
+	if err == nil || apperror.As(err).Code() != "dns_not_found" {
+		t.Fatalf("missing provider DNS name = %v, want terminal dns_not_found failure", err)
+	}
+	if svc.calls != 1 || offline != 0 || retryWait != 0 || atomic.LoadInt32(&probe.calls) != 0 || atomic.LoadInt32(&probe.resolveCalls) != 0 {
+		t.Fatalf("calls=%d offline=%d retry_wait=%d network probes=%d endpoint lookups=%d; want terminal failure without retry or outage wait", svc.calls, offline, retryWait, probe.calls, probe.resolveCalls)
+	}
+}
+
+func TestRunTurnUpstream408RetriesAndCanExhaustAsFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fails int32
+		want  int32
+		ok    bool
+	}{
+		{name: "recovers", fails: 1, want: 2, ok: true},
+		{name: "exhausts", fails: 9, want: int32(1 + len(sendRetryBackoff))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Deps{
+				SummaryTool: mustSummaryTool(t),
+				Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+				Config:      config.ConversationConfig{MaxTurnStep: 4},
+			}
+			conv := seedRoom(t, d.Convs, "room", "hi")
+			svc := &flakySvc{fails: tc.fails, status: 408, upstream: true}
+			err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{})
+			if svc.calls != tc.want {
+				t.Fatalf("provider calls = %d, want %d", svc.calls, tc.want)
+			}
+			if tc.ok {
+				if err != nil || conv.Last() == nil || conv.Last().Content() != "done" {
+					t.Fatalf("recovered turn = %v, tail=%+v", err, conv.Last())
+				}
+				return
+			}
+			if err == nil || apperror.As(err).StatusCode() != 408 || apperror.As(err).IsUpstream() == false {
+				t.Fatalf("exhausted provider 408 = %v, want upstream 408 failure", err)
+			}
+			failure, ok := conv.Failure()
+			if !ok || failure.Status != 408 {
+				t.Fatalf("stored failure = %+v, %v; want terminal failed outcome", failure, ok)
+			}
+			if interruption, interrupted := conv.Interruption(); interrupted {
+				t.Fatalf("upstream 408 stored interruption %+v; want terminal failure without auto-continue cause", interruption)
+			}
+		})
+	}
+}
+
+type scriptedFailureSvc struct {
+	calls int
+	first error
+}
+
+func (s *scriptedFailureSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+	s.calls++
+	if s.calls == 1 {
+		return s.first
+	}
+	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
+	m.SetFinishReason(enum.FinishReasonStop)
+	conv.Append(m)
+	return nil
 }
 
 // The offline cap ends the wait as its own stable failure, in memory and in

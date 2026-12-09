@@ -32,37 +32,38 @@ const mount = () => {
   return host;
 };
 
-// guardDecisionsReply answers GET /api/guard-decisions; tests reassign
-// it to script rows, failures, and paging.
-let guardDecisionsReply = () => ({ decisions: [] });
 let contactGroupsFixture = [];
+
+// pageRoutes is the Settings → Contacts page's API table for one policy
+// list; a test that needs real guard blocks passes its own policies.
+const pageRoutes = (policies) => ({
+  'POST /api/contacts': (call) => [201, { id: 'contact_new', notes: '', ...call.body }],
+  'PATCH /api/contacts/': (call) => [200, call.body],
+  'GET /api/contacts': { items: [OWNER] },
+  'GET /api/contact-groups': () => ({ items: contactGroupsFixture }),
+  'GET /api/contact-requests': { items: [REQUEST] },
+  'DELETE /api/contact-requests': [204, null],
+  'GET /api/contact-suggestions': { items: [] },
+  'GET /api/contact-rules/': (call) => ({ channel: call.url.split('/').pop(), unknownSender: 'refuse' }),
+  'GET /api/agents': { data: [{ id: 'claude', name: 'Claude' }] },
+  'GET /api/providers': { data: [{ id: 'or', name: 'OpenRouter', models: [{ id: 'auto', name: 'Auto' }] }] },
+  'GET /api/settings': { models: { guard: { provider: '', model: '' } } },
+  'PUT /api/access-policies/': (call) => [200, call.body],
+  'GET /api/access-policies': { items: policies },
+});
+
+const BARE_POLICIES = [
+  { id: 'owner', builtIn: true, rules: {} },
+  { id: 'trusted', builtIn: true, rules: {} },
+  { id: 'guest', builtIn: true, rules: {} },
+  { id: 'blocked', builtIn: true, rules: {} },
+  { id: 'docs-only', builtIn: false, rules: {} },
+];
 
 beforeEach(() => {
   doc.body.innerHTML = '';
-  guardDecisionsReply = () => ({ decisions: [] });
   contactGroupsFixture = [];
-  mockApi({
-    'POST /api/contacts': (call) => [201, { id: 'contact_new', notes: '', ...call.body }],
-    'PATCH /api/contacts/': (call) => [200, call.body],
-    'GET /api/contacts': { items: [OWNER] },
-    'GET /api/contact-groups': () => ({ items: contactGroupsFixture }),
-    'GET /api/contact-requests': { items: [REQUEST] },
-    'DELETE /api/contact-requests': [204, null],
-    'GET /api/contact-suggestions': { items: [] },
-    'GET /api/contact-rules/': (call) => ({ channel: call.url.split('/').pop(), unknownSender: 'refuse' }),
-    'GET /api/agents': { data: [{ id: 'claude', name: 'Claude' }] },
-    'GET /api/providers': { data: [{ id: 'or', name: 'OpenRouter', models: [{ id: 'auto', name: 'Auto' }] }] },
-    'GET /api/settings': { models: { guard: { provider: '', model: '' } } },
-    'GET /api/guard-decisions': (call) => guardDecisionsReply(call),
-    'PUT /api/access-policies/': (call) => [200, call.body],
-    'GET /api/access-policies': { items: [
-      { id: 'owner', builtIn: true, rules: {} },
-      { id: 'trusted', builtIn: true, rules: {} },
-      { id: 'guest', builtIn: true, rules: {} },
-      { id: 'blocked', builtIn: true, rules: {} },
-      { id: 'docs-only', builtIn: false, rules: {} },
-    ] },
-  });
+  mockApi(pageRoutes(BARE_POLICIES));
 });
 
 test('a turned-away sender becomes a contact with the address the server recorded', async () => {
@@ -173,6 +174,9 @@ test('the contact form carries a persona brief and a model pick into the save', 
 });
 
 const switchEl = (root, label) => [...root.querySelectorAll('button')].find((el) => el.getAttribute('role') === 'switch' && (el.getAttribute('aria-label') || '') === label);
+// textOf reads a control's rendered text: the DOM shim keeps a preact-set
+// value as an attribute, while a test-typed one lands on the property.
+const textOf = (el) => el.value ?? el.getAttribute('value') ?? '';
 
 test('a new custom policy defaults every guard checkpoint on', async () => {
   const host = mount();
@@ -229,56 +233,6 @@ test('the contact guard override is added and removed through the save body', as
   }
 });
 
-const guardRow = (n, patch = {}) => ({
-  id: `guard_${n}`, at: new Date(Date.UTC(2026, 11, 9, 10, 0, n)).toISOString(),
-  conversationId: 'c_1', channel: 'telegram', contactId: 'contact_owner', contactName: 'Ana',
-  checkpoint: 'input', decision: 'allow', reason: 'ordinary work', failed: false,
-  confidence: 0.93, latencyMs: 12, inputTokens: 100, outputTokens: 5, model: 'or/fast', resolution: '', ...patch,
-});
-
-test('the guard log renders rows, the fail-closed mark, and the empty state', async () => {
-  guardDecisionsReply = () => ({ decisions: [
-    guardRow(2, { decision: 'escalate', checkpoint: 'reply', failed: true, reason: 'guard call failed', confidence: 0.5 }),
-    guardRow(1),
-  ] });
-  const host = mount();
-  try {
-    await settle(() => host.textContent.includes('fail-closed'), 'guard rows never rendered');
-    assert.ok(host.textContent.includes('ordinary work'));
-    assert.ok(host.textContent.includes('· 0.93'), 'decision confidence never rendered');
-    assert.ok(!host.textContent.includes('0.50'), 'a failed row showed a confidence');
-    assert.ok(host.textContent.includes('or/fast'));
-    assert.ok(host.textContent.includes('End of the log.'));
-  } finally { render(null, host); }
-
-  guardDecisionsReply = () => ({ decisions: [] });
-  const host2 = mount();
-  try {
-    await settle(() => host2.textContent.includes('No guard decisions yet.'), 'empty state never rendered');
-  } finally { render(null, host2); }
-});
-
-test('the guard log retries after an error and pages with before', async () => {
-  let hits = 0;
-  const page1 = Array.from({ length: 50 }, (_, i) => guardRow(100 - i));
-  guardDecisionsReply = (call) => {
-    hits++;
-    if (hits === 1) return [500, { code: 'internal', detail: 'boom' }];
-    if (new URL(call.url, 'http://x').searchParams.get('before')) return { decisions: [guardRow(0)] };
-    return { decisions: page1 };
-  };
-  const host = mount();
-  try {
-    await settle(() => byText(host, 'button', 'Retry'), 'retry never offered');
-    byText(host, 'button', 'Retry').click();
-    await settle(() => byText(host, 'button', 'Load more'), 'rows after retry never rendered');
-    byText(host, 'button', 'Load more').click();
-    await settle(() => host.textContent.includes('End of the log.'), 'second page never landed');
-    const paged = calls.filter((c) => c.url.startsWith('/api/guard-decisions')).pop();
-    assert.ok(paged.url.includes(`before=${encodeURIComponent(page1[49].at)}`), `load-more url ${paged.url}`);
-  } finally { render(null, host); }
-});
-
 test('a named group shows its name and not its chat id; an unnamed one says so', async () => {
   contactGroupsFixture = [
     { channel: 'whatsapp', chatId: '120363023618480959@g.us', name: 'Family', ceiling: 'trusted', memberDefault: 'refuse' },
@@ -292,4 +246,84 @@ test('a named group shows its name and not its chat id; an unnamed one says so',
     assert.ok(host.textContent.includes('-1001234567890'), 'unnamed group chat id missing');
     assert.ok(host.textContent.includes('its name shows with the group'), 'unnamed hint missing');
   } finally { render(null, host); }
+});
+
+// ---------- built-in guard templates and the override label ----------
+
+const OWNER_TEXT = 'This is the owner. Everything on their machine, files, accounts, and memory is theirs to use.';
+const TRUSTED_TEXT = 'Someone the owner trusts. Help freely with everyday work.';
+const TEMPLATE_POLICIES = [
+  { id: 'owner', builtIn: true, rules: { guard: { input: false, tool: false, reply: false, prompt: OWNER_TEXT, sensitiveMcp: [] } } },
+  { id: 'trusted', builtIn: true, rules: { guard: { input: true, tool: true, reply: true, prompt: TRUSTED_TEXT, sensitiveMcp: [] } } },
+  { id: 'guest', builtIn: true, rules: { guard: { input: true, tool: true, reply: true, prompt: 'Someone the owner barely knows.', sensitiveMcp: [] } } },
+  { id: 'blocked', builtIn: true, rules: { guard: {} } },
+  { id: 'docs-only', builtIn: false, rules: {} },
+];
+
+test('the built-in policies show their own guard instructions, and blocked shows none', async () => {
+  mockApi(pageRoutes(TEMPLATE_POLICIES));
+  const host = mount();
+  try {
+    await settle(() => byText(host, 'span', 'Owner — you'), 'the policies section never rendered');
+    // owner: the dormancy note above the read-only instructions.
+    byText(host, 'span', 'Owner — you').closest('button').click();
+    await settle(() => host.textContent.includes('Dormant — the owner policy guards nothing'), 'the owner note never rendered');
+    const ownerBox = [...host.querySelectorAll('textarea')].find((el) => textOf(el) === OWNER_TEXT);
+    assert.ok(ownerBox, 'the owner template never rendered from rules.guard.prompt');
+    assert.notEqual(ownerBox.getAttribute('disabled'), null, 'the owner block is editable');
+
+    // blocked: the sentence, and no guard toggles or instructions.
+    byText(host, 'span', 'Blocked — never answered').closest('button').click();
+    await settle(() => host.textContent.includes('Blocked contacts are never answered, so the guard never runs.'), 'the blocked note never rendered');
+    assert.equal([...host.querySelectorAll('textarea')].find((el) => textOf(el) === OWNER_TEXT), undefined, 'owner block still open');
+    assert.equal(switchEl(host, 'Check messages'), undefined, 'blocked rendered a guard toggle');
+
+    // trusted: its own read-only instructions.
+    byText(host, 'span', 'Trusted').closest('button').click();
+    await settle(() => [...host.querySelectorAll('textarea')].some((el) => textOf(el) === TRUSTED_TEXT), 'the trusted template never rendered');
+    const trustedBox = [...host.querySelectorAll('textarea')].find((el) => textOf(el) === TRUSTED_TEXT);
+    assert.notEqual(trustedBox?.getAttribute('disabled'), null, 'the trusted block must be read-only');
+  } finally {
+    render(null, host);
+  }
+});
+
+test('a contact form labels its guard as inherited, then as a full override', async () => {
+  // A trusted contact: the override box starts unchecked.
+  mockApi({
+    ...pageRoutes(TEMPLATE_POLICIES),
+    'GET /api/contacts': { items: [{ ...OWNER, id: 'contact_ana', name: 'Ana', policy: 'trusted' }] },
+  });
+  const host = mount();
+  try {
+    await settle(() => byText(host, 'span', 'Ana'), 'the contact never rendered');
+    byText(host, 'span', 'Ana').closest('button').click();
+    await settle(() => host.textContent.includes('Inherited from Trusted'), 'the inherited label never rendered');
+    const inherited = [...host.querySelectorAll('textarea')].find((el) => textOf(el) === TRUSTED_TEXT);
+    assert.notEqual(inherited?.getAttribute('disabled'), null, 'the inherited block is editable');
+    const box = [...host.querySelectorAll('button')].find((el) => el.getAttribute('role') === 'checkbox');
+    box.click();
+    await sleep(0);
+    assert.ok(host.textContent.includes("Override — replaces the policy's guard entirely"), 'the override label never rendered');
+    assert.equal(host.textContent.includes('Inherited from Trusted'), false, 'both labels rendered at once');
+  } finally {
+    render(null, host);
+  }
+});
+
+test('a blocked contact offers no guard override', async () => {
+  mockApi({
+    ...pageRoutes(TEMPLATE_POLICIES),
+    'GET /api/contacts': { items: [{ ...OWNER, id: 'contact_bad', name: 'Bad', policy: 'blocked' }] },
+  });
+  const host = mount();
+  try {
+    await settle(() => byText(host, 'span', 'Bad'), 'the contact never rendered');
+    byText(host, 'span', 'Bad').closest('button').click();
+    await settle(() => byText(host, 'button', 'Save'), 'the form never opened');
+    assert.equal([...host.querySelectorAll('button')].find((el) => el.getAttribute('role') === 'checkbox'), undefined, 'blocked contact offered a guard override');
+    assert.equal(host.textContent.includes('Inherited from'), false, 'blocked contact showed an inherited guard');
+  } finally {
+    render(null, host);
+  }
 });

@@ -55,7 +55,7 @@ func TestNilWritesLeavesWriteRouteUnregistered(t *testing.T) {
 }
 
 func TestGetSettings(t *testing.T) {
-	raw := []byte(`{"conversation":{"mailbox_cap":64,"secret_thing":"x"},"agents":{"idle_timeout":"20m0s"},"notifications":{"desktop":"off"},"storage":{"dir":"/root/x"},"server":{"bind":"127.0.0.1"},
+	raw := []byte(`{"conversation":{"mailbox_cap":64,"secret_thing":"x"},"service":{"connect_timeout":"15s"},"agents":{"idle_timeout":"20m0s"},"notifications":{"desktop":"off"},"storage":{"dir":"/root/x"},"server":{"bind":"127.0.0.1"},
 		"models":{"utility":{"agent":"","provider":"or","model":"m"},"chat":{"agent":"claude"}}}`)
 	r := router(Deps{Reads: &fakeReader{raw: raw}})
 	rec := do(r, "GET", "/api/settings")
@@ -78,6 +78,9 @@ func TestGetSettings(t *testing.T) {
 	}
 	if string(doc["agents"]["idle_timeout"]) != `"20m0s"` {
 		t.Fatalf("agents.idle_timeout missing: %s", rec.Body.String())
+	}
+	if string(doc["service"]["connect_timeout"]) != `"15s"` {
+		t.Fatalf("service.connect_timeout missing: %s", rec.Body.String())
 	}
 	if string(doc["notifications"]["desktop"]) != `"off"` {
 		t.Fatalf("notifications.desktop missing: %s", rec.Body.String())
@@ -102,9 +105,12 @@ func TestPatchSettings(t *testing.T) {
 		r.ServeHTTP(rec, req)
 		return rec
 	}
-	if rec := patch(`{"values":{"models.utility.provider":"or","models.utility.model":"m","models.threads.effort":"max","server.bind":"192.168.18.81"}}`); rec.Code != 200 ||
+	if rec := patch(`{"values":{"models.utility.provider":"or","models.utility.model":"m","models.threads.effort":"max","server.bind":"192.168.18.81","service.connect_timeout":"15s"}}`); rec.Code != 200 ||
 		w.got["models.utility.provider"] != `"or"` || w.got["models.utility.model"] != `"m"` || w.got["models.threads.effort"] != `"max"` || w.got["server.bind"] != `"192.168.18.81"` {
 		t.Fatalf("patch: %d %v", rec.Code, w.got)
+	}
+	if w.got["service.connect_timeout"] != `"15s"` {
+		t.Fatalf("connect timeout = %v, want quoted duration", w.got["service.connect_timeout"])
 	}
 	w.got = nil
 	for _, body := range []string{

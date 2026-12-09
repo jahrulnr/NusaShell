@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import './env.mjs';
-import { localTarget, mediaKind, renderImage, baseName } from '../lib/mdlinks.js';
+import { localTarget, mediaKind, renderImage, baseName, fileLine } from '../lib/mdlinks.js';
 import { markedUser } from '../lib/usermark.js';
 
 test('local file destinations resolve to the path as written', () => {
@@ -20,6 +20,15 @@ test('an editor position is a line suffix, not a URL scheme', () => {
   assert.equal(localTarget('README.md:12:4'), 'README.md:12:4');
   assert.equal(mediaKind('notes.txt:3'), '');
   assert.equal(mediaKind('render.mp4:12'), 'video');
+});
+
+test('fileLine splits one editor position off a local path', () => {
+  assert.deepEqual(fileLine('a/b.go:12'), { path: 'a/b.go', line: 12 });
+  assert.deepEqual(fileLine('README.md:12:4'), { path: 'README.md', line: 12 });
+  assert.deepEqual(fileLine('a/b.go'), { path: 'a/b.go', line: 0 });
+  assert.deepEqual(fileLine('C:\\x\\a.md:12'), { path: 'C:\\x\\a.md', line: 12 });
+  assert.deepEqual(fileLine(localTarget('https://a.b:80/x')), { path: '', line: 0 });
+  assert.equal(mediaKind('clip.mp4:12'), 'video');
 });
 
 test('remote addresses and app routes are not local files', () => {

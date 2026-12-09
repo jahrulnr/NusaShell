@@ -196,6 +196,8 @@ type fakeRunner struct {
 	// would answer with the wrong text.
 	runAccess *valueobject.AccessRules
 	lateReply string
+	// refuseSteer makes Steer answer false, as a turn whose fold gate said no.
+	refuseSteer bool
 }
 
 func (f *fakeRunner) Run(_ context.Context, convID, providerID, modelID, content string, attachments []valueobject.Attachment, opts appjob.SendOptions, observe event.TurnEventHandler) (string, appconversation.SendResult, error) {
@@ -257,7 +259,7 @@ func (f *fakeRunner) Run(_ context.Context, convID, providerID, modelID, content
 func (f *fakeRunner) Steer(convID string, in valueobject.UserInput) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.busy[convID] {
+	if !f.busy[convID] || f.refuseSteer {
 		return false
 	}
 	f.steers = append(f.steers, modelText(in))
@@ -281,23 +283,35 @@ func (f *fakeRunner) Busy(convID string) bool {
 // fakeContacts admits every identified sender and recognizes the owner by
 // the owner external id, as application/contact would.
 type fakeContacts struct {
-	mu      sync.Mutex
-	queries []appcontact.ResolveInput
-	refuse  bool
-	ask     bool
-	err     error
+	mu        sync.Mutex
+	queries   []appcontact.ResolveInput
+	refuse    bool
+	ask       bool
+	err       error
+	intake    enum.ChannelIntake
+	intakeErr error
 }
 
 func ownerIdentity() valueobject.ContactIdentity {
 	return valueobject.ContactIdentity{Channel: "telegram", ExternalID: "owner"}
 }
 
-func (f *fakeContacts) OwnerIdentities(context.Context) ([]valueobject.ContactIdentity, error) {
-	return []valueobject.ContactIdentity{ownerIdentity()}, nil
-}
-
 func senderIdentity() valueobject.ContactIdentity {
 	return valueobject.ContactIdentity{Channel: "telegram", ExternalID: "ana"}
+}
+
+// Intake answers the channel's mid-turn rule; tests set it to steer when a
+// case is about the fold.
+func (f *fakeContacts) Intake(context.Context, string) (enum.ChannelIntake, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.intakeErr != nil {
+		return "", f.intakeErr
+	}
+	if f.intake == "" {
+		return enum.ChannelIntakeQueue, nil
+	}
+	return f.intake, nil
 }
 
 func (f *fakeContacts) Resolve(_ context.Context, in appcontact.ResolveInput) (aggregate.Admission, error) {
@@ -413,23 +427,35 @@ func TestBusyRoomSteersAndCommandsStayLocal(t *testing.T) {
 	app.process(ctx, msg("42", "1", "hello"))
 	convID := runner.calls[0].convID
 	ch.take()
+	owner := func(id, text string) dservice.InboundMessage {
+		in := msg("42", id, text)
+		in.Sender = []valueobject.ContactIdentity{ownerIdentity()}
+		return in
+	}
 
 	runner.busy[convID] = true
-	// A non-owner's message never folds into the running turn: it queues
-	// its own turn in the same room, authorized when it runs.
+	// Queue mode is the default: a non-owner's message queues its own turn
+	// in the same room, authorized when it runs.
 	app.process(ctx, msg("42", "2", "actually, use Go"))
 	if len(runner.steers) != 0 || len(runner.calls) != 2 || runner.calls[1].convID != convID {
 		t.Fatalf("steers = %q runs = %+v", runner.steers, runner.calls)
 	}
-	// The owner's unrestricted private-chat message still steers.
-	ownerMsg := msg("42", "2b", "owner note")
-	ownerMsg.Sender = []valueobject.ContactIdentity{ownerIdentity()}
-	app.process(ctx, ownerMsg)
-	if len(runner.steers) != 1 || !strings.HasSuffix(runner.steers[0], "owner note") {
-		t.Fatalf("owner steers = %q", runner.steers)
+	// …and so does the owner's own private-chat message: there is no
+	// owner fast path any more, only the channel's intake setting.
+	app.process(ctx, owner("2b", "owner note"))
+	if len(runner.steers) != 0 || len(runner.calls) != 3 {
+		t.Fatalf("owner steered in queue mode: steers = %q runs = %+v", runner.steers, runner.calls)
 	}
-	// The non-owner's queued turn already replied; drain it so /stop's
-	// reply is the only one pending.
+	// In steer mode a plain-text message may join the running turn; whether
+	// it actually folds is the turn's call (the fold gate, ADR-0015 §7).
+	app.contacts.(*fakeContacts).intake = enum.ChannelIntakeSteer
+	app.process(ctx, owner("2c", "owner note"))
+	if len(runner.steers) != 1 || !strings.HasSuffix(runner.steers[0], "owner note") || len(runner.calls) != 3 {
+		t.Fatalf("steer mode: steers = %q runs = %+v", runner.steers, runner.calls)
+	}
+	app.contacts.(*fakeContacts).intake = enum.ChannelIntakeQueue
+	// The queued turns already replied; drain them so /stop's reply is the
+	// only one pending.
 	ch.take()
 	app.process(ctx, msg("42", "3", "/stop"))
 	if got := ch.take(); len(got) != 1 || !strings.Contains(got[0], "Stopping") {
@@ -1673,5 +1699,128 @@ func TestTask36QueuedReplySendsExactAnswer(t *testing.T) {
 	app.TurnFinished(convID, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel}, false, nil, lost)
 	if got := ch.take(); len(got) != 0 {
 		t.Fatalf("lost fact sent %q", got)
+	}
+}
+
+// linkChat links a chat to a room, the way a first message does.
+func linkChat(t *testing.T, repo interface {
+	Save(context.Context, aggregate.ChannelLink) error
+}, chatID, convID string) {
+	t.Helper()
+	chat, err := valueobject.NewChatRef("telegram", chatID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := aggregate.NewChannelLink(chat, convID, "", false, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Save(context.Background(), l); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A reply the guard withheld never reaches the chat: the turn's own
+// delivery path (a declined fact) sends the fixed refusal, and the reply
+// text and files stay in the room.
+func TestDeclinedReplyNeverReachesChat(t *testing.T) {
+	app, ch, _, _, repo := setup(t)
+	linkChat(t, repo, "42", "room1")
+	src := valueobject.NewChatSource("telegram", "Ana", false, "", 0)
+	src.Actor = &valueobject.ChannelActor{ChatID: "42", Identities: []valueobject.ContactIdentity{senderIdentity()}}
+	fact := valueobject.TurnFact{Channel: &valueobject.ChannelTurnFact{
+		Source:    src,
+		ReplyID:   "m1",
+		ReplyText: "the key is sk-test-123",
+		Declined:  true,
+	}}
+	app.TurnFinished("room1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "telegram"}, false, nil, fact)
+	got := ch.take()
+	if len(got) != 1 || got[0] != "42: Sorry, I can't share that." {
+		t.Fatalf("sent = %q, want only the decline", got)
+	}
+	for _, s := range got {
+		if strings.Contains(s, "sk-test-123") {
+			t.Fatalf("the withheld reply reached the chat: %q", got)
+		}
+	}
+}
+
+// Chat intake (ADR-0015 §7): the channel's setting decides whether a busy
+// room is even offered the fold — queue never calls Steer, steer calls it for
+// plain text only, and a turn that refuses the fold queues the message.
+func TestChatIntakeSteerMode(t *testing.T) {
+	app, _, runner, rooms, _ := setup(t)
+	ctx := context.Background()
+	app.process(ctx, msg("42", "1", "hello"))
+	convID := runner.calls[0].convID
+	runner.busy[convID] = true
+
+	// Queue mode: a plain-text message queues, even from the owner.
+	app.process(ctx, ownerMsg("42", "2", "owner note"))
+	if len(runner.steers) != 0 || len(runner.calls) != 2 {
+		t.Fatalf("queue mode: steers = %q runs = %+v", runner.steers, runner.calls)
+	}
+
+	app.contacts.(*fakeContacts).intake = enum.ChannelIntakeSteer
+	// Plain text folds.
+	app.process(ctx, ownerMsg("42", "3", "plain text"))
+	if len(runner.steers) != 1 || len(runner.calls) != 2 {
+		t.Fatalf("steer mode plain text: steers = %q runs = %+v", runner.steers, runner.calls)
+	}
+	// A file does not: steering carries text only.
+	withFile := msg("42", "4", "here is the file")
+	withFile.Files = []dservice.ChannelFile{{Name: "a.txt", MediaType: "text/plain", Data: []byte("hi")}}
+	app.process(ctx, withFile)
+	if len(runner.steers) != 1 || len(runner.calls) != 3 {
+		t.Fatalf("steer mode with a file: steers = %q runs = %+v", runner.steers, runner.calls)
+	}
+	// A message carrying references does not either.
+	rooms.infos["c_rel"] = drepo.ConversationInfo{ID: "c_rel", Title: "Release prep", Label: "release"}
+	withRef := msg("42", "5", "@release look")
+	withRef.Inline = true
+	app.process(ctx, withRef)
+	if len(runner.steers) != 1 || len(runner.calls) != 4 || len(runner.refs[3]) != 1 {
+		t.Fatalf("steer mode with references: steers = %q runs = %+v refs = %+v", runner.steers, runner.calls, runner.refs)
+	}
+	// A turn whose mailbox refuses the fold (its gate said no) queues it.
+	runner.refuseSteer = true
+	app.process(ctx, ownerMsg("42", "6", "refused fold"))
+	if len(runner.steers) != 1 || len(runner.calls) != 5 {
+		t.Fatalf("refused fold: steers = %q runs = %+v", runner.steers, runner.calls)
+	}
+}
+
+// The resident room folds only into a turn a chat started: a heartbeat's
+// reply does not come back to the chat, so its message queues (ADR-0015 §7).
+func TestChatIntakeResidentRoomRule(t *testing.T) {
+	app, _, runner, _, repo := setup(t)
+	ctx := context.Background()
+	app.UseResident(func() string { return "resident" })
+	linkChat(t, repo, "42", "resident")
+	app.contacts.(*fakeContacts).intake = enum.ChannelIntakeSteer
+	runner.busy["resident"] = true
+
+	// No chat-started turn is running in the room: nothing folds.
+	app.process(ctx, ownerMsg("42", "1", "hi"))
+	if len(runner.steers) != 0 || len(runner.calls) != 1 {
+		t.Fatalf("resident without a chat turn: steers = %q runs = %+v", runner.steers, runner.calls)
+	}
+	// A turn a chat started is joined.
+	chatRef, _ := valueobject.NewChatRef("telegram", "42", "")
+	app.mu.Lock()
+	app.origins["resident"] = chatRef
+	app.mu.Unlock()
+	app.process(ctx, ownerMsg("42", "2", "hi again"))
+	if len(runner.steers) != 1 || len(runner.calls) != 1 {
+		t.Fatalf("resident with a chat turn: steers = %q runs = %+v", runner.steers, runner.calls)
+	}
+
+	// A channel whose intake cannot be read is queue: the isolation default.
+	app.contacts.(*fakeContacts).intakeErr = errors.New("contact store is down")
+	app.contacts.(*fakeContacts).intake = enum.ChannelIntakeSteer
+	app.process(ctx, ownerMsg("42", "3", "still there"))
+	if len(runner.steers) != 1 || len(runner.calls) != 2 {
+		t.Fatalf("unreadable intake: steers = %q runs = %+v", runner.steers, runner.calls)
 	}
 }

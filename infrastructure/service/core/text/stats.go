@@ -127,7 +127,7 @@ func (a *Attempt) Record(ctx context.Context, calls drepo.ModelCalls, conv *aggr
 		appErr := apperror.As(err)
 		call.Failed = true
 		call.StatusCode = appErr.StatusCode()
-		call.ErrorKind = apperror.StatusKind(appErr.StatusCode())
+		call.ErrorKind = apperror.TelemetryKind(err)
 		call.Error = valueobject.CutErrorMessage(appErr.Error())
 	}
 	_ = calls.Record(context.WithoutCancel(ctx), call)

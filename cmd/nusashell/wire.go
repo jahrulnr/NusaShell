@@ -406,14 +406,15 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// per model call (migration 0034).
 	calls := repomodelcall.New(db)
 	textOpts := coretext.Options{
-		Title:         cfg.App.Name,
-		Referer:       cfg.App.Source,
-		Logger:        logger,
-		Calls:         calls,
-		HeaderTimeout: time.Duration(cfg.Service.HeaderTimeout),
-		IdleTimeout:   time.Duration(cfg.Service.IdleTimeout),
-		FileRoot:      workspaceRoot,
-		FileStore:     workspaceStore,
+		Title:          cfg.App.Name,
+		Referer:        cfg.App.Source,
+		Logger:         logger,
+		Calls:          calls,
+		ConnectTimeout: time.Duration(cfg.Service.ConnectTimeout),
+		HeaderTimeout:  time.Duration(cfg.Service.HeaderTimeout),
+		IdleTimeout:    time.Duration(cfg.Service.IdleTimeout),
+		FileRoot:       workspaceRoot,
+		FileStore:      workspaceStore,
 	}
 	services := make(map[enum.Style]dservice.TextModelService, 4)
 	// Media tools run on the models assigned to the media roles in

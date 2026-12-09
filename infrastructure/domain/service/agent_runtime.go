@@ -57,6 +57,10 @@ type AgentPrompt struct {
 	// an automation, or another thread. The runtime sends it as turn
 	// context ahead of the prompt; the zero value adds nothing.
 	Origin valueobject.TurnOrigin
+	// GuardFeedback is the input denial this turn carries (ADR-0015 §4);
+	// the runtime renders it beside the user's message as control-plane
+	// feedback, never as the contact's words. Nil adds nothing.
+	GuardFeedback *valueobject.GuardFeedback
 	// Model is the explicit agent model to run the turn on. When empty, a
 	// model pick in Options may select it; otherwise the session keeps its choice.
 	Model string

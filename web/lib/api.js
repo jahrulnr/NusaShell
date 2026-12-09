@@ -165,7 +165,9 @@ export const api = {
   saveContactGroup: (body) => request('PUT', '/api/contact-groups', { body }),
   deleteContactGroup: (channel, chatId) => request('DELETE', `/api/contact-groups?${new URLSearchParams({ channel, chatId })}`),
   contactRule: (channel) => request('GET', `/api/contact-rules/${id(channel)}`),
-  saveContactRule: (channel, unknownSender) => request('PUT', `/api/contact-rules/${id(channel)}`, { body: { unknownSender } }),
+  // saveContactRule patches a channel's rules: the stranger rule, the
+  // mid-turn intake, or both (ADR-0015 §7).
+  saveContactRule: (channel, patch) => request('PUT', `/api/contact-rules/${id(channel)}`, { body: patch }),
   accessPolicies: () => request('GET', '/api/access-policies'),
   saveAccessPolicy: (pid, rules) => request('PUT', `/api/access-policies/${id(pid)}`, { body: rules }),
   guardDecisions: (params) => request('GET', '/api/guard-decisions' + q(params || {})),

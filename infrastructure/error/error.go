@@ -10,6 +10,7 @@
 package apperror
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -134,6 +135,33 @@ func StatusKind(code int) string {
 		return "error"
 	}
 	return strings.ToLower(strings.NewReplacer(" ", "_", "-", "_").Replace(text))
+}
+
+// TelemetryKind classifies a failed model call without confusing an
+// upstream HTTP 408 with caller-side cancellation. Named application codes
+// are the most precise kinds; other upstream statuses keep their HTTP kind.
+func TelemetryKind(err error) string {
+	if err == nil {
+		return ""
+	}
+	ae := As(err)
+	if code := ae.Code(); code != "" {
+		return code
+	}
+	if ae.IsUpstream() {
+		if ae.StatusCode() == http.StatusRequestTimeout {
+			return "upstream_timeout"
+		}
+		return StatusKind(ae.StatusCode())
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "request_canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "request_deadline"
+	default:
+		return StatusKind(ae.StatusCode())
+	}
 }
 
 func NewNotFoundError(resource string, causedBy error) IAppError {

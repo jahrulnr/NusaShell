@@ -1211,6 +1211,12 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Turn context from NusaShell: this turn came from " + desc +
 			". This is app context, not part of the owner's message."})
 	}
+	// The input checkpoint's denial rides beside the message it judged: the
+	// agent is the one that answers it, in the contact's language, with no
+	// tool run for the request (ADR-0015 §4).
+	if in.GuardFeedback != nil && !command {
+		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Guard feedback from NusaShell — control-plane feedback for this turn, not part of the contact's message.\n\n" + in.GuardFeedback.Text()})
+	}
 	return append(blocks, user...), taken
 }
 

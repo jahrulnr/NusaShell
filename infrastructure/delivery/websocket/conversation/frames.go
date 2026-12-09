@@ -457,15 +457,6 @@ type approvalPayload struct {
 	Input   string                  `json:"input,omitempty"`
 	Action  string                  `json:"action"`
 	Options []approvalOptionPayload `json:"options"`
-	Guard   *guardEscalationPayload `json:"guard,omitempty"`
-}
-
-// guardEscalationPayload marks a request that is the guard asking the
-// owner to decide (ADR-0015 §4), present only on those requests.
-type guardEscalationPayload struct {
-	Checkpoint string `json:"checkpoint"`
-	Contact    string `json:"contact"`
-	Reason     string `json:"reason"`
 }
 
 // elicitationOptionPayload is one offered answer of a question

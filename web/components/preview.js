@@ -5,6 +5,7 @@ import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs
 import hljs from '/vendor/highlight/highlight.min.mjs';
 import { useStore, state, emit } from '../lib/store.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
+import { baseName, fileLine } from '../lib/mdlinks.js';
 import { Icon } from './icons.js';
 import { Player } from './player.js';
 import { cx, Dialog, Spinner } from './ui.js';
@@ -13,9 +14,30 @@ const CAP = 1024 * 1024; // text window, 1 MB
 const LINE_CAP = 8 * 1024 * 1024; // larger window when jumping to a line
 
 // openPreview shows a file; url serves it, line (1-based) is highlighted.
+// A preview opened over another one keeps it, so Back returns to it.
 export function openPreview(url, name, line = 0) {
-  state.preview = { url, name: name || url.split('/').pop() || 'File', line, key: Date.now() };
+  const prev = state.preview;
+  const back = prev ? [...(prev.back || []), { url: prev.url, name: prev.name, line: prev.line || 0 }] : [];
+  state.preview = { url, name: name || url.split('/').pop() || 'File', line, key: Date.now(), back };
   emit();
+}
+
+// openFileLink opens the local file a rendered Markdown link names, at the
+// line its editor position points at, in the preview overlay. Every surface
+// that renders Markdown delegates its file links here, so a click never
+// leaves the app for a tab of raw text. A modified click keeps the
+// browser's own handling.
+export function openFileLink(ev) {
+  const a = ev.target.closest?.('a[data-file]');
+  if (!a || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return false;
+  const { path, line } = fileLine(a.dataset.file);
+  if (!path) return false;
+  ev.preventDefault();
+  // The renderer built the href for the room the message belongs to; only
+  // the position comes off it, so the file — not "file:line" — loads.
+  const base = (a.getAttribute('href') || '').split('?')[0] || '/api/files';
+  openPreview(`${base}?path=${encodeURIComponent(path)}`, baseName(path), line);
+  return true;
 }
 
 const fmtSize = (n) => (n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + ' MB' : Math.max(1, Math.ceil(n / 1024)) + ' KB');
@@ -78,9 +100,11 @@ function usePreview(p) {
   return st;
 }
 
-function Code({ name, text, line }) {
+function Code({ name, text, line, truncated }) {
   const ref = useRef();
   const rows = text.endsWith('\n') ? text.slice(0, -1).split('\n') : text.split('\n');
+  const target = line > 0 && line <= rows.length ? line : 0;
+  const beyond = line > 0 && line > rows.length;
   const lang = text.length <= 512 * 1024 ? language(name) : '';
   let lines = rows.map((r) => ({ __html: null, text: r }));
   if (lang) {
@@ -94,20 +118,27 @@ function Code({ name, text, line }) {
   useEffect(() => {
     const id = requestAnimationFrame(() => ref.current?.querySelector('[data-selected]')?.scrollIntoView({ block: 'center' }));
     return () => cancelAnimationFrame(id);
-  }, [line, text]);
+  }, [target, text]);
   const width = String(rows.length).length;
-  return html`<pre ref=${ref} class="text-[12.5px] leading-[1.55] font-mono overflow-auto"><code class="block min-w-max">${lines.map((l, i) => html`<div key=${i}
-      class=${cx('flex', i + 1 === line && 'bg-[color-mix(in_srgb,var(--accent)_16%,transparent)]')} data-selected=${i + 1 === line ? '1' : undefined}>
-      <span class="select-none text-faint text-right pr-3 shrink-0" style=${{ width: width + 2 + 'ch' }}>${i + 1}</span>
-      ${l.__html != null ? html`<span class="whitespace-pre" dangerouslySetInnerHTML=${{ __html: l.__html }}></span>` : html`<span class="whitespace-pre">${l.text}</span>`}
-    </div>`)}</code></pre>`;
+  return html`<div class="flex flex-col gap-2">
+    ${beyond && html`<div class="text-[12.5px] text-muted">${truncated
+      ? `Line ${line} is past the part of this file the preview loaded (${rows.length} lines).`
+      : `Line ${line} is past the end of the file (${rows.length} lines).`}</div>`}
+    <pre ref=${ref} class="text-[12.5px] leading-[1.55] font-mono overflow-auto"><code class="block min-w-max">${lines.map((l, i) => html`<div key=${i}
+        class=${cx('flex border-l-2', i + 1 === target ? 'border-accent bg-[color-mix(in_srgb,var(--accent)_14%,transparent)]' : 'border-transparent')} data-selected=${i + 1 === target ? '1' : undefined}>
+        <span class=${cx('select-none text-right pr-3 shrink-0', i + 1 === target ? 'text-accent font-semibold' : 'text-faint')} style=${{ width: width + 2 + 'ch' }}>${i + 1}</span>
+        ${l.__html != null ? html`<span class="whitespace-pre" dangerouslySetInnerHTML=${{ __html: l.__html }}></span>` : html`<span class="whitespace-pre">${l.text}</span>`}
+      </div>`)}</code></pre>
+  </div>`;
 }
 
 function MarkdownDoc({ text, conversationId }) {
   const ref = useRef();
   useEffect(() => { renderInto(ref.current, text, { conversationId }); return () => disposeTree(ref.current); }, [text, conversationId]);
-  // A picture or video the document shows inline opens on its own.
+  // A linked file opens in this overlay first; a picture or video the
+  // document shows inline opens on its own.
   const click = (e) => {
+    if (openFileLink(e)) return;
     const b = e.target.closest?.('[data-media-url]');
     if (b) openPreview(b.dataset.mediaUrl, b.dataset.mediaName); else handleCopyClick(e);
   };
@@ -119,6 +150,11 @@ export function FilePreview() {
   const p = s.preview;
   const st = usePreview(p);
   const close = () => { state.preview = null; emit(); };
+  const backOne = () => {
+    const prev = p.back?.[p.back.length - 1];
+    state.preview = prev ? { ...prev, key: Date.now(), back: (p.back || []).slice(0, -1) } : null;
+    emit();
+  };
   if (!p) return null;
   // A thread's file URL names the room, so a relative path the document
   // shows resolves in that room's workspace rather than nowhere.
@@ -133,10 +169,16 @@ export function FilePreview() {
       : st.kind === 'video' || st.kind === 'audio' ? html`<${Player} key=${p.url} kind=${st.kind} src=${p.url} />`
       : st.kind === 'pdf' ? html`<iframe src=${p.url} title=${p.name} class="w-full h-[70dvh] rounded-lg border border-line bg-white"></iframe>`
       : st.kind === 'markdown' ? html`<${MarkdownDoc} text=${st.text} conversationId=${conversationId} />`
-      : html`<${Code} name=${p.name} text=${st.text} line=${p.line} />`;
-  return html`<${Dialog} open=${true} onClose=${close} backdrop=${true} title=${p.name} class="w-[min(1000px,calc(100vw-24px))]"
+      : html`<${Code} name=${p.name} text=${st.text} line=${p.line} truncated=${st.truncated} />`;
+  const title = p.line > 0 && st.status === 'ready' && st.kind === 'text'
+    ? html`<span class="inline-flex items-center gap-2">${p.name}<span class="text-[11px] font-normal text-muted border border-line rounded px-1.5 py-0.5">line ${p.line}</span></span>`
+    : p.name;
+  return html`<${Dialog} open=${true} onClose=${close} backdrop=${true} title=${title} class="w-[min(1000px,calc(100vw-24px))]"
     footer=${html`
-      ${st.truncated && html`<span class="mr-auto text-xs text-faint">Showing the first ${fmtSize(st.shown)} of ${fmtSize(st.total)}.</span>`}
+      <div class="mr-auto flex items-center gap-2 min-w-0">
+        ${(p.back || []).length > 0 && html`<button type="button" onClick=${backOne} class="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover"><${Icon} name="arrowLeft" size=${14} /> ${p.back.at(-1).name}</button>`}
+        ${st.truncated && html`<span class="text-xs text-faint">Showing the first ${fmtSize(st.shown)} of ${fmtSize(st.total)}.</span>`}
+      </div>
       <a href=${p.url} target="_blank" rel="noopener" class="h-8 px-3 inline-flex items-center rounded-lg border border-line text-[13px] hover:bg-hover">Open original</a>
       <a href=${download} download=${p.name} class="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-fg text-bg text-[13px] hover:opacity-90"><${Icon} name="download" size=${14} /> Download</a>`}>
     ${body}

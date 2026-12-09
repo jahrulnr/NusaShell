@@ -1,11 +1,34 @@
 package wire
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
+
+func TestContextErrorPreservesLocalCancellationCause(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+		want  string
+	}{
+		{"server shutdown", dservice.ErrServerRestarted, "server_shutdown"},
+		{"owner stop", dservice.ErrInterruptedByUser, "owner_stopped"},
+		{"agent cancel", dservice.ErrInterruptedByAgent, "agent_canceled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			cancel(tc.cause)
+			err := ContextError(ctx)
+			if apperror.As(err).StatusCode() != 408 || apperror.TelemetryKind(err) != tc.want {
+				t.Fatalf("cancellation = %d/%q, want 408/%q", apperror.As(err).StatusCode(), apperror.TelemetryKind(err), tc.want)
+			}
+		})
+	}
+}
 
 func TestFailureMessageMatrix(t *testing.T) {
 	for _, tc := range []struct {

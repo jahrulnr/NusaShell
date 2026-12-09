@@ -42,10 +42,14 @@ export const state = {
   bossLoad: { status: 'loading', error: null }, // loading | ready | error
   auth: { phase: 'checking', required: false, hasPassword: false, error: null }, // checking | login | ready
   toasts: [],
-  preview: null,               // { url, name, line, key } — the file preview dialog
+  preview: null,               // { url, name, line, key, back } — the file preview dialog, back = previews it was opened over
   confirm: null,               // the question being asked, with its resolve — see askConfirm
   prefs: loadPrefs(),
 };
+
+// currentRoomId names the room the route shows, or '' outside one: the room
+// whose workspace a rendered local path resolves in.
+export const currentRoomId = () => (state.route?.view === 'chat' ? state.route.id || '' : '');
 
 const subs = new Set();
 let queued = false;

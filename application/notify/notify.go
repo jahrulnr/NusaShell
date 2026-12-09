@@ -529,7 +529,7 @@ func (a *App) TurnFinished(convID, _ string, origin valueobject.TurnOrigin, exte
 		})
 		return
 	}
-	if apperror.As(err).StatusCode() == 408 {
+	if ae := apperror.As(err); ae.StatusCode() == 408 && !ae.IsUpstream() {
 		return
 	}
 	a.send(dservice.CategoryTurnFailed, convID, a.roomPresentation(convID, func(room string) dservice.Notification {

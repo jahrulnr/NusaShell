@@ -232,18 +232,29 @@ is the whole configuration surface:
 
 | Option | Effect |
 |---|---|
-| `Client` | Inject a custom `*http.Client`; otherwise the adapter builds a transport with a response-header deadline only — interactive streams must not carry a fixed total timeout because reasoning models think for minutes |
-| `HeaderTimeout` | First-byte deadline on the built-in transport (default 2m via `config.ServiceConfig.Normalize`) |
-| `IdleTimeout` | Per-chunk deadline on the SSE read loop, reset on every event (default 90s); expiry is a 502 "upstream stream idle" |
+| `Client` | Inject a custom `*http.Client`; otherwise the adapter builds a shared transport with bounded connection, TLS, and response-header phases. A custom client owns those transport settings |
+| `ConnectTimeout` | Deadline for DNS/TCP connection establishment and the TLS handshake on the built-in transport (default 15s) |
+| `HeaderTimeout` | Response-header deadline on the built-in transport, after the request is written (default 2m via `config.ServiceConfig.Normalize`) |
+| `IdleTimeout` | Per-progress deadline on SSE and unary response bodies (default 90s); expiry is a 502 `stream_idle_timeout` or `body_idle_timeout` |
 | `Referer` / `Title` | Sent as `HTTP-Referer` / `X-Title` attribution headers |
 | `FileRoot` | Root for local `file://` attachment resolution; empty disables local refs |
 | `Logger` | `drepo.Logger` sink for `provider.request` / `provider.response` / `provider.error` / `provider.stream` entries; logging failures never break a send |
 
-`cmd/nusashell/wire.go` feeds `cfg.Service.HeaderTimeout`/`IdleTimeout`, `cfg.App.Name` as
+`cmd/nusashell/wire.go` feeds `cfg.Service.ConnectTimeout`/`HeaderTimeout`/`IdleTimeout`, `cfg.App.Name` as
 `Title`, `cfg.App.Source` as `Referer`, the delivery's workspace root as `FileRoot`
 (`serve`'s owner home), and the
 redacted repository logger. Response bodies are read under a 32 MiB cap
 (`readAll` in `stream.go`).
+
+The built-in transport has no total request timeout: a generation may run
+for as long as the stream continues to make progress. DNS/TCP dialing and TLS
+handshake each have the configured connection bound; waiting for response
+headers uses `HeaderTimeout`; once headers arrive, streaming and unary body
+reads use the per-progress `IdleTimeout`. Connect, DNS, TLS, response-header,
+body-idle, and stream-idle failures retain distinct telemetry kinds. Caller
+cancellation and server shutdown retain their cancellation cause. The turn
+loop probes host connectivity after a provider-unreachable failure and waits
+for connectivity to return before retrying, up to its existing offline cap.
 
 ### Error mapping
 

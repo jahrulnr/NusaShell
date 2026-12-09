@@ -50,17 +50,23 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 					return err
 				}
 			}
-			return apperror.New(408, "request canceled or timed out", ctx.Err())
+			return wire.ContextError(ctx)
 		case <-timer.C:
 			s.logAppend(ctx, "provider.stream", logged)
+			if ctx.Err() != nil {
+				return wire.ContextError(ctx)
+			}
 			// finishReason already proved the turn ended — a stalled tail
 			// after the verdict commits like EOF, not a 502.
 			if finish == "" {
-				return apperror.New(502, "upstream stream idle", nil)
+				return wire.StreamIdleError()
 			}
 			return s.commitStream(conv, onEvent, parts, finish, usage, blocked, logged)
 		case err := <-errs:
 			s.logAppend(ctx, "provider.stream", logged)
+			if ctx.Err() != nil {
+				return wire.ContextError(ctx)
+			}
 			// EOF is this wire's terminal marker — commit whatever
 			// accumulated. Unlike completion/messages, a clean EOF
 			// without a finishReason is a complete turn here, not

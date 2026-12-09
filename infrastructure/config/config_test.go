@@ -111,17 +111,20 @@ func TestNormalizeClampsNegatives(t *testing.T) {
 	}
 	s := ServiceConfig{IdleTimeout: -1}
 	s.Normalize()
+	if s.ConnectTimeout != Duration(15*time.Second) {
+		t.Fatalf("zero connect timeout must use tag default, got %v", s.ConnectTimeout)
+	}
 	if s.IdleTimeout != Duration(90_000_000_000) {
 		t.Fatalf("negative duration must clamp to tag default, got %v", s.IdleTimeout)
 	}
 }
 
 func TestDurationMarshalEmitsHumanString(t *testing.T) {
-	raw, err := json.Marshal(ServiceConfig{HeaderTimeout: Duration(30 * time.Second)})
+	raw, err := json.Marshal(ServiceConfig{ConnectTimeout: Duration(15 * time.Second), HeaderTimeout: Duration(30 * time.Second)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(raw) != `{"header_timeout":"30s","idle_timeout":"0s"}` {
+	if string(raw) != `{"connect_timeout":"15s","header_timeout":"30s","idle_timeout":"0s"}` {
 		t.Fatalf("marshal must emit the human string, got %s", raw)
 	}
 }

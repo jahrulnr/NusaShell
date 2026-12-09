@@ -424,6 +424,12 @@ type messageDTO struct {
 	// BindingFallback is the durable routing record of a system notice.
 	// Clients render the notice from this record, not by parsing content.
 	BindingFallback *valueobject.BindingFallbackNotice `json:"bindingFallback,omitempty"`
+	// Guard is the guard denial a system line records (ADR-0015 §4): the
+	// checkpoint, the mechanical reason, the message judged, and whether it
+	// was withheld. Clients draw the line from this record, never from the
+	// body text — the body is the feedback a model reads, and it never
+	// reaches a contact.
+	Guard *valueobject.GuardFeedback `json:"guard,omitempty"`
 	// InputID is the client request that submitted the message — a steer's
 	// requestId, or the durable acceptance id an ordinary send carries — so a
 	// reloaded history line can be matched against the live steering bubble
@@ -505,6 +511,9 @@ func toMessage(m entity.Message) messageDTO {
 		}
 		if f, ok := m.BindingFallback(); ok {
 			out.BindingFallback = &f
+		}
+		if g, ok := m.GuardFeedback(); ok {
+			out.Guard = &g
 		}
 	}
 	for _, t := range m.ToolCalls() {

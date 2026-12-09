@@ -116,6 +116,9 @@ func TestStoppedOrRestartedTurnIsNoFailure(t *testing.T) {
 	if len(r.sender.sent) != 0 || len(r.alerts.reports) != 0 || incident(r, failingKey) != nil {
 		t.Fatalf("sent %v alerts %v; a stop is not a failure", r.sender.sent, r.alerts.reports)
 	}
+	if !reportable(apperror.FromStatus(408, "provider timed out", errors.New("upstream HTTP 408"))) {
+		t.Fatal("an upstream HTTP 408 must remain a reportable provider failure")
+	}
 }
 
 func TestEventThatCannotBeHandedOverIsReported(t *testing.T) {

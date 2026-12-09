@@ -5,6 +5,11 @@
 **Accepted — 2026-12-08.** This is a foundation. It does not change any
 channel feature on its own. Phase 1 is the first to change behavior.
 
+**Amended — 2026-12-09** (#49, before the guard shipped): the guard is binary
+(`allow | deny`) with no owner escalation; a denial is feedback the serving
+agent acts on (§4); built-in policies carry default guard instructions (§4);
+chat intake is a setting, `queue` or `steer` (§7).
+
 ## Context
 
 A linked chat (WhatsApp, Telegram) knows only two kinds of sender: the owner
@@ -178,10 +183,11 @@ label it "Persona kontak".
 ### 4. The guard: a decision model at three checkpoints
 
 The guard is a separate model call — a **decision model** on OpenRouter's
-Decisions API (alpha) — that answers one choice question,
-`allow | deny | escalate`, and returns no reason text: the audit reason is
-a mechanical summary of the pick and its confidence. It has three
-checkpoints. Each one can be turned on or off. All three are **on by
+Decisions API (alpha) — that answers one binary choice, `allow | deny`, and
+returns no reason text: the audit reason is a mechanical summary of the pick
+and its confidence. Nobody reviews a guard answer afterwards, so there is no
+third "ask the owner" outcome: what the guard cannot place, it denies. It has
+three checkpoints. Each one can be turned on or off. All three are **on by
 default** for non-owner contacts and off for the `owner` policy.
 
 | Checkpoint | Sees | Runs on |
@@ -202,8 +208,13 @@ The guard sits in a fixed order with other layers:
   nothing; sending it to the contact does. That is why the reply is guarded and
   not only the tools.
 - **No redaction.** Redaction is rejected because of its false-positive rate.
-  The reply checkpoint allows, denies, or escalates the whole reply.
-- **The guard prompt.** It comes from the policy, and a contact may override it.
+  The reply checkpoint allows or denies the whole reply.
+- **The guard prompt.** It comes from the policy, and a contact or group
+  override replaces it. The built-in `owner`, `trusted`, and `guest` policies
+  carry a default instruction each (`blocked` needs none: a blocked contact is
+  never answered). The `owner` default is dormant while the owner policy keeps
+  its checkpoints off; it applies where a group ceiling or an override turns a
+  checkpoint on for the owner.
 - **The guard model.** It is its own slot in Settings → Models, which
   offers only decision models — served through OpenRouter's Decisions
   API or any host speaking the System One protocol at
@@ -214,17 +225,71 @@ The guard sits in a fixed order with other layers:
   the real cost. That is why the tool checkpoint covers only sensitive
   categories.
 - **Confidence.** The answer carries the model's confidence in its pick.
-  An `allow` below 0.70 — or one the model gave no confidence for —
-  escalates instead; `deny` and `escalate` need no bar.
-- **Fail closed.** An error, timeout, refusal, or a guard slot that does
-  not name a decision model counts as `escalate`; a host that cannot
+  An `allow` below 0.70 — or one the model gave no confidence for — is a
+  `deny`; a `deny` needs no bar.
+- **Fail closed.** No guard model, an error, a timeout, a refusal, an answer
+  that is not `allow` or `deny`, and a subject too long to read whole are all
+  a `deny`, with the mechanical cause as the audit reason. A host that cannot
   answer the decisions call fails the same way.
-- **Escalation.** `escalate` asks the owner on the owner's own chat or the web
-  ("Bos asks to run `…` — allow?"), using the existing approval poll flow. A
-  `deny` tells the contact the request was declined, without the reason.
-- **Audit.** Every decision is recorded with contact, checkpoint, decision,
-  confidence, the mechanical reason, latency, and tokens, so the owner can
-  see what the guard does.
+- **Audit.** Every decision is recorded with contact, checkpoint, verdict,
+  confidence, the mechanical reason, latency, and tokens. The log is
+  operational data: it lives under Telemetry, beside the guard's model calls,
+  not in contact configuration.
+
+#### A denial is feedback to the serving agent
+
+A `deny` does not end the turn with a canned line. It becomes **guard
+feedback**: a structured record (checkpoint, verdict, mechanical reason,
+confidence when present, whether the judged thing was withheld, the decision
+id) that the serving agent reads in its own loop, so the agent itself refuses
+or revises in the contact's language and register. The feedback never carries
+the owner's guard instructions — they may be private — and it never widens
+anything: it only tells the agent to refuse or revise, and never to mention
+the guard. It is never delivered to a channel, never the owner's words, and
+never editable or retryable input.
+
+The three checkpoints differ in what is hard and what is soft:
+
+| Checkpoint | Denial means | Hard boundary |
+|---|---|---|
+| **input** | The contact's message is still committed once, as their real input, and the turn runs. Guard feedback follows it, telling the agent not to carry the request out and to refuse politely. | The turn is *input-denied*: every tool call it proposes is refused with tool feedback, without another guard call. The reply still passes the reply checkpoint. |
+| **tool** | The call does not execute. The loop continues; the agent may pick a safe alternative or explain. | The executor never runs. |
+| **reply** | The reply and its files are not delivered. The withheld reply stays in history, marked by the feedback that follows it, and the agent writes a replacement. | Nothing undelivered reaches the chat. The replacement is judged again; **one** revision is allowed. A second deny ends in the fixed transport refusal ("Sorry, I can't share that."), never the withheld text and never the feedback. |
+
+Input denial is model-facing guidance plus the tool hard stop; tool and reply
+denial are hard enforcement. A denied input never holds the room's queue: the
+turn finishes like any other, and the next message runs without the owner.
+
+How the feedback travels depends on the runtime:
+
+- **Harness.** NusaShell runs the loop, so feedback is part of the history the
+  model reads. An input or reply denial appends a guard line — a
+  user-role system payload (`userType: "system"`, like the binding-fallback
+  notice) carrying the feedback record as `guard`, which names the judged
+  message — after the contact's message or the withheld reply; a revision is the model's next round over that history. A
+  tool denial is the refused call's own result: the rendered
+  `<guard_feedback …>` record, marked failed.
+- **ACP agent.** The agent runs its own tools, so NusaShell cannot write a
+  tool result for it and never invents one. A tool denial answers the agent's
+  permission request with that request's own reject option — the agent's
+  native "no" — or, when the request offers none, the empty answer the ACP
+  permission contract treats as cancel. An input denial rides the turn's
+  prompt as a guard-feedback block beside the contact's message, and every
+  permission request of the input-denied turn is rejected the same way. A
+  reply denial sends the feedback as one bounded follow-up prompt; its answer
+  is the replacement. A contact's ACP session is never the room's stored one:
+  it is opened for each prompt, its always-ask mode proven, and released when
+  that prompt ends (§2). The follow-up prompt therefore lands in a fresh
+  session that reads the room's recap, which holds the withheld reply, with
+  the guard feedback as its last block. It does not continue the session that
+  wrote the withheld reply. Only what the agent asks permission
+  for is judged at the tool checkpoint: actions it takes unasked are invisible,
+  so on an ACP turn the reply checkpoint reads sensitivity as `unknown` and
+  stays the exfiltration stop.
+
+In the web transcript, the guard line is drawn from its `guard` record — which
+message it judged and whether it was withheld — never inferred from prose or
+position.
 
 ### 5. A contact may have its own model
 
@@ -259,6 +324,64 @@ does the conversion with SQLite's JSON functions, in this order:
 The changelog says that previously allowlisted people now run under `trusted`,
 and that the owner should review it.
 
+### 7. Chat intake: queue or steer
+
+What happens to a chat message that arrives while its room is busy is a
+per-channel setting, `queue` or `steer`, stored beside the unknown-sender rule
+(`contact_channel_rules.intake`). The default is `queue`. The setting is the
+only intake rule: there is no separate fast path for the owner.
+
+- **`queue`** keeps turns isolated. Every message becomes its own durable
+  input (ADR-0006), and the inputs run in order. Each one is authorized and
+  guarded when it runs. Five people writing at once make five inputs and five
+  turns.
+- **`steer`** trades isolation for latency. A plain-text message (no files, no
+  references) that arrives while the room's turn runs may fold into that turn
+  at its next safe point instead of waiting behind it. The running turn
+  decides at hand-off, not the transport, and folds the message only when all
+  of these hold:
+  1. its mailbox is still open, and its runtime has a native way in: the
+     harness folds the message into its next model round, and an ACP agent
+     takes it as a session steer, or else as the follow-up prompt in the same
+     session;
+  2. **within:** the running turn's access is no broader than the sender's
+     own. That covers tool categories, MCP servers, folders, projects,
+     runtimes and owner memory, and every guard checkpoint the sender has on
+     must be on for the turn. A turn no channel contact started runs with the
+     owner's full rights, so only an unrestricted sender folds into it;
+  3. the sender's input checkpoint, when on, allows the message; it is judged
+     before the fold and recorded under the sender;
+  4. the sender has no daily turn quota (a fold starts no turn, so it could not
+     claim one);
+  5. the running turn is not input-denied (§4);
+  6. in the resident room, the running turn was started by a chat, because a
+     heartbeat's reply does not come back to the chat.
+
+  A message that fails any of these is queued exactly once: the steer's
+  acceptance is withdrawn and the queue writes the one input that runs. A
+  message denied before the fold therefore becomes its own turn, is judged
+  again at its own input checkpoint (a second decision call), and is answered
+  through the denial feedback of §4.
+
+A fold has fixed security semantics:
+
+- **Attribution.** The folded line keeps its own chat source, the sender's
+  identities and name, like every channel line.
+- **Access.** Everything the turn does after the fold runs under the running
+  turn's scope, which rule 2 keeps no broader than the sender's own. A fold
+  never widens anyone, and a running turn's rights never change partway
+  through. The cost is that a lower-authority member's message waits in the
+  queue behind a higher-authority member's turn.
+- **Guard.** The tool and reply checkpoints keep judging with the running
+  turn's query: its contact, policy, and instructions.
+- **Reply routing.** A room is one chat, so the turn's reply goes to the chat
+  both messages came from.
+- **Audit.** The input decision for the folded message is recorded with the
+  sender's contact and the room.
+
+Settings → Channels states the trade-off when `steer` is chosen: one reply may
+answer several people's messages at once, inside one turn.
+
 ## Consequences
 
 - **Allowlist editing moves.** It leaves channel settings and becomes contact
@@ -268,7 +391,8 @@ and that the owner should review it.
 - **ACP rooms serving contacts change mode.** They lose auto-approval and run
   in always-ask mode. That is slower and is stated in the UI.
 - **The guard adds latency.** A turn from a non-owner contact pays up to one
-  input check, one call per sensitive tool, and one reply check. Owner turns
+  input check, one call per sensitive tool, and one reply check — two, and a
+  second model round, when the first reply is withheld. Owner turns
   pay nothing by default.
 - **Ownership by layer:**
   - domain: `Contact`, `Identity`, `AccessPolicy`, `GuardDecision`;
@@ -287,8 +411,10 @@ Each phase ships on its own.
 2. **Access policies and their enforcement:** the harness tool gate, ACP
    always-ask, memory scope, and the ACP notice (§2).
 3. **Contact brief** (§3) **and per-contact model** (§5).
-4. **The guard:** three checkpoints, the guard model slot, escalation to the
-   owner, and the audit log (§4).
+4. **The guard:** three checkpoints, the guard model slot, denial feedback to
+   the serving agent, and the audit log (§4).
+5. **Chat intake:** the per-channel `queue`/`steer` setting and its fold
+   rules (§7).
 
 ## Limitations
 

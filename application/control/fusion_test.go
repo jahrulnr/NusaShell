@@ -2,6 +2,7 @@ package appcontrol
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -498,5 +499,23 @@ func TestOnlyTheOwnersStopOfAHandoffTurnStopsTheSidekick(t *testing.T) {
 	app.TurnEnded("c_self", apperror.New(408, "turn canceled", dservice.ErrInterruptedByUser))
 	if got := turns.cancels(); len(got) != 1 || got[0] != first.conv {
 		t.Fatalf("the owner's stop reached %v, want the sidekick %s", got, first.conv)
+	}
+}
+
+func TestProvider408DoesNotStopSidekickOnLeadTurnEnd(t *testing.T) {
+	app, _, turns := setupFusion(t, &fakeSteers{})
+	gate := make(chan struct{})
+	defer close(gate)
+	turns.mu.Lock()
+	turns.gate = gate
+	turns.mu.Unlock()
+	wait := false
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "continue independently", Wait: &wait}); err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	app.TurnEnded("c_self", apperror.FromStatus(408, "provider request timed out", errors.New("upstream HTTP 408")))
+	if got := turns.cancels(); len(got) != 0 {
+		t.Fatalf("provider 408 canceled sidekick %v", got)
 	}
 }

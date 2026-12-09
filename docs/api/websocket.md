@@ -1032,10 +1032,10 @@ the HTTP `Usage` projection:
 ```
 
 `turn.approval` — the running agent asks the owner for permission to run
-one of its tool calls. A request may instead be the guard escalating a
-contact's turn to the owner (ADR-0015 §4): it then carries
-`guard: {"checkpoint", "contact", "reason"}` alongside the usual fields,
-and the same marker rides `GET /api/conversations/{id}/approvals`. The owner answers over HTTP with
+one of its tool calls. The guard never appears here: its verdict is binary
+(allow or deny, ADR-0015 §4), and a contact turn's denial is answered
+inside the runtime — a harness tool call gets the guard's feedback as its
+own result, an ACP permission ask gets that request's reject option. The owner answers over HTTP with
 `POST /api/conversations/{id}/approvals/{requestId}` `{"optionId": …}`;
 `GET /api/conversations/{id}/approvals` lists the questions still open.
 `input` is the agent's own description of the call, display text only,
@@ -1069,6 +1069,14 @@ itself never reach the owner and produce neither frame. A restricted
 contact turn does not use the owner's approval broker, saved approval
 rules, or elicitation surface; its access policy answers reported
 permission requests.
+
+A guard denial carries no frame of its own: the server persists it as a
+system line on the room (`userType: "system"`, `guard` a
+`{decisionId?, checkpoint, verdict: "deny", reason, confidence?, withheld, messageId?}`
+record — see `contract.md` § Guard line) and the client reads it back through
+history. The line's body is the feedback the serving model reads; it is never
+delivered to a contact's chat, and a withheld reply stays in the room, marked
+by its `messageId`, never sent.
 
 `turn.elicitation` — the running agent asks the owner for input: a form
 (`mode: "form"`, `schema` a JSON schema object of flat fields), a page to

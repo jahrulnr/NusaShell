@@ -1153,6 +1153,9 @@ func TestStreamIdleTimeoutFires(t *testing.T) {
 	if got := apperror.As(err).StatusCode(); got != 502 {
 		t.Fatalf("stream idle → %d, want 502", got)
 	}
+	if got := apperror.TelemetryKind(err); got != "stream_idle_timeout" {
+		t.Fatalf("stream idle kind = %q, want stream_idle_timeout", got)
+	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatal("idle timeout did not fire promptly")
 	}

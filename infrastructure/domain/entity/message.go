@@ -28,6 +28,7 @@ type Message struct {
 	heartbeat       valueobject.HeartbeatRef           // the heartbeat run this assistant line reports; unset = none
 	chat            valueobject.ChatSource             // the linked chat that delivered this line; unset = none
 	bindingFallback *valueobject.BindingFallbackNotice // fallback routing provenance; nil = none
+	guard           *valueobject.GuardFeedback         // guard denial this line records; nil = none
 	finishReason    enum.FinishReason
 	// interruptCause is why the harness cut this reply, when it did; unset
 	// on every message a turn finished or never started.
@@ -302,6 +303,16 @@ func (m Message) BindingFallback() (valueobject.BindingFallbackNotice, bool) {
 	}
 	return *m.bindingFallback, true
 }
+
+// GuardFeedback is the guard denial this system line records, false when the
+// line is not one. The returned copy cannot mutate the message.
+func (m Message) GuardFeedback() (valueobject.GuardFeedback, bool) {
+	if m.guard == nil {
+		return valueobject.GuardFeedback{}, false
+	}
+	return *m.guard, true
+}
+
 func (m Message) Parts() []MessagePart { return m.parts }
 
 // Closing is the text a message ends with: its text parts after the last part
@@ -444,6 +455,13 @@ func (m *Message) SetChat(c valueobject.ChatSource) {
 // one turn used while the room's stored binding stayed untouched.
 func (m *Message) SetBindingFallback(f valueobject.BindingFallbackNotice) {
 	m.bindingFallback = &f
+}
+
+// SetGuardFeedback records the guard denial this system line carries (ADR-0015
+// §4): the body is the rendered feedback a model reads, this record is what a
+// client draws. It is control-plane feedback, never the owner's words.
+func (m *Message) SetGuardFeedback(f valueobject.GuardFeedback) {
+	m.guard = &f
 }
 
 // SetFinishReason records the normalized reason the model ended this turn.
