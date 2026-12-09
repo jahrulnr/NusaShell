@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
@@ -1477,49 +1477,37 @@ func TestUnaryBodyChunksResetTheIdleDeadline(t *testing.T) {
 	}
 }
 
-// statsLog captures entries the way the JSONL sink writes them —
-// normalized through a marshal round-trip, so tests read the exact
-// record shape a log line would carry.
-type statsLog struct {
-	recs []statsRec
-}
+// fakeCalls captures the telemetry rows recorded through Options.Calls.
+type fakeCalls struct{ recs []valueobject.ModelCall }
 
-type statsRec struct {
-	kind  string
-	entry map[string]any
-}
-
-func (l *statsLog) Append(_ context.Context, kind string, entry any) error {
-	raw, err := json.Marshal(entry)
-	if err != nil {
-		return err
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return err
-	}
-	l.recs = append(l.recs, statsRec{kind, m})
+func (f *fakeCalls) Record(_ context.Context, c valueobject.ModelCall) error {
+	f.recs = append(f.recs, c)
 	return nil
 }
 
-func (l *statsLog) Close() error { return nil }
+func (f *fakeCalls) List(context.Context, drepo.ModelCallQuery) ([]valueobject.ModelCall, error) {
+	return nil, nil
+}
 
-func (l *statsLog) last(t *testing.T, kind string) map[string]any {
+func (f *fakeCalls) Usage(context.Context, drepo.UsageQuery) (valueobject.UsageReport, error) {
+	return valueobject.UsageReport{}, nil
+}
+
+func (f *fakeCalls) Prune(context.Context, time.Time) (int64, error) { return 0, nil }
+
+func (f *fakeCalls) last(t *testing.T) valueobject.ModelCall {
 	t.Helper()
-	for _, v := range slices.Backward(l.recs) {
-		if v.kind == kind {
-			return v.entry
-		}
+	if len(f.recs) == 0 {
+		t.Fatal("no model call recorded")
 	}
-	t.Fatalf("no %s record logged", kind)
-	return nil
+	return f.recs[len(f.recs)-1]
 }
 
-// A settled unary attempt emits one provider.stats record carrying the
+// A settled unary attempt records one model_calls row carrying the
 // request shape, the attempt's usage delta, and the finish verdict.
-func TestProviderStatsUnary(t *testing.T) {
-	log := &statsLog{}
-	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+func TestRecordUnary(t *testing.T) {
+	calls := &fakeCalls{}
+	_, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"model": "m", "choices": []any{map[string]any{
 				"index":         0,
@@ -1529,7 +1517,7 @@ func TestProviderStatsUnary(t *testing.T) {
 				"total_tokens": 1050, "prompt_tokens_details": map[string]any{"cached_tokens": 900}},
 		})
 	})
-	svc.log = log
+	svc := New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
 
 	conv := newConv(t)
 	conv.SetSystemPrompt("be brief")
@@ -1542,52 +1530,49 @@ func TestProviderStatsUnary(t *testing.T) {
 	if err := svc.Send(t.Context(), conv, prov, model, nil); err != nil {
 		t.Fatal(err)
 	}
-	rec := log.last(t, "provider.stats")
-	if rec["model"] != "m" || rec["stream"] != false || rec["status"] != "ok" || rec["status_code"] != float64(200) {
-		t.Fatalf("identity fields: %v", rec)
+	if len(calls.recs) != 1 {
+		t.Fatalf("recorded rows = %d, want exactly one per attempt", len(calls.recs))
 	}
-	if rec["finish_reason"] != "stop" {
-		t.Fatalf("finish_reason: %v", rec)
+	rec := calls.last(t)
+	if rec.Runtime != enum.RuntimeHarness || rec.RuntimeID != "test" || rec.Model != "m" || rec.Stream || rec.Failed {
+		t.Fatalf("identity fields: %+v", rec)
 	}
-	if rec["messages"] != float64(2) || rec["tools"] != float64(1) {
-		t.Fatalf("request shape: %v", rec)
+	if rec.ConversationID != "c1" || rec.Purpose != enum.CallPurposeUtility {
+		t.Fatalf("conversation/purpose: %+v", rec)
 	}
-	if b, _ := rec["request_bytes"].(float64); b <= 0 {
-		t.Fatalf("request_bytes: %v", rec)
+	if rec.StatusCode != 200 || rec.FinishReason != "stop" {
+		t.Fatalf("outcome fields: %+v", rec)
 	}
-	if b, _ := rec["tool_schema_bytes"].(float64); b <= 0 {
-		t.Fatalf("tool_schema_bytes: %v", rec)
+	if rec.Messages != 2 || rec.Tools != 1 {
+		t.Fatalf("request shape: %+v", rec)
+	}
+	if rec.RequestBytes <= 0 || rec.ToolSchemaBytes <= 0 {
+		t.Fatalf("request bytes: %+v", rec)
 	}
 	// Inclusive usage normalizes: uncached input, cached read, output.
-	if rec["input"] != float64(100) || rec["cache_read"] != float64(900) || rec["output"] != float64(50) {
-		t.Fatalf("usage delta: %v", rec)
+	if rec.Input != 100 || rec.CacheRead != 900 || rec.Output != 50 {
+		t.Fatalf("usage delta: %+v", rec)
 	}
-	if rec["ttft_ms"] != float64(0) {
-		t.Fatalf("unary ttft_ms must be 0: %v", rec)
+	if rec.TTFTMS != 0 {
+		t.Fatalf("unary ttft must be 0: %+v", rec)
 	}
-	if d, _ := rec["duration_ms"].(float64); d < 0 {
-		t.Fatalf("duration_ms: %v", rec)
+	if rec.DurationMS < 0 {
+		t.Fatalf("duration negative: %+v", rec)
 	}
-	stats := 0
-	for _, r := range log.recs {
-		if r.kind == "provider.stats" {
-			stats++
-		}
-	}
-	if stats != 1 {
-		t.Fatalf("provider.stats must fire exactly once per attempt, got %d", stats)
+	if rec.CostUSD != nil {
+		t.Fatalf("unpriced model cost = %v, want nil", *rec.CostUSD)
 	}
 }
 
-// A failed attempt still emits provider.stats — with status/error_kind
-// and no finish verdict.
-func TestProviderStatsError(t *testing.T) {
-	log := &statsLog{}
-	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+// A failed attempt still records its row — with status/error_kind and no
+// finish verdict.
+func TestRecordError(t *testing.T) {
+	calls := &fakeCalls{}
+	_, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		w.Write([]byte(`{"error":{"message":"slow down","type":"rate_limit_error"}}`))
 	})
-	svc.log = log
+	svc := New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
 
 	conv := newConv(t)
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
@@ -1597,12 +1582,12 @@ func TestProviderStatsError(t *testing.T) {
 	if err := svc.Send(t.Context(), conv, prov, model, nil); err == nil {
 		t.Fatal("expected a 429 failure")
 	}
-	rec := log.last(t, "provider.stats")
-	if rec["status"] != "error" || rec["status_code"] != float64(429) || rec["error_kind"] != "too_many_requests" {
-		t.Fatalf("error fields: %v", rec)
+	rec := calls.last(t)
+	if !rec.Failed || rec.StatusCode != 429 || rec.ErrorKind != "too_many_requests" {
+		t.Fatalf("error fields: %+v", rec)
 	}
-	if rec["finish_reason"] != "" || rec["input"] != float64(0) {
-		t.Fatalf("failed attempt must report no verdict or usage: %v", rec)
+	if rec.FinishReason != "" || rec.Input != 0 {
+		t.Fatalf("failed attempt must report no verdict or usage: %+v", rec)
 	}
 }
 

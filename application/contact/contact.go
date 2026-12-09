@@ -40,6 +40,8 @@ type View struct {
 	ID             string                        `json:"id"`
 	Name           string                        `json:"name"`
 	Notes          string                        `json:"notes"`
+	Brief          string                        `json:"brief"`
+	Model          valueobject.ServingModel      `json:"model"`
 	Policy         string                        `json:"policy"`
 	AccessOverride valueobject.AccessOverride    `json:"accessOverride"`
 	Identities     []valueobject.ContactIdentity `json:"identities"`
@@ -47,20 +49,27 @@ type View struct {
 	UpdatedAt      time.Time                     `json:"updatedAt"`
 }
 
-// GroupView is a contact group projection.
+// GroupView is a contact group projection. Guard is a pointer so a save
+// request that omits it (nil) keeps the group's toggles instead of
+// reading as "every checkpoint off"; projections always carry it.
 type GroupView struct {
-	Channel       string    `json:"channel"`
-	ChatID        string    `json:"chatId"`
-	Name          string    `json:"name"`
-	Ceiling       string    `json:"ceiling"`
-	MemberDefault string    `json:"memberDefault"`
-	CreatedAt     time.Time `json:"createdAt"`
+	Channel       string                        `json:"channel"`
+	ChatID        string                        `json:"chatId"`
+	Name          string                        `json:"name"`
+	Brief         string                        `json:"brief"`
+	Model         valueobject.ServingModel      `json:"model"`
+	Guard         *valueobject.GuardCheckpoints `json:"guard"`
+	Ceiling       string                        `json:"ceiling"`
+	MemberDefault string                        `json:"memberDefault"`
+	CreatedAt     time.Time                     `json:"createdAt"`
 }
 
 // CreateInput is a new contact as the owner submits it.
 type CreateInput struct {
 	Name           string                        `json:"name"`
 	Notes          string                        `json:"notes"`
+	Brief          string                        `json:"brief"`
+	Model          valueobject.ServingModel      `json:"model"`
 	Policy         string                        `json:"policy"`
 	AccessOverride valueobject.AccessOverride    `json:"accessOverride"`
 	Identities     []valueobject.ContactIdentity `json:"identities"`
@@ -71,6 +80,8 @@ type CreateInput struct {
 type UpdateInput struct {
 	Name           *string                        `json:"name"`
 	Notes          *string                        `json:"notes"`
+	Brief          *string                        `json:"brief"`
+	Model          *valueobject.ServingModel      `json:"model"`
 	Policy         *string                        `json:"policy"`
 	AccessOverride *valueobject.AccessOverride    `json:"accessOverride"`
 	Identities     *[]valueobject.ContactIdentity `json:"identities"`
@@ -87,6 +98,7 @@ type ResolveInput struct {
 	Channel    string
 	Sender     []valueobject.ContactIdentity
 	ChatID     string
+	ChatName   string
 	Group      bool
 	SenderName string
 }
@@ -96,11 +108,12 @@ func view(c *aggregate.Contact) View {
 	if ids == nil {
 		ids = []valueobject.ContactIdentity{}
 	}
-	return View{ID: c.ID(), Name: c.Name(), Notes: c.Notes(), Policy: c.Policy().String(), AccessOverride: c.AccessOverride(), Identities: ids, CreatedAt: c.CreatedAt(), UpdatedAt: c.UpdatedAt()}
+	return View{ID: c.ID(), Name: c.Name(), Notes: c.Notes(), Brief: c.Brief(), Model: c.Model(), Policy: c.Policy().String(), AccessOverride: c.AccessOverride(), Identities: ids, CreatedAt: c.CreatedAt(), UpdatedAt: c.UpdatedAt()}
 }
 
 func groupView(g *aggregate.ContactGroup) GroupView {
-	return GroupView{Channel: g.Channel(), ChatID: g.ChatID(), Name: g.Name(), Ceiling: string(g.Ceiling()), MemberDefault: string(g.MemberDefault()), CreatedAt: g.CreatedAt()}
+	guard := g.Guard()
+	return GroupView{Channel: g.Channel(), ChatID: g.ChatID(), Name: g.Name(), Brief: g.Brief(), Model: g.Model(), Guard: &guard, Ceiling: string(g.Ceiling()), MemberDefault: string(g.MemberDefault()), CreatedAt: g.CreatedAt()}
 }
 
 func bad(err error) error {
@@ -174,6 +187,12 @@ func (a *App) Create(ctx context.Context, in CreateInput) (View, error) {
 	if err := c.SetNotes(in.Notes, a.now()); err != nil {
 		return View{}, bad(err)
 	}
+	if err := c.SetBrief(in.Brief, a.now()); err != nil {
+		return View{}, bad(err)
+	}
+	if err := c.SetModel(in.Model, a.now()); err != nil {
+		return View{}, bad(err)
+	}
 	if err := a.contacts.Create(ctx, c); err != nil {
 		return View{}, err
 	}
@@ -197,6 +216,16 @@ func (a *App) Update(ctx context.Context, id string, in UpdateInput) (View, erro
 	}
 	if in.Notes != nil {
 		if err := c.SetNotes(*in.Notes, now); err != nil {
+			return View{}, bad(err)
+		}
+	}
+	if in.Brief != nil {
+		if err := c.SetBrief(*in.Brief, now); err != nil {
+			return View{}, bad(err)
+		}
+	}
+	if in.Model != nil {
+		if err := c.SetModel(*in.Model, now); err != nil {
 			return View{}, bad(err)
 		}
 	}
@@ -289,6 +318,22 @@ func (a *App) Suggestions(ctx context.Context) ([]Suggestion, error) {
 	return out, nil
 }
 
+// OwnerIdentities answers the owner contact's channel identities —
+// where guard escalations reach the owner. No owner contact, no
+// identities.
+func (a *App) OwnerIdentities(ctx context.Context) ([]valueobject.ContactIdentity, error) {
+	cs, err := a.contacts.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cs {
+		if c.Owner() {
+			return c.Identities(), nil
+		}
+	}
+	return []valueobject.ContactIdentity{}, nil
+}
+
 // Groups answers every contact group.
 func (a *App) Groups(ctx context.Context) ([]GroupView, error) {
 	gs, err := a.access.Groups(ctx)
@@ -313,11 +358,23 @@ func (a *App) SaveGroup(ctx context.Context, in GroupView) (GroupView, error) {
 		return GroupView{}, apperror.New(400, "unknown contact group member default", nil)
 	}
 	created := a.now()
+	guard := valueobject.AllGuardCheckpoints
 	if old, err := a.access.Group(ctx, in.Channel, in.ChatID); err == nil {
 		created = old.CreatedAt()
+		guard = old.Guard()
+	}
+	if in.Guard != nil {
+		guard = *in.Guard
 	}
 	g, err := aggregate.NewContactGroup(in.Channel, in.ChatID, in.Name, ceiling, r, created)
 	if err != nil {
+		return GroupView{}, bad(err)
+	}
+	g.SetGuard(guard)
+	if err := g.SetBrief(in.Brief); err != nil {
+		return GroupView{}, bad(err)
+	}
+	if err := g.SetModel(in.Model); err != nil {
 		return GroupView{}, bad(err)
 	}
 	if err := a.access.SaveGroup(ctx, g); err != nil {
@@ -402,6 +459,17 @@ func (a *App) Resolve(ctx context.Context, in ResolveInput) (aggregate.Admission
 		}
 		if err == nil {
 			group = g
+			// The group's name mirrors the channel's title, learned at
+			// admission: refresh it when this message teaches a new one.
+			// A failure here never fails admission — the stored row is
+			// retried on the next message from the group.
+			if folded := strings.Join(strings.Fields(in.ChatName), " "); folded != "" && folded != group.Name() {
+				if rerr := group.Rename(folded); rerr == nil {
+					if err := a.access.RenameGroup(ctx, in.Channel, in.ChatID, group.Name()); err != nil {
+						a.log.Warn("could not refresh a group name", "channel", in.Channel, "chatId", in.ChatID, "error", err)
+					}
+				}
+			}
 		}
 	}
 	rule, err := a.access.UnknownRule(ctx, in.Channel)
@@ -422,13 +490,43 @@ func (a *App) Resolve(ctx context.Context, in ResolveInput) (aggregate.Admission
 		if in.Group {
 			chat = in.ChatID
 		}
-		err := a.access.RecordRequest(ctx, valueobject.ContactRequest{Channel: in.Channel, ExternalID: ids[0].ExternalID, ChatID: chat,
+		err := a.access.RecordRequest(ctx, valueobject.ContactRequest{Channel: in.Channel, ExternalID: ids[0].ExternalID, ChatID: chat, ChatName: in.ChatName,
 			Name: in.SenderName, Group: in.Group, FirstAt: now, LastAt: now, Count: 1})
 		if err != nil {
 			a.log.Warn("could not record a contact request", "channel", in.Channel, "externalId", ids[0].ExternalID, "error", err)
 		}
 	}
 	return adm, nil
+}
+
+// SpeakerBriefs answers, for each identity that names a contact with a
+// non-empty brief, that contact's id and brief. Keys are
+// "channel|externalId". A group turn renders each such brief beside that
+// speaker's first replayed line; it never feeds admission or access.
+func (a *App) SpeakerBriefs(ctx context.Context, ids []valueobject.ContactIdentity) (map[string]valueobject.SpeakerNote, error) {
+	out := map[string]valueobject.SpeakerNote{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	want := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		want[id.Channel+"|"+id.ExternalID] = true
+	}
+	found, err := a.contacts.FindByIdentities(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range found {
+		if c.Brief() == "" {
+			continue
+		}
+		for _, id := range c.Identities() {
+			if key := id.Channel + "|" + id.ExternalID; want[key] {
+				out[key] = valueobject.SpeakerNote{ContactID: c.ID(), Brief: c.Brief()}
+			}
+		}
+	}
+	return out, nil
 }
 
 // effectiveAccess resolves an admitted sender's grant set: the guest
@@ -454,6 +552,9 @@ func (a *App) effectiveAccess(ctx context.Context, c *aggregate.Contact, group *
 			return valueobject.AccessRules{}, err
 		}
 		rules = rules.Intersect(ceiling.Rules())
+		// In a group the group's guard toggles decide (ADR-0015 §2);
+		// the prompt and sensitive servers stay the sender's.
+		rules.Guard.GuardCheckpoints = group.Guard()
 	}
 	return rules, nil
 }

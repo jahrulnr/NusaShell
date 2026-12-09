@@ -1,0 +1,136 @@
+package valueobject
+
+import (
+	"context"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+)
+
+// ModelCallErrorRunes bounds the public error message a ModelCall keeps:
+// the stored row stays a summary, never a copy of the failure's detail.
+const ModelCallErrorRunes = 500
+
+// CutErrorMessage bounds a message destined for ModelCall.Error to
+// ModelCallErrorRunes runes, ellipsizing the cut.
+func CutErrorMessage(s string) string {
+	if utf8.RuneCountInString(s) <= ModelCallErrorRunes {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:ModelCallErrorRunes-1]) + "…"
+}
+
+// ModelCall is one recorded model call — a provider request the harness
+// made, or one agent turn — the telemetry row behind the owner's usage
+// pages. Token counters follow the Usage convention: Input is the
+// UNCACHED input count. CostUSD is nil when the model has no price set
+// (all four rates zero) or the call was an agent turn.
+type ModelCall struct {
+	ID              int64
+	At              time.Time
+	ConversationID  string
+	Runtime         enum.Runtime // harness | agent
+	RuntimeID       string       // provider id or agent id
+	Model           string
+	Purpose         enum.CallPurpose
+	Stream          bool
+	Failed          bool
+	StatusCode      int
+	ErrorKind       string
+	Error           string // public apperror message, cut to 500 runes
+	FinishReason    string
+	Input           int // uncached input
+	CacheRead       int
+	CacheWrite      int
+	Output          int
+	CostUSD         *float64
+	DurationMS      int64
+	TTFTMS          int64
+	RequestBytes    int
+	Messages        int
+	Tools           int
+	ToolSchemaBytes int
+}
+
+// callPurposeKey tags a context with the purpose of the model calls made
+// under it. Unexported: callers go through WithCallPurpose/CallPurposeOf.
+type callPurposeKey struct{}
+
+// WithCallPurpose tags ctx so provider calls made under it record purpose
+// p in their ModelCall. The application layer sets it where a use case
+// knows why it is calling (a turn, a compaction, a title, the guard);
+// everything untagged reads as utility.
+func WithCallPurpose(ctx context.Context, p enum.CallPurpose) context.Context {
+	return context.WithValue(ctx, callPurposeKey{}, p)
+}
+
+// CallPurposeOf answers the purpose ctx carries, utility when it carries
+// none.
+func CallPurposeOf(ctx context.Context) enum.CallPurpose {
+	if ctx == nil {
+		return enum.CallPurposeUtility
+	}
+	if p, ok := ctx.Value(callPurposeKey{}).(enum.CallPurpose); ok && p != "" {
+		return p
+	}
+	return enum.CallPurposeUtility
+}
+
+// UsageTotals aggregates a set of model calls. CostUSD sums the non-null
+// costs; Priced counts the calls that carried one. TTFTMS sums only over
+// calls with a TTFT sample (ttft_ms > 0), counted by TTFTCount.
+type UsageTotals struct {
+	Requests   int64
+	Failed     int64
+	Input      int64
+	CacheRead  int64
+	CacheWrite int64
+	Output     int64
+	CostUSD    float64
+	Priced     int64
+	DurationMS int64
+	TTFTMS     int64
+	TTFTCount  int64
+}
+
+// UsageBucket is one time bucket's totals for one runtime/model pair.
+type UsageBucket struct {
+	Start     time.Time
+	Runtime   enum.Runtime
+	RuntimeID string
+	Model     string
+	UsageTotals
+}
+
+// UsageGroup is the totals for one runtime/model pair over a window.
+type UsageGroup struct {
+	Runtime   enum.Runtime
+	RuntimeID string
+	Model     string
+	UsageTotals
+}
+
+// PurposeUsage is the totals for one call purpose over a window.
+type PurposeUsage struct {
+	Purpose enum.CallPurpose
+	UsageTotals
+}
+
+// ThreadUsage is the totals for one conversation over a window.
+type ThreadUsage struct {
+	ConversationID string
+	UsageTotals
+}
+
+// UsageReport is the full telemetry aggregation over one window: the
+// window totals, the time series, and the per-model, per-purpose and
+// per-thread breakdowns.
+type UsageReport struct {
+	Totals   UsageTotals
+	Series   []UsageBucket
+	Models   []UsageGroup
+	Purposes []PurposeUsage
+	Threads  []ThreadUsage
+}

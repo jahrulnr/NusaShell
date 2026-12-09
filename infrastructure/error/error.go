@@ -12,6 +12,7 @@ package apperror
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -121,6 +122,18 @@ func FromStatus(status int, message string, causedBy error) IAppError {
 	e := new(status, message, causedBy)
 	e.Upstream = true
 	return e
+}
+
+// StatusKind normalizes an HTTP-style status into a stable token —
+// "bad_gateway", "too_many_requests", "request_timeout". It is the one
+// spelling every recorder (provider attempts, agent turns) stores beside
+// a failure; the full public message stays in the error text itself.
+func StatusKind(code int) string {
+	text := http.StatusText(code)
+	if text == "" {
+		return "error"
+	}
+	return strings.ToLower(strings.NewReplacer(" ", "_", "-", "_").Replace(text))
 }
 
 func NewNotFoundError(resource string, causedBy error) IAppError {

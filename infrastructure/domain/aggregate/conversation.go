@@ -89,6 +89,11 @@ type Conversation struct {
 	// Turn-scoped like promptCacheRejected: never persisted, never applied
 	// to the live history, only to the ModelReplay view.
 	toolReplayFilter func(entity.ToolCall) bool
+	// speakerBriefs keyed "channel|externalId" names the group members
+	// whose owner brief ModelReplay renders beside their first line in
+	// the window. Turn-scoped like toolReplayFilter: never persisted,
+	// only applied to the replay view's copies.
+	speakerBriefs map[string]valueobject.SpeakerNote
 }
 
 // MarkPromptCacheRejected records that the provider refused the prompt-cache
@@ -104,6 +109,14 @@ func (c *Conversation) PromptCacheRejected() bool { return c.promptCacheRejected
 // history keeps every record, only the replay view is scoped.
 func (c *Conversation) SetToolReplayFilter(allow func(entity.ToolCall) bool) {
 	c.toolReplayFilter = allow
+}
+
+// SetSpeakerBriefs binds the group members' briefs ModelReplay renders
+// beside each speaker's first line in the window, keyed
+// "channel|externalId". It is turn-scoped and never persisted: the
+// stored history keeps no brief, only the replay copies carry one.
+func (c *Conversation) SetSpeakerBriefs(notes map[string]valueobject.SpeakerNote) {
+	c.speakerBriefs = notes
 }
 
 // DefaultEnvironment is the execution binding every room starts with —
@@ -1023,6 +1036,7 @@ func (c Conversation) ModelReplay() []entity.Message {
 		}
 	}
 	out := make([]entity.Message, 0, len(c.messages)-start)
+	briefed := map[string]bool{}
 	for i := start; i < len(c.messages); i++ {
 		if end := c.quietHeartbeatEnd(i); end > i {
 			i = end
@@ -1031,6 +1045,25 @@ func (c Conversation) ModelReplay() []entity.Message {
 		m := c.messages[i]
 		if c.toolReplayFilter != nil {
 			m = m.WithoutToolCalls(c.toolReplayFilter)
+		}
+		// A group member's brief rides their first line of this window
+		// only, on this copy — the stored message never carries it, and
+		// the window's first line is where the model learns who is
+		// speaking. Deterministic per window, so the prompt cache holds.
+		if len(c.speakerBriefs) > 0 && m.Role() == enum.RoleUser {
+			if chat := m.Chat(); chat.Set() && chat.Actor != nil {
+				for _, id := range chat.Actor.Identities {
+					note, ok := c.speakerBriefs[id.Channel+"|"+id.ExternalID]
+					if ok && !briefed[note.ContactID] {
+						briefed[note.ContactID] = true
+						chat.SpeakerBrief = note.Brief
+						m.SetChat(chat)
+					}
+					if ok {
+						break
+					}
+				}
+			}
 		}
 		out = append(out, m.AsModelReplay())
 	}

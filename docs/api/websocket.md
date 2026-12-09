@@ -1032,7 +1032,10 @@ the HTTP `Usage` projection:
 ```
 
 `turn.approval` — the running agent asks the owner for permission to run
-one of its tool calls. The owner answers over HTTP with
+one of its tool calls. A request may instead be the guard escalating a
+contact's turn to the owner (ADR-0015 §4): it then carries
+`guard: {"checkpoint", "contact", "reason"}` alongside the usual fields,
+and the same marker rides `GET /api/conversations/{id}/approvals`. The owner answers over HTTP with
 `POST /api/conversations/{id}/approvals/{requestId}` `{"optionId": …}`;
 `GET /api/conversations/{id}/approvals` lists the questions still open.
 `input` is the agent's own description of the call, display text only,

@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
@@ -1060,50 +1060,38 @@ func TestExplicitMaxOutputLeavesRoomForPrompt(t *testing.T) {
 	}
 }
 
-// statsLog captures entries the way the JSONL sink writes them —
-// normalized through a marshal round-trip, so tests read the exact
-// record shape a log line would carry.
-type statsLog struct {
-	recs []statsRec
-}
+// fakeCalls captures the telemetry rows recorded through Options.Calls.
+type fakeCalls struct{ recs []valueobject.ModelCall }
 
-type statsRec struct {
-	kind  string
-	entry map[string]any
-}
-
-func (l *statsLog) Append(_ context.Context, kind string, entry any) error {
-	raw, err := json.Marshal(entry)
-	if err != nil {
-		return err
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return err
-	}
-	l.recs = append(l.recs, statsRec{kind, m})
+func (f *fakeCalls) Record(_ context.Context, c valueobject.ModelCall) error {
+	f.recs = append(f.recs, c)
 	return nil
 }
 
-func (l *statsLog) Close() error { return nil }
+func (f *fakeCalls) List(context.Context, drepo.ModelCallQuery) ([]valueobject.ModelCall, error) {
+	return nil, nil
+}
 
-func (l *statsLog) last(t *testing.T, kind string) map[string]any {
+func (f *fakeCalls) Usage(context.Context, drepo.UsageQuery) (valueobject.UsageReport, error) {
+	return valueobject.UsageReport{}, nil
+}
+
+func (f *fakeCalls) Prune(context.Context, time.Time) (int64, error) { return 0, nil }
+
+func (f *fakeCalls) last(t *testing.T) valueobject.ModelCall {
 	t.Helper()
-	for _, v := range slices.Backward(l.recs) {
-		if v.kind == kind {
-			return v.entry
-		}
+	if len(f.recs) == 0 {
+		t.Fatal("no model call recorded")
 	}
-	t.Fatalf("no %s record logged", kind)
-	return nil
+	return f.recs[len(f.recs)-1]
 }
 
-// A settled unary attempt emits provider.stats — contents entries count
-// the wire turns (the system prompt rides systemInstruction, not a
-// content), and usage normalizes off usageMetadata.
-func TestProviderStatsUnary(t *testing.T) {
-	log := &statsLog{}
-	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+// A settled unary attempt records its row — contents entries count the
+// wire turns (the system prompt rides systemInstruction, not a content),
+// and usage normalizes off usageMetadata.
+func TestRecordUnary(t *testing.T) {
+	calls := &fakeCalls{}
+	_, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"candidates": []any{map[string]any{
 				"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": "hi"}}},
@@ -1115,7 +1103,7 @@ func TestProviderStatsUnary(t *testing.T) {
 			},
 		})
 	})
-	svc.log = log
+	svc := New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
 
 	conv := newConv(t)
 	conv.SetSystemPrompt("be brief")
@@ -1128,21 +1116,24 @@ func TestProviderStatsUnary(t *testing.T) {
 	if err := svc.Send(t.Context(), conv, prov, model, nil); err != nil {
 		t.Fatal(err)
 	}
-	rec := log.last(t, "provider.stats")
-	if rec["model"] != "gemini-x" || rec["stream"] != false || rec["status"] != "ok" || rec["status_code"] != float64(200) {
-		t.Fatalf("identity fields: %v", rec)
+	rec := calls.last(t)
+	if rec.Model != "gemini-x" || rec.Stream || rec.Failed || rec.StatusCode != 200 {
+		t.Fatalf("identity fields: %+v", rec)
 	}
-	if rec["finish_reason"] != "stop" {
-		t.Fatalf("finish_reason: %v", rec)
+	if rec.Runtime != enum.RuntimeHarness || rec.RuntimeID != "test" || rec.ConversationID != "c1" {
+		t.Fatalf("attribution: %+v", rec)
 	}
-	if rec["messages"] != float64(1) || rec["tools"] != float64(1) {
-		t.Fatalf("request shape: %v", rec)
+	if rec.FinishReason != "stop" {
+		t.Fatalf("finish_reason: %+v", rec)
 	}
-	if rec["input"] != float64(100) || rec["cache_read"] != float64(900) || rec["output"] != float64(50) {
-		t.Fatalf("usage delta: %v", rec)
+	if rec.Messages != 1 || rec.Tools != 1 {
+		t.Fatalf("request shape: %+v", rec)
 	}
-	if rec["ttft_ms"] != float64(0) {
-		t.Fatalf("unary ttft_ms must be 0: %v", rec)
+	if rec.Input != 100 || rec.CacheRead != 900 || rec.Output != 50 {
+		t.Fatalf("usage delta: %+v", rec)
+	}
+	if rec.TTFTMS != 0 {
+		t.Fatalf("unary ttft_ms must be 0: %+v", rec)
 	}
 }
 

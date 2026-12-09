@@ -283,7 +283,11 @@ func (c *Channel) handle(ctx context.Context, m *tgMessage) {
 	// Contacts decide who may talk to the bot; ask before any media is
 	// downloaded for a sender who may be turned away.
 	senders := []valueobject.ContactIdentity{{Channel: name, ExternalID: senderID}}
-	if !handler.Admit(ctx, dservice.AdmitQuery{Channel: name, Sender: senders, ChatID: chatID, Group: group, SenderName: sender}) {
+	admitChatName := ""
+	if group {
+		admitChatName = strings.TrimSpace(m.Chat.Title)
+	}
+	if !handler.Admit(ctx, dservice.AdmitQuery{Channel: name, Sender: senders, ChatID: chatID, ChatName: admitChatName, Group: group, SenderName: sender}) {
 		return
 	}
 	if me != nil && me.Username != "" {

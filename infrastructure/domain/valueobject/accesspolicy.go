@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
@@ -79,6 +80,9 @@ type AccessRules struct {
 	Runtimes    []enum.Runtime    `json:"runtimes"`
 	MemoryScope AccessMemoryScope `json:"memoryScope"`
 	TurnsPerDay int               `json:"turnsPerDay"`
+	// Guard is the policy's guard block (ADR-0015 §4). It never widens or
+	// narrows the grants above; Unrestricted and AllowsHostExec ignore it.
+	Guard GuardRules `json:"guard"`
 }
 
 // AccessOverride is a contact's per-field deviation from its policy: a nil
@@ -91,6 +95,8 @@ type AccessOverride struct {
 	Runtimes    *[]enum.Runtime    `json:"runtimes,omitempty"`
 	MemoryScope *AccessMemoryScope `json:"memoryScope,omitempty"`
 	TurnsPerDay *int               `json:"turnsPerDay,omitempty"`
+	// Guard, when present, replaces the policy's whole guard block.
+	Guard *GuardRules `json:"guard,omitempty"`
 }
 
 // Clone copies the rules so a snapshot never aliases its source.
@@ -100,6 +106,7 @@ func (r AccessRules) Clone() AccessRules {
 	r.Folders = slices.Clone(r.Folders)
 	r.Projects = slices.Clone(r.Projects)
 	r.Runtimes = slices.Clone(r.Runtimes)
+	r.Guard = r.Guard.Clone()
 	return r
 }
 
@@ -134,6 +141,10 @@ func (o AccessOverride) Clone() AccessOverride {
 		v := *o.TurnsPerDay
 		out.TurnsPerDay = &v
 	}
+	if o.Guard != nil {
+		v := o.Guard.Clone()
+		out.Guard = &v
+	}
 	return out
 }
 
@@ -161,6 +172,9 @@ func (o AccessOverride) Apply(r AccessRules) AccessRules {
 	}
 	if o.TurnsPerDay != nil {
 		r.TurnsPerDay = *o.TurnsPerDay
+	}
+	if o.Guard != nil {
+		r.Guard = o.Guard.Clone()
 	}
 	return r
 }
@@ -235,7 +249,10 @@ func accessContains(allowed []string, value string) bool {
 // Intersect narrows two grant sets to what both allow: list grants keep
 // only shared entries with "*" absorbing the other side, owner memory
 // scope survives only when both hold it, and the daily limit is the
-// smaller positive one (0 is unbounded).
+// smaller positive one (0 is unbounded). The guard block narrows the
+// other way: a checkpoint either side guards stays guarded, sensitive
+// servers union, and the prompt is the receiver's — the sender's contact
+// rules speak to the guard, the ceiling only adds checkpoints.
 func (r AccessRules) Intersect(c AccessRules) AccessRules {
 	limit := r.TurnsPerDay
 	if limit == 0 || (c.TurnsPerDay > 0 && c.TurnsPerDay < limit) {
@@ -245,6 +262,12 @@ func (r AccessRules) Intersect(c AccessRules) AccessRules {
 	if r.MemoryScope == MemoryScopeOwner && c.MemoryScope == MemoryScopeOwner {
 		scope = MemoryScopeOwner
 	}
+	sensitive := slices.Clone(r.Guard.SensitiveMCP)
+	for _, name := range c.Guard.SensitiveMCP {
+		if !slices.Contains(sensitive, name) {
+			sensitive = append(sensitive, name)
+		}
+	}
 	return AccessRules{
 		Tools:       intersectAccess(r.Tools, c.Tools),
 		MCPServers:  intersectNamedAccess(r.MCPServers, c.MCPServers),
@@ -253,6 +276,15 @@ func (r AccessRules) Intersect(c AccessRules) AccessRules {
 		Runtimes:    intersectAccess(r.Runtimes, c.Runtimes),
 		MemoryScope: scope,
 		TurnsPerDay: limit,
+		Guard: GuardRules{
+			GuardCheckpoints: GuardCheckpoints{
+				Input: r.Guard.Input || c.Guard.Input,
+				Tool:  r.Guard.Tool || c.Guard.Tool,
+				Reply: r.Guard.Reply || c.Guard.Reply,
+			},
+			Prompt:       r.Guard.Prompt,
+			SensitiveMCP: sensitive,
+		},
 	}
 }
 
@@ -279,8 +311,9 @@ func intersectNamedAccess(left, right []string) []string {
 // Validate checks a rule set against the policy id it belongs to: unknown
 // tool categories and runtimes, a negative daily limit, blank or
 // whitespace-padded names, folders that are neither "*" nor a clean
-// absolute path, and a memory scope outside "", "none", or "owner" all
-// fail. Owner memory scope belongs to the owner policy alone.
+// absolute path, a guard prompt over its bound, and a memory scope
+// outside "", "none", or "owner" all fail. Owner memory scope belongs to
+// the owner policy alone.
 func (r AccessRules) Validate(id PolicyID) error {
 	for _, t := range r.Tools {
 		switch t {
@@ -324,6 +357,14 @@ func (r AccessRules) Validate(id PolicyID) error {
 	}
 	if r.MemoryScope == MemoryScopeOwner && id != ContactPolicyOwner {
 		return errors.New("owner memory scope requires the owner policy")
+	}
+	if utf8.RuneCountInString(r.Guard.Prompt) > GuardPromptRunes {
+		return errors.New("guard prompt is at most 4000 characters")
+	}
+	for _, name := range r.Guard.SensitiveMCP {
+		if name == "" || name != strings.TrimSpace(name) {
+			return errors.New("sensitive mcp server names must be non-empty and free of surrounding whitespace")
+		}
 	}
 	return nil
 }

@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -16,16 +16,13 @@ import (
 
 // Attempt accumulates the per-request metrics one provider call leaves
 // behind: Send constructs it just before the POST (the clock starts there),
-// the stream reader calls MarkFirst on the first payload event, and LogStats
-// writes the provider.stats record when the attempt settles — success or
-// failure. Only request metadata and counters ride here — never bodies,
-// headers, or message content — so the record survives log redaction
-// intact. Token counters are named input/cache_read/cache_write/output
-// rather than *_tokens: the log redactor masks every key containing
-// "token".
+// the stream reader calls MarkFirst on the first payload event, and Record
+// writes the call's telemetry row (model_calls, migration 0034) when the
+// attempt settles — success or failure. Only request metadata and counters
+// ride here — never bodies, headers, or message content.
 type Attempt struct {
 	provider        string
-	model           string
+	model           entity.Model
 	stream          bool
 	requestBytes    int
 	messages        int
@@ -44,8 +41,9 @@ type Attempt struct {
 // (Gemini wraps every declaration in one tools entry, so it is counted
 // separately from the wire list), and toolSchemas that wire list — its
 // marshaled size is measured here so adapters stay free of byte
-// accounting.
-func NewAttempt(conv *aggregate.Conversation, prov *aggregate.Provider, model string, stream bool, requestBytes, messages, toolCount int, toolSchemas any) *Attempt {
+// accounting. The model itself (not just its id) rides along so Record
+// can price the attempt from the model's rate card.
+func NewAttempt(conv *aggregate.Conversation, prov *aggregate.Provider, model entity.Model, stream bool, requestBytes, messages, toolCount int, toolSchemas any) *Attempt {
 	a := &Attempt{
 		provider:     prov.ID(),
 		model:        model,
@@ -76,45 +74,63 @@ func (a *Attempt) MarkFirst() {
 	a.first = time.Now()
 }
 
-// LogStats emits the provider.stats record for a settled attempt. err is
-// the Send result: nil reports the committed reply's verdict and counters;
-// non-nil reports status/error_kind instead — a failed attempt can still
-// carry partial usage when a canceled stream committed a partial reply.
-// Diagnostics never break a send, so a nil logger or receiver is a no-op.
-// A panic unwinding through the caller's defer arrives as a nil err and
-// records "ok" — the crash itself is the louder signal there; the record
-// only claims a verdict for attempts that returned.
-func (a *Attempt) LogStats(ctx context.Context, log drepo.Logger, conv *aggregate.Conversation, err error) {
-	if a == nil || log == nil {
+// Record writes the attempt's telemetry row. err is the Send result: nil
+// reports the committed reply's verdict and counters; non-nil reports
+// status/error_kind instead — a failed attempt can still carry partial
+// usage when a canceled stream committed a partial reply. Token counters
+// are the attempt's deltas off the conversation's accumulated usage, so
+// earlier turns never leak into this call's row. Cost is priced from the
+// model's rate card over those deltas; a model with all four rates zero
+// records a nil cost (unknown, not free). Diagnostics never break a send:
+// a nil store, conversation, or receiver is a no-op, a Record error is
+// swallowed, and the insert rides WithoutCancel so a canceled turn still
+// records. A panic unwinding through the caller's defer arrives as a nil
+// err and records "ok" — the crash itself is the louder signal there; the
+// row only claims a verdict for attempts that returned.
+func (a *Attempt) Record(ctx context.Context, calls drepo.ModelCalls, conv *aggregate.Conversation, err error) {
+	if a == nil || calls == nil || conv == nil {
 		return
 	}
 	after := conv.Usage()
-	rec := map[string]any{
-		"provider":          a.provider,
-		"model":             a.model,
-		"stream":            a.stream,
-		"duration_ms":       a.elapsed().Milliseconds(),
-		"ttft_ms":           a.ttft().Milliseconds(),
-		"request_bytes":     a.requestBytes,
-		"messages":          a.messages,
-		"tools":             a.tools,
-		"tool_schema_bytes": a.toolSchemaBytes,
-		"input":             after.InputTokens() - a.before.InputTokens(),
-		"cache_read":        after.CacheReadTokens() - a.before.CacheReadTokens(),
-		"cache_write":       after.CacheWriteTokens() - a.before.CacheWriteTokens(),
-		"output":            after.OutputTokens() - a.before.OutputTokens(),
-		"finish_reason":     a.finishReason(conv),
-		"status":            "ok",
-		"status_code":       http.StatusOK,
+	input := after.InputTokens() - a.before.InputTokens()
+	cacheRead := after.CacheReadTokens() - a.before.CacheReadTokens()
+	cacheWrite := after.CacheWriteTokens() - a.before.CacheWriteTokens()
+	output := after.OutputTokens() - a.before.OutputTokens()
+	call := valueobject.ModelCall{
+		At:              a.start,
+		ConversationID:  conv.ID(),
+		Runtime:         enum.RuntimeHarness,
+		RuntimeID:       a.provider,
+		Model:           a.model.ID(),
+		Purpose:         valueobject.CallPurposeOf(ctx),
+		Stream:          a.stream,
+		StatusCode:      http.StatusOK,
+		FinishReason:    a.finishReason(conv),
+		Input:           input,
+		CacheRead:       cacheRead,
+		CacheWrite:      cacheWrite,
+		Output:          output,
+		DurationMS:      a.elapsed().Milliseconds(),
+		TTFTMS:          a.ttft().Milliseconds(),
+		RequestBytes:    a.requestBytes,
+		Messages:        a.messages,
+		Tools:           a.tools,
+		ToolSchemaBytes: a.toolSchemaBytes,
+	}
+	if pricing := a.model.Pricing(); pricing.InputPerM() != 0 || pricing.OutputPerM() != 0 || pricing.CacheReadPerM() != 0 || pricing.CacheWritePerM() != 0 {
+		if usage, uerr := valueobject.NewUsage(input, cacheRead, cacheWrite, output); uerr == nil {
+			cost := pricing.Cost(usage)
+			call.CostUSD = &cost
+		}
 	}
 	if err != nil {
 		appErr := apperror.As(err)
-		rec["status"] = "error"
-		rec["status_code"] = appErr.StatusCode()
-		rec["error_kind"] = errorKind(appErr.StatusCode())
-		rec["error"] = appErr.Error()
+		call.Failed = true
+		call.StatusCode = appErr.StatusCode()
+		call.ErrorKind = apperror.StatusKind(appErr.StatusCode())
+		call.Error = valueobject.CutErrorMessage(appErr.Error())
 	}
-	_ = log.Append(ctx, "provider.stats", rec)
+	_ = calls.Record(context.WithoutCancel(ctx), call)
 }
 
 // elapsed is the attempt wall time; a zero start means the window never
@@ -137,8 +153,8 @@ func (a *Attempt) ttft() time.Duration {
 
 // finishReason reads the verdict off the message this attempt appended —
 // identified by history growth, not by position, so a failed send that
-// appended nothing cannot leak an older turn's finish into its record.
-// A partial (canceled) commit carries no verdict and reports "".
+// appended nothing cannot leak an older turn's finish into its row. A
+// partial (canceled) commit carries no verdict and reports "".
 func (a *Attempt) finishReason(conv *aggregate.Conversation) string {
 	msgs := conv.Messages()
 	if len(msgs) <= a.msgBefore {
@@ -148,15 +164,4 @@ func (a *Attempt) finishReason(conv *aggregate.Conversation) string {
 		return last.FinishReason().String()
 	}
 	return ""
-}
-
-// errorKind normalizes an HTTP-style status into a stable grep token —
-// "bad_gateway", "too_many_requests", "request_timeout". The full public
-// message stays in "error"; this is only the bucket.
-func errorKind(code int) string {
-	text := http.StatusText(code)
-	if text == "" {
-		return "error"
-	}
-	return strings.ToLower(strings.NewReplacer(" ", "_", "-", "_").Replace(text))
 }

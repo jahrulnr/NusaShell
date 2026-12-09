@@ -54,9 +54,21 @@ func insertIDs(ctx context.Context, tx *sql.Tx, c *aggregate.Contact) error {
 	return nil
 }
 
+func modelJSON(m valueobject.ServingModel) (string, error) {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
 // Create implements the repository port.
 func (r *Repository) Create(ctx context.Context, c *aggregate.Contact) error {
 	override, err := json.Marshal(c.AccessOverride())
+	if err != nil {
+		return err
+	}
+	model, err := modelJSON(c.Model())
 	if err != nil {
 		return err
 	}
@@ -65,8 +77,8 @@ func (r *Repository) Create(ctx context.Context, c *aggregate.Contact) error {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO contacts(id,name,notes,policy,access_override,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`,
-		c.ID(), c.Name(), c.Notes(), c.Policy().String(), string(override), unix(c.CreatedAt()), unix(c.UpdatedAt()))
+	_, err = tx.ExecContext(ctx, `INSERT INTO contacts(id,name,notes,brief,model,policy,access_override,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+		c.ID(), c.Name(), c.Notes(), c.Brief(), model, c.Policy().String(), string(override), unix(c.CreatedAt()), unix(c.UpdatedAt()))
 	if err != nil {
 		return constraint(err)
 	}
@@ -82,8 +94,12 @@ func saveTx(ctx context.Context, tx *sql.Tx, c *aggregate.Contact) error {
 	if err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE contacts SET name=?,notes=?,policy=?,access_override=?,updated_at=? WHERE id=?`,
-		c.Name(), c.Notes(), c.Policy().String(), string(override), unix(c.UpdatedAt()), c.ID())
+	model, err := modelJSON(c.Model())
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE contacts SET name=?,notes=?,brief=?,model=?,policy=?,access_override=?,updated_at=? WHERE id=?`,
+		c.Name(), c.Notes(), c.Brief(), model, c.Policy().String(), string(override), unix(c.UpdatedAt()), c.ID())
 	if err != nil {
 		return constraint(err)
 	}
@@ -110,9 +126,9 @@ func (r *Repository) Save(ctx context.Context, c *aggregate.Contact) error {
 }
 
 func scanContact(row interface{ Scan(...any) error }, ids []valueobject.ContactIdentity) (*aggregate.Contact, error) {
-	var id, name, notes, policy, overrideJSON string
+	var id, name, notes, brief, policy, overrideJSON, modelText string
 	var ca, ua int64
-	if err := row.Scan(&id, &name, &notes, &policy, &overrideJSON, &ca, &ua); err != nil {
+	if err := row.Scan(&id, &name, &notes, &brief, &modelText, &policy, &overrideJSON, &ca, &ua); err != nil {
 		return nil, err
 	}
 	p, _ := valueobject.ParseContactPolicy(policy)
@@ -120,8 +136,14 @@ func scanContact(row interface{ Scan(...any) error }, ids []valueobject.ContactI
 	if err := json.Unmarshal([]byte(overrideJSON), &override); err != nil {
 		return nil, err
 	}
-	return aggregate.HydrateContact(id, name, notes, p, override, ids, at(ca), at(ua))
+	var model valueobject.ServingModel
+	if err := json.Unmarshal([]byte(modelText), &model); err != nil {
+		return nil, err
+	}
+	return aggregate.HydrateContact(id, name, notes, brief, model, p, override, ids, at(ca), at(ua))
 }
+
+const contactColumns = `id,name,notes,brief,model,policy,access_override,created_at,updated_at`
 
 func (r *Repository) identities(ctx context.Context, contactID string) ([]valueobject.ContactIdentity, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT channel,external_id FROM contact_identities WHERE contact_id=? ORDER BY channel,external_id`, contactID)
@@ -153,7 +175,7 @@ func (r *Repository) load(ctx context.Context, where, arg string) (*aggregate.Co
 	if err != nil {
 		return nil, err
 	}
-	return scanContact(r.db.QueryRowContext(ctx, `SELECT id,name,notes,policy,access_override,created_at,updated_at FROM contacts WHERE id=?`, id), ids)
+	return scanContact(r.db.QueryRowContext(ctx, `SELECT `+contactColumns+` FROM contacts WHERE id=?`, id), ids)
 }
 
 // Get implements the repository port.
@@ -246,10 +268,12 @@ func (r *Repository) Merge(ctx context.Context, into *aggregate.Contact, fromID 
 	return tx.Commit()
 }
 
+const groupColumns = `channel,chat_id,name,brief,model,guard,ceiling,member_default,created_at`
+
 func scanGroup(row interface{ Scan(...any) error }) (*aggregate.ContactGroup, error) {
-	var ch, chat, name, ceiling, def string
+	var ch, chat, name, brief, modelText, guardText, ceiling, def string
 	var ca int64
-	if err := row.Scan(&ch, &chat, &name, &ceiling, &def, &ca); err != nil {
+	if err := row.Scan(&ch, &chat, &name, &brief, &modelText, &guardText, &ceiling, &def, &ca); err != nil {
 		return nil, err
 	}
 	p, ok := valueobject.ParseContactPolicy(ceiling)
@@ -257,12 +281,33 @@ func scanGroup(row interface{ Scan(...any) error }) (*aggregate.ContactGroup, er
 		return nil, errors.New("unknown contact group ceiling")
 	}
 	r, _ := enum.ParseUnknownSenderRule(def)
-	return aggregate.NewContactGroup(ch, chat, name, p, r, at(ca))
+	var model valueobject.ServingModel
+	if err := json.Unmarshal([]byte(modelText), &model); err != nil {
+		return nil, err
+	}
+	g, err := aggregate.NewContactGroup(ch, chat, name, p, r, at(ca))
+	if err != nil {
+		return nil, err
+	}
+	if err := g.SetBrief(brief); err != nil {
+		return nil, err
+	}
+	if err := g.SetModel(model); err != nil {
+		return nil, err
+	}
+	guard := valueobject.AllGuardCheckpoints
+	if strings.TrimSpace(guardText) != "" {
+		if err := json.Unmarshal([]byte(guardText), &guard); err != nil {
+			return nil, err
+		}
+	}
+	g.SetGuard(guard)
+	return g, nil
 }
 
 // Group implements the repository port.
 func (r *Repository) Group(ctx context.Context, channel, chatID string) (*aggregate.ContactGroup, error) {
-	g, err := scanGroup(r.db.QueryRowContext(ctx, `SELECT channel,chat_id,name,ceiling,member_default,created_at FROM contact_groups WHERE channel=? AND chat_id=?`, channel, chatID))
+	g, err := scanGroup(r.db.QueryRowContext(ctx, `SELECT `+groupColumns+` FROM contact_groups WHERE channel=? AND chat_id=?`, channel, chatID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, apperror.NewNotFoundError("contact group "+channel+":"+chatID, err)
 	}
@@ -271,7 +316,7 @@ func (r *Repository) Group(ctx context.Context, channel, chatID string) (*aggreg
 
 // Groups implements the repository port.
 func (r *Repository) Groups(ctx context.Context) ([]*aggregate.ContactGroup, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT channel,chat_id,name,ceiling,member_default,created_at FROM contact_groups ORDER BY channel,chat_id`)
+	rows, err := r.db.QueryContext(ctx, `SELECT `+groupColumns+` FROM contact_groups ORDER BY channel,chat_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -289,9 +334,25 @@ func (r *Repository) Groups(ctx context.Context) ([]*aggregate.ContactGroup, err
 
 // SaveGroup implements the repository port.
 func (r *Repository) SaveGroup(ctx context.Context, g *aggregate.ContactGroup) error {
-	_, err := r.db.ExecContext(ctx, `INSERT INTO contact_groups(channel,chat_id,name,ceiling,member_default,created_at) VALUES(?,?,?,?,?,?)
-		ON CONFLICT(channel,chat_id) DO UPDATE SET name=excluded.name,ceiling=excluded.ceiling,member_default=excluded.member_default`,
-		g.Channel(), g.ChatID(), g.Name(), string(g.Ceiling()), string(g.MemberDefault()), unix(g.CreatedAt()))
+	model, err := modelJSON(g.Model())
+	if err != nil {
+		return err
+	}
+	guardRaw, err := json.Marshal(g.Guard())
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, `INSERT INTO contact_groups(channel,chat_id,name,brief,model,guard,ceiling,member_default,created_at) VALUES(?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(channel,chat_id) DO UPDATE SET name=excluded.name,brief=excluded.brief,model=excluded.model,guard=excluded.guard,ceiling=excluded.ceiling,member_default=excluded.member_default`,
+		g.Channel(), g.ChatID(), g.Name(), g.Brief(), model, string(guardRaw), string(g.Ceiling()), string(g.MemberDefault()), unix(g.CreatedAt()))
+	return err
+}
+
+// RenameGroup implements the repository port: only the name column
+// moves, so a concurrent ceiling edit by the owner is never reverted by
+// a name learned on the inbound path.
+func (r *Repository) RenameGroup(ctx context.Context, channel, chatID, name string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE contact_groups SET name=? WHERE channel=? AND chat_id=?`, name, channel, chatID)
 	return err
 }
 
@@ -332,10 +393,11 @@ func (r *Repository) RecordRequest(ctx context.Context, q valueobject.ContactReq
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO contact_requests(channel,external_id,chat_id,name,is_group,first_at,last_at,count) VALUES(?,?,?,?,?,?,?,1)
+	_, err = tx.ExecContext(ctx, `INSERT INTO contact_requests(channel,external_id,chat_id,name,chat_name,is_group,first_at,last_at,count) VALUES(?,?,?,?,?,?,?,?,1)
 		ON CONFLICT(channel,external_id,chat_id) DO UPDATE SET count=count+1,last_at=excluded.last_at,
-		name=CASE WHEN excluded.name <> '' THEN excluded.name ELSE contact_requests.name END`,
-		q.Channel, q.ExternalID, q.ChatID, q.Name, q.Group, unix(q.FirstAt), unix(q.LastAt))
+		name=CASE WHEN excluded.name <> '' THEN excluded.name ELSE contact_requests.name END,
+		chat_name=CASE WHEN excluded.chat_name <> '' THEN excluded.chat_name ELSE contact_requests.chat_name END`,
+		q.Channel, q.ExternalID, q.ChatID, q.Name, q.ChatName, q.Group, unix(q.FirstAt), unix(q.LastAt))
 	if err != nil {
 		return err
 	}
@@ -347,7 +409,7 @@ func (r *Repository) RecordRequest(ctx context.Context, q valueobject.ContactReq
 
 // Requests implements the repository port.
 func (r *Repository) Requests(ctx context.Context) ([]valueobject.ContactRequest, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT channel,external_id,chat_id,name,is_group,first_at,last_at,count FROM contact_requests ORDER BY last_at DESC`)
+	rows, err := r.db.QueryContext(ctx, `SELECT channel,external_id,chat_id,name,chat_name,is_group,first_at,last_at,count FROM contact_requests ORDER BY last_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -356,7 +418,7 @@ func (r *Repository) Requests(ctx context.Context) ([]valueobject.ContactRequest
 	for rows.Next() {
 		var q valueobject.ContactRequest
 		var fa, la int64
-		if err := rows.Scan(&q.Channel, &q.ExternalID, &q.ChatID, &q.Name, &q.Group, &fa, &la, &q.Count); err != nil {
+		if err := rows.Scan(&q.Channel, &q.ExternalID, &q.ChatID, &q.Name, &q.ChatName, &q.Group, &fa, &la, &q.Count); err != nil {
 			return nil, err
 		}
 		q.FirstAt, q.LastAt = at(fa), at(la)

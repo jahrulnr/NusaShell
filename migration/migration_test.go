@@ -1,0 +1,263 @@
+package migration_test
+
+import (
+	"context"
+	"io/fs"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
+	"github.com/jahrulnr/nusashell/migration"
+)
+
+// fsUpTo rebuilds the migration set without the files numbered above
+// limit, so a database can be opened exactly at that schema version.
+func fsUpTo(t *testing.T, limit int) fstest.MapFS {
+	t.Helper()
+	out := fstest.MapFS{}
+	entries, err := fs.ReadDir(migration.Files, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
+			continue
+		}
+		num, _, _ := strings.Cut(e.Name(), "_")
+		v := 0
+		for _, ch := range num {
+			v = v*10 + int(ch-'0')
+		}
+		if v > limit {
+			continue
+		}
+		body, err := fs.ReadFile(migration.Files, e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[e.Name()] = &fstest.MapFile{Data: body}
+	}
+	return out
+}
+
+func columnNames(t *testing.T, migrations fs.FS, path, table string) []string {
+	t.Helper()
+	db, err := store.Open(context.Background(), path, migrations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var cols []string
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			t.Fatal(err)
+		}
+		cols = append(cols, name)
+	}
+	return cols
+}
+
+// Migration 0031 applies cleanly on a database already at 0030 (the
+// owner's live database, which applied 0028–0030 before this change
+// existed): the brief and model columns land on both contact tables
+// with their defaults.
+func TestMigration0031AppliesOn0030(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(context.Background(), path, fsUpTo(t, 30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(context.Background(), `INSERT INTO contacts(id,name,notes,policy,created_at,updated_at) VALUES('c1','Ana','','trusted',1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for table, _ := range map[string]bool{"contacts": true, "contact_groups": true} {
+		found := false
+		for _, col := range columnNames(t, fsUpTo(t, 31), path, table) {
+			if col == "brief" || col == "model" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s lacks brief/model after upgrade", table)
+		}
+		// Reopen once per table check; the second open must stay a no-op.
+	}
+	// The pre-existing row reads back with the defaults.
+	db2, err := store.Open(context.Background(), path, fsUpTo(t, 31))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var brief, model string
+	if err := db2.QueryRowContext(context.Background(), `SELECT brief, model FROM contacts WHERE id='c1'`).Scan(&brief, &model); err != nil {
+		t.Fatal(err)
+	}
+	if brief != "" || model != "{}" {
+		t.Fatalf("defaults: brief %q model %q", brief, model)
+	}
+	var version int
+	if err := db2.QueryRowContext(context.Background(), `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 31 {
+		t.Fatalf("user_version = %d, want 31", version)
+	}
+}
+
+// Migration 0032 applies on a database at 0031: a stored custom policy
+// without a guard block gains all checkpoints on, a policy that already
+// has one keeps it, groups gain the default guard column, and the audit
+// table lands.
+func TestMigration0032AppliesOn0031(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(context.Background(), path, fsUpTo(t, 31))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, stmt := range []string{
+		`INSERT INTO access_policies(id,rules) VALUES('noguard','{"tools":[],"runtimes":["harness"]}')`,
+		`INSERT INTO access_policies(id,rules) VALUES('hasguard','{"guard":{"input":true,"prompt":"keep me"}}')`,
+		`INSERT INTO contact_groups(channel,chat_id,name,ceiling,member_default,created_at) VALUES('telegram','-1','Team','trusted','refuse',1)`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, fsUpTo(t, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var guard string
+	if err := db2.QueryRowContext(ctx, `SELECT json_extract(rules,'$.guard') FROM access_policies WHERE id='noguard'`).Scan(&guard); err != nil {
+		t.Fatal(err)
+	}
+	if guard != `{"input":true,"tool":true,"reply":true}` {
+		t.Fatalf("backfilled guard = %s", guard)
+	}
+	if err := db2.QueryRowContext(ctx, `SELECT json_extract(rules,'$.guard.prompt') FROM access_policies WHERE id='hasguard'`).Scan(&guard); err != nil {
+		t.Fatal(err)
+	}
+	if guard != "keep me" {
+		t.Fatalf("existing guard overwritten: %q", guard)
+	}
+	if err := db2.QueryRowContext(ctx, `SELECT guard FROM contact_groups WHERE channel='telegram' AND chat_id='-1'`).Scan(&guard); err != nil {
+		t.Fatal(err)
+	}
+	if guard != `{"input":true,"tool":true,"reply":true}` {
+		t.Fatalf("group guard = %s", guard)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 32 {
+		t.Fatalf("user_version = %d, want 32", version)
+	}
+}
+
+// Migration 0033 applies on a database at 0032: contact_requests gains
+// chat_name (default ”), at version 33.
+func TestMigration0033AppliesOn0032(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(context.Background(), path, fsUpTo(t, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT INTO contact_requests(channel,external_id,chat_id,name,is_group,first_at,last_at,count) VALUES('telegram','9','-1','Ana',1,1,1,2)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, fsUpTo(t, 33))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var chatName string
+	if err := db2.QueryRowContext(ctx, `SELECT chat_name FROM contact_requests WHERE external_id='9'`).Scan(&chatName); err != nil {
+		t.Fatal(err)
+	}
+	if chatName != "" {
+		t.Fatalf("default chat_name = %q", chatName)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 33 {
+		t.Fatalf("user_version = %d, want 33", version)
+	}
+}
+
+// Migration 0034 applies on a database at 0033: the model_calls ledger
+// lands with its columns and indexes, at version 34, and a second open
+// is a no-op.
+func TestMigration0034AppliesOn0033(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(context.Background(), path, fsUpTo(t, 33))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(context.Background(), path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	want := []string{
+		"id", "at_ms", "conversation_id", "runtime", "runtime_id", "model", "purpose",
+		"stream", "failed", "status_code", "error_kind", "error", "finish_reason",
+		"input", "cache_read", "cache_write", "output", "cost_usd", "duration_ms",
+		"ttft_ms", "request_bytes", "messages", "tools", "tool_schema_bytes",
+	}
+	cols := columnNames(t, migration.Files, path, "model_calls")
+	if len(cols) != len(want) {
+		t.Fatalf("model_calls columns = %v, want %v", cols, want)
+	}
+	for i, w := range want {
+		if cols[i] != w {
+			t.Fatalf("column %d = %q, want %q (all: %v)", i, cols[i], w, cols)
+		}
+	}
+	var version int
+	if err := db2.QueryRowContext(context.Background(), `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 34 {
+		t.Fatalf("user_version = %d, want 34", version)
+	}
+	// The runtime/purpose vocabulary is enforced by the schema itself.
+	if _, err := db2.ExecContext(context.Background(), `INSERT INTO model_calls(at_ms,runtime,runtime_id,purpose) VALUES(1,'studio','x','turn')`); err == nil {
+		t.Fatal("runtime CHECK accepted 'studio'; studio calls are never recorded")
+	}
+	if _, err := db2.ExecContext(context.Background(), `INSERT INTO model_calls(at_ms,runtime,runtime_id,purpose) VALUES(1,'harness','x','bogus')`); err == nil {
+		t.Fatal("purpose CHECK accepted 'bogus'")
+	}
+}

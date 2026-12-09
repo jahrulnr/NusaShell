@@ -251,3 +251,134 @@ func TestContactAccessOverrideRoundTrip(t *testing.T) {
 		t.Fatal("stored override aliased a returned copy")
 	}
 }
+
+func TestBriefAndModelRoundTrip(t *testing.T) {
+	r, ctx := open(t)
+	c := contact(t, "Ana", "trusted", cid("whatsapp", "ana"))
+	if err := c.SetBrief("my manager; formal Indonesian", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetModel(valueobject.ServingModel{Provider: "or", Model: "auto"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Create(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Get(ctx, c.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Brief() != "my manager; formal Indonesian" || got.Model() != (valueobject.ServingModel{Provider: "or", Model: "auto"}) {
+		t.Fatalf("contact round trip: %q %+v", got.Brief(), got.Model())
+	}
+	// Save rewrites both columns; clearing returns the zero values.
+	if err := got.SetBrief("", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := got.SetModel(valueobject.ServingModel{Agent: "claude"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	again, err := r.Get(ctx, c.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Brief() != "" || again.Model().Agent != "claude" {
+		t.Fatalf("after save: %q %+v", again.Brief(), again.Model())
+	}
+
+	g, err := aggregate.NewContactGroup("whatsapp", "g@g.us", "Team", valueobject.ContactPolicyTrusted, enum.UnknownSenderGuest, time.Unix(10, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.SetBrief("concise English"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.SetModel(valueobject.ServingModel{Agent: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveGroup(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	gg, err := r.Group(ctx, "whatsapp", "g@g.us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gg.Brief() != "concise English" || gg.Model().Agent != "claude" {
+		t.Fatalf("group round trip: %q %+v", gg.Brief(), gg.Model())
+	}
+	// A second save (the upsert path) rewrites brief and model too.
+	if err := gg.SetBrief("new register"); err != nil {
+		t.Fatal(err)
+	}
+	if err := gg.SetModel(valueobject.ServingModel{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveGroup(ctx, gg); err != nil {
+		t.Fatal(err)
+	}
+	gs, err := r.Groups(ctx)
+	if err != nil || len(gs) != 1 || gs[0].Brief() != "new register" || !gs[0].Model().IsZero() {
+		t.Fatalf("group after upsert: %+v %v", gs, err)
+	}
+}
+
+func TestRenameGroupAndRequestChatName(t *testing.T) {
+	r, ctx := open(t)
+	g, err := aggregate.NewContactGroup("whatsapp", "g@g.us", "Old Name", valueobject.ContactPolicyGuest, enum.UnknownSenderGuest, time.Unix(10, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.SetBrief("keep this brief"); err != nil {
+		t.Fatal(err)
+	}
+	g.SetGuard(valueobject.GuardCheckpoints{Reply: true})
+	if err := r.SaveGroup(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RenameGroup(ctx, "whatsapp", "g@g.us", "New Name"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Group(ctx, "whatsapp", "g@g.us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name() != "New Name" || got.Ceiling() != valueobject.ContactPolicyGuest ||
+		got.MemberDefault() != enum.UnknownSenderGuest || got.Brief() != "keep this brief" ||
+		got.Guard() != (valueobject.GuardCheckpoints{Reply: true}) {
+		t.Fatalf("after rename: %+v", got)
+	}
+	// A missing group is not an error.
+	if err := r.RenameGroup(ctx, "whatsapp", "missing@g.us", "Nobody"); err != nil {
+		t.Fatalf("rename missing group: %v", err)
+	}
+
+	// chat_name upserts like name: a later empty value keeps the title.
+	now := time.Unix(1000, 0)
+	q := valueobject.ContactRequest{Channel: "whatsapp", ExternalID: "x", ChatID: "g@g.us", ChatName: "Family", Name: "X", Group: true, FirstAt: now, LastAt: now}
+	if err := r.RecordRequest(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	q.ChatName = ""
+	q.LastAt = now.Add(time.Minute)
+	if err := r.RecordRequest(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	reqs, err := r.Requests(ctx)
+	if err != nil || len(reqs) != 1 {
+		t.Fatalf("requests %v %v", reqs, err)
+	}
+	if reqs[0].ChatName != "Family" || reqs[0].Count != 2 {
+		t.Fatalf("request after empty upsert %+v", reqs[0])
+	}
+	q.ChatName = "Family Renamed"
+	if err := r.RecordRequest(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	reqs, _ = r.Requests(ctx)
+	if len(reqs) != 1 || reqs[0].ChatName != "Family Renamed" {
+		t.Fatalf("request after rename upsert %+v", reqs)
+	}
+}

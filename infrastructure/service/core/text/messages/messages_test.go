@@ -14,7 +14,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +22,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
@@ -1239,50 +1239,38 @@ func TestLargeImageIsSentAsTheJPEGItBecame(t *testing.T) {
 	}
 }
 
-// statsLog captures entries the way the JSONL sink writes them —
-// normalized through a marshal round-trip, so tests read the exact
-// record shape a log line would carry.
-type statsLog struct {
-	recs []statsRec
-}
+// fakeCalls captures the telemetry rows recorded through Options.Calls.
+type fakeCalls struct{ recs []valueobject.ModelCall }
 
-type statsRec struct {
-	kind  string
-	entry map[string]any
-}
-
-func (l *statsLog) Append(_ context.Context, kind string, entry any) error {
-	raw, err := json.Marshal(entry)
-	if err != nil {
-		return err
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return err
-	}
-	l.recs = append(l.recs, statsRec{kind, m})
+func (f *fakeCalls) Record(_ context.Context, c valueobject.ModelCall) error {
+	f.recs = append(f.recs, c)
 	return nil
 }
 
-func (l *statsLog) Close() error { return nil }
+func (f *fakeCalls) List(context.Context, drepo.ModelCallQuery) ([]valueobject.ModelCall, error) {
+	return nil, nil
+}
 
-func (l *statsLog) last(t *testing.T, kind string) map[string]any {
+func (f *fakeCalls) Usage(context.Context, drepo.UsageQuery) (valueobject.UsageReport, error) {
+	return valueobject.UsageReport{}, nil
+}
+
+func (f *fakeCalls) Prune(context.Context, time.Time) (int64, error) { return 0, nil }
+
+func (f *fakeCalls) last(t *testing.T) valueobject.ModelCall {
 	t.Helper()
-	for _, v := range slices.Backward(l.recs) {
-		if v.kind == kind {
-			return v.entry
-		}
+	if len(f.recs) == 0 {
+		t.Fatal("no model call recorded")
 	}
-	t.Fatalf("no %s record logged", kind)
-	return nil
+	return f.recs[len(f.recs)-1]
 }
 
-// A settled stream attempt emits provider.stats: TTFT marks the first
-// payload event, usage rides the last message_delta, and the verdict
-// comes off the committed message.
-func TestProviderStatsStream(t *testing.T) {
-	log := &statsLog{}
-	svc, prov, _ := newService(t, true, func(w http.ResponseWriter, r *http.Request) {
+// A settled stream attempt records its row: TTFT marks the first payload
+// event, usage rides the last message_delta, and the verdict comes off
+// the committed message.
+func TestRecordStream(t *testing.T) {
+	calls := &fakeCalls{}
+	_, prov, _ := newService(t, true, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.(http.Flusher).Flush() // headers now; the first event waits — TTFT must measure it
 		time.Sleep(30 * time.Millisecond)
@@ -1293,7 +1281,7 @@ func TestProviderStatsStream(t *testing.T) {
 			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":25,\"output_tokens\":15,\"cache_read_input_tokens\":7}}\n\n" +
 			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
 	})
-	svc.log = log
+	svc := New(coretext.Options{FileStore: repoworkspace.NewLocal(), Calls: calls})
 
 	conv := newConv(t)
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
@@ -1305,24 +1293,27 @@ func TestProviderStatsStream(t *testing.T) {
 	if err := svc.Send(context.Background(), conv, prov, model, nil); err != nil {
 		t.Fatal(err)
 	}
-	rec := log.last(t, "provider.stats")
-	if rec["model"] != "claude-x" || rec["stream"] != true || rec["status"] != "ok" {
-		t.Fatalf("identity fields: %v", rec)
+	rec := calls.last(t)
+	if rec.Model != "claude-x" || !rec.Stream || rec.Failed {
+		t.Fatalf("identity fields: %+v", rec)
 	}
-	if rec["finish_reason"] != "stop" || rec["status_code"] != float64(200) {
-		t.Fatalf("outcome fields: %v", rec)
+	if rec.Runtime != enum.RuntimeHarness || rec.RuntimeID != "test" || rec.ConversationID != "c1" {
+		t.Fatalf("attribution: %+v", rec)
 	}
-	if rec["messages"] != float64(1) || rec["tools"] != float64(1) {
-		t.Fatalf("request shape: %v", rec)
+	if rec.FinishReason != "stop" || rec.StatusCode != 200 {
+		t.Fatalf("outcome fields: %+v", rec)
 	}
-	if rec["input"] != float64(25) || rec["cache_read"] != float64(7) || rec["output"] != float64(15) {
-		t.Fatalf("usage delta: %v", rec)
+	if rec.Messages != 1 || rec.Tools != 1 {
+		t.Fatalf("request shape: %+v", rec)
 	}
-	if tf, _ := rec["ttft_ms"].(float64); tf < 20 {
-		t.Fatalf("ttft_ms must mark the delayed first event: %v", rec)
+	if rec.Input != 25 || rec.CacheRead != 7 || rec.Output != 15 {
+		t.Fatalf("usage delta: %+v", rec)
 	}
-	if d, _ := rec["duration_ms"].(float64); d < 20 {
-		t.Fatalf("duration_ms: %v", rec)
+	if rec.TTFTMS < 20 {
+		t.Fatalf("ttft_ms must mark the delayed first event: %+v", rec)
+	}
+	if rec.DurationMS < 20 {
+		t.Fatalf("duration_ms: %+v", rec)
 	}
 }
 

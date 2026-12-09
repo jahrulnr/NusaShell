@@ -20,17 +20,17 @@ $` + EnvAddr + `, else the configured port) and prints JSON.
 
   list                          every contact
   show ID                       one contact
-  add --name S --policy P [--notes S] [--id CHANNEL:ID]...
+  add --name S --policy P [--notes S] [--brief S] [--model M] [--id CHANNEL:ID]...
                                 a new contact; --id repeats (a WhatsApp JID
                                 such as whatsapp:6281234567890@s.whatsapp.net,
                                 or telegram:123456789)
-  set ID [--name S] [--policy P] [--notes S] [--id CHANNEL:ID]...
+  set ID [--name S] [--policy P] [--notes S] [--brief S] [--model M] [--id CHANNEL:ID]...
                                 change a contact; --id replaces its identities
   remove ID                     delete a contact (never the owner)
   merge INTO FROM               move FROM's identities into INTO, delete FROM
   suggestions                   contacts that may be one person (never merged)
   groups                        groups the assistant may answer in
-  group-set --channel C --chat ID [--name S] --ceiling P --member-default R
+  group-set --channel C --chat ID [--name S] [--brief S] [--model M] --ceiling P --member-default R
   group-remove --channel C --chat ID
   rule CHANNEL [refuse|ask|guest]   what a stranger's direct chat gets
   requests                      senders recently turned away
@@ -38,7 +38,35 @@ $` + EnvAddr + `, else the configured port) and prints JSON.
 
 Policies: owner, trusted, guest, blocked (a group ceiling: owner, trusted,
 guest). Rules and member defaults: refuse, ask (also tells you), guest.
+
+--brief is the owner's brief about the contact (or group): relation,
+language, register. It shapes tone only; it grants nothing. --model names
+what serves their chats: agent:ID or provider/model; an empty --model
+clears it back to the Chat channels model. A model applies to rooms
+opened after the change; /use switches an existing room.
 `
+
+// parseServingModel turns a --model value into its JSON shape: agent:ID,
+// provider/model, or empty for unset.
+func parseServingModel(spec string) (map[string]string, bool) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return map[string]string{}, true
+	}
+	if agent, ok := strings.CutPrefix(spec, "agent:"); ok {
+		agent = strings.TrimSpace(agent)
+		if agent == "" {
+			return nil, false
+		}
+		return map[string]string{"agent": agent}, true
+	}
+	provider, model, ok := strings.Cut(spec, "/")
+	provider, model = strings.TrimSpace(provider), strings.TrimSpace(model)
+	if !ok || provider == "" || model == "" {
+		return nil, false
+	}
+	return map[string]string{"provider": provider, "model": model}, true
+}
 
 // Contacts is the `nusashell contacts` handler.
 func Contacts(args []string, stdout, stderr io.Writer) int {
@@ -56,20 +84,24 @@ func Contacts(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() { fmt.Fprint(stderr, contactsUsage) }
 	addr := fs.String("addr", "", "the server's HOST:PORT")
 	var (
-		name, policy, notes, channel, chat, ceiling, memberDefault, externalID string
-		ids                                                                    repeated
+		name, policy, notes, brief, modelSpec, channel, chat, ceiling, memberDefault, externalID string
+		ids                                                                                      repeated
 	)
 	switch op {
 	case "add", "set":
 		fs.StringVar(&name, "name", "", "")
 		fs.StringVar(&policy, "policy", "", "")
 		fs.StringVar(&notes, "notes", "", "")
+		fs.StringVar(&brief, "brief", "", "")
+		fs.StringVar(&modelSpec, "model", "", "")
 		fs.Var(&ids, "id", "")
 	case "group-set", "group-remove":
 		fs.StringVar(&channel, "channel", "", "")
 		fs.StringVar(&chat, "chat", "", "")
 		if op == "group-set" {
 			fs.StringVar(&name, "name", "", "")
+			fs.StringVar(&brief, "brief", "", "")
+			fs.StringVar(&modelSpec, "model", "", "")
 			fs.StringVar(&ceiling, "ceiling", "", "")
 			fs.StringVar(&memberDefault, "member-default", "", "")
 		}
@@ -107,6 +139,11 @@ func Contacts(args []string, stdout, stderr io.Writer) int {
 	}
 	var method, path string
 	var body any
+	model, modelOK := parseServingModel(modelSpec)
+	if (op == "add" || op == "set" || op == "group-set") && !modelOK {
+		fmt.Fprintf(stderr, "%s: --model %q: expected agent:ID, provider/model, or empty to clear\n", CLIName, modelSpec)
+		return 2
+	}
 	q := url.Values{}
 	switch op {
 	case "list":
@@ -122,13 +159,16 @@ func Contacts(args []string, stdout, stderr io.Writer) int {
 			identities = []map[string]string{}
 		}
 		method, path = http.MethodPost, "/api/contacts"
-		body = map[string]any{"name": name, "policy": policy, "notes": notes, "identities": identities}
+		body = map[string]any{"name": name, "policy": policy, "notes": notes, "brief": brief, "model": model, "identities": identities}
 	case "set":
 		patch := map[string]any{}
-		for flagName, v := range map[string]string{"name": name, "policy": policy, "notes": notes} {
+		for flagName, v := range map[string]string{"name": name, "policy": policy, "notes": notes, "brief": brief} {
 			if given[flagName] {
 				patch[flagName] = v
 			}
+		}
+		if given["model"] {
+			patch["model"] = model
 		}
 		if given["id"] {
 			patch["identities"] = identities
@@ -153,7 +193,7 @@ func Contacts(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		method, path = http.MethodPut, "/api/contact-groups"
-		body = map[string]string{"channel": channel, "chatId": chat, "name": name, "ceiling": ceiling, "memberDefault": memberDefault}
+		body = map[string]any{"channel": channel, "chatId": chat, "name": name, "brief": brief, "model": model, "ceiling": ceiling, "memberDefault": memberDefault}
 	case "group-remove":
 		if channel == "" || chat == "" {
 			fmt.Fprintf(stderr, "%s: contacts group-remove needs --channel and --chat\n", CLIName)

@@ -1,0 +1,34 @@
+package enum
+
+// CallPurpose is why the harness made one model call: the owner's turn,
+// a compaction handoff, a generated title, a guard check, or any other
+// utility work. It rides the call's context (see
+// valueobject.WithCallPurpose) so adapters record it without knowing who
+// asked.
+type CallPurpose string
+
+const (
+	// CallPurposeTurn is one provider leg of a conversation turn.
+	CallPurposeTurn CallPurpose = "turn"
+	// CallPurposeCompact is a compaction handoff request.
+	CallPurposeCompact CallPurpose = "compact"
+	// CallPurposeTitle is the utility call that names a thread.
+	CallPurposeTitle CallPurpose = "title"
+	// CallPurposeGuard is the guard's one judging call (ADR-0015 §4).
+	CallPurposeGuard CallPurpose = "guard"
+	// CallPurposeUtility is everything else — the default when a call
+	// carries no purpose tag.
+	CallPurposeUtility CallPurpose = "utility"
+)
+
+// String returns the stored purpose value.
+func (p CallPurpose) String() string { return string(p) }
+
+// ParseCallPurpose validates a stored or input purpose.
+func ParseCallPurpose(v string) (CallPurpose, bool) {
+	switch p := CallPurpose(v); p {
+	case CallPurposeTurn, CallPurposeCompact, CallPurposeTitle, CallPurposeGuard, CallPurposeUtility:
+		return p, true
+	}
+	return "", false
+}

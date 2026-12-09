@@ -10,6 +10,7 @@ import { referencesForSend, referencesToDraft, liveReferences } from './referenc
 import { parseCommand, isNativeCommand, catalogRow, loadCommands } from './commands.js';
 import { loadView, startViews } from './views.js';
 import { boardChanged } from './board.js';
+import { TAB_IDS } from './telemetry.js';
 
 const HISTORY_PAGE = 60;
 const FRESH = 'new';
@@ -490,6 +491,7 @@ function applyRoute() {
       state.route = { view: 'home' };
     }
   } else if (a === 'settings') state.route = { view: 'settings', section: b || 'providers', arg: h.split('/')[2] };
+  else if (a === 'telemetry') state.route = { view: 'telemetry', tab: TAB_IDS.includes(b) ? b : 'overview' };
   else state.route = { view: 'home' };
   // Settings' back link returns to the thread (or home) it was opened from.
   if (state.route.view !== 'settings') state.returnTo = location.hash || '#/';

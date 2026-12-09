@@ -27,6 +27,8 @@ type ContactAccess interface {
 	Group(ctx context.Context, channel, chatID string) (*aggregate.ContactGroup, error)
 	Groups(ctx context.Context) ([]*aggregate.ContactGroup, error)
 	SaveGroup(ctx context.Context, g *aggregate.ContactGroup) error
+	// RenameGroup sets only a stored group's name; a missing group is not an error.
+	RenameGroup(ctx context.Context, channel, chatID, name string) error
 	DeleteGroup(ctx context.Context, channel, chatID string) error
 	// Policy answers a stored access policy; built-ins never reach storage.
 	Policy(ctx context.Context, id valueobject.PolicyID) (aggregate.AccessPolicy, error)

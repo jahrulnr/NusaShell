@@ -17,6 +17,14 @@ type ApprovalOptionDTO struct {
 	Choice string `json:"choice"`
 }
 
+// GuardEscalationDTO marks a request that is the guard asking the owner
+// to decide (ADR-0015 §4), present only on those requests.
+type GuardEscalationDTO struct {
+	Checkpoint string `json:"checkpoint"`
+	Contact    string `json:"contact"`
+	Reason     string `json:"reason"`
+}
+
 // ApprovalDTO is a permission request waiting on the owner. Input is the
 // agent's own description of the call — inert display text.
 type ApprovalDTO struct {
@@ -26,12 +34,16 @@ type ApprovalDTO struct {
 	Input   string              `json:"input,omitempty"`
 	Action  string              `json:"action"`
 	Options []ApprovalOptionDTO `json:"options"`
+	Guard   *GuardEscalationDTO `json:"guard,omitempty"`
 }
 
 // ToApprovalDTO projects a request for the wire; the websocket boundary
 // uses the same shape.
 func ToApprovalDTO(r valueobject.ApprovalRequest) ApprovalDTO {
 	out := ApprovalDTO{ID: r.ID(), CallID: r.CallID(), Title: r.Title(), Input: r.Input(), Action: r.Action().String()}
+	if g, ok := r.GuardEscalation(); ok {
+		out.Guard = &GuardEscalationDTO{Checkpoint: string(g.Checkpoint), Contact: g.Contact, Reason: g.Reason}
+	}
 	for _, o := range r.Options() {
 		out.Options = append(out.Options, ApprovalOptionDTO{ID: o.ID, Name: o.Name, Choice: o.Choice.String()})
 	}

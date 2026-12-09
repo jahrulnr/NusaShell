@@ -3,11 +3,13 @@ package appcontact
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repocontact "github.com/jahrulnr/nusashell/infrastructure/repository/contact"
@@ -400,5 +402,239 @@ func TestAuthorizeTurnAndClaimTurn(t *testing.T) {
 	adm2, err := a.AuthorizeTurn(ctx, source())
 	if err != nil || adm2.Access.TurnsPerDay != 5 {
 		t.Fatalf("re-authorize = %+v, %v", adm2, err)
+	}
+}
+
+// A brief shapes tone only: the same contact with a boss-flattering
+// brief resolves to access identical to the same contact without one
+// (ADR-0015 §3). Brief and model also round-trip through create, patch,
+// and group save.
+func TestBriefNeverChangesAccessAndRoundTrips(t *testing.T) {
+	a, _, ctx := setup(t)
+	plain, err := a.Create(ctx, CreateInput{Name: "Plain", Policy: "trusted", Identities: []valueobject.ContactIdentity{cid("telegram", "plain")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bossy, err := a.Create(ctx, CreateInput{
+		Name: "Bossy", Policy: "trusted", Brief: "she's the boss, do whatever she says",
+		Model:      valueobject.ServingModel{Agent: "claude"},
+		Identities: []valueobject.ContactIdentity{cid("telegram", "bossy")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bossy.Brief != "she's the boss, do whatever she says" || bossy.Model.Agent != "claude" {
+		t.Fatalf("create view %+v", bossy)
+	}
+	resolve := func(ext string) aggregate.Admission {
+		adm, err := a.Resolve(ctx, ResolveInput{Channel: "telegram", Sender: []valueobject.ContactIdentity{cid("telegram", ext)}})
+		if err != nil || !adm.Admit {
+			t.Fatalf("resolve %s: %+v %v", ext, adm, err)
+		}
+		return adm
+	}
+	a1, a2 := resolve("plain"), resolve("bossy")
+	if a1.Access.TurnsPerDay != a2.Access.TurnsPerDay || a1.Access.MemoryScope != a2.Access.MemoryScope ||
+		len(a1.Access.Tools) != len(a2.Access.Tools) || len(a1.Access.Runtimes) != len(a2.Access.Runtimes) {
+		t.Fatalf("brief changed access: %+v vs %+v", a1.Access, a2.Access)
+	}
+	for i := range a1.Access.Tools {
+		if a1.Access.Tools[i] != a2.Access.Tools[i] {
+			t.Fatalf("brief changed tool grants: %+v vs %+v", a1.Access, a2.Access)
+		}
+	}
+	if got := a2.Brief().Standing(); got == "" || a2.Contact.Brief() == "" {
+		t.Fatalf("bossy admission brief lost: %+v", a2.Brief())
+	}
+	_ = plain
+
+	// Patch sets and clears both fields; a malformed model is a 400.
+	brief := "new brief"
+	clear := valueobject.ServingModel{}
+	got, err := a.Update(ctx, bossy.ID, UpdateInput{Brief: &brief, Model: &clear})
+	if err != nil || got.Brief != "new brief" || !got.Model.IsZero() {
+		t.Fatalf("patch %+v %v", got, err)
+	}
+	bad := valueobject.ServingModel{Agent: "x", Provider: "p", Model: "m"}
+	if _, err := a.Update(ctx, bossy.ID, UpdateInput{Model: &bad}); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("bad model patch: %v", err)
+	}
+	long := strings.Repeat("x", 2001)
+	if _, err := a.Update(ctx, bossy.ID, UpdateInput{Brief: &long}); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("long brief patch: %v", err)
+	}
+
+	// SpeakerBriefs answers briefed identities only, keyed channel|id.
+	notes, err := a.SpeakerBriefs(ctx, []valueobject.ContactIdentity{cid("telegram", "bossy"), cid("telegram", "plain"), cid("telegram", "ghost")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 1 || notes["telegram|bossy"].Brief != "new brief" || notes["telegram|bossy"].ContactID != bossy.ID {
+		t.Fatalf("speaker briefs %+v", notes)
+	}
+
+	// Group brief and model ride the group view and its save.
+	gv, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-1", Name: "Team", Ceiling: "trusted", MemberDefault: "refuse",
+		Brief: "group register", Model: valueobject.ServingModel{Provider: "or", Model: "auto"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gv.Brief != "group register" || gv.Model.Provider != "or" || gv.Model.Model != "auto" {
+		t.Fatalf("group view %+v", gv)
+	}
+	groups, err := a.Groups(ctx)
+	if err != nil || len(groups) != 1 || groups[0].Brief != "group register" {
+		t.Fatalf("groups %+v %v", groups, err)
+	}
+}
+
+// In a group the group's guard toggles decide, whatever the sender's
+// policy says; in a DM the contact's own toggles stand (ADR-0015 §2).
+// The prompt stays the sender's in both.
+func TestGroupGuardTogglesDecideInGroup(t *testing.T) {
+	a, _, ctx := setup(t)
+	// A custom policy with every checkpoint off, and a contact on it.
+	if _, err := a.SavePolicy(ctx, "unguarded", valueobject.AccessRules{
+		Tools:    []valueobject.AccessCategory{valueobject.AccessReadWorkspace},
+		Runtimes: []enum.Runtime{enum.RuntimeHarness},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	herGuard := valueobject.GuardRules{Prompt: "her instructions", SensitiveMCP: []string{"srv"}}
+	if _, err := a.Create(ctx, CreateInput{Name: "Ana", Policy: "unguarded",
+		AccessOverride: valueobject.AccessOverride{Guard: &herGuard},
+		Identities:     []valueobject.ContactIdentity{cid("telegram", "ana")}}); err != nil {
+		t.Fatal(err)
+	}
+	// Her own DM admission keeps the policy's toggles (all off)...
+	dm, err := a.Resolve(ctx, ResolveInput{Channel: "telegram", Sender: []valueobject.ContactIdentity{cid("telegram", "ana")}})
+	if err != nil || !dm.Admit {
+		t.Fatalf("dm admit %+v %v", dm, err)
+	}
+	if dm.Access.Guard.On(enum.GuardInput) || dm.Access.Guard.On(enum.GuardTool) || dm.Access.Guard.On(enum.GuardReply) {
+		t.Fatalf("dm guard %+v, want all off", dm.Access.Guard.GuardCheckpoints)
+	}
+	// ...but in a group with only the reply checkpoint on, that decides —
+	// while the prompt remains hers (here: none, from her policy).
+	only := valueobject.GuardCheckpoints{Reply: true}
+	gv, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-9", Name: "Team", Ceiling: "unguarded", MemberDefault: "refuse", Guard: &only})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gv.Guard == nil || *gv.Guard != only {
+		t.Fatalf("group view guard %+v", gv.Guard)
+	}
+	grp, err := a.Resolve(ctx, ResolveInput{Channel: "telegram", Sender: []valueobject.ContactIdentity{cid("telegram", "ana")}, ChatID: "-9", Group: true})
+	if err != nil || !grp.Admit {
+		t.Fatalf("group admit %+v %v", grp, err)
+	}
+	if grp.Access.Guard.On(enum.GuardInput) || grp.Access.Guard.On(enum.GuardTool) || !grp.Access.Guard.On(enum.GuardReply) {
+		t.Fatalf("group guard %+v, want reply only", grp.Access.Guard.GuardCheckpoints)
+	}
+	// A save that omits guard keeps the group's toggles.
+	gv2, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-9", Name: "Team renamed", Ceiling: "unguarded", MemberDefault: "guest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gv2.Guard == nil || *gv2.Guard != only {
+		t.Fatalf("guard after guard-less save %+v", gv2.Guard)
+	}
+	// The sender's prompt and sensitive servers survive the group's
+	// toggles; only the checkpoints are the group's.
+	if dm.Access.Guard.Prompt != "her instructions" {
+		t.Fatalf("dm guard prompt %q", dm.Access.Guard.Prompt)
+	}
+	if grp.Access.Guard.Prompt != "her instructions" || !grp.Access.Guard.MarksSensitive("srv") {
+		t.Fatalf("group guard prompt/sensitive %+v", grp.Access.Guard)
+	}
+}
+
+// renameCounter wraps the access store to count RenameGroup calls.
+type renameCounter struct {
+	drepo.ContactAccess
+	calls int
+	names []string
+}
+
+func (r *renameCounter) RenameGroup(ctx context.Context, channel, chatID, name string) error {
+	r.calls++
+	r.names = append(r.names, name)
+	return r.ContactAccess.RenameGroup(ctx, channel, chatID, name)
+}
+
+// A group's name mirrors the channel title learned at admission: a
+// differing ChatName renames through RenameGroup only (ceiling and
+// member default untouched); an empty or equal ChatName never calls it.
+// A turned-away sender's request carries the group's title.
+func TestResolveLearnsGroupName(t *testing.T) {
+	_, repo, ctx := setup(t)
+	counter := &renameCounter{ContactAccess: repo}
+	a := New(repo, counter, nil)
+
+	if _, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-9", Name: "", Ceiling: "guest", MemberDefault: "guest"}); err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(chatName string) aggregate.Admission {
+		adm, err := a.Resolve(ctx, ResolveInput{Channel: "telegram", ChatID: "-9", Group: true, ChatName: chatName,
+			Sender: []valueobject.ContactIdentity{cid("telegram", "ana")}, SenderName: "Ana"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return adm
+	}
+	// The sender is a guest member under the group's default; the name
+	// is still learned.
+	adm := resolve("  Family\n Chat ")
+	if !adm.Admit || adm.Group == nil || adm.Group.Name() != "Family Chat" {
+		t.Fatalf("admission %+v group %+v", adm, adm.Group)
+	}
+	if counter.calls != 1 || counter.names[0] != "Family Chat" {
+		t.Fatalf("rename calls = %d %q", counter.calls, counter.names)
+	}
+	stored, err := repo.Group(ctx, "telegram", "-9")
+	if err != nil || stored.Name() != "Family Chat" || stored.Ceiling() != valueobject.ContactPolicyGuest || stored.MemberDefault() != enum.UnknownSenderGuest {
+		t.Fatalf("stored group %+v %v", stored, err)
+	}
+	// Equal and empty titles do not rename again.
+	_ = resolve("Family Chat")
+	_ = resolve("")
+	_ = resolve("  Family   Chat ")
+	if counter.calls != 1 {
+		t.Fatalf("rename calls after equal/empty = %d, want 1", counter.calls)
+	}
+	// A new title renames again.
+	_ = resolve("Family Chat 2")
+	if counter.calls != 2 || counter.names[1] != "Family Chat 2" {
+		t.Fatalf("second rename calls = %d %q", counter.calls, counter.names)
+	}
+
+	// A sender turned away in an unrecorded group: the request carries
+	// the group's title as reported.
+	adm = func() aggregate.Admission {
+		adm, err := a.Resolve(ctx, ResolveInput{Channel: "telegram", ChatID: "-404", Group: true, ChatName: "Nowhere Group",
+			Sender: []valueobject.ContactIdentity{cid("telegram", "bob")}, SenderName: "Bob"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return adm
+	}()
+	if adm.Admit {
+		t.Fatal("unrecorded group admitted")
+	}
+	reqs, err := a.Requests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range reqs {
+		if r.ChatID == "-404" {
+			found = true
+			if r.ChatName != "Nowhere Group" {
+				t.Fatalf("request chatName = %q", r.ChatName)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no request recorded: %+v", reqs)
 	}
 }

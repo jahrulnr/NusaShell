@@ -12,8 +12,11 @@ import (
 )
 
 type Options struct {
-	Client      *http.Client
-	Logger      drepo.Logger
+	Client *http.Client
+	Logger drepo.Logger
+	// Calls is the telemetry store every settled attempt records its
+	// model_calls row into; nil records nothing.
+	Calls       drepo.ModelCalls
 	Referer     string          // → HTTP-Referer
 	Title       string          // → X-Title
 	FileRoot    string          // root for local file:// attachments; empty disables local refs

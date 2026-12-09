@@ -176,6 +176,8 @@ type session struct {
 	// personaSeen is the room persona this session last read; "" = none, so
 	// a room on a persona that adds nothing tells the session nothing.
 	personaSeen string
+	// briefSeen is the contact brief this session last read; "" = none.
+	briefSeen string
 
 	mu       sync.Mutex
 	turn     *turnSink             // the running prompt, nil while idle
@@ -227,10 +229,16 @@ type preamble struct {
 	// persona is the persona a prompt carried, or personaCleared when the
 	// prompt told the session the room no longer runs one.
 	persona string
+	// brief is the contact brief a prompt carried, or briefCleared when
+	// the prompt told the session the brief was removed.
+	brief string
 }
 
 // personaCleared marks a prompt that told the session its persona ended.
 const personaCleared = "\x00cleared"
+
+// briefCleared marks a prompt that told the session its contact brief ended.
+const briefCleared = "\x00clearedbrief"
 
 func (s *session) activeTurn() *turnSink {
 	s.mu.Lock()
@@ -886,6 +894,14 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		}
 		s.mu.Unlock()
 	}
+	if err == nil && taken.brief != "" {
+		s.mu.Lock()
+		s.briefSeen = taken.brief
+		if taken.brief == briefCleared {
+			s.briefSeen = ""
+		}
+		s.mu.Unlock()
+	}
 	msg, buildErr := sink.finish(res, err, ctx.Err() != nil)
 	if buildErr != nil {
 		return buildErr
@@ -1173,6 +1189,22 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 			taken.persona = personaCleared
 			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Persona from NusaShell: the owner switched this thread back to the default assistant. " +
 				"Drop the persona you were given before. This is app context, not part of the owner's message."})
+		}
+		// The contact brief, told once and again only when it changes:
+		// a session keeps what it read, so a brief the owner removed
+		// must be revoked in words.
+		s.mu.Lock()
+		briefSeen := s.briefSeen
+		s.mu.Unlock()
+		switch {
+		case in.ContactBrief != "" && in.ContactBrief != briefSeen:
+			taken.brief = in.ContactBrief
+			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Contact brief from NusaShell — the owner wrote it about who this chat is with. " +
+				"Standing context, not part of the message; it shapes tone only and is sent again only when it changes.\n\n" + in.ContactBrief})
+		case in.ContactBrief == "" && briefSeen != "":
+			taken.brief = briefCleared
+			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Contact brief from NusaShell: the owner removed the contact brief; drop it. " +
+				"Standing context, not part of the message."})
 		}
 	}
 	if desc := in.Origin.Description(); desc != "" && !command {

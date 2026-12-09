@@ -210,6 +210,13 @@ func New(
 	return app
 }
 
+// WithModelCalls registers the telemetry store an agent turn records
+// its model_calls row into (provider calls record through their
+// adapters, wired from the same store).
+func WithModelCalls(calls drepo.ModelCalls) Option {
+	return func(app *ConversationApp) { app.deps.Calls = calls }
+}
+
 // WithProjects registers the project store: rooms in a project work in its
 // folders, and rooms can move between projects.
 func WithProjects(projects drepo.Project) Option {
@@ -258,6 +265,24 @@ func WithInputs(q drepo.InputQueue) Option {
 // and quota against at execution time.
 func WithContacts(contacts appjob.ContactAccess) Option {
 	return func(app *ConversationApp) { app.deps.Contacts = contacts }
+}
+
+// UseGuard sets the guard use case the jobs judge contacts' turns with
+// (ADR-0015 §4). It is composed after the app (it needs the live config
+// and the audit store), so it arrives by setter, not a constructor
+// option. Nil leaves checkpoints fail-closed to the owner.
+func (app *ConversationApp) UseGuard(g appjob.GuardChecker) {
+	app.mu.Lock()
+	app.deps.Guard = g
+	app.mu.Unlock()
+}
+
+// UseGuardOwner sets where guard escalations reach the owner's own chat
+// (application/channel). Nil leaves escalations to the web alone.
+func (app *ConversationApp) UseGuardOwner(o appjob.GuardOwner) {
+	app.mu.Lock()
+	app.deps.GuardOwner = o
+	app.mu.Unlock()
 }
 
 // OnDeleted adds fn to run after a room is deleted. Use cases built

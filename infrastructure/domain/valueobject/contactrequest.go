@@ -8,6 +8,7 @@ type ContactRequest struct {
 	Channel    string    `json:"channel"`
 	ExternalID string    `json:"externalId"`
 	ChatID     string    `json:"chatId"`
+	ChatName   string    `json:"chatName"`
 	Name       string    `json:"name"`
 	Group      bool      `json:"group"`
 	FirstAt    time.Time `json:"firstAt"`

@@ -10,7 +10,7 @@ installDOM();
 
 const { default: DOMPurify } = await import('/vendor/dompurify/purify.es.mjs');
 if (!DOMPurify.addHook) DOMPurify.addHook = () => {};
-const { ControlActivity } = await import('../components/settings.js');
+const { ControlActivity } = await import('../components/telemetry.js');
 
 const until = async (ok, message, ms = 1000) => {
   const end = Date.now() + ms;

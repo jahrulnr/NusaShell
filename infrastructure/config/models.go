@@ -38,6 +38,9 @@ type ModelsConfig struct {
 	// description branch. Assigning it is not consent to send files:
 	// media.reading_consent is the separate switch.
 	Vision ModelRole `json:"vision"`
+	// Guard decides what a contact's turn may do (ADR-0015 §4): a provider
+	// and model, never an agent, no effort.
+	Guard ModelRole `json:"guard"`
 }
 
 // ModelRole is one assignment: an agent (Threads and Chat only), or a provider and
@@ -90,6 +93,7 @@ func (c *ModelsConfig) Normalize() {
 	c.Video.normalize()
 	c.Speech.normalize()
 	c.Vision.normalize()
+	c.Guard.normalize()
 }
 
 func (c ModelsConfig) validate() error {
@@ -117,7 +121,7 @@ func (c ModelsConfig) validate() error {
 	// directly. None of them takes a reasoning effort.
 	for name, r := range map[string]ModelRole{
 		"utility": c.Utility, "embedding": c.Embedding, "rerank": c.Rerank, "transcription": c.Transcription,
-		"image": c.Image, "video": c.Video, "speech": c.Speech, "vision": c.Vision,
+		"image": c.Image, "video": c.Video, "speech": c.Speech, "vision": c.Vision, "guard": c.Guard,
 	} {
 		if r.Agent != "" {
 			return fmt.Errorf("models.%s takes a provider and model, not an agent", name)

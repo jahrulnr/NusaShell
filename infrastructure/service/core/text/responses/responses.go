@@ -30,6 +30,7 @@ import (
 type Service struct {
 	client    *http.Client
 	log       drepo.Logger
+	calls     drepo.ModelCalls
 	referer   string
 	title     string
 	fileRoot  string
@@ -54,6 +55,7 @@ func New(opts coretext.Options) *Service {
 	return &Service{
 		client:    client,
 		log:       opts.Logger,
+		calls:     opts.Calls,
 		referer:   opts.Referer,
 		title:     opts.Title,
 		fileRoot:  opts.FileRoot,
@@ -78,8 +80,8 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	}
 	s.logAppend(ctx, "provider.request", json.RawMessage(raw))
 
-	att := coretext.NewAttempt(conv, prov, model.ID(), stream, len(raw), len(body.Input), len(body.Tools), body.Tools)
-	defer func() { att.LogStats(ctx, s.log, conv, retErr) }()
+	att := coretext.NewAttempt(conv, prov, model, stream, len(raw), len(body.Input), len(body.Tools), body.Tools)
+	defer func() { att.Record(ctx, s.calls, conv, retErr) }()
 
 	// prov.Endpoint() is the provider's base URL (e.g.
 	// https://api.openai.com/v1); this wire lives at /responses under it.

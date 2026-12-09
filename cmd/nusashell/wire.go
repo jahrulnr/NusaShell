@@ -15,6 +15,7 @@ import (
 	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appfusion "github.com/jahrulnr/nusashell/application/fusion"
+	appguard "github.com/jahrulnr/nusashell/application/guard"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	appmedia "github.com/jahrulnr/nusashell/application/media"
 	appmemory "github.com/jahrulnr/nusashell/application/memory"
@@ -23,6 +24,7 @@ import (
 	appprofile "github.com/jahrulnr/nusashell/application/profile"
 	appproject "github.com/jahrulnr/nusashell/application/project"
 	"github.com/jahrulnr/nusashell/application/setting"
+	apptelemetry "github.com/jahrulnr/nusashell/application/telemetry"
 	appwebsearch "github.com/jahrulnr/nusashell/application/websearch"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
@@ -43,6 +45,7 @@ import (
 	repolog "github.com/jahrulnr/nusashell/infrastructure/repository/log"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/mediadescription"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
+	repomodelcall "github.com/jahrulnr/nusashell/infrastructure/repository/modelcall"
 	repopersona "github.com/jahrulnr/nusashell/infrastructure/repository/persona"
 	repopick "github.com/jahrulnr/nusashell/infrastructure/repository/pick"
 	repoplugin "github.com/jahrulnr/nusashell/infrastructure/repository/plugin"
@@ -99,6 +102,11 @@ import (
 type engine struct {
 	conversations *appconversation.ConversationApp
 	contacts      *appcontact.App
+	// guard is the ADR-0015 §4 use case; part 2 hands it to the jobs.
+	guard *appguard.App
+	// telemetry is the model-call ledger's read side; serve starts its
+	// retention loop.
+	telemetry *apptelemetry.App
 	// profile is the owner's user.md and soul.md.
 	profile      *appprofile.App
 	convs        drepo.Conversation
@@ -388,10 +396,15 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// The map is declared empty here and filled below, after the tool catalog
 	// decides whether the omitted-attachment placeholder may name a reader;
 	// the vision resolver closes over it and reads it per call.
+	// The telemetry ledger: provider attempts record through the wire
+	// adapters, agent turns through the job deps — one store, one row
+	// per model call (migration 0034).
+	calls := repomodelcall.New(db)
 	textOpts := coretext.Options{
 		Title:         cfg.App.Name,
 		Referer:       cfg.App.Source,
 		Logger:        logger,
+		Calls:         calls,
 		HeaderTimeout: time.Duration(cfg.Service.HeaderTimeout),
 		IdleTimeout:   time.Duration(cfg.Service.IdleTimeout),
 		FileRoot:      workspaceRoot,
@@ -588,7 +601,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithChannelLinks(repochannel.New(db)),
 		appconversation.WithUploads(uploads, picks),
 		appconversation.WithInputs(repoinputqueue.New(db)),
-		appconversation.WithContacts(contacts))
+		appconversation.WithContacts(contacts),
+		appconversation.WithModelCalls(calls))
 	conversations.UseMediaDescriptions(descriptions)
 	// Accepts re-check the catalog budget in every mode: pending proposals
 	// stay decidable after the loop is switched off.
@@ -597,8 +611,12 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// the room reads, and — while idle and under the cap — a turn that reads it.
 	terminals.OnExit(conversations.OnCompletion)
 	return &engine{
-		conversations:  conversations,
-		contacts:       contacts,
+		conversations: conversations,
+		contacts:      contacts,
+		telemetry: apptelemetry.New(apptelemetry.Options{
+			Calls: calls, Convs: convs, Logs: logger, Ring: serverLogRing,
+			StorageDir: dir, Version: version,
+		}),
 		profile:        appprofile.New(profiles, profiles.Dir()),
 		convs:          convs,
 		projects:       appproject.New(projectRepo, workspaceStore, conversations),

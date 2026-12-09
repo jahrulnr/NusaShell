@@ -38,6 +38,29 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	if err != nil {
 		return err
 	}
+	// A channel contact's register brief (ADR-0015 §3) rides the prompt as
+	// standing context; in a group, the sender's own brief also rides
+	// their line. Both are request-time renderings on copies — the stored
+	// input keeps neither.
+	contactBrief := ""
+	if brief, ok := dservice.ContactBriefFrom(ctx); ok {
+		contactBrief = brief.Standing()
+		if brief.Group && d.Contacts != nil {
+			if chat := input.Chat(); chat.Actor != nil && len(chat.Actor.Identities) > 0 {
+				notes, serr := d.Contacts.SpeakerBriefs(ctx, chat.Actor.Identities)
+				if serr != nil {
+					return serr
+				}
+				for _, id := range chat.Actor.Identities {
+					if note, ok := notes[id.Channel+"|"+id.ExternalID]; ok && note.Brief != "" {
+						chat.SpeakerBrief = note.Brief
+						input.SetChat(chat)
+						break
+					}
+				}
+			}
+		}
+	}
 	// A room that runs a fusion side takes the side's session options; its own
 	// picks are not applied.
 	side, hasSide, err := d.RoomSide(ctx, conv)
@@ -53,6 +76,14 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	// stored rules, or the owner broker ever see the request.
 	rules, scoped := dservice.ContactAccessFrom(ctx)
 	restricted := scoped && !rules.Unrestricted()
+	if restricted {
+		// An ACP agent runs its own tools unseen: the reply checkpoint
+		// reads this turn's sensitivity as unknown unless a checked
+		// action already marked it touched (ADR-0015 §4).
+		if scope := guardScopeFrom(ctx); scope != nil {
+			scope.markUnknown()
+		}
+	}
 	// The replay view is per-turn state: refresh it every agent run so a
 	// scoped turn's filter never leaks into the owner's next turn and an
 	// owner-memory grant restores full replay.
@@ -98,7 +129,42 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	}
 	approve := func(actx context.Context, req valueobject.ApprovalRequest) (string, error) {
 		if restricted {
-			return rules.ApprovalAnswer(req, dir, roots)
+			ans, err := rules.ApprovalAnswer(req, dir, roots)
+			if err != nil {
+				return ans, err
+			}
+			opt, offered := req.Option(ans)
+			if ans == "" || !offered || !opt.Choice.Allows() {
+				// The policy refused (its reject answer or none): the
+				// guard never sees what the policy already denied.
+				return ans, nil
+			}
+			if req.Action() == enum.ToolActionExecute || req.Action() == enum.ToolActionFetch {
+				if scope := guardScopeFrom(ctx); scope != nil {
+					scope.markTouched()
+					if scope.on(enum.GuardTool) {
+						title := req.Title()
+						if title == "" {
+							title = req.Action().String()
+						}
+						subject := "tool: " + title + " (" + req.Action().String() + ")\narguments: " + req.Input() + "\nrequest: " + scope.requestText()
+						allowed, optionID, gerr := d.guardDecide(actx, scope, scope.query(enum.GuardTool, subject, ""), &req, req.Action(), emit)
+						if gerr != nil {
+							return "", gerr
+						}
+						if optionID != "" {
+							return optionID, nil
+						}
+						if !allowed {
+							if rej, ok := req.RejectAnswer(); ok {
+								return rej.ID, nil
+							}
+							return "", nil
+						}
+					}
+				}
+			}
+			return ans, nil
 		}
 		if opt, ok := req.AutoAnswer(agent.Policy()); ok {
 			return opt.ID, nil
@@ -270,13 +336,49 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 				return d.writeThreadTranscript(tctx, conv, inputID)
 			}
 		}
-		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted}, emit, approve)
+		promptStart := time.Now()
+		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ContactBrief: contactBrief, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted}, emit, approve)
 		stopLive()
 		steering.Wait()
 		mu.Lock()
 		pending := reports.drain()
 		mu.Unlock()
 		applied, invalidated := applyTurnReturn(conv, pending, err)
+		// Telemetry: one row per Prompt attempt, before any retry branch
+		// can continue the loop — a retried attempt is its own row. Usage
+		// is what this attempt's finished reports carried (the same
+		// reports applyTurnReturn just replayed onto the room). Recording
+		// never breaks the turn, so a failure is swallowed, and the insert
+		// rides WithoutCancel so a canceled turn still records.
+		if d.Calls != nil {
+			var usage valueobject.Usage
+			for _, ev := range pending {
+				if ev.Kind() == enum.TurnEventFinished {
+					usage = usage.Add(ev.Usage())
+				}
+			}
+			call := valueobject.ModelCall{
+				At:             promptStart,
+				ConversationID: conv.ID(),
+				Runtime:        enum.RuntimeAgent,
+				RuntimeID:      agent.ID(),
+				Model:          attempted,
+				Purpose:        enum.CallPurposeTurn,
+				DurationMS:     time.Since(promptStart).Milliseconds(),
+				Input:          usage.InputTokens(),
+				CacheRead:      usage.CacheReadTokens(),
+				CacheWrite:     usage.CacheWriteTokens(),
+				Output:         usage.OutputTokens(),
+			}
+			if err != nil {
+				appErr := apperror.As(err)
+				call.Failed = true
+				call.StatusCode = appErr.StatusCode()
+				call.ErrorKind = apperror.StatusKind(appErr.StatusCode())
+				call.Error = valueobject.CutErrorMessage(appErr.Error())
+			}
+			_ = d.Calls.Record(context.WithoutCancel(ctx), call)
+		}
 		if d.Log != nil {
 			d.Log.Debug("agent turn return applied", "conversation", convID, "reports", len(pending),
 				"contextUsed", applied.Used(), "contextSize", applied.Size(), "sessionInvalidated", invalidated)

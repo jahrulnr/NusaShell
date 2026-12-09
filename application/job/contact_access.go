@@ -42,7 +42,10 @@ func (d Deps) bindContactAccess(ctx context.Context, conv *aggregate.Conversatio
 	if conv.Runtime() == enum.RuntimeStudio && !rules.AllowsTool(valueobject.AccessWriteWorkspace) {
 		return ctx, adm, apperror.NewCoded(403, "channel_access", "this contact cannot write studio output", nil)
 	}
-	return dservice.WithContactAccess(ctx, rules), adm, nil
+	// The turn's guard scope rides the same bound context: every channel
+	// turn this admits carries its prefilled guard query.
+	bound := withGuardScope(ctx, newGuardScope(conv.ID(), source, adm))
+	return dservice.WithContactBrief(dservice.WithContactAccess(bound, rules), adm.Brief()), adm, nil
 }
 
 // restrictedToolAllowed is the per-schema gate a scoped contact's turn
@@ -81,6 +84,39 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 	default:
 		return false
 	}
+}
+
+// guardSensitive answers the sensitive category a scoped turn's call
+// falls in (ADR-0015 §4), or ok=false. Only scoped (contact) turns
+// classify: an unscoped context is never sensitive here. Harness
+// writes are confined to the workspace, so write_file/apply_patch are
+// not sensitive; exec, network egress, owner memory, and a sensitive
+// MCP server are.
+func guardSensitive(ctx context.Context, schema valueobject.ToolSchema, guard valueobject.GuardRules) (string, bool) {
+	if _, scoped := dservice.ContactAccessFrom(ctx); !scoped {
+		return "", false
+	}
+	switch schema.Name() {
+	case "exec", "exec_session", "write_stdin":
+		return "exec", true
+	case "web_search", "web_fetch", "web_answer":
+		return "network_egress", true
+	case "memory", "owner":
+		return "memory", true
+	}
+	if server := schema.MCPServer(); server != "" {
+		switch {
+		case server == "memory":
+			return "memory", true
+		case server == "browser":
+			return "browser", true
+		case schema.MCPTransport() != "":
+			return "network_egress", true
+		case guard.MarksSensitive(server):
+			return "mcp:" + server, true
+		}
+	}
+	return "", false
 }
 
 // contactReplayFilter hides records a scoped turn must not replay when

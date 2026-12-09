@@ -246,6 +246,10 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
 
     <div class=${cx('shrink-0 border-t border-line px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]', compact && 'mt-auto')}>
       <${UsageRings} compact=${compact} />
+      <a href="#/telemetry" aria-label=${compact ? 'Telemetry' : undefined} data-tip=${compact ? 'Telemetry' : undefined}
+        class=${cx('flex items-center rounded-lg hover:bg-hover text-muted hover:text-fg', compact ? 'mx-auto size-8 justify-center' : 'gap-2.5 h-8 px-2.5', s.route.view === 'telemetry' && 'bg-hover text-fg')}>
+        <${Icon} name="pulse" /><span class=${compact ? 'hidden' : undefined}>Telemetry</span>
+      </a>
       <a href="#/settings" aria-label=${compact ? 'Settings' : undefined} data-tip=${compact ? 'Settings' : undefined}
         class=${cx('flex items-center rounded-lg hover:bg-hover text-muted hover:text-fg', compact ? 'mx-auto size-8 justify-center' : 'gap-2.5 h-8 px-2.5', s.route.view === 'settings' && 'bg-hover text-fg')}>
         <${Icon} name="settings" /><span class=${compact ? 'hidden' : undefined}>Settings</span>

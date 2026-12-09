@@ -23,6 +23,23 @@ func ContactAccessFrom(ctx context.Context) (valueobject.AccessRules, bool) {
 	return rules, ok
 }
 
+type contactBriefCtxKey struct{}
+
+// WithContactBrief binds the register brief a channel contact's turn
+// reads at request time (ADR-0015 §3). Like the access rules it is
+// resolved fresh when the turn binds; unlike them it never gates
+// anything — it only shapes the prompt the model receives.
+func WithContactBrief(ctx context.Context, brief valueobject.ContactBrief) context.Context {
+	return context.WithValue(ctx, contactBriefCtxKey{}, brief)
+}
+
+// ContactBriefFrom returns the register brief bound to this turn's
+// context, if any.
+func ContactBriefFrom(ctx context.Context) (valueobject.ContactBrief, bool) {
+	brief, ok := ctx.Value(contactBriefCtxKey{}).(valueobject.ContactBrief)
+	return brief, ok
+}
+
 // ConfinedWorkspace reports whether the turn runs under a contact's access
 // rules that restrict it below the owner's full grant. Unscoped contexts —
 // owner turns, jobs without contact binding — are never confined.

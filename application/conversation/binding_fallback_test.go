@@ -278,6 +278,10 @@ func (openContacts) ClaimTurn(context.Context, valueobject.ChatSource, aggregate
 	return nil
 }
 
+func (openContacts) SpeakerBriefs(context.Context, []valueobject.ContactIdentity) (map[string]valueobject.SpeakerNote, error) {
+	return map[string]valueobject.SpeakerNote{}, nil
+}
+
 func TestChannelOriginUsesChatRole(t *testing.T) {
 	role := config.ModelRole{Provider: "gw-fallback", Model: "m-fallback"}
 	app2, providers2, _, _ := fallbackFixtureRoles(t, config.ModelRole{}, role, WithContacts(openContacts{}))

@@ -28,6 +28,16 @@ type ApprovalOption struct {
 	Choice enum.ApprovalChoice
 }
 
+// GuardEscalation marks an approval request that is the guard asking
+// the owner to decide (ADR-0015 §4): which checkpoint escalated, who it
+// concerns, and why. It rides the request so surfaces can show it and
+// routes can keep it off the contact's chat.
+type GuardEscalation struct {
+	Checkpoint enum.GuardCheckpoint
+	Contact    string
+	Reason     string
+}
+
 // ApprovalRequest is a permission question a running agent raised about
 // one of its tool calls.
 type ApprovalRequest struct {
@@ -41,6 +51,9 @@ type ApprovalRequest struct {
 	// tool call — the files a read, write, or move would touch. A scoped
 	// contact's policy answer reads them; nothing else does.
 	paths []string
+	// guard, when set, marks this request as a guard escalation to the
+	// owner rather than an agent permission question.
+	guard *GuardEscalation
 }
 
 // NewApprovalRequest validates the request: it needs an id and at least
@@ -79,6 +92,22 @@ func (r ApprovalRequest) Paths() []string           { return slices.Clone(r.path
 func (r ApprovalRequest) WithPaths(paths []string) ApprovalRequest {
 	r.paths = slices.Clone(paths)
 	return r
+}
+
+// WithGuardEscalation returns the request marked as a guard escalation
+// for the owner. The request is immutable; callers build it once.
+func (r ApprovalRequest) WithGuardEscalation(e GuardEscalation) ApprovalRequest {
+	r.guard = &e
+	return r
+}
+
+// GuardEscalation reports the guard escalation marker this request
+// carries, if any.
+func (r ApprovalRequest) GuardEscalation() (GuardEscalation, bool) {
+	if r.guard == nil {
+		return GuardEscalation{}, false
+	}
+	return *r.guard, true
 }
 
 // Option finds an offered option by id.

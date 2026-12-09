@@ -576,11 +576,14 @@ new numbered file; a shipped file never changes.
 | `channel_links` | which room a chat talks to: key (`channel`, `chat_id`, `thread_id`) → `conversation_id`, display name, group flag. A chat has one room; a room may have many chats |
 | `channel_inbound` | (`channel`, `message_id`) of messages already taken, so a redelivered message runs once; pruned after a week |
 | `channel_settings` | one JSON document per key: each channel's settings (group policy, receipts, pacing) and the Telegram update offset (`telegram.offset`). Who may talk is not here; it is the contact tables below |
-| `contacts` | one person each (ADR-0015): `id`, `name`, `notes`, `policy` (`owner`/`trusted`/`guest`/`blocked`; one `owner` at most), created / updated times (unix seconds) |
+| `contacts` | one person each (ADR-0015): `id`, `name`, `notes`, `brief` (the owner's register brief, rendered at request time only), `model` (serving-model JSON: an agent, or provider + model; `{}` = Chat channels model), `policy` (`owner`/`trusted`/`guest`/`blocked`; one `owner` at most), created / updated times (unix seconds) |
 | `contact_identities` | (`channel`, `external_id`) → `contact_id`: a person's address on a channel — a WhatsApp JID without its device part, a Telegram user id; one contact per address. Deleting a contact deletes its addresses |
-| `contact_groups` | (`channel`, `chat_id`) of each group the assistant may answer in: `name`, `ceiling` (a policy), `member_default` (`refuse`/`ask`/`guest`), created time |
+| `contact_groups` | (`channel`, `chat_id`) of each group the assistant may answer in: `name` (mirrors the channel's group title, refreshed on each message from the group), `brief` (the group's register brief), `model` (serving-model JSON as on `contacts`), `guard` (checkpoint toggles JSON: `input`/`tool`/`reply`; in a group these replace members' own), `ceiling` (a policy), `member_default` (`refuse`/`ask`/`guest`), created time |
+| `access_policies` | owner-defined policies by `id`: `rules` (the grant set as JSON, including its `guard` block — checkpoints, the owner's instructions to the guard, and the sensitive MCP servers; a contact's `access_override` may replace that block whole) |
 | `contact_channel_rules` | per channel, what a stranger's direct chat gets (`unknown_sender`); no row is `refuse` |
-| `contact_requests` | senders turned away: (`channel`, `external_id`, `chat_id`), `name`, `is_group`, first / last time, `count`; the newest 200 are kept |
+| `contact_requests` | senders turned away: (`channel`, `external_id`, `chat_id`), `name`, `chat_name` (the group's title as the channel last reported it; empty in a direct chat), `is_group`, first / last time, `count`; the newest 200 are kept |
+| `guard_decisions` | the guard's audit log (ADR-0015 §4): `id`, `at_ms`, `conversation_id`, `channel`, `contact_id`, `contact_name`, `checkpoint` (`input`/`tool`/`reply`), `decision` (`allow`/`deny`/`escalate`), `reason`, `failed` (fail-closed), latency and token counts, the guard `model` (`provider/model`), and `resolution` (`allowed`/`denied`/`expired`, empty until the owner answers an escalation) |
+| `model_calls` | the telemetry ledger (migration 0034): one row per model call — a provider request (`runtime` `harness`, `runtime_id` the provider) or one agent turn (`runtime` `agent`, `runtime_id` the agent; studio is never recorded). `at_ms`, `conversation_id`, `model`, `purpose` (`turn`/`compact`/`title`/`guard`/`utility`), `stream`, `failed`, `status_code`, `error_kind`, `error` (public message, ≤500 runes), `finish_reason`, token counts (`input` uncached, `cache_read`, `cache_write`, `output`), `cost_usd` (NULL when the model has no price set, or an agent turn), `duration_ms`, `ttft_ms`, `request_bytes`, `messages`, `tools`, `tool_schema_bytes`. Rows older than 90 days are pruned at start and daily. Read via `GET /api/telemetry/usage` and `/api/telemetry/calls` |
 | `automations` | scheduled prompts: name, prompt, runtime (`agent_id` or `provider_id` + `model_id`), schedule (`schedule_kind` `once`/`cron`, `cron`, `run_at`, `timezone`), `thread` (`new`/`same`) and the kept `conversation_id`, `project_id`, result chat (`notify_channel`, `notify_chat`, `notify_thread`), `expires_at`, `enabled`, `next_run_at`, `version`, created / updated times. Times are unix nanoseconds, `0` = unset. `version` grows on every write and guards claims and saves against each other; `updated_at` changes only on owner edits and refuses an edit based on a stale read |
 | `browser_logins` | logins saved in a browser profile: `profile`, `origin`, `username` (unique together), created / updated times. Passwords live in `secrets.db` under `browser-login/<id>` |
 | `mcp_servers` | the owner's MCP servers: `name` (unique), `transport`, `command`, `args` (JSON), `url`, `enabled`, created / updated times. Environment and header values live in `secrets.db` under `mcp/<id>` |
@@ -652,7 +655,10 @@ and the scrubbed payload. The completion adapter
 (`infrastructure/service/core/text/completion/`) emits kinds
 `provider.request`, `provider.response` (`request_id`, `model`),
 `provider.error` (`status`, `request_id`), and `provider.stream`
-(chunk count). Request/response/stream bodies are omitted before persistence.
+(chunk count). Per-call metrics (usage deltas, duration, TTFT, finish
+verdict, status/error) are no longer a diagnostic-log kind — they live
+in the `model_calls` table of the application database, which the
+telemetry pages read. Request/response/stream bodies are omitted before persistence.
 Append failures are swallowed at the call site — diagnostics must
 never break a send.
 
@@ -701,6 +707,15 @@ never be glued onto partial bytes — and for a diagnostic sink a lost
 tail is cheaper than a misread stream. If rotation itself fails, the
 logger reopens the active file rather than going permanently dead;
 sealed segments stay intact.
+
+The read side (`LogReader`, implemented on the same `*Logger`) serves
+`GET /api/telemetry/diagnostics`: newest-first paging across
+`active.jsonl` and the sealed `.jsonl.gz` archives (highest segment
+first), filtered by kind (exact, or a `provider.`-style prefix), a
+case-insensitive substring of the raw line, and a `before` timestamp
+cursor. Undecodable lines are skipped, never fatal to the page. The
+active file is read under the logger's mutex so a read cannot race a
+rotation; sealed archives are immutable and read unlocked.
 
 ## File permissions at a glance
 

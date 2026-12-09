@@ -84,6 +84,7 @@ type AdmitQuery struct {
 	Channel    string
 	Sender     []valueobject.ContactIdentity
 	ChatID     string
+	ChatName   string // the group's title as the channel knows it; "" in a direct chat or when unknown
 	Group      bool
 	SenderName string
 }

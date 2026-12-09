@@ -3606,6 +3606,164 @@ paths:
         "204": { description: Forgotten. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
+  /api/guard-decisions:
+    get:
+      operationId: listGuardDecisions
+      tags: [contacts]
+      summary: The guard's audit log
+      description: Every guard decision (ADR-0015 §4), newest first. `contact` filters to one contact; `before` pages older rows; `limit` defaults to 100 and is capped at 500. A decision the owner answered carries its `resolution`.
+      parameters:
+        - { name: contact, in: query, required: false, schema: { type: string }, description: Only this contact's decisions. }
+        - { name: before, in: query, required: false, schema: { type: string, format: date-time }, description: Only decisions before this time. }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1 }, description: Most rows to return. }
+      responses:
+        "200":
+          description: The decisions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [decisions]
+                properties:
+                  decisions: { type: array, items: { $ref: "#/components/schemas/GuardRecord" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/telemetry/usage:
+    get:
+      operationId: getTelemetryUsage
+      tags: [telemetry]
+      summary: Model-call usage over a named range
+      description: Aggregations over the `model_calls` ledger (one row per provider request or agent turn) for the Telemetry page. `range` is `24h`, `7d`, `30d` or `90d` (default `7d`); anything else is `400`. Day buckets start at local midnight in the returned `zone`; `buckets` lists every bucket start the window touches so empty buckets can be drawn. `previous` is the same totals shape over the equal window right before `from`. Each totals object `T` carries `costUsd` as `null` when no call in its set was priced, and `avgDurationMs`/`avgTtftMs` as 0 when there is nothing to average. `threads` is the top 10 rooms by total tokens; a room that no longer exists reads as deleted with an empty `title`.
+      parameters:
+        - { name: range, in: query, required: false, schema: { type: string, enum: [24h, 7d, 30d, 90d] }, description: Window ending now; default `7d`. }
+        - { name: runtime, in: query, required: false, schema: { type: string, enum: [harness, agent] } }
+        - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
+        - { name: model, in: query, required: false, schema: { type: string } }
+        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, title, guard, utility] } }
+        - { name: conversation, in: query, required: false, schema: { type: string }, description: Only calls made for this room. }
+      responses:
+        "200":
+          description: The usage aggregation.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [range, from, to, bucket, zone, buckets, totals, previous, series, models, purposes, threads]
+                properties:
+                  range: { type: string, enum: [24h, 7d, 30d, 90d] }
+                  from: { type: string, format: date-time }
+                  to: { type: string, format: date-time }
+                  bucket: { type: string, enum: [hour, day] }
+                  zone: { type: string, description: "IANA zone the times and day buckets follow (local midnight)." }
+                  buckets: { type: array, items: { type: string, format: date-time } }
+                  totals: { $ref: "#/components/schemas/TelemetryTotals" }
+                  previous: { $ref: "#/components/schemas/TelemetryTotals" }
+                  series: { type: array, items: { $ref: "#/components/schemas/TelemetrySeriesRow" } }
+                  models: { type: array, items: { $ref: "#/components/schemas/TelemetryModelRow" } }
+                  purposes: { type: array, items: { $ref: "#/components/schemas/TelemetryPurposeRow" } }
+                  threads: { type: array, items: { $ref: "#/components/schemas/TelemetryThreadRow" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/telemetry/calls:
+    get:
+      operationId: listTelemetryCalls
+      tags: [telemetry]
+      summary: Recorded model calls, newest first
+      description: One page of `model_calls` rows in the named range, newest first. `before` pages older rows (a call id); `next` is the last row's id when a full page came back, else `null`. `status` filters to successful (`ok`) or failed (`error`) calls. A room that no longer exists reads as deleted with an empty `title`.
+      parameters:
+        - { name: range, in: query, required: false, schema: { type: string, enum: [24h, 7d, 30d, 90d] }, description: Window ending now; default `7d`. }
+        - { name: before, in: query, required: false, schema: { type: integer, format: int64, minimum: 0 }, description: Only calls with a smaller id. }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1 }, description: Page size; default 50, at most 200. }
+        - { name: runtime, in: query, required: false, schema: { type: string, enum: [harness, agent] } }
+        - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
+        - { name: model, in: query, required: false, schema: { type: string } }
+        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, title, guard, utility] } }
+        - { name: conversation, in: query, required: false, schema: { type: string } }
+        - { name: status, in: query, required: false, schema: { type: string, enum: [ok, error] } }
+      responses:
+        "200":
+          description: One page of calls.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [calls, next]
+                properties:
+                  calls: { type: array, items: { $ref: "#/components/schemas/TelemetryCall" } }
+                  next: { type: integer, format: int64, nullable: true, description: "Last row's id on a full page; null at the end of the list." }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/telemetry/server-log:
+    get:
+      operationId: getTelemetryServerLog
+      tags: [telemetry]
+      summary: The server's own log, newest first
+      description: The retained slog records (a 5000-entry ring seeded from process start) — what would otherwise only reach stderr/journald. Attr values are redacted at capture. `level` is a minimum (`debug` default reads everything retained); `before` is a Seq cursor from a previous page's `next`. Times are RFC3339Nano in the local zone.
+      parameters:
+        - { name: level, in: query, required: false, schema: { type: string, enum: [debug, info, warn, error] } }
+        - { name: q, in: query, required: false, schema: { type: string }, description: "Case-insensitive substring over the message and attr keys/values." }
+        - { name: before, in: query, required: false, schema: { type: integer, format: int64, minimum: 0 } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1 }, description: "Page size; default 100, at most 500." }
+      responses:
+        "200":
+          description: One page of server-log entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries, next, startedAt, capacity, counts]
+                properties:
+                  entries: { type: array, items: { $ref: "#/components/schemas/TelemetryServerLogEntry" } }
+                  next: { type: integer, format: int64, nullable: true, description: "Last entry's seq on a full page; null at the oldest retained entry." }
+                  startedAt: { type: string, format: date-time, nullable: true }
+                  capacity: { type: integer }
+                  counts: { $ref: "#/components/schemas/TelemetryServerLogCounts" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/telemetry/diagnostics:
+    get:
+      operationId: listTelemetryDiagnostics
+      tags: [telemetry]
+      summary: The diagnostic log, newest first
+      description: Records from `<storage>/logs` (the live file then the sealed gzip archives), newest first. `kind` matches exactly, or as a prefix when it ends in a dot (for example `provider.`). `before` is an RFC3339Nano cursor from a previous page's `next` (strictly older). `kinds` carries every retained kind's count on the first page only (no `before`), and is empty after that.
+      parameters:
+        - { name: kind, in: query, required: false, schema: { type: string } }
+        - { name: q, in: query, required: false, schema: { type: string }, description: "Case-insensitive substring of the raw line." }
+        - { name: before, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1 }, description: "Page size; default 100, at most 500." }
+      responses:
+        "200":
+          description: One page of diagnostic records.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries, next, kinds]
+                properties:
+                  entries: { type: array, items: { $ref: "#/components/schemas/TelemetryDiagnosticEntry" } }
+                  next: { type: string, format: date-time, nullable: true, description: "Last entry's timestamp on a full page; null at the end." }
+                  kinds: { type: array, items: { $ref: "#/components/schemas/TelemetryDiagnosticKind" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/telemetry/system:
+    get:
+      operationId: getTelemetrySystem
+      tags: [telemetry]
+      summary: Process and storage snapshot
+      description: Runtime stats measured fresh (Go version, goroutines, heap, GC) plus the storage footprint grouped by top-level entry — directories by name, `nusashell.db*` as `database`, `whatsapp.db*` as `whatsapp`, `secrets.*` as `secrets`, every other top-level file as `other` — bytes descending. The storage walk is cached for 60 seconds.
+      responses:
+        "200":
+          description: The snapshot.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TelemetrySystem" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
   /api/access-policies:
     get:
       operationId: listAccessPolicies
@@ -7037,11 +7195,13 @@ components:
         externalId: { type: string, description: "A WhatsApp JID without its device part (`…@s.whatsapp.net`, `…@lid`, `…@hosted`, `…@hosted.lid`) or a Telegram user id.", example: "6281234567890@s.whatsapp.net" }
     Contact:
       type: object
-      required: [id, name, notes, policy, accessOverride, identities, createdAt, updatedAt]
+      required: [id, name, notes, brief, model, policy, accessOverride, identities, createdAt, updatedAt]
       properties:
         id: { type: string }
         name: { type: string }
-        notes: { type: string }
+        notes: { type: string, description: "The owner's private notes about this contact; the model never reads them." }
+        brief: { type: string, maxLength: 2000, description: "The owner's brief about this contact (relation, language, register). Rendered into requests at request time beside the sender's name; it shapes tone only and never grants tools, folders, or exceptions. Not stored in message history." }
+        model: { $ref: "#/components/schemas/ServingModel", description: "What serves this contact's direct chats; `{}` (unset) falls back to the Chat channels model. Applies to rooms opened after the change." }
         policy: { $ref: "#/components/schemas/AccessPolicyId" }
         accessOverride: { $ref: "#/components/schemas/AccessOverride", description: "The contact's per-field deviation from its policy; an omitted field inherits, a present empty list removes every grant for that field." }
         identities: { type: array, items: { $ref: "#/components/schemas/ContactIdentity" } }
@@ -7053,6 +7213,8 @@ components:
       properties:
         name: { type: string, maxLength: 120 }
         notes: { type: string, maxLength: 4000 }
+        brief: { type: string, maxLength: 2000 }
+        model: { $ref: "#/components/schemas/ServingModel" }
         policy: { $ref: "#/components/schemas/AccessPolicyId" }
         accessOverride: { $ref: "#/components/schemas/AccessOverride" }
         identities: { type: array, items: { $ref: "#/components/schemas/ContactIdentity" } }
@@ -7061,6 +7223,12 @@ components:
       properties:
         name: { type: string, maxLength: 120 }
         notes: { type: string, maxLength: 4000 }
+        brief: { type: string, maxLength: 2000, description: "Replaces the brief; an empty string clears it. Absent leaves it alone." }
+        model:
+          oneOf:
+            - $ref: "#/components/schemas/ServingModel"
+            - type: "null"
+          description: "Replaces the serving model; `{}` clears it back to the Chat channels model. Absent or `null` leaves it alone. The shape is validated at save; existence is resolved when a room opens." 
         policy: { $ref: "#/components/schemas/AccessPolicyId" }
         accessOverride:
           oneOf:
@@ -7081,6 +7249,16 @@ components:
             - not: { const: blocked }
           description: The most a member who is a contact gets here — it can only narrow grants, never widen them.
         memberDefault: { type: string, enum: [refuse, ask, guest], description: What a member who is not a contact gets. }
+        brief: { type: string, maxLength: 2000, description: "The owner's brief for this group; it sets the register of the group's turns and shapes tone only. A sender's own brief only says who is speaking." }
+        model: { $ref: "#/components/schemas/ServingModel", description: "What serves this group's room; `{}` (unset) falls back to the Chat channels model. A sender's model never applies in a group." }
+        guard:
+          type: object
+          required: [input, tool, reply]
+          description: "Which checkpoints ask the guard in this group; in a group these toggles decide. Absent in a save request keeps the group's toggles (a new group guards every checkpoint)."
+          properties:
+            input: { type: boolean }
+            tool: { type: boolean }
+            reply: { type: boolean }
         createdAt: { type: string, format: date-time, readOnly: true }
     ContactRule:
       type: object
@@ -7090,11 +7268,12 @@ components:
         unknownSender: { type: string, enum: [refuse, ask, guest] }
     ContactRequest:
       type: object
-      required: [channel, externalId, chatId, name, group, firstAt, lastAt, count]
+      required: [channel, externalId, chatId, chatName, name, group, firstAt, lastAt, count]
       properties:
         channel: { type: string }
         externalId: { type: string }
         chatId: { type: string, description: The group, for a message in one; empty in a direct chat. }
+        chatName: { type: string, description: "The group's title as the channel last reported it; empty in a direct chat or when unknown." }
         name: { type: string }
         group: { type: boolean }
         firstAt: { type: string, format: date-time }
@@ -7140,6 +7319,198 @@ components:
           minimum: 0
           default: 0
           description: 0 is unlimited; the limit is shared across a contact's channels and rooms and resets at local midnight.
+        guard: { $ref: "#/components/schemas/GuardRules", description: "The guard block (ADR-0015 §4). Built-ins: owner guards nothing; trusted, guest, and blocked guard every checkpoint. The guard never widens the grants above." }
+    ServingModel:
+      type: object
+      description: "What serves a contact's or a group's chat: an ACP agent (`agent`), or a provider and one of its models (`provider` + `model`). Exactly one shape; `{}` means unset and falls back to the Chat channels model. The effective access rules bound the choice: a kind the policy does not allow is not used."
+      properties:
+        agent: { type: string, description: "The id of a configured ACP agent." }
+        provider: { type: string, description: "A configured provider's id; requires `model`." }
+        model: { type: string, description: "A model id on `provider`; requires `provider`." }
+    GuardRules:
+      type: object
+      required: [input, tool, reply]
+      properties:
+        input: { type: boolean }
+        tool: { type: boolean }
+        reply: { type: boolean }
+        prompt: { type: string, maxLength: 4000, description: "The owner's instructions to the guard for contacts under this policy." }
+        sensitiveMcp: { type: array, items: { type: string }, description: "MCP servers whose calls the tool checkpoint always judges; `*` marks every server sensitive." }
+    GuardRecord:
+      type: object
+      required: [id, at, conversationId, channel, contactId, contactName, checkpoint, decision, reason, failed, latencyMs, inputTokens, outputTokens, model, resolution]
+      properties:
+        id: { type: string }
+        at: { type: string, format: date-time }
+        conversationId: { type: string }
+        channel: { type: string }
+        contactId: { type: string }
+        contactName: { type: string }
+        checkpoint: { $ref: "#/components/schemas/GuardCheckpoint" }
+        decision: { $ref: "#/components/schemas/GuardVerdict" }
+        reason: { type: string }
+        failed: { type: boolean, description: "The guard could not judge (no model, error, timeout, unparsable answer) and failed closed to an escalation." }
+        latencyMs: { type: integer, format: int64 }
+        inputTokens: { type: integer }
+        outputTokens: { type: integer }
+        model: { type: string, description: "`provider/model` of the guard model, empty when none." }
+        resolution: { $ref: "#/components/schemas/GuardResolution" }
+    TelemetryTotals:
+      type: object
+      description: "Aggregated model-call totals over one set of rows. `input` is uncached input. `costUsd` is null when no call in the set carried a price. `avgTtftMs` is 0 when no call had a TTFT sample."
+      required: [requests, failed, input, cacheRead, cacheWrite, output, costUsd, pricedRequests, avgDurationMs, avgTtftMs]
+      properties:
+        requests: { type: integer, format: int64 }
+        failed: { type: integer, format: int64 }
+        input: { type: integer, format: int64 }
+        cacheRead: { type: integer, format: int64 }
+        cacheWrite: { type: integer, format: int64 }
+        output: { type: integer, format: int64 }
+        costUsd: { type: number, format: double, nullable: true }
+        pricedRequests: { type: integer, format: int64 }
+        avgDurationMs: { type: integer, format: int64 }
+        avgTtftMs: { type: integer, format: int64 }
+    TelemetrySeriesRow:
+      allOf:
+        - $ref: "#/components/schemas/TelemetryTotals"
+        - type: object
+          required: [at, runtime, runtimeId, model]
+          properties:
+            at: { type: string, format: date-time, description: "Bucket start in the window's zone." }
+            runtime: { type: string, enum: [harness, agent] }
+            runtimeId: { type: string }
+            model: { type: string }
+    TelemetryModelRow:
+      allOf:
+        - $ref: "#/components/schemas/TelemetryTotals"
+        - type: object
+          required: [runtime, runtimeId, model]
+          properties:
+            runtime: { type: string, enum: [harness, agent] }
+            runtimeId: { type: string }
+            model: { type: string }
+    TelemetryPurposeRow:
+      allOf:
+        - $ref: "#/components/schemas/TelemetryTotals"
+        - type: object
+          required: [purpose]
+          properties:
+            purpose: { type: string, enum: [turn, compact, title, guard, utility] }
+    TelemetryThreadRow:
+      allOf:
+        - $ref: "#/components/schemas/TelemetryTotals"
+        - type: object
+          required: [conversationId, title, deleted]
+          properties:
+            conversationId: { type: string }
+            title: { type: string }
+            deleted: { type: boolean }
+    TelemetryCall:
+      type: object
+      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, costUsd, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
+      properties:
+        id: { type: integer, format: int64 }
+        at: { type: string, format: date-time }
+        conversationId: { type: string }
+        title: { type: string }
+        deleted: { type: boolean }
+        runtime: { type: string, enum: [harness, agent] }
+        runtimeId: { type: string, description: "Provider id (harness) or agent id (agent)." }
+        model: { type: string }
+        purpose: { type: string, enum: [turn, compact, title, guard, utility] }
+        stream: { type: boolean }
+        failed: { type: boolean }
+        statusCode: { type: integer }
+        errorKind: { type: string }
+        error: { type: string }
+        finishReason: { type: string }
+        input: { type: integer }
+        cacheRead: { type: integer }
+        cacheWrite: { type: integer }
+        output: { type: integer }
+        costUsd: { type: number, format: double, nullable: true, description: "Null when the model has no price set, or for an agent turn." }
+        durationMs: { type: integer, format: int64 }
+        ttftMs: { type: integer, format: int64 }
+        requestBytes: { type: integer }
+        messages: { type: integer }
+        tools: { type: integer }
+        toolSchemaBytes: { type: integer }
+    TelemetryServerLogEntry:
+      type: object
+      required: [seq, at, level, message, attrs]
+      properties:
+        seq: { type: integer, format: int64 }
+        at: { type: string, format: date-time }
+        level: { type: string, enum: [DEBUG, INFO, WARN, ERROR] }
+        message: { type: string }
+        attrs: { type: array, items: { $ref: "#/components/schemas/TelemetryServerLogAttr" } }
+    TelemetryServerLogAttr:
+      type: object
+      required: [key, value]
+      properties:
+        key: { type: string }
+        value: { type: string }
+    TelemetryServerLogCounts:
+      type: object
+      description: "Records seen by level since process start; overwriting the ring never decrements these."
+      required: [debug, info, warn, error]
+      properties:
+        debug: { type: integer, format: int64 }
+        info: { type: integer, format: int64 }
+        warn: { type: integer, format: int64 }
+        error: { type: integer, format: int64 }
+    TelemetryDiagnosticEntry:
+      type: object
+      required: [at, kind, data]
+      properties:
+        at: { type: string, format: date-time }
+        kind: { type: string }
+        data: { description: "The record's scrubbed payload, as stored." }
+    TelemetryDiagnosticKind:
+      type: object
+      required: [kind, count]
+      properties:
+        kind: { type: string }
+        count: { type: integer }
+    TelemetrySystem:
+      type: object
+      required: [version, goVersion, os, arch, pid, startedAt, uptimeSec, goroutines, heapAlloc, heapInuse, sys, numGc, lastGc, pauseTotalMs, storageDir, storageTotal, storage, measuredAt]
+      properties:
+        version: { type: string }
+        goVersion: { type: string }
+        os: { type: string }
+        arch: { type: string }
+        pid: { type: integer }
+        startedAt: { type: string, format: date-time }
+        uptimeSec: { type: integer, format: int64 }
+        goroutines: { type: integer }
+        heapAlloc: { type: integer, format: int64 }
+        heapInuse: { type: integer, format: int64 }
+        sys: { type: integer, format: int64 }
+        numGc: { type: integer }
+        lastGc: { type: string, format: date-time, nullable: true }
+        pauseTotalMs: { type: integer, format: int64 }
+        storageDir: { type: string }
+        storageTotal: { type: integer, format: int64 }
+        storage: { type: array, items: { $ref: "#/components/schemas/TelemetryStoragePart" } }
+        measuredAt: { type: string, format: date-time }
+    TelemetryStoragePart:
+      type: object
+      required: [name, bytes, files]
+      properties:
+        name: { type: string }
+        bytes: { type: integer, format: int64 }
+        files: { type: integer }
+    GuardCheckpoint:
+      type: string
+      enum: [input, tool, reply]
+    GuardVerdict:
+      type: string
+      enum: [allow, deny, escalate]
+    GuardResolution:
+      type: string
+      enum: ["", allowed, denied, expired]
+      description: "The owner's answer to an escalation; empty until answered."
     AccessOverride:
       type: object
       description: A contact's per-field deviation from its policy. An absent or null field inherits; a present one replaces — an explicit empty list removes every grant for that field.
@@ -7165,6 +7536,15 @@ components:
         turnsPerDay:
           type: [integer, "null"]
           minimum: 0
+        guard:
+          type: ["object", "null"]
+          description: "Replaces the policy's whole guard block when present."
+          properties:
+            input: { type: boolean }
+            tool: { type: boolean }
+            reply: { type: boolean }
+            prompt: { type: string, maxLength: 4000 }
+            sensitiveMcp: { type: array, items: { type: string } }
     AccessPolicy:
       type: object
       required: [id, builtIn, rules]
@@ -8605,13 +8985,14 @@ components:
             image: { $ref: "#/components/schemas/ModelRole" }
             video: { $ref: "#/components/schemas/ModelRole" }
             speech: { $ref: "#/components/schemas/ModelRole" }
+            guard: { $ref: "#/components/schemas/ModelRole" }
           additionalProperties: false
       additionalProperties: false
 
     ModelRole:
       type: object
       required: [provider, model]
-      description: A provider model for an app job. `utility` titles threads after their first reply; `embedding` (vectors for memory) and `rerank` (reorders memory search, only while `memory.rerank` is on) are used by memory. `transcription` (speech to text), and `image`, `video`, `speech` (media generation) are stored for later and unused yet. Settings offers each only the models whose `modelType` is the matching kind; a rerank role never takes an untyped model.
+      description: A provider model for an app job. `utility` titles threads after their first reply; `embedding` (vectors for memory) and `rerank` (reorders memory search, only while `memory.rerank` is on) are used by memory. `guard` judges what a contact's turn may do (ADR-0015 §4) — a provider and model, never an agent, no effort. `transcription` (speech to text), and `image`, `video`, `speech` (media generation) are stored for later and unused yet. Settings offers each only the models whose `modelType` is the matching kind; a rerank role never takes an untyped model.
       properties:
         provider: { type: string }
         model: { type: string }
@@ -9199,6 +9580,14 @@ components:
               id: { type: string }
               name: { type: string }
               choice: { type: string, enum: [allow_once, allow_always, reject_once, reject_always] }
+        guard:
+          type: object
+          required: [checkpoint, contact, reason]
+          description: "Present only when this request is the guard escalating to the owner (ADR-0015 §4) instead of an agent permission question."
+          properties:
+            checkpoint: { $ref: "#/components/schemas/GuardCheckpoint" }
+            contact: { type: string }
+            reason: { type: string }
     Elicitation:
       type: object
       required: [id, mode]

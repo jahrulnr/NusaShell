@@ -1,0 +1,276 @@
+package repomodelcall
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
+	"github.com/jahrulnr/nusashell/migration"
+)
+
+func newRepo(t *testing.T) *Repository {
+	t.Helper()
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return New(db)
+}
+
+func f64(v float64) *float64 { return &v }
+
+func record(t *testing.T, r *Repository, c valueobject.ModelCall) {
+	t.Helper()
+	if err := r.Record(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// List answers newest first, honors filters and the Before cursor, and
+// clamps the limit the way the port promises.
+func TestRecordListOrderFilterCursor(t *testing.T) {
+	r := newRepo(t)
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < 5; i++ {
+		record(t, r, valueobject.ModelCall{
+			At:             base.Add(time.Duration(i) * time.Minute),
+			ConversationID: "room-a",
+			Runtime:        enum.RuntimeHarness,
+			RuntimeID:      "prov-1",
+			Model:          "m1",
+			Purpose:        enum.CallPurposeTurn,
+			Input:          i,
+		})
+	}
+	record(t, r, valueobject.ModelCall{
+		At:             base.Add(10 * time.Minute),
+		ConversationID: "room-b",
+		Runtime:        enum.RuntimeAgent,
+		RuntimeID:      "claude",
+		Model:          "opus",
+		Purpose:        enum.CallPurposeTurn,
+		Failed:         true,
+		StatusCode:     429,
+	})
+
+	all, err := r.List(t.Context(), drepo.ModelCallQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 6 {
+		t.Fatalf("list = %d rows, want 6", len(all))
+	}
+	if all[0].Runtime != enum.RuntimeAgent || all[0].ConversationID != "room-b" {
+		t.Fatalf("newest first: %+v", all[0])
+	}
+	if all[0].Failed != true || all[0].StatusCode != 429 {
+		t.Fatalf("failed row round-trip: %+v", all[0])
+	}
+	if all[5].Input != 0 || all[1].Input != 4 {
+		t.Fatalf("harness rows out of order: %d %d", all[5].Input, all[1].Input)
+	}
+	if all[0].At != base.Add(10*time.Minute) {
+		t.Fatalf("at round-trip = %v", all[0].At)
+	}
+
+	// Filter by runtime + failed.
+	agents, err := r.List(t.Context(), drepo.ModelCallQuery{Filter: drepo.ModelCallFilter{Runtime: enum.RuntimeAgent}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agents) != 1 || agents[0].RuntimeID != "claude" {
+		t.Fatalf("agent filter: %+v", agents)
+	}
+	failed := true
+	failures, err := r.List(t.Context(), drepo.ModelCallQuery{Filter: drepo.ModelCallFilter{Failed: &failed}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(failures) != 1 {
+		t.Fatalf("failed filter = %d rows, want 1", len(failures))
+	}
+
+	// Cursor: Before the second-newest page yields only older rows.
+	page1, err := r.List(t.Context(), drepo.ModelCallQuery{Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page2, err := r.List(t.Context(), drepo.ModelCallQuery{Limit: 2, Before: page1[len(page1)-1].ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page2) != 2 || page2[0].ID != page1[1].ID-1 {
+		t.Fatalf("cursor page: %+v after %+v", page2, page1)
+	}
+
+	// Window: [from, to) half-open.
+	window, err := r.List(t.Context(), drepo.ModelCallQuery{From: base, To: base.Add(2 * time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(window) != 2 {
+		t.Fatalf("window = %d rows, want 2 (half-open)", len(window))
+	}
+
+	// Conversation filter matches the index column.
+	room, err := r.List(t.Context(), drepo.ModelCallQuery{Filter: drepo.ModelCallFilter{ConversationID: "room-a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room) != 5 {
+		t.Fatalf("room filter = %d rows, want 5", len(room))
+	}
+}
+
+// Usage buckets in the caller's zone: a call at 23:30 local (UTC+7)
+// lands in that local day, and day buckets start at local midnight.
+func TestUsageBucketsInZoneAndTotals(t *testing.T) {
+	r := newRepo(t)
+	loc := time.FixedZone("test+7", 7*3600)
+	// Local day 2026-12-01 in +07:00 runs 2026-11-30T17:00Z .. 2026-12-01T17:00Z.
+	lateLocal := time.Date(2026, 12, 1, 23, 30, 0, 0, loc) // 16:30Z Dec 1
+	earlyLocal := time.Date(2026, 12, 2, 0, 30, 0, 0, loc) // 17:30Z Dec 1 — next local day
+	record(t, r, valueobject.ModelCall{
+		At: lateLocal, ConversationID: "room-a", Runtime: enum.RuntimeHarness, RuntimeID: "prov-1",
+		Model: "m1", Purpose: enum.CallPurposeTurn,
+		Input: 100, CacheRead: 900, CacheWrite: 30, Output: 50,
+		CostUSD: f64(0.25), DurationMS: 1200, TTFTMS: 300,
+	})
+	record(t, r, valueobject.ModelCall{
+		At: earlyLocal, ConversationID: "room-a", Runtime: enum.RuntimeHarness, RuntimeID: "prov-1",
+		Model: "m1", Purpose: enum.CallPurposeTurn,
+		Input: 10, Output: 5, DurationMS: 400, // no cost (NULL), no TTFT sample
+	})
+	record(t, r, valueobject.ModelCall{
+		At: lateLocal, ConversationID: "", Runtime: enum.RuntimeAgent, RuntimeID: "claude",
+		Model: "opus", Purpose: enum.CallPurposeUtility,
+		Input: 7, Output: 3, DurationMS: 900, TTFTMS: 100,
+	})
+	record(t, r, valueobject.ModelCall{
+		At: lateLocal.Add(-48 * time.Hour), ConversationID: "room-old", Runtime: enum.RuntimeHarness,
+		RuntimeID: "prov-1", Model: "m1", Purpose: enum.CallPurposeTurn, Input: 9999,
+	})
+
+	from := time.Date(2026, 11, 30, 17, 0, 0, 0, time.UTC) // local midnight Dec 1
+	to := from.Add(48 * time.Hour)
+	report, err := r.Usage(t.Context(), drepo.UsageQuery{
+		From: from, To: to, Bucket: 24 * time.Hour, Offset: 7 * time.Hour, TopThreads: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Totals.Requests != 3 || report.Totals.Input != 117 || report.Totals.Output != 58 {
+		t.Fatalf("totals: %+v", report.Totals)
+	}
+	if report.Totals.CacheRead != 900 || report.Totals.CacheWrite != 30 {
+		t.Fatalf("cache totals: %+v", report.Totals)
+	}
+	if report.Totals.CostUSD != 0.25 || report.Totals.Priced != 1 {
+		t.Fatalf("cost: %v priced %d, want 0.25/1 (NULL-cost row excluded)", report.Totals.CostUSD, report.Totals.Priced)
+	}
+	if report.Totals.DurationMS != 2500 {
+		t.Fatalf("duration sum = %d, want 2500", report.Totals.DurationMS)
+	}
+	if report.Totals.TTFTMS != 400 || report.Totals.TTFTCount != 2 {
+		t.Fatalf("ttft = %d over %d, want 400/2", report.Totals.TTFTMS, report.Totals.TTFTCount)
+	}
+	// The 23:30-local call buckets into local Dec 1 (17:00Z Nov 30);
+	// the 00:30-local call into local Dec 2 (17:00Z Dec 1).
+	if len(report.Series) != 3 {
+		t.Fatalf("series = %+v, want 3 buckets", report.Series)
+	}
+	dec1 := time.Date(2026, 11, 30, 17, 0, 0, 0, time.UTC)
+	dec2 := dec1.Add(24 * time.Hour)
+	found := map[string]bool{}
+	for _, b := range report.Series {
+		key := b.Start.Format(time.RFC3339) + "/" + string(b.Runtime)
+		found[key] = true
+		switch {
+		case b.Start.Equal(dec1) && b.Runtime == enum.RuntimeHarness:
+			if b.Input != 100 || b.CacheRead != 900 {
+				t.Fatalf("dec1 harness bucket: %+v", b)
+			}
+		case b.Start.Equal(dec2):
+			if b.Runtime != enum.RuntimeHarness || b.Input != 10 {
+				t.Fatalf("dec2 bucket: %+v", b)
+			}
+		case b.Start.Equal(dec1) && b.Runtime == enum.RuntimeAgent:
+			if b.Input != 7 {
+				t.Fatalf("dec1 agent bucket: %+v", b)
+			}
+		default:
+			t.Fatalf("unexpected bucket %s runtime %s", b.Start, b.Runtime)
+		}
+	}
+	if !found[dec1.Format(time.RFC3339)+"/harness"] || !found[dec2.Format(time.RFC3339)+"/harness"] {
+		t.Fatalf("bucket keys: %v", found)
+	}
+	// Models ordered by total tokens desc: m1 (100+900+30+50 + 15) first.
+	if len(report.Models) != 2 || report.Models[0].Model != "m1" || report.Models[1].Model != "opus" {
+		t.Fatalf("models order: %+v", report.Models)
+	}
+	if report.Models[0].CostUSD != 0.25 || report.Models[0].Priced != 1 {
+		t.Fatalf("model cost: %+v", report.Models[0])
+	}
+	// Purposes by requests desc.
+	if len(report.Purposes) != 2 || report.Purposes[0].Purpose != enum.CallPurposeTurn || report.Purposes[0].Requests != 2 {
+		t.Fatalf("purposes: %+v", report.Purposes)
+	}
+	// Threads exclude the empty conversation and the out-of-window room.
+	if len(report.Threads) != 1 || report.Threads[0].ConversationID != "room-a" || report.Threads[0].Requests != 2 {
+		t.Fatalf("threads: %+v", report.Threads)
+	}
+}
+
+// Prune deletes strictly older rows and answers the count.
+func TestPrune(t *testing.T) {
+	r := newRepo(t)
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 3; i++ {
+		record(t, r, valueobject.ModelCall{
+			At:      base.Add(time.Duration(i) * 24 * time.Hour),
+			Runtime: enum.RuntimeHarness, RuntimeID: "prov-1", Model: "m1",
+			Purpose: enum.CallPurposeTurn,
+		})
+	}
+	n, err := r.Prune(t.Context(), base.Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("pruned = %d, want 1 (only strictly older)", n)
+	}
+	left, err := r.List(t.Context(), drepo.ModelCallQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 2 {
+		t.Fatalf("remaining = %d, want 2", len(left))
+	}
+	if _, err := r.Prune(context.Background(), base.Add(72*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An empty store aggregates to zeros and empty (non-nil) lists.
+func TestUsageEmptyWindow(t *testing.T) {
+	r := newRepo(t)
+	report, err := r.Usage(t.Context(), drepo.UsageQuery{
+		From: time.Now().Add(-time.Hour), To: time.Now(), Bucket: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Totals.Requests != 0 || report.Totals.CostUSD != 0 || report.Totals.Priced != 0 {
+		t.Fatalf("empty totals: %+v", report.Totals)
+	}
+	if report.Series == nil || report.Models == nil || report.Purposes == nil || report.Threads == nil {
+		t.Fatalf("empty breakdowns must be non-nil slices: %+v", report)
+	}
+}

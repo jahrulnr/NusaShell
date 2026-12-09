@@ -16,6 +16,7 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
+	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 
 	"go.uber.org/automaxprocs/maxprocs"
 	// Automation schedules name IANA zones; embed the database so hosts
@@ -28,8 +29,13 @@ import (
 // and "dev" switches the update check off.
 var version = "dev"
 
+// serverLogRing retains the server's own log records for the Telemetry
+// page's server-log view. It is built at package init (process start)
+// and handed to the telemetry app by the composition root in wire.go.
+var serverLogRing = serverlog.New(serverlog.DefaultCapacity)
+
 func main() {
-	slog.SetDefault(slog.New(apperror.LogHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))))
+	slog.SetDefault(slog.New(apperror.LogHandler(serverLogRing.Handler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))))
 	// automaxprocs sizes GOMAXPROCS from the container's CPU quota. Its
 	// default logger announces the outcome on every start ("Leaving
 	// GOMAXPROCS=12: CPU quota undefined"), which is noise for a local

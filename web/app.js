@@ -8,6 +8,7 @@ import { Spinner, ErrorBlock } from './components/ui.js';
 import { Sidebar } from './components/sidebar.js';
 import { ChatView, HomeView, MissingView } from './components/chat.js';
 import { SettingsView, SettingsNav } from './components/settings.js';
+import { TelemetryView } from './components/telemetry.js';
 import { ConfirmHost, Toasts } from './components/ui.js';
 import { installTooltips } from './lib/tooltip.js';
 import { FilePreview } from './components/preview.js';
@@ -45,6 +46,7 @@ function App() {
   if (s.auth.phase === 'login') return html`<${LoginView} onLoggedIn=${loggedIn} />`;
   const view = s.route.view === 'chat'
     ? html`<${ChatView} key=${s.route.id} id=${s.route.id} />`
+    : s.route.view === 'telemetry' ? html`<${TelemetryView} />`
     : s.route.view === 'settings' ? html`<${SettingsView} />`
       : s.route.view === 'missing' ? html`<${MissingView} path=${s.route.path} />`
         : html`<${HomeView} />`;

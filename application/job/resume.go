@@ -178,6 +178,18 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 			if err := d.Contacts.ClaimTurn(ctx, source, adm); err != nil {
 				return err
 			}
+			// The resumed turn's guard scope quotes the request that
+			// started it — the room's last owner-input line. The input
+			// checkpoint itself does not run again: it already passed
+			// when the message first ran.
+			if scope := guardScopeFrom(ctx); scope != nil {
+				for _, m := range slices.Backward(conv.Messages()) {
+					if m.Role() == enum.RoleUser && m.UserType().OwnerInput() {
+						scope.setRequest(m.Content())
+						break
+					}
+				}
+			}
 		}
 		ex, err := executorFor(conv.Runtime())
 		if err != nil {

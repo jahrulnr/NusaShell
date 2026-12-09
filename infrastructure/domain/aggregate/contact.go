@@ -14,6 +14,8 @@ import (
 // identities.
 type Contact struct {
 	id, name, notes string
+	brief           string
+	model           valueobject.ServingModel
 	policy          valueobject.PolicyID
 	override        valueobject.AccessOverride
 	identities      []valueobject.ContactIdentity
@@ -27,23 +29,29 @@ func NewContact(id, name string, policy valueobject.PolicyID, ids []valueobject.
 	if err != nil {
 		return nil, err
 	}
-	return hydrateContact(vo.String(), name, "", policy, valueobject.AccessOverride{}, ids, now, now)
+	return hydrateContact(vo.String(), name, "", "", valueobject.ServingModel{}, policy, valueobject.AccessOverride{}, ids, now, now)
 }
 
 // HydrateContact validates a stored contact without minting its id.
-func HydrateContact(id, name, notes string, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, createdAt, updatedAt time.Time) (*Contact, error) {
+func HydrateContact(id, name, notes, brief string, model valueobject.ServingModel, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, createdAt, updatedAt time.Time) (*Contact, error) {
 	if err := valueobject.ValidID(id); err != nil {
 		return nil, err
 	}
-	return hydrateContact(id, name, notes, policy, override, ids, createdAt, updatedAt)
+	return hydrateContact(id, name, notes, brief, model, policy, override, ids, createdAt, updatedAt)
 }
 
-func hydrateContact(id, name, notes string, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, createdAt, updatedAt time.Time) (*Contact, error) {
+func hydrateContact(id, name, notes, brief string, model valueobject.ServingModel, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, createdAt, updatedAt time.Time) (*Contact, error) {
 	c := &Contact{id: id, createdAt: createdAt, updatedAt: updatedAt}
 	if err := c.Rename(name, updatedAt); err != nil {
 		return nil, err
 	}
 	if err := c.SetNotes(notes, updatedAt); err != nil {
+		return nil, err
+	}
+	if err := c.SetBrief(brief, updatedAt); err != nil {
+		return nil, err
+	}
+	if err := c.SetModel(model, updatedAt); err != nil {
 		return nil, err
 	}
 	if err := c.SetAccess(policy, override, updatedAt); err != nil {
@@ -68,6 +76,14 @@ func (c *Contact) Name() string { return c.name }
 
 // Notes are the owner's notes.
 func (c *Contact) Notes() string { return c.notes }
+
+// Brief is the owner's brief about this contact: who they are to the
+// owner, and the register to answer them in. It shapes tone only.
+func (c *Contact) Brief() string { return c.brief }
+
+// Model is the serving model for this contact's direct chats; the zero
+// value means the Chat channels model serves them.
+func (c *Contact) Model() valueobject.ServingModel { return c.model }
 
 // Policy is the contact's access policy id.
 func (c *Contact) Policy() valueobject.PolicyID { return c.policy }
@@ -103,6 +119,32 @@ func (c *Contact) SetNotes(notes string, now time.Time) error {
 		return errors.New("contact notes are at most 4000 characters")
 	}
 	c.notes, c.updatedAt = notes, now
+	return nil
+}
+
+// contactBriefRunes bounds a brief: long enough for relation, language,
+// and register; short enough to stay a brief.
+const contactBriefRunes = 2000
+
+// SetBrief replaces the owner's brief about this contact.
+func (c *Contact) SetBrief(brief string, now time.Time) error {
+	brief = strings.TrimSpace(brief)
+	if utf8.RuneCountInString(brief) > contactBriefRunes {
+		return errors.New("a contact brief is at most 2000 characters")
+	}
+	c.brief, c.updatedAt = brief, now
+	return nil
+}
+
+// SetModel replaces the serving model for this contact's direct chats.
+// The shape is checked here; whether the named agent or provider exists
+// is resolved when a room opens.
+func (c *Contact) SetModel(m valueobject.ServingModel, now time.Time) error {
+	n, err := m.Normalized()
+	if err != nil {
+		return err
+	}
+	c.model, c.updatedAt = n, now
 	return nil
 }
 
@@ -152,7 +194,8 @@ func (c *Contact) RemoveIdentity(id valueobject.ContactIdentity, now time.Time) 
 	return false
 }
 
-// Absorb moves from's identities into c. c keeps its own name, notes, and policy.
+// Absorb moves from's identities into c. c keeps its own name, notes,
+// brief, model, and policy.
 func (c *Contact) Absorb(from *Contact, now time.Time) error {
 	if from == nil || c.id == from.id {
 		return errors.New("a contact cannot be merged into itself")

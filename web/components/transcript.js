@@ -568,7 +568,7 @@ function Activity({ room, item, live, cwd }) {
 
 // ApprovalCard is a permission question from the running agent. Allow
 // answers lead; the card keeps the decision once the turn records it.
-function ApprovalCard({ room, seg }) {
+export function ApprovalCard({ room, seg }) {
   const r = seg.request;
   const [showInput, setShowInput] = useOpen(seg.id + ':input');
   const chosen = (r.options || []).find((o) => o.id === seg.optionId);
@@ -582,6 +582,10 @@ function ApprovalCard({ room, seg }) {
       <div class="flex-1 min-w-0">
         <div class="font-medium break-words">${pending ? 'The agent asks to run' : 'Permission'}: ${r.title || r.action}</div>
         <div class="text-faint text-xs mt-0.5">${r.action}${r.input ? html` · <button type="button" class="underline" onClick=${() => setShowInput(!showInput)}>${showInput ? 'hide' : 'show'} input</button>` : ''}</div>
+        ${r.guard && html`<div class="mt-1.5 flex flex-wrap items-center gap-2">
+          <span class="text-[11px] px-1.5 py-0.5 rounded border border-warn text-warn">Guard</span>
+          <span class="text-xs text-muted">${r.guard.contact} · ${r.guard.checkpoint}</span>
+        </div><p class="text-muted text-xs mt-1">${r.guard.reason}</p>`}
         ${showInput && r.input && html`<pre class="rawtext mt-2 max-h-48 overflow-auto">${r.input}</pre>`}
         ${!pending && html`<div class="text-muted mt-1">
           ${seg.status === 'answered' ? html`Answered: <span class="text-fg">${chosen?.name || seg.optionId}</span>` : 'Withdrawn — the turn ended before an answer.'}

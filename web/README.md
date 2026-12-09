@@ -79,6 +79,7 @@ lib/
   git.js              which folders git serves (per place), the two-list split, row letters, commit gate reasons
   gitdiff.js          line-up of a file's two sides for the diff dialog
   tickets.js          a project's ticket index; links `#N` in prose
+  telemetry.js        the Telemetry page's shared filters, loaders, and pure chart/metric rules
   diagram.js          Pele seam: preflight gate, SVG scrubber, locked options
   providers.js        provider API styles, named once for every form
   settings.js         the settings document a page edits, and dotted reads
@@ -92,6 +93,8 @@ components/
   composer.js         draft, send/steer/queue/stop, pending tray, voice input
   pickers.js          model picker, workspace browser, folder switcher, context meter
   settings.js         providers, general settings (account, password), tools, about/update
+  telemetry.js        the Telemetry page: usage overview, requests, server log, diagnostics, cross-thread activity, system
+  charts.js           hand-rolled SVG stacks/sparklines for the Telemetry page
   agents.js           agents: edit, process status, sign-in (in a terminal here)
   terminal.js         xterm terminals: a thread's shell, an agent's sign-in
   board.js            project board pane: list, ticket view, timeline, new ticket
@@ -103,7 +106,7 @@ components/
   ui.js, icons.js     primitives
 ```
 
-Routes are hash-based: `#/` (new thread), `#/c/<id>`, `#/settings/<section>[/<arg>]`.
+Routes are hash-based: `#/` (new thread), `#/c/<id>`, `#/settings/<section>[/<arg>]`, `#/telemetry/<tab>`.
 The server answers a browser navigation to any other path with the shell
 and `404`, so the app routes it: a path-style thread link (`/c/<id>`) is
 rewritten to `/#/c/<id>` and opened, and any other path shows the
@@ -256,12 +259,25 @@ not-found view (`MissingView`).
   page marks, recordings, and saved views; only after the server confirms
   does the client drop its rooms, drafts, and lists and return home — a
   failed purge keeps them all (`lib/chat.js:deleteAllRooms`).
-- **Cross-thread activity.** Settings → Tools lists what one thread asked
-  of another (`GET /api/conversation-control/activity`, last ~50): time,
-  caller, tool, target, outcome, and duration. Thread ids link to their
-  rooms; a `create_project` target is shown as the project it created.
-  Message text and tool arguments are never logged, and the ring empties
-  with a delete-all.
+- **Telemetry.** The Telemetry page shows what NusaShell records locally
+  and nothing leaves the machine. **Overview** aggregates the
+  `model_calls` ledger (`GET /api/telemetry/usage`): requests, tokens,
+  cache hit rate, estimated cost, error rate and latency with deltas
+  against the previous period, stacked charts by model and token kind,
+  and top models/threads. **Requests** lists every recorded call
+  (`GET /api/telemetry/calls`) with usage, cost, TTFT, duration and
+  speed, expandable to the full row. **Server log** reads the retained
+  slog records (`GET /api/telemetry/server-log`) — the in-memory ring
+  of the last 5,000 lines since process start, with a follow mode.
+  **Diagnostics** reads the rotating diagnostic log
+  (`GET /api/telemetry/diagnostics`, bodies never kept). **Cross-thread**
+  lists what one thread asked of another
+  (`GET /api/conversation-control/activity`, metadata only).
+  **System** snapshots process and storage (`GET /api/telemetry/system`).
+  Retention: model calls are kept 90 days and then pruned daily; the
+  server log lasts only until the process restarts; the diagnostic log
+  rotates by file. Filters (range, model, purpose, runtime, status,
+  thread) are shared across the usage tabs for the session.
 
 ## Development
 

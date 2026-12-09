@@ -6,9 +6,18 @@ import (
 	"unicode"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
+
+// GenerateUsage asks an explicitly named provider model for one
+// plain-text answer and answers the tokens it reported — the caller
+// (the guard, ADR-0015 §4) names the model itself; no role lookup
+// happens here.
+func (app *ConversationApp) GenerateUsage(ctx context.Context, convID, providerID, modelID, system, user string) (string, valueobject.Usage, error) {
+	return app.depsSnapshot().GenerateUsage(ctx, convID, providerID, modelID, system, user)
+}
 
 // titleInputRunes bounds each side of the exchange the utility model
 // reads; the start of a message says what it is about.
@@ -112,7 +121,7 @@ func (app *ConversationApp) AutoTitle(ctx context.Context, convID string) error 
 		return nil
 	}
 	exchange := "User:\n" + clip(asked, titleInputRunes) + "\n\nAssistant:\n" + clip(answer, titleInputRunes)
-	raw, err := deps.Generate(ctx, convID, providerID, modelID, prompt.SystemPrompt("title"), exchange)
+	raw, err := deps.Generate(valueobject.WithCallPurpose(ctx, enum.CallPurposeTitle), convID, providerID, modelID, prompt.SystemPrompt("title"), exchange)
 	if err != nil {
 		return err
 	}

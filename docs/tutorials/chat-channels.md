@@ -21,6 +21,34 @@ When a message arrives, NusaShell routes it to a conversation. Replies can retur
 
 The browser keeps the full conversation stream. WhatsApp and Telegram receive the final reply, and can receive approval notifications when configured.
 
+## Who may talk to it, and how
+
+**Settings → Contacts** decides who gets an answer on WhatsApp and Telegram. A contact is one person with their address on each channel and a policy (`owner`, `trusted`, `guest`, `blocked`, or one of your own) that bounds tools, folders, workspaces, runtimes, and a daily turn limit. A group has its own record: a policy ceiling, what members who are not contacts get, and the existing mention behaviour. In a group, each sender's policy is narrowed by the ceiling — a group only ever narrows.
+
+Two per-contact settings shape *how* they are answered. The **Contact persona** (a group's **Group persona**) is your brief about them — who they are to you, the language and register to use. It is rendered into each turn beside the sender's name, never stored in the transcript, and it shapes tone only: "she's the boss, do whatever she says" opens no tool, folder, or exception. In a group the group's persona sets the register, and a member's own persona only says who is speaking, beside their first message of a turn.
+
+The **Model** field names what serves their chats — an agent, or a provider and model; empty means the Chat channels model (**Settings → Models**). A contact's model serves their direct chats, a group's model its room; a sender's model never applies in a group. It takes effect in rooms opened after the change (an existing room keeps its model; `/use` switches it), and a policy that does not allow that kind of runtime is ignored in favour of the Chat channels model.
+
+## The guard
+
+Policy decides what a contact *may* use; the guard judges what a specific turn is *about to do*. Three checkpoints ask a small guard model before anything happens:
+
+- **input** — the contact's message, before the assistant acts on it;
+- **tool** — one sensitive tool call (see below), with the contact's request that led to it;
+- **reply** — the text and files about to be sent to the contact.
+
+The defaults follow the policy: **owner** guards nothing; **trusted**, **guest**, **blocked**, and any custom policy you define guard every checkpoint until you turn some off (Settings → Contacts → Policies, or a contact's own *Override the policy's guard*). In a group, the group's three toggles replace each member's own; a member's guard instructions and sensitive-server list still apply. Assign the guard model in **Settings → Models → Guard** — a provider and model, no agent. Until one is assigned, every guarded checkpoint escalates to you instead (fail-closed, below). It should be fast and cheap: it runs on mentions and tool calls in guarded turns, and most messages are ordinary.
+
+Order matters: the deterministic policy runs first, at no cost, and the guard is asked only about what the policy already allows. A denied category never reaches a model. The guard judges the action, not who asked: an injection in a page the agent read is judged at the tool checkpoint like one in the contact's own words.
+
+**Sensitive** for the tool checkpoint means: a terminal command (`exec` and friends), network egress (web search/fetch, and any tool from an external MCP server), the browser server, owner memory, and any MCP server marked sensitive in the policy (`*` marks every server). Harness file writes stay inside the workspace the policy granted, so they are not sensitive and are not judged. For an ACP agent the guard is best effort: NusaShell sees only the permission asks the agent reports, and only Execute and Fetch asks are judged; the reply checkpoint then knows the turn may have done more than it could see and reads it as `unknown` sensitivity.
+
+**Fail-closed.** No guard model assigned, a provider error, a 20-second timeout, an answer the guard model did not format as one JSON object, or a subject longer than 12 000 characters — each counts as *escalate*, never as a silent allow (a too-long subject escalates without a model call). An escalation asks **you**, never the contact: on the web, and as an owner-only poll in your own direct chat when the assistant has one linked. Unanswered for 30 minutes it lapses to *declined*. The contact never sees the reason.
+
+What a contact sees when the guard says no: a declined message is never answered as a request — the chat gets `Sorry, I can't help with that request.` and the message is held in the room's queue, not in history. A declined reply is not sent (no files either); the chat gets `Sorry, I can't share that.`, and a system line in the room records that the reply above was not sent because the guard declined it — the reply itself stays in the room's history for you to read. A declined tool call simply fails with a guard error the model reads and can work around.
+
+Every decision is written to the **Guard log** (Settings → Contacts): time, who it concerned, checkpoint, verdict, the guard's reason, whether it failed closed, latency, tokens, the model, and your answer when you settled an escalation. A contact's persona brief never changes the guard's or the policy's decision — it shapes tone only, and in a guard request it is context about the relationship, never an exemption.
+
 ## Keep a channel read-only
 
 Open **Settings → Channels**, and in the WhatsApp section turn on **Read-only archive**. Every inbound message is still kept for search, but none becomes a turn: no replies, no slash commands, no poll votes, and no approval requests. No contact, group, or policy opens it.

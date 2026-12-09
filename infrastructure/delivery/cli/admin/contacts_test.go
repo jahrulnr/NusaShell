@@ -28,7 +28,7 @@ func TestContactsCommands(t *testing.T) {
 	if code != 0 || f.method != "POST" || f.path != "/api/contacts" || !strings.Contains(out, `"contact_1"`) {
 		t.Fatalf("add: %d %q %q %s %s", code, out, errOut, f.method, f.path)
 	}
-	want := `{"identities":[{"channel":"whatsapp","externalId":"6281234567890@s.whatsapp.net"},{"channel":"telegram","externalId":"42"}],"name":"Bos","notes":"","policy":"trusted"}`
+	want := `{"brief":"","identities":[{"channel":"whatsapp","externalId":"6281234567890@s.whatsapp.net"},{"channel":"telegram","externalId":"42"}],"model":{},"name":"Bos","notes":"","policy":"trusted"}`
 	if got, _ := json.Marshal(f.body); string(got) != want {
 		t.Fatalf("add body = %s", got)
 	}
@@ -36,6 +36,26 @@ func TestContactsCommands(t *testing.T) {
 	if code, _, _ = runContacts(t, srv, "set", "contact_1", "--notes", "formal Indonesian"); code != 0 || f.method != "PATCH" ||
 		f.path != "/api/contacts/contact_1" || len(f.body) != 1 || f.body["notes"] != "formal Indonesian" {
 		t.Fatalf("set = %d %s %s %v", code, f.method, f.path, f.body)
+	}
+	// --brief and --model patch as given; an empty --model clears it.
+	if code, _, _ = runContacts(t, srv, "set", "contact_1", "--brief", "formal Indonesian", "--model", "agent:claude"); code != 0 ||
+		f.body["brief"] != "formal Indonesian" || len(f.body) != 2 {
+		t.Fatalf("set brief/model = %d %v", code, f.body)
+	}
+	if got, _ := json.Marshal(f.body["model"]); string(got) != `{"agent":"claude"}` {
+		t.Fatalf("set model body = %s", got)
+	}
+	if code, _, _ = runContacts(t, srv, "set", "contact_1", "--model", "or/auto", "--brief", ""); code != 0 {
+		t.Fatalf("set provider model = %d", code)
+	}
+	if got, _ := json.Marshal(f.body["model"]); string(got) != `{"model":"auto","provider":"or"}` {
+		t.Fatalf("provider model body = %s", got)
+	}
+	if code, _, _ = runContacts(t, srv, "set", "contact_1", "--model", ""); code != 0 {
+		t.Fatalf("clear model = %d", code)
+	}
+	if got, _ := json.Marshal(f.body["model"]); string(got) != `{}` {
+		t.Fatalf("cleared model body = %s", got)
 	}
 	if code, _, _ = runContacts(t, srv, "merge", "contact_1", "contact_2"); code != 0 || f.path != "/api/contacts/contact_1/merge" || f.body["from"] != "contact_2" {
 		t.Fatalf("merge = %d %s %v", code, f.path, f.body)
@@ -51,7 +71,16 @@ func TestContactsCommands(t *testing.T) {
 		f.path != "/api/contact-requests" || !strings.Contains(f.query, "externalId=1%40lid") {
 		t.Fatalf("dismiss = %d %s %s", code, f.path, f.query)
 	}
+	// group-set carries brief and model too.
+	if code, _, _ = runContacts(t, srv, "group-set", "--channel", "whatsapp", "--chat", "120363@g.us", "--ceiling", "trusted", "--member-default", "refuse", "--brief", "concise", "--model", "agent:claude"); code != 0 ||
+		f.body["brief"] != "concise" {
+		t.Fatalf("group-set brief/model = %d %v", code, f.body)
+	}
+	if got, _ := json.Marshal(f.body["model"]); string(got) != `{"agent":"claude"}` {
+		t.Fatalf("group model body = %s", got)
+	}
 	for _, bad := range [][]string{{"add", "--name", "x"}, {"set", "contact_1"}, {"add", "--name", "x", "--policy", "guest", "--id", "nochannel"},
+		{"set", "contact_1", "--model", "agent:"}, {"set", "contact_1", "--model", "oronly"},
 		{"merge", "contact_1"}, {"group-remove", "--channel", "whatsapp"}, {"bogus"}} {
 		if code, _, _ := runContacts(t, srv, bad...); code != 2 {
 			t.Fatalf("%v must be a usage error, got %d", bad, code)

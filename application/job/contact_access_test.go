@@ -22,6 +22,7 @@ type fakeContactAccess struct {
 	adm        aggregate.Admission
 	err        error
 	claimErr   error
+	speakers   map[string]valueobject.SpeakerNote
 	authorized int
 	claims     int
 }
@@ -34,6 +35,13 @@ func (f *fakeContactAccess) AuthorizeTurn(context.Context, valueobject.ChatSourc
 func (f *fakeContactAccess) ClaimTurn(context.Context, valueobject.ChatSource, aggregate.Admission) error {
 	f.claims++
 	return f.claimErr
+}
+
+func (f *fakeContactAccess) SpeakerBriefs(context.Context, []valueobject.ContactIdentity) (map[string]valueobject.SpeakerNote, error) {
+	if f.speakers == nil {
+		return map[string]valueobject.SpeakerNote{}, nil
+	}
+	return f.speakers, nil
 }
 
 // channelSource is the Chat a channel turn carries: display fields plus

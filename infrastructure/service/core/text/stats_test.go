@@ -2,61 +2,41 @@ package coretext
 
 import (
 	"context"
-	"encoding/json"
-	"slices"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	"github.com/jahrulnr/nusashell/infrastructure/redact"
 )
 
-// captureLog is a drepo.Logger fake that stores entries in their
-// post-marshal shape — the same normalization the real sink applies
-// before redaction, so tests read exactly what would be written.
-type captureLog struct {
-	mu   sync.Mutex
-	recs []capturedEntry
-}
+// fakeCalls is a drepo.ModelCalls fake capturing recorded rows.
+type fakeCalls struct{ recs []valueobject.ModelCall }
 
-type capturedEntry struct {
-	kind  string
-	entry map[string]any
-}
-
-func (l *captureLog) Append(_ context.Context, kind string, entry any) error {
-	raw, err := json.Marshal(entry)
-	if err != nil {
-		return err
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return err
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.recs = append(l.recs, capturedEntry{kind, m})
+func (f *fakeCalls) Record(_ context.Context, c valueobject.ModelCall) error {
+	f.recs = append(f.recs, c)
 	return nil
 }
 
-func (l *captureLog) Close() error { return nil }
+func (f *fakeCalls) List(context.Context, drepo.ModelCallQuery) ([]valueobject.ModelCall, error) {
+	return nil, nil
+}
 
-func (l *captureLog) last(t *testing.T, kind string) map[string]any {
+func (f *fakeCalls) Usage(context.Context, drepo.UsageQuery) (valueobject.UsageReport, error) {
+	return valueobject.UsageReport{}, nil
+}
+
+func (f *fakeCalls) Prune(context.Context, time.Time) (int64, error) { return 0, nil }
+
+func (f *fakeCalls) last(t *testing.T) valueobject.ModelCall {
 	t.Helper()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, v := range slices.Backward(l.recs) {
-		if v.kind == kind {
-			return v.entry
-		}
+	if len(f.recs) == 0 {
+		t.Fatal("no model call recorded")
 	}
-	t.Fatalf("no %s record in %+v", kind, l.recs)
-	return nil
+	return f.recs[len(f.recs)-1]
 }
 
 func newConv(t *testing.T) *aggregate.Conversation {
@@ -76,6 +56,21 @@ func prov() *aggregate.Provider {
 	return &p
 }
 
+func pricedModel(t *testing.T) entity.Model {
+	t.Helper()
+	m, err := entity.NewModel("m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// $3 / $15 / $0.30 / $3.75 per 1M — input, output, cache read, cache write.
+	pricing, err := valueobject.NewPricing(3, 15, 0.30, 3.75)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetPricing(pricing)
+	return m
+}
+
 func TestAttemptRecordsSuccess(t *testing.T) {
 	conv := newConv(t)
 	u, _ := entity.NewMessage(enum.RoleUser, "hi")
@@ -86,12 +81,12 @@ func TestAttemptRecordsSuccess(t *testing.T) {
 	type tool struct {
 		Name string `json:"name"`
 	}
-	att := NewAttempt(conv, prov(), "m1", true, 512, 2, 1, []tool{{"get_time"}})
+	att := NewAttempt(conv, prov(), pricedModel(t), true, 512, 2, 1, []tool{{"get_time"}})
 
 	if att.messages != 2 || att.tools != 1 || att.toolSchemaBytes == 0 {
 		t.Fatalf("request accounting: %+v", att)
 	}
-	if att.requestBytes != 512 || att.model != "m1" || !att.stream {
+	if att.requestBytes != 512 || att.model.ID() != "m1" || !att.stream {
 		t.Fatalf("request fields: %+v", att)
 	}
 
@@ -108,36 +103,56 @@ func TestAttemptRecordsSuccess(t *testing.T) {
 	delta, _ := valueobject.NewUsage(100, 900, 30, 50)
 	conv.AddUsage(delta)
 
-	log := &captureLog{}
-	att.LogStats(t.Context(), log, conv, nil)
-	rec := log.last(t, "provider.stats")
+	calls := &fakeCalls{}
+	ctx := valueobject.WithCallPurpose(t.Context(), enum.CallPurposeTurn)
+	att.Record(ctx, calls, conv, nil)
+	rec := calls.last(t)
 
-	if rec["provider"] != "p1" || rec["model"] != "m1" || rec["stream"] != true || rec["status"] != "ok" {
-		t.Fatalf("identity fields: %v", rec)
+	if rec.Runtime != enum.RuntimeHarness || rec.RuntimeID != "p1" || rec.Model != "m1" || !rec.Stream || rec.Failed {
+		t.Fatalf("identity fields: %+v", rec)
 	}
-	if rec["status_code"] != float64(200) || rec["finish_reason"] != "stop" {
-		t.Fatalf("outcome fields: %v", rec)
+	if rec.ConversationID != "c1" || rec.Purpose != enum.CallPurposeTurn {
+		t.Fatalf("purpose/conversation: %+v", rec)
+	}
+	if rec.StatusCode != 200 || rec.FinishReason != "stop" || rec.Error != "" || rec.ErrorKind != "" {
+		t.Fatalf("outcome fields: %+v", rec)
 	}
 	// Deltas, not the cumulative conversation totals.
-	if rec["input"] != float64(100) || rec["cache_read"] != float64(900) ||
-		rec["cache_write"] != float64(30) || rec["output"] != float64(50) {
-		t.Fatalf("usage delta not isolated: %v", rec)
+	if rec.Input != 100 || rec.CacheRead != 900 || rec.CacheWrite != 30 || rec.Output != 50 {
+		t.Fatalf("usage delta not isolated: %+v", rec)
 	}
-	if rec["request_bytes"] != float64(512) || rec["messages"] != float64(2) ||
-		rec["tools"] != float64(1) {
-		t.Fatalf("request shape fields: %v", rec)
+	if rec.RequestBytes != 512 || rec.Messages != 2 || rec.Tools != 1 || rec.ToolSchemaBytes == 0 {
+		t.Fatalf("request shape fields: %+v", rec)
 	}
-	if tb, _ := rec["tool_schema_bytes"].(float64); tb <= 0 {
-		t.Fatalf("tool_schema_bytes missing: %v", rec)
+	if rec.DurationMS < 0 || rec.TTFTMS < 0 {
+		t.Fatalf("timings negative: %+v", rec)
 	}
-	if d, _ := rec["duration_ms"].(float64); d < 0 {
-		t.Fatalf("duration_ms negative: %v", rec)
+	if rec.At.IsZero() {
+		t.Fatalf("attempt start must ride the row: %+v", rec)
 	}
-	if tf, _ := rec["ttft_ms"].(float64); tf < 0 {
-		t.Fatalf("ttft_ms negative: %v", rec)
+	// Priced model: (100*3 + 900*0.30 + 30*3.75 + 50*15) / 1M.
+	wantCost := (100*3 + 900*0.30 + 30*3.75 + 50*15) / 1e6
+	if rec.CostUSD == nil || *rec.CostUSD != wantCost {
+		t.Fatalf("cost = %v, want %v", rec.CostUSD, wantCost)
 	}
-	if _, leaked := rec["error"]; leaked {
-		t.Fatalf("success record carries error: %v", rec)
+}
+
+// A model with no price set (all rates zero) records a nil cost — unknown,
+// not free — and an untagged context reads as utility.
+func TestAttemptUnpricedModelAndUtilityDefault(t *testing.T) {
+	conv := newConv(t)
+	m, _ := entity.NewModel("m1") // zero pricing
+	att := NewAttempt(conv, prov(), m, false, 64, 1, 0, nil)
+	conv.AddUsage(valueobject.Usage{})
+
+	calls := &fakeCalls{}
+	att.Record(t.Context(), calls, conv, nil)
+	rec := calls.last(t)
+	if rec.CostUSD != nil {
+		t.Fatalf("unpriced cost = %v, want nil", *rec.CostUSD)
+	}
+	if rec.Purpose != enum.CallPurposeUtility {
+		t.Fatalf("untagged purpose = %q, want utility", rec.Purpose)
 	}
 }
 
@@ -146,29 +161,30 @@ func TestAttemptRecordsError(t *testing.T) {
 	u, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(u)
 
-	att := NewAttempt(conv, prov(), "m1", false, 128, 1, 0, nil)
-	log := &captureLog{}
-	att.LogStats(t.Context(), log, conv, apperror.FromStatus(429, "rate limited", nil))
-	rec := log.last(t, "provider.stats")
+	m, _ := entity.NewModel("m1")
+	att := NewAttempt(conv, prov(), m, false, 128, 1, 0, nil)
+	calls := &fakeCalls{}
+	att.Record(t.Context(), calls, conv, apperror.FromStatus(429, "rate limited", nil))
+	rec := calls.last(t)
 
-	if rec["status"] != "error" || rec["status_code"] != float64(429) {
-		t.Fatalf("error status: %v", rec)
+	if !rec.Failed || rec.StatusCode != 429 {
+		t.Fatalf("error status: %+v", rec)
 	}
-	if rec["error_kind"] != "too_many_requests" || rec["error"] != "rate limited" {
-		t.Fatalf("error detail: %v", rec)
+	if rec.ErrorKind != "too_many_requests" || rec.Error != "rate limited" {
+		t.Fatalf("error detail: %+v", rec)
 	}
-	if rec["finish_reason"] != "" {
-		t.Fatalf("failed attempt must not leak a verdict: %v", rec)
+	if rec.FinishReason != "" {
+		t.Fatalf("failed attempt must not leak a verdict: %+v", rec)
 	}
-	if rec["ttft_ms"] != float64(0) {
-		t.Fatalf("unary ttft must be 0: %v", rec)
+	if rec.TTFTMS != 0 {
+		t.Fatalf("unary ttft must be 0: %+v", rec)
 	}
 	// No usage appended — deltas are zero, not negative.
-	if rec["input"] != float64(0) || rec["output"] != float64(0) {
-		t.Fatalf("phantom usage on failed attempt: %v", rec)
+	if rec.Input != 0 || rec.Output != 0 {
+		t.Fatalf("phantom usage on failed attempt: %+v", rec)
 	}
-	if rec["tools"] != float64(0) || rec["tool_schema_bytes"] != float64(0) {
-		t.Fatalf("empty tool list must report zero: %v", rec)
+	if rec.Tools != 0 || rec.ToolSchemaBytes != 0 {
+		t.Fatalf("empty tool list must report zero: %+v", rec)
 	}
 }
 
@@ -180,95 +196,86 @@ func TestAttemptDoesNotLeakPriorFinish(t *testing.T) {
 	reply.SetFinishReason(enum.FinishReasonStop)
 	conv.Append(reply)
 
-	att := NewAttempt(conv, prov(), "m1", false, 64, 1, 0, nil)
-	log := &captureLog{}
-	att.LogStats(t.Context(), log, conv, apperror.New(502, "upstream unreachable", nil))
-	rec := log.last(t, "provider.stats")
-	if rec["finish_reason"] != "" {
-		t.Fatalf("prior turn's verdict leaked: %v", rec)
+	m, _ := entity.NewModel("m1")
+	att := NewAttempt(conv, prov(), m, false, 64, 1, 0, nil)
+	calls := &fakeCalls{}
+	att.Record(t.Context(), calls, conv, apperror.New(502, "upstream unreachable", nil))
+	rec := calls.last(t)
+	if rec.FinishReason != "" {
+		t.Fatalf("prior turn's verdict leaked: %+v", rec)
 	}
-	if rec["error_kind"] != "bad_gateway" {
-		t.Fatalf("error_kind: %v", rec)
+	if rec.ErrorKind != "bad_gateway" {
+		t.Fatalf("error_kind: %+v", rec)
 	}
 }
 
-// A canceled stream commits a partial reply with no verdict — the record
+// A canceled stream commits a partial reply with no verdict — the row
 // reports the failure and an empty finish_reason, never "stop".
 func TestAttemptPartialCommitHasNoVerdict(t *testing.T) {
 	conv := newConv(t)
 	u, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(u)
 
-	att := NewAttempt(conv, prov(), "m1", true, 64, 1, 0, nil)
+	m, _ := entity.NewModel("m1")
+	att := NewAttempt(conv, prov(), m, true, 64, 1, 0, nil)
 	partial, _ := entity.NewMessage(enum.RoleAssistant, "cut off")
 	conv.Append(partial) // partial commit carries no FinishReason
 	pu, _ := valueobject.NewUsage(10, 0, 0, 4)
 	conv.AddUsage(pu)
 
-	log := &captureLog{}
-	att.LogStats(t.Context(), log, conv, apperror.New(408, "request canceled or timed out", nil))
-	rec := log.last(t, "provider.stats")
-	if rec["status"] != "error" || rec["status_code"] != float64(408) {
-		t.Fatalf("status: %v", rec)
+	calls := &fakeCalls{}
+	att.Record(t.Context(), calls, conv, apperror.New(408, "request canceled or timed out", nil))
+	rec := calls.last(t)
+	if !rec.Failed || rec.StatusCode != 408 {
+		t.Fatalf("status: %+v", rec)
 	}
-	if rec["error_kind"] != "request_timeout" || rec["finish_reason"] != "" {
-		t.Fatalf("partial commit must carry no verdict: %v", rec)
+	if rec.ErrorKind != "request_timeout" || rec.FinishReason != "" {
+		t.Fatalf("partial commit must carry no verdict: %+v", rec)
 	}
-	if rec["input"] != float64(10) || rec["output"] != float64(4) {
-		t.Fatalf("partial usage must still count: %v", rec)
+	if rec.Input != 10 || rec.Output != 4 {
+		t.Fatalf("partial usage must still count: %+v", rec)
 	}
 }
 
-func TestAttemptLogStatsNeverPanics(t *testing.T) {
+func TestAttemptRecordNeverPanics(t *testing.T) {
 	conv := newConv(t)
-	att := NewAttempt(conv, prov(), "m1", false, 64, 1, 0, nil)
-	att.LogStats(t.Context(), nil, conv, nil) // no logger — silent
+	m, _ := entity.NewModel("m1")
+	att := NewAttempt(conv, prov(), m, false, 64, 1, 0, nil)
+	att.Record(t.Context(), nil, conv, nil) // no store — silent
+	calls := &fakeCalls{}
+	att.Record(t.Context(), calls, nil, nil) // no conversation — silent
 	var nilAtt *Attempt
 	nilAtt.MarkFirst()
-	log := &captureLog{}
-	nilAtt.LogStats(t.Context(), log, conv, nil) // nil receiver — silent
-	if len(log.recs) != 0 {
-		t.Fatal("nothing may be logged")
-	}
-}
-
-// The record rides through redact.WithoutBodies in production — every key
-// must survive it. The usage counters are deliberately named
-// input/cache_read/cache_write/output because any key containing "token"
-// (or the other credential needles) is masked to "***".
-func TestAttemptRecordSurvivesRedaction(t *testing.T) {
-	conv := newConv(t)
-	reply, _ := entity.NewMessage(enum.RoleAssistant, "ok")
-	reply.SetFinishReason(enum.FinishReasonStop)
-	conv.Append(reply)
-	u, _ := valueobject.NewUsage(1, 2, 3, 4)
-	conv.AddUsage(u)
-
-	att := NewAttempt(conv, prov(), "m1", false, 64, 1, 0, nil)
-	log := &captureLog{}
-	att.LogStats(t.Context(), log, conv, apperror.FromStatus(502, "boom", nil))
-	rec := log.last(t, "provider.stats")
-
-	out, ok := redact.WithoutBodies("provider.stats", rec).(map[string]any)
-	if !ok {
-		t.Fatalf("record must stay a map through the redactor, got %T", redact.WithoutBodies("provider.stats", rec))
-	}
-	for k, v := range out {
-		if s, is := v.(string); is && s == redact.Mask {
-			t.Fatalf("key %q masked to %q — rename it or lose the field in real logs", k, redact.Mask)
-		}
-	}
-	if len(out) != len(rec) {
-		t.Fatalf("redactor dropped keys: %v → %v", rec, out)
+	nilAtt.Record(t.Context(), calls, conv, nil) // nil receiver — silent
+	if len(calls.recs) != 0 {
+		t.Fatal("nothing may be recorded")
 	}
 }
 
 func TestAttemptTTFTMeasuresFirstEvent(t *testing.T) {
 	conv := newConv(t)
-	att := NewAttempt(conv, prov(), "m1", true, 64, 1, 0, nil)
+	m, _ := entity.NewModel("m1")
+	att := NewAttempt(conv, prov(), m, true, 64, 1, 0, nil)
 	att.start = att.start.Add(-50 * time.Millisecond)
 	att.MarkFirst()
 	if got := att.ttft(); got < 50*time.Millisecond {
 		t.Fatalf("ttft = %v, want >= 50ms", got)
+	}
+}
+
+// The stored error message is bounded whatever the upstream said.
+func TestAttemptErrorMessageCut(t *testing.T) {
+	conv := newConv(t)
+	m, _ := entity.NewModel("m1")
+	att := NewAttempt(conv, prov(), m, false, 64, 1, 0, nil)
+	long := string(make([]byte, 0, 600))
+	for range 600 {
+		long += "x"
+	}
+	calls := &fakeCalls{}
+	att.Record(t.Context(), calls, conv, apperror.New(502, long, nil))
+	rec := calls.last(t)
+	if n := len([]rune(rec.Error)); n != valueobject.ModelCallErrorRunes {
+		t.Fatalf("error runes = %d, want %d", n, valueobject.ModelCallErrorRunes)
 	}
 }

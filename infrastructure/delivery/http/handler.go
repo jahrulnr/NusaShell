@@ -49,6 +49,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/setting"
 	httpskill "github.com/jahrulnr/nusashell/infrastructure/delivery/http/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/system"
+	httptelemetry "github.com/jahrulnr/nusashell/infrastructure/delivery/http/telemetry"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/tool"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/update"
 	httpwebsearch "github.com/jahrulnr/nusashell/infrastructure/delivery/http/websearch"
@@ -112,6 +113,11 @@ type Deps struct {
 	// Contacts manages who may talk to the assistant on a chat channel;
 	// nil registers nothing.
 	Contacts httpcontact.Service
+	// Guard reads the guard's audit log; nil leaves the route unregistered.
+	Guard httpcontact.GuardService
+	// Telemetry serves the model-call ledger's usage and listing;
+	// nil registers nothing.
+	Telemetry httptelemetry.Service
 	// Fusions manages lead–sidekick pairs; nil registers nothing.
 	Fusions httpfusion.Service
 	// Browser shows threads' browser sessions; nil leaves the routes
@@ -239,6 +245,8 @@ func NewHandler(d Deps) *gin.Engine {
 	}
 	httppersona.Register(api, d.Personas)
 	httpcontact.Register(api, d.Contacts)
+	httpcontact.RegisterGuard(api, d.Guard)
+	httptelemetry.Register(api, d.Telemetry)
 	httpfusion.Register(api, d.Fusions)
 	if d.Profile != nil {
 		httpprofile.Register(api, d.Profile)

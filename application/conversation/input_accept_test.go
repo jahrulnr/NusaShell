@@ -205,6 +205,10 @@ func (c *tightenedContacts) ClaimTurn(context.Context, valueobject.ChatSource, a
 	return nil
 }
 
+func (c *tightenedContacts) SpeakerBriefs(context.Context, []valueobject.ContactIdentity) (map[string]valueobject.SpeakerNote, error) {
+	return map[string]valueobject.SpeakerNote{}, nil
+}
+
 // An enqueued channel turn the live policy now refuses holds its own
 // acceptance — text kept, FIFO place kept — before the worker can drain
 // it again, and no provider is ever called for it.

@@ -940,7 +940,6 @@ function Tools() {
   const PERM = { agent: 'Agent', system: 'System', general: 'General' };
   return html`<div>
     <${McpServers} onChanged=${() => setTimeout(load, 1500)} />
-    <${ControlActivity} />
     <${BrowserSetup} />
     <${BrowserProfiles} />
     <${BrowserLogins} />
@@ -964,42 +963,6 @@ function Tools() {
       </div>`)}
     </${Card}>`}
   </div>`;
-}
-
-// ControlActivity shows the conversation-tool log — which thread called
-// list/read/send/spawn/create_project and friends, against which target, and
-// how it ended. The server keeps the newest 500; this shows the last ~50.
-export function ControlActivity() {
-  const [doc, setDoc] = useState({ status: 'loading' });
-  const load = () => {
-    setDoc({ status: 'loading' });
-    api.controlActivity({ limit: 50 }).then(
-      (d) => setDoc({ status: 'ready', entries: d.entries || [] }),
-      (e) => setDoc({ status: 'error', error: errorText(e) }));
-  };
-  useEffect(load, []);
-  const ms = (v) => v < 1000 ? `${v} ms` : `${(v / 1000).toFixed(1)} s`;
-  return html`<section class="mt-8">
-    <${SectionTitle} title="Cross-thread activity" desc="Conversation tool calls made by threads — metadata only."
-      action=${html`<${Button} kind="ghost" onClick=${load}>Refresh</${Button}>`} />
-    ${doc.status === 'loading' && html`<div class="skeleton h-32 rounded-xl"></div>`}
-    ${doc.status === 'error' && html`<${ErrorBlock} title="Could not load activity" message=${doc.error} onRetry=${load} />`}
-    ${doc.status === 'ready' && !doc.entries.length && html`<p class="text-muted text-[13px]">No cross-thread calls yet.</p>`}
-    ${doc.status === 'ready' && doc.entries.length > 0 && html`<${Card}>
-      ${doc.entries.map((e, i) => html`<div key=${i} class="flex items-baseline gap-3 px-4 py-2 text-[13px] ${i ? 'border-t border-line' : ''}">
-        <span class="text-faint shrink-0 w-40 truncate" title=${e.at}>${new Date(e.at).toLocaleString()}</span>
-        <a class="text-accent hover:underline font-mono truncate max-w-40" href=${'#/c/' + encodeURIComponent(e.caller)} title=${e.caller}>${e.caller}</a>
-        <span class="font-mono shrink-0 w-28 truncate" title=${e.tool}>${e.tool}</span>
-        <span class="flex-1 truncate text-muted">${e.target
-          ? e.tool === 'create_project'
-            ? html`<span class="font-mono" title=${e.target}>project ${e.target}</span>`
-            : html`<a class="text-accent hover:underline font-mono" href=${'#/c/' + encodeURIComponent(e.target)} title=${e.target}>${e.target}</a>`
-          : '—'}</span>
-        <span class=${cx('shrink-0 w-14 text-right', e.outcome === 'error' ? 'text-bad' : 'text-ok')}>${e.outcome}</span>
-        <span class="text-faint shrink-0 w-16 text-right">${ms(e.durationMs)}</span>
-      </div>`)}
-    </${Card}>`}
-  </section>`;
 }
 
 // ---------------- About ----------------

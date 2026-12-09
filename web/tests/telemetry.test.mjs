@@ -1,0 +1,244 @@
+// Telemetry pure rules (lib/telemetry.js) and the #/telemetry route
+// through the real chat controller.
+import { mockApi, sleep } from './env.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { state } from '../lib/store.js';
+import * as chat from '../lib/chat.js';
+import {
+  fmtCount, fmtUsd, fmtBytes, fmtMs, fmtUptime, fmtRate, totalsMetric, delta, speed,
+  seriesColors, seriesColor, resetSeriesColors, foldSeries, breakdownSeries, bucketTotals,
+  bucketLabel, modelValue, parseModelValue, usageParams, callsParams, filters,
+  niceAxis, dayTime,
+} from '../lib/telemetry.js';
+
+const T = (patch = {}) => ({
+  requests: 0, failed: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0,
+  costUsd: null, pricedRequests: 0, avgDurationMs: 0, avgTtftMs: 0, ...patch,
+});
+
+test('fmtCount compacts at K/M/B', () => {
+  assert.equal(fmtCount(0), '0');
+  assert.equal(fmtCount(999), '999');
+  assert.equal(fmtCount(1000), '1K');
+  assert.equal(fmtCount(1234), '1.2K');
+  assert.equal(fmtCount(1_000_000), '1M');
+  assert.equal(fmtCount(3_400_000), '3.4M');
+  assert.equal(fmtCount(null), '—');
+});
+
+test('fmtUsd: null, sub-cent, and the hundred-dollar rule', () => {
+  assert.equal(fmtUsd(null), '—');
+  assert.equal(fmtUsd(0), '$0.00');
+  assert.equal(fmtUsd(0.005), '<$0.01');
+  assert.equal(fmtUsd(1.5), '$1.50');
+  assert.equal(fmtUsd(12.345), '$12.35');
+  assert.equal(fmtUsd(123.4), '$123');
+  assert.equal(fmtUsd(1234.5), '$1,235');
+});
+
+test('fmtBytes / fmtMs / fmtUptime / fmtRate', () => {
+  assert.equal(fmtBytes(0), '0 B');
+  assert.equal(fmtBytes(512), '512 B');
+  assert.equal(fmtBytes(1024), '1.0 KB');
+  assert.equal(fmtBytes(1536), '1.5 KB');
+  assert.equal(fmtBytes(2 * 1024 * 1024), '2.0 MB');
+
+  assert.equal(fmtMs(850), '850 ms');
+  assert.equal(fmtMs(1000), '1 s');
+  assert.equal(fmtMs(1200), '1.2 s');
+  assert.equal(fmtMs(60_000), '1m 00s');
+  assert.equal(fmtMs(65_000), '1m 05s');
+
+  assert.equal(fmtUptime(45), '45s');
+  assert.equal(fmtUptime(125), '2m 05s');
+  assert.equal(fmtUptime(3725), '1h 2m');
+  assert.equal(fmtUptime(90_061), '1d 1h');
+
+  assert.equal(fmtRate(0.25), '25%');
+  assert.equal(fmtRate(null), '—');
+});
+
+test('totalsMetric: tokens, cache hit rate, error rate (null cases)', () => {
+  const t = T({ requests: 4, failed: 1, input: 100, cacheRead: 300, cacheWrite: 100, output: 50 });
+  assert.equal(totalsMetric(t, 'tokens'), 550);
+  assert.equal(totalsMetric(t, 'cacheHitRate'), 300 / 500);
+  assert.equal(totalsMetric(t, 'errorRate'), 0.25);
+  assert.equal(totalsMetric(T(), 'cacheHitRate'), null);
+  assert.equal(totalsMetric(T(), 'errorRate'), null);
+  assert.equal(totalsMetric(T({ costUsd: 1.5 }), 'cost'), 1.5);
+  assert.equal(totalsMetric(T(), 'cost'), 0);
+});
+
+test('delta: flat, new, up, down', () => {
+  assert.deepEqual(delta(0, 0), { pct: 0, dir: 'flat' });
+  assert.deepEqual(delta(5, 5), { pct: 0, dir: 'flat' });
+  assert.deepEqual(delta(5, 0), { pct: null, dir: 'new' });
+  assert.deepEqual(delta(150, 100), { pct: 50, dir: 'up' });
+  assert.deepEqual(delta(50, 100), { pct: -50, dir: 'down' });
+  assert.deepEqual(delta(0, 100), { pct: -100, dir: 'down' });
+});
+
+test('speed needs output and a post-TTFT run', () => {
+  assert.equal(speed({ output: 100, durationMs: 2000, ttftMs: 1000 }), 100);
+  assert.equal(speed({ output: 100, durationMs: 1500, ttftMs: 500 }), 100);
+  assert.equal(speed({ output: 0, durationMs: 2000, ttftMs: 1000 }), null);
+  assert.equal(speed({ output: 10, durationMs: 500, ttftMs: 500 }), null);
+  assert.equal(speed(null), null);
+});
+
+test('series colours stick to the entity when a filter drops a series', () => {
+  resetSeriesColors();
+  const first = seriesColors(['p1/m1', 'p2/m2', 'p3/m3']);
+  assert.equal(first['p1/m1'], 'var(--series-1)');
+  assert.equal(first['p2/m2'], 'var(--series-2)');
+  assert.equal(first['p3/m3'], 'var(--series-3)');
+  // p1 filtered away: survivors keep their slots, no repainting.
+  const second = seriesColors(['p2/m2', 'p3/m3']);
+  assert.equal(second['p2/m2'], 'var(--series-2)');
+  assert.equal(second['p3/m3'], 'var(--series-3)');
+  // A newcomer takes the next slot, not a survivor's.
+  assert.equal(seriesColor('p4/m4'), 'var(--series-4)');
+  assert.equal(seriesColor('__other'), 'var(--series-other)');
+});
+
+const B1 = '2026-12-08T17:00:00+07:00';
+const B2 = '2026-12-09T17:00:00+07:00';
+function usageFixture() {
+  const row = (at, runtimeId, model, t) => ({ at, runtime: 'harness', runtimeId, model, ...T(t) });
+  return {
+    range: '7d', zone: 'Asia/Jakarta', bucket: 'day', buckets: [B1, B2],
+    totals: T({ requests: 10 }),
+    previous: T(),
+    series: [
+      row(B1, 'p1', 'm1', { requests: 3, input: 100, cacheRead: 0, cacheWrite: 0, output: 10 }),
+      row(B2, 'p1', 'm1', { requests: 2, input: 200, output: 20, costUsd: 0.5, pricedRequests: 2 }),
+      row(B1, 'p2', 'm2', { requests: 4, input: 50, output: 5 }),
+      row(B2, 'claude', 'opus', { requests: 1, input: 70, output: 7 }),
+      // p3/m3 has a models row but no series rows in B2 and none priced.
+      row(B1, 'p3', 'm3', { requests: 1, input: 30, output: 3 }),
+    ],
+    models: [
+      { runtime: 'harness', runtimeId: 'p2', model: 'm2', ...T({ requests: 4, input: 50, output: 5 }) },
+      { runtime: 'harness', runtimeId: 'p1', model: 'm1', ...T({ requests: 5, input: 300, output: 30, costUsd: 0.5, pricedRequests: 2 }) },
+      { runtime: 'agent', runtimeId: 'claude', model: 'opus', ...T({ requests: 1, input: 70, output: 7 }) },
+      { runtime: 'harness', runtimeId: 'p3', model: 'm3', ...T({ requests: 1, input: 30, output: 3 }) },
+    ],
+    purposes: [], threads: [],
+  };
+}
+
+test('foldSeries aligns to buckets, folds the tail into Other, colours by models order', () => {
+  resetSeriesColors();
+  const usage = usageFixture();
+  const series = foldSeries(usage, 'tokens', 2);
+  // Tokens: m1 330, opus 77, m2 55, m3 33 → top2 = m1, opus; Other = m2+m3.
+  assert.equal(series.length, 3);
+  assert.deepEqual(series.map((s) => s.key), ['p1/m1', 'claude/opus', '__other']);
+  assert.deepEqual(series[0].values, [110, 220]);
+  assert.deepEqual(series[1].values, [0, 77]); // missing bucket → 0
+  assert.deepEqual(series[2].values, [88, 0]);
+  assert.equal(series[2].label, 'Other');
+  assert.equal(series[2].color, 'var(--series-other)');
+  // Colours registered in usage.models order (m2 first), not rank order.
+  assert.equal(series[0].color, 'var(--series-2)');
+  assert.equal(series[1].color, 'var(--series-3)');
+});
+
+test('foldSeries cost treats null prices as zero', () => {
+  resetSeriesColors();
+  const usage = usageFixture();
+  const series = foldSeries(usage, 'cost', 6);
+  const total = series.reduce((acc, s) => acc + s.values.reduce((a, v) => a + v, 0), 0);
+  assert.equal(total, 0.5);
+  // Unpriced models carry no cost signal: they leave the stack and the
+  // legend, and the priced survivor keeps the colour its entity owns.
+  assert.deepEqual(series.map((s) => s.key), ['p1/m1']);
+  assert.equal(series[0].color, seriesColor('p1/m1'));
+});
+
+test('breakdownSeries sums the four token fields into slots 1–4', () => {
+  const series = breakdownSeries(usageFixture());
+  assert.deepEqual(series.map((s) => s.key), ['input', 'cacheRead', 'cacheWrite', 'output']);
+  assert.deepEqual(series.map((s) => s.color), ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)']);
+  assert.deepEqual(series[0].values, [180, 270]);
+  assert.deepEqual(series[3].values, [18, 27]);
+});
+
+test('bucketTotals aligns buckets and weights the average duration', () => {
+  const usage = usageFixture();
+  usage.series = [
+    { at: B1, runtime: 'harness', runtimeId: 'p1', model: 'm1', ...T({ requests: 3, avgDurationMs: 1000 }) },
+    { at: B1, runtime: 'agent', runtimeId: 'claude', model: 'opus', ...T({ requests: 1, avgDurationMs: 3000 }) },
+  ];
+  const totals = bucketTotals(usage);
+  assert.equal(totals.length, 2);
+  assert.equal(totals[0].requests, 4);
+  assert.equal(totals[0].avgDurationMs, 1500);
+  assert.equal(totals[1].requests, 0);
+  assert.equal(totals[1].avgDurationMs, 0);
+});
+
+test('bucketLabel honours the zone for hour and day buckets', () => {
+  // 17:30Z is 00:30 the next day in Asia/Jakarta.
+  assert.equal(bucketLabel('2026-12-09T17:30:00Z', 'day', 'Asia/Jakarta'), 'Dec 10');
+  assert.equal(bucketLabel('2026-12-09T17:30:00Z', 'hour', 'Asia/Jakarta'), '00:30');
+  assert.equal(bucketLabel('2026-12-09T07:00:00Z', 'hour', 'Asia/Jakarta'), '14:00');
+});
+
+test('modelValue round-trips through parseModelValue', () => {
+  const v = modelValue({ runtime: 'harness', runtimeId: 'open router', model: 'vendor/model:x' });
+  assert.deepEqual(parseModelValue(v), { runtime: 'harness', runtimeId: 'open router', model: 'vendor/model:x' });
+  assert.deepEqual(parseModelValue(''), { runtime: '', runtimeId: '', model: '' });
+});
+
+test('usageParams/callsParams map the shared filters, omitting empties', () => {
+  const f = { ...filters, range: '30d', runtime: 'agent', runtimeId: 'claude', model: 'opus', purpose: 'turn', status: 'error', conversation: 'c_1' };
+  assert.deepEqual(usageParams(f), { range: '30d', runtime: 'agent', runtimeId: 'claude', model: 'opus', purpose: 'turn', conversation: 'c_1' });
+  assert.deepEqual(callsParams(f, { before: 7 }), { range: '30d', runtime: 'agent', runtimeId: 'claude', model: 'opus', purpose: 'turn', conversation: 'c_1', status: 'error', before: 7 });
+  const bare = usageParams({ ...filters, range: '', runtime: '', runtimeId: '', model: '', purpose: '', conversation: '' });
+  assert.deepEqual(Object.entries(bare).filter(([, v]) => v !== undefined), []);
+});
+
+test('niceAxis picks round steps with 4–5 ticks and tops at the data max', () => {
+  assert.deepEqual(niceAxis(1_000_000), { step: 250000, max: 1000000, ticks: [0, 250000, 500000, 750000, 1000000] });
+  assert.deepEqual(niceAxis(900_000).ticks, [0, 250000, 500000, 750000, 1000000]);
+  assert.deepEqual(niceAxis(0.9), { step: 0.25, max: 1, ticks: [0, 0.25, 0.5, 0.75, 1] });
+  assert.deepEqual(niceAxis(3), { step: 1, max: 3, ticks: [0, 1, 2, 3] });
+  assert.deepEqual(niceAxis(83).ticks, [0, 25, 50, 75, 100]);
+  assert.deepEqual(niceAxis(0), { step: 1, max: 1, ticks: [0, 1] });
+  // Every tick is a clean step multiple — no 667K-style thirds.
+  for (const max of [7, 42, 1234, 999999, 0.37, 12.5]) {
+    const { ticks, step } = niceAxis(max);
+    assert.ok(ticks.length >= 4 && ticks.length <= 5, `max ${max}: ${ticks.length} ticks`);
+    assert.ok(ticks[ticks.length - 1] >= max, `max ${max}: axis top below data`);
+    for (const t of ticks) assert.ok(Math.abs(t / step - Math.round(t / step)) < 1e-9, `tick ${t} not a multiple of ${step}`);
+  }
+});
+
+test('dayTime shows the day only outside today (local)', () => {
+  const now = new Date(2026, 11, 9, 15, 0, 0); // Dec 9 local
+  assert.equal(dayTime(new Date(2026, 11, 9, 14, 45, 30).toISOString(), now), '14:45:30');
+  assert.equal(dayTime(new Date(2026, 11, 8, 23, 18, 0).toISOString(), now), 'Dec 8 23:18:00');
+  assert.equal(dayTime('not-a-date', now), '');
+});
+
+// ---------- route through the real controller ----------
+
+mockApi();
+chat.start();
+
+test('#/telemetry/<tab> routes; unknown tab falls back to overview', async () => {
+  chat.navigate('#/telemetry/requests');
+  await sleep(20);
+  assert.deepEqual(state.route, { view: 'telemetry', tab: 'requests' });
+  chat.navigate('#/telemetry');
+  await sleep(20);
+  assert.deepEqual(state.route, { view: 'telemetry', tab: 'overview' });
+  chat.navigate('#/telemetry/bogus');
+  await sleep(20);
+  assert.deepEqual(state.route, { view: 'telemetry', tab: 'overview' });
+  chat.navigate('#/telemetry/system');
+  await sleep(20);
+  assert.deepEqual(state.route, { view: 'telemetry', tab: 'system' });
+});

@@ -446,7 +446,13 @@ func (c *Channel) handleMessage(evt *events.Message) {
 	// Contacts decide who may talk to the device; ask before any media is
 	// downloaded for a sender who may be turned away.
 	senders := c.identities(ctx, info.Sender, info.SenderAlt)
-	if !handler.Admit(ctx, dservice.AdmitQuery{Channel: name, Sender: senders, ChatID: info.Chat.ToNonAD().String(),
+	admitChatName := ""
+	if info.IsGroup {
+		if title := c.groupName(ctx, info.Chat); title != groupFallbackName(info.Chat) {
+			admitChatName = title
+		}
+	}
+	if !handler.Admit(ctx, dservice.AdmitQuery{Channel: name, Sender: senders, ChatID: info.Chat.ToNonAD().String(), ChatName: admitChatName,
 		Group: info.IsGroup, SenderName: strings.TrimSpace(info.PushName)}) {
 		return
 	}
@@ -731,6 +737,10 @@ func (c *Channel) stripOwnMentions(text string) string {
 	return strings.TrimSpace(text)
 }
 
+// groupFallbackName is the placeholder title for a group whose real
+// name is not known yet — an id in words, never a learned title.
+func groupFallbackName(jid types.JID) string { return "Group +" + jid.User }
+
 func (c *Channel) groupName(ctx context.Context, jid types.JID) string {
 	key := jid.ToNonAD().String()
 	c.mu.Lock()
@@ -739,7 +749,7 @@ func (c *Channel) groupName(ctx context.Context, jid types.JID) string {
 	if ok {
 		return n
 	}
-	n = "Group +" + jid.User
+	n = groupFallbackName(jid)
 	if client := c.clientCopy(); client != nil && client.IsLoggedIn() {
 		if info, err := client.GetGroupInfo(ctx, jid); err == nil && info != nil && strings.TrimSpace(info.GroupName.Name) != "" {
 			n = strings.TrimSpace(info.GroupName.Name)

@@ -96,6 +96,9 @@ type Choice struct {
 // Contacts turns a sender into an admission (application/contact).
 type Contacts interface {
 	Resolve(ctx context.Context, in appcontact.ResolveInput) (aggregate.Admission, error)
+	// OwnerIdentities answers the owner contact's channel identities —
+	// where a guard escalation reaches the owner (ADR-0015 §4).
+	OwnerIdentities(ctx context.Context) ([]valueobject.ContactIdentity, error)
 }
 
 type askedSender struct{ channel, externalID string }
@@ -271,7 +274,7 @@ func (a *App) admission(ctx context.Context, q dservice.AdmitQuery) aggregate.Ad
 		}
 		return aggregate.Admission{Reason: aggregate.RefuseUnknown}
 	}
-	adm, err := contacts.Resolve(ctx, appcontact.ResolveInput{Channel: q.Channel, Sender: q.Sender, ChatID: q.ChatID, Group: q.Group, SenderName: q.SenderName})
+	adm, err := contacts.Resolve(ctx, appcontact.ResolveInput{Channel: q.Channel, Sender: q.Sender, ChatID: q.ChatID, ChatName: q.ChatName, Group: q.Group, SenderName: q.SenderName})
 	if err != nil {
 		a.log.Warn("could not resolve a channel sender", "channel", q.Channel, "error", err)
 		return aggregate.Admission{Reason: aggregate.RefuseUnknown}
@@ -544,14 +547,53 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 	if convID != "" && steerable && len(files) == 0 && len(refs) == 0 && a.runner.Busy(convID) && a.runner.Steer(convID, valueobject.UserInput{Text: text, Chat: &source}) {
 		return
 	}
-	a.runTurn(ctx, in, convID, text, source, files, refs, adm.Access)
+	a.runTurn(ctx, in, convID, text, source, files, refs, adm)
+}
+
+// contactRuntime resolves the admitted chat's serving model to a runtime
+// the catalog still offers (ADR-0015 §5): the contact's model in a direct
+// chat, the group's in a group — Admission.ServingModel already applied
+// both rules and the policy's runtime list. A model the catalog does not
+// offer warns and falls back to the Chat channels default; an unset
+// model is silently the default.
+func (a *App) contactRuntime(ctx context.Context, adm aggregate.Admission) Runtime {
+	m := adm.ServingModel()
+	if m.IsZero() {
+		return Runtime{}
+	}
+	choices, err := a.catalog.Choices(ctx)
+	if err != nil {
+		if a.log != nil {
+			a.log.Warn("could not list runtimes for a contact's serving model; using the Chat channels model", "error", err)
+		}
+		return Runtime{}
+	}
+	for _, c := range choices {
+		switch m.Kind() {
+		case enum.RuntimeAgent:
+			if c.Runtime.Kind == enum.RuntimeAgent && c.Runtime.AgentID == m.Agent {
+				return Runtime{Kind: enum.RuntimeAgent, AgentID: m.Agent}
+			}
+		case enum.RuntimeHarness:
+			if c.Runtime.Kind == enum.RuntimeHarness && c.Runtime.ProviderID == m.Provider && c.Runtime.ModelID == m.Model {
+				return Runtime{Kind: enum.RuntimeHarness, ProviderID: m.Provider, ModelID: m.Model}
+			}
+		}
+	}
+	if a.log != nil {
+		a.log.Warn("a contact's serving model is not in the catalog; using the Chat channels model",
+			"agent", m.Agent, "provider", m.Provider, "model", m.Model)
+	}
+	return Runtime{}
 }
 
 // runTurn opens (or continues) the chat's room and runs one turn there,
-// then routes the final reply. access is the sender's admission-time grant
-// snapshot; it scopes outbound file delivery only — the turn itself
-// re-resolves the asserted identities when it executes.
-func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, body string, source valueobject.ChatSource, files []valueobject.Attachment, refs []valueobject.Reference, access valueobject.AccessRules) {
+// then routes the final reply. adm is the sender's admission: its access
+// is the admission-time grant snapshot that scopes outbound file
+// delivery, and its serving model (ADR-0015 §5) picks a fresh room's
+// runtime — the turn itself re-resolves the asserted identities when it
+// executes.
+func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, body string, source valueobject.ChatSource, files []valueobject.Attachment, refs []valueobject.Reference, adm aggregate.Admission) {
 	chat := in.Chat
 	fresh := convID == ""
 	rt := a.takeNext(convID)
@@ -565,6 +607,12 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 			return
 		}
 		convID = conv.ID()
+		if rt.empty() {
+			// The admitted contact's or group's serving model opens
+			// the room before the Chat channels default; a model the
+			// catalog no longer offers falls back to that default.
+			rt = a.contactRuntime(ctx, adm)
+		}
 		if rt.empty() {
 			if rt, err = a.catalog.Default(ctx); err != nil || rt.empty() {
 				a.reply(ctx, chat, "No model or agent is set up yet. Add a provider or an agent in NusaShell first.")
@@ -601,7 +649,10 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 	observe := func(ev event.TurnEvent) {
 		switch ev.Kind() {
 		case enum.TurnEventApproval:
-			if routing.NotifyApprovals {
+			// A guard escalation never goes to the contact's chat,
+			// whatever the routing says: it reaches the owner through
+			// AskOwnerGuard and the web (ADR-0015 §4).
+			if _, isGuard := ev.Approval().GuardEscalation(); !isGuard && routing.NotifyApprovals {
 				a.askApproval(ctx, chat, in.SenderID, convID, ev.Approval())
 			}
 		case enum.TurnEventElicitation:
@@ -649,11 +700,15 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 	// contact restricted while the turn ran loses file delivery, and one
 	// whose admission no longer resolves gets text only.
 	if answer := result.ChannelReply; answer != nil && answer.ReplyID != "" {
-		if link, err := a.links.Find(ctx, chat); err == nil && link.ConversationID() == convID {
+		if answer.Declined {
+			// The guard refused this reply (ADR-0015 §4): the contact
+			// gets the decline, never the reply or its files.
+			a.reply(ctx, chat, "Sorry, I can't share that.")
+		} else if link, err := a.links.Find(ctx, chat); err == nil && link.ConversationID() == convID {
 			current := a.admission(ctx, dservice.AdmitQuery{Channel: chat.Channel(), Sender: in.Sender, ChatID: chat.ChatID(), Group: in.Group, SenderName: in.SenderName})
 			out := valueobject.AccessRules{}
 			if current.Admit {
-				out = access.Intersect(answer.Access).Intersect(current.Access)
+				out = adm.Access.Intersect(answer.Access).Intersect(current.Access)
 			}
 			a.deliverAnswer(dservice.WithContactAccess(ctx, out), convID, chat, answer.Routing, answer.ReplyID, answer.ReplyText, answer.ReplyMedia)
 		}
@@ -664,6 +719,10 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 // replyTurnError is the chat's answer to a turn that failed: a stop reads
 // as a stop, anything else names the failure.
 func (a *App) replyTurnError(ctx context.Context, chat valueobject.ChatRef, err error) {
+	if apperror.As(err).Code() == "guard_declined" {
+		a.reply(ctx, chat, "Sorry, I can't help with that request.")
+		return
+	}
 	if apperror.As(err).StatusCode() == 408 {
 		a.reply(ctx, chat, "Stopped.")
 		return
@@ -895,6 +954,10 @@ func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, e
 			return
 		}
 		if result.ReplyID == "" {
+			return
+		}
+		if result.Declined {
+			a.reply(ctx, chat, "Sorry, I can't share that.")
 			return
 		}
 		// Outbound delivery re-resolves the sender's admission and takes

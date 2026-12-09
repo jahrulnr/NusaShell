@@ -1,6 +1,7 @@
 package contact
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,11 @@ import (
 	"github.com/gin-gonic/gin"
 
 	appcontact "github.com/jahrulnr/nusashell/application/contact"
+	appguard "github.com/jahrulnr/nusashell/application/guard"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repocontact "github.com/jahrulnr/nusashell/infrastructure/repository/contact"
+	repoguard "github.com/jahrulnr/nusashell/infrastructure/repository/guard"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
 )
@@ -211,5 +216,90 @@ func TestContactAccessOverrideRoutes(t *testing.T) {
 	}
 	if code, body := do(t, r, http.MethodPatch, "/api/contacts/"+id, `{"policy":"ghost-policy"}`); code != 400 {
 		t.Fatalf("patch unknown policy = %d %v", code, body)
+	}
+}
+
+func TestContactBriefAndModelRoutes(t *testing.T) {
+	r := router(t)
+	code, c := do(t, r, http.MethodPost, "/api/contacts",
+		`{"name":"Ana","policy":"trusted","brief":"formal Indonesian","model":{"provider":"or","model":"auto"}}`)
+	if code != 201 || c["brief"] != "formal Indonesian" {
+		t.Fatalf("create = %d %v", code, c)
+	}
+	id := c["id"].(string)
+	model := c["model"].(map[string]any)
+	if model["provider"] != "or" || model["model"] != "auto" {
+		t.Fatalf("create model = %v", model)
+	}
+	// A patch with a malformed model or an over-long brief is a 400 and
+	// changes nothing.
+	if code, _ := do(t, r, http.MethodPatch, "/api/contacts/"+id, `{"model":{"agent":"a","provider":"p","model":"m"}}`); code != 400 {
+		t.Fatalf("bad model = %d", code)
+	}
+	long := strings.Repeat("x", 2001)
+	if code, _ := do(t, r, http.MethodPatch, "/api/contacts/"+id, `{"brief":"`+long+`"}`); code != 400 {
+		t.Fatalf("long brief = %d", code)
+	}
+	// {} clears the model back to the Chat channels default.
+	code, c = do(t, r, http.MethodPatch, "/api/contacts/"+id, `{"model":{}}`)
+	if code != 200 || len(c["model"].(map[string]any)) != 0 {
+		t.Fatalf("clear model = %d %v", code, c)
+	}
+	// Group brief and model ride the group routes.
+	code, g := do(t, r, http.MethodPut, "/api/contact-groups",
+		`{"channel":"telegram","chatId":"-1","name":"Team","ceiling":"trusted","memberDefault":"refuse","brief":"concise","model":{"agent":"claude"}}`)
+	if code != 200 || g["brief"] != "concise" || g["model"].(map[string]any)["agent"] != "claude" {
+		t.Fatalf("group = %d %v", code, g)
+	}
+	if code, _ := do(t, r, http.MethodPut, "/api/contact-groups",
+		`{"channel":"telegram","chatId":"-2","ceiling":"trusted","memberDefault":"refuse","model":{"provider":"or"}}`); code != 400 {
+		t.Fatalf("bad group model = %d", code)
+	}
+}
+
+func TestGuardDecisionsRoute(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	repo := repocontact.New(db)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	Register(r.Group("/api"), appcontact.New(repo, repo, nil))
+	guard := appguard.New(repoguard.New(db), func(context.Context, string, string, string, string, string) (string, valueobject.Usage, error) {
+		return `{"decision":"escalate","reason":"unsure"}`, valueobject.Usage{}, nil
+	}, func() (string, string) { return "or", "fast" }, nil)
+	RegisterGuard(r.Group("/api"), guard)
+
+	d := guard.Check(t.Context(), valueobject.GuardQuery{
+		Checkpoint: enum.GuardInput, ConversationID: "c_1", Channel: "telegram",
+		ContactID: "contact_1", ContactName: "Ana", Policy: "trusted", Subject: "hello",
+	})
+	if d.ID == "" {
+		t.Fatal("check minted no decision id")
+	}
+	code, body := do(t, r, http.MethodGet, "/api/guard-decisions?contact=contact_1", "")
+	if code != 200 {
+		t.Fatalf("list = %d %v", code, body)
+	}
+	decisions, _ := body["decisions"].([]any)
+	if len(decisions) != 1 {
+		t.Fatalf("decisions = %v", body)
+	}
+	row := decisions[0].(map[string]any)
+	if row["id"] != d.ID || row["decision"] != "escalate" || row["contactId"] != "contact_1" || row["model"] != "or/fast" {
+		t.Fatalf("row = %v", row)
+	}
+	if code, _ := do(t, r, http.MethodGet, "/api/guard-decisions?contact=nobody", ""); code != 200 {
+		t.Fatalf("empty filter = %d", code)
+	}
+	if code, body := do(t, r, http.MethodGet, "/api/guard-decisions?before=not-a-time", ""); code != 400 {
+		t.Fatalf("bad before = %d %v", code, body)
+	}
+	for _, bad := range []string{"limit=0", "limit=-1", "limit=many"} {
+		if code, _ := do(t, r, http.MethodGet, "/api/guard-decisions?"+bad, ""); code != 400 {
+			t.Fatalf("%s = %d, want 400", bad, code)
+		}
 	}
 }

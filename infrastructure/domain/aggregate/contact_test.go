@@ -80,3 +80,170 @@ func mustGroup(t *testing.T, r enum.UnknownSenderRule) *ContactGroup {
 	}
 	return g
 }
+
+func TestAdmissionServingModelAndBrief(t *testing.T) {
+	now := time.Now()
+	ana, _ := NewContact("", "Ana", valueobject.ContactPolicyTrusted, nil, now)
+	if err := ana.SetBrief("my manager", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := ana.SetModel(valueobject.ServingModel{Provider: "or", Model: "auto"}, now); err != nil {
+		t.Fatal(err)
+	}
+	group, _ := NewContactGroup("whatsapp", "g@g.us", "Team", valueobject.ContactPolicyTrusted, enum.UnknownSenderRefuse, now)
+	if err := group.SetBrief("concise"); err != nil {
+		t.Fatal(err)
+	}
+	if err := group.SetModel(valueobject.ServingModel{Agent: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	rules := valueobject.AccessRules{Runtimes: []enum.Runtime{enum.RuntimeHarness, enum.RuntimeAgent}}
+
+	// DM: the contact's model and brief serve.
+	dm := AdmitSender(ana, false, nil, enum.UnknownSenderRefuse)
+	dm.Access = rules
+	if got := dm.ServingModel(); got != (valueobject.ServingModel{Provider: "or", Model: "auto"}) {
+		t.Fatalf("dm model %+v", got)
+	}
+	if b := dm.Brief(); b.Group || b.Name != "Ana" || b.Register != "my manager" {
+		t.Fatalf("dm brief %+v", b)
+	}
+
+	// Group: the group's model and brief serve — never the sender's.
+	grp := AdmitSender(ana, true, group, enum.UnknownSenderRefuse)
+	grp.Access = rules
+	if got := grp.ServingModel(); got != (valueobject.ServingModel{Agent: "claude"}) {
+		t.Fatalf("group model %+v", got)
+	}
+	if b := grp.Brief(); !b.Group || b.Name != "Team" || b.Register != "concise" {
+		t.Fatalf("group brief %+v", b)
+	}
+	// The group record rides a refused admission too.
+	blocked, _ := NewContact("", "B", valueobject.ContactPolicyBlocked, nil, now)
+	refused := AdmitSender(blocked, true, group, enum.UnknownSenderRefuse)
+	if refused.Admit || refused.Group != group {
+		t.Fatalf("refused group admission %+v", refused)
+	}
+	if got := refused.ServingModel(); !got.IsZero() {
+		t.Fatalf("refused model %+v, want zero (no access)", got)
+	}
+
+	// A kind the access rules do not allow serves nothing: a guest
+	// (harness-only) sender with an agent model falls back by zero.
+	guest := AdmitSender(nil, false, nil, enum.UnknownSenderGuest)
+	guest.Access = valueobject.AccessRules{Runtimes: []enum.Runtime{enum.RuntimeHarness}}
+	guest.Contact = ana // ana's harness model would pass; use the agent instead below
+	guest.Contact = nil
+	_ = guest
+	agentFan, _ := NewContact("", "Fan", valueobject.ContactPolicyGuest, nil, now)
+	if err := agentFan.SetModel(valueobject.ServingModel{Agent: "claude"}, now); err != nil {
+		t.Fatal(err)
+	}
+	adm := AdmitSender(agentFan, false, nil, enum.UnknownSenderRefuse)
+	adm.Access = guest.Access
+	if got := adm.ServingModel(); !got.IsZero() {
+		t.Fatalf("agent model under harness-only rules = %+v, want zero", got)
+	}
+	// A guest with no contact has no brief.
+	if b := AdmitSender(nil, false, nil, enum.UnknownSenderGuest).Brief(); b != (valueobject.ContactBrief{}) {
+		t.Fatalf("guest brief %+v", b)
+	}
+}
+
+func TestContactAndGroupBriefModelValidation(t *testing.T) {
+	now := time.Now()
+	c, err := NewContact("", "Ana", valueobject.ContactPolicyTrusted, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetBrief("  padded  ", now); err != nil || c.Brief() != "padded" {
+		t.Fatalf("trimmed brief %q %v", c.Brief(), err)
+	}
+	long := strings.Repeat("x", 2001)
+	if err := c.SetBrief(long, now); err == nil {
+		t.Fatal("2001-rune brief accepted")
+	}
+	if err := c.SetBrief(strings.Repeat("é", 2000), now); err != nil {
+		t.Fatalf("2000-rune brief refused: %v", err)
+	}
+	if err := c.SetModel(valueobject.ServingModel{Agent: "a", Provider: "p", Model: "m"}, now); err == nil {
+		t.Fatal("agent+provider model accepted")
+	}
+	if err := c.SetModel(valueobject.ServingModel{Provider: "p"}, now); err == nil {
+		t.Fatal("provider-only model accepted")
+	}
+
+	// Absorb keeps the target's own brief and model.
+	other, _ := NewContact("", "Other", valueobject.ContactPolicyGuest, []valueobject.ContactIdentity{cid("telegram", "o")}, now)
+	_ = other.SetBrief("other brief", now)
+	_ = other.SetModel(valueobject.ServingModel{Agent: "other-agent"}, now)
+	_ = c.SetBrief("mine", now)
+	_ = c.SetModel(valueobject.ServingModel{Agent: "mine"}, now)
+	if err := c.Absorb(other, now); err != nil {
+		t.Fatal(err)
+	}
+	if c.Brief() != "mine" || c.Model().Agent != "mine" {
+		t.Fatalf("absorb took the source brief/model: %q %+v", c.Brief(), c.Model())
+	}
+
+	g, err := NewContactGroup("whatsapp", "g@g.us", "G", valueobject.ContactPolicyTrusted, enum.UnknownSenderRefuse, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.SetBrief(long); err == nil {
+		t.Fatal("2001-rune group brief accepted")
+	}
+	if err := g.SetModel(valueobject.ServingModel{Model: "m"}); err == nil {
+		t.Fatal("model-without-provider group model accepted")
+	}
+	if err := g.SetBrief(" brief "); err != nil || g.Brief() != "brief" {
+		t.Fatalf("group brief %q %v", g.Brief(), err)
+	}
+}
+
+func TestBuiltinGuardDefaultsAndGroupDefault(t *testing.T) {
+	owner, _ := BuiltinAccessPolicy(valueobject.ContactPolicyOwner)
+	if owner.Rules().Guard.GuardCheckpoints != (valueobject.GuardCheckpoints{}) {
+		t.Fatalf("owner guard %+v, want all off", owner.Rules().Guard.GuardCheckpoints)
+	}
+	for _, id := range []valueobject.PolicyID{valueobject.ContactPolicyTrusted, valueobject.ContactPolicyGuest, valueobject.ContactPolicyBlocked} {
+		p, _ := BuiltinAccessPolicy(id)
+		if p.Rules().Guard.GuardCheckpoints != valueobject.AllGuardCheckpoints {
+			t.Fatalf("%s guard %+v, want all on", id, p.Rules().Guard.GuardCheckpoints)
+		}
+	}
+	g, err := NewContactGroup("telegram", "g1", "G", valueobject.ContactPolicyTrusted, enum.UnknownSenderRefuse, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Guard() != valueobject.AllGuardCheckpoints {
+		t.Fatalf("new group guard %+v, want all on", g.Guard())
+	}
+	g.SetGuard(valueobject.GuardCheckpoints{Reply: true})
+	if g.Guard() != (valueobject.GuardCheckpoints{Reply: true}) {
+		t.Fatalf("group guard after set %+v", g.Guard())
+	}
+}
+
+func TestContactGroupRenameFoldsAndCaps(t *testing.T) {
+	g, err := NewContactGroup("whatsapp", "g@g.us", "  Family\n\tChat   Group ", valueobject.ContactPolicyTrusted, enum.UnknownSenderRefuse, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Name() != "Family Chat Group" {
+		t.Fatalf("constructor fold = %q", g.Name())
+	}
+	if err := g.Rename("  a\n\n b\t c  "); err != nil || g.Name() != "a b c" {
+		t.Fatalf("fold = %q %v", g.Name(), err)
+	}
+	long := strings.Repeat("é", 150)
+	if err := g.Rename(long); err != nil {
+		t.Fatal(err)
+	}
+	if n := len([]rune(g.Name())); n != 100 {
+		t.Fatalf("capped runes = %d, want 100", n)
+	}
+	if err := g.Rename("   "); err != nil || g.Name() != "" {
+		t.Fatalf("blank rename = %q %v", g.Name(), err)
+	}
+}

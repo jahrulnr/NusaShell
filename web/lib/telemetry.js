@@ -1,0 +1,425 @@
+// Telemetry page state and rules: the shared filter object the tabs
+// read (kept module-level so switching tabs keeps the owner's choices),
+// the loaders over lib/api.js, and the pure helpers the charts and stat
+// cards need. Rendering lives in components/telemetry.js and
+// components/charts.js; this module owns meaning, not markup.
+import { api } from './api.js';
+
+export const TABS = [
+  { id: 'overview', label: 'Overview', icon: 'pulse' },
+  { id: 'requests', label: 'Requests', icon: 'queue' },
+  { id: 'server-log', label: 'Server log', icon: 'terminal' },
+  { id: 'diagnostics', label: 'Diagnostics', icon: 'bug' },
+  { id: 'activity', label: 'Cross-thread', icon: 'link' },
+  { id: 'system', label: 'System', icon: 'server' },
+];
+export const TAB_IDS = TABS.map((t) => t.id);
+
+export const RANGES = ['24h', '7d', '30d', '90d'];
+export const RANGE_LABELS = { '24h': '24h', '7d': '7 days', '30d': '30 days', '90d': '90 days' };
+
+export const PURPOSE_LABELS = {
+  turn: 'Turn',
+  compact: 'Compaction',
+  title: 'Title',
+  guard: 'Guard',
+  utility: 'Utility',
+};
+export const RUNTIME_LABELS = { harness: 'Provider', agent: 'Agent' };
+
+// filters is the one filter state every telemetry tab shares. runtimeId
+// and model travel with runtime (a model pick sets all three); status
+// and conversation only narrow the requests listing.
+export const filters = {
+  range: '7d',
+  runtime: '',
+  runtimeId: '',
+  model: '',
+  purpose: '',
+  status: '',
+  conversation: '',
+  conversationTitle: '',
+};
+
+export function setFilters(patch) {
+  Object.assign(filters, patch);
+}
+
+// modelValue encodes one usage.models row as a Select value; the three
+// parts ride together because the server filters them as a triple.
+export const modelValue = (m) => [m.runtime, m.runtimeId, m.model].map(encodeURIComponent).join('|');
+export function parseModelValue(v) {
+  if (!v) return { runtime: '', runtimeId: '', model: '' };
+  const [runtime, runtimeId, model] = v.split('|').map((s) => decodeURIComponent(s || ''));
+  return { runtime: runtime || '', runtimeId: runtimeId || '', model: model || '' };
+}
+
+// usageParams maps the shared filters to /usage query params, omitting
+// empties so the server's defaults do the work.
+export function usageParams(f = filters) {
+  return {
+    range: f.range || undefined,
+    runtime: f.runtime || undefined,
+    runtimeId: f.runtimeId || undefined,
+    model: f.model || undefined,
+    purpose: f.purpose || undefined,
+    conversation: f.conversation || undefined,
+  };
+}
+
+export function callsParams(f = filters, extra = {}) {
+  return {
+    ...usageParams(f),
+    status: f.status || undefined,
+    ...extra,
+  };
+}
+
+// The loaders: thin compositions over api.js so components never build
+// query strings themselves.
+export const loadUsage = (f = filters) => api.telemetryUsage(usageParams(f));
+export const loadCalls = (extra = {}, f = filters) => api.telemetryCalls(callsParams(f, extra));
+export const loadServerLog = (params) => api.telemetryServerLog(params);
+export const loadDiagnostics = (params) => api.telemetryDiagnostics(params);
+export const loadSystem = () => api.telemetrySystem();
+
+// ---------- formatters ----------
+
+const stripDecimal = (s) => (s.endsWith('.0') ? s.slice(0, -2) : s);
+
+export function fmtCount(n) {
+  if (n == null || Number.isNaN(n)) return '—';
+  const abs = Math.abs(n);
+  if (abs >= 1e9) return stripDecimal((n / 1e9).toFixed(1)) + 'B';
+  if (abs >= 1e6) return stripDecimal((n / 1e6).toFixed(1)) + 'M';
+  if (abs >= 1e3) return stripDecimal((n / 1e3).toFixed(1)) + 'K';
+  return String(Math.round(n));
+}
+
+export function fmtUsd(v) {
+  if (v == null) return '—';
+  if (v === 0) return '$0.00';
+  if (Math.abs(v) < 0.01) return '<$0.01';
+  if (Math.abs(v) >= 100) return '$' + Math.round(v).toLocaleString('en-US');
+  return '$' + v.toFixed(2);
+}
+
+export function fmtBytes(n) {
+  if (n == null) return '—';
+  if (n < 1024) return `${Math.round(n)} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = n / 1024;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
+  return `${v.toFixed(1)} ${units[u]}`;
+}
+
+export function fmtMs(ms) {
+  if (ms == null) return '—';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return stripDecimal((ms / 1000).toFixed(1)) + ' s';
+  const totalSec = Math.floor(ms / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}m ${String(s).padStart(2, '0')}s`;
+}
+
+export function fmtUptime(sec) {
+  if (sec == null || sec < 0) return '—';
+  const s = Math.floor(sec);
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${String(r).padStart(2, '0')}s`;
+  return `${r}s`;
+}
+
+export function fmtRate(v) {
+  if (v == null || Number.isNaN(v)) return '—';
+  return stripDecimal((v * 100).toFixed(1)) + '%';
+}
+
+// fmtPct renders a delta() percentage (already in percent units).
+export function fmtPct(pct) {
+  if (pct == null) return '—';
+  const a = Math.abs(pct);
+  return stripDecimal(a.toFixed(a >= 10 ? 0 : 1)) + '%';
+}
+
+// bucketLabel renders one axis bucket: "14:00" for hour buckets,
+// "Dec 9" for day buckets, in the usage response's own zone.
+export function bucketLabel(iso, bucket, zone) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  try {
+    if (bucket === 'hour') {
+      return new Intl.DateTimeFormat(undefined, { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
+    }
+    return new Intl.DateTimeFormat(undefined, { timeZone: zone, month: 'short', day: 'numeric' }).format(d);
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
+// bucketTitle is the tooltip's fuller bucket name.
+export function bucketTitle(iso, bucket, zone) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  try {
+    const opts = bucket === 'hour'
+      ? { timeZone: zone, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
+      : { timeZone: zone, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' };
+    return new Intl.DateTimeFormat(undefined, opts).format(d);
+  } catch {
+    return iso;
+  }
+}
+
+// clockTime renders "HH:MM:SS" local from an ISO timestamp.
+export function clockTime(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const p = (n, w = 2) => String(n).padStart(w, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+// dayTime renders a log timestamp with its day when it is not today
+// ("Dec 8 23:18:00"), time-only for today — a multi-day log must not
+// read out of order. `now` is injectable for tests.
+export function dayTime(iso, now = new Date()) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  if (sameDay) return clockTime(iso);
+  let day = '';
+  try {
+    day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(d);
+  } catch { day = iso.slice(0, 10); }
+  return `${day} ${clockTime(iso)}`;
+}
+
+// niceAxis picks a readable axis for a data maximum: a step of
+// 1/2/2.5/5 × 10^n giving 4–5 ticks, with the axis top the first nice
+// tick at or above the data max. Ticks are clean numbers (0.25 steps
+// for a ~$1 chart) so the caller's formatter reads naturally.
+export function niceAxis(max) {
+  if (!(max > 0)) return { step: 1, max: 1, ticks: [0, 1] };
+  const steps = [1, 2, 2.5, 5, 10];
+  const exp = Math.floor(Math.log10(max / 4));
+  let step = 10 ** (exp + 1);
+  for (const f of steps) {
+    const candidate = f * 10 ** exp;
+    if (candidate >= max / 4) { step = candidate; break; }
+  }
+  const axisMax = Math.ceil(max / step) * step;
+  const ticks = [];
+  for (let v = 0; v <= axisMax + step * 1e-9; v += step) ticks.push(Number(v.toFixed(10)));
+  return { step, max: axisMax, ticks };
+}
+
+// ---------- metric rules ----------
+
+export function totalsMetric(t, kind) {
+  if (!t) return 0;
+  switch (kind) {
+    case 'tokens': return (t.input || 0) + (t.cacheRead || 0) + (t.cacheWrite || 0) + (t.output || 0);
+    case 'requests': return t.requests || 0;
+    case 'cost': return t.costUsd == null ? 0 : t.costUsd;
+    case 'failed': return t.failed || 0;
+    case 'cacheHitRate': {
+      const denom = (t.input || 0) + (t.cacheRead || 0) + (t.cacheWrite || 0);
+      return denom > 0 ? (t.cacheRead || 0) / denom : null;
+    }
+    case 'errorRate': return t.requests > 0 ? (t.failed || 0) / t.requests : null;
+    case 'avgDurationMs': return t.avgDurationMs || 0;
+    case 'avgTtftMs': return t.avgTtftMs || 0;
+    default: return 0;
+  }
+}
+
+// delta compares a current value with the previous period's. pct is in
+// percent units (12.5 means +12.5%); a rise from nothing is `new`, not a
+// percentage.
+export function delta(cur, prev) {
+  const c = cur == null ? 0 : cur;
+  const p = prev == null ? 0 : prev;
+  if (c === p) return { pct: 0, dir: 'flat' };
+  if (p === 0) return c > 0 ? { pct: null, dir: 'new' } : { pct: 0, dir: 'flat' };
+  return { pct: ((c - p) / p) * 100, dir: c > p ? 'up' : 'down' };
+}
+
+// speed is a call's output throughput once the first token arrived.
+export function speed(call) {
+  if (!call || !(call.output > 0)) return null;
+  const runMs = (call.durationMs || 0) - (call.ttftMs || 0);
+  if (runMs <= 0) return null;
+  return call.output / (runMs / 1000);
+}
+
+// ---------- series colours (by entity, stable within the session) ----------
+
+const MAX_SLOTS = 8;
+// SERIES_COLORS spells every series colour var out in full: the
+// css-vars test scans for literal var() uses, so an interpolated name
+// would read as undefined.
+export const SERIES_COLORS = [
+  'var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)',
+  'var(--series-5)', 'var(--series-6)', 'var(--series-7)', 'var(--series-8)',
+  'var(--series-other)',
+];
+export const seriesVar = (n) => SERIES_COLORS[(n - 1) % MAX_SLOTS];
+const colorByKey = new Map();
+let nextSlot = 0;
+
+export const seriesColorFor = (key) => SERIES_COLORS[key % MAX_SLOTS];
+
+// seriesColors registers keys in the given order (callers pass the
+// range's models in total-token order) and answers each key's colour.
+// A key keeps its slot for the session even when a later filter drops
+// it from view, so survivors never repaint.
+export function seriesColors(keys) {
+  const out = {};
+  for (const key of keys) {
+    if (!colorByKey.has(key)) {
+      colorByKey.set(key, seriesColorFor(nextSlot));
+      nextSlot++;
+    }
+    out[key] = colorByKey.get(key);
+  }
+  return out;
+}
+
+export function seriesColor(key) {
+  if (key === '__other') return 'var(--series-other)';
+  return seriesColors([key])[key];
+}
+
+// resetSeriesColors is for tests; the page never resets mid-session.
+export function resetSeriesColors() {
+  colorByKey.clear();
+  nextSlot = 0;
+}
+
+export const modelKey = (row) => `${row.runtimeId}/${row.model}`;
+
+// ---------- usage shaping ----------
+
+// bucketTotals folds usage.series into one totals object per bucket,
+// aligned to usage.buckets order (a bucket with no rows is zeros).
+// Series rows carry per-row averages, so the bucket's average duration
+// is the request-weighted mean of its rows'.
+const bucketKey = (iso) => new Date(iso).getTime();
+
+export function bucketTotals(usage) {
+  const buckets = usage?.buckets || [];
+  const zero = () => ({ requests: 0, failed: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, costUsd: 0, pricedRequests: 0, avgDurationMs: 0 });
+  const byBucket = new Map(buckets.map((b) => [bucketKey(b), zero()]));
+  for (const row of usage?.series || []) {
+    const acc = byBucket.get(bucketKey(row.at));
+    if (!acc) continue;
+    for (const f of ['requests', 'failed', 'input', 'cacheRead', 'cacheWrite', 'output']) {
+      acc[f] = (acc[f] || 0) + (row[f] || 0);
+    }
+    acc.costUsd = (acc.costUsd || 0) + (row.costUsd || 0);
+    acc.pricedRequests = (acc.pricedRequests || 0) + (row.pricedRequests || 0);
+    acc._weightedMs = (acc._weightedMs || 0) + (row.avgDurationMs || 0) * (row.requests || 0);
+  }
+  return buckets.map((b) => {
+    const acc = byBucket.get(bucketKey(b));
+    acc.avgDurationMs = acc.requests ? Math.round(acc._weightedMs / acc.requests) : 0;
+    delete acc._weightedMs;
+    return acc;
+  });
+}
+
+const metricOf = (row, metric) => totalsMetric(row, metric);
+
+// foldSeries builds the stacked-chart series for one metric: the top
+// `top` model keys by that metric (summed over the window) plus an
+// Other series folding the rest. Colours register in usage.models
+// (total-tokens) order first, so a model keeps its colour across
+// charts and ranges within the session.
+export function foldSeries(usage, metric, top = 6) {
+  const buckets = usage?.buckets || [];
+  const models = usage?.models || [];
+  // Register colours in total-tokens order; survivors keep their slots.
+  seriesColors(models.map(modelKey));
+
+  const sums = new Map();
+  const perKey = new Map(); // key → Map(bucket → value)
+  for (const row of usage?.series || []) {
+    const key = modelKey(row);
+    const v = metricOf(row, metric);
+    sums.set(key, (sums.get(key) || 0) + v);
+    if (!perKey.has(key)) perKey.set(key, new Map());
+    const m = perKey.get(key);
+    m.set(bucketKey(row.at), (m.get(bucketKey(row.at)) || 0) + v);
+  }
+  // A models row with no series rows (cost chart on an unpriced model)
+  // still counts as a candidate with a zero sum.
+  for (const m of models) {
+    const key = modelKey(m);
+    if (!sums.has(key)) sums.set(key, metricOf(m, metric));
+  }
+  // A model with no signal for this metric (e.g. unpriced on the cost
+  // chart) drops out entirely — colours stay registered by entity above,
+  // so survivors keep their slots.
+  for (const [k, v] of sums) if (v === 0) sums.delete(k);
+  const ranked = [...sums.entries()].sort((a, b) => b[1] - a[1]);
+  const shown = ranked.slice(0, top).map(([k]) => k);
+  const folded = ranked.slice(top).map(([k]) => k);
+
+  const modelNameByKey = new Map();
+  for (const row of [...models, ...(usage?.series || [])]) {
+    if (!modelNameByKey.has(modelKey(row))) modelNameByKey.set(modelKey(row), row.model);
+  }
+  const labelOf = (key) => {
+    const name = modelNameByKey.get(key) || key;
+    const dup = [...modelNameByKey.entries()].some(([k, n]) => k !== key && n === name && name !== '');
+    if (!dup) return name;
+    const row = models.find((m) => modelKey(m) === key) || (usage?.series || []).find((r) => modelKey(r) === key);
+    return row ? `${name} · ${row.runtimeId}` : name;
+  };
+
+  const series = shown.map((key) => ({
+    key,
+    label: labelOf(key),
+    color: seriesColor(key),
+    values: buckets.map((b) => perKey.get(key)?.get(bucketKey(b)) || 0),
+  }));
+  if (folded.length) {
+    series.push({
+      key: '__other',
+      label: 'Other',
+      color: 'var(--series-other)',
+      values: buckets.map((b) => folded.reduce((acc, k) => acc + (perKey.get(k)?.get(bucketKey(b)) || 0), 0)),
+    });
+  }
+  return series;
+}
+
+// breakdownSeries is the fixed input/cache/output split: slots 1–4.
+export function breakdownSeries(usage) {
+  const buckets = usage?.buckets || [];
+  const defs = [
+    ['input', 'Input'],
+    ['cacheRead', 'Cache read'],
+    ['cacheWrite', 'Cache write'],
+    ['output', 'Output'],
+  ];
+  const sums = new Map(buckets.map((b) => [bucketKey(b), { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }]));
+  for (const row of usage?.series || []) {
+    const acc = sums.get(bucketKey(row.at));
+    if (!acc) continue;
+    for (const [f] of defs) acc[f] += row[f] || 0;
+  }
+  return defs.map(([field, label], i) => ({
+    key: field,
+    label,
+    color: SERIES_COLORS[i],
+    values: buckets.map((b) => sums.get(bucketKey(b))[field]),
+  }));
+}

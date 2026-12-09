@@ -1,0 +1,256 @@
+package telemetry
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	apptelemetry "github.com/jahrulnr/nusashell/application/telemetry"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	repomodelcall "github.com/jahrulnr/nusashell/infrastructure/repository/modelcall"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
+	"github.com/jahrulnr/nusashell/migration"
+)
+
+// fakeConvs answers room titles the way the conversation repository
+// does: a known id, else the 404 a deleted room reads.
+type fakeConvs struct {
+	drepo.Conversation
+	titles map[string]string
+}
+
+func (f *fakeConvs) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
+	if title, ok := f.titles[id]; ok {
+		return drepo.ConversationInfo{ID: id, Title: title}, nil
+	}
+	return drepo.ConversationInfo{}, apperror.NewNotFoundError("conversation "+id, errors.New("no meta"))
+}
+
+func router(t *testing.T) *gin.Engine {
+	t.Helper()
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	repo := repomodelcall.New(db)
+	now := time.Now()
+	// One priced harness call and one unpriced failed agent call, both
+	// inside the default window.
+	cost := 0.42
+	for _, c := range []valueobject.ModelCall{
+		{
+			At: now.Add(-time.Hour), ConversationID: "room-a",
+			Runtime: enum.RuntimeHarness, RuntimeID: "prov-1", Model: "m1", Purpose: enum.CallPurposeTurn,
+			FinishReason: "stop", Input: 100, CacheRead: 900, CacheWrite: 30, Output: 50,
+			CostUSD: &cost, DurationMS: 2000, TTFTMS: 400,
+			RequestBytes: 512, Messages: 3, Tools: 2, ToolSchemaBytes: 128,
+		},
+		{
+			At: now.Add(-30 * time.Minute), ConversationID: "room-gone",
+			Runtime: enum.RuntimeAgent, RuntimeID: "claude", Model: "opus", Purpose: enum.CallPurposeTurn,
+			Failed: true, StatusCode: 429, ErrorKind: "too_many_requests", Error: "rate limited",
+			Input: 10, Output: 5, DurationMS: 500,
+		},
+	} {
+		if err := repo.Record(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	Register(r.Group("/api"), apptelemetry.New(apptelemetry.Options{Calls: repo, Convs: &fakeConvs{titles: map[string]string{"room-a": "First room"}}}))
+	return r
+}
+
+func do(t *testing.T, r *gin.Engine, path string) (int, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+func TestUsageHappyPath(t *testing.T) {
+	r := router(t)
+	code, body := do(t, r, "/api/telemetry/usage?range=7d")
+	if code != 200 {
+		t.Fatalf("usage = %d %v", code, body)
+	}
+	if body["range"] != "7d" || body["bucket"] != "day" || body["zone"] == "" || body["zone"] == nil {
+		t.Fatalf("window fields: %v %v %v %v", body["range"], body["bucket"], body["zone"], body["from"])
+	}
+	fromS, _ := body["from"].(string)
+	if !strings.Contains(fromS, "T") {
+		t.Fatalf("from not RFC3339: %v", body["from"])
+	}
+	buckets, _ := body["buckets"].([]any)
+	if len(buckets) < 7 {
+		t.Fatalf("buckets = %v, want the week's day starts plus the current partial day", buckets)
+	}
+	totals, _ := body["totals"].(map[string]any)
+	if totals["requests"] != float64(2) || totals["failed"] != float64(1) {
+		t.Fatalf("totals: %v", totals)
+	}
+	if totals["input"] != float64(110) || totals["cacheRead"] != float64(900) || totals["output"] != float64(55) {
+		t.Fatalf("token totals: %v", totals)
+	}
+	if totals["costUsd"] != 0.42 || totals["pricedRequests"] != float64(1) {
+		t.Fatalf("cost: %v priced %v", totals["costUsd"], totals["pricedRequests"])
+	}
+	if totals["avgDurationMs"] != float64(1250) || totals["avgTtftMs"] != float64(400) {
+		t.Fatalf("averages: %v", totals)
+	}
+	prev, _ := body["previous"].(map[string]any)
+	if prev["requests"] != float64(0) || prev["costUsd"] != nil {
+		t.Fatalf("previous must be zero with null cost: %v", prev)
+	}
+	models, _ := body["models"].([]any)
+	if len(models) != 2 {
+		t.Fatalf("models = %v", models)
+	}
+	first := models[0].(map[string]any)
+	if first["model"] != "m1" || first["costUsd"] != 0.42 {
+		t.Fatalf("first model: %v", first)
+	}
+	second := models[1].(map[string]any)
+	if second["runtime"] != "agent" || second["costUsd"] != nil {
+		t.Fatalf("agent model cost must be null: %v", second)
+	}
+	purposes, _ := body["purposes"].([]any)
+	if len(purposes) != 1 || purposes[0].(map[string]any)["purpose"] != "turn" {
+		t.Fatalf("purposes = %v", purposes)
+	}
+	threads, _ := body["threads"].([]any)
+	if len(threads) != 2 {
+		t.Fatalf("threads = %v", threads)
+	}
+	th0 := threads[0].(map[string]any)
+	if th0["conversationId"] != "room-a" || th0["title"] != "First room" || th0["deleted"] != false {
+		t.Fatalf("thread 0: %v", th0)
+	}
+	th1 := threads[1].(map[string]any)
+	if th1["conversationId"] != "room-gone" || th1["title"] != "" || th1["deleted"] != true {
+		t.Fatalf("thread 1: %v", th1)
+	}
+	series, _ := body["series"].([]any)
+	if len(series) == 0 {
+		t.Fatalf("series empty: %v", body["series"])
+	}
+}
+
+func TestCallsHappyPathAndNext(t *testing.T) {
+	r := router(t)
+	code, body := do(t, r, "/api/telemetry/calls?range=7d&limit=1")
+	if code != 200 {
+		t.Fatalf("calls = %d %v", code, body)
+	}
+	calls, _ := body["calls"].([]any)
+	if len(calls) != 1 {
+		t.Fatalf("page = %v", calls)
+	}
+	row := calls[0].(map[string]any)
+	// Newest first: the failed agent call.
+	if row["runtime"] != "agent" || row["failed"] != true || row["errorKind"] != "too_many_requests" || row["costUsd"] != nil {
+		t.Fatalf("newest row: %v", row)
+	}
+	if row["deleted"] != true || row["title"] != "" {
+		t.Fatalf("deleted room row: %v", row)
+	}
+	next, ok := body["next"].(float64)
+	if !ok || next < 2 {
+		t.Fatalf("full page next = %v, want the last row id", body["next"])
+	}
+	// Second page through the cursor: the harness call, cost as number.
+	code, body = do(t, r, "/api/telemetry/calls?range=7d&limit=1&before="+jsonNumber(next))
+	if code != 200 {
+		t.Fatalf("page2 = %d %v", code, body)
+	}
+	calls, _ = body["calls"].([]any)
+	if len(calls) != 1 {
+		t.Fatalf("page2 = %v", calls)
+	}
+	row = calls[0].(map[string]any)
+	if row["runtimeId"] != "prov-1" || row["costUsd"] != 0.42 || row["title"] != "First room" || row["deleted"] != false {
+		t.Fatalf("page2 row: %v", row)
+	}
+	if row["finishReason"] != "stop" || row["ttftMs"] != float64(400) || row["toolSchemaBytes"] != float64(128) {
+		t.Fatalf("page2 shape: %v", row)
+	}
+	// Page 2 came back full (1 of 1), so next names its last row; the
+	// page after it is empty with a null next.
+	if body["next"] == nil {
+		t.Fatalf("full page2 next = nil, want the last row id")
+	}
+	code, body = do(t, r, "/api/telemetry/calls?range=7d&limit=1&before="+jsonNumber(body["next"].(float64)))
+	if code != 200 {
+		t.Fatalf("page3 = %d %v", code, body)
+	}
+	if calls, _ = body["calls"].([]any); len(calls) != 0 {
+		t.Fatalf("page3 calls = %v, want empty", calls)
+	}
+	if body["next"] != nil {
+		t.Fatalf("empty page next = %v, want null", body["next"])
+	}
+	if raw := body["calls"]; raw == nil {
+		t.Fatalf("calls must be [] not null")
+	}
+	// Status filter: only the failed call.
+	code, body = do(t, r, "/api/telemetry/calls?range=7d&status=error")
+	if code != 200 {
+		t.Fatalf("status filter = %d %v", code, body)
+	}
+	calls, _ = body["calls"].([]any)
+	if len(calls) != 1 || calls[0].(map[string]any)["failed"] != true {
+		t.Fatalf("status=error page = %v", calls)
+	}
+	// Runtime filter on usage.
+	code, body = do(t, r, "/api/telemetry/usage?range=24h&runtime=agent")
+	if code != 200 {
+		t.Fatalf("usage filter = %d %v", code, body)
+	}
+	totals, _ := body["totals"].(map[string]any)
+	if totals["requests"] != float64(1) || body["bucket"] != "hour" {
+		t.Fatalf("agent-only 24h totals: %v bucket %v", totals, body["bucket"])
+	}
+}
+
+func jsonNumber(f float64) string {
+	return strconv.FormatInt(int64(f), 10)
+}
+
+func TestBadParamsAre400(t *testing.T) {
+	r := router(t)
+	for _, path := range []string{
+		"/api/telemetry/usage?range=1y",
+		"/api/telemetry/usage?runtime=studio",
+		"/api/telemetry/usage?purpose=nope",
+		"/api/telemetry/calls?range=week",
+		"/api/telemetry/calls?status=maybe",
+		"/api/telemetry/calls?before=-1",
+		"/api/telemetry/calls?before=abc",
+		"/api/telemetry/calls?limit=0",
+		"/api/telemetry/calls?limit=-2",
+		"/api/telemetry/calls?limit=1.5",
+		"/api/telemetry/calls?runtime=HARNESS",
+	} {
+		code, body := do(t, r, path)
+		if code != 400 {
+			t.Errorf("%s = %d %v, want 400 problem+json", path, code, body)
+		}
+	}
+}

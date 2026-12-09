@@ -1,0 +1,331 @@
+// Package repomodelcall implements the ModelCalls port on the
+// application database (see infrastructure/repository/store): one
+// durable row per model call (migration 0034), with the usage
+// aggregations the telemetry pages read computed in SQL.
+package repomodelcall
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+)
+
+// Repository is the SQLite model-call store.
+type Repository struct{ db *sql.DB }
+
+// New wraps an opened application database.
+func New(db *sql.DB) *Repository { return &Repository{db: db} }
+
+var _ drepo.ModelCalls = (*Repository)(nil)
+
+const columns = `id,at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes`
+
+const insertColumns = `at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes`
+
+// Record implements the repository port. A zero At is stored as the
+// current time; a nil CostUSD stores NULL (no price set).
+func (r *Repository) Record(ctx context.Context, c valueobject.ModelCall) error {
+	at := c.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	var cost any
+	if c.CostUSD != nil {
+		cost = *c.CostUSD
+	}
+	_, err := r.db.ExecContext(ctx, `INSERT INTO model_calls(`+insertColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		at.UnixMilli(), c.ConversationID, string(c.Runtime), c.RuntimeID, c.Model, string(c.Purpose),
+		c.Stream, c.Failed, c.StatusCode, c.ErrorKind, c.Error, c.FinishReason,
+		c.Input, c.CacheRead, c.CacheWrite, c.Output, cost, c.DurationMS, c.TTFTMS,
+		c.RequestBytes, c.Messages, c.Tools, c.ToolSchemaBytes)
+	return err
+}
+
+func scan(row interface{ Scan(...any) error }) (valueobject.ModelCall, error) {
+	var c valueobject.ModelCall
+	var at int64
+	var runtime, purpose string
+	var cost sql.NullFloat64
+	if err := row.Scan(&c.ID, &at, &c.ConversationID, &runtime, &c.RuntimeID, &c.Model, &purpose,
+		&c.Stream, &c.Failed, &c.StatusCode, &c.ErrorKind, &c.Error, &c.FinishReason,
+		&c.Input, &c.CacheRead, &c.CacheWrite, &c.Output, &cost, &c.DurationMS, &c.TTFTMS,
+		&c.RequestBytes, &c.Messages, &c.Tools, &c.ToolSchemaBytes); err != nil {
+		return valueobject.ModelCall{}, err
+	}
+	c.At = time.UnixMilli(at).UTC()
+	c.Runtime = enum.Runtime(runtime)
+	c.Purpose, _ = enum.ParseCallPurpose(purpose)
+	if cost.Valid {
+		v := cost.Float64
+		c.CostUSD = &v
+	}
+	return c, nil
+}
+
+// where builds the shared filter + window conditions. The returned
+// fragment either is empty or starts with " WHERE".
+func where(f drepo.ModelCallFilter, from, to time.Time) (string, []any) {
+	conds := []string{}
+	args := []any{}
+	if !from.IsZero() {
+		conds = append(conds, `at_ms >= ?`)
+		args = append(args, from.UnixMilli())
+	}
+	if !to.IsZero() {
+		conds = append(conds, `at_ms < ?`)
+		args = append(args, to.UnixMilli())
+	}
+	if f.Runtime != "" {
+		conds = append(conds, `runtime = ?`)
+		args = append(args, string(f.Runtime))
+	}
+	if f.RuntimeID != "" {
+		conds = append(conds, `runtime_id = ?`)
+		args = append(args, f.RuntimeID)
+	}
+	if f.Model != "" {
+		conds = append(conds, `model = ?`)
+		args = append(args, f.Model)
+	}
+	if f.Purpose != "" {
+		conds = append(conds, `purpose = ?`)
+		args = append(args, string(f.Purpose))
+	}
+	if f.ConversationID != "" {
+		conds = append(conds, `conversation_id = ?`)
+		args = append(args, f.ConversationID)
+	}
+	if f.Failed != nil {
+		conds = append(conds, `failed = ?`)
+		args = append(args, *f.Failed)
+	}
+	if len(conds) == 0 {
+		return "", args
+	}
+	return ` WHERE ` + strings.Join(conds, ` AND `), args
+}
+
+// List implements the repository port: newest first (id order is
+// insertion order, which is call order), Before paging to older rows.
+func (r *Repository) List(ctx context.Context, q drepo.ModelCallQuery) ([]valueobject.ModelCall, error) {
+	limit := clampLimit(q.Limit)
+	conds, args := where(q.Filter, q.From, q.To)
+	if q.Before > 0 {
+		sep := ` WHERE `
+		if conds != "" {
+			sep = ` AND `
+		}
+		conds += sep + `id < ?`
+		args = append(args, q.Before)
+	}
+	query := `SELECT ` + columns + ` FROM model_calls` + conds + ` ORDER BY id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []valueobject.ModelCall{}
+	for rows.Next() {
+		c, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func clampLimit(limit int) int {
+	if limit <= 0 {
+		return 50
+	}
+	if limit > 200 {
+		return 200
+	}
+	return limit
+}
+
+// totalsColumns is the shared aggregation projection: counts and sums
+// over one group of rows. TTFT sums only sampled calls; cost sums the
+// non-null costs (NULL when a group carries none — COALESCE to 0 and
+// count the priced rows separately).
+const totalsColumns = `COUNT(*), COALESCE(SUM(failed),0), COALESCE(SUM(input),0), COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0), COALESCE(SUM(output),0), COALESCE(SUM(cost_usd),0), COUNT(cost_usd), COALESCE(SUM(duration_ms),0), COALESCE(SUM(CASE WHEN ttft_ms > 0 THEN ttft_ms END),0), COALESCE(SUM(CASE WHEN ttft_ms > 0 THEN 1 END),0)`
+
+func scanTotals(row interface{ Scan(...any) error }) (valueobject.UsageTotals, error) {
+	var t valueobject.UsageTotals
+	err := row.Scan(&t.Requests, &t.Failed, &t.Input, &t.CacheRead, &t.CacheWrite, &t.Output,
+		&t.CostUSD, &t.Priced, &t.DurationMS, &t.TTFTMS, &t.TTFTCount)
+	return t, err
+}
+
+// Usage implements the repository port. Every breakdown reads the same
+// filtered window; the repository owns the projections.
+func (r *Repository) Usage(ctx context.Context, q drepo.UsageQuery) (valueobject.UsageReport, error) {
+	conds, args := where(q.Filter, q.From, q.To)
+	report := valueobject.UsageReport{
+		Series:   []valueobject.UsageBucket{},
+		Models:   []valueobject.UsageGroup{},
+		Purposes: []valueobject.PurposeUsage{},
+		Threads:  []valueobject.ThreadUsage{},
+	}
+	totals, err := r.totals(ctx, conds, args)
+	if err != nil {
+		return report, err
+	}
+	report.Totals = totals
+	if q.Bucket > 0 {
+		series, err := r.series(ctx, q, conds, args)
+		if err != nil {
+			return report, err
+		}
+		report.Series = series
+	}
+	models, err := r.models(ctx, conds, args)
+	if err != nil {
+		return report, err
+	}
+	report.Models = models
+	purposes, err := r.purposes(ctx, conds, args)
+	if err != nil {
+		return report, err
+	}
+	report.Purposes = purposes
+	threads, err := r.threads(ctx, q.TopThreads, conds, args)
+	if err != nil {
+		return report, err
+	}
+	report.Threads = threads
+	return report, nil
+}
+
+func (r *Repository) totals(ctx context.Context, conds string, args []any) (valueobject.UsageTotals, error) {
+	row := r.db.QueryRowContext(ctx, `SELECT `+totalsColumns+` FROM model_calls`+conds, args...)
+	return scanTotals(row)
+}
+
+func (r *Repository) series(ctx context.Context, q drepo.UsageQuery, conds string, args []any) ([]valueobject.UsageBucket, error) {
+	offsetMS := q.Offset.Milliseconds()
+	bucketMS := q.Bucket.Milliseconds()
+	// Bucket start in the caller's zone: shift into zone time, floor to
+	// the bucket, shift back. Integer division truncates toward zero;
+	// epoch millis shifted by a zone offset stay positive for any real
+	// call, so truncation is flooring here.
+	bucket := `((at_ms + ?) / ?) * ? - ?`
+	queryArgs := []any{offsetMS, bucketMS, bucketMS, offsetMS}
+	queryArgs = append(queryArgs, args...)
+	query := `SELECT ` + bucket + ` AS bucket_start, runtime, runtime_id, model, ` + totalsColumns +
+		` FROM model_calls` + conds +
+		` GROUP BY bucket_start, runtime, runtime_id, model ORDER BY bucket_start, runtime, runtime_id, model`
+	rows, err := r.db.QueryContext(ctx, query, queryArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []valueobject.UsageBucket{}
+	for rows.Next() {
+		var b valueobject.UsageBucket
+		var start int64
+		var runtime string
+		if err := rows.Scan(&start, &runtime, &b.RuntimeID, &b.Model,
+			&b.Requests, &b.Failed, &b.Input, &b.CacheRead, &b.CacheWrite, &b.Output,
+			&b.CostUSD, &b.Priced, &b.DurationMS, &b.TTFTMS, &b.TTFTCount); err != nil {
+			return nil, err
+		}
+		b.Start = time.UnixMilli(start).UTC()
+		b.Runtime = enum.Runtime(runtime)
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) models(ctx context.Context, conds string, args []any) ([]valueobject.UsageGroup, error) {
+	query := `SELECT runtime, runtime_id, model, ` + totalsColumns + ` FROM model_calls` + conds +
+		` GROUP BY runtime, runtime_id, model ORDER BY (SUM(input)+SUM(cache_read)+SUM(cache_write)+SUM(output)) DESC, runtime, runtime_id, model`
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []valueobject.UsageGroup{}
+	for rows.Next() {
+		var g valueobject.UsageGroup
+		var runtime string
+		if err := rows.Scan(&runtime, &g.RuntimeID, &g.Model,
+			&g.Requests, &g.Failed, &g.Input, &g.CacheRead, &g.CacheWrite, &g.Output,
+			&g.CostUSD, &g.Priced, &g.DurationMS, &g.TTFTMS, &g.TTFTCount); err != nil {
+			return nil, err
+		}
+		g.Runtime = enum.Runtime(runtime)
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) purposes(ctx context.Context, conds string, args []any) ([]valueobject.PurposeUsage, error) {
+	query := `SELECT purpose, ` + totalsColumns + ` FROM model_calls` + conds +
+		` GROUP BY purpose ORDER BY COUNT(*) DESC, purpose`
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []valueobject.PurposeUsage{}
+	for rows.Next() {
+		var p valueobject.PurposeUsage
+		var purpose string
+		if err := rows.Scan(&purpose,
+			&p.Requests, &p.Failed, &p.Input, &p.CacheRead, &p.CacheWrite, &p.Output,
+			&p.CostUSD, &p.Priced, &p.DurationMS, &p.TTFTMS, &p.TTFTCount); err != nil {
+			return nil, err
+		}
+		p.Purpose, _ = enum.ParseCallPurpose(purpose)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) threads(ctx context.Context, top int, conds string, args []any) ([]valueobject.ThreadUsage, error) {
+	if top <= 0 {
+		top = 10
+	}
+	threadConds := `conversation_id != ''`
+	if conds != "" {
+		threadConds = strings.TrimPrefix(conds, ` WHERE `)
+		threadConds = `conversation_id != '' AND (` + threadConds + `)`
+	}
+	queryArgs := append([]any{}, args...)
+	query := `SELECT conversation_id, ` + totalsColumns + ` FROM model_calls WHERE ` + threadConds +
+		` GROUP BY conversation_id ORDER BY (SUM(input)+SUM(cache_read)+SUM(cache_write)+SUM(output)) DESC, conversation_id LIMIT ?`
+	queryArgs = append(queryArgs, top)
+	rows, err := r.db.QueryContext(ctx, query, queryArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []valueobject.ThreadUsage{}
+	for rows.Next() {
+		var t valueobject.ThreadUsage
+		if err := rows.Scan(&t.ConversationID,
+			&t.Requests, &t.Failed, &t.Input, &t.CacheRead, &t.CacheWrite, &t.Output,
+			&t.CostUSD, &t.Priced, &t.DurationMS, &t.TTFTMS, &t.TTFTCount); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// Prune implements the repository port.
+func (r *Repository) Prune(ctx context.Context, before time.Time) (int64, error) {
+	out, err := r.db.ExecContext(ctx, `DELETE FROM model_calls WHERE at_ms < ?`, before.UnixMilli())
+	if err != nil {
+		return 0, err
+	}
+	return out.RowsAffected()
+}

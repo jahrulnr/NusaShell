@@ -27,6 +27,9 @@ type pollWaiter struct {
 	convID string
 	chat   valueobject.ChatRef
 	sender string // who may answer in a direct chat: the sender of the turn's message
+	// ownerOnly marks a guard escalation poll in the owner's own DM:
+	// only the owner answers it, whoever started the turn (ADR-0015 §4).
+	ownerOnly bool
 
 	approval    string // the approval request's id, or
 	elicitation string // the elicitation's id, with question
@@ -135,7 +138,10 @@ func (a *App) vote(ctx context.Context, in dservice.InboundMessage) {
 		a.reply(ctx, in.Chat, "That request has already ended.")
 		return
 	}
-	if !in.Group && in.SenderID != w.sender {
+	if w.ownerOnly && !in.FromOwner {
+		return // a guard escalation is the owner's alone to answer
+	}
+	if !w.ownerOnly && !in.Group && in.SenderID != w.sender {
 		a.reply(ctx, in.Chat, "Only the person who asked can answer that.")
 		return
 	}

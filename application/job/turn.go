@@ -98,16 +98,51 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// per-turn state: refresh it every run so a scoped turn's filter never
 	// leaks into the owner's next turn.
 	conv.SetToolReplayFilter(contactReplayFilter(ctx))
+	// A group turn's replay carries each briefed member's brief beside
+	// their first line in the window: refresh it every run, like the
+	// replay filter above, so one turn's notes never leak into the next.
+	conv.SetSpeakerBriefs(nil)
+	if brief, ok := dservice.ContactBriefFrom(ctx); ok && brief.Group && d.Contacts != nil {
+		var ids []valueobject.ContactIdentity
+		seenIDs := map[string]bool{}
+		for _, m := range conv.Messages() {
+			chat := m.Chat()
+			if chat.Actor == nil {
+				continue
+			}
+			for _, id := range chat.Actor.Identities {
+				if key := id.Channel + "|" + id.ExternalID; !seenIDs[key] {
+					seenIDs[key] = true
+					ids = append(ids, id)
+				}
+			}
+		}
+		if len(ids) > 0 {
+			notes, err := d.Contacts.SpeakerBriefs(ctx, ids)
+			if err != nil {
+				return err
+			}
+			conv.SetSpeakerBriefs(notes)
+		}
+	}
 	// The system prompt is code plus the room's persona, never persisted: it
 	// is applied to the live aggregate every turn, after any parked pick, so
 	// a template upgrade or a persona switch reaches the room on its next
-	// turn. A prompt the caller already set is kept.
+	// turn. A prompt the caller already set is kept. A channel contact's
+	// register brief (ADR-0015 §3) joins it for this turn only — rendered
+	// at request time, never stored with the room.
 	if conv.SystemPrompt() == "" {
 		persona, err := d.RoomPersona(ctx, conv)
 		if err != nil {
 			return err
 		}
-		conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident() || conv.WatchOf() != "", persona))
+		sp := prompt.ConversationPrompt(conv.Resident() || conv.WatchOf() != "", persona)
+		if brief, ok := dservice.ContactBriefFrom(ctx); ok {
+			if standing := brief.Standing(); standing != "" {
+				sp += "\n\n" + standing
+			}
+		}
+		conv.SetSystemPrompt(sp)
 	}
 	// A long turn can fill the window more than once, so it may fold
 	// again — but only over history it added since the last fold: a fat
@@ -379,7 +414,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// parts from its own stream, so nothing the failed attempt
 			// showed can splice into the answer this one commits.
 			parts = nil
-			err = svc.Send(ctx, conv, prov, wireModel, captureEvent)
+			err = svc.Send(valueobject.WithCallPurpose(ctx, enum.CallPurposeTurn), conv, prov, wireModel, captureEvent)
 			added = conv.Messages()[before:]
 			canceled = err != nil && (ctx.Err() != nil || apperror.As(err).StatusCode() == 408)
 			if err == nil || canceled {
@@ -798,9 +833,31 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			// extra MCP tool hot-swapped after the turn's catalog was
 			// filtered still answers to its server's grant.
 			execDenied := registered && !restrictedToolAllowed(ctx, tool.Schema())
+			// The guard's tool checkpoint (ADR-0015 §4) runs only after
+			// the policy gate passes — a call the policy refuses never
+			// reaches it. A sensitive call marks the turn touched even
+			// when the checkpoint is off: the reply checkpoint reads it.
+			guardDeclined := false
+			if permitted && !execDenied && registered && call.Name() != dservice.ToolAskOwner {
+				if scope := guardScopeFrom(ctx); scope != nil {
+					if category, sensitive := guardSensitive(ctx, tool.Schema(), scope.guardRules); sensitive {
+						scope.markTouched()
+						if scope.on(enum.GuardTool) {
+							subject := "tool: " + call.Name() + " (" + category + ")\narguments: " + call.Input() + "\nrequest: " + scope.requestText()
+							allowed, _, gerr := d.guardDecide(ctx, scope, scope.query(enum.GuardTool, subject, ""), nil, guardActionFor(category), onEvent)
+							if gerr != nil {
+								return gerr
+							}
+							guardDeclined = !allowed
+						}
+					}
+				}
+			}
 			switch {
 			case !permitted || execDenied:
 				out, failed = "error: tool not permitted", true
+			case guardDeclined:
+				out, failed = "error: the guard declined this call", true
 			case call.Name() == dservice.ToolAskOwner:
 				// Harness-owned: the question parks on the elicitation
 				// broker under the owner's answer deadline — never an

@@ -253,6 +253,9 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 			input = strings.ToValidUTF8(input[:outboundChunkBytes], "") + "…"
 		}
 		payload := approvalPayload{ID: r.ID(), CallID: r.CallID(), Title: r.Title(), Input: input, Action: r.Action().String()}
+		if g, ok := r.GuardEscalation(); ok {
+			payload.Guard = &guardEscalationPayload{Checkpoint: string(g.Checkpoint), Contact: g.Contact, Reason: g.Reason}
+		}
 		for i, o := range r.Options() {
 			if i >= 64 {
 				// A runaway options list caps like the input does — the

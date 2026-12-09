@@ -32,6 +32,7 @@ import (
 	appcontrol "github.com/jahrulnr/nusashell/application/control"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appgit "github.com/jahrulnr/nusashell/application/git"
+	appguard "github.com/jahrulnr/nusashell/application/guard"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	appmcp "github.com/jahrulnr/nusashell/application/mcp"
 	appnotify "github.com/jahrulnr/nusashell/application/notify"
@@ -65,6 +66,7 @@ import (
 	repochatindex "github.com/jahrulnr/nusashell/infrastructure/repository/chatindex"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
+	repoguard "github.com/jahrulnr/nusashell/infrastructure/repository/guard"
 	repomcpserver "github.com/jahrulnr/nusashell/infrastructure/repository/mcpserver"
 	reporecording "github.com/jahrulnr/nusashell/infrastructure/repository/recording"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
@@ -292,6 +294,18 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		return c.Models.Utility.Provider, c.Models.Utility.Model
 	})
+	// The guard (ADR-0015 §4) reads its model from live config on every
+	// check, like the utility model above; nothing calls it yet — the
+	// checkpoints land with the turn wiring.
+	eng.guard = appguard.New(repoguard.New(eng.db), eng.conversations.GenerateUsage, func() (string, string) {
+		c, err := liveConfig()
+		if err != nil || !c.Models.Guard.Assigned() {
+			return "", ""
+		}
+		return c.Models.Guard.Provider, c.Models.Guard.Model
+	}, slog.Default())
+	eng.conversations.UseGuard(eng.guard)
+	eng.conversations.UseGuardOwner(chats)
 	// After a compaction the utility model reads what the owner said in
 	// the sealed part and suggests memories for Settings → Memory. It runs
 	// beside the turn and never fails it.
@@ -745,6 +759,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// desktop notification per version.
 	go updates.Watch(ctx, func(info appupdate.Info) { alerts.UpdateAvailable(info.Latest) })
 	terminals := wsdelivery.NewTerminalHandler(eng.conversations, eng.agents, authorities)
+	// The telemetry ledger prunes rows past its 90-day retention at
+	// start and daily after, on the server lifecycle.
+	go eng.telemetry.Run(ctx)
 	handler := httpdelivery.NewHandler(httpdelivery.Deps{
 		Conversations:      eng.conversations,
 		ConversationWrites: eng.conversations,
@@ -769,6 +786,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Profile:            eng.profile,
 		Personas:           eng.personas,
 		Contacts:           eng.contacts,
+		Guard:              eng.guard,
+		Telemetry:          eng.telemetry,
 		Fusions:            eng.fusions,
 		Browser:            browsers,
 		BrowserWS:          wsdelivery.NewBrowserHandler(browsers, authorities).Serve,

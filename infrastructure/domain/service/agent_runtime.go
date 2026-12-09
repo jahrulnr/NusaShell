@@ -63,6 +63,11 @@ type AgentPrompt struct {
 	// Persona is the room's persona as the model reads it; "" adds nothing.
 	// The runtime tells the session again only when it changes.
 	Persona string
+	// ContactBrief is the Standing() text of the channel contact's (or
+	// group's) register brief (ADR-0015 §3); "" adds nothing. The runtime
+	// tells the session again only when it changes, and revokes it in
+	// words when it is removed — it shapes tone only.
+	ContactBrief string
 	// Instructions, when set, replace NusaShell's standing session guidance
 	// for a one-off task outside any thread (a web search): the session reads
 	// these instead, and is sent no owner profile.

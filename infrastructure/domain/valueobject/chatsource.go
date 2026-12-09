@@ -43,6 +43,11 @@ type ChatSource struct {
 	Quote string `json:"quote,omitempty"`
 	// Lost counts the files the sender attached that could not be passed on.
 	Lost int `json:"lost,omitempty"`
+	// SpeakerBrief is the owner's brief about this sender, in a group.
+	// Request-time only: rendered into the replay beside the sender's name
+	// on their first line of a window, never persisted and never sent to a
+	// client — the `json:"-"` tag keeps it out of the stored record.
+	SpeakerBrief string `json:"-"`
 }
 
 // NewChatSource normalizes a channel's facts: the sender and quote fold to one
@@ -78,7 +83,13 @@ func (c ChatSource) Head() string {
 		fmt.Fprintf(&b, "[%d more file(s) the sender attached could not be passed on.]\n", c.Lost)
 	}
 	if c.Sender != "" {
-		b.WriteString(c.Sender + ": ")
+		b.WriteString(c.Sender)
+		// The brief folds to one line so it cannot break the
+		// "name: message" frame the model reads.
+		if brief := strings.Join(strings.Fields(c.SpeakerBrief), " "); brief != "" {
+			b.WriteString(" [who they are, per the owner: " + brief + "]")
+		}
+		b.WriteString(": ")
 	}
 	if c.Quote != "" {
 		b.WriteString("[In reply to: " + c.Quote + "]\n")

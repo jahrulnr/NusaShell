@@ -64,9 +64,12 @@ func BuiltinAccessPolicy(id valueobject.PolicyID) (AccessPolicy, bool) {
 		}
 	case valueobject.ContactPolicyTrusted:
 		rules.Runtimes = []enum.Runtime{enum.RuntimeHarness, enum.RuntimeAgent}
+		rules.Guard = valueobject.GuardRules{GuardCheckpoints: valueobject.AllGuardCheckpoints}
 	case valueobject.ContactPolicyGuest:
 		rules.Runtimes = []enum.Runtime{enum.RuntimeHarness}
+		rules.Guard = valueobject.GuardRules{GuardCheckpoints: valueobject.AllGuardCheckpoints}
 	case valueobject.ContactPolicyBlocked:
+		rules.Guard = valueobject.GuardRules{GuardCheckpoints: valueobject.AllGuardCheckpoints}
 	default:
 		return AccessPolicy{}, false
 	}

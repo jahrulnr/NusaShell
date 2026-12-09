@@ -511,6 +511,9 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				return err
 			}
 			ctx = bound
+			if scope := guardScopeFrom(ctx); scope != nil {
+				scope.setRequest(j.Message)
+			}
 			if f := fact.fact.Channel; f != nil {
 				f.Access = adm.Access
 				f.Routing = valueobject.DefaultRouting()
@@ -693,6 +696,28 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				accessRefused = true
 				return err
 			}
+			// The guard's input checkpoint (ADR-0015 §4) judges the
+			// message before its line commits: a decline holds the
+			// acceptance exactly like a policy/quota refusal, so the
+			// declined text never reaches history or a later replay.
+			if scope := guardScopeFrom(ctx); scope != nil && scope.on(enum.GuardInput) {
+				subject := j.Message
+				if len(j.Attachments) > 0 {
+					names := make([]string, 0, len(j.Attachments))
+					for _, att := range j.Attachments {
+						names = append(names, att.Name())
+					}
+					subject += "\n\nattachments: " + strings.Join(names, ", ")
+				}
+				allowed, _, gerr := d.guardDecide(ctx, scope, scope.query(enum.GuardInput, subject, ""), nil, enum.ToolActionOther, onEvent)
+				if gerr != nil {
+					return gerr
+				}
+				if !allowed {
+					accessRefused = true
+					return apperror.NewCoded(403, "guard_declined", "This request was declined.", nil)
+				}
+			}
 		}
 		appendErr := j.Receipt.appendUserMessage(func() (bool, error) {
 			if j.Opts.AcceptedRecord != nil {
@@ -767,6 +792,34 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 					f.ReplyText = m.Content()
 					f.ReplyMedia = slices.Clone(m.Media())
 					break
+				}
+			}
+			// The guard's reply checkpoint (ADR-0015 §4) judges the exact
+			// reply before the channel sends it — the exfiltration stop.
+			// A decline marks the fact and leaves a system line in the
+			// room; the reply stays in history but never reaches the chat.
+			if f.ReplyID != "" {
+				if scope := guardScopeFrom(ctx); scope != nil && scope.on(enum.GuardReply) {
+					subject := f.ReplyText
+					if len(f.ReplyMedia) > 0 {
+						var b strings.Builder
+						b.WriteString(subject)
+						b.WriteString("\n\nfiles:")
+						for _, att := range f.ReplyMedia {
+							b.WriteString("\n- " + att.Name() + " (" + att.MediaType() + ")")
+						}
+						subject = b.String()
+					}
+					allowed, _, gerr := d.guardDecide(ctx, scope, scope.query(enum.GuardReply, subject, scope.sensitive()), nil, enum.ToolActionOther, onEvent)
+					if gerr != nil {
+						return gerr
+					}
+					if !allowed {
+						f.Declined = true
+						if err := d.appendGuardDeclinedNotice(ctx, convID, conv, scope); err != nil {
+							return err
+						}
+					}
 				}
 			}
 		}

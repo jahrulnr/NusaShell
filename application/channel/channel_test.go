@@ -292,6 +292,10 @@ func ownerIdentity() valueobject.ContactIdentity {
 	return valueobject.ContactIdentity{Channel: "telegram", ExternalID: "owner"}
 }
 
+func (f *fakeContacts) OwnerIdentities(context.Context) ([]valueobject.ContactIdentity, error) {
+	return []valueobject.ContactIdentity{ownerIdentity()}, nil
+}
+
 func senderIdentity() valueobject.ContactIdentity {
 	return valueobject.ContactIdentity{Channel: "telegram", ExternalID: "ana"}
 }

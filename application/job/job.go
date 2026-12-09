@@ -81,6 +81,9 @@ type SidekickLifecycle interface {
 type ContactAccess interface {
 	AuthorizeTurn(ctx context.Context, source valueobject.ChatSource) (aggregate.Admission, error)
 	ClaimTurn(ctx context.Context, source valueobject.ChatSource, admission aggregate.Admission) error
+	// SpeakerBriefs answers the group members' briefs a group turn
+	// renders beside their first replayed lines, keyed "channel|externalId".
+	SpeakerBriefs(ctx context.Context, ids []valueobject.ContactIdentity) (map[string]valueobject.SpeakerNote, error)
 }
 
 type Deps struct {
@@ -192,6 +195,19 @@ type Deps struct {
 	// Contacts re-resolves and quotas channel-carried turns. Nil refuses
 	// them: a channel input without contact access cannot be verified.
 	Contacts ContactAccess
+	// Guard is the guard use case (ADR-0015 §4). Nil with a checkpoint on
+	// fails closed: the checkpoint escalates to the owner.
+	Guard GuardChecker
+	// GuardOwner brings guard escalations to the owner's own chat. Nil
+	// leaves escalations to the web surface alone.
+	GuardOwner GuardOwner
+	// GuardEscalationTimeout bounds how long an escalation waits for the
+	// owner before it lapses into a deny; 0 is 30 minutes.
+	GuardEscalationTimeout time.Duration
+	// Calls is the telemetry store one agent turn records its model_calls
+	// row into (provider calls record through their adapters). Nil records
+	// nothing.
+	Calls drepo.ModelCalls
 }
 
 // Base is the shared machinery for room jobs: the bound conversation id,

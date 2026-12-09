@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -13,6 +14,9 @@ import (
 // the admission of members who are not contacts.
 type ContactGroup struct {
 	channel, chatID, name string
+	brief                 string
+	model                 valueobject.ServingModel
+	guard                 valueobject.GuardCheckpoints
 	ceiling               valueobject.PolicyID
 	memberDefault         enum.UnknownSenderRule
 	createdAt             time.Time
@@ -24,7 +28,7 @@ func NewContactGroup(channel, chatID, name string, ceiling valueobject.PolicyID,
 	if channel == "" || strings.ContainsAny(channel, " \t\r\n") || chatID == "" || strings.ContainsAny(chatID, " \t\r\n") {
 		return nil, errors.New("contact group channel and chat id are required and must not contain whitespace")
 	}
-	g := &ContactGroup{channel: channel, chatID: chatID, createdAt: now}
+	g := &ContactGroup{channel: channel, chatID: chatID, guard: valueobject.AllGuardCheckpoints, createdAt: now}
 	if err := g.Rename(name); err != nil {
 		return nil, err
 	}
@@ -49,15 +53,32 @@ func (g *ContactGroup) Name() string { return g.name }
 // Ceiling is the highest policy the group allows.
 func (g *ContactGroup) Ceiling() valueobject.PolicyID { return g.ceiling }
 
+// Brief is the owner's brief for this group: the register its turns
+// answer in. It shapes tone only.
+func (g *ContactGroup) Brief() string { return g.brief }
+
+// Model is the serving model for this group's room; the zero value means
+// the Chat channels model serves it.
+func (g *ContactGroup) Model() valueobject.ServingModel { return g.model }
+
+// Guard is which checkpoints ask the guard in this group. In a group the
+// group's toggles decide (ADR-0015 §2); a new group guards everything.
+func (g *ContactGroup) Guard() valueobject.GuardCheckpoints { return g.guard }
+
 // MemberDefault is the admission of members without contacts.
 func (g *ContactGroup) MemberDefault() enum.UnknownSenderRule { return g.memberDefault }
 
 // CreatedAt is when the record was created.
 func (g *ContactGroup) CreatedAt() time.Time { return g.createdAt }
 
-// Rename sets the display name.
+// Rename sets the display name: folded to one line and capped at 100
+// runes, because the name reaches the guard prompt as the audience.
 func (g *ContactGroup) Rename(name string) error {
-	g.name = strings.TrimSpace(name)
+	name = strings.Join(strings.Fields(name), " ")
+	if utf8.RuneCountInString(name) > 100 {
+		name = string([]rune(name)[:100])
+	}
+	g.name = name
 	return nil
 }
 
@@ -74,6 +95,31 @@ func (g *ContactGroup) SetCeiling(p valueobject.PolicyID) error {
 	g.ceiling = p
 	return nil
 }
+
+// SetBrief replaces the owner's brief for this group.
+func (g *ContactGroup) SetBrief(brief string) error {
+	brief = strings.TrimSpace(brief)
+	if utf8.RuneCountInString(brief) > contactBriefRunes {
+		return errors.New("a group brief is at most 2000 characters")
+	}
+	g.brief = brief
+	return nil
+}
+
+// SetModel replaces the serving model for this group's room. The shape is
+// checked here; whether the named agent or provider exists is resolved
+// when a room opens.
+func (g *ContactGroup) SetModel(m valueobject.ServingModel) error {
+	n, err := m.Normalized()
+	if err != nil {
+		return err
+	}
+	g.model = n
+	return nil
+}
+
+// SetGuard replaces which checkpoints ask the guard in this group.
+func (g *ContactGroup) SetGuard(c valueobject.GuardCheckpoints) { g.guard = c }
 
 // SetMemberDefault changes admission of unknown members.
 func (g *ContactGroup) SetMemberDefault(r enum.UnknownSenderRule) error {

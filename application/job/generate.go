@@ -8,6 +8,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -15,30 +16,37 @@ import (
 // instruction: no tools, no history, nothing persisted. Utility tasks
 // such as naming a thread use it; convID only labels the call.
 func (d Deps) Generate(ctx context.Context, convID, providerID, modelID, system, user string) (string, error) {
+	text, _, err := d.GenerateUsage(ctx, convID, providerID, modelID, system, user)
+	return text, err
+}
+
+// GenerateUsage is Generate that also answers the tokens the provider
+// reported for the call.
+func (d Deps) GenerateUsage(ctx context.Context, convID, providerID, modelID, system, user string) (string, valueobject.Usage, error) {
 	scratch, err := aggregate.NewConversation(convID)
 	if err != nil {
-		return "", err
+		return "", valueobject.Usage{}, err
 	}
 	driver, err := d.environment(scratch)
 	if err != nil {
-		return "", err
+		return "", valueobject.Usage{}, err
 	}
 	prov, model, svc, err := d.resolveProvider(ctx, convID, scratch, driver, providerID, modelID)
 	if err != nil {
-		return "", err
+		return "", valueobject.Usage{}, err
 	}
 	scratch.SetSystemPrompt(system)
 	msg, err := entity.NewMessage(enum.RoleUser, user)
 	if err != nil {
-		return "", err
+		return "", valueobject.Usage{}, err
 	}
 	scratch.Append(msg)
 	if err := svc.Send(ctx, scratch, prov, model.ApplyUnknownContextDefaults(), nil); err != nil {
-		return "", err
+		return "", scratch.Usage(), err
 	}
 	msgs := scratch.Messages()
 	if len(msgs) < 2 {
-		return "", apperror.New(502, "the model gave no answer", fmt.Errorf("provider %s model %s appended nothing", providerID, modelID))
+		return "", scratch.Usage(), apperror.New(502, "the model gave no answer", fmt.Errorf("provider %s model %s appended nothing", providerID, modelID))
 	}
-	return strings.TrimSpace(msgs[len(msgs)-1].Content()), nil
+	return strings.TrimSpace(msgs[len(msgs)-1].Content()), scratch.Usage(), nil
 }

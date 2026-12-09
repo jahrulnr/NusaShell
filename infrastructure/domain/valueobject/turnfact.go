@@ -60,4 +60,7 @@ type ChannelTurnFact struct {
 	ReplyID    string
 	ReplyText  string
 	ReplyMedia []Attachment
+	// Declined marks a reply the guard refused to send (ADR-0015 §4):
+	// the channel answers with the decline instead of the reply.
+	Declined bool
 }

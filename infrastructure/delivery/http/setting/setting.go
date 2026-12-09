@@ -108,7 +108,11 @@ var leaves = map[string]bool{
 	// and an audio transcript — sit under the one consent.
 	"models.vision.provider": true,
 	"models.vision.model":    true,
-	"media.reading_consent":  true,
+	// The guard role judges contacts' turns (ADR-0015 §4): a provider and
+	// a model, never an agent, no effort — like the other non-agent roles.
+	"models.guard.provider": true,
+	"models.guard.model":    true,
+	"media.reading_consent": true,
 	// NusaBoss's own folder and heartbeat. The workspace is a path the owner
 	// chooses for the assistant to work in, not a storage location.
 	"boss.enabled":            true,

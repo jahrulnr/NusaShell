@@ -26,6 +26,10 @@ export const ROLES = [
   { id: 'utility', tab: 'text', icon: 'spark', title: 'Utility', kinds: ['text'],
     desc: 'Small jobs for the app: names a thread after its first reply. A fast, cheap model is enough.',
     none: 'Off' },
+  { id: 'guard', tab: 'text', icon: 'shield', title: 'Guard', kinds: ['text'],
+    desc: 'Judges what a contact’s turn may do — their message, sensitive tool calls, and the reply — before it happens. Fast and cheap is the point.',
+    none: 'Off · every guarded checkpoint asks you',
+    unassigned: 'Unassigned: every guarded checkpoint asks you instead.' },
   { id: 'embedding', tab: 'text', icon: 'layers', title: 'Embedding', kinds: ['embedding'],
     desc: 'Turns text into vectors so threads can recall what was said before.',
     none: 'Off' },
@@ -284,6 +288,7 @@ function RoleCard({ role, value, onSaved }) {
           ...(am?.list || []).map((m) => ({ value: m.id, text: m.name || m.id }))]}
         onChange=${(m) => save({ agent: agentId, provider: '', model: m }, (am?.list || []).find((x) => x.id === m)?.name || m || 'Agent’s default model')} />`}
     </div>
+    ${role.unassigned && !cur && html`<p class="text-xs text-warn sm:pl-11">${role.unassigned}</p>`}
     ${role.id === 'chat' && agentId && html`<p class="text-xs text-warn sm:pl-11">
       <strong>ACP permissions:</strong> For contacts other than the owner, NusaShell requires always-ask mode and answers reported requests using the contact's access policy. This can be slower. ACP agents run their own tools and can act without asking; NusaShell cannot control what they do not report.
     </p>`}

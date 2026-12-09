@@ -170,6 +170,8 @@ export const api = {
   contactRule: (channel) => request('GET', `/api/contact-rules/${id(channel)}`),
   saveContactRule: (channel, unknownSender) => request('PUT', `/api/contact-rules/${id(channel)}`, { body: { unknownSender } }),
   accessPolicies: () => request('GET', '/api/access-policies'),
+  saveAccessPolicy: (pid, rules) => request('PUT', `/api/access-policies/${id(pid)}`, { body: rules }),
+  guardDecisions: (params) => request('GET', '/api/guard-decisions' + q(params || {})),
   contactRequests: () => request('GET', '/api/contact-requests'),
   dismissContactRequest: (channel, externalId) => request('DELETE', `/api/contact-requests?${new URLSearchParams({ channel, externalId })}`),
   chats: () => request('GET', '/api/chats'),
@@ -398,6 +400,14 @@ export const api = {
   gitMessage: (place, body) => request('POST', '/api/git/message' + q(place), { body, timeout: LONG_TIMEOUT_MS }),
 
   usage: () => request('GET', '/api/usage'),
+  // Telemetry reads (stages 1–2): usage aggregations, the per-call
+  // listing, the retained server log, the diagnostic log, and the
+  // system snapshot. Params are composed in lib/telemetry.js.
+  telemetryUsage: (params) => request('GET', '/api/telemetry/usage' + q(params)),
+  telemetryCalls: (params) => request('GET', '/api/telemetry/calls' + q(params)),
+  telemetryServerLog: (params) => request('GET', '/api/telemetry/server-log' + q(params)),
+  telemetryDiagnostics: (params) => request('GET', '/api/telemetry/diagnostics' + q(params)),
+  telemetrySystem: () => request('GET', '/api/telemetry/system'),
   refreshUsage: (kind, subjectId) => request('POST', `/api/usage/${id(kind)}/${id(subjectId)}/refresh`, { timeout: 60_000 }),
   update: () => request('GET', '/api/update'),
   checkUpdate: () => request('POST', '/api/update/check', { timeout: 60_000 }),
