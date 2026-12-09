@@ -43,10 +43,12 @@ type recapEntry struct {
 // not seen it, "" when there is nothing to tell. The transcript file is
 // written only when there is.
 func (r *Runtime) recap(ctx context.Context, in dservice.AgentPrompt) string {
-	// ModelReplay, not raw history: a fresh session is told what the room
-	// replays, nothing more. The watch room's replay starts at its latest
-	// heartbeat line, so an earlier run never leaks into the next one.
-	msgs := in.Conversation.ModelReplay()
+	// ReplayWindow, not raw history: a fresh session is told what the room
+	// replays, nothing more — and not the model fold: tool calls stay one
+	// line each, their output stays in the transcript file. The watch
+	// room's replay starts at its latest heartbeat line, so an earlier run
+	// never leaks into the next one.
+	msgs := in.Conversation.ReplayWindow()
 	if checkpoint, entries := recapEntries(msgs, in.Input.ID()); checkpoint == nil && len(entries) == 0 {
 		return ""
 	}
@@ -97,6 +99,9 @@ func recapEntries(msgs []entity.Message, inputID string) (checkpoint *recapEntry
 			}
 			if len(names) > 0 {
 				e.body = strings.TrimSpace(e.body + "\n(attached: " + strings.Join(names, ", ") + ")")
+			}
+			if note := m.SelectionNote(); note != "" {
+				e.body = strings.TrimSpace(e.body + "\n" + note)
 			}
 		case m.Role() == enum.RoleAssistant:
 			e.label = "Assistant"

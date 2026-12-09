@@ -582,6 +582,43 @@ func TestWatchRoomReplayStartsAtTheLatestHeartbeat(t *testing.T) {
 	}
 }
 
+// ReplayWindow is the room's replay before the model fold: a delegated
+// call stays a call with its output, and the reply keeps its own text —
+// ModelReplay is the view that folds them for a model runtime.
+func TestReplayWindowSkipsTheModelFold(t *testing.T) {
+	c := mustConv(t)
+	ask, _ := entity.NewMessage(enum.RoleUser, "run it")
+	c.Append(ask)
+	reply, _ := entity.NewMessage(enum.RoleAssistant, "done")
+	reply.SetAuthor(valueobject.Author{AgentID: "devin", ModelID: "swe"})
+	call, err := entity.NewToolCall("t1", "shell", `{"cmd":"ls"}`, enum.TooltypeDelegated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.SetOutput("OUTPUT-BYTES")
+	if err := reply.AddToolCall(call); err != nil {
+		t.Fatal(err)
+	}
+	c.Append(reply)
+
+	window := c.ReplayWindow()
+	if len(window) != 2 {
+		t.Fatalf("window = %d messages, want 2", len(window))
+	}
+	got := window[1]
+	if len(got.ToolCalls()) != 1 || got.ToolCalls()[0].Output() != "OUTPUT-BYTES" {
+		t.Fatalf("window tool calls = %+v, want the delegated call with its output", got.ToolCalls())
+	}
+	if strings.Contains(got.Content(), "OUTPUT-BYTES") || strings.Contains(got.Content(), "[agent tool:") || strings.Contains(got.Content(), "[written by the agent") {
+		t.Fatalf("window content was folded: %q", got.Content())
+	}
+	// The model fold still applies on top of the same window.
+	model := c.ModelReplay()[1]
+	if len(model.ToolCalls()) != 0 || !strings.Contains(model.Content(), "OUTPUT-BYTES") || !strings.Contains(model.Content(), "[agent tool: shell]") {
+		t.Fatalf("model replay = %d calls, content %q", len(model.ToolCalls()), model.Content())
+	}
+}
+
 func TestOrdinaryRoomReplayUnchangedByWatchRule(t *testing.T) {
 	c := mustConv(t)
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")

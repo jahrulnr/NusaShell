@@ -1009,9 +1009,10 @@ func (c *Conversation) ReportAgentContext(a valueobject.AgentContext) {
 // the zero value until it reports one.
 func (c Conversation) AgentContext() valueobject.AgentContext { return c.agentContext }
 
-// ModelReplay is the history as a model runtime sends it: every message
-// with the tool calls an external agent ran folded into text, and without
-// the heartbeats that ended quiet. The live history is untouched.
+// ReplayWindow returns the messages a fresh replay covers — the watch
+// room's latest run, quiet heartbeats skipped, the tool-replay filter and
+// speaker briefs applied — before any runtime-specific folding. The live
+// history is untouched.
 //
 // A quiet heartbeat is a heartbeat event, the work it did, and the quiet
 // reply, with no other user-role message inside: it told nobody anything,
@@ -1020,7 +1021,7 @@ func (c Conversation) AgentContext() valueobject.AgentContext { return c.agentCo
 // the UI shows it, and the next heartbeat's snapshot names its time. A
 // heartbeat that reported anything, or that an owner message joined, is
 // kept whole.
-func (c Conversation) ModelReplay() []entity.Message {
+func (c Conversation) ReplayWindow() []entity.Message {
 	start := 0
 	if c.watchOf != "" {
 		// The watch room replays one run: the latest heartbeat event line
@@ -1065,14 +1066,24 @@ func (c Conversation) ModelReplay() []entity.Message {
 				}
 			}
 		}
-		out = append(out, m.AsModelReplay())
+		out = append(out, m)
 	}
 	return out
 }
 
+// ModelReplay is ReplayWindow folded for a model runtime: see
+// entity.Message.AsModelReplay.
+func (c Conversation) ModelReplay() []entity.Message {
+	window := c.ReplayWindow()
+	for i, m := range window {
+		window[i] = m.AsModelReplay()
+	}
+	return window
+}
+
 // quietHeartbeatEnd is the index of the quiet reply that closes a quiet
 // heartbeat starting at i, or i when no such heartbeat starts there. It is
-// the one definition ModelReplay and EstimatedTokens skip by.
+// the one definition ReplayWindow and EstimatedTokens skip by.
 func (c Conversation) quietHeartbeatEnd(i int) int {
 	m := c.messages[i]
 	if m.Role() != enum.RoleUser || m.UserType() != enum.LLMUserTypeEvent || m.Event().Source != valueobject.EventSourceHeartbeat {

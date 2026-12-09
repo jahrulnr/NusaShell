@@ -575,7 +575,7 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 	if alwaysAsk && state.SessionID == conv.AgentSession() {
 		// The agent answered a contact turn with the owner's own session
 		// id: whatever it resumes would carry the owner's context.
-		return nil, opened{}, apperror.NewCoded(502, "agent_contact_session", "the agent reused the owner's session for a contact turn", nil)
+		return nil, opened{}, apperror.NewCoded(502, "agent_contact_session", "This agent can't serve contacts: it reused the owner's session for a contact turn.", nil)
 	}
 	// The response is the newest wire position: it stamps the seqs of the
 	// state it carries so the pre-response updates replayed from early

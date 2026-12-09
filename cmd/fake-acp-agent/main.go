@@ -569,6 +569,11 @@ func (s *server) configOptions() []any {
 	if bypassID == "" {
 		bypassID = "bypass"
 	}
+	if os.Getenv("FAKE_ACP_MODES") == "none" {
+		// An agent that offers no mode option at all — nothing an
+		// always-ask proof could pin.
+		return options
+	}
 	mode := map[string]any{
 		"id": "mode", "name": "Session Mode", "category": "mode", "type": "select",
 		"currentValue": s.values["mode"], "options": []any{

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -104,6 +105,14 @@ func TestClassifyPromptErrorKeepsTheAgentsWords(t *testing.T) {
 			words:  "api key",
 		},
 		{
+			name:   "uncoded forbidden rpc",
+			err:    apperror.New(403, "agent turn failed", &acp.RPCError{Code: acp.CodeInternalError, Message: "request forbidden by upstream policy"}),
+			class:  apperror.AgentClassCredential,
+			status: 403,
+			code:   "agent_credential",
+			words:  "request forbidden by upstream policy",
+		},
+		{
 			name:   "process",
 			err:    apperror.New(502, "agent process exited", acp.ErrProcessExited),
 			class:  apperror.AgentClassProcess,
@@ -190,6 +199,103 @@ func TestClassifyPromptErrorKeepsTheAgentsWords(t *testing.T) {
 				t.Fatalf("delay = %s, want %s", gotDelay, tc.delay)
 			}
 		})
+	}
+}
+
+// An error that names its own code is a NusaShell contract outcome — a
+// contact turn refused before dispatch, a forbidden origin — not something
+// the agent answered. The classifier passes it through unchanged: same
+// error, same status and code, and no agent class for the room to hold on.
+func TestClassifyPromptErrorPassesCodedContractErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{"always ask unavailable", apperror.NewCoded(403, "agent_always_ask_unavailable", "This agent can't serve contacts: it offers no always-ask mode.", nil), 403, "agent_always_ask_unavailable"},
+		{"contact session reused", apperror.NewCoded(502, "agent_contact_session", "This agent can't serve contacts: it reused the owner's session for a contact turn.", nil), 502, "agent_contact_session"},
+		{"contact turn pinned", apperror.NewCoded(409, "agent_contact_turn", "agent options cannot change during a contact turn", nil), 409, "agent_contact_turn"},
+		{"forbidden origin", apperror.NewCoded(403, "forbidden_origin", "origin not allowed", nil), 403, "forbidden_origin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyPromptError(tc.err)
+			if got != tc.err {
+				t.Fatalf("coded contract error was rewritten: %v", got)
+			}
+			ae := apperror.As(got)
+			if ae.StatusCode() != tc.status || ae.Code() != tc.code {
+				t.Fatalf("status/code = %d %q, want %d %q", ae.StatusCode(), ae.Code(), tc.status, tc.code)
+			}
+			if class, ok := apperror.AgentClass(got); ok {
+				t.Fatalf("class = %s on a contract error", class)
+			}
+		})
+	}
+}
+
+// A contact turn the agent cannot serve fails on NusaShell's own contract
+// before dispatch: the coded refusal reaches the caller unchanged — no
+// agent class, so the room never reads it as a sign-in problem.
+func TestPromptContactTurnAlwaysAskUnavailableKeepsItsCode(t *testing.T) {
+	rt, in := setup(t, "hello")
+	if err := in.Agent.SetEnv(map[string]string{"FAKE_ACP_MODES": "none"}); err != nil {
+		t.Fatal(err)
+	}
+	user, err := entity.NewMessage(enum.RoleUser, "contact turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Conversation.Append(user)
+	in.Input = user
+	in.AlwaysAsk = true
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err = rt.Prompt(ctx, in, nil, nil)
+	if err == nil {
+		t.Fatal("a contact turn against an agent with no always-ask mode succeeded")
+	}
+	ae := apperror.As(err)
+	if ae.Code() != "agent_always_ask_unavailable" || ae.StatusCode() != 403 {
+		t.Fatalf("status/code = %d %q, want 403 agent_always_ask_unavailable", ae.StatusCode(), ae.Code())
+	}
+	if class, ok := apperror.AgentClass(err); ok {
+		t.Fatalf("class = %s on a contract refusal", class)
+	}
+}
+
+// A contact turn the agent answers with the owner's own session id is the
+// same kind of contract refusal: coded 502, no class.
+func TestPromptContactTurnReusedSessionKeepsItsCode(t *testing.T) {
+	rt, in := setup(t, "hello")
+	if err := in.Agent.SetEnv(map[string]string{"FAKE_ACP_REUSE_SESSION": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if in.Conversation.AgentSession() == "" {
+		t.Fatal("owner turn recorded no session")
+	}
+	user, err := entity.NewMessage(enum.RoleUser, "contact turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Conversation.Append(user)
+	in.Input = user
+	in.AlwaysAsk = true
+	err = rt.Prompt(ctx, in, nil, nil)
+	if err == nil {
+		t.Fatal("a contact turn that reused the owner's session succeeded")
+	}
+	ae := apperror.As(err)
+	if ae.Code() != "agent_contact_session" || ae.StatusCode() != 502 {
+		t.Fatalf("status/code = %d %q, want 502 agent_contact_session", ae.StatusCode(), ae.Code())
+	}
+	if class, ok := apperror.AgentClass(err); ok {
+		t.Fatalf("class = %s on a contract refusal", class)
 	}
 }
 

@@ -622,6 +622,12 @@ func (m *Message) SetStoredToolOutput(id, output, latency string) error {
 // folded into text for a model that did not run it.
 const delegatedReplayOutput = 2000
 
+// SelectionNote spells out the owner's selections, live-page marks, and
+// recording attached to this message; "" when there are none.
+func (m Message) SelectionNote() string {
+	return strings.TrimSpace(valueobject.ReferenceNote(m.references) + "\n\n" + valueobject.AnnotationNote(m.annotations) + "\n\n" + valueobject.RecordingNote(m.recording))
+}
+
 // AsModelReplay returns the message as a model runtime should replay it:
 // tool calls an external agent ran are not this model's calls, so they
 // are folded into the reply text as a record of what happened instead of
@@ -640,7 +646,7 @@ func (m Message) AsModelReplay() Message {
 		}
 	}
 	steered := slices.ContainsFunc(m.parts, func(p MessagePart) bool { return p.Kind == MessagePartSteer })
-	selected := strings.TrimSpace(valueobject.ReferenceNote(m.references) + "\n\n" + valueobject.AnnotationNote(m.annotations) + "\n\n" + valueobject.RecordingNote(m.recording))
+	selected := m.SelectionNote()
 	byAgent := ""
 	if m.role == enum.RoleAssistant && m.author.Runtime().ReplaysAsAnothersWork() {
 		byAgent = "[written by the agent " + m.author.Label() + ", not by you]"

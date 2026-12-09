@@ -38,11 +38,11 @@ func (r *Runtime) requireAlwaysAsk(ctx context.Context, s *session) error {
 	}
 	if value == "" {
 		return apperror.NewCoded(403, "agent_always_ask_unavailable",
-			"the agent does not offer an always-ask mode for contacts", nil)
+			"This agent can't serve contacts: it offers no always-ask mode.", nil)
 	}
 	if _, err := r.applyOption(ctx, s, opt.ID, value); err != nil {
 		return apperror.NewCoded(403, "agent_always_ask_unavailable",
-			"the agent could not confirm its always-ask mode for contacts", err)
+			"This agent can't serve contacts: it could not confirm its always-ask mode.", err)
 	}
 	s.mu.Lock()
 	verify := sessionOptions(s.configs, s.modes)
@@ -53,5 +53,5 @@ func (r *Runtime) requireAlwaysAsk(ctx context.Context, s *session) error {
 		}
 	}
 	return apperror.NewCoded(403, "agent_always_ask_unavailable",
-		"the agent could not confirm its always-ask mode for contacts", nil)
+		"This agent can't serve contacts: it could not confirm its always-ask mode.", nil)
 }

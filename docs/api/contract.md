@@ -703,6 +703,7 @@ successful non-2xx and has no body.)
 | 402 | `quota_exhausted` | The agent reports its quota or billing is exhausted. Not a `429`. Agent honesty. |
 | 403 | `forbidden_origin` | `Host`/`Origin` check failed. |
 | 403 | `agent_credential` | The agent's own sign-in was refused. Not the owner's login and not `forbidden_origin`. Agent honesty. A `401` with the same code is the same class. |
+| 403 | `agent_always_ask_unavailable` | A contact turn was refused before anything reached the agent: its session offers no always-ask mode, or did not confirm one. NusaShell's own contract outcome, not the agent's answer — no `agentClass`, never `agent_credential`. |
 | 404 | `not_found` | A resource on a mounted route does not exist: conversation, provider, model-in-catalog, message id, running turn, skill, or skill change. |
 | 404 | `route_not_mounted` | The `/api` path matched no mounted route. Skills admin routes stay mounted in every improvement mode (D-37); mode never produces this code. `detail` is display text and is not the code; matching the words `no such route` is wrong. |
 | 408 | `interrupted` | The request or turn was canceled (client cancel, shutdown race). |
@@ -721,6 +722,7 @@ successful non-2xx and has no body.)
 | 500 | `internal` | Engine or deployment fault (adapter missing, tool loop limit, persistence failure). |
 | 500 | `update_failed` | An update install could not start for an unexpected reason. |
 | 502 | `upstream_error` | The provider call failed at the wire. |
+| 502 | `agent_contact_session` | A contact turn was refused because the agent answered it with the owner's own session id. NusaShell's own contract outcome — no `agentClass`. |
 | 503 | `unavailable` | The application is shutting down. |
 | 503 | `offline` | A provider-unreachable turn waited for the host network until its ten-minute cap. |
 | 504 | `upstream_timeout` | The provider did not answer inside its deadline. |

@@ -32,8 +32,11 @@ func classifyPromptError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
+	// An error that names its own code is a NusaShell contract outcome —
+	// forbidden_origin, a contact turn refused before dispatch — not
+	// something the agent answered; only uncoded agent failures are classified.
 	status, code := appStatus(err)
-	if code == "forbidden_origin" {
+	if code != "" {
 		return err
 	}
 	if errors.Is(err, acp.ErrProcessExited) || strings.Contains(strings.ToLower(err.Error()), "process exited") {

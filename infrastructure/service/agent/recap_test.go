@@ -109,6 +109,43 @@ func TestRecapBoundsAreSaid(t *testing.T) {
 	}
 }
 
+// The recap reads the room's ReplayWindow, not the model fold: a delegated
+// call stays one traced line, its output stays in the transcript file, and
+// nothing spells the fold's markers into the room's text.
+func TestRecapKeepsDelegatedCallOutputsOut(t *testing.T) {
+	rt := New(Options{ClientName: "nusashell-test", ClientVersion: "0"})
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+	conv := mustRoom(t)
+	start := time.Now()
+	ask := recapMessage(t, enum.RoleUser, "run the job", start)
+	conv.Append(ask)
+	reply := recapMessage(t, enum.RoleAssistant, "working on it", start.Add(time.Minute))
+	reply.SetAuthor(valueobject.Author{AgentID: "devin", ModelID: "swe"})
+	call, err := entity.NewToolCall("t1", "shell", `{"cmd":"make"}`, enum.TooltypeDelegated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.SetOutput("RECAP-OUTPUT-SECRET " + strings.Repeat("z", 3000))
+	if err := reply.AddToolCall(call); err != nil {
+		t.Fatal(err)
+	}
+	reply.SetParts([]entity.MessagePart{
+		{Kind: entity.MessagePartToolCall, ToolCallID: "t1"},
+		{Kind: entity.MessagePartSteer, Text: "also check the logs"},
+	})
+	conv.Append(reply)
+	input := recapMessage(t, enum.RoleUser, "go on", start.Add(2*time.Minute))
+	conv.Append(input)
+
+	got := rt.recap(context.Background(), dservice.AgentPrompt{Conversation: conv, Input: input})
+	wantInRecap(t, got, "Assistant (devin · swe): ", `- shell {"cmd":"make"}`, "[the user, mid-turn]: also check the logs")
+	for _, banned := range []string{"RECAP-OUTPUT-SECRET", "output:", "[agent tool:", "[written by the agent"} {
+		if strings.Contains(got, banned) {
+			t.Fatalf("recap contains %q:\n%s", banned, got)
+		}
+	}
+}
+
 // The transcript is written only when there is something to recap, and a
 // failed write still leaves the agent its recap.
 func TestRecapWritesTheTranscriptOnlyWhenNeeded(t *testing.T) {
