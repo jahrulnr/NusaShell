@@ -86,7 +86,7 @@ func TestAPatchSeesTheTextOfTheSkillTheTurnUsed(t *testing.T) {
 		ranRound(t, "m2", "read_skill", `{"name":"pre-commit-tests"}`, "the skill"),
 		finalReply(t, "m3", "done, the tests are green"),
 	)
-	if outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(turn)); outcome != CandidateStored {
+	if outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(turn)); outcome != CandidateApplied {
 		t.Fatalf("outcome %s, want the patch stored", outcome)
 	}
 	if !strings.Contains(gen.user, `<skill name="pre-commit-tests" used-this-turn>`) {
@@ -104,7 +104,7 @@ func TestARefusedDraftIsRepairedOnce(t *testing.T) {
 	gen := &candidateGen{replies: []string{thin, candidateCreateReply()}}
 	w := emptyWorld()
 	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if outcome != CandidateStored || gen.calls != 2 {
+	if outcome != CandidateApplied || gen.calls != 2 {
 		t.Fatalf("outcome %s after %d calls, want stored after the one repair", outcome, gen.calls)
 	}
 	repair := gen.users[1]

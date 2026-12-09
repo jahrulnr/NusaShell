@@ -36,9 +36,9 @@ func TestBossOffGatesEventAndHeartbeatRoutes(t *testing.T) {
 	defer srv.Close()
 
 	raw := watcherRequest(t, srv, http.MethodPost, "/api/boss/events", `{"key":"x","source":"test","severity":"urgent","title":"x"}`, http.StatusConflict)
-	watcherProblem(t, raw, "invalid_argument", "NusaBoss is off")
+	watcherProblem(t, raw, "conflict", "NusaBoss is off")
 	raw = watcherRequest(t, srv, http.MethodPost, "/api/boss/heartbeat", `{}`, http.StatusConflict)
-	watcherProblem(t, raw, "invalid_argument", "NusaBoss is off")
+	watcherProblem(t, raw, "conflict", "NusaBoss is off")
 	raw = watcherRequest(t, srv, http.MethodGet, "/api/boss", "", http.StatusOK)
 	var st struct {
 		Enabled bool `json:"enabled"`

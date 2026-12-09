@@ -246,8 +246,10 @@ tool.
    and workspace roots. A separate `read_skill` agent tool loads the selected
    source in the model runtime. An ACP agent instead receives the read-only
    built-in `skill` MCP server: `list` for catalog discovery, `read` for the
-   exact expanded text of one named skill, and `read_resource` for a confined
-   UTF-8 supporting text file. Those MCP tools are not re-registered as
+   exact text of one named skill, and `read_resource` for a confined UTF-8
+   supporting text file. The server carries the builtin, learned, and
+   plugin skills: the harness exposes the workspace and global roots
+   itself, and a hidden name answers as unknown. Those MCP tools are not re-registered as
    `skill_*` duplicates in the API/provider catalog. See
    [Skill discovery](adapters.md) for layout, precedence, and diagnostics.
 

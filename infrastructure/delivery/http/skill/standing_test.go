@@ -2,7 +2,6 @@ package skill
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -14,7 +13,7 @@ import (
 
 // A learned skill the owner edited by hand reads as the owner's on the page and
 // is flagged changed, and reading the page writes nothing: the row it found is
-// the row it leaves. The pending count covers every proposal, not the rows' sums.
+// the row it leaves.
 func TestSkillsPageReportsAHandEditWithoutWriting(t *testing.T) {
 	ctx := context.Background()
 	nusashell := t.TempDir()
@@ -66,26 +65,6 @@ func TestSkillsPageReportsAHandEditWithoutWriting(t *testing.T) {
 	}
 	if cause, ok := intact["changedCause"]; !ok || cause != "" {
 		t.Errorf("an intact row's changedCause = %v (present %v), want the key and an empty string", cause, ok)
-	}
-	// The page's counts are keys of their own: a count that is absent would read
-	// as zero, so the pointer says whether the key came at all.
-	var page struct {
-		Pending      int  `json:"pending"`
-		PendingStale *int `json:"pendingStale"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
-		t.Fatalf("the page is not JSON: %v", err)
-	}
-	if page.Pending != 1 {
-		t.Errorf("pending = %d, want the one proposal the owner decides", page.Pending)
-	}
-	// The one proposal names a skill that is not live: nothing it targets has
-	// moved on, so it is open and no stale label is set on it.
-	if page.PendingStale == nil || *page.PendingStale != 0 {
-		t.Errorf("pendingStale = %v, want the key present and 0 for an open proposal", page.PendingStale)
-	}
-	if _, ok := edited["pendingStale"]; !ok {
-		t.Errorf("the row for release-notes carries no pendingStale key: %v", edited)
 	}
 	get(t, r, "/api/skills") // a second read must change nothing either
 	after, err := reposkill.NewOwnership(db).Get(ctx, enum.SkillRootNusashell, "release-notes")

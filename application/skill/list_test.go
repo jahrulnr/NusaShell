@@ -72,9 +72,6 @@ type countedProposals struct {
 func (c *countedProposals) Add(ctx context.Context, p *aggregate.SkillProposal) error {
 	return decideProposals{c.w}.Add(ctx, p)
 }
-func (c *countedProposals) UpdateEdit(ctx context.Context, p *aggregate.SkillProposal, expectDigest string) error {
-	return decideProposals{c.w}.UpdateEdit(ctx, p, expectDigest)
-}
 func (c *countedProposals) Get(ctx context.Context, id string) (*aggregate.SkillProposal, error) {
 	return decideProposals{c.w}.Get(ctx, id)
 }
@@ -82,8 +79,8 @@ func (c *countedProposals) Pending(ctx context.Context) ([]*aggregate.SkillPropo
 	c.calls++
 	return decideProposals{c.w}.Pending(ctx)
 }
-func (c *countedProposals) Decided(ctx context.Context, limit int) ([]*aggregate.SkillProposal, error) {
-	return decideProposals{c.w}.Decided(ctx, limit)
+func (c *countedProposals) Changes(ctx context.Context, limit int) ([]*aggregate.SkillProposal, error) {
+	return decideProposals{c.w}.Changes(ctx, limit)
 }
 func (c *countedProposals) Seen(ctx context.Context, name string, op enum.SkillProposalOp, since time.Time) (bool, error) {
 	return decideProposals{c.w}.Seen(ctx, name, op, since)
@@ -120,7 +117,7 @@ func listProposal(t *testing.T, id, name string) *aggregate.SkillProposal {
 	return p
 }
 
-func TestListJoinsLevelAndPendingInOnePass(t *testing.T) {
+func TestListJoinsLevelsInOnePass(t *testing.T) {
 	w, catalog, ownership, proposals, deps := listSetup()
 	catalog.skills = []repository.Skill{
 		{Name: "release-notes", Description: "Use when writing release notes", Source: "nusashell", Path: "/n/release-notes/SKILL.md", Digest: "rd1"},
@@ -165,11 +162,11 @@ func TestListJoinsLevelAndPendingInOnePass(t *testing.T) {
 	for _, r := range page.Rows {
 		byName[r.Name] = r
 	}
-	if r := byName["release-notes"]; r.Level != "agent" || r.Pending != 2 || r.Digest != "rd1" || r.Source != "nusashell" || r.Path != "/n/release-notes/SKILL.md" || r.Description != "Use when writing release notes" {
+	if r := byName["release-notes"]; r.Level != "agent" || r.Digest != "rd1" || r.Source != "nusashell" || r.Path != "/n/release-notes/SKILL.md" || r.Description != "Use when writing release notes" {
 		t.Errorf("release-notes joined as %+v", r)
 	}
-	if r := byName["deploy-day"]; r.Level != "user" || r.Pending != 0 {
-		t.Errorf("a learned skill with no row must show user and no pending: %+v", r)
+	if r := byName["deploy-day"]; r.Level != "user" {
+		t.Errorf("a learned skill with no row must show user: %+v", r)
 	}
 	if r := byName["coding-workflow"]; r.Level != "user" {
 		t.Errorf("a doctored row made a builtin answer as agent: %+v", r)
@@ -208,61 +205,8 @@ func TestAnOrphanRowIsADiagnosticNotARow(t *testing.T) {
 	}
 }
 
-// A proposal the owner can no longer accept stays on the page, labelled: the row
-// and the page count it as stale, and it stops holding the queue. The label and
-// the gate read the one open rule, so they cannot disagree about it.
-func TestPageLabelsAStaleProposalAndKeepsItListed(t *testing.T) {
-	w, catalog, _, _, deps := listSetup()
-	staleLearned(t, w, "old-skill")
-	// A live patch: its row and the file on disk both read digest ld1.
-	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "live-skill", enum.SkillLevelAgent, "ld1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.rows["nusashell/live-skill"] = row
-	w.catalog = append(w.catalog, repository.Skill{
-		Name: "live-skill", Description: "Use when live-skill", Source: "nusashell",
-		Path: "/n/live-skill/SKILL.md", Digest: "ld1",
-	})
-	w.proposals["live-patch"] = patchProposal(t, "live-patch", "live-skill", "ld1")
-	openCreate(t, w, "fresh-idea")
-	catalog.skills = w.catalog
-
-	page, err := List(context.Background(), deps, "/ws")
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
-	if page.Pending != 3 || page.PendingStale != 1 {
-		t.Fatalf("page pending %d, stale %d; want 3 and 1: the stale patch is listed and labelled, not hidden", page.Pending, page.PendingStale)
-	}
-	byName := map[string]SkillRow{}
-	for _, r := range page.Rows {
-		byName[r.Name] = r
-	}
-	if r := byName["old-skill"]; r.Pending != 1 || r.PendingStale != 1 {
-		t.Errorf("old-skill reads pending %d, stale %d; want 1 and 1", r.Pending, r.PendingStale)
-	}
-	if r := byName["live-skill"]; r.Pending != 1 || r.PendingStale != 0 {
-		t.Errorf("live-skill reads pending %d, stale %d; want 1 and 0", r.Pending, r.PendingStale)
-	}
-	// The queue reads the same rule: the stale patch is not one the owner can
-	// accept, so the two open proposals are the ones that would hold the queue.
-	pending, err := decideProposals{w}.Pending(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	open, err := openProposals(context.Background(), candidateDeps(w, &candidateGen{}), "/ws", pending)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if open != 2 {
-		t.Fatalf("open = %d, want 2: the stale patch must not count as one the owner can accept", open)
-	}
-}
-
 // A create whose name is live only in another workspace is not a row of this
-// page — that folder's skill is not the skill here — and it is stale, because
-// accept would refuse it.
+// page — that folder's skill is not the skill here.
 func TestListLabelsACreateTakenOnlyInAnotherWorkspace(t *testing.T) {
 	w, catalog, _, _, deps := listSetup()
 	catalog.skills = []repository.Skill{{
@@ -275,9 +219,6 @@ func TestListLabelsACreateTakenOnlyInAnotherWorkspace(t *testing.T) {
 	page, err := List(context.Background(), deps, "/ws")
 	if err != nil {
 		t.Fatalf("list: %v", err)
-	}
-	if page.Pending != 1 || page.PendingStale != 1 {
-		t.Fatalf("pending %d, stale %d; want 1 and 1", page.Pending, page.PendingStale)
 	}
 	if len(page.Rows) != 1 || page.Rows[0].Name != "coding-workflow" {
 		t.Fatalf("rows = %+v, want only this workspace's catalog", page.Rows)
@@ -303,35 +244,5 @@ func TestANameLiveInAnotherWorkspaceIsNotAnOrphan(t *testing.T) {
 	}
 	if len(page.Diagnostics) != 0 {
 		t.Fatalf("diagnostics = %q, want none", page.Diagnostics)
-	}
-}
-
-// The queue and the page read one open function. A name that is free is
-// acceptable. A name live in this catalog, or only in another workspace, is
-// not, and the row still comes back so the owner can dismiss it.
-func TestListPendingUsesTheOpenRule(t *testing.T) {
-	w, catalog, _, _, deps := listSetup()
-	catalog.skills = []repository.Skill{{
-		Name: "release-notes", Description: "Use when writing release notes", Source: "nusashell",
-		Path: "/n/release-notes/SKILL.md", Digest: "rd1",
-	}}
-	catalog.elsewhere = map[string]string{"other-room": "workspace"}
-	w.proposals["sprop_open"] = listProposal(t, "sprop_open", "fresh-idea")
-	w.proposals["sprop_here"] = listProposal(t, "sprop_here", "release-notes")
-	w.proposals["sprop_else"] = listProposal(t, "sprop_else", "other-room")
-
-	got, err := ListPending(context.Background(), deps, "/ws")
-	if err != nil {
-		t.Fatalf("pending: %v", err)
-	}
-	open := map[string]bool{}
-	for _, p := range got {
-		open[p.ID] = p.Open
-		if p.Op != "create" || p.Kind != "method" || p.Name == "" {
-			t.Errorf("proposal %+v lost its op, kind, or name", p)
-		}
-	}
-	if len(open) != 3 || !open["sprop_open"] || open["sprop_here"] || open["sprop_else"] {
-		t.Fatalf("open = %v, want fresh-idea acceptable and the two taken names not", open)
 	}
 }

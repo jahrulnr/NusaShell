@@ -13,10 +13,11 @@ import (
 // ErrSkillProposalDecided reports that the proposal already has its decision.
 var ErrSkillProposalDecided = errors.New("this proposal was already decided")
 
-// SkillProposal is a learned skill waiting for the owner: a new skill (create)
-// or a rewrite of one the library holds (patch). A patch is read against the
-// digest of the whole SKILL.md it rewrites, so accepting it never lands on a file
-// that changed since.
+// SkillProposal is one learned-skill change the loop made: a new skill
+// (create) or a rewrite of one the library holds (patch). The pass admits it
+// and applies it at once; the owner may revert it afterwards. A patch is read
+// against the digest of the whole SKILL.md it rewrites, so applying it never
+// lands on a file that changed since.
 type SkillProposal struct {
 	id            string
 	op            enum.SkillProposalOp
@@ -35,16 +36,21 @@ type SkillProposal struct {
 	acceptedPath  string
 	acceptedLevel enum.SkillLevel
 	dismissReason string
-	// originalDigest is the digest of the file as admitted. currentFile is empty
-	// until the owner edits; currentDigest is the digest of the file an accept
-	// would write now and the compare-and-swap token for edits and accepts.
-	// acceptedDigest is the digest the accept recorded.
+	// originalDigest is the digest of the file as admitted. currentFile holds
+	// exact replacement bytes only on rows from the retired edit lane;
+	// currentDigest is the digest of the file applying would write.
+	// acceptedDigest is the digest the apply recorded.
 	originalDigest string
 	currentFile    string
 	currentDigest  string
 	acceptedDigest string
-	createdAt      time.Time
-	decidedAt      time.Time
+	// previousFile is the exact SKILL.md a patch replaced, kept so a revert can
+	// put it back; empty for a create. revertedAt is when the owner reverted
+	// the applied change; zero while it stands.
+	previousFile string
+	revertedAt   time.Time
+	createdAt    time.Time
+	decidedAt    time.Time
 	// evidenceAt is when the cited evidence happened, for the owner to read beside
 	// it; zero when the turn carried no time.
 	evidenceAt time.Time
@@ -106,8 +112,9 @@ func NewSkillProposal(id string, in SkillProposalInput, now time.Time) (*SkillPr
 
 // SetStored restores a proposal from storage. Each status carries only its own
 // decision: an accepted proposal keeps the path and level it was written to, a
-// dismissed one keeps its reason, and a pending one keeps neither. decidedOpen
-// is restored as stored; only a dismissal's value means anything.
+// dismissed one keeps its reason, a reverted one keeps both — the owner's
+// reason may be empty — and a pending one keeps neither. decidedOpen is
+// restored as stored; only a dismissal's value means anything.
 func (p *SkillProposal) SetStored(status enum.SkillProposalStatus, acceptedPath string, acceptedLevel enum.SkillLevel, dismissReason string, createdAt, decidedAt time.Time, decidedOpen bool) error {
 	acceptedPath, dismissReason = strings.TrimSpace(acceptedPath), strings.TrimSpace(dismissReason)
 	if createdAt.IsZero() {
@@ -118,9 +125,9 @@ func (p *SkillProposal) SetStored(status enum.SkillProposalStatus, acceptedPath 
 		if acceptedPath != "" || acceptedLevel != "" || dismissReason != "" || !decidedAt.IsZero() {
 			return errors.New("a pending proposal has no decision to restore")
 		}
-	case enum.SkillProposalAccepted:
-		if acceptedPath == "" || decidedAt.IsZero() || dismissReason != "" {
-			return errors.New("an accepted proposal names the path it was written to and when it was decided")
+	case enum.SkillProposalAccepted, enum.SkillProposalReverted:
+		if acceptedPath == "" || decidedAt.IsZero() || (status == enum.SkillProposalAccepted && dismissReason != "") {
+			return errors.New("an applied proposal names the path it was written to and when it was applied")
 		}
 		if _, ok := enum.ParseSkillLevel(string(acceptedLevel)); !ok {
 			return fmt.Errorf("skill level %q is not one of user, agent", acceptedLevel)
@@ -136,7 +143,7 @@ func (p *SkillProposal) SetStored(status enum.SkillProposalStatus, acceptedPath 
 			return errors.New("a dismissed proposal says why and when it was decided")
 		}
 	default:
-		return fmt.Errorf("skill proposal status %q is not one of pending, accepted, dismissed", status)
+		return fmt.Errorf("skill proposal status %q is not one of pending, accepted, dismissed, reverted", status)
 	}
 	p.status, p.acceptedPath, p.acceptedLevel, p.dismissReason = status, acceptedPath, acceptedLevel, dismissReason
 	p.createdAt, p.decidedAt, p.decidedOpen = createdAt, decidedAt, decidedOpen
@@ -144,7 +151,7 @@ func (p *SkillProposal) SetStored(status enum.SkillProposalStatus, acceptedPath 
 }
 
 // SetFileState stamps the digest of the file as admitted. The original digest
-// never moves; currentFile stays empty until the owner's first edit, and the
+// never moves; currentFile stays empty, and the
 // current digest starts as the original one.
 func (p *SkillProposal) SetFileState(originalDigest string) error {
 	if p.status != enum.SkillProposalPending {
@@ -160,21 +167,6 @@ func (p *SkillProposal) SetFileState(originalDigest string) error {
 	return nil
 }
 
-// EditFile records the owner's exact replacement file and the description and
-// body the writer parsed from it. Name, target, root, and path are not part of
-// an edit. The store's compare-and-swap, not this method, proves the edit was
-// written against the digest the owner read.
-func (p *SkillProposal) EditFile(description, body, file, digest string) error {
-	if p.status != enum.SkillProposalPending {
-		return ErrSkillProposalDecided
-	}
-	if strings.TrimSpace(file) == "" || strings.TrimSpace(digest) == "" {
-		return errors.New("an edited skill carries its exact file and digest")
-	}
-	p.description, p.body, p.currentFile, p.currentDigest = description, body, file, digest
-	return nil
-}
-
 // AcceptWithDigest is Accept plus the digest of the exact bytes the write
 // published. The decision row stores it so history never has to trust the
 // mutable ownership row for what was accepted.
@@ -186,6 +178,55 @@ func (p *SkillProposal) AcceptWithDigest(path string, level enum.SkillLevel, now
 		return err
 	}
 	p.acceptedDigest = digest
+	return nil
+}
+
+// SetStoredHistory restores what a revert needs and what it left: the file a
+// patch replaced and when the owner reverted the change. revertedAt is set
+// exactly when the status is reverted, so call it after SetStored.
+func (p *SkillProposal) SetStoredHistory(previousFile string, revertedAt time.Time) error {
+	if (p.status == enum.SkillProposalReverted) == revertedAt.IsZero() {
+		return errors.New("a reverted proposal, and only a reverted one, carries when it was reverted")
+	}
+	if previousFile != "" && p.op != enum.SkillProposalPatch {
+		return errors.New("only a patch replaces a file")
+	}
+	p.previousFile, p.revertedAt = previousFile, revertedAt
+	return nil
+}
+
+// SetPreviousFile records the exact SKILL.md a patch is about to replace, so
+// a revert can put those bytes back. It is set before the change is applied.
+func (p *SkillProposal) SetPreviousFile(file string) error {
+	if p.status != enum.SkillProposalPending {
+		return ErrSkillProposalDecided
+	}
+	if p.op != enum.SkillProposalPatch {
+		return errors.New("a create replaces no file")
+	}
+	if strings.TrimSpace(file) == "" {
+		return errors.New("a patch records the file it replaces")
+	}
+	p.previousFile = file
+	return nil
+}
+
+// Revert records that the owner reverted an applied change. The reason is the
+// owner's and may be empty; it is kept where a dismissal keeps its reason and
+// holds the name the same way, so the loop does not apply the change again
+// inside the cooldown. It may not open with SupersededReasonPrefix.
+func (p *SkillProposal) Revert(reason string, now time.Time) error {
+	if p.status != enum.SkillProposalAccepted {
+		return errors.New("only an applied change can be reverted")
+	}
+	reason = strings.TrimSpace(reason)
+	if strings.HasPrefix(reason, SupersededReasonPrefix) {
+		return errors.New(`a revert reason may not open with "superseded:", the reason the pass writes for the proposals it retires`)
+	}
+	if now.IsZero() {
+		return errors.New("a revert carries when it was made")
+	}
+	p.status, p.dismissReason, p.revertedAt = enum.SkillProposalReverted, reason, now
 	return nil
 }
 
@@ -324,13 +365,17 @@ func (p *SkillProposal) TargetLevel() enum.SkillLevel         { return p.targetL
 func (p *SkillProposal) Status() enum.SkillProposalStatus     { return p.status }
 func (p *SkillProposal) AcceptedPath() string                 { return p.acceptedPath }
 func (p *SkillProposal) AcceptedLevel() enum.SkillLevel       { return p.acceptedLevel }
-func (p *SkillProposal) DismissReason() string                { return p.dismissReason }
-func (p *SkillProposal) CreatedAt() time.Time                 { return p.createdAt }
-func (p *SkillProposal) DecidedAt() time.Time                 { return p.decidedAt }
-func (p *SkillProposal) DecidedOpen() bool                    { return p.decidedOpen }
-func (p *SkillProposal) EvidenceAt() time.Time                { return p.evidenceAt }
+
+// DismissReason is the reason of a dismissal, or the owner's reason for a revert.
+func (p *SkillProposal) DismissReason() string { return p.dismissReason }
+func (p *SkillProposal) CreatedAt() time.Time  { return p.createdAt }
+func (p *SkillProposal) DecidedAt() time.Time  { return p.decidedAt }
+func (p *SkillProposal) DecidedOpen() bool     { return p.decidedOpen }
+func (p *SkillProposal) EvidenceAt() time.Time { return p.evidenceAt }
 
 func (p *SkillProposal) OriginalDigest() string { return p.originalDigest }
 func (p *SkillProposal) CurrentFile() string    { return p.currentFile }
 func (p *SkillProposal) CurrentDigest() string  { return p.currentDigest }
 func (p *SkillProposal) AcceptedDigest() string { return p.acceptedDigest }
+func (p *SkillProposal) PreviousFile() string   { return p.previousFile }
+func (p *SkillProposal) RevertedAt() time.Time  { return p.revertedAt }

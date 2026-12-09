@@ -39,9 +39,6 @@ func RespondError(c *gin.Context, err error) {
 		}
 	}
 	body := dtransport.NewProblem(status, code, detail)
-	if n, ok := apperror.OverageOf(err); ok {
-		body.Overage = &n
-	}
 	c.Header("Content-Type", "application/problem+json")
 	c.Abort()
 	c.JSON(status, body)

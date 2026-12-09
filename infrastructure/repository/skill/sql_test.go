@@ -632,7 +632,7 @@ func TestSQLCommitDismissalAndValidation(t *testing.T) {
 	}
 }
 
-func TestSQLDecidedListsNewestFirstAndWritesNothing(t *testing.T) {
+func TestSQLChangesListsAppliedChangesNewestFirstAndWritesNothing(t *testing.T) {
 	db := openSQL(t)
 	props, decisions := NewProposals(db), NewDecisions(db)
 	ctx := context.Background()
@@ -664,12 +664,13 @@ func TestSQLDecidedListsNewestFirstAndWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := props.Decided(ctx, 10)
+	got, err := props.Changes(ctx, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].ID() != "sprop_new_decision" || got[1].ID() != "sprop_old_decision" {
-		t.Fatalf("decided = %v, want newest first and no pending row", got)
+	// A dismissal was never applied, and a pending row is not applied yet.
+	if len(got) != 1 || got[0].ID() != "sprop_new_decision" {
+		t.Fatalf("changes = %v, want only the applied row", got)
 	}
 	after, err := props.Pending(ctx)
 	if err != nil {
@@ -678,7 +679,7 @@ func TestSQLDecidedListsNewestFirstAndWritesNothing(t *testing.T) {
 	if len(before) != len(after) || after[0].ID() != pending.ID() {
 		t.Fatalf("the audit read changed pending rows: before %v after %v", before, after)
 	}
-	got, err = props.Decided(ctx, 1)
+	got, err = props.Changes(ctx, 1)
 	if err != nil || len(got) != 1 || got[0].ID() != "sprop_new_decision" {
 		t.Fatalf("limit one = %v, %v", got, err)
 	}
@@ -879,51 +880,210 @@ func TestSQLDeleteLearnedWritePhaseSurvivesCallerCancellation(t *testing.T) {
 	}
 }
 
-func TestProposalUpdateEditComparesTheDigestInOneStatement(t *testing.T) {
+// applySQL stores p, applies it at agent level with the given digest, and
+// commits the row an apply leaves.
+func applySQL(t *testing.T, db *sql.DB, p *aggregate.SkillProposal, digest string, at time.Time) {
+	t.Helper()
 	ctx := context.Background()
+	if err := NewProposals(db).Add(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.AcceptWithDigest("/learned/"+p.Name()+"/SKILL.md", enum.SkillLevelAgent, at, digest); err != nil {
+		t.Fatal(err)
+	}
+	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, p.Name(), enum.SkillLevelAgent, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewDecisions(db).Commit(ctx, p, row); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSQLRevertOfACreateRemovesItsRowAndHoldsTheName(t *testing.T) {
 	db := openSQL(t)
-	props := NewProposals(db)
-	p := sqlProposal(t, "sprop_sql_edit", "sql-edit")
-	if err := p.SetFileState("digest-original"); err != nil {
+	ctx := context.Background()
+	props, decisions := NewProposals(db), NewDecisions(db)
+	p := sqlProposal(t, "sprop_rev_create", "release-notes")
+	applySQL(t, db, p, "d-applied", sqlNow)
+
+	if seen, _ := props.Seen(ctx, "release-notes", enum.SkillProposalCreate, sqlNow.Add(-time.Hour)); seen {
+		t.Fatal("an applied change held its name; the loop must keep improving what it learned")
+	}
+	row, _ := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "release-notes", enum.SkillLevelAgent, "d-applied")
+	if err := p.Revert("wrong method", sqlNow.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := decisions.CommitRevert(ctx, p, row); sqlStatus(err) != 400 {
+		t.Fatalf("a reverted create with a row: %v; want 400", err)
+	}
+	if err := decisions.CommitRevert(ctx, p, nil); err != nil {
+		t.Fatalf("revert: %v", err)
+	}
+	got, err := props.Get(ctx, p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status() != enum.SkillProposalReverted || got.DismissReason() != "wrong method" || !got.RevertedAt().Equal(sqlNow.Add(time.Hour)) {
+		t.Fatalf("revert did not persist: %s %q %v", got.Status(), got.DismissReason(), got.RevertedAt())
+	}
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM skill_ownership WHERE name = 'release-notes'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("a reverted create left its ownership row")
+	}
+	if err := decisions.CommitRevert(ctx, p, nil); sqlStatus(err) != 409 {
+		t.Fatalf("a second revert: %v; want 409", err)
+	}
+	if seen, _ := props.Seen(ctx, "release-notes", enum.SkillProposalCreate, sqlNow.Add(30*time.Minute)); !seen {
+		t.Fatal("a revert inside the window did not hold the name")
+	}
+	if seen, _ := props.Seen(ctx, "release-notes", enum.SkillProposalCreate, sqlNow.Add(2*time.Hour)); seen {
+		t.Fatal("a revert before the cutoff held the name")
+	}
+	if seen, _ := props.Seen(ctx, "release-notes", enum.SkillProposalPatch, sqlNow); seen {
+		t.Fatal("a reverted create held the name for a patch")
+	}
+}
+
+func TestSQLRevertOfAPatchRestoresTheRowAndKeepsThePreviousFile(t *testing.T) {
+	db := openSQL(t)
+	ctx := context.Background()
+	props, decisions := NewProposals(db), NewDecisions(db)
+	if _, err := db.ExecContext(ctx, `INSERT INTO skill_ownership (root, name, level, digest) VALUES ('nusashell', 'release-notes', 'agent', 'd-before')`); err != nil {
+		t.Fatal(err)
+	}
+	p := sqlPatchProposal(t, "sprop_rev_patch", "release-notes", "d-before")
+	if err := p.SetPreviousFile("the file before"); err != nil {
 		t.Fatal(err)
 	}
 	if err := props.Add(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-
+	if err := p.AcceptWithDigest("/learned/release-notes/SKILL.md", enum.SkillLevelAgent, sqlNow, "d-applied"); err != nil {
+		t.Fatal(err)
+	}
+	applied, _ := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "release-notes", enum.SkillLevelAgent, "d-applied")
+	if err := decisions.Commit(ctx, p, applied); err != nil {
+		t.Fatal(err)
+	}
 	stored, err := props.Get(ctx, p.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stored.EditFile("Use when writing sql-edit carefully", "## Steps\n1. read carefully\n2. write carefully", "edited exact file", "digest-edited"); err != nil {
+	if stored.PreviousFile() != "the file before" {
+		t.Fatalf("previous file = %q", stored.PreviousFile())
+	}
+	if err := stored.Revert("", sqlNow.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if err := props.UpdateEdit(ctx, stored, "digest-original"); err != nil {
-		t.Fatalf("the current-digest edit: %v", err)
+	if err := decisions.CommitRevert(ctx, stored, nil); sqlStatus(err) != 400 {
+		t.Fatalf("a reverted patch without its row: %v; want 400", err)
 	}
-	after, err := props.Get(ctx, p.ID())
-	if err != nil {
+	restored, _ := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "release-notes", enum.SkillLevelAgent, "d-restored")
+	if err := decisions.CommitRevert(ctx, stored, restored); err != nil {
+		t.Fatalf("revert: %v", err)
+	}
+	var digest string
+	if err := db.QueryRowContext(ctx, `SELECT digest FROM skill_ownership WHERE name = 'release-notes'`).Scan(&digest); err != nil {
 		t.Fatal(err)
 	}
-	if after.CurrentDigest() != "digest-edited" || after.CurrentFile() != "edited exact file" || after.Description() != "Use when writing sql-edit carefully" {
-		t.Fatalf("the edit did not round trip: digest %q file %q description %q", after.CurrentDigest(), after.CurrentFile(), after.Description())
+	if digest != "d-restored" {
+		t.Fatalf("row digest = %q, want the restored file's", digest)
 	}
+}
 
-	stale, err := props.Get(ctx, p.ID())
+func TestSQLRevertRefusesARowThatMovedSinceTheApply(t *testing.T) {
+	db := openSQL(t)
+	ctx := context.Background()
+	p := sqlProposal(t, "sprop_rev_moved", "release-notes")
+	applySQL(t, db, p, "d-applied", sqlNow)
+	if _, err := db.ExecContext(ctx, `UPDATE skill_ownership SET digest = 'd-owner-edit' WHERE name = 'release-notes'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Revert("", sqlNow.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewDecisions(db).CommitRevert(ctx, p, nil); sqlStatus(err) != 409 {
+		t.Fatalf("revert over a moved row: %v; want 409", err)
+	}
+	got, _ := NewProposals(db).Get(ctx, p.ID())
+	if got.Status() != enum.SkillProposalAccepted {
+		t.Fatalf("a refused revert wrote the change as %s", got.Status())
+	}
+}
+
+func TestSQLDeclinedCarriesRevertsByWhenTheyWereReverted(t *testing.T) {
+	db := openSQL(t)
+	ctx := context.Background()
+	props := NewProposals(db)
+	reverted := sqlProposal(t, "sprop_declined_revert", "release-notes")
+	applySQL(t, db, reverted, "d1", sqlNow)
+	if err := reverted.Revert("", sqlNow.Add(3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewDecisions(db).CommitRevert(ctx, reverted, nil); err != nil {
+		t.Fatal(err)
+	}
+	dismissed := sqlProposal(t, "sprop_declined_dismiss", "deploy-day")
+	if err := props.Add(ctx, dismissed); err != nil {
+		t.Fatal(err)
+	}
+	if err := dismissed.Dismiss("too narrow", sqlNow.Add(2*time.Hour), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewDecisions(db).Commit(ctx, dismissed, nil); err != nil {
+		t.Fatal(err)
+	}
+	standing := sqlProposal(t, "sprop_declined_standing", "standing")
+	applySQL(t, db, standing, "d2", sqlNow.Add(4*time.Hour))
+
+	got, err := props.Declined(ctx, sqlNow, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stale.EditFile("Use when writing sql-edit again", "## Steps\n1. read again\n2. write again", "stale exact file", "digest-stale"); err != nil {
+	// The revert's own time orders it, not when its change was applied.
+	if len(got) != 2 || got[0].ID() != reverted.ID() || got[1].ID() != dismissed.ID() {
+		ids := []string{}
+		for _, p := range got {
+			ids = append(ids, p.ID())
+		}
+		t.Fatalf("declined = %v, want the revert then the dismissal", ids)
+	}
+	if got, _ := props.Declined(ctx, sqlNow.Add(150*time.Minute), 5); len(got) != 1 || got[0].ID() != reverted.ID() {
+		t.Fatalf("the window cut the revert by its apply time, not its revert time")
+	}
+}
+
+func TestSQLMigrationClosesPendingProposalsAsRetirements(t *testing.T) {
+	db := openSQL(t)
+	ctx := context.Background()
+	// Replay the migration's data step on a row written as pending.
+	p := sqlProposal(t, "sprop_mig_pending", "release-notes")
+	if err := NewProposals(db).Add(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	if err := props.UpdateEdit(ctx, stale, "digest-original"); apperror.As(err).StatusCode() != 409 {
-		t.Fatalf("a stale digest answered %v, want 409", err)
-	}
-	unchanged, err := props.Get(ctx, p.ID())
+	body, err := migration.Files.ReadFile("0036_skill_auto_apply.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if unchanged.CurrentDigest() != "digest-edited" || unchanged.CurrentFile() != "edited exact file" {
-		t.Fatalf("the stale edit overwrote the row: digest %q file %q", unchanged.CurrentDigest(), unchanged.CurrentFile())
+	_, update, ok := strings.Cut(string(body), "UPDATE skill_proposals")
+	if !ok {
+		t.Fatal("the migration has no data step")
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE skill_proposals"+update); err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewProposals(db).Get(ctx, p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status() != enum.SkillProposalDismissed || got.DecidedOpen() || !strings.HasPrefix(got.DismissReason(), aggregate.SupersededReasonPrefix) {
+		t.Fatalf("pending row became %s open=%v %q", got.Status(), got.DecidedOpen(), got.DismissReason())
+	}
+	if seen, _ := NewProposals(db).Seen(ctx, "release-notes", enum.SkillProposalCreate, sqlNow); seen {
+		t.Fatal("a migrated pending row still holds its name")
 	}
 }

@@ -345,7 +345,7 @@ func runSkillEvalCase(t *testing.T, eng *engine, c skillEvalCase) ([]*aggregate.
 			t.Fatal(err)
 		}
 	}
-	catalog := skillrepo.NewLocal(home, nusashell, builtin)
+	catalog := skillrepo.NewLocal(home, nusashell, builtin, nil)
 	proposals := skillrepo.NewProposals(db)
 	ownership := skillrepo.NewOwnership(db)
 	for _, s := range c.Index {
@@ -414,6 +414,7 @@ func runSkillEvalCase(t *testing.T, eng *engine, c skillEvalCase) ([]*aggregate.
 		Proposals: proposals,
 		Ownership: ownership,
 		Decisions: skillrepo.NewDecisions(db),
+		Writer:    catalog,
 		Generate:  generate,
 		Budget:    8192,
 	}, appskill.CandidateInput{
@@ -423,7 +424,7 @@ func runSkillEvalCase(t *testing.T, eng *engine, c skillEvalCase) ([]*aggregate.
 		Rewrote:   c.Rewrote,
 		Now:       time.Now(),
 	})
-	stored, err := proposals.Pending(ctx)
+	stored, err := proposals.Changes(ctx, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

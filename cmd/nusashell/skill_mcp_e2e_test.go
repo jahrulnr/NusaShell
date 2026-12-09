@@ -86,6 +86,16 @@ func writeE2ESkill(t *testing.T, root, name, description, body string) {
 	}
 }
 
+func writeE2EFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func skillE2ETurn(t *testing.T, rt *serviceagent.Runtime, in *dservice.AgentPrompt, text string) string {
 	t.Helper()
 	user, err := entity.NewMessage(enum.RoleUser, text)
@@ -112,23 +122,23 @@ func mcpPayload(t *testing.T, reply, prefix string) string {
 
 // The full relay path: the fake ACP agent receives `skill` in session/new,
 // starts the real nusashell binary as `mcp run skill`, and its calls cross
-// the real HTTP grant boundary into the canonical workspace-scoped catalog.
+// the real HTTP grant boundary into the catalog the runtime projects to
+// the builtin, learned, and plugin skills — workspace and global entries
+// belong to the harness's own catalog and stay hidden.
 func TestSkillMCPFakeACPEndToEnd(t *testing.T) {
 	nusashellBin, fakeBin := skillE2EBinaries(t)
 	base := t.TempDir()
 	home, learned, builtin := filepath.Join(base, "home"), filepath.Join(base, "learned"), filepath.Join(base, "builtin")
 	workspace := filepath.Join(base, "workspace")
+	writeE2ESkill(t, builtin, "builtin-only", "builtin demo", "builtin body")
 	writeE2ESkill(t, builtin, "demo", "builtin demo", "builtin body")
+	writeE2ESkill(t, filepath.Join(home, ".agents", "skills"), "global-only", "global demo", "global body")
 	writeE2ESkill(t, filepath.Join(home, ".agents", "skills"), "demo", "global demo", "global body")
+	writeE2ESkill(t, filepath.Join(workspace, ".agents", "skills"), "workspace-only", "workspace demo", "workspace body")
 	writeE2ESkill(t, filepath.Join(workspace, ".agents", "skills"), "demo", "workspace demo", "workspace body")
 	writeE2ESkill(t, learned, "learned-only", "learned demo", "learned body")
-	note := filepath.Join(workspace, ".agents", "skills", "demo", "refs", "note.txt")
-	if err := os.MkdirAll(filepath.Dir(note), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(note, []byte("workspace supporting text\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeE2EFile(t, filepath.Join(learned, "learned-only", "refs", "note.txt"), "learned supporting text\n")
+	writeE2EFile(t, filepath.Join(workspace, ".agents", "skills", "workspace-only", "refs", "note.txt"), "workspace supporting text\n")
 
 	pluginRoot := filepath.Join(base, "plugin")
 	pluginSkill := filepath.Join(pluginRoot, "skills", "helper")
@@ -139,6 +149,7 @@ func TestSkillMCPFakeACPEndToEnd(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(pluginSkill, "SKILL.md"), []byte(pluginRaw), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	writeE2EFile(t, filepath.Join(pluginSkill, "refs", "note.txt"), "plugin supporting text\n")
 	vars := valueobject.PluginVars{Root: pluginRoot, Data: filepath.Join(base, "plugin-data")}
 	store := reposkill.NewLocal(home, learned, builtin, func(context.Context) ([]drepo.PluginSkillDir, error) {
 		return []drepo.PluginSkillDir{{Plugin: "demo", Dir: filepath.Join(pluginRoot, "skills"), Vars: vars}}, nil
@@ -188,40 +199,77 @@ func TestSkillMCPFakeACPEndToEnd(t *testing.T) {
 
 	listReply := skillE2ETurn(t, rt, &in, "mcp-call skill list")
 	listJSON := mcpPayload(t, listReply, "mcp result: ")
-	var canonical drepo.SkillCatalog
-	if err := json.Unmarshal([]byte(listJSON), &canonical); err != nil {
+	var served drepo.SkillCatalog
+	if err := json.Unmarshal([]byte(listJSON), &served); err != nil {
 		t.Fatalf("list JSON: %v\n%s", err, listJSON)
 	}
 	byName := map[string]string{}
-	for _, skill := range canonical.Skills {
+	for _, skill := range served.Skills {
 		byName[skill.Name] = skill.Source
 	}
-	if byName["demo"] != "workspace" || byName["learned-only"] != "nusashell" || byName["demo:helper"] != "plugin" {
-		t.Fatalf("effective catalog = %v in %s", byName, listJSON)
+	want := map[string]string{"builtin-only": "builtin", "learned-only": "nusashell", "demo:helper": "plugin"}
+	if len(byName) != len(want) {
+		t.Fatalf("served catalog = %v in %s", byName, listJSON)
+	}
+	for name, source := range want {
+		if byName[name] != source {
+			t.Fatalf("served catalog = %v in %s", byName, listJSON)
+		}
+	}
+	for _, hidden := range []string{"global-only", "workspace-only", "demo"} {
+		if _, ok := byName[hidden]; ok {
+			t.Fatalf("hidden skill %q listed in %s", hidden, listJSON)
+		}
 	}
 
-	_, directPlugin, err := store.Read(t.Context(), workspace, "demo:helper")
-	if err != nil {
-		t.Fatal(err)
+	readEvidence := map[string]string{}
+	for _, name := range []string{"learned-only", "demo:helper"} {
+		directSkill, directFile, err := store.Read(t.Context(), workspace, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readReply := skillE2ETurn(t, rt, &in, `mcp-call skill read {"name":"`+name+`"}`)
+		var readBody struct {
+			Name, Path, Directory, Source, Digest, File string
+		}
+		if err := json.Unmarshal([]byte(mcpPayload(t, readReply, "mcp result: ")), &readBody); err != nil {
+			t.Fatal(err)
+		}
+		if readBody.Name != directSkill.Name || readBody.Path != directSkill.Path || readBody.Directory != filepath.Dir(directSkill.Path) ||
+			readBody.Source != directSkill.Source || readBody.Digest != directSkill.Digest || readBody.File != directFile {
+			t.Fatalf("read %s = %+v, want repository body for %+v", name, readBody, directSkill)
+		}
+		readEvidence[name] = directFile
 	}
-	readReply := skillE2ETurn(t, rt, &in, `mcp-call skill read {"name":"demo:helper"}`)
-	var readBody struct {
-		Name, Path, Directory, Source, Digest, File string
-	}
-	if err := json.Unmarshal([]byte(mcpPayload(t, readReply, "mcp result: ")), &readBody); err != nil {
-		t.Fatal(err)
-	}
-	if readBody.Name != "demo:helper" || readBody.File != directPlugin || strings.Contains(readBody.File, "${CLAUDE_PLUGIN_ROOT}") {
-		t.Fatalf("plugin read = %+v, want exact expanded repository body", readBody)
+	if !strings.Contains(readEvidence["demo:helper"], pluginRoot) || strings.Contains(readEvidence["demo:helper"], "${") {
+		t.Fatalf("plugin read was not canonically expanded: %q", readEvidence["demo:helper"])
 	}
 
-	resourceReply := skillE2ETurn(t, rt, &in, `mcp-call skill read_resource {"name":"demo","path":"refs/note.txt"}`)
-	if got := mcpPayload(t, resourceReply, "mcp result: "); got != "workspace supporting text\n" {
+	var hiddenReads []string
+	for _, name := range []string{"global-only", "workspace-only", "demo"} {
+		reply := skillE2ETurn(t, rt, &in, `mcp-call skill read {"name":"`+name+`"}`)
+		payload := mcpPayload(t, reply, "mcp error: ")
+		if !strings.Contains(payload, `unknown skill "`+name+`"`) {
+			t.Fatalf("read %s payload = %q", name, payload)
+		}
+		hiddenReads = append(hiddenReads, name+": "+payload)
+	}
+
+	resourceReply := skillE2ETurn(t, rt, &in, `mcp-call skill read_resource {"name":"learned-only","path":"refs/note.txt"}`)
+	if got := mcpPayload(t, resourceReply, "mcp result: "); got != "learned supporting text\n" {
 		t.Fatalf("resource = %q", got)
 	}
-	traversalReply := skillE2ETurn(t, rt, &in, `mcp-call skill read_resource {"name":"demo","path":"../escape.txt"}`)
+	pluginResourceReply := skillE2ETurn(t, rt, &in, `mcp-call skill read_resource {"name":"demo:helper","path":"refs/note.txt"}`)
+	if got := mcpPayload(t, pluginResourceReply, "mcp result: "); got != "plugin supporting text\n" {
+		t.Fatalf("plugin resource = %q", got)
+	}
+	traversalReply := skillE2ETurn(t, rt, &in, `mcp-call skill read_resource {"name":"learned-only","path":"../escape.txt"}`)
 	if payload := mcpPayload(t, traversalReply, "mcp error: "); !strings.Contains(payload, "must not contain ..") {
 		t.Fatalf("traversal payload = %q", payload)
+	}
+	hiddenResourceReply := skillE2ETurn(t, rt, &in, `mcp-call skill read_resource {"name":"workspace-only","path":"refs/note.txt"}`)
+	if payload := mcpPayload(t, hiddenResourceReply, "mcp error: "); !strings.Contains(payload, `unknown skill "workspace-only"`) || strings.Contains(payload, "workspace supporting text") {
+		t.Fatalf("hidden resource payload = %q", payload)
 	}
 
 	rawTrace, err := os.ReadFile(trace)
@@ -238,9 +286,13 @@ func TestSkillMCPFakeACPEndToEnd(t *testing.T) {
 		redactedTrace := strings.ReplaceAll(string(rawTrace), grants.Token(conv.ID()), "<redacted-thread-token>")
 		artifact := "fake ACP trace\n================\n" + redactedTrace +
 			"\nskill list through relay\n========================\n" + listJSON +
-			"\n\nplugin read direct repository body\n==================================\n" + directPlugin +
+			"\n\nlearned read direct repository body\n==================================\n" + readEvidence["learned-only"] +
+			"\n\nplugin read direct repository body (expanded)\n=============================================\n" + readEvidence["demo:helper"] +
 			"\n\nread_resource success\n=====================\n" + mcpPayload(t, resourceReply, "mcp result: ") +
-			"\n\nread_resource traversal rejection\n=================================\n" + mcpPayload(t, traversalReply, "mcp error: ") + "\n"
+			"\n\nplugin read_resource success\n==============================\n" + mcpPayload(t, pluginResourceReply, "mcp result: ") +
+			"\n\nread_resource traversal rejection\n=================================\n" + mcpPayload(t, traversalReply, "mcp error: ") +
+			"\n\nhidden reads through relay\n=========================\n" + strings.Join(hiddenReads, "\n") +
+			"\n\nhidden read_resource\n=====================\n" + mcpPayload(t, hiddenResourceReply, "mcp error: ") + "\n"
 		if err := os.WriteFile(filepath.Join(dir, "skill-mcp-e2e-evidence.txt"), []byte(artifact), 0o644); err != nil {
 			t.Fatal(err)
 		}

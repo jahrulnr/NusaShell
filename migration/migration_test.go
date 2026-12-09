@@ -279,7 +279,7 @@ func TestMigration0035AppliesOn0034(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db2, err := store.Open(ctx, path, migration.Files)
+	db2, err := store.Open(ctx, path, fsUpTo(t, 35))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,5 +297,64 @@ func TestMigration0035AppliesOn0034(t *testing.T) {
 	}
 	if version != 35 {
 		t.Fatalf("user_version = %d, want 35", version)
+	}
+}
+
+// 0036 closes every proposal still pending — nothing waits for the owner once
+// the loop applies its changes — as a retirement that holds no name, and
+// leaves decided rows as they were.
+func TestMigration0036ClosesPendingSkillProposals(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "n.db")
+	db, err := store.Open(context.Background(), path, fsUpTo(t, 35))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, row := range []struct{ id, status, reason string }{
+		{"sprop_pending", "pending", ""},
+		{"sprop_dismissed", "dismissed", "not useful"},
+	} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO skill_proposals (id, op, kind, name, evidence, evidence_kind, status, dismiss_reason, created_at, decided_at)
+			VALUES (?, 'create', 'method', ?, 'e', 'quote', ?, ?, 1, ?)`, row.id, row.id, row.status, row.reason, map[bool]int{true: 0, false: 5}[row.status == "pending"]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var status, reason string
+	var open, decided int
+	if err := db2.QueryRowContext(ctx, `SELECT status, dismiss_reason, decided_open, decided_at FROM skill_proposals WHERE id = 'sprop_pending'`).Scan(&status, &reason, &open, &decided); err != nil {
+		t.Fatal(err)
+	}
+	if status != "dismissed" || !strings.HasPrefix(reason, "superseded: ") || open != 0 || decided == 0 {
+		t.Fatalf("pending row became %s %q open=%d decided=%d", status, reason, open, decided)
+	}
+	if err := db2.QueryRowContext(ctx, `SELECT status, dismiss_reason FROM skill_proposals WHERE id = 'sprop_dismissed'`).Scan(&status, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if status != "dismissed" || reason != "not useful" {
+		t.Fatalf("a decided row moved: %s %q", status, reason)
+	}
+	var previous string
+	var reverted int
+	if err := db2.QueryRowContext(ctx, `SELECT previous_file, reverted_at FROM skill_proposals WHERE id = 'sprop_dismissed'`).Scan(&previous, &reverted); err != nil {
+		t.Fatal(err)
+	}
+	if previous != "" || reverted != 0 {
+		t.Fatalf("new columns default to %q and %d", previous, reverted)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 36 {
+		t.Fatalf("user_version = %d, want 36", version)
 	}
 }

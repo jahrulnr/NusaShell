@@ -388,3 +388,90 @@ func TestSkillProposalCarriesWhenItsEvidenceHappened(t *testing.T) {
 		t.Errorf("a proposal with no evidence time reports %v", bare.EvidenceAt())
 	}
 }
+
+func TestSkillProposalRevertsOnlyAnAppliedChange(t *testing.T) {
+	pending, _ := NewSkillProposal("sprop_r1", skillCreateIn(), skillTestNow)
+	if err := pending.Revert("", skillTestNow); err == nil {
+		t.Error("a pending change was reverted")
+	}
+	dismissed, _ := NewSkillProposal("sprop_r2", skillCreateIn(), skillTestNow)
+	if err := dismissed.Dismiss("not now", skillTestNow, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := dismissed.Revert("", skillTestNow); err == nil {
+		t.Error("a dismissed change was reverted")
+	}
+
+	p, _ := NewSkillProposal("sprop_r3", skillCreateIn(), skillTestNow)
+	if err := p.AcceptWithDigest("/learned/release-notes/SKILL.md", enum.SkillLevelAgent, skillTestNow, "d-applied"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Revert(SupersededReasonPrefix+"mine", skillTestNow.Add(time.Hour)); err == nil {
+		t.Error("a revert reason opened with the pass's retirement prefix")
+	}
+	if err := p.Revert("  ", time.Time{}); err == nil {
+		t.Error("a revert without a time was recorded")
+	}
+	if err := p.Revert("  ", skillTestNow.Add(time.Hour)); err != nil {
+		t.Fatalf("an empty reason is the owner's to give: %v", err)
+	}
+	if p.Status() != enum.SkillProposalReverted || p.DismissReason() != "" || !p.RevertedAt().Equal(skillTestNow.Add(time.Hour)) {
+		t.Fatalf("reverted: status %v reason %q at %v", p.Status(), p.DismissReason(), p.RevertedAt())
+	}
+	if p.AcceptedPath() == "" || p.AcceptedDigest() != "d-applied" || !p.DecidedAt().Equal(skillTestNow) {
+		t.Fatal("a revert lost what was applied and when")
+	}
+	if err := p.Revert("again", skillTestNow.Add(2*time.Hour)); err == nil {
+		t.Error("a change was reverted twice")
+	}
+}
+
+func TestSkillProposalPreviousFileIsAPatchsBeforeItIsApplied(t *testing.T) {
+	create, _ := NewSkillProposal("sprop_pf1", skillCreateIn(), skillTestNow)
+	if err := create.SetPreviousFile("bytes"); err == nil {
+		t.Error("a create recorded a file it replaces")
+	}
+	patch, _ := NewSkillProposal("sprop_pf2", skillPatchIn(), skillTestNow)
+	if err := patch.SetPreviousFile("  "); err == nil {
+		t.Error("a patch recorded a blank previous file")
+	}
+	if err := patch.SetPreviousFile("the file before"); err != nil {
+		t.Fatal(err)
+	}
+	if err := patch.AcceptWithDigest("/learned/release-notes/SKILL.md", enum.SkillLevelAgent, skillTestNow, "d2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := patch.SetPreviousFile("later"); err == nil {
+		t.Error("the previous file moved after the change was applied")
+	}
+	if patch.PreviousFile() != "the file before" {
+		t.Fatalf("previous file = %q", patch.PreviousFile())
+	}
+}
+
+func TestSkillProposalRestoresARevertedChange(t *testing.T) {
+	p, _ := NewSkillProposal("sprop_rs", skillPatchIn(), skillTestNow)
+	if err := p.SetStored(enum.SkillProposalReverted, "/learned/release-notes/SKILL.md", enum.SkillLevelAgent, "", skillTestNow, skillTestNow, true); err != nil {
+		t.Fatalf("a reverted row with an empty reason: %v", err)
+	}
+	if err := p.SetStoredHistory("the file before", time.Time{}); err == nil {
+		t.Error("a reverted row hydrated without when it was reverted")
+	}
+	if err := p.SetStoredHistory("the file before", skillTestNow.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if p.Status() != enum.SkillProposalReverted || p.PreviousFile() != "the file before" {
+		t.Fatalf("restored: %v %q", p.Status(), p.PreviousFile())
+	}
+
+	applied, _ := NewSkillProposal("sprop_rs2", skillCreateIn(), skillTestNow)
+	if err := applied.SetStored(enum.SkillProposalAccepted, "/learned/release-notes/SKILL.md", enum.SkillLevelAgent, "", skillTestNow, skillTestNow, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := applied.SetStoredHistory("", skillTestNow); err == nil {
+		t.Error("a standing change hydrated with a revert time")
+	}
+	if err := applied.SetStoredHistory("bytes", time.Time{}); err == nil {
+		t.Error("a create hydrated with a previous file")
+	}
+}

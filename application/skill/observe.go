@@ -82,12 +82,15 @@ func (o *Observer) Observe(convID, kind string, origin valueobject.TurnOrigin, e
 }
 
 // TurnEligible is the gate the composition root shares with the observer: a
-// finished reply that was not interrupted, from a person present. The origin
-// comes from the hub: an agent room writes no origin record of its own.
+// finished reply that was not interrupted, from the owner at the web UI. A
+// learned change is applied without the owner's review, so only a turn the
+// owner drove is trusted to teach one: a chat channel may carry contacts and
+// groups, and other origins carry no owner at all. The origin comes from the
+// hub: an agent room writes no origin record of its own.
 func TurnEligible(w Window, origin valueobject.TurnOrigin) bool { return eligible(w, origin) }
 
 // eligible is the gate behind TurnEligible. The window must end on a finished
-// reply that was not interrupted, and the origin must name a person present.
+// reply that was not interrupted, and the turn must come from the web UI.
 func eligible(w Window, origin valueobject.TurnOrigin) bool {
 	if len(w.Msgs) == 0 {
 		return false
@@ -96,5 +99,5 @@ func eligible(w Window, origin valueobject.TurnOrigin) bool {
 	if last.Role() != enum.RoleAssistant || last.FinishReason() == "" || last.FinishReason() == enum.FinishReasonInterrupted {
 		return false
 	}
-	return origin.Kind == enum.TurnOriginWeb || origin.Kind == enum.TurnOriginChannel
+	return origin.Kind == enum.TurnOriginWeb
 }

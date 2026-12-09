@@ -83,7 +83,7 @@ func TestSignalUnrecoveredIsTheComplementOfRecovered(t *testing.T) {
 func TestSignalDeadEndNeedsSilenceAfterTheLastFailure(t *testing.T) {
 	steer := func(id, text string) entity.Message {
 		m := newMsg(t, id, enum.RoleUser, text)
-		m.SetInputID("st-" + id)
+		m.SetSteer(true)
 		return m
 	}
 	for _, tc := range []struct {

@@ -80,11 +80,6 @@ type SkillProposals interface {
 	// one class would decide against each other in the owner's queue, so the
 	// store, not the caller's discipline, enforces it.
 	Add(ctx context.Context, p *aggregate.SkillProposal) error
-	// UpdateEdit stores the owner's edited exact file in one compare-and-swap:
-	// the row must still be pending and still carry expectDigest. No matching row
-	// is a conflict; whether it moved by an edit or by a decision is the caller's
-	// wording, not another write path.
-	UpdateEdit(ctx context.Context, p *aggregate.SkillProposal, expectDigest string) error
 	Get(ctx context.Context, id string) (*aggregate.SkillProposal, error)
 	Pending(ctx context.Context) ([]*aggregate.SkillProposal, error)
 	// Seen answers the candidate's cooldown: a pending proposal of this name holds
@@ -98,9 +93,9 @@ type SkillProposals interface {
 	// proposals that were still open, decided since the cutoff, newest first, at
 	// most limit. A retirement and a stale close are not refusals, as in Seen.
 	Declined(ctx context.Context, since time.Time, limit int) ([]*aggregate.SkillProposal, error)
-	// Decided is the audit list: decided rows, newest decidedAt first,
-	// capped at limit. It never reads or mutates a file.
-	Decided(ctx context.Context, limit int) ([]*aggregate.SkillProposal, error)
+	// Changes is the audit list of applied changes, standing or reverted,
+	// newest apply first, capped at limit. It never reads or mutates a file.
+	Changes(ctx context.Context, limit int) ([]*aggregate.SkillProposal, error)
 }
 
 // SkillDecisions is the one write that decides a proposal. Commit stores the
@@ -112,6 +107,11 @@ type SkillProposals interface {
 // the caller compensates, so a refused commit must not leave either write behind.
 type SkillDecisions interface {
 	Commit(ctx context.Context, p *aggregate.SkillProposal, row *aggregate.SkillOwnership) error
+	// CommitRevert records the owner's revert of an applied change together
+	// with the ownership row it leaves: row is the restored skill's row for a
+	// patch, and nil for a create, whose row is removed. A change that is no
+	// longer applied is a conflict and writes nothing.
+	CommitRevert(ctx context.Context, p *aggregate.SkillProposal, row *aggregate.SkillOwnership) error
 }
 
 // SkillOwnership keeps the ownership row of each learned skill, keyed by its

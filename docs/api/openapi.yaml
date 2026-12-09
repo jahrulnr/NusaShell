@@ -136,7 +136,7 @@ tags:
   - name: git
     description: Source control of a thread's folders through the host's git binary.
   - name: skills
-    description: The Skills page — learned skills, levels, deletes, waiting proposals, and decision history.
+    description: The Skills page — learned skills, levels, deletes, and the changes the loop applied with the owner's revert.
   - name: memory
     description: Memories the owner lists and rewrites.
   - name: websearch
@@ -5966,13 +5966,12 @@ paths:
       tags: [skills]
       summary: The Skills page
       description: |
-        Every live catalog row, joined with who may change it and what waits on
-        the owner. `level` is the row's level while the row describes the file on
-        disk, and `user` otherwise. `changed` is true exactly when
-        `changedCause` is not empty. `changedCause` is that cause, the same
-        kind of sentence as `staleCause`: empty when the row describes the
-        file, `the loop wrote this skill's file, but the decision was not
-        recorded` when those bytes are a loop write whose decision was not
+        Every live catalog row, joined with who may change it. `level` is the
+        row's level while the row describes the file on disk, and `user`
+        otherwise. `changed` is true exactly when `changedCause` is not
+        empty. `changedCause` is that cause: empty when the row describes the
+        file, `the loop wrote this skill's file, but the change was not
+        recorded` when those bytes are a loop write whose change was not
         recorded, and `the skill's file changed since its row was written`
         for any other mismatch. It does not say who edited the file.
         `digest` is the whole file on disk: a level move or a delete sends it
@@ -6112,233 +6111,109 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
-  /api/skill-proposals:
+  /api/skill-changes:
     get:
-      operationId: listSkillProposals
+      operationId: listSkillChanges
       tags: [skills]
-      summary: The proposals waiting on the owner
+      summary: The changes the loop applied
       description: |
-        Every pending proposal. `open` says whether the owner can still accept it,
-        by the rule accept applies before it writes. A proposal that is not open
-        stays in the list with `staleCause`, the one sentence that says why, until
-        the owner dismisses it. The list does not carry the file body. Reading writes nothing.
-      parameters:
-        - name: workspace
-          in: query
-          schema: { type: string }
-          description: The workspace folder whose skill root the queue reads. Empty means no workspace root.
-      responses:
-        "200":
-          description: The pending proposals.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/SkillProposalPage" }
-        "500": { $ref: "#/components/responses/Internal" }
-  /api/skill-proposals/{id}:
-    get:
-      operationId: getSkillProposal
-      tags: [skills]
-      summary: Read one proposal before accepting it
-      description: |
-        The whole `SKILL.md` accept would write, not a patch against the live
-        file. `file` is those exact bytes and `digest` is their digest; accept
-        (or a later edit's CAS) sends that digest back. After a successful
-        `PATCH`, this read shows the edited body. `root` is `nusashell`.
-        `level` is `agent` (a create may still choose `user` on accept; a
-        patch stays `agent`). `target` is the skill a patch changes, and
-        empty for a create. When the renderer cannot produce the file,
-        `unreadable` is true, `file` and `digest` are omitted, and
-        `unreadableCause` says why. The answer never carries an empty
-        `file`. Reading writes nothing.
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-          description: The proposal's id.
-        - name: workspace
-          in: query
-          schema: { type: string }
-          description: The workspace folder whose catalog the read is judged against. Empty means no workspace root.
-      responses:
-        "200":
-          description: The proposal, including the file to accept, or an unreadable cause.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/SkillProposalRead" }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409":
-          description: |
-            The proposal is still pending but no longer open. `detail` is
-            `staleCause`. The proposal stays pending.
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
-        "500": { $ref: "#/components/responses/Internal" }
-    patch:
-      operationId: editSkillProposal
-      tags: [skills]
-      summary: Edit a pending proposal's SKILL.md before accepting
-      description: |
-        Replaces the pending proposal's whole `SKILL.md` with the owner's
-        exact bytes (exact-file lane). Body `{digest, file}`: `digest` is the
-        CAS token (`current_digest`); `file` is the full file bytes, not a
-        unified diff. The `SkillWriter` validates and digests those exact
-        bytes (`ValidateFile` / `DigestFile`) — no silent re-render;
-        frontmatter rules stay in the writer. Invalid input is `400` with
-        `detail` naming the field or line; the proposal is unchanged.
-
-        The store update is one CAS statement:
-        `WHERE id AND status='pending' AND current_digest=?`. Zero rows →
-        `409`, body unchanged. A successful edit stores `current_file` as
-        those exact bytes, updates `current_digest`, and refreshes the
-        structured `description` (and `body`) from the writer's parse so
-        list/read/budget stay honest. `skills.catalog_max_bytes` is
-        name+description catalog accounting (re-checked here); it is not a
-        whole-file cap. Body size stays the domain body rule.
-
-        A successful edit answers `200` with the GET read shape and the new
-        `digest`. Accept must send that digest. Edit does not change `op`,
-        `root`, `level`, `target`, or skill `name`; a disagreeing frontmatter
-        `name` is `400`. Description in frontmatter may change.
-
-        Unreadable proposals cannot be edited (`400`). A proposal that is not
-        pending answers `409` when the id was decided or retired, and `404`
-        when the id never existed. Routes stay mounted in every
-        `skills.improvement` mode (D-37).
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-          description: The proposal's id.
-        - name: workspace
-          in: query
-          schema: { type: string }
-          description: The workspace folder whose catalog the edit is judged against. Empty means no workspace root.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/SkillEditBody" }
-      responses:
-        "200":
-          description: The proposal with the new file and digest.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/SkillProposalRead" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409":
-          description: |
-            The body's `digest` no longer matches the pending body, or the
-            proposal is no longer pending (already decided or retired).
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
-        "500": { $ref: "#/components/responses/Internal" }
-  /api/skill-proposals/{id}/decide:
-    post:
-      operationId: decideSkillProposal
-      tags: [skills]
-      summary: Accept or dismiss a proposal
-      description: |
-        `accept` requires `digest` matching the proposal's `current_digest`
-        under a pending precondition, writes those exact bytes
-        (`WriteFile` when edited, else `Write`/`Render`), then records the
-        decision and the ownership row in one transaction, storing immutable
-        `accepted_digest` on the proposal (beside `accepted_path` /
-        `accepted_level`). A CAS mismatch answers `409` and leaves the
-        proposal pending. When `accepted_digest ≠ original_digest`, history
-        marks the accept edited (see SkillDecision); those digests are never
-        joined from the ownership row. A create writes under the nusashell
-        root. A patch rewrites its target and keeps the agent level, so
-        `level` must be empty or `agent`.
-
-        `dismiss` records the decision with the owner's `reason`, which is required
-        and may not open with `superseded:`. A dismissal that closes a create whose
-        file is the loop's own leftover archives that file first; a patch's bytes
-        stay where they are.
-
-        A proposal that was already decided answers `409`. So does one the owner can
-        no longer accept: that answer names the state it found, and the proposal
-        stays pending until the owner dismisses it. An accept that would take the
-        catalog over its byte budget answers `409` with `overage`, the integer
-        number of bytes it would go over. `detail` may still say the sentence.
-        The number is the field. A client does not parse `detail` for it.
-
-        When the file is written but the decision cannot be recorded, the answer is
-        `500` and the failure is logged; a row that refuses the decision after the
-        write answers `409` and is logged too. A create's leftover is the loop's
-        own, so accepting again finishes it. For a patch, the loop wrote the skill
-        file, but the decision was not recorded, and the proposal no longer applies
-        to that file: the owner dismisses it and sets the skill's level on the
-        Skills page. Dismissing leaves the file in place.
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-          description: The proposal's id.
-        - name: workspace
-          in: query
-          schema: { type: string }
-          description: The workspace folder whose catalog the decision is read against. Empty means no workspace root.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/SkillDecideBody" }
-      responses:
-        "204": { description: The proposal was accepted or dismissed. }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409":
-          description: |
-            The proposal was already decided, no longer applies, the digest
-            no longer matches the file that would be written, or the accept
-            would pass the catalog byte budget. Only the budget case carries
-            `overage`. Every other 409 omits it.
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
-              example:
-                type: "urn:nusashell:problem:conflict"
-                title: "Conflict"
-                status: 409
-                code: "conflict"
-                detail: "the catalog would be over its byte budget by 1,234 bytes; make room before accepting"
-                overage: 1234
-        "500": { $ref: "#/components/responses/Internal" }
-  /api/skill-decisions:
-    get:
-      operationId: listSkillDecisions
-      tags: [skills]
-      summary: Accepted and dismissed proposals
-      description: |
-        Decided proposals only, newest `decidedAt` first. Each row carries the
-        decision (`accepted` or `dismissed`), when it closed, the dismiss
-        reason when one applies, the skill name and patch target, the
-        accepted level, and `edited` — true when accept wrote bytes that
-        differ from the proposal's original stored body, with
-        `originalDigest` and `acceptedDigest` then present. Reading writes
-        nothing. Pending proposals stay on `GET /api/skill-proposals`.
+        Every learned-skill change the loop applied, standing or reverted,
+        newest `appliedAt` first. The loop applies a change on its own; the
+        owner reverts one that is wrong. `revertable` says whether a revert
+        would go through now, read against the `workspace` catalog, and
+        `revertBlock` is the one sentence that says why not (empty when
+        revertable): the change was already reverted, the skill is no longer
+        in the library, the skill changed since the change was applied, or no
+        earlier version of the skill was kept for the change. Reading writes
+        nothing.
       parameters:
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
           description: How many rows to return. Defaults to 50, at most 200.
+        - name: workspace
+          in: query
+          schema: { type: string }
+          description: The workspace folder whose catalog `revertable` is read against. Empty means no workspace root.
       responses:
         "200":
-          description: The decided proposals.
+          description: The applied changes.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/SkillDecisionPage" }
+              schema: { $ref: "#/components/schemas/SkillChangePage" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /api/skill-changes/{id}:
+    get:
+      operationId: getSkillChange
+      tags: [skills]
+      summary: One applied change with the files it moved between
+      description: |
+        The change's row plus `file`, the whole SKILL.md it wrote, and
+        `previousFile`, the one a patch replaced (empty for a create, and for
+        a patch applied before earlier versions were kept). An id that is not
+        an applied change — unknown, or retired without being applied — is
+        `404`. Reading writes nothing.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: workspace
+          in: query
+          schema: { type: string }
+          description: The workspace folder whose catalog `revertable` is read against.
+      responses:
+        "200":
+          description: The change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SkillChangeRead" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /api/skill-changes/{id}/revert:
+    post:
+      operationId: revertSkillChange
+      tags: [skills]
+      summary: Revert an applied change
+      description: |
+        A create is moved to `<storage.dir>/skills/.archive/` and its
+        ownership row removed. A patch has the exact bytes it replaced
+        written back, and its ownership row follows them at the level it
+        had. The skill must still be exactly the file the change wrote; a
+        later change or an owner edit answers `409` with the reason and
+        nothing is written. The revert is recorded as the owner's refusal:
+        the loop does not apply a change of the same name and operation for
+        30 days, and the optional `reason` is what the loop reads back.
+
+        When the file moved but the revert could not be recorded, the
+        answer is `500` and the failure is logged.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: workspace
+          in: query
+          schema: { type: string }
+          description: The workspace folder whose catalog the revert is read against.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SkillRevertBody" }
+      responses:
+        "204": { description: The change was reverted. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The change was already reverted, or the skill is no longer exactly what the change wrote.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/memories:
@@ -6779,7 +6654,7 @@ components:
         updatedAt: { type: string, format: date-time }
     SkillRow:
       type: object
-      required: [name, description, source, path, digest, level, tracked, changed, changedCause, pending, pendingStale]
+      required: [name, description, source, path, digest, level, tracked, changed, changedCause]
       properties:
         name:
           type: string
@@ -6811,18 +6686,12 @@ components:
           type: string
           description: |
             Why `changed` is true. Empty when it is false. Otherwise one of
-            `the loop wrote this skill's file, but the decision was not recorded`
+            `the loop wrote this skill's file, but the change was not recorded`
             or `the skill's file changed since its row was written`. The label
             is this sentence. It does not say who edited the file.
-        pending:
-          type: integer
-          description: Proposals waiting on the owner for this skill.
-        pendingStale:
-          type: integer
-          description: Those the owner can no longer accept.
     SkillPage:
       type: object
-      required: [data, diagnostics, pending, pendingStale]
+      required: [data, diagnostics]
       properties:
         data:
           type: array
@@ -6831,12 +6700,6 @@ components:
           type: array
           items: { type: string }
           description: The catalog's own diagnostics, then one line for each ownership row whose file no longer reads as a skill.
-        pending:
-          type: integer
-          description: Every proposal waiting on the owner.
-        pendingStale:
-          type: integer
-          description: Those the owner can no longer accept.
     SkillMoveBody:
       type: object
       required: [level, digest]
@@ -6857,57 +6720,7 @@ components:
             Digest of the live SKILL.md bytes the page showed. Must match the
             file on disk now. A file that changed since the read is 409 before
             any write. An ownership-row move does not produce 409.
-    SkillDecision:
-      type: object
-      required: [id, decision, op, name, target, level, reason, decidedAt, createdAt, edited]
-      properties:
-        id: { type: string }
-        decision:
-          type: string
-          enum: [accepted, dismissed]
-        op:
-          type: string
-          enum: [create, patch]
-        name: { type: string }
-        target:
-          type: string
-          description: The skill a patch changed. Empty for a create.
-        level:
-          type: string
-          description: Accepted level (`agent` or `user`). Empty on a dismiss.
-        reason:
-          type: string
-          description: Dismiss reason, including a `superseded:` retirement. Empty on an accept.
-        edited:
-          type: boolean
-          description: |
-            True when `decision` is `accepted` and `accepted_digest` differs
-            from `original_digest` (an owner edit before accept). False on a
-            dismiss and on an accept of the original body.
-        originalDigest:
-          type: string
-          description: |
-            Proposal's immutable `original_digest` from admit. Present when
-            `edited` is true. Never read from the ownership row.
-        acceptedDigest:
-          type: string
-          description: |
-            Proposal's `accepted_digest` recorded at accept. Present when
-            `edited` is true. Never joined from `skill_ownership.digest`.
-        decidedAt:
-          type: string
-          format: date-time
-        createdAt:
-          type: string
-          format: date-time
-    SkillDecisionPage:
-      type: object
-      required: [data]
-      properties:
-        data:
-          type: array
-          items: { $ref: "#/components/schemas/SkillDecision" }
-    SkillProposalEvidence:
+    SkillChangeEvidence:
       type: object
       required: [kind, quote, date]
       properties:
@@ -6916,123 +6729,78 @@ components:
           enum: [quote, repeat, call, rewrite]
         quote:
           type: string
-          description: The text the proposal cites as its evidence.
+          description: The text the change cites as its evidence.
         date:
           type: [string, "null"]
           format: date-time
           description: When the evidence happened. Null when the turn carried no time.
-    SkillProposal:
+    SkillChange:
       type: object
-      required: [id, op, kind, name, description, target, tool, reason, evidence, createdAt, open, staleCause]
+      required: [id, op, kind, skill, description, tool, reason, evidence, status, appliedAt, revertedAt, revertReason, revertable, revertBlock]
       properties:
-        id:
-          type: string
+        id: { type: string }
         op:
           type: string
           enum: [create, patch]
-        kind:
+        kind: { type: string, enum: [tool, method] }
+        skill:
           type: string
-        name:
-          type: string
-        description:
-          type: string
-        target:
-          type: string
-          description: The skill a patch changes. Empty for a create.
+          description: The skill the change wrote — a create's own name, a patch's target.
+        description: { type: string }
         tool:
           type: string
+          description: The tool a `tool` skill is about. Empty otherwise.
         reason:
           type: string
-        evidence:
-          $ref: "#/components/schemas/SkillProposalEvidence"
-        createdAt:
+          description: Why the loop applied the change.
+        evidence: { $ref: "#/components/schemas/SkillChangeEvidence" }
+        status:
           type: string
+          enum: [applied, reverted]
+        appliedAt: { type: string, format: date-time }
+        revertedAt:
+          type: [string, "null"]
           format: date-time
-        open:
+          description: When the owner reverted it. Null while it stands.
+        revertReason:
+          type: string
+          description: The owner's reason for the revert. May be empty.
+        revertable:
           type: boolean
-          description: Whether the owner can still accept the proposal.
-        staleCause:
+          description: Whether a revert would go through now.
+        revertBlock:
           type: string
-          description: One sentence saying why the owner can no longer accept it. Empty while open.
-    SkillProposalRead:
-      type: object
-      required: [id, op, kind, name, target, root, level, description, evidence, reason, open, staleCause, unreadable]
-      properties:
-        id: { type: string }
-        op: { type: string, enum: [create, patch] }
-        kind: { type: string }
-        name: { type: string }
-        target:
-          type: string
-          description: The skill a patch changes. Empty for a create.
-        root: { type: string, enum: [nusashell] }
-        level:
-          type: string
-          enum: [agent]
-          description: The level the file lands at. A create may still choose user on accept.
-        description: { type: string }
-        file:
-          type: string
-          description: The exact SKILL.md bytes accept would write. Omitted when unreadable, never an empty string.
-        digest:
-          type: string
-          description: Digest of `file`. Accept sends it back. Omitted when unreadable.
-        evidence: { $ref: "#/components/schemas/SkillProposalEvidence" }
-        reason: { type: string }
-        open: { type: boolean }
-        staleCause:
-          type: string
-          description: Why the owner can no longer accept it. Empty while open.
-        unreadable: { type: boolean }
-        unreadableCause:
-          type: string
-          description: Why the file could not be rendered. Present only when unreadable is true.
-    SkillProposalPage:
+          description: Why a revert would not go through now. Empty when revertable.
+    SkillChangePage:
       type: object
       required: [data]
       properties:
         data:
           type: array
-          items: { $ref: "#/components/schemas/SkillProposal" }
-    SkillEditBody:
+          items: { $ref: "#/components/schemas/SkillChange" }
+    SkillChangeRead:
+      allOf:
+        - $ref: "#/components/schemas/SkillChange"
+        - type: object
+          required: [previousFile, unreadable]
+          properties:
+            file:
+              type: string
+              description: The whole SKILL.md the change wrote. Omitted when unreadable.
+            previousFile:
+              type: string
+              description: The SKILL.md a patch replaced. Empty for a create, and for a patch applied before earlier versions were kept.
+            unreadable: { type: boolean }
+            unreadableCause:
+              type: string
+              description: Why the written file could not be rendered. Present only when unreadable is true.
+    SkillRevertBody:
       type: object
-      required: [digest, file]
       additionalProperties: false
       properties:
-        digest:
-          type: string
-          description: |
-            CAS token: the proposal's `current_digest`. A mismatch is 409;
-            the stored body is unchanged (single-statement CAS).
-        file:
-          type: string
-          description: |
-            Full `SKILL.md` bytes after the owner's edit. Not a unified diff.
-            Empty is 400. Writer validates exact bytes (frontmatter, body
-            size via the domain body rule). `skills.catalog_max_bytes` is
-            name+description catalog accounting on the parsed description,
-            not a whole-file cap. Frontmatter must keep the proposal's
-            skill name; description may change; level/root/path are not
-            editable here.
-    SkillDecideBody:
-      type: object
-      required: [action]
-      properties:
-        action:
-          type: string
-          enum: [accept, dismiss]
-        digest:
-          type: string
-          description: |
-            Accept only. The digest from the proposal read or from a successful
-            edit. A mismatch is 409.
-        level:
-          type: string
-          enum: [user, agent]
-          description: Accept only. Empty means agent, and a patch accepts at agent only.
         reason:
           type: string
-          description: Dismiss only. Required and not blank; it may not open with `superseded:`, the prefix the loop writes for the proposals it retires.
+          description: The owner's reason, optional. It may not open with `superseded:`, the prefix the loop writes for the changes it retires.
     Health:
       type: object
       required: [status]
@@ -7093,14 +6861,6 @@ components:
           type: string
           description: Display-safe explanation. Never contains internal causes, file paths, or upstream bodies.
           example: "conversation not found"
-        overage:
-          type: integer
-          minimum: 1
-          description: |
-            Present only on the catalog-budget 409 from deciding a skill
-            proposal. Bytes the accept would exceed `skills.catalog_max_bytes`
-            by (`total - budget`). Absent on every other problem. A client
-            reads this field and does not parse `detail` for the number.
         instance: { type: string, description: "Optional request-scoped reference." }
       additionalProperties: false
 

@@ -168,7 +168,7 @@ Usage:
   ` + admin.CLIName + ` automation <...> scheduled prompts through the running server — list/get/add/set/pause/resume/remove/history/run
   ` + admin.CLIName + ` watcher <...>    NusaBoss's checks that run without a model — list/get/add/set/enable/disable/remove/run
   ` + admin.CLIName + ` migrate <...>    migrate an offline source through read-only preflight (nusamation)
-  ` + admin.CLIName + ` skill <...>       skills through the running server — list/show/level/delete; proposal list/show/accept/dismiss
+  ` + admin.CLIName + ` skill <...>       skills through the running server — list/show/level/delete; change list/show/revert
   ` + admin.CLIName + ` model <thread> [sel]  a thread's runtime binding — agent:<id>[/<model>] or <provider>/<model>
   ` + admin.CLIName + ` conversations <...>
                                work threads through the MCP endpoint — list/projects/search/export/read/wait/send/stop/spawn/report

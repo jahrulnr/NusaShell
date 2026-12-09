@@ -59,6 +59,9 @@ func copySkillProposal(p *aggregate.SkillProposal) (*aggregate.SkillProposal, er
 		return nil, err
 	}
 	q.SetStoredFileState(p.OriginalDigest(), p.CurrentFile(), p.CurrentDigest(), p.AcceptedDigest())
+	if err := q.SetStoredHistory(p.PreviousFile(), p.RevertedAt()); err != nil {
+		return nil, err
+	}
 	return q, nil
 }
 
@@ -81,19 +84,6 @@ func (f *skillProposalStore) Add(_ context.Context, p *aggregate.SkillProposal) 
 		if q.Name() == p.Name() && q.Status() == enum.SkillProposalPending {
 			return apperror.New(apperror.StatusConflict, "a pending proposal for this skill already exists", nil)
 		}
-	}
-	c, err := copySkillProposal(p)
-	if err != nil {
-		return err
-	}
-	f.db.proposals[p.ID()] = c
-	return nil
-}
-
-func (f *skillProposalStore) UpdateEdit(_ context.Context, p *aggregate.SkillProposal, expectDigest string) error {
-	cur, ok := f.db.proposals[p.ID()]
-	if !ok || cur.Status() != enum.SkillProposalPending || cur.CurrentDigest() != expectDigest {
-		return apperror.New(apperror.StatusConflict, "the proposal changed since it was read", nil)
 	}
 	c, err := copySkillProposal(p)
 	if err != nil {
@@ -127,7 +117,7 @@ func (f *skillProposalStore) Pending(_ context.Context) ([]*aggregate.SkillPropo
 }
 
 // Seen mirrors the port's cooldown read: pending holds the name whatever its
-// op; a decision holds it for its op when accepted or refused while open.
+// op; an owner revert or an owner dismissal while open holds it for its op.
 func (f *skillProposalStore) Seen(_ context.Context, name string, op enum.SkillProposalOp, since time.Time) (bool, error) {
 	for _, p := range f.db.proposals {
 		if p.Name() != name {
@@ -136,21 +126,28 @@ func (f *skillProposalStore) Seen(_ context.Context, name string, op enum.SkillP
 		if p.Status() == enum.SkillProposalPending {
 			return true, nil
 		}
+		if p.Op() != op {
+			continue
+		}
+		if p.Status() == enum.SkillProposalReverted && !p.RevertedAt().Before(since) {
+			return true, nil
+		}
 		superseded := strings.HasPrefix(p.DismissReason(), aggregate.SupersededReasonPrefix)
-		holds := p.Status() == enum.SkillProposalAccepted || p.DecidedOpen()
-		if p.Op() == op && !p.DecidedAt().Before(since) && !superseded && holds {
+		if p.Status() == enum.SkillProposalDismissed && p.DecidedOpen() && !superseded && !p.DecidedAt().Before(since) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// Declined mirrors the port's refusal read: dismissals while open, newest
-// first, retirements excluded.
+// Declined mirrors the port's refusal read: reverts and dismissals while
+// open, newest refusal first, retirements excluded.
 func (f *skillProposalStore) Declined(_ context.Context, since time.Time, limit int) ([]*aggregate.SkillProposal, error) {
 	var out []*aggregate.SkillProposal
 	for _, p := range f.db.proposals {
-		if p.Status() != enum.SkillProposalDismissed || !p.DecidedOpen() || p.DecidedAt().Before(since) || strings.HasPrefix(p.DismissReason(), aggregate.SupersededReasonPrefix) {
+		revert := p.Status() == enum.SkillProposalReverted && !p.RevertedAt().Before(since)
+		dismissal := p.Status() == enum.SkillProposalDismissed && p.DecidedOpen() && !p.DecidedAt().Before(since) && !strings.HasPrefix(p.DismissReason(), aggregate.SupersededReasonPrefix)
+		if !revert && !dismissal {
 			continue
 		}
 		c, err := copySkillProposal(p)
@@ -159,9 +156,15 @@ func (f *skillProposalStore) Declined(_ context.Context, since time.Time, limit 
 		}
 		out = append(out, c)
 	}
+	refused := func(p *aggregate.SkillProposal) time.Time {
+		if p.Status() == enum.SkillProposalReverted {
+			return p.RevertedAt()
+		}
+		return p.DecidedAt()
+	}
 	sort.Slice(out, func(i, j int) bool {
-		if !out[i].DecidedAt().Equal(out[j].DecidedAt()) {
-			return out[i].DecidedAt().After(out[j].DecidedAt())
+		if !refused(out[i]).Equal(refused(out[j])) {
+			return refused(out[i]).After(refused(out[j]))
 		}
 		return out[i].ID() > out[j].ID()
 	})
@@ -171,11 +174,12 @@ func (f *skillProposalStore) Declined(_ context.Context, since time.Time, limit 
 	return out, nil
 }
 
-// Decided mirrors the audit read: decided rows newest first, capped at limit.
-func (f *skillProposalStore) Decided(_ context.Context, limit int) ([]*aggregate.SkillProposal, error) {
+// Changes mirrors the audit read: applied rows, standing or reverted, newest
+// apply first, capped at limit.
+func (f *skillProposalStore) Changes(_ context.Context, limit int) ([]*aggregate.SkillProposal, error) {
 	var out []*aggregate.SkillProposal
 	for _, p := range f.db.proposals {
-		if p.Status() == enum.SkillProposalPending {
+		if p.Status() != enum.SkillProposalAccepted && p.Status() != enum.SkillProposalReverted {
 			continue
 		}
 		c, err := copySkillProposal(p)
@@ -292,6 +296,39 @@ func (f *skillDecisionStore) Commit(_ context.Context, p *aggregate.SkillProposa
 	f.db.proposals[p.ID()] = c
 	if row != nil {
 		f.db.rows[skillKey(row.Root(), row.Name())] = copySkillOwnership(row)
+	}
+	return nil
+}
+
+func (f *skillDecisionStore) CommitRevert(_ context.Context, p *aggregate.SkillProposal, row *aggregate.SkillOwnership) error {
+	stored, ok := f.db.proposals[p.ID()]
+	if !ok {
+		return apperror.NewNotFoundError("skill proposal "+p.ID(), nil)
+	}
+	if p.Status() != enum.SkillProposalReverted {
+		return apperror.New(apperror.StatusBadRequest, "only a reverted change commits a revert", nil)
+	}
+	if stored.Status() != enum.SkillProposalAccepted {
+		return apperror.New(apperror.StatusConflict, "this change is no longer applied", nil)
+	}
+	name := p.Name()
+	if p.Op() == enum.SkillProposalPatch {
+		name = p.TargetName()
+	}
+	key := skillKey(enum.SkillRootNusashell, name)
+	cur, exists := f.db.rows[key]
+	if !exists || cur.Digest() != p.AcceptedDigest() {
+		return apperror.New(apperror.StatusConflict, "the skill's ownership row moved since this change was applied", nil)
+	}
+	c, err := copySkillProposal(p)
+	if err != nil {
+		return err
+	}
+	f.db.proposals[p.ID()] = c
+	if row == nil {
+		delete(f.db.rows, key)
+	} else {
+		f.db.rows[key] = copySkillOwnership(row)
 	}
 	return nil
 }
@@ -942,34 +979,48 @@ func TestSkillFakesAreOneDatabase(t *testing.T) {
 	}
 }
 
-func TestSkillProposalStoreDecidedIsNewestFirst(t *testing.T) {
+func TestSkillProposalStoreChangesListsAppliedNewestFirst(t *testing.T) {
 	proposals, _, decisions, _ := newSkillFakes()
 	ctx := context.Background()
 	old := newProposal(t, "p-old", "old-skill")
 	newer := newProposal(t, "p-new", "new-skill")
-	for _, p := range []*aggregate.SkillProposal{old, newer} {
+	dismissed := newProposal(t, "p-dismissed", "dismissed-skill")
+	for _, p := range []*aggregate.SkillProposal{old, newer, dismissed} {
 		if err := proposals.Add(ctx, p); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := old.Dismiss("too narrow", skillNow(), true); err != nil {
+	for i, p := range []*aggregate.SkillProposal{old, newer} {
+		at := skillNow().Add(time.Duration(i) * time.Minute)
+		if err := p.AcceptWithDigest("/x/"+p.Name()+"/SKILL.md", enum.SkillLevelAgent, at, "d-"+p.Name()); err != nil {
+			t.Fatal(err)
+		}
+		row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, p.Name(), enum.SkillLevelAgent, "d-"+p.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := decisions.Commit(ctx, p, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := old.Revert("", skillNow().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := decisions.Commit(ctx, old, nil); err != nil {
+	if err := decisions.CommitRevert(ctx, old, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := newer.Dismiss("not now", skillNow().Add(time.Minute), true); err != nil {
+	if err := dismissed.Dismiss("not now", skillNow(), true); err != nil {
 		t.Fatal(err)
 	}
-	if err := decisions.Commit(ctx, newer, nil); err != nil {
+	if err := decisions.Commit(ctx, dismissed, nil); err != nil {
 		t.Fatal(err)
 	}
-	got, err := proposals.Decided(ctx, 10)
+	got, err := proposals.Changes(ctx, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].ID() != "p-new" || got[1].ID() != "p-old" {
-		t.Fatalf("decided = %v, want newest first", got)
+	if len(got) != 2 || got[0].ID() != "p-new" || got[1].ID() != "p-old" || got[1].Status() != enum.SkillProposalReverted {
+		t.Fatalf("changes = %v, want the two applied rows newest first, the old one reverted", got)
 	}
 }
 

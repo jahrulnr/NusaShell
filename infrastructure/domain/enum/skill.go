@@ -57,20 +57,24 @@ func ParseSkillProposalOp(v string) (SkillProposalOp, bool) {
 	return "", false
 }
 
-// SkillProposalStatus is where a skill proposal stands with the owner.
+// SkillProposalStatus is where a learned-skill change stands. pending is a
+// change the pass admitted and is about to apply; accepted is applied;
+// dismissed is retired by the pass without being applied; reverted is applied
+// and then reverted by the owner.
 type SkillProposalStatus string
 
 const (
 	SkillProposalPending   SkillProposalStatus = "pending"
 	SkillProposalAccepted  SkillProposalStatus = "accepted"
 	SkillProposalDismissed SkillProposalStatus = "dismissed"
+	SkillProposalReverted  SkillProposalStatus = "reverted"
 )
 
 func (s SkillProposalStatus) String() string { return string(s) }
 
 func ParseSkillProposalStatus(v string) (SkillProposalStatus, bool) {
 	switch s := SkillProposalStatus(v); s {
-	case SkillProposalPending, SkillProposalAccepted, SkillProposalDismissed:
+	case SkillProposalPending, SkillProposalAccepted, SkillProposalDismissed, SkillProposalReverted:
 		return s, true
 	}
 	return "", false

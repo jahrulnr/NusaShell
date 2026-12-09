@@ -145,6 +145,9 @@ func TestObserveSkipsWhatIsNotAPersonsFinishedTurn(t *testing.T) {
 		{"the turn failed", turnRoom(t, "web", finalReply(t, "a3", "done")), webTurn, errors.New("boom")},
 		{"automation origin", turnRoom(t, "automation", finalReply(t, "a3", "done")), valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation}, nil},
 		{"another thread's origin", turnRoom(t, "conversation", finalReply(t, "a3", "done")), valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}, nil},
+		// A chat may carry contacts and groups, and a learned change is applied
+		// without review, so only the owner at the web UI can teach one.
+		{"a chat channel's origin", turnRoom(t, "channel", finalReply(t, "a3", "done")), valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "whatsapp"}, nil},
 		{"no origin", turnRoom(t, "", finalReply(t, "a3", "done")), valueobject.TurnOrigin{}, nil},
 		{"interrupted reply", turnRoom(t, "web", interrupted), webTurn, nil},
 		{"reply still streaming", turnRoom(t, "web", unfinished), webTurn, nil},

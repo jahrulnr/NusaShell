@@ -32,111 +32,11 @@ func patchProposal(t *testing.T, id, target, digest string) *aggregate.SkillProp
 	return p
 }
 
-// staleLearned adds a learned skill the owner edited by hand after its row was
-// written, with one pending patch read against the row's digest. accept can
-// never write that patch: the file on disk is no longer the one it was read from.
-func staleLearned(t *testing.T, w *decideWorld, name string) {
-	t.Helper()
-	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, name, enum.SkillLevelAgent, "old")
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.rows["nusashell/"+name] = row
-	w.catalog = append(w.catalog, repository.Skill{
-		Name: name, Description: "Use when " + name, Source: "nusashell",
-		Path: "/n/" + name + "/SKILL.md", Digest: "edited",
-	})
-	w.proposals["stale-"+name] = patchProposal(t, "stale-"+name, name, "old")
-}
-
 // openCreate adds a pending create for a name that is neither on disk nor in the
 // ownership table: accept can write it.
 func openCreate(t *testing.T, w *decideWorld, name string) {
 	t.Helper()
 	w.proposals["open-"+name] = listProposal(t, "open-"+name, name)
-}
-
-// A proposal accept can still write holds the queue, and three of them stop the
-// pass before the model is asked anything.
-func TestTheQueueHoldsAtThreeAcceptableProposals(t *testing.T) {
-	w, gen := candidatePatchWorld(t, "rd1", "rd1")
-	for i := range 3 {
-		openCreate(t, w, fmt.Sprintf("fresh-%d", i))
-	}
-	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if outcome != CandidateSkipped || gen.calls != 0 {
-		t.Fatalf("outcome %s after %d model calls: three open proposals must hold the queue", outcome, gen.calls)
-	}
-}
-
-// Proposals accept would refuse do not hold the queue. Each stale patch targets a
-// skill edited by hand since its row was written, so every one is stuck pending
-// on the page and none of them stops the pass from proposing what it judged.
-func TestStaleProposalsDoNotHoldTheQueue(t *testing.T) {
-	w, gen := candidatePatchWorld(t, "rd1", "rd1")
-	staleLearned(t, w, "old-0")
-	staleLearned(t, w, "old-1")
-	staleLearned(t, w, "old-2")
-	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if gen.calls != 1 {
-		t.Fatalf("the model was called %d times: stale proposals held the queue", gen.calls)
-	}
-	if outcome != CandidateStored {
-		t.Fatalf("outcome %s, want stored: pre-commit-tests's row still describes its bytes", outcome)
-	}
-}
-
-// A create whose name was taken after it was proposed is refused by accept, so it
-// is not acceptable and does not hold the queue.
-func TestACreateTakenSinceItWasProposedDoesNotHoldTheQueue(t *testing.T) {
-	w, gen := candidatePatchWorld(t, "rd1", "rd1")
-	for i := range 3 {
-		name := fmt.Sprintf("taken-%d", i)
-		openCreate(t, w, name)
-		w.catalog = append(w.catalog, repository.Skill{
-			Name: name, Description: "Use when " + name, Source: "nusashell",
-			Path: "/n/" + name + "/SKILL.md", Digest: "d",
-		})
-	}
-	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if gen.calls != 1 || outcome == CandidateSkipped {
-		t.Fatalf("outcome %s after %d model calls: names taken on disk may not hold the queue", outcome, gen.calls)
-	}
-}
-
-// The gate counts only what accept can still write. Two open proposals and any
-// number of stale ones leave room for the pass to propose, and three open ones
-// do not, whatever else is on the page.
-func TestTheQueueCountsOnlyAcceptableProposals(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		open, stale int
-		held        bool
-	}{
-		{"two open, one stale", 2, 1, false},
-		{"two open, three stale", 2, 3, false},
-		{"three open, two stale", 3, 2, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w, gen := candidatePatchWorld(t, "rd1", "rd1")
-			for i := 0; i < tc.open; i++ {
-				openCreate(t, w, fmt.Sprintf("fresh-%d", i))
-			}
-			for i := 0; i < tc.stale; i++ {
-				staleLearned(t, w, fmt.Sprintf("old-%d", i))
-			}
-			outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
-			if tc.held {
-				if outcome != CandidateSkipped || gen.calls != 0 {
-					t.Fatalf("outcome %s after %d model calls: %d open proposals must hold the queue", outcome, gen.calls, tc.open)
-				}
-				return
-			}
-			if outcome == CandidateSkipped || gen.calls != 1 {
-				t.Fatalf("outcome %s after %d model calls: %d open proposals may not hold the queue", outcome, gen.calls, tc.open)
-			}
-		})
-	}
 }
 
 // brokenOwnership fails every read of the ownership table, as a store that cannot
@@ -151,10 +51,9 @@ func (brokenOwnership) List(context.Context) ([]*aggregate.SkillOwnership, error
 	return nil, apperror.New(500, "the ownership table could not be read", nil)
 }
 
-// When the ownership table cannot be read the gate cannot tell which proposals
-// accept would refuse, so the pass fails rather than guess either way: a guess
-// would hide the queue from the owner or let it grow past its limit.
-func TestUnreadableOwnershipFailsTheQueueCheck(t *testing.T) {
+// When the ownership table cannot be read the pass cannot tell which leftovers
+// are the loop's own, so it fails before the model is asked anything.
+func TestUnreadableOwnershipFailsTheLeftoverRetirement(t *testing.T) {
 	w, gen := candidatePatchWorld(t, "rd1", "rd1")
 	for i := range 3 {
 		openCreate(t, w, fmt.Sprintf("fresh-%d", i))
@@ -167,6 +66,46 @@ func TestUnreadableOwnershipFailsTheQueueCheck(t *testing.T) {
 	}
 }
 
+// A pending row is a change an earlier pass admitted and stopped before
+// applying. The next pass retires it first — as a retirement, which holds no
+// name — and still applies what it judged now.
+func TestThePassRetiresLeftoversAndStillApplies(t *testing.T) {
+	w, gen := candidatePatchWorld(t, "rd1", "rd1")
+	for i := range 3 {
+		openCreate(t, w, fmt.Sprintf("fresh-%d", i))
+	}
+	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
+	if outcome != CandidateApplied || gen.calls != 1 {
+		t.Fatalf("outcome %s after %d model calls, want applied after one: nothing waits for the owner", outcome, gen.calls)
+	}
+	for i := range 3 {
+		p := w.proposals[fmt.Sprintf("open-fresh-%d", i)]
+		if p.Status() != enum.SkillProposalDismissed || p.DecidedOpen() || p.DismissReason() != aggregate.SupersededReasonPrefix+leftoverCause {
+			t.Errorf("leftover %s: %s open=%v %q, want a retirement", p.ID(), p.Status(), p.DecidedOpen(), p.DismissReason())
+		}
+	}
+}
+
+// An apply the world refuses leaves nothing pending: the stored row is retired
+// with the refusal, and no file is written.
+func TestARefusedApplyIsRetired(t *testing.T) {
+	w, gen := &decideWorld{proposals: map[string]*aggregate.SkillProposal{}, rows: map[string]*aggregate.SkillOwnership{}, files: map[string]string{}}, &candidateGen{reply: candidateCreateReply()}
+	deps := candidateDeps(w, gen)
+	deps.Budget = 10
+	outcome := Candidate(context.Background(), deps, candidateInput(candidateRoom(t, candidateOwnerLine)))
+	if outcome == CandidateApplied {
+		t.Fatal("a change over the catalog budget was applied")
+	}
+	if len(w.files) != 0 {
+		t.Fatalf("a refused apply wrote %v", w.files)
+	}
+	for _, p := range w.proposals {
+		if p.Status() == enum.SkillProposalPending {
+			t.Fatalf("a refused apply left %s pending", p.ID())
+		}
+	}
+}
+
 // pendingNamed lists the pending proposals of one name in the fake store.
 func pendingNamed(w *decideWorld, name string) []*aggregate.SkillProposal {
 	var out []*aggregate.SkillProposal
@@ -176,121 +115,6 @@ func pendingNamed(w *decideWorld, name string) []*aggregate.SkillProposal {
 		}
 	}
 	return out
-}
-
-// A pending proposal of the name the pass proposes, read against a target that has
-// moved since, is retired with its cause, and the new proposal is stored in the
-// same pass. The model is asked once, and the name ends with one pending row.
-func TestAStaleProposalOfTheNameIsRetiredForTheNewOne(t *testing.T) {
-	w, gen := candidatePatchWorld(t, "rd1", "rd1")
-	stale := patchProposal(t, "stale-pre-commit", "pre-commit-tests", "rd0")
-	w.proposals[stale.ID()] = stale
-	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if outcome != CandidateStored {
-		t.Fatalf("outcome %s, want stored: a stale proposal may not hold its name", outcome)
-	}
-	if gen.calls != 1 {
-		t.Fatalf("the model was called %d times, want once", gen.calls)
-	}
-	// The fake store hands out copies, so the stored row is read back from the map.
-	got := w.proposals[stale.ID()]
-	want := aggregate.SupersededReasonPrefix + "the skill's file changed since this proposal read it"
-	if got.Status() != enum.SkillProposalDismissed || got.DismissReason() != want {
-		t.Errorf("stale proposal is %s with reason %q, want dismissed with %q", got.Status(), got.DismissReason(), want)
-	}
-	pending := pendingNamed(w, "pre-commit-tests")
-	if len(pending) != 1 || pending[0].ID() == stale.ID() || pending[0].TargetDigest() != "rd1" {
-		t.Errorf("pending proposals of the name: %d, want exactly the new patch read against rd1", len(pending))
-	}
-}
-
-// A create proposed while its name was free, and taken since, is retired with the
-// cause that fits a create; the patch that now targets the name takes its place.
-func TestAStaleCreateIsRetiredWithItsCause(t *testing.T) {
-	w, gen := candidatePatchWorld(t, "rd1", "rd1")
-	stale := listProposal(t, "stale-create", "pre-commit-tests")
-	w.proposals[stale.ID()] = stale
-	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if outcome != CandidateStored || gen.calls != 1 {
-		t.Fatalf("outcome %s after %d model calls, want stored after one", outcome, gen.calls)
-	}
-	got := w.proposals[stale.ID()]
-	want := aggregate.SupersededReasonPrefix + "the name is live in the nusashell root since it was proposed"
-	if got.Status() != enum.SkillProposalDismissed || got.DismissReason() != want {
-		t.Errorf("stale create is %s with reason %q, want dismissed with %q", got.Status(), got.DismissReason(), want)
-	}
-}
-
-// An open proposal of the name holds it: the pass retires nothing, and the cooldown
-// stops the candidate before the store is written.
-func TestAnOpenProposalOfTheNameHoldsItAndIsNotRetired(t *testing.T) {
-	w, gen := candidatePatchWorld(t, "rd1", "rd1")
-	open := patchProposal(t, "open-pre-commit", "pre-commit-tests", "rd1")
-	w.proposals[open.ID()] = open
-	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if outcome != CandidateCooldown || gen.calls != 1 {
-		t.Fatalf("outcome %s after %d model calls, want cooldown after one", outcome, gen.calls)
-	}
-	if got := w.proposals[open.ID()]; got.Status() != enum.SkillProposalPending {
-		t.Errorf("the open proposal is %s; the owner can still accept it", got.Status())
-	}
-}
-
-// A draft the validator refuses retires nothing: the store changes only for the
-// proposal the pass is about to store.
-func TestARefusedDraftRetiresNothing(t *testing.T) {
-	w, gen := candidatePatchWorld(t, "rd1", "rd2")
-	stale := patchProposal(t, "stale-pre-commit", "pre-commit-tests", "rd0")
-	w.proposals[stale.ID()] = stale
-	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if outcome != CandidateRejected {
-		t.Fatalf("outcome %s, want rejected: the patch targets a hand-edited skill", outcome)
-	}
-	if got := w.proposals[stale.ID()]; got.Status() != enum.SkillProposalPending {
-		t.Errorf("a refused draft retired the stale proposal to %s", got.Status())
-	}
-}
-
-// A retirement the store refuses stops the pass before anything new is stored, and
-// the candidate is not put in its place.
-func TestARefusedRetirementStoresNothing(t *testing.T) {
-	w, gen := candidatePatchWorld(t, "rd1", "rd1")
-	stale := patchProposal(t, "stale-pre-commit", "pre-commit-tests", "rd0")
-	w.proposals[stale.ID()] = stale
-	w.commitFail = true
-	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if outcome != CandidateUnavailable || gen.calls != 1 {
-		t.Fatalf("outcome %s after %d model calls, want unavailable after one", outcome, gen.calls)
-	}
-	if len(w.proposals) != 1 {
-		t.Errorf("the store holds %d proposals after a refused retirement, want only the stale one", len(w.proposals))
-	}
-	if got := w.proposals[stale.ID()]; got.Status() != enum.SkillProposalPending {
-		t.Errorf("a refused retirement left the stale proposal %s", got.Status())
-	}
-}
-
-// The retirement judges the skill as it stands when the pass retires, not as it
-// stood when the pass began: the model call in between can be long, and the owner
-// may edit the skill during it. A proposal open at the start is retired at the end.
-func TestTheRetirementReadsTheSkillAsItStandsNow(t *testing.T) {
-	w, gen := candidatePatchWorld(t, "rd1", "rd1")
-	held := patchProposal(t, "open-then", "pre-commit-tests", "rd1")
-	w.proposals[held.ID()] = held
-	deps := candidateDeps(w, gen)
-	deps.Generate = answeringEdit(w, gen.generate, func(skills []repository.Skill) { skills[0].Digest = "rd2" })
-	outcome := Candidate(context.Background(), deps, candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if outcome != CandidateTargetChanged {
-		t.Errorf("outcome %s, want target-changed: the target moved after the draft was read", outcome)
-	}
-	if n := len(pendingNamed(w, "pre-commit-tests")); n != 0 {
-		t.Errorf("%d pending proposals of the name after a moved target, want none", n)
-	}
-	got := w.proposals[held.ID()]
-	want := aggregate.SupersededReasonPrefix + "the skill's file changed since this proposal read it"
-	if got.Status() != enum.SkillProposalDismissed || got.DismissReason() != want {
-		t.Errorf("the proposal open when the pass began is %s with reason %q, want dismissed with %q", got.Status(), got.DismissReason(), want)
-	}
 }
 
 // A pass without its decision store cannot retire what it finds stale, so it does
@@ -371,16 +195,16 @@ func TestATargetMovedWhileTheModelAnswersIsNotStored(t *testing.T) {
 
 // The control for the move above: with nothing moved between the read and the
 // store, the same pass stores its proposal.
-func TestAnUnmovedTargetIsStoredAfterTheReread(t *testing.T) {
+func TestAnUnmovedTargetIsAppliedAfterTheReread(t *testing.T) {
 	w, gen := candidatePatchWorld(t, "rd1", "rd1")
 	deps := candidateDeps(w, gen)
 	buf := logged(&deps)
 	outcome := Candidate(context.Background(), deps, candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if outcome != CandidateStored {
-		t.Fatalf("outcome %s, want stored: nothing moved (%s)", outcome, buf)
+	if outcome != CandidateApplied {
+		t.Fatalf("outcome %s, want applied: nothing moved (%s)", outcome, buf)
 	}
-	if n := len(pendingNamed(w, "pre-commit-tests")); n != 1 {
-		t.Errorf("pending proposals of the name = %d, want the one stored", n)
+	if n := len(pendingNamed(w, "pre-commit-tests")); n != 0 {
+		t.Errorf("pending proposals of the name = %d, want none: the change is applied", n)
 	}
 }
 

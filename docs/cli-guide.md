@@ -484,8 +484,8 @@ The config file holds tunables — never credentials — under these sections:
 | `storage.dir` | string | `"./data"` | the data directory above |
 | `log.max_lines` | int | `2000` | rotate `active.jsonl` past this many records |
 | `log.max_files` | int | `9` | cap on compressed archives (10 files including active); oldest are pruned |
-| `skills.improvement` | `"off"`/`"observe"`/`"suggest"` | `"suggest"` | Mode for the finished-turn loop only (D-37): `off` neither observes nor proposes; `observe` logs one `skill_observe` line per eligible finished turn that shows a signal; `suggest` (the default) may propose. Skills admin routes and the Skills page stay up in every mode — choosing `off` does not hide them. Projected and writable through `GET`/`PATCH /api/settings`; an illegal value is `400` naming the key. Read at startup, so a PATCH or `config set` needs a restart before the hooks change. See [Skill improvement](skills.md) |
-| `skills.catalog_max_bytes` | int | `32768` | the skill catalog's byte budget; read at startup and used only in `suggest`. A draft or an accept that would take the catalog over it is refused. Must be positive |
+| `skills.improvement` | `"off"`/`"observe"`/`"suggest"` | `"suggest"` | Mode for the finished-turn loop only (D-37): `off` neither observes nor learns; `observe` logs one `skill_observe` line per eligible finished turn that shows a signal; `suggest` (the default, labelled *Learn* on the Skills page) applies what the loop learns at once, and the owner reverts. Skills admin routes and the Skills page stay up in every mode — choosing `off` does not hide them. Projected and writable through `GET`/`PATCH /api/settings`; an illegal value is `400` naming the key. Read at startup, so a PATCH or `config set` needs a restart before the hooks change. See [Skill improvement](skills.md) |
+| `skills.catalog_max_bytes` | int | `32768` | the skill catalog's byte budget; read at startup and used only in `suggest`. A draft or an apply that would take the catalog over it is refused. Must be positive |
 | `websearch.enabled` | `"on"`/`"off"` | `"on"` | offer `web_search` and `web_fetch` to models; read live |
 | `websearch.backend` | string | `"auto"` | who serves searches: `auto` (the thread's provider when it has web search, else the metasearch), `searchwire` (always the metasearch), `provider` (the provider in `websearch.provider`), `acp` (the agent in `websearch.agent`; fetch stays on the metasearch) |
 | `websearch.provider` / `websearch.model` | string | `""` | the provider for `backend: provider`, and the model it searches through (OpenCode needs one) |
@@ -583,29 +583,29 @@ up changes on the agent's next turn.
 
 ## Managing skills: `nusashell skill`
 
-Learned skills and their proposals use the same HTTP routes as the Skills
-page. Exit codes match the other admin commands (`0` clean, `1` operation
-failed, `2` usage). A successful write prints one line; a failure prints
-the public message on stderr. The commands work in every
-`skills.improvement` mode — mode only gates whether new proposals appear.
+Learned skills and the changes the loop applied use the same HTTP routes as
+the Skills page. Exit codes match the other admin commands (`0` clean, `1`
+operation failed, `2` usage). A successful write prints one line; a failure
+prints the public message on stderr. The commands work in every
+`skills.improvement` mode — mode only gates whether the loop learns.
 
 ```text
 nusashell skill list [--workspace PATH]
 nusashell skill show <name> [--workspace PATH]
 nusashell skill level <name> <user|agent> --digest DIGEST [--workspace PATH]
 nusashell skill delete <name> --digest DIGEST [--workspace PATH]
-nusashell skill proposal list [--workspace PATH]
-nusashell skill proposal show <id> [--workspace PATH]
-nusashell skill proposal accept <id> --digest DIGEST [--level agent|user] [--workspace PATH]
-nusashell skill proposal dismiss <id> --reason TEXT [--workspace PATH]
+nusashell skill change list [--limit N] [--workspace PATH]
+nusashell skill change show <id> [--workspace PATH]
+nusashell skill change revert <id> [--reason TEXT] [--workspace PATH]
 ```
 
-`list` prints one row per catalog skill (name, level, pending count).
-`show` prints one skill's detail and digest. `level` and `delete` require
-`--digest` from `show` or the Skills page; `delete` removes only a learned
-skill. `proposal show` prints the whole file accept would write; `accept`
-sends that digest (a create may pass `--level user|agent`; a patch omits
-it). See [Skill improvement](skills.md).
+`list` prints one row per catalog skill (name, level). `show` prints one
+skill's detail and digest. `level` and `delete` require `--digest` from
+`show` or the Skills page; `delete` removes only a learned skill. `change
+list` prints the applied changes, newest first, with whether each can be
+reverted; `change show` prints one with the file it wrote; `change revert`
+undoes it, and the optional reason is what the loop reads back. See
+[Skill improvement](skills.md).
 
 ## Managing plugins: `nusashell plugin`
 
@@ -616,11 +616,11 @@ or the vendor-neutral Agent Plugins layout. The reader checks
 manifest is read as a bare default layout. Enabled plugins contribute their
 skills and MCP servers. Their command files are folded into the skill
 catalog too, so a command appears as `<plugin>:<command>` in the `/` menu
-and through the skill tools without a separate dispatch path. Agent sessions
-read the same effective catalog through the read-only `skill` MCP server;
-its `read_resource` is for supporting files in normal skill directories and
-refuses plugin command entries because those entries are command files, not
-skill directories.
+and through the skill tools without a separate dispatch path. Provider
+rooms see the full canonical catalog, plugin skills included, through the
+`skills` and `read_skill` tools; agent sessions read the builtin, learned,
+and plugin skills through the read-only `skill` MCP server, and workspace
+and global entries are not served there.
 
 ```sh
 nusashell plugin marketplace add <dir|git-url> [--ref R] [--path subdir]

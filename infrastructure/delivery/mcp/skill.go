@@ -20,29 +20,35 @@ type SkillRuntime interface {
 	ReadResource(ctx context.Context, convID, name, path string) (string, error)
 }
 
-// Skill is the "skill" server: the same effective, read-only skill catalog
-// the model runtime's native skill tools serve, scoped to the calling
-// thread's workspace. It exposes no proposal, ownership, move, delete, or
-// write operation.
+// Skill is the "skill" server: the read-only catalog of the builtin,
+// learned, and plugin skills, scoped to the calling thread's workspace.
+// The ACP harness already exposes the workspace and global roots itself,
+// so the runtime projects the canonical catalog down to the entries
+// NusaShell contributes rather than duplicating the harness's catalog.
+// It exposes no proposal, ownership, move, delete, or write operation.
 func Skill(runtime SkillRuntime) Catalog {
 	return Catalog{
 		Name:    SkillServer,
-		Purpose: "Read this thread's effective skills and their supporting text files",
+		Purpose: "Read this thread's built-in, learned, and plugin skills and their supporting text files",
 		Tools: []mcp.Tool{
-			{Name: "list", Description: oneLine(`List this thread's effective skill catalog. The answer is the canonical
-				catalog JSON: skill entries with name, description, path, source, and digest, plus diagnostics when
-				discovery found malformed entries. Use it for discovery before reading one skill.`),
+			{Name: "list", Description: oneLine(`List the built-in, learned, and plugin skills this thread can read through
+				NusaShell. The answer is catalog JSON: skill entries with name, description, path, source, and
+				digest, plus diagnostics when discovery found malformed entries. Workspace and global skills
+				belong to the agent harness's own catalog and are not listed. Use it for discovery before
+				reading one skill.`),
 				InputSchema: schema(map[string]any{})},
-			{Name: "read", Description: oneLine(`Read one named skill exactly as the effective catalog resolves it. The JSON answer
-				carries name, path, directory, source, digest, and file — the full SKILL.md text, including expansion
-				for a plugin skill. Read only the skill you mean to apply.`),
+			{Name: "read", Description: oneLine(`Read one named skill exactly as this catalog resolves it. The JSON answer
+				carries name, path, directory, source, digest, and file — the full SKILL.md text with plugin
+				variables expanded. A workspace or global name answers as unknown. Read only the skill you
+				mean to apply.`),
 				InputSchema: schema(map[string]any{
 					"name": str("The skill name exactly as list shows it"),
 				}, "name")},
 			{Name: "read_resource", Description: oneLine(`Read one UTF-8 supporting text file inside a named skill's directory.
-				The path is relative to that directory; traversal, absolute paths, symlink escapes, binary files, and
-				plugin command entries are refused. Use the agent's filesystem tools instead for binaries or files the
-				workspace roots already let it execute or inspect.`),
+				The skill must be one this server lists; any other name answers as unknown. The path is relative to
+				that directory; traversal, absolute paths, symlink escapes, binary or oversized files are refused.
+				Use the agent's filesystem tools instead for binaries or files the workspace roots already let it
+				execute or inspect.`),
 				InputSchema: schema(map[string]any{
 					"name": str("The skill name exactly as list shows it"),
 					"path": str("Supporting file path relative to the skill directory"),

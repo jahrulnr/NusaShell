@@ -19,9 +19,6 @@ import (
 )
 
 const (
-	// maxOpenProposals gates the pass: three or more proposals waiting for the
-	// owner means the queue is full, and adding to it asks the owner twice.
-	maxOpenProposals = 3
 	// earlierOwnerLines is how many owner messages of the thread before this
 	// turn ride the digest, so a repetition claim can cite them.
 	earlierOwnerLines = 3
@@ -103,7 +100,8 @@ type CandidateInput struct {
 type CandidateOutcome string
 
 const (
-	CandidateStored        CandidateOutcome = "stored"
+	CandidateApplied       CandidateOutcome = "applied"
+	CandidateRefused       CandidateOutcome = "refused"
 	CandidateNone          CandidateOutcome = "none"
 	CandidateRejected      CandidateOutcome = "rejected"
 	CandidateSkipped       CandidateOutcome = "skipped"
@@ -145,21 +143,12 @@ func Candidate(ctx context.Context, deps CandidateDeps, in CandidateInput) Candi
 	if Detect(w, in.Rewrote).DeadEnd {
 		return outcome(CandidateSkipped, "why", "the turn ends in an unanswered tool failure")
 	}
-	pending, err := deps.Proposals.Pending(ctx)
+	// Nothing waits for the owner: a pending row is a change an earlier pass
+	// admitted and stopped before applying. Retiring it first frees its name
+	// and archives a create's leftover file.
+	leftovers, err := retireLeftovers(ctx, deps, in.Workspace, in.Now)
 	if err != nil {
 		return outcome(CandidateUnavailable, "err", err.Error())
-	}
-	// Only a proposal the owner can still accept holds the queue. A stale one
-	// stays pending and counted on its skill's row, but accept refuses it, so it
-	// must not stop the pass from proposing anything else.
-	if len(pending) >= maxOpenProposals {
-		open, err := openProposals(ctx, deps, in.Workspace, pending)
-		if err != nil {
-			return outcome(CandidateUnavailable, "err", err.Error())
-		}
-		if open >= maxOpenProposals {
-			return outcome(CandidateSkipped, "why", "the owner's queue is full", "pending", len(pending), "open", open)
-		}
 	}
 	catalog, err := deps.Catalog.List(ctx, in.Workspace)
 	if err != nil {
@@ -200,7 +189,7 @@ func Candidate(ctx context.Context, deps CandidateDeps, in CandidateInput) Candi
 	if err != nil {
 		return outcome(CandidateUnavailable, "err", err.Error())
 	}
-	user := candidatePrompt(priorContext(in.Messages, w), turn, shown, texts, pending, declined, catalog.Skills, deps.Budget)
+	user := candidatePrompt(priorContext(in.Messages, w), turn, shown, texts, declined, catalog.Skills, deps.Budget)
 	system := prompt.SystemPrompt("skill-candidate")
 	raw, err := deps.Generate(ctx, in.ConvID, system, user)
 	if err != nil {
@@ -261,86 +250,91 @@ func Candidate(ctx context.Context, deps CandidateDeps, in CandidateInput) Candi
 	if err != nil {
 		return outcome(CandidateRejected, "why", err.Error())
 	}
-	// Only a candidate the validator passed moves the store: the retirement is
-	// for the name this pass is about to propose, never for a refused draft.
-	retired, err := retireSuperseded(ctx, deps, in.Workspace, draft.Name, in.Now)
-	if err != nil {
-		return outcome(CandidateUnavailable, "err", err.Error())
-	}
 	// The cooldown is the candidate's own gate, not the validator's: a name the
-	// owner decided inside the window — or one already pending and still open —
-	// is not asked about twice, however the model phrased it. It runs after the
-	// retirement, so what it finds pending is what the owner can still decide.
+	// owner refused inside the window is not applied again, however the model
+	// phrased it.
 	op, _ := enum.ParseSkillProposalOp(draft.Op)
 	seen, err := deps.Proposals.Seen(ctx, draft.Name, op, in.Now.Add(-candidateCooldown))
 	if err != nil {
 		return outcome(CandidateUnavailable, "err", err.Error())
 	}
 	if seen {
-		return outcome(CandidateCooldown, "retired", retired)
+		return outcome(CandidateCooldown, "retired", leftovers)
 	}
 	why, err := movedSince(ctx, deps, in.Workspace, p)
 	if err != nil {
-		return outcome(CandidateUnavailable, "err", err.Error(), "retired", retired)
+		return outcome(CandidateUnavailable, "err", err.Error(), "retired", leftovers)
 	}
 	if why != "" {
-		return outcome(CandidateTargetChanged, "why", why, "retired", retired)
+		return outcome(CandidateTargetChanged, "why", why, "retired", leftovers)
 	}
 	if deps.Writer != nil {
 		if _, digest, err := deps.Writer.Render(proposalDocument(p)); err == nil {
 			if err := p.SetFileState(digest); err != nil {
-				return outcome(CandidateUnavailable, "err", err.Error(), "retired", retired)
+				return outcome(CandidateUnavailable, "err", err.Error(), "retired", leftovers)
 			}
 		}
 	}
 	if err := deps.Proposals.Add(ctx, p); err != nil {
 		// Another pass storing the same name first is the only refusal left —
 		// validation already answered everything else.
-		return outcome(CandidateRejected, "why", "the store refused it", "retired", retired)
+		return outcome(CandidateRejected, "why", "the store refused it", "retired", leftovers)
 	}
-	return outcome(CandidateStored, "name", draft.Name, "op", draft.Op, "retired", retired, "repaired", repaired)
+	// The change is applied at once; the owner reverts it if it is wrong. A
+	// refused apply leaves the stored row pending, so it is retired with the
+	// refusal as its cause — read again, because a failed commit may have
+	// moved the in-memory copy past pending.
+	if err := Apply(ctx, ApplyDeps{
+		Proposals: deps.Proposals,
+		Decisions: deps.Decisions,
+		Ownership: deps.Ownership,
+		Catalog:   deps.Catalog,
+		Writer:    deps.Writer,
+		Budget:    deps.Budget,
+		Folders:   deps.Folders,
+	}, p, in.Workspace, in.Now); err != nil {
+		cause := apperror.As(err).Error()
+		if _, rerr := retireLeftovers(ctx, deps, in.Workspace, in.Now); rerr != nil {
+			return outcome(CandidateUnavailable, "err", rerr.Error(), "apply", cause)
+		}
+		return outcome(CandidateRefused, "name", draft.Name, "op", draft.Op, "why", cause)
+	}
+	return outcome(CandidateApplied, "name", draft.Name, "op", draft.Op, "retired", leftovers, "repaired", repaired)
 }
 
-// retireSuperseded retires the pending proposal that holds name, when the owner
-// can no longer accept it: the state it was read against has moved, so accept
-// would refuse it, and it would hold the name for nothing. A name holds at most
-// one pending row, so there is at most one to retire. It returns the retired id,
-// or "" when nothing was retired. A proposal the owner can still accept is left
-// alone: it holds the name, and the cooldown says so. The catalog is read here,
-// not taken from the start of the pass: the model call in between can be long,
-// and a retirement judges the skill as it stands now.
-func retireSuperseded(ctx context.Context, deps CandidateDeps, workspace, name string, now time.Time) (string, error) {
+// leftoverCause is the retirement cause of a change a pass admitted and did
+// not apply.
+const leftoverCause = "the change was not applied"
+
+// retireLeftovers retires every pending change: one an earlier pass admitted
+// and stopped before applying, or one whose apply was just refused. Each is
+// closed as a retirement, which holds no name and no refusal, and a create's
+// own leftover file is archived first. It returns how many it retired.
+func retireLeftovers(ctx context.Context, deps CandidateDeps, workspace string, now time.Time) (int, error) {
 	pending, err := deps.Proposals.Pending(ctx)
-	if err != nil {
-		return "", err
+	if err != nil || len(pending) == 0 {
+		return 0, err
 	}
-	var held *aggregate.SkillProposal
+	st, err := learnedNow(ctx, deps.Catalog, deps.Folders, deps.Ownership, deps.Writer, workspace, pending)
+	if err != nil {
+		return 0, err
+	}
 	for _, p := range pending {
-		if p.Name() == name {
-			held = p
-			break
+		cause := leftoverCause
+		if !st.open(p) {
+			cause = st.supersedeCause(p)
+		}
+		if err := p.Supersede(cause, now); err != nil {
+			return 0, err
+		}
+		if _, err := releaseOwnFile(ctx, deps.Writer, st, p); err != nil {
+			return 0, err
+		}
+		if err := deps.Decisions.Commit(ctx, p, nil); err != nil {
+			return 0, err
 		}
 	}
-	if held == nil {
-		return "", nil
-	}
-	st, err := learnedNow(ctx, deps.Catalog, deps.Folders, deps.Ownership, deps.Writer, workspace, []*aggregate.SkillProposal{held})
-	if err != nil {
-		return "", err
-	}
-	if st.open(held) {
-		return "", nil
-	}
-	if err := held.Supersede(st.supersedeCause(held), now); err != nil {
-		return "", err
-	}
-	if _, err := releaseOwnFile(ctx, deps.Writer, st, held); err != nil {
-		return "", err
-	}
-	if err := deps.Decisions.Commit(ctx, held, nil); err != nil {
-		return "", err
-	}
-	return held.ID(), nil
+	return len(pending), nil
 }
 
 // movedSince reads a proposal's target once more, just before the store. The
@@ -567,9 +561,9 @@ func candidateDigest(w Window, earlier []entity.Message, rewrote bool) (string, 
 
 // candidatePrompt renders the pass's input: the turns before this one as
 // context, the turn, the surviving earlier owner lines, the current text of
-// the skills a patch may rewrite, the clipped catalog with its byte accounting, the proposals
-// pending now, and the owner's recent refusals with their reasons.
-func candidatePrompt(prior, turn string, shown []entity.Message, texts string, pending, declined []*aggregate.SkillProposal, catalog []drepo.Skill, budget int) string {
+// the skills a patch may rewrite, the clipped catalog with its byte
+// accounting, and the owner's recent refusals with their reasons.
+func candidatePrompt(prior, turn string, shown []entity.Message, texts string, declined []*aggregate.SkillProposal, catalog []drepo.Skill, budget int) string {
 	var b strings.Builder
 	if prior != "" {
 		b.WriteString("<earlier_turns>\n" + prior + "</earlier_turns>\n\n")
@@ -592,15 +586,15 @@ func candidatePrompt(prior, turn string, shown []entity.Message, texts string, p
 	if texts != "" {
 		b.WriteString("<skill_texts>\n" + texts + "</skill_texts>\n\n")
 	}
-	b.WriteString("<pending_proposals>\n")
-	for _, p := range pending {
-		fmt.Fprintf(&b, "%s (%s) — %s\n", p.Name(), p.Op(), clip(p.Description(), catalogDescClip))
-	}
-	b.WriteString("</pending_proposals>\n\n<declined>\n")
+	b.WriteString("<declined>\n")
 	fmt.Fprintf(&b, "the owner's refusals from the last %d days, newest first, at most %d; a reason is the owner's decision, not evidence\n",
 		int(candidateCooldown.Hours()/24), maxDeclined)
 	for _, p := range declined {
-		fmt.Fprintf(&b, "%s (%s) — %s\n", p.Name(), p.Op(), clip(p.DismissReason(), declinedClip))
+		reason := p.DismissReason()
+		if reason == "" {
+			reason = "reverted by the owner"
+		}
+		fmt.Fprintf(&b, "%s (%s) — %s\n", p.Name(), p.Op(), clip(reason, declinedClip))
 	}
 	b.WriteString("</declined>\n")
 	return b.String()
@@ -627,7 +621,7 @@ func candidateFacts(w Window, earlier []entity.Message, calls []entity.ToolCall,
 	f.Calls = calls
 	for _, m := range earlier {
 		if !seen[m.ID()] {
-			f.OwnerLines = append(f.OwnerLines, OwnerLine{Turn: m.ID(), At: m.CreatedAt(), Text: m.Content(), OpensTurn: m.InputID() == ""})
+			f.OwnerLines = append(f.OwnerLines, OwnerLine{Turn: m.ID(), At: m.CreatedAt(), Text: m.Content(), OpensTurn: !m.Steer()})
 		}
 	}
 	return f
@@ -821,22 +815,6 @@ func (st learnedState) supersedeCause(p *aggregate.SkillProposal) string {
 	return "the target's ownership row no longer describes it since it was proposed"
 }
 
-// openProposals counts the pending proposals the owner can still accept — the
-// queue gate's count, read by the one rule the page labels by.
-func openProposals(ctx context.Context, deps CandidateDeps, workspace string, pending []*aggregate.SkillProposal) (int, error) {
-	st, err := learnedNow(ctx, deps.Catalog, deps.Folders, deps.Ownership, deps.Writer, workspace, pending)
-	if err != nil {
-		return 0, err
-	}
-	open := 0
-	for _, p := range pending {
-		if st.open(p) {
-			open++
-		}
-	}
-	return open, nil
-}
-
 // ownershipRow reads a learned skill's ownership row, nil when it has none.
 func ownershipRow(ctx context.Context, deps CandidateDeps, name string) (*aggregate.SkillOwnership, error) {
 	row, err := deps.Ownership.Get(ctx, enum.SkillRootNusashell, name)
@@ -876,7 +854,7 @@ func priorContext(msgs []entity.Message, w Window) string {
 	}
 	start, opened := anchor, 0
 	for i := anchor - 1; i >= 0 && opened < priorTurns; i-- {
-		if m := msgs[i]; m.Editable() && m.InputID() == "" {
+		if m := msgs[i]; m.Editable() && !m.Steer() {
 			start, opened = i, opened+1
 		}
 	}

@@ -562,7 +562,7 @@ Skill discovery uses the injected `repository.Skills` port. The local repository
 reads immediate child directories (including symlinked directories) containing
 `SKILL.md` under `<workspace>/.agents/skills/`, `~/.agents/skills/`,
 `<storage.dir>/builtin-skills/`, and, only in `suggest`, `<storage.dir>/skills/`
-(the learned skills, which an accepted proposal writes). YAML frontmatter
+(the learned skills, which the learning loop writes and the owner can revert). YAML frontmatter
 requires nonempty `name` and `description`; optional metadata and multiline YAML
 descriptions are supported. The effective catalog is sorted by declared name,
 with workspace > global > learned > builtin precedence. Duplicate names within
@@ -575,14 +575,21 @@ from that directory as needed.
 ACP agents do not receive the provider-runtime `skills`/`read_skill` tools.
 Instead, every ACP session receives the read-only built-in `skill` MCP
 server, and composition deliberately does not duplicate that server as
-`skill_*` wrappers in the API/provider tool catalog. Its `list` answers
-the same canonical catalog JSON, `read` answers one skill's name, path, directory, source, digest, and
-exact expanded file text, and `read_resource` answers a UTF-8 supporting text
-file confined inside the selected skill directory. `read_resource` refuses
-absolute paths, `..` traversal, symlink escapes, binary or oversized files,
-and plugin command entries, which are files rather than normal skill
-directories. The server is absent from restricted contact-scoped sessions:
-the catalog crosses workspace, global, learned, and builtin roots, so the
+`skill_*` wrappers in the API/provider tool catalog. The harness already
+exposes its own workspace and global skill roots, so the server projects
+the canonical catalog down to the entries NusaShell contributes — builtin,
+learned, and plugin:
+`list` answers those skills as catalog JSON, `read` answers one served
+skill's name, path, directory, source, digest, and exact file text with
+plugin variables expanded, and `read_resource` answers a UTF-8 supporting
+text file confined inside the selected skill directory. A canonical skill
+whose source is workspace or global — including one a hidden root wins by
+precedence — answers `unknown skill` to `read` and `read_resource`, so
+hidden entries cannot be probed by name. `read_resource` refuses
+absolute paths, `..` traversal, symlink escapes, and binary or oversized
+files. The server is absent from restricted contact-scoped sessions:
+the catalog crosses workspace, global, learned, builtin, and plugin
+roots, so the
 contact rule engine treats it like the other ambient-privilege built-ins and
 fails closed.
 

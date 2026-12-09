@@ -2,7 +2,6 @@ package skill
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -119,82 +118,5 @@ func TestDeleteSkillPreconditionsNameTheRefusal(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(nusashell, "release-notes", "SKILL.md")); err != nil {
 		t.Fatal("a precondition refusal removed the learned file")
-	}
-}
-
-func TestSkillDecisionsListIsNewestFirstAndPurelyARead(t *testing.T) {
-	ctx := context.Background()
-	r, db := skillsRouter(t, t.TempDir(), t.TempDir(), t.TempDir())
-	props := reposkill.NewProposals(db)
-	decisions := reposkill.NewDecisions(db)
-	mk := func(id, name string) *aggregate.SkillProposal {
-		t.Helper()
-		p, err := aggregate.NewSkillProposal(id, aggregate.SkillProposalInput{
-			Op: enum.SkillProposalCreate, Kind: enum.SkillKindMethod, Name: name,
-			Description: "Use when writing " + name, Body: "## One\n1. read\n## Two\n2. write",
-			Evidence: "owner asked twice", EvidenceKind: enum.SkillEvidenceQuote, Reason: "repeated work",
-		}, time.Unix(100, 0).UTC())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := props.Add(ctx, p); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	old := mk("sprop_decision_old", "old-skill")
-	if err := old.Dismiss("too narrow", time.Unix(200, 0).UTC(), true); err != nil {
-		t.Fatal(err)
-	}
-	if err := decisions.Commit(ctx, old, nil); err != nil {
-		t.Fatal(err)
-	}
-	newer := mk("sprop_decision_new", "new-skill")
-	if err := newer.Accept("/x/SKILL.md", enum.SkillLevelUser, time.Unix(300, 0).UTC()); err != nil {
-		t.Fatal(err)
-	}
-	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "new-skill", enum.SkillLevelUser, "digest")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := decisions.Commit(ctx, newer, row); err != nil {
-		t.Fatal(err)
-	}
-	pending := mk("sprop_decision_pending", "pending-skill")
-
-	rec := get(t, r, "/api/skill-decisions")
-	if rec.Code != 200 {
-		t.Fatalf("decisions = %d: %s", rec.Code, rec.Body)
-	}
-	var doc struct {
-		Data []map[string]any `json:"data"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
-		t.Fatal(err)
-	}
-	if len(doc.Data) != 2 || doc.Data[0]["id"] != "sprop_decision_new" || doc.Data[1]["id"] != "sprop_decision_old" {
-		t.Fatalf("decision rows = %v", doc.Data)
-	}
-	if doc.Data[0]["decision"] != "accepted" || doc.Data[0]["level"] != "user" || doc.Data[0]["reason"] != "" || doc.Data[0]["target"] != "" {
-		t.Fatalf("accepted row = %v", doc.Data[0])
-	}
-	if doc.Data[1]["decision"] != "dismissed" || doc.Data[1]["reason"] != "too narrow" || doc.Data[1]["level"] != "" {
-		t.Fatalf("dismissed row = %v", doc.Data[1])
-	}
-	if doc.Data[0]["decidedAt"] == "" || doc.Data[0]["createdAt"] == "" {
-		t.Fatalf("timestamps missing: %v", doc.Data[0])
-	}
-	if got, _ := props.Get(ctx, pending.ID()); got.Status() != enum.SkillProposalPending {
-		t.Fatalf("the read touched a pending proposal: %s", got.Status())
-	}
-	for _, raw := range []string{"0", "201", "abc"} {
-		rec := get(t, r, "/api/skill-decisions?limit="+raw)
-		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "limit") {
-			t.Fatalf("limit %s = %d: %s, want 400", raw, rec.Code, rec.Body)
-		}
-	}
-	rec = get(t, r, "/api/skill-decisions?limit=1")
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "sprop_decision_new") || strings.Contains(rec.Body.String(), "sprop_decision_old") {
-		t.Fatalf("limit one = %d: %s", rec.Code, rec.Body)
 	}
 }

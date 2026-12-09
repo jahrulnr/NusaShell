@@ -19,9 +19,6 @@ type Problem struct {
 	Status int    `json:"status"`
 	Code   string `json:"code"`
 	Detail string `json:"detail,omitempty"`
-	// Overage is the catalog-budget 409's integer, total minus budget, at
-	// least 1. Every other problem omits the key.
-	Overage *int `json:"overage,omitempty"`
 }
 
 // NewProblem builds the problem body for a status/code/detail triple.
@@ -69,6 +66,10 @@ func codeFor(status int, upstream bool) string {
 		return "forbidden_origin"
 	case http.StatusNotFound:
 		return "not_found"
+	case http.StatusConflict:
+		// The generic conflict. A 409 that means something narrower names its
+		// own code (busy, confirmation_required, owner_exists, …).
+		return "conflict"
 	case http.StatusRequestTimeout:
 		return "interrupted"
 	case http.StatusGone:

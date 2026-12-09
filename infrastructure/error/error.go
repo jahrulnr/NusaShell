@@ -144,35 +144,6 @@ func NewInternalError(message string, causedBy error) IAppError {
 	return new(StatusInternalServerError, message, causedBy)
 }
 
-// catalogOverage is the catalog-budget 409. The integer is total - budget
-// and is at least 1; every other 409 leaves it off the problem body.
-type catalogOverage struct {
-	*AppError
-	n int
-}
-
-// NewCatalogOverage builds the catalog-budget refusal. overage is the number
-// of bytes past the budget. The message stays the sentence the owner reads.
-func NewCatalogOverage(message string, overage int) IAppError {
-	return &catalogOverage{AppError: new(StatusConflict, message, nil), n: overage}
-}
-
-func (e *catalogOverage) Overage() int { return e.n }
-
-// OverageOf reports the catalog-budget integer when err carries one of at
-// least 1. Every other error, including an unset budget, reports false.
-func OverageOf(err error) (int, bool) {
-	type numbered interface{ Overage() int }
-	var o numbered
-	if !errors.As(err, &o) {
-		return 0, false
-	}
-	if o.Overage() < 1 {
-		return 0, false
-	}
-	return o.Overage(), true
-}
-
 // Agent failure classes. Absent is not unknown: a value is written only
 // while the agent is holding the room.
 const (

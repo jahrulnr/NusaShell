@@ -335,11 +335,14 @@ is reused. Each iteration:
   workspace switches, and compaction that seals the last record cause a fresh
   record. Discovery runs before every provider step, including retries after
   compaction. `read_skill` loads selected bodies on demand in a provider
-  room. ACP rooms receive the same canonical catalog through the read-only
-  built-in `skill` MCP server (`list`, `read`, `read_resource`), scoped to the
-  thread's effective workspace; the duplicate MCP wrapper tools are deliberately
-  not exposed to provider rooms. The system prompt teaches selection; skill
-  metadata remains in hydration rather than being appended to the system prompt.
+  room. ACP rooms receive the builtin, learned, and plugin slice of that
+  catalog through the read-only `skill` MCP server (`list`, `read`,
+  `read_resource`), scoped to the thread's effective workspace — the
+  harness already exposes the workspace and global roots itself, and
+  hidden names answer as unknown; the duplicate MCP wrapper
+  tools are deliberately not exposed to provider rooms. The system prompt
+  teaches selection; skill metadata remains in hydration rather than being
+  appended to the system prompt.
 - **Hydrate custom executable paths.** The same executed hydration phase runs
   every enabled system-callable tool on the driver — the bundle's
   `ToolContexts` renders them sorted by name — including the driver's

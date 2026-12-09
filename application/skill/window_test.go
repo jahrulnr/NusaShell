@@ -104,7 +104,7 @@ func TestTurnWindowAnchorsOnTheNewestOwnerLine(t *testing.T) {
 // the anchor: the turn still opened at the message before it.
 func TestTurnWindowSteerLineJoinsButDoesNotMoveTheAnchor(t *testing.T) {
 	steer := newMsg(t, "s1", enum.RoleUser, "also check the lock")
-	steer.SetInputID("st-1")
+	steer.SetSteer(true)
 	conv := room(t,
 		newMsg(t, "m1", enum.RoleUser, "fix it"),
 		callRound(t, "a1", "read", "ok", false),
@@ -114,6 +114,30 @@ func TestTurnWindowSteerLineJoinsButDoesNotMoveTheAnchor(t *testing.T) {
 	w, ok := TurnWindow(conv.Messages())
 	if !ok || w.AnchorID != "m1" || w.Owner != "also check the lock" || len(w.Msgs) != 3 {
 		t.Fatalf("window = anchor %q owner %q msgs %d, ok %v", w.AnchorID, w.Owner, len(w.Msgs), ok)
+	}
+}
+
+// Durable inputs give every owner line an input id, so the id says nothing
+// about steering: the anchor is the newest line not marked as a steer.
+func TestTurnWindowAnchorsWhenEveryOwnerLineCarriesAnInputID(t *testing.T) {
+	first := newMsg(t, "m1", enum.RoleUser, "an earlier request")
+	first.SetInputID("in-1")
+	opener := newMsg(t, "m3", enum.RoleUser, "fix it")
+	opener.SetInputID("in-2")
+	steer := newMsg(t, "s1", enum.RoleUser, "also check the lock")
+	steer.SetInputID("in-3")
+	steer.SetSteer(true)
+	conv := room(t,
+		first,
+		finalReply(t, "m2", "done"),
+		opener,
+		callRound(t, "a1", "read", "ok", false),
+		steer,
+		finalReply(t, "a2", "done"),
+	)
+	w, ok := TurnWindow(conv.Messages())
+	if !ok || w.AnchorID != "m3" || w.Owner != "also check the lock" || len(w.Msgs) != 3 {
+		t.Fatalf("window = anchor %q owner %q msgs %d, ok %v; want anchor m3 with the steer inside", w.AnchorID, w.Owner, len(w.Msgs), ok)
 	}
 }
 
@@ -155,7 +179,7 @@ func TestTurnWindowWithoutAnOwnerLineIsNotOK(t *testing.T) {
 func TestTurnWindowKeepsOwnerLinesAndClipsModelText(t *testing.T) {
 	owner := strings.Repeat("o", 700)
 	steer := newMsg(t, "s1", enum.RoleUser, owner)
-	steer.SetInputID("st-1")
+	steer.SetSteer(true)
 	conv := room(t,
 		newMsg(t, "m1", enum.RoleUser, "start"),
 		callRound(t, "a1", "read", strings.Repeat("e", 700), true),

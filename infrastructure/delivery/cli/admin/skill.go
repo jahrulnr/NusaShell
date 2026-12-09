@@ -21,18 +21,17 @@ Learned and authored skills, through the running server. Every command takes
 --addr HOST:PORT (default $` + EnvAddr + `, else the configured port) and
 --workspace PATH to select the workspace skill root.
 
-  list                                  every catalog skill: name, level, pending
+  list                                  every catalog skill: name, level
   show <name>                           one skill's detail and digest (JSON)
   read <name>                           the expanded skill or plugin command body
   level <name> <user|agent> --digest D  move who may change the skill
   delete <name> --digest D              delete a learned skill
-  proposal list                         pending proposals
-  proposal show <id>                    the whole file accept would write
-  proposal accept <id> --digest D [--level agent|user]
-  proposal dismiss <id> --reason TEXT
+  change list [--limit N]               changes the loop applied, newest first
+  change show <id>                      one change with the file it wrote
+  change revert <id> [--reason TEXT]    undo an applied change
 
-A digest is the one list/show returned. A 409 means the file or proposal moved
-since that read; read it again before retrying.
+A digest is the one list/show returned. A 409 means the file moved since that
+read, or the change can no longer be reverted; read it again before retrying.
 `
 
 type skillRowWire struct {
@@ -45,29 +44,25 @@ type skillRowWire struct {
 	Tracked      bool   `json:"tracked"`
 	Changed      bool   `json:"changed"`
 	ChangedCause string `json:"changedCause"`
-	Pending      int    `json:"pending"`
-	PendingStale int    `json:"pendingStale"`
 }
 
-type proposalRowWire struct {
-	ID          string    `json:"id"`
-	Op          string    `json:"op"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	CreatedAt   time.Time `json:"createdAt"`
-	Open        bool      `json:"open"`
-	StaleCause  string    `json:"staleCause"`
+type changeRowWire struct {
+	ID           string     `json:"id"`
+	Op           string     `json:"op"`
+	Skill        string     `json:"skill"`
+	Status       string     `json:"status"`
+	AppliedAt    time.Time  `json:"appliedAt"`
+	RevertedAt   *time.Time `json:"revertedAt"`
+	RevertReason string     `json:"revertReason"`
+	Revertable   bool       `json:"revertable"`
+	RevertBlock  string     `json:"revertBlock"`
+	Reason       string     `json:"reason"`
 }
 
-type proposalReadWire struct {
-	ID              string `json:"id"`
-	Op              string `json:"op"`
-	Name            string `json:"name"`
-	Description     string `json:"description"`
+type changeReadWire struct {
+	changeRowWire
 	File            string `json:"file"`
-	Digest          string `json:"digest"`
-	Open            bool   `json:"open"`
-	StaleCause      string `json:"staleCause"`
+	PreviousFile    string `json:"previousFile"`
 	Unreadable      bool   `json:"unreadable"`
 	UnreadableCause string `json:"unreadableCause"`
 }
@@ -82,8 +77,8 @@ func Skill(args []string, stdout, stderr io.Writer) int {
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, skillUsage)
 		return 0
-	case "proposal":
-		return skillProposal(args[1:], stdout, stderr)
+	case "change":
+		return skillChange(args[1:], stdout, stderr)
 	}
 	op, rest := args[0], args[1:]
 	switch op {
@@ -139,13 +134,13 @@ func Skill(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		tw := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "NAME\tLEVEL\tPENDING")
+		fmt.Fprintln(tw, "NAME\tLEVEL")
 		for _, row := range list.Data {
 			level := row.Level
 			if level == "" {
 				level = "-"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%d\n", row.Name, level, row.Pending)
+			fmt.Fprintf(tw, "%s\t%s\n", row.Name, level)
 		}
 		_ = tw.Flush()
 		return 0
@@ -207,47 +202,34 @@ func Skill(args []string, stdout, stderr io.Writer) int {
 	return 2
 }
 
-func skillProposal(args []string, stdout, stderr io.Writer) int {
+func skillChange(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, skillUsage)
 		return 2
 	}
 	op, rest := args[0], args[1:]
 	switch op {
-	case "list", "show", "accept", "dismiss":
+	case "list", "show", "revert":
 	default:
-		fmt.Fprintf(stderr, "%s: unknown skill proposal command %q\n", CLIName, op)
+		fmt.Fprintf(stderr, "%s: unknown skill change command %q\n", CLIName, op)
 		fmt.Fprint(stderr, skillUsage)
 		return 2
 	}
-	fs := flag.NewFlagSet("skill proposal "+op, flag.ContinueOnError)
+	fs := flag.NewFlagSet("skill change "+op, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, skillUsage) }
 	addr := fs.String("addr", "", "the server's HOST:PORT")
 	workspace := fs.String("workspace", "", "the workspace skill root")
-	digest := fs.String("digest", "", "the digest proposal show returned")
-	level := fs.String("level", "", "agent or user")
-	reason := fs.String("reason", "", "why the proposal is dismissed")
+	limit := fs.Int("limit", 0, "how many changes to list, 1 to 200")
+	reason := fs.String("reason", "", "why the change is reverted")
 	pos, err := parseInterleaved(fs, rest)
 	if err != nil {
 		return 2
 	}
-	need := map[string]int{"list": 0, "show": 1, "accept": 1, "dismiss": 1}[op]
+	need := map[string]int{"list": 0, "show": 1, "revert": 1}[op]
 	if len(pos) != need {
-		fmt.Fprintf(stderr, "%s: skill proposal %s takes %d positional argument(s)\n", CLIName, op, need)
+		fmt.Fprintf(stderr, "%s: skill change %s takes %d positional argument(s)\n", CLIName, op, need)
 		fmt.Fprint(stderr, skillUsage)
-		return 2
-	}
-	if op == "accept" && *digest == "" {
-		fmt.Fprintf(stderr, "%s: skill proposal accept needs --digest\n", CLIName)
-		return 2
-	}
-	if op == "accept" && *level != "" && *level != "agent" && *level != "user" {
-		fmt.Fprintf(stderr, "%s: skill proposal level is agent or user, not %q\n", CLIName, *level)
-		return 2
-	}
-	if op == "dismiss" && strings.TrimSpace(*reason) == "" {
-		fmt.Fprintf(stderr, "%s: skill proposal dismiss needs --reason\n", CLIName)
 		return 2
 	}
 
@@ -264,27 +246,38 @@ func skillProposal(args []string, stdout, stderr io.Writer) int {
 	}
 	switch op {
 	case "list":
-		var list struct {
-			Data []proposalRowWire `json:"data"`
+		if *limit != 0 {
+			q.Set("limit", fmt.Sprint(*limit))
 		}
-		if err := srv.call(ctx, http.MethodGet, "/api/skill-proposals", q, nil, &list); err != nil {
+		var list struct {
+			Data []changeRowWire `json:"data"`
+		}
+		if err := srv.call(ctx, http.MethodGet, "/api/skill-changes", q, nil, &list); err != nil {
 			printErr(stderr, err)
 			return 1
 		}
 		tw := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "ID\tOP\tNAME\tOPEN\tSTALE")
+		fmt.Fprintln(tw, "ID\tOP\tSKILL\tSTATUS\tAPPLIED\tREVERT")
 		for _, row := range list.Data {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%v\t%s\n", row.ID, row.Op, row.Name, row.Open, cliterm.Sanitize(row.StaleCause))
+			revert := "yes"
+			if !row.Revertable {
+				revert = cliterm.Sanitize(row.RevertBlock)
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", row.ID, row.Op, cliterm.Sanitize(row.Skill), row.Status,
+				row.AppliedAt.Local().Format("2006-01-02 15:04"), revert)
 		}
 		_ = tw.Flush()
 		return 0
 	case "show":
-		var got proposalReadWire
-		if err := srv.call(ctx, http.MethodGet, "/api/skill-proposals/"+url.PathEscape(pos[0]), q, nil, &got); err != nil {
+		var got changeReadWire
+		if err := srv.call(ctx, http.MethodGet, "/api/skill-changes/"+url.PathEscape(pos[0]), q, nil, &got); err != nil {
 			printErr(stderr, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "id: %s\nop: %s\nname: %s\ndigest: %s\nopen: %v\n", got.ID, got.Op, cliterm.Sanitize(got.Name), got.Digest, got.Open)
+		fmt.Fprintf(stdout, "id: %s\nop: %s\nskill: %s\nstatus: %s\nreason: %s\n", got.ID, got.Op, cliterm.Sanitize(got.Skill), got.Status, cliterm.Sanitize(got.Reason))
+		if got.Status == "reverted" && got.RevertReason != "" {
+			fmt.Fprintf(stdout, "revert reason: %s\n", cliterm.Sanitize(got.RevertReason))
+		}
 		if got.Unreadable {
 			fmt.Fprintf(stdout, "unreadable: %s\n", cliterm.Sanitize(got.UnreadableCause))
 			return 0
@@ -295,22 +288,13 @@ func skillProposal(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout)
 		}
 		return 0
-	case "accept", "dismiss":
-		body := map[string]string{"action": op}
-		if op == "accept" {
-			body["digest"] = *digest
-			if *level != "" {
-				body["level"] = *level
-			}
-		} else {
-			body["reason"] = *reason
-		}
-		raw, _ := json.Marshal(body)
-		if err := srv.call(ctx, http.MethodPost, "/api/skill-proposals/"+url.PathEscape(pos[0])+"/decide", q, raw, nil); err != nil {
+	case "revert":
+		raw, _ := json.Marshal(map[string]string{"reason": strings.TrimSpace(*reason)})
+		if err := srv.call(ctx, http.MethodPost, "/api/skill-changes/"+url.PathEscape(pos[0])+"/revert", q, raw, nil); err != nil {
 			printErr(stderr, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "proposal %s %sed\n", pos[0], op)
+		fmt.Fprintf(stdout, "change %s reverted\n", pos[0])
 		return 0
 	}
 	return 2

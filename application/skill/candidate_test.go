@@ -81,11 +81,11 @@ func candidateCreateReply() string {
 	}]}`
 }
 
-func TestCandidateStoresAnAdmittedProposal(t *testing.T) {
+func TestCandidateAppliesAnAdmittedChange(t *testing.T) {
 	w, gen := &decideWorld{proposals: map[string]*aggregate.SkillProposal{}, rows: map[string]*aggregate.SkillOwnership{}, files: map[string]string{}}, &candidateGen{reply: candidateCreateReply()}
 	deps := candidateDeps(w, gen)
 	outcome := Candidate(context.Background(), deps, candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if outcome != CandidateStored {
+	if outcome != CandidateApplied {
 		t.Fatalf("outcome %s, want stored", outcome)
 	}
 	if len(w.proposals) != 1 {
@@ -95,8 +95,8 @@ func TestCandidateStoresAnAdmittedProposal(t *testing.T) {
 		if p.Name() != "pre-commit-tests" || p.Op() != enum.SkillProposalCreate {
 			t.Errorf("stored %q %s", p.Name(), p.Op())
 		}
-		if p.Status() != enum.SkillProposalPending {
-			t.Errorf("status %s, want pending for the owner", p.Status())
+		if p.Status() != enum.SkillProposalAccepted || p.AcceptedLevel() != enum.SkillLevelAgent {
+			t.Errorf("status %s at %s, want applied at agent level", p.Status(), p.AcceptedLevel())
 		}
 		if p.EvidenceKind() != enum.SkillEvidenceQuote {
 			t.Errorf("evidence kind %s, want quote", p.EvidenceKind())
@@ -104,7 +104,7 @@ func TestCandidateStoresAnAdmittedProposal(t *testing.T) {
 		if p.Reason() == "" {
 			t.Error("the reason did not ride into the row")
 		}
-		if p.OriginalDigest() == "" || p.CurrentDigest() != p.OriginalDigest() || p.CurrentFile() != "" {
+		if p.OriginalDigest() == "" || p.AcceptedDigest() != p.OriginalDigest() || p.CurrentFile() != "" {
 			t.Errorf("admitted exact-file state = original %q current %q file %q", p.OriginalDigest(), p.CurrentDigest(), p.CurrentFile())
 		}
 	}
@@ -138,7 +138,7 @@ func TestCandidateRunsWhenTheOwnerAnsweredTheFailure(t *testing.T) {
 	// never recovered as a tool fact, but the owner's words after it are the
 	// strongest evidence this feature has, so the pass must run.
 	steer := newMsg(t, "m3", enum.RoleUser, "not like that — always restore the snapshot before you reapply the migration")
-	steer.SetInputID("st-1")
+	steer.SetSteer(true)
 	turn := room(t,
 		newMsg(t, "m1", enum.RoleUser, "fix the migration ordering"),
 		callRound(t, "m2", "run_sql", "", true),
@@ -239,7 +239,7 @@ func TestCandidateKeepsTheFirstOpOnly(t *testing.T) {
 	w := &decideWorld{proposals: map[string]*aggregate.SkillProposal{}, rows: map[string]*aggregate.SkillOwnership{}, files: map[string]string{}}
 	gen := &candidateGen{reply: two}
 	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if outcome != CandidateStored {
+	if outcome != CandidateApplied {
 		t.Fatalf("outcome %s, want stored", outcome)
 	}
 	if len(w.proposals) != 1 {
@@ -278,22 +278,6 @@ func TestCandidateCooldownSkipsADecidedName(t *testing.T) {
 	}
 }
 
-func TestCandidateSkipsAFullQueue(t *testing.T) {
-	w := &decideWorld{proposals: map[string]*aggregate.SkillProposal{}, rows: map[string]*aggregate.SkillOwnership{}, files: map[string]string{}}
-	for _, id := range []string{"sprop_q1", "sprop_q2", "sprop_q3"} {
-		p := sqlFreeProposal(t, id)
-		w.proposals[p.ID()] = p
-	}
-	gen := &candidateGen{reply: candidateCreateReply()}
-	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if outcome != CandidateSkipped {
-		t.Errorf("outcome %s, want skipped", outcome)
-	}
-	if gen.calls != 0 {
-		t.Error("the utility model was asked though the queue is full — that call is the owner's money")
-	}
-}
-
 // sqlFreeProposal is a pending proposal of a unique name, for queue fixtures.
 // The refusals block names each refusal with its op and the owner's reason,
 // clipped to 200 runes. The header says a reason is the owner's decision, not
@@ -303,7 +287,7 @@ func TestCandidatePromptShowsEachRefusalWithItsOwnerReason(t *testing.T) {
 	if err := p.Dismiss(strings.Repeat("é", 250), validateTurnAt.Add(time.Hour), true); err != nil {
 		t.Fatal(err)
 	}
-	prompt := candidatePrompt("", "the turn", nil, "", nil, []*aggregate.SkillProposal{p}, nil, 4096)
+	prompt := candidatePrompt("", "the turn", nil, "", []*aggregate.SkillProposal{p}, nil, 4096)
 	if line := p.Name() + " (create) — " + strings.Repeat("é", 200) + "\n"; !strings.Contains(prompt, line) {
 		t.Errorf("the refusal is not in the prompt clipped to 200 runes:\n%s", prompt)
 	}
@@ -369,7 +353,7 @@ func TestCandidateRepeatEvidenceAcrossTurns(t *testing.T) {
 	w := &decideWorld{proposals: map[string]*aggregate.SkillProposal{}, rows: map[string]*aggregate.SkillOwnership{}, files: map[string]string{}}
 	gen := &candidateGen{reply: reply}
 	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(conv))
-	if outcome != CandidateStored {
+	if outcome != CandidateApplied {
 		t.Fatalf("outcome %s, want stored", outcome)
 	}
 	if !strings.Contains(gen.user, "owner #m0 (") {
@@ -397,10 +381,10 @@ func TestCandidateZeroBudgetSkipsBeforeGeneration(t *testing.T) {
 
 func TestCandidateFactsMarkSteersAsNeverOpeningTurns(t *testing.T) {
 	// A repeat rests on two occasions. The window's steer is part of the
-	// anchor's one occasion; an earlier line opens a turn only when no input
-	// bound it.
+	// anchor's one occasion; an earlier line opens a turn only when it is not
+	// a steer.
 	steer := newMsg(t, "s1", enum.RoleUser, "also check the lock")
-	steer.SetInputID("st-1")
+	steer.SetSteer(true)
 	conv := room(t,
 		newMsg(t, "m1", enum.RoleUser, candidateOwnerLine),
 		finalReply(t, "m2", "working on it"),
@@ -412,7 +396,7 @@ func TestCandidateFactsMarkSteersAsNeverOpeningTurns(t *testing.T) {
 		t.Fatal("no window in a finished turn")
 	}
 	earlierSteer := newMsg(t, "e2", enum.RoleUser, "an earlier steer")
-	earlierSteer.SetInputID("st-9")
+	earlierSteer.SetSteer(true)
 	earlier := []entity.Message{
 		newMsg(t, "e1", enum.RoleUser, "an earlier opener"),
 		earlierSteer,
@@ -562,7 +546,7 @@ func TestCandidateRefusesACitationOfATrimmedLine(t *testing.T) {
 	}]}`
 	w, gen := &decideWorld{proposals: map[string]*aggregate.SkillProposal{}, rows: map[string]*aggregate.SkillOwnership{}, files: map[string]string{}}, &candidateGen{reply: reply}
 	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(conv))
-	if outcome == CandidateStored {
+	if outcome == CandidateApplied {
 		t.Fatal("a proposal resting on a trimmed line was stored")
 	}
 	if len(w.proposals) != 0 {
@@ -580,7 +564,7 @@ func TestCandidateRefusesACitationOfATrimmedLine(t *testing.T) {
 		"evidence": {"kind": "repeat", "turns": ["e-new", "m1"]}
 	}]}`
 	w2, gen2 := &decideWorld{proposals: map[string]*aggregate.SkillProposal{}, rows: map[string]*aggregate.SkillOwnership{}, files: map[string]string{}}, &candidateGen{reply: reply2}
-	if outcome := Candidate(context.Background(), candidateDeps(w2, gen2), candidateInput(conv)); outcome != CandidateStored {
+	if outcome := Candidate(context.Background(), candidateDeps(w2, gen2), candidateInput(conv)); outcome != CandidateApplied {
 		t.Errorf("the surviving-line citation: outcome %s, want stored — the trim must be the only difference", outcome)
 	}
 }

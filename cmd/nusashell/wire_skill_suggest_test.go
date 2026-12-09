@@ -354,14 +354,14 @@ func TestSuggestMountsThePageAndSweepsTheRoot(t *testing.T) {
 	if !strings.Contains(string(raw), `"name":"demo"`) || !strings.Contains(string(raw), `"source":"nusashell"`) {
 		t.Fatalf("page data = %s, want the learned demo skill", raw)
 	}
-	decide := httptest.NewRequest(http.MethodPost, "http://"+authority+"/api/skill-proposals/sprop_missing/decide", strings.NewReader(`{"action":"dismiss","reason":"no"}`))
-	decide.Host = authority
-	decide.Header.Set("Origin", "http://"+authority)
-	decide.Header.Set("Content-Type", "application/json")
+	revert := httptest.NewRequest(http.MethodPost, "http://"+authority+"/api/skill-changes/sprop_missing/revert", strings.NewReader(`{}`))
+	revert.Host = authority
+	revert.Header.Set("Origin", "http://"+authority)
+	revert.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
-	httpdelivery.NewHandler(deps).ServeHTTP(rec, decide)
+	httpdelivery.NewHandler(deps).ServeHTTP(rec, revert)
 	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "no such skill proposal") {
-		t.Fatalf("decide through the constructor answered %d: %s", rec.Code, rec.Body)
+		t.Fatalf("revert through the constructor answered %d: %s", rec.Code, rec.Body)
 	}
 	for _, mode := range []string{"off", "observe"} {
 		surface := eng.skillSurface(mode, workspaceRoot)

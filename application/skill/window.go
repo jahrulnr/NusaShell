@@ -24,15 +24,15 @@ type Window struct {
 	Digest     string // Msgs rendered as text, the basis of the size reads
 }
 
-// TurnWindow reads the turn that opened at the newest owner line without a
-// steer id. A steer line is an owner line too, so it joins the window, but it
+// TurnWindow reads the turn that opened at the newest owner line that is not
+// a steer. A steer line is an owner line too, so it joins the window, but it
 // never moves the anchor. ok is false when the slice holds no such line. The
 // caller picks the snapshot: a synchronous reader may pass the live tail, an
 // async one must pass a clone.
 func TurnWindow(all []entity.Message) (Window, bool) {
 	anchor := -1
 	for i, m := range slices.Backward(all) {
-		if m.Editable() && m.InputID() == "" {
+		if m.Editable() && !m.Steer() {
 			anchor = i
 			break
 		}

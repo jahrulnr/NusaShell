@@ -403,15 +403,13 @@ Full schemas, typed errors, and examples live in
 | `POST /api/update/check` | Forces a fresh release lookup and answers the same picture. |
 | `POST /api/update/install` | Starts the in-app install of the latest release as one background job: download, verify against `SHA256SUMS`, stage beside the binary, replace it, restart. Answers `202` with the first progress state. Only one install runs at a time; refusals are `409` (see the error model). |
 | `GET /api/update/install` | Progress of the current or most recent install: `{ state, phase, version, bytesDone, bytesTotal, restart, error }`. `state` is `idle`, `running`, `succeeded`, or `failed`; `succeeded` means the restart is queued, and the new version answers once it is up. |
-| `GET /api/skills?workspace=` | The Skills page — `{ data: [row…], diagnostics, pending, pendingStale }`. Each row carries `command` when it is a plugin command, `level` (who may change the skill now: `user` unless the row describes the file on disk), `changed`, `changedCause`, and `digest`, the whole file to send back on a move or a delete. Reading writes nothing. Always mounted (D-37); mode does not hide this route. |
+| `GET /api/skills?workspace=` | The Skills page — `{ data: [row…], diagnostics }`. Each row carries `command` when it is a plugin command, `level` (who may change the skill now: `user` unless the row describes the file on disk), `changed`, `changedCause`, and `digest`, the whole file to send back on a move or a delete. Reading writes nothing. Always mounted (D-37); mode does not hide this route. |
 | `GET /api/skills/{name}?workspace=` | One skill or plugin command's expanded body — `{ "data": { name, body } }`. Plugin entries are read-only; sensitive user-config values expand to empty in this text. |
 | `POST /api/skills/{name}/level?workspace=` | Body `{level, digest}`: the owner hands a learned skill to the loop (`agent`) or takes it back (`user`); `digest` is the file the page showed. `204`; `400` for a builtin or an owner file; `404` when the skill is no longer live or has no ownership row; `409` when the file or the row moved since. The skill file is never written. |
 | `DELETE /api/skills/{name}?workspace=` | Body `{digest}`: removes one **learned** skill. Deletes `<storage.dir>/skills/<name>/SKILL.md` (and its empty parent dir), removes the ownership row, and retires every still-pending proposal for that name with a `superseded:` cause so they leave the waiting queue. Decided history rows stay. `digest` is the live file bytes the page showed — it must match the file on disk now. An ownership row that moved (for example a level change) does **not** block delete; that row's digest is only the CAS token for level moves. `204`; `400` when the name is a builtin or an owner-authored file (detail names which); `404` when the name is unknown or has no ownership row; `409` only when the file bytes changed since the page read them (before any write). A hand-edited learned skill stays deletable after the page re-reads (new digest). |
-| `GET /api/skill-proposals?workspace=` | Pending proposals — `{ data: [proposal…] }`, each with `open` and `staleCause` (empty while open). The list does not carry the file body. Reading writes nothing. |
-| `GET /api/skill-proposals/{id}?workspace=` | One pending proposal the owner must read before accepting — the whole `SKILL.md` accept would write, not a patch against the live file. `{ id, op, kind, name, target, root, level, description, file, digest, evidence, reason, open, staleCause, unreadable, unreadableCause? }`. `op` is `create` or `patch`. `root` is `nusashell`. `level` is `agent` (a create may still choose `user` on accept; a patch stays `agent`). `target` is the skill a patch changes, empty for a create. `file` is the exact bytes; `digest` is their digest and rides the accept (or a successful edit). When the renderer cannot produce the file, `unreadable` is true, `file` is omitted, and `unreadableCause` says why — never an empty `file`. `404` when the id is not a pending proposal. `409` when it is pending but no longer open; `detail` is `staleCause` and the proposal stays pending. Reading writes nothing. |
-| `PATCH /api/skill-proposals/{id}?workspace=` | Edit the pending proposal's whole `SKILL.md` before accept — body `{digest, file}`. `digest` is the CAS token (`current_digest`); `file` is the full file bytes (not a unified diff). The writer validates exact bytes (frontmatter, name lock, body rules); stores those **exact** bytes — no silent re-render. A successful edit may refresh `description` from the parsed frontmatter. Catalog budget (`skills.catalog_max_bytes`) is name+description accounting and is re-checked here. `200` with the read shape and a new `digest`. Does not change `op`, `root`, `level`, `target`, or skill `name`. Unreadable → `400`. Stale CAS or no longer pending → `409`; unknown id → `404`. Always mounted (D-37). See [Edit before accept](#edit-before-accept-exact-file). |
-| `POST /api/skill-proposals/{id}/decide?workspace=` | Body `{action, digest?, level?, reason?}`: `accept` requires `digest` matching the proposal's `current_digest`, writes those exact bytes (edited file, or a fresh Render when never edited), and records the decision with an immutable `accepted_digest`; `dismiss` records it with the owner's `reason` and omits `digest`. `204`; `409` when already decided, no longer applies, CAS mismatch, or catalog overage (`overage`); `500` when the file was written but the decision was not recorded. |
-| `GET /api/skill-decisions?limit=` | Decided proposals — `{ data: [decision…] }`, newest `decidedAt` first. Each row is `{ id, decision, op, name, target, level, reason, edited, decidedAt, createdAt }` plus `originalDigest`/`acceptedDigest` when `edited` is true: `decision` is `accepted` or `dismissed`; `edited` is true when `accepted_digest ≠ original_digest`; both digests are stored on the proposal at accept time and are **never** joined from the ownership row; `target` is empty for a create; `level` is the accepted level (`agent` or `user`) and empty on a dismiss; `reason` is the dismiss reason (including a `superseded:` retirement) and empty on an accept. `limit` defaults to 50, at most 200 (`400` when outside that). Reading writes nothing. |
+| `GET /api/skill-changes?limit=&workspace=` | The changes the loop applied, standing or reverted — `{ data: [change…] }`, newest `appliedAt` first. Each row is `{ id, op, kind, skill, description, tool, reason, evidence: {kind, quote, date}, status, appliedAt, revertedAt, revertReason, revertable, revertBlock }`: `status` is `applied` or `reverted`; `skill` is a create's name or a patch's target; `revertedAt` is null while the change stands; `revertBlock` says why a revert would not go through now and is empty when `revertable`. `limit` defaults to 50, at most 200 (`400` outside that). Reading writes nothing. |
+| `GET /api/skill-changes/{id}?workspace=` | One applied change — the row above plus `file` (the whole `SKILL.md` it wrote; omitted when `unreadable`, with `unreadableCause`) and `previousFile` (the `SKILL.md` a patch replaced; empty for a create and for a patch applied before earlier versions were kept). `404` when the id is not an applied change. Reading writes nothing. |
+| `POST /api/skill-changes/{id}/revert?workspace=` | Body `{reason?}`: the owner reverts an applied change. A create is archived and its ownership row removed; a patch has the bytes it replaced written back and its row follows them. `204`; `404` when the id is not an applied change; `409` when it was already reverted or the skill is no longer exactly what the change wrote (a later change or an owner edit); `500` when the file moved but the revert was not recorded. The revert holds the name for the loop for 30 days. |
 | `GET /api/ws` | WebSocket upgrade — `101`; frames defined in [`websocket.md`](./websocket.md). |
 
 There is intentionally **no `POST /api/conversations`** and **no
@@ -692,8 +690,7 @@ output, or a failed retry ends the turn. There is no second retry.
 All 4xx/5xx error responses are `application/problem+json` (RFC 9457
 shape) with a stable machine `code`, the HTTP `status`, a
 human-readable `detail` safe for display, and nothing else — no
-`Cause`, no stack, no internal identifiers. The one exception is
-`overage` on the catalog-budget `409`, below. (The `101` WS upgrade is a
+`Cause`, no stack, no internal identifiers. (The `101` WS upgrade is a
 successful non-2xx and has no body.)
 
 | `status` | `code` | Meaning |
@@ -706,10 +703,10 @@ successful non-2xx and has no body.)
 | 402 | `quota_exhausted` | The agent reports its quota or billing is exhausted. Not a `429`. Agent honesty. |
 | 403 | `forbidden_origin` | `Host`/`Origin` check failed. |
 | 403 | `agent_credential` | The agent's own sign-in was refused. Not the owner's login and not `forbidden_origin`. Agent honesty. A `401` with the same code is the same class. |
-| 404 | `not_found` | A resource on a mounted route does not exist: conversation, provider, model-in-catalog, message id, running turn, skill, or proposal. |
+| 404 | `not_found` | A resource on a mounted route does not exist: conversation, provider, model-in-catalog, message id, running turn, skill, or skill change. |
 | 404 | `route_not_mounted` | The `/api` path matched no mounted route. Skills admin routes stay mounted in every improvement mode (D-37); mode never produces this code. `detail` is display text and is not the code; matching the words `no such route` is wrong. |
 | 408 | `interrupted` | The request or turn was canceled (client cancel, shutdown race). |
-| 409 | `conflict` | The action conflicts with the current state. On `POST /api/skill-proposals/{id}/decide`, the catalog-budget case also carries `overage` (Skills wire). Every other `409` omits it. |
+| 409 | `conflict` | The action conflicts with the current state. |
 | 409 | `busy` | A transport turn is live in the room; a native command waits for it to finish. |
 | 409 | `confirmation_required` | A destructive command (`clear`) was called without `confirm`. |
 | 409 | `resident_permanent` | `DELETE` of the NusaBoss resident room. Clear or compact it instead. |
@@ -1370,123 +1367,80 @@ read when the process starts, so a PATCH stores the value and needs a
 immediate effect. With no utility model assigned, the candidate pass still
 answers `unavailable` and spends nothing.
 
+In `suggest` the loop **learns on its own**: the candidate pass applies a
+validated change — a new learned skill, or a patch of one at agent level —
+at once, with no owner review. The owner reverts a change that is wrong.
+Only a turn the owner drove from the web UI can teach one.
+
 **Routes are always mounted** (D-37). `GET /api/skills`,
 `POST /api/skills/{name}/level`, `DELETE /api/skills/{name}`,
-`GET /api/skill-proposals`, `GET /api/skill-proposals/{id}`,
-`PATCH /api/skill-proposals/{id}`, `POST /api/skill-proposals/{id}/decide`,
-and `GET /api/skill-decisions` do not depend on the mode. Mode gates only
-the finished-turn loop: `observe` logs, `suggest` may propose, `off` does
-neither. Pending proposals stay readable, editable, and decidable in every
-mode. `off` and `observe` create no new proposals — an empty waiting queue
-then is expected, not a fault. A fresh install with the default `suggest`
-has the page at once; choosing `off` does **not** remove it.
+`GET /api/skill-changes`, `GET /api/skill-changes/{id}`, and
+`POST /api/skill-changes/{id}/revert` do not depend on the mode. Mode
+gates only the finished-turn loop: `observe` logs, `suggest` learns, `off`
+does neither. Applied changes stay readable and revertable in every mode.
 
 The learned root `<storage.dir>/skills` is **not** always present. Boot
-creates it only in `suggest`. An accept that writes a skill creates it
+creates it only in `suggest`. An apply that writes a skill creates it
 lazily when missing. In `off` or `observe`, a missing root is an empty
 learned catalog; a root that already exists is still swept in every mode.
 
 A delete is only for a **learned** skill under that root. It removes that
-skill's `SKILL.md`, its ownership row, and every pending proposal for the
-name (retired with a `superseded:` cause). Builtin and owner-authored
-skills answer `400` with the reason. The body's `digest` witnesses the
-**live file bytes** the page showed — not the ownership row. A level move
-meanwhile does not refuse the delete; `409` is only when those file bytes
-changed since the read. A hand-edited learned skill is deleted after the
-page re-reads and sends the new digest.
+skill's `SKILL.md` and its ownership row, and retires any change still
+pending for the name with a `superseded:` cause. Builtin and
+owner-authored skills answer `400` with the reason. The body's `digest`
+witnesses the **live file bytes** the page showed — not the ownership row.
+A level move meanwhile does not refuse the delete; `409` is only when
+those file bytes changed since the read. A hand-edited learned skill is
+deleted after the page re-reads and sends the new digest.
 
-Decision history is `GET /api/skill-decisions`: accepted and dismissed rows
-only, newest first, bounded by `limit`. Reading it writes nothing. The
-pending queue (`GET /api/skill-proposals`) stays pending-only. An accept
-with `accepted_digest ≠ original_digest` sets `edited: true` and carries
-`originalDigest` / `acceptedDigest` from the **proposal row** (immutable
-at accept). An accept of the untouched original, and every dismiss, set
-`edited: false` and omit those digests. Those digests are never read from
-the ownership row (D-38: that row can move after accept).
+### Applied changes and revert
+
+Every change the loop applied is a row of `GET /api/skill-changes`,
+standing or reverted, newest first. A patch keeps the exact `SKILL.md`
+bytes it replaced (`previous_file`), so a revert writes those bytes back
+under a compare-and-swap on the digest the change wrote; a create is moved
+to `<storage.dir>/skills/.archive/`. A revert is refused (`409`) when the
+skill is no longer exactly the file the change wrote — a later change of
+the same skill, or the owner's own edit — so a revert never drops work
+that came after it. Reverting that later change first puts the file back
+and makes this one revertable again.
+
+A revert is the owner's refusal. The loop does not apply a change of the
+same name and operation for 30 days, and the revert, with its optional
+reason, rides the candidate prompt's refusal block. An applied change
+holds nothing: the loop keeps patching the skills it learned.
 
 The CLI mirrors the same routes: `nusashell skill list|show|level|delete`
-and `nusashell skill proposal list|show|edit|accept|dismiss`. Exit codes match
-the other admin commands (`0` clean, `1` operation failed, `2` usage).
-Each successful write prints one line; a failure prints the public
-message on stderr.
+and `nusashell skill change list|show|revert`. Exit codes match the other
+admin commands (`0` clean, `1` operation failed, `2` usage). Each
+successful write prints one line; a failure prints the public message on
+stderr.
 
-### Proposal body and page fields
-
-The proposal body the owner accepts is a **whole file**, not a unified-diff
-patch: `GET /api/skill-proposals/{id}` returns the exact `SKILL.md` bytes
-accept would write (`file`) and their `digest` (`current_digest`). The list
-route does not carry `file`. An unreadable proposal answers `200` with
-`unreadable: true` and omits `file` — never an empty string. Accept echoes
-the current `digest`; a mismatch is `409` and the proposal stays pending.
-`description` on the read and on the list is the structured description
-column — refreshed from the writer's parse after a successful edit.
-
-### Edit before accept (exact-file)
-
-**Decision: lane A — exact file bytes.** The owner edits a full `SKILL.md`
-in the panel (`design/skills-admin/edit.md`); accept must write those
-bytes, not a re-render of structured fields. Narrowing the wire to
-name/description/body (lane B) is rejected: it would break that editor
-and disagree with GET's already-shipped `file` field.
-
-`PATCH /api/skill-proposals/{id}` body `{digest, file}`:
-
-1. **Writer owns format.** Application must not invent YAML. The
-   `SkillWriter` port gains exact-byte operations beside `Render` /
-   `Digest(doc)` / `Write(doc)`: `ValidateFile(file)` (parse + draft
-   rules → structured doc + digest of the **exact** bytes, no
-   re-render), `DigestFile(file)`, and `WriteFile(…, file,
-   expectDigest)` (publish those exact bytes). Frontmatter rules stay
-   in the writer.
-2. **CAS is one statement.** PATCH updates only when
-   `id AND status='pending' AND current_digest=?` match the body's
-   `digest`. Zero rows → `409`, proposal unchanged. Accept's decide
-   path likewise preconditions on `current_digest = in.Digest` (and
-   pending) before / as it records the decision — a concurrent edit
-   must not let accept write old bytes while claiming a new digest.
-3. **Description may change.** Edit may change frontmatter
-   `description`; it may not change skill `name`, `op`, `root`,
-   `level`, or `target`. On a successful store, the proposal's
-   `description` (and `body`) columns are refreshed from
-   `ValidateFile`'s parse so list/read/budget stay honest. A disagreeing
-   frontmatter `name` is `400`.
-4. **`skills.catalog_max_bytes` stays catalog accounting** — the sum of
-   every counted live skill's `len(name)+len(description)`, plus this
-   proposal's current name+description after parse. It is **not** a
-   whole-file byte cap. Single-file / body size stays the domain body
-   rule (100 KiB body) enforced through `ValidateFile`. PATCH re-checks
-   the catalog budget with the parsed description (`409` + `overage`
-   when over, same shape as accept); accept re-checks it again.
-5. **Decision digests are immutable on the proposal.** At admit,
-   `original_digest` is set once to the Render digest of the first
-   stored body and never changes. At accept, `accepted_digest` is
-   written to the proposal (beside `accepted_path` / `accepted_level`)
-   as the digest of the bytes actually written. History projects those
-   two columns; it does not join `skill_ownership.digest`.
-
-**Storage (migration on `skill_proposals`):**
+**Storage (`skill_proposals`, migration `0036_skill_auto_apply`):**
 
 | Column | Meaning |
 |--------|---------|
-| `original_digest` | TEXT, set once at admit; immutable. |
-| `current_file` | TEXT, empty until first successful edit; then the exact `SKILL.md` bytes accept will write. Empty means "still Render(`name`,`description`,`body`)". |
-| `current_digest` | TEXT, CAS token; equals `original_digest` until an edit; then `DigestFile(current_file)`. |
-| `accepted_digest` | TEXT, empty until accept; then the digest of the bytes written. |
+| `status` | `pending` (admitted, about to be applied), `accepted` (applied), `dismissed` (retired by the pass), `reverted` (applied, then reverted by the owner). |
+| `original_digest` | Render digest of the admitted body; immutable. |
+| `accepted_digest` | Digest of the bytes the apply wrote; a revert's compare-and-swap token. |
+| `previous_file` | The exact `SKILL.md` a patch replaced; empty for a create and for rows applied before 0036. |
+| `reverted_at` | When the owner reverted the change, unix ms; 0 while it stands. |
+| `dismiss_reason` | A retirement's `superseded:` cause, or the owner's revert reason (may be empty). |
 
-Existing `name` / `description` / `body` / `accepted_path` / `accepted_level` stay. `description`/`body` are updated on edit from the parse; they are not the accept payload once `current_file` is set.
+Migration 0036 closes every row that was still `pending` as a retirement:
+nothing waits for the owner any more.
 
-Three fields the Skills page reads. Each is written by the server. A client does not invent the label, the route check, or the byte count from prose.
+Two fields the Skills page reads. Each is written by the server. A client does not invent the label or the route check from prose.
 
-`changedCause` is on every skills row, the same kind of sentence as `staleCause`. It is `""` when `changed` is false. When `changed` is true it is one of these two sentences, and no other:
+`changedCause` is on every skills row. It is `""` when `changed` is false. When `changed` is true it is one of these two sentences, and no other:
 
-- `the loop wrote this skill's file, but the decision was not recorded` — the bytes on disk are a loop write whose decision was not recorded, the same fact `staleCause` uses for that case.
+- `the loop wrote this skill's file, but the change was not recorded` — the bytes on disk are a loop write whose change was not recorded.
 - `the skill's file changed since its row was written` — the file is not the one the row describes, and the sentence above does not apply. It does not say who edited the file.
 
 `changed` stays the boolean, and it is true exactly when `changedCause` is not empty. The label is `changedCause`. "Edited by hand" and "edited outside the loop" are not this field.
 
-`route_not_mounted` is the `404` code for an `/api` path that matched no mounted route. Skills admin routes are always wired when the skill ports are (D-37); mode never answers `route_not_mounted`. A missing skill or proposal on a mounted route stays `not_found`. A client matches the code. Matching the `detail` text `no such route` is wrong, including while that text is still the detail.
+`route_not_mounted` is the `404` code for an `/api` path that matched no mounted route. Skills admin routes are always wired when the skill ports are (D-37); mode never answers `route_not_mounted`. A missing skill or skill change on a mounted route stays `not_found`. A client matches the code. Matching the `detail` text `no such route` is wrong, including while that text is still the detail.
 
-`overage` is an integer on the `409` from `POST /api/skill-proposals/{id}/decide` when the accept would pass `skills.catalog_max_bytes`. It is `total - budget`, at least 1, with no thousands separators. `detail` may still say `by 1,234 bytes`; the number is `overage` (`1234`). A client does not parse `detail` for it. The `409` for an unset budget, and every other `409`, omits `overage`.
 
 ## Implementation work required
 

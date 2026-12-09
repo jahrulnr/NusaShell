@@ -209,7 +209,7 @@ func TestGetNeedsNoOrigin(t *testing.T) {
 
 func TestUnmountedAPIPathIsRouteNotMounted(t *testing.T) {
 	h := newTestHandler(t, Deps{})
-	for _, path := range []string{"/api/skills", "/api/skill-proposals", "/api/skill-proposals/sprop_x", "/api/no-such-route"} {
+	for _, path := range []string{"/api/skills", "/api/skill-changes", "/api/skill-changes/sprop_x", "/api/no-such-route"} {
 		rec := do(t, h, "GET", path, "", "")
 		doc := decodeBody(t, rec)
 		if rec.Code != 404 || doc["code"] != "route_not_mounted" || doc["detail"] != "no such route" {
@@ -220,9 +220,6 @@ func TestUnmountedAPIPathIsRouteNotMounted(t *testing.T) {
 	doc := decodeBody(t, rec)
 	if rec.Code != 404 || doc["code"] != "not_found" {
 		t.Fatalf("a non-api miss = %d %v, want 404 not_found", rec.Code, doc["code"])
-	}
-	if _, ok := doc["overage"]; ok {
-		t.Fatal("a 404 carried overage")
 	}
 }
 
@@ -832,9 +829,6 @@ func (noSkillOwnership) Save(context.Context, *aggregate.SkillOwnership, string)
 type noSkillProposals struct{}
 
 func (noSkillProposals) Add(context.Context, *aggregate.SkillProposal) error { return nil }
-func (noSkillProposals) UpdateEdit(context.Context, *aggregate.SkillProposal, string) error {
-	return nil
-}
 func (noSkillProposals) Get(context.Context, string) (*aggregate.SkillProposal, error) {
 	return nil, apperror.New(404, "no such skill proposal", nil)
 }
@@ -845,7 +839,7 @@ func (noSkillProposals) Seen(context.Context, string, enum.SkillProposalOp, time
 func (noSkillProposals) Declined(context.Context, time.Time, int) ([]*aggregate.SkillProposal, error) {
 	return nil, nil
 }
-func (noSkillProposals) Decided(context.Context, int) ([]*aggregate.SkillProposal, error) {
+func (noSkillProposals) Changes(context.Context, int) ([]*aggregate.SkillProposal, error) {
 	return nil, nil
 }
 
@@ -854,6 +848,9 @@ func (noSkillProposals) Decided(context.Context, int) ([]*aggregate.SkillProposa
 type noSkillDecisions struct{}
 
 func (noSkillDecisions) Commit(context.Context, *aggregate.SkillProposal, *aggregate.SkillOwnership) error {
+	return nil
+}
+func (noSkillDecisions) CommitRevert(context.Context, *aggregate.SkillProposal, *aggregate.SkillOwnership) error {
 	return nil
 }
 
@@ -917,24 +914,21 @@ func TestSkillsRoutesRegisterThroughTheConstructor(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("with the ports wired the page answered %d: %s", rec.Code, rec.Body)
 	}
-	rec = do(t, h, "GET", "/api/skill-proposals", "", "")
+	rec = do(t, h, "GET", "/api/skill-changes", "", "")
 	if rec.Code != 200 {
-		t.Fatalf("with the ports wired the queue answered %d: %s", rec.Code, rec.Body)
+		t.Fatalf("with the ports wired the changes answered %d: %s", rec.Code, rec.Body)
 	}
-	rec = do(t, h, "GET", "/api/skill-decisions", "", "")
-	if rec.Code != 200 {
-		t.Fatalf("with the ports wired the decision audit answered %d: %s", rec.Code, rec.Body)
-	}
-	// The decision route is mounted: an unknown proposal is the handler's own
+	// The revert route is mounted: an unknown change is the handler's own
 	// 404, not the router's.
-	rec = doBody(t, h, "POST", "/api/skill-proposals/sprop_missing/decide", "application/json", `{"action":"dismiss","reason":"x"}`)
+	rec = doBody(t, h, "POST", "/api/skill-changes/sprop_missing/revert", "application/json", `{}`)
 	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "no such skill proposal") {
-		t.Fatalf("decide on a missing proposal answered %d: %s", rec.Code, rec.Body)
+		t.Fatalf("revert of a missing change answered %d: %s", rec.Code, rec.Body)
 	}
-	// The queue used to sit under /skills, and that path is gone for good.
-	rec = do(t, h, "GET", "/api/skills/proposals", "", "")
-	if rec.Code != 404 {
-		t.Fatalf("the old queue path answered %d, want no route: %s", rec.Code, rec.Body)
+	// The owner's queue is gone for good.
+	for _, path := range []string{"/api/skill-proposals", "/api/skill-decisions"} {
+		if rec := do(t, h, "GET", path, "", ""); rec.Code != 404 {
+			t.Fatalf("the retired %s answered %d, want no route: %s", path, rec.Code, rec.Body)
+		}
 	}
 	// Register is all or nothing: a port that is missing leaves the whole
 	// surface unmounted, the page included, so no page judges or decides
@@ -952,8 +946,8 @@ func TestSkillsRoutesRegisterThroughTheConstructor(t *testing.T) {
 		if rec := do(t, h, "GET", "/api/skills", "", ""); rec.Code != 404 {
 			t.Fatalf("without %s the page answered %d, want no route: %s", name, rec.Code, rec.Body)
 		}
-		if rec := do(t, h, "GET", "/api/skill-proposals", "", ""); rec.Code != 404 {
-			t.Fatalf("without %s the queue answered %d, want no route: %s", name, rec.Code, rec.Body)
+		if rec := do(t, h, "GET", "/api/skill-changes", "", ""); rec.Code != 404 {
+			t.Fatalf("without %s the changes answered %d, want no route: %s", name, rec.Code, rec.Body)
 		}
 	}
 	// Without the ports no route answers at all — a hand-built handler

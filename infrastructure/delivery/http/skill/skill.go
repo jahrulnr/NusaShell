@@ -1,5 +1,6 @@
 // Package skill is the Skills-page HTTP boundary: the joined catalog the
-// page lists, and the owner's level moves on it. The wire carries
+// page lists, the owner's level moves and deletes on it, and the changes the
+// loop applied with the owner's revert. The wire carries
 // projections only — a move never names the ownership row, just the disk
 // digest the page showed, so the owner decides on bytes they have seen.
 package skill
@@ -15,14 +16,14 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 )
 
-// Deps are the ports the Skills page reads, moves, and decides through. Every
+// Deps are the ports the Skills page reads, moves, and reverts through. Every
 // one is required: a nil catalog, ownership, proposals, decisions, deletions,
 // writer, or folders leaves every route unregistered, so a surface missing a
 // port never answers half-wired. Folders is the other workspace folders a name must be
 // free in: the page must see them, and a test that means one workspace passes
 // an explicit empty source (oneWorkspace), never nil. Budget is the catalog
-// byte budget an accept re-checks. Log receives the decision failures that
-// leave the file and the database apart.
+// byte budget. Log receives the revert failures that leave the file and the
+// database apart.
 type Deps struct {
 	Catalog   drepo.Skills
 	Ownership drepo.SkillOwnership
@@ -48,40 +49,35 @@ func Register(api *gin.RouterGroup, d Deps) {
 	s := &server{
 		listDeps: appskill.ListDeps{Catalog: d.Catalog, Ownership: d.Ownership, Proposals: d.Proposals, Folders: d.Folders, Writer: d.Writer},
 		moveDeps: appskill.MoveDeps{Catalog: d.Catalog, Ownership: d.Ownership},
-		decideDeps: appskill.DecideDeps{
+		applyDeps: appskill.ApplyDeps{
 			Proposals: d.Proposals, Decisions: d.Decisions, Ownership: d.Ownership,
 			Catalog: d.Catalog, Writer: d.Writer, Log: d.Log, Budget: d.Budget, Folders: d.Folders,
 		},
 		deleteDeps: appskill.DeleteDeps{
 			Catalog: d.Catalog, Ownership: d.Ownership, Deletions: d.Deletions, Log: d.Log,
 		},
-		proposalStore: d.Proposals,
 	}
-	// The queue is not under /skills. A literal "proposals" segment there would
-	// win over :name in gin, so POST /skills/proposals/level would answer 404 and
-	// a learned skill named proposals could not be moved by level. Its own
-	// prefix keeps the level route whole for every name.
+	// The changes are not under /skills. A literal "changes" segment there
+	// would win over :name in gin, so a learned skill named changes could not
+	// be moved by level. Their own prefix keeps the level route whole.
 	api.GET("/skills", s.list)
 	api.GET("/skills/:name", s.readSkill)
 	api.POST("/skills/:name/level", s.move)
 	api.DELETE("/skills/:name", s.delete)
-	api.GET("/skill-decisions", s.decisions)
-	api.GET("/skill-proposals", s.proposals)
-	api.GET("/skill-proposals/:id", s.read)
-	api.PATCH("/skill-proposals/:id", s.edit)
-	api.POST("/skill-proposals/:id/decide", s.decide)
+	api.GET("/skill-changes", s.changes)
+	api.GET("/skill-changes/:id", s.readChange)
+	api.POST("/skill-changes/:id/revert", s.revert)
 }
 
 type server struct {
-	listDeps      appskill.ListDeps
-	moveDeps      appskill.MoveDeps
-	decideDeps    appskill.DecideDeps
-	deleteDeps    appskill.DeleteDeps
-	proposalStore drepo.SkillProposals
+	listDeps   appskill.ListDeps
+	moveDeps   appskill.MoveDeps
+	applyDeps  appskill.ApplyDeps
+	deleteDeps appskill.DeleteDeps
 }
 
 // row is the wire shape of one Skills-page line: the catalog entry the
-// owner reads, joined with who may change it and what waits on them. The
+// owner reads, joined with who may change it. The
 // digest is the whole file on disk — the value a level move must send
 // back unchanged for the move to count.
 type row struct {
@@ -103,16 +99,11 @@ type row struct {
 	// the one the row describes. When Changed is true it is one of the two
 	// contract sentences.
 	ChangedCause string `json:"changedCause"`
-	// Pending counts every proposal waiting on the owner for this skill;
-	// PendingStale counts those the owner can no longer accept.
-	Pending      int `json:"pending"`
-	PendingStale int `json:"pendingStale"`
 }
 
 // list answers the page: every live catalog row joined with its effective
-// level and pending count, the catalog's own diagnostics and one for each
-// ownership row whose file no longer reads as a skill, and the total of proposals waiting on the
-// owner. The join is one pass whatever the tree
+// level, the catalog's own diagnostics, and one for each ownership row whose
+// file no longer reads as a skill. The join is one pass whatever the tree
 // holds; the transport does not page it, because the catalog is bounded by
 // the byte budget the loop enforces. Reading the page writes nothing.
 func (s *server) list(c *gin.Context) {
@@ -134,15 +125,13 @@ func (s *server) list(c *gin.Context) {
 			Tracked:      r.Tracked,
 			Changed:      r.Changed,
 			ChangedCause: r.ChangedCause,
-			Pending:      r.Pending,
-			PendingStale: r.PendingStale,
 		}
 	}
 	diagnostics := page.Diagnostics
 	if diagnostics == nil {
 		diagnostics = []string{}
 	}
-	c.JSON(200, gin.H{"data": rows, "diagnostics": diagnostics, "pending": page.Pending, "pendingStale": page.PendingStale})
+	c.JSON(200, gin.H{"data": rows, "diagnostics": diagnostics})
 }
 
 // readSkill returns one catalog entry's expanded body for CLI inspection.
@@ -201,27 +190,61 @@ func (s *server) delete(c *gin.Context) {
 	c.Status(204)
 }
 
-// decisionRow is one audit row. Decision is accepted or dismissed; target is
-// empty for a create, level only for an accept, and reason only for a
-// dismissal — including a superseded retirement.
-type decisionRow struct {
-	ID             string    `json:"id"`
-	Decision       string    `json:"decision"`
-	Op             string    `json:"op"`
-	Name           string    `json:"name"`
-	Target         string    `json:"target"`
-	Level          string    `json:"level"`
-	Reason         string    `json:"reason"`
-	Edited         bool      `json:"edited,omitempty"`
-	OriginalDigest string    `json:"originalDigest,omitempty"`
-	AcceptedDigest string    `json:"acceptedDigest,omitempty"`
-	DecidedAt      time.Time `json:"decidedAt"`
-	CreatedAt      time.Time `json:"createdAt"`
+// changeRow is one change the loop applied. Status is applied or reverted;
+// skill is the skill it wrote (a create's name, a patch's target).
+// revertBlock says why it cannot be reverted now, empty when revertable;
+// revertReason is the owner's, and revertedAt null, while it stands.
+type changeRow struct {
+	ID           string         `json:"id"`
+	Op           string         `json:"op"`
+	Kind         string         `json:"kind"`
+	Skill        string         `json:"skill"`
+	Description  string         `json:"description"`
+	Tool         string         `json:"tool"`
+	Reason       string         `json:"reason"`
+	Evidence     changeEvidence `json:"evidence"`
+	Status       string         `json:"status"`
+	AppliedAt    time.Time      `json:"appliedAt"`
+	RevertedAt   *time.Time     `json:"revertedAt"`
+	RevertReason string         `json:"revertReason"`
+	Revertable   bool           `json:"revertable"`
+	RevertBlock  string         `json:"revertBlock"`
 }
 
-// decisions answers the decision audit, newest decidedAt first. Limit is 50
-// by default and bounded by the use case at 200. Reading writes nothing.
-func (s *server) decisions(c *gin.Context) {
+// changeEvidence is what the change rests on: its kind, the owner's words or
+// the call, turns, or rewrite it cites, and when that happened. Date is null
+// when the turn carried no time.
+type changeEvidence struct {
+	Kind  string     `json:"kind"`
+	Quote string     `json:"quote"`
+	Date  *time.Time `json:"date"`
+}
+
+func changeRowOf(c appskill.SkillChange) changeRow {
+	out := changeRow{
+		ID: c.ID, Op: c.Op, Kind: c.Kind, Skill: c.Skill, Description: c.Description,
+		Tool: c.Tool, Reason: c.Reason,
+		Evidence:     changeEvidence{Kind: c.EvidenceKind, Quote: c.Evidence},
+		Status:       c.Status,
+		AppliedAt:    c.AppliedAt,
+		RevertReason: c.RevertReason,
+		Revertable:   c.Revertable,
+		RevertBlock:  c.RevertBlock,
+	}
+	if !c.EvidenceAt.IsZero() {
+		at := c.EvidenceAt
+		out.Evidence.Date = &at
+	}
+	if !c.RevertedAt.IsZero() {
+		at := c.RevertedAt
+		out.RevertedAt = &at
+	}
+	return out
+}
+
+// changes answers the applied changes, newest first. Limit is 50 by default
+// and bounded by the use case at 200. Reading writes nothing.
+func (s *server) changes(c *gin.Context) {
 	limit := 50
 	if raw := c.Query("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -231,196 +254,64 @@ func (s *server) decisions(c *gin.Context) {
 			limit = n
 		}
 	}
-	decided, err := appskill.ListDecisions(c.Request.Context(), s.proposalStore, limit)
+	got, err := appskill.ListChanges(c.Request.Context(), s.listDeps, c.Query("workspace"), limit)
 	if err != nil {
 		transport.RespondError(c, err)
 		return
 	}
-	rows := make([]decisionRow, len(decided))
-	for i, d := range decided {
-		rows[i] = decisionRow{
-			ID: d.ID, Decision: d.Decision, Op: d.Op, Name: d.Name, Target: d.Target,
-			Level: d.Level, Reason: d.Reason, Edited: d.Edited,
-			OriginalDigest: d.OriginalDigest, AcceptedDigest: d.AcceptedDigest,
-			DecidedAt: d.DecidedAt, CreatedAt: d.CreatedAt,
-		}
+	rows := make([]changeRow, len(got))
+	for i, ch := range got {
+		rows[i] = changeRowOf(ch)
 	}
 	c.JSON(200, gin.H{"data": rows})
 }
 
-// proposalRow is one pending proposal on the wire. Open is whether the owner
-// can still accept it, by the same rule the page uses to label a row stale.
-// StaleCause says why it cannot: one sentence, empty while open.
-type proposalRow struct {
-	ID          string           `json:"id"`
-	Op          string           `json:"op"`
-	Kind        string           `json:"kind"`
-	Name        string           `json:"name"`
-	Description string           `json:"description"`
-	Target      string           `json:"target"`
-	Tool        string           `json:"tool"`
-	Reason      string           `json:"reason"`
-	Evidence    proposalEvidence `json:"evidence"`
-	CreatedAt   time.Time        `json:"createdAt"`
-	Open        bool             `json:"open"`
-	StaleCause  string           `json:"staleCause"`
+// changeRead is one change plus the files it moved between: file is the whole
+// SKILL.md it wrote, previousFile the one a patch replaced (empty for a
+// create). file is omitted when the renderer cannot produce it, and
+// unreadableCause is present only then.
+type changeRead struct {
+	changeRow
+	File            string `json:"file,omitempty"`
+	PreviousFile    string `json:"previousFile"`
+	Unreadable      bool   `json:"unreadable"`
+	UnreadableCause string `json:"unreadableCause,omitempty"`
 }
 
-// proposalEvidence is what the proposal rests on: its kind, the owner's words
-// or the call, turns, or rewrite it cites, and when that happened. Date is null
-// when the turn carried no time.
-type proposalEvidence struct {
-	Kind  string     `json:"kind"`
-	Quote string     `json:"quote"`
-	Date  *time.Time `json:"date"`
-}
-
-// proposals lists what is waiting on the owner. A proposal the owner can no
-// longer accept stays in the list with open false, so the queue has a door
-// even when accept would refuse. Reading writes nothing.
-func (s *server) proposals(c *gin.Context) {
-	pending, err := appskill.ListPending(c.Request.Context(), s.listDeps, c.Query("workspace"))
-	if err != nil {
-		transport.RespondError(c, err)
-		return
-	}
-	rows := make([]proposalRow, len(pending))
-	for i, p := range pending {
-		row := proposalRow{
-			ID: p.ID, Op: p.Op, Kind: p.Kind, Name: p.Name, Description: p.Description,
-			Target: p.Target, Tool: p.Tool, Reason: p.Reason,
-			Evidence:   proposalEvidence{Kind: p.EvidenceKind, Quote: p.Evidence},
-			CreatedAt:  p.CreatedAt,
-			Open:       p.Open,
-			StaleCause: p.StaleCause,
-		}
-		if !p.EvidenceAt.IsZero() {
-			at := p.EvidenceAt
-			row.Evidence.Date = &at
-		}
-		rows[i] = row
-	}
-	c.JSON(200, gin.H{"data": rows})
-}
-
-// proposalRead is one pending proposal plus the whole file accept would write.
-// File and digest are omitted when the renderer cannot produce the file;
-// unreadableCause is present only then. An empty file is never sent.
-type proposalRead struct {
-	ID              string           `json:"id"`
-	Op              string           `json:"op"`
-	Kind            string           `json:"kind"`
-	Name            string           `json:"name"`
-	Target          string           `json:"target"`
-	Root            string           `json:"root"`
-	Level           string           `json:"level"`
-	Description     string           `json:"description"`
-	File            string           `json:"file,omitempty"`
-	Digest          string           `json:"digest,omitempty"`
-	Evidence        proposalEvidence `json:"evidence"`
-	Reason          string           `json:"reason"`
-	Open            bool             `json:"open"`
-	StaleCause      string           `json:"staleCause"`
-	Unreadable      bool             `json:"unreadable"`
-	UnreadableCause string           `json:"unreadableCause,omitempty"`
-}
-
-// read returns the proposal the owner must read before accepting it. A missing
-// id is not_found. A pending proposal that is no longer open is 409 and the
-// detail is its stale cause. Reading writes nothing.
-func (s *server) read(c *gin.Context) {
+// readChange returns one applied change with its files. An id that is not an
+// applied change is not_found. Reading writes nothing.
+func (s *server) readChange(c *gin.Context) {
 	id, ok := transport.PathID(c)
 	if !ok {
 		return
 	}
-	got, err := appskill.Read(c.Request.Context(), s.listDeps, id, c.Query("workspace"))
+	got, err := appskill.ReadChange(c.Request.Context(), s.listDeps, id, c.Query("workspace"))
 	if err != nil {
 		transport.RespondError(c, err)
 		return
 	}
-	body := proposalRead{
-		ID: got.ID, Op: got.Op, Kind: got.Kind, Name: got.Name, Target: got.Target,
-		Root: got.Root, Level: got.Level, Description: got.Description, Reason: got.Reason,
-		Evidence:        proposalEvidence{Kind: got.EvidenceKind, Quote: got.Evidence},
-		Open:            got.Open,
-		StaleCause:      got.StaleCause,
-		Unreadable:      got.Unreadable,
-		UnreadableCause: got.UnreadableCause,
-	}
-	if !got.EvidenceAt.IsZero() {
-		at := got.EvidenceAt
-		body.Evidence.Date = &at
-	}
-	if !got.Unreadable {
-		body.File = got.File
-		body.Digest = got.Digest
-	}
-	c.JSON(200, body)
-}
-
-// edit replaces the exact file of one pending proposal. The body carries the
-// whole file and the digest the owner read; the response is the same read shape
-// as GET, with the new digest the next edit or accept must echo.
-func (s *server) edit(c *gin.Context) {
-	id, ok := transport.PathID(c)
-	if !ok {
-		return
-	}
-	var body struct {
-		Digest string `json:"digest"`
-		File   string `json:"file"`
-	}
-	if !transport.DecodeJSON(c, &body) {
-		return
-	}
-	got, err := appskill.Edit(c.Request.Context(), appskill.EditDeps{ListDeps: s.listDeps, Budget: s.decideDeps.Budget}, appskill.EditInput{
-		ID: id, Digest: body.Digest, File: body.File, Workspace: c.Query("workspace"),
+	c.JSON(200, changeRead{
+		changeRow: changeRowOf(got.SkillChange), File: got.File, PreviousFile: got.PreviousFile,
+		Unreadable: got.Unreadable, UnreadableCause: got.UnreadableCause,
 	})
-	if err != nil {
-		transport.RespondError(c, err)
-		return
-	}
-	out := proposalRead{
-		ID: got.ID, Op: got.Op, Kind: got.Kind, Name: got.Name, Target: got.Target,
-		Root: got.Root, Level: got.Level, Description: got.Description, Reason: got.Reason,
-		Evidence:        proposalEvidence{Kind: got.EvidenceKind, Quote: got.Evidence},
-		Open:            got.Open,
-		StaleCause:      got.StaleCause,
-		Unreadable:      got.Unreadable,
-		UnreadableCause: got.UnreadableCause,
-	}
-	if !got.EvidenceAt.IsZero() {
-		at := got.EvidenceAt
-		out.Evidence.Date = &at
-	}
-	if !got.Unreadable {
-		out.File = got.File
-		out.Digest = got.Digest
-	}
-	c.JSON(200, out)
 }
 
-// decide carries out one owner decision. Accept writes the skill and requires
-// the digest the read returned. Dismiss records only the decision, and it
-// needs a reason: that reason is how the owner teaches the loop. A digest on
-// a dismissal is ignored. A proposal that was already decided answers 409.
-func (s *server) decide(c *gin.Context) {
+// revert undoes one applied change. The body's reason is optional: it is the
+// owner's why, which the loop reads back as a refusal. A change that can no
+// longer be reverted answers 409 with the reason; nothing is written.
+func (s *server) revert(c *gin.Context) {
 	id, ok := transport.PathID(c)
 	if !ok {
 		return
 	}
 	var body struct {
-		Action string `json:"action"`
-		Level  string `json:"level"`
 		Reason string `json:"reason"`
-		Digest string `json:"digest"`
 	}
 	if !transport.DecodeJSON(c, &body) {
 		return
 	}
-	err := appskill.Decide(c.Request.Context(), s.decideDeps, appskill.DecideInput{
-		ID: id, Action: body.Action, Level: body.Level, Reason: body.Reason, Digest: body.Digest,
-		Workspace: c.Query("workspace"), Now: time.Now(),
+	err := appskill.Revert(c.Request.Context(), s.applyDeps, appskill.RevertInput{
+		ID: id, Reason: body.Reason, Workspace: c.Query("workspace"), Now: time.Now(),
 	})
 	if err != nil {
 		transport.RespondError(c, err)

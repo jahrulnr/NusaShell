@@ -43,7 +43,7 @@ func TestListReportsTheEffectiveLevelAndWritesNothing(t *testing.T) {
 	for _, r := range page.Rows {
 		byName[r.Name] = r
 	}
-	if r := byName["release-notes"]; r.Level != "user" || !r.Tracked || !r.Changed || r.Pending != 1 {
+	if r := byName["release-notes"]; r.Level != "user" || !r.Tracked || !r.Changed {
 		t.Errorf("an edited agent skill reads %+v, want the owner's level, tracked and changed", r)
 	}
 	if r := byName["deploy-day"]; r.Level != "agent" || !r.Tracked || r.Changed {
@@ -51,9 +51,6 @@ func TestListReportsTheEffectiveLevelAndWritesNothing(t *testing.T) {
 	}
 	if r := byName["fresh-skill"]; r.Level != "user" || r.Tracked || r.Changed {
 		t.Errorf("a learned skill with no row reads %+v, want the owner's, untracked", r)
-	}
-	if page.Pending != 2 {
-		t.Errorf("pending = %d, want every proposal the owner decides: 2, the one for fresh-idea included", page.Pending)
 	}
 	// The reading wrote nothing: the row the page found is the row it leaves.
 	if got := w.rows["nusashell/release-notes"]; got.Level() != enum.SkillLevelAgent || got.Digest() != "rd1" {
@@ -109,7 +106,7 @@ func TestCandidateNeverProposesAPatchForAHandEditedSkill(t *testing.T) {
 func TestCandidateProposesAPatchForAnUnchangedAgentSkill(t *testing.T) {
 	w, gen := candidatePatchWorld(t, "rd1", "rd1")
 	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
-	if outcome != CandidateStored {
+	if outcome != CandidateApplied {
 		t.Fatalf("outcome %s, want stored — the row still describes these bytes", outcome)
 	}
 	if len(w.proposals) != 1 {

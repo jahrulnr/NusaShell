@@ -43,7 +43,7 @@ func (f *skillFakeServer) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/skills":
-		writeJSON(200, `{"data":[{"name":"release-notes","description":"Use when writing release notes","source":"nusashell","path":"/x/SKILL.md","digest":"digest-1","level":"agent","tracked":true,"pending":1,"pendingStale":0},{"name":"coding-workflow","source":"builtin","digest":"digest-2","level":"","pending":0}],"diagnostics":[],"pending":1,"pendingStale":0}`)
+		writeJSON(200, `{"data":[{"name":"release-notes","description":"Use when writing release notes","source":"nusashell","path":"/x/SKILL.md","digest":"digest-1","level":"agent","tracked":true},{"name":"coding-workflow","source":"builtin","digest":"digest-2","level":""}],"diagnostics":[]}`)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/skills/release-notes/level":
 		if f.body["digest"] == "stale" {
 			writeJSON(409, `{"detail":"the skill file changed since you read it"}`)
@@ -52,14 +52,14 @@ func (f *skillFakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 	case r.Method == http.MethodDelete && r.URL.Path == "/api/skills/release-notes":
 		w.WriteHeader(204)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/skill-proposals":
-		writeJSON(200, `{"data":[{"id":"sprop_one","op":"create","name":"release-notes","open":true,"staleCause":""}]}`)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/skill-proposals/sprop_one":
-		writeJSON(200, `{"id":"sprop_one","op":"create","name":"release-notes","description":"Use when writing release notes","file":"---\nname: release-notes\n---\n\nbody\n","digest":"digest-1","open":true}`)
-	case r.Method == http.MethodPost && r.URL.Path == "/api/skill-proposals/sprop_one/decide":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/skill-changes":
+		writeJSON(200, `{"data":[{"id":"sprop_one","op":"create","skill":"release-notes","status":"applied","appliedAt":"2026-12-09T10:00:00Z","revertedAt":null,"revertable":true,"revertBlock":""},{"id":"sprop_two","op":"patch","skill":"deploy-day","status":"applied","appliedAt":"2026-12-09T09:00:00Z","revertedAt":null,"revertable":false,"revertBlock":"the skill changed since this change was applied"}]}`)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/skill-changes/sprop_one":
+		writeJSON(200, `{"id":"sprop_one","op":"create","skill":"release-notes","status":"applied","reason":"the owner described it","file":"---\nname: release-notes\n---\n\nbody\n","previousFile":""}`)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/skill-changes/sprop_one/revert":
 		w.WriteHeader(204)
 	default:
-		writeJSON(404, `{"detail":"no such skill proposal"}`)
+		writeJSON(404, `{"detail":"no such skill change"}`)
 	}
 }
 
@@ -78,7 +78,7 @@ func TestSkillListShowLevelAndDelete(t *testing.T) {
 		t.Fatalf("list = %d out %q err %q", code, out, errOut)
 	}
 	code, out, _ = runSkill(t, srv, "show", "release-notes")
-	if code != 0 || !strings.Contains(out, `"digest": "digest-1"`) || !strings.Contains(out, `"pending": 1`) {
+	if code != 0 || !strings.Contains(out, `"digest": "digest-1"`) || strings.Contains(out, "pending") {
 		t.Fatalf("show = %d out %q", code, out)
 	}
 	code, out, errOut = runSkill(t, srv, "show", "missing")
@@ -99,25 +99,26 @@ func TestSkillListShowLevelAndDelete(t *testing.T) {
 	}
 }
 
-func TestSkillProposalCommands(t *testing.T) {
+func TestSkillChangeCommands(t *testing.T) {
 	srv, f := newSkillFakeServer(t)
 	defer srv.Close()
 
-	code, out, _ := runSkill(t, srv, "proposal", "list")
-	if code != 0 || !strings.Contains(out, "sprop_one") || !strings.Contains(out, "create") || !strings.Contains(out, "true") {
-		t.Fatalf("proposal list = %d out %q", code, out)
+	code, out, _ := runSkill(t, srv, "change", "list", "--limit", "5")
+	if code != 0 || !strings.Contains(out, "sprop_one") || !strings.Contains(out, "applied") || !strings.Contains(out, "yes") ||
+		!strings.Contains(out, "the skill changed since this change was applied") || f.query != "limit=5" {
+		t.Fatalf("change list = %d out %q query %q", code, out, f.query)
 	}
-	code, out, _ = runSkill(t, srv, "proposal", "show", "sprop_one")
-	if code != 0 || !strings.Contains(out, "digest: digest-1") || !strings.Contains(out, "name: release-notes") || !strings.Contains(out, "body\n") {
-		t.Fatalf("proposal show = %d out %q", code, out)
+	code, out, _ = runSkill(t, srv, "change", "show", "sprop_one")
+	if code != 0 || !strings.Contains(out, "skill: release-notes") || !strings.Contains(out, "status: applied") || !strings.Contains(out, "body\n") {
+		t.Fatalf("change show = %d out %q", code, out)
 	}
-	code, out, _ = runSkill(t, srv, "proposal", "accept", "sprop_one", "--digest", "digest-1", "--level", "user")
-	if code != 0 || out != "proposal sprop_one accepted\n" || f.body["action"] != "accept" || f.body["digest"] != "digest-1" || f.body["level"] != "user" {
-		t.Fatalf("accept = %d out %q body %v", code, out, f.body)
+	code, out, _ = runSkill(t, srv, "change", "revert", "sprop_one", "--reason", "wrong steps")
+	if code != 0 || out != "change sprop_one reverted\n" || f.method != http.MethodPost || f.path != "/api/skill-changes/sprop_one/revert" || f.body["reason"] != "wrong steps" {
+		t.Fatalf("revert = %d out %q request %s %s %v", code, out, f.method, f.path, f.body)
 	}
-	code, out, _ = runSkill(t, srv, "proposal", "dismiss", "sprop_one", "--reason", "not useful")
-	if code != 0 || out != "proposal sprop_one dismissed\n" || f.body["action"] != "dismiss" || f.body["reason"] != "not useful" {
-		t.Fatalf("dismiss = %d out %q body %v", code, out, f.body)
+	code, _, errOut := runSkill(t, srv, "change", "revert", "sprop_missing")
+	if code != 1 || !strings.Contains(errOut, "no such skill change") {
+		t.Fatalf("a missing change = %d err %q, want exit 1", code, errOut)
 	}
 }
 
@@ -129,9 +130,11 @@ func TestSkillUsageAndServerFailuresKeepExitCodes(t *testing.T) {
 		{"level", "release-notes", "owner", "--digest", "d"},
 		{"level", "release-notes", "user"},
 		{"delete", "release-notes"},
-		{"proposal", "accept", "sprop_one"},
-		{"proposal", "accept", "sprop_one", "--digest", "d", "--level", "owner"},
-		{"proposal", "dismiss", "sprop_one"},
+		{"proposal", "list"},
+		{"change"},
+		{"change", "accept", "sprop_one"},
+		{"change", "revert"},
+		{"change", "show"},
 	} {
 		if code, _, _ := runSkill(t, srv, args...); code != 2 {
 			t.Fatalf("%v = %d, want usage exit 2", args, code)

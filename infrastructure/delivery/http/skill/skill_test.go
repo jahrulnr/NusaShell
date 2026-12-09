@@ -81,40 +81,6 @@ func get(t *testing.T, r *gin.Engine, path string) *httptest.ResponseRecorder {
 	return w
 }
 
-// proposalDigest is the digest GET /api/skill-proposals/{id} returns for an
-// open proposal — the value accept must send back.
-func proposalDigest(t *testing.T, r *gin.Engine, id string) string {
-	t.Helper()
-	rec := get(t, r, "/api/skill-proposals/"+id)
-	if rec.Code != 200 {
-		t.Fatalf("reading %s answered %d: %s", id, rec.Code, rec.Body)
-	}
-	var doc struct {
-		File   string `json:"file"`
-		Digest string `json:"digest"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
-		t.Fatalf("reading %s: %v — %s", id, err, rec.Body)
-	}
-	if doc.File == "" || doc.Digest == "" {
-		t.Fatalf("reading %s omitted the file: %s", id, rec.Body)
-	}
-	return doc.Digest
-}
-
-func acceptBody(t *testing.T, digest, level string) string {
-	t.Helper()
-	body := map[string]string{"action": "accept", "digest": digest}
-	if level != "" {
-		body["level"] = level
-	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(raw)
-}
-
 func post(t *testing.T, r *gin.Engine, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
@@ -191,8 +157,8 @@ func TestSkillsPageJoinsTheCatalogEndToEnd(t *testing.T) {
 		t.Fatalf("the page lists %d rows without a workspace; want the 3 other roots", len(rows))
 	}
 	releaseRow := rowByName(t, rows, "release-notes")
-	if releaseRow["level"] != "agent" || releaseRow["pending"] != float64(1) {
-		t.Errorf("the join missed the row or the proposal: %v", releaseRow)
+	if releaseRow["level"] != "agent" {
+		t.Errorf("the join missed the row: %v", releaseRow)
 	}
 	if releaseRow["digest"] != valueobject.SkillDigest(release) {
 		t.Errorf("the digest is not the whole file's: %v", releaseRow["digest"])
@@ -200,8 +166,8 @@ func TestSkillsPageJoinsTheCatalogEndToEnd(t *testing.T) {
 	if releaseRow["source"] != "nusashell" || releaseRow["path"] != filepath.Join(nusashell, "release-notes", "SKILL.md") {
 		t.Errorf("the catalog fields did not pass through: %v", releaseRow)
 	}
-	if got := rowByName(t, rows, "deploy-day"); got["level"] != "user" || got["pending"] != float64(0) {
-		t.Errorf("a learned skill with no row must read user with no pending: %v", got)
+	if got := rowByName(t, rows, "deploy-day"); got["level"] != "user" {
+		t.Errorf("a learned skill with no row must read user: %v", got)
 	}
 	if got := rowByName(t, rows, "coding-workflow"); got["level"] != "user" {
 		t.Errorf("a builtin has no level but the owner's: %v", got)
@@ -395,7 +361,7 @@ func TestRegisterNeedsEveryPort(t *testing.T) {
 	for name, d := range map[string]Deps{"decisions": noDecisions, "writer": noWriter} {
 		r := gin.New()
 		Register(r.Group("/api"), d)
-		for _, path := range []string{"/api/skills", "/api/skill-proposals"} {
+		for _, path := range []string{"/api/skills", "/api/skill-changes"} {
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 			if w.Code != 404 {
