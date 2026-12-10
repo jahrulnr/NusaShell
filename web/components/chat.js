@@ -223,12 +223,24 @@ export function HomeView() {
   const pane = controls ? r.pane || null : null;
   const setPane = (p) => { r.pane = p; emit(); };
   const browser = useBrowser(r, pane, setPane);
+  // The new thread is already a conversation: it keeps the thread view's
+  // scroller and composer row, so the first send draws the transcript in
+  // place and the address turning into #/c/<id> moves nothing.
+  const scroller = useRef();
+  const follow = useFollow(scroller, { key: r.key, enabled: controls });
   const kind = studioKind(r);
   const headings = { image: 'What should we draw?', video: 'What should we film?', speech: 'What should it say?' };
   const modes = [
     { id: '', label: 'Agent' }, { id: 'image', label: 'Image' },
     { id: 'video', label: 'Video' }, { id: 'speech', label: 'Speech' },
   ];
+  // shown: the room the home draws as a conversation. It is the fresh room
+  // once its first message is on its way, and for the one frame after the
+  // server mints the id it is the room itself — the address change has not
+  // landed yet, and the fresh room the store now holds is empty. Either way
+  // the empty state gives way to the same Transcript the thread renders, in
+  // the same container, so the swap paints one uninterrupted frame.
+  const shown = r.live || r.pendingOpen ? r : state.mintingRoom?.live ? state.mintingRoom : null;
   return html`<div class="flex h-full min-w-0">
     <div class="flex-1 min-w-0 flex flex-col h-full">
       <header class=${cx('flex items-center gap-1 h-12 px-2 sm:px-3 shrink-0', controls && 'border-b border-line', !controls && 'md:hidden')}>
@@ -237,23 +249,57 @@ export function HomeView() {
         ${controls && html`<${BrowserButton} browser=${browser} />
         <${PaneButtons} pane=${pane} setPane=${setPane} room=${r} />`}
       </header>
-    <div class="flex-1 min-h-0 overflow-y-auto">
-      <div class="min-h-full flex flex-col justify-center mx-auto w-full max-w-2xl px-3 sm:px-4 py-10">
-        ${setup ? html`<${SetupWizard} onHold=${() => setHeld(true)} onDone=${() => setHeld(false)} />`
-        : waiting ? html`<div class="flex items-center justify-center gap-2 text-muted"><${Spinner} /> Loading…</div>`
-        : html`<div>
-        ${!r.sideOf && html`<div class="flex justify-center mb-5">
-          <div role="radiogroup" aria-label="Thread type" class="inline-flex items-center rounded-full border border-line bg-raised p-0.5 shadow-sm">
-            ${modes.map((m) => html`<button key=${m.id || 'agent'} type="button" role="radio" aria-checked=${kind === m.id}
-              onClick=${() => setStudioMode(r, m.id)}
-              class=${'h-7 px-3.5 rounded-full text-[13px] transition-colors ' + (kind === m.id ? 'bg-accent text-accent-fg font-medium' : 'text-muted hover:text-fg')}>${m.label}</button>`)}
+      ${!controls && html`<div class="flex-1 min-h-0 overflow-y-auto">
+        <div class="min-h-full flex flex-col justify-center mx-auto w-full max-w-2xl px-3 sm:px-4 py-10">
+          ${setup ? html`<${SetupWizard} onHold=${() => setHeld(true)} onDone=${() => setHeld(false)} />`
+          : html`<div class="flex items-center justify-center gap-2 text-muted"><${Spinner} /> Loading…</div>`}
+        </div>
+      </div>`}
+      ${controls && html`<div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto">
+        ${shown
+          ? html`<div class="mx-auto w-full max-w-3xl px-4 sm:px-6"><div class="fade-in"><${Transcript} room=${shown} scroller=${scroller} /></div></div>`
+          : html`<div class="min-h-full flex flex-col mx-auto w-full max-w-3xl px-4 sm:px-6">
+          <div data-home-empty class="flex-1 flex flex-col justify-center py-10">
+            ${!r.sideOf && html`<div class="flex justify-center mb-5">
+              <div role="radiogroup" aria-label="Thread type" class="inline-flex items-center rounded-full border border-line bg-raised p-0.5 shadow-sm">
+                ${modes.map((m) => html`<button key=${m.id || 'agent'} type="button" role="radio" aria-checked=${kind === m.id}
+                  onClick=${() => setStudioMode(r, m.id)}
+                  class=${'h-7 px-3.5 rounded-full text-[13px] transition-colors ' + (kind === m.id ? 'bg-accent text-accent-fg font-medium' : 'text-muted hover:text-fg')}>${m.label}</button>`)}
+              </div>
+            </div>`}
+            <div class="flex items-center gap-2.5 mb-5 px-1">
+              <${Logo} size=${28} />
+              <h1 class="text-xl font-semibold tracking-tight">${r.sideOf ? 'Side chat' : headings[kind] || personaHeading(personaOf(r))}</h1>
+            </div>
+            ${!r.sideOf && !kind && html`<${PersonaChips} room=${r} />`}
+            ${recent.length > 0 && html`<div class="mt-8 px-1">
+              <div class="text-xs text-faint mb-2">Recent</div>
+              <div class="grid sm:grid-cols-2 gap-2">
+                ${recent.map((c) => {
+                  const work = rowWorkTitle(c);
+                  const status = rowStatus(c);
+                  return html`<a key=${c.id} href=${'#/c/' + encodeURIComponent(c.id)}
+                  class="flex items-center gap-2 rounded-xl border border-line px-3 py-2.5 text-[13px] hover:bg-hover min-w-0">
+                  ${watching(c) ? html`<span class="orb live" title="Working"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : html`<${Icon} name="chevronRight" size=${14} class="text-faint" />`}
+                  ${c.runtime === 'studio' && html`<${Icon} name=${c.studio === 'speech' ? 'volume' : c.studio} size=${14} class="text-accent shrink-0" />`}
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate">${c.title || 'Untitled thread'}</span>
+                    ${status && html`<span class="block truncate text-[11px] text-faint">${status}</span>`}
+                  </span>
+                </a>`;
+                })}
+              </div>
+            </div>`}
           </div>
         </div>`}
-        <div class="flex items-center gap-2.5 mb-5 px-1">
-          <${Logo} size=${28} />
-          <h1 class="text-xl font-semibold tracking-tight">${r.sideOf ? 'Side chat' : headings[kind] || personaHeading(personaOf(r))}</h1>
-        </div>
-        ${!r.sideOf && !kind && html`<${PersonaChips} room=${r} />`}
+      </div>
+      ${follow.away && html`<div class="relative h-0">
+        <button type="button" onClick=${follow.jump}
+          class="absolute bottom-3 left-1/2 -translate-x-1/2 h-8 pl-2.5 pr-3 inline-flex items-center gap-1.5 rounded-full border border-line bg-raised text-[13px] text-fg shadow-pop hover:bg-hover">
+          <${Icon} name="chevronDown" size=${15} /> ${isBusy(r) ? 'Follow latest' : 'Jump to latest'}
+        </button>
+      </div>`}
+      <div class="mx-auto w-full max-w-3xl px-2 sm:px-4">
         ${r.sideOf && html`<div class="flex items-center gap-2 mb-2 pl-3 pr-1 h-9 rounded-xl border border-line bg-panel text-[13px] text-muted min-w-0">
           <${Icon} name="sideChat" size=${15} class="text-accent" />
           <span class="shrink-0">From</span>
@@ -262,29 +308,8 @@ export function HomeView() {
           <${IconButton} icon="x" size=${14} label="Discard the side chat" class="size-7 shrink-0"
             onClick=${() => { r.sideOf = null; r.draft = ''; r.refs = []; r.quotes = []; emit(); }} />
         </div>`}
-        ${r.live || r.pendingOpen ? html`<div class="flex items-center gap-2 text-muted text-[13px] px-1 mb-3"><${Spinner} /> Starting thread…</div>` : null}
-        <${Composer} room=${r} hero />
-        ${recent.length > 0 && html`<div class="mt-8 px-1">
-          <div class="text-xs text-faint mb-2">Recent</div>
-          <div class="grid sm:grid-cols-2 gap-2">
-            ${recent.map((c) => {
-              const work = rowWorkTitle(c);
-              const status = rowStatus(c);
-              return html`<a key=${c.id} href=${'#/c/' + encodeURIComponent(c.id)}
-              class="flex items-center gap-2 rounded-xl border border-line px-3 py-2.5 text-[13px] hover:bg-hover min-w-0">
-              ${watching(c) ? html`<span class="orb live" title="Working"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : html`<${Icon} name="chevronRight" size=${14} class="text-faint" />`}
-              ${c.runtime === 'studio' && html`<${Icon} name=${c.studio === 'speech' ? 'volume' : c.studio} size=${14} class="text-accent shrink-0" />`}
-              <span class="min-w-0 flex-1">
-                <span class="block truncate">${c.title || 'Untitled thread'}</span>
-                ${status && html`<span class="block truncate text-[11px] text-faint">${status}</span>`}
-              </span>
-            </a>`;
-            })}
-          </div>
-        </div>`}
-        </div>`}
-      </div>
-    </div>
+        <${Composer} room=${shown || r} />
+      </div>`}
     </div>
     <${SidePane} room=${r} browser=${browser} pane=${pane} setPane=${setPane} />
   </div>`;

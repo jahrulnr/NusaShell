@@ -89,6 +89,12 @@ type AdmitQuery struct {
 	SenderName string
 }
 
+// GroupName is one group's current title as its channel reports it.
+type GroupName struct {
+	ChatID string
+	Name   string
+}
+
 // InboundHandler takes messages from channels. HandleInbound must return
 // quickly; the work it starts runs on its own.
 type InboundHandler interface {
@@ -101,6 +107,11 @@ type InboundHandler interface {
 	// HandleReceipt reports how far messages this app sent got: delivered
 	// or read, by the ids Channel.Send returned.
 	HandleReceipt(ctx context.Context, channel string, messageIDs []string, receipt valueobject.Receipt)
+	// HandleGroupNames reports the channel's current titles for groups it
+	// knows, whether or not any message from them is answered. The handler
+	// renames groups the owner registered and ignores the rest — it never
+	// creates or enables a record.
+	HandleGroupNames(ctx context.Context, channel string, names []GroupName)
 }
 
 // FileSender is a channel that delivers files. Files are sent one by one
@@ -121,6 +132,38 @@ type PollSender interface {
 // worth failing a turn.
 type CommandMenu interface {
 	SyncCommands(ctx context.Context, chat valueobject.ChatRef, cmds []AgentCommand)
+}
+
+// DirectoryPerson is one person a channel can name without a message.
+type DirectoryPerson struct {
+	ExternalID string // the channel's address (JID / user id)
+	Name       string // the owner's own name for them (address book / full name), "" if none
+	PushName   string // the name they gave themselves, "" if none
+	Alias      string // the same person's other address on this channel when the channel knows it (PN for a LID, LID for a PN), "" if none
+}
+
+// DirectoryGroup is one group the account is in.
+type DirectoryGroup struct {
+	ChatID       string
+	Name         string
+	Participants int
+}
+
+// ChannelDirectory is what a channel can list on its own. An error string per
+// half says that half is unavailable now (e.g. "WhatsApp is not connected");
+// the other half may still be there.
+type ChannelDirectory struct {
+	People      []DirectoryPerson
+	PeopleError string
+	Groups      []DirectoryGroup
+	GroupsError string
+}
+
+// DirectorySource is the optional capability of a channel that can list
+// people and groups. A channel that cannot enumerate them (a Telegram bot)
+// simply does not implement it, and the directory says so honestly.
+type DirectorySource interface {
+	Directory(ctx context.Context) ChannelDirectory
 }
 
 // ChannelStatus is what the owner sees about a channel.

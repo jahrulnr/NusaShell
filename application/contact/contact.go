@@ -14,6 +14,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -22,55 +23,75 @@ import (
 type App struct {
 	contacts drepo.Contact
 	access   drepo.ContactAccess
-	now      func() time.Time
-	log      *slog.Logger
-	mu       sync.Mutex
+	// directory is what the directory reads beside its own records; nil
+	// means the composition wired none.
+	directory DirectorySources
+	now       func() time.Time
+	log       *slog.Logger
+	mu        sync.Mutex
 }
 
-// New wires the use case.
+// New wires the use case. Timestamps are whole UTC seconds — what storage
+// keeps — so a view an owner echoes back is exactly the stored record, and an
+// optimistic save compares equal to itself.
 func New(contacts drepo.Contact, access drepo.ContactAccess, log *slog.Logger) *App {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &App{contacts: contacts, access: access, now: time.Now, log: log}
+	return &App{contacts: contacts, access: access,
+		now: func() time.Time { return time.Now().UTC().Truncate(time.Second) }, log: log}
 }
 
 // View is the contact projection.
 type View struct {
-	ID             string                        `json:"id"`
-	Name           string                        `json:"name"`
-	Notes          string                        `json:"notes"`
-	Brief          string                        `json:"brief"`
-	Model          valueobject.ServingModel      `json:"model"`
-	Policy         string                        `json:"policy"`
+	ID     string                   `json:"id"`
+	Name   string                   `json:"name"`
+	Notes  string                   `json:"notes"`
+	Brief  string                   `json:"brief"`
+	Model  valueobject.ServingModel `json:"model"`
+	Policy string                   `json:"policy"`
+	// Enabled is Off when false: the record keeps everything it configures
+	// and the assistant stops answering the person.
+	Enabled        bool                          `json:"enabled"`
 	AccessOverride valueobject.AccessOverride    `json:"accessOverride"`
 	Identities     []valueobject.ContactIdentity `json:"identities"`
 	CreatedAt      time.Time                     `json:"createdAt"`
 	UpdatedAt      time.Time                     `json:"updatedAt"`
 }
 
-// GroupView is a contact group projection. Guard is a pointer so a save
-// request that omits it (nil) keeps the group's toggles instead of
-// reading as "every checkpoint off"; projections always carry it.
+// GroupView is a contact group projection. Guard and Enabled are pointers so
+// a save request that omits them (nil) keeps the stored values instead of
+// reading as "every checkpoint off" or "turned off"; projections always carry
+// them.
 type GroupView struct {
-	Channel       string                        `json:"channel"`
-	ChatID        string                        `json:"chatId"`
-	Name          string                        `json:"name"`
-	Brief         string                        `json:"brief"`
-	Model         valueobject.ServingModel      `json:"model"`
-	Guard         *valueobject.GuardCheckpoints `json:"guard"`
-	Ceiling       string                        `json:"ceiling"`
-	MemberDefault string                        `json:"memberDefault"`
-	CreatedAt     time.Time                     `json:"createdAt"`
+	Channel string                        `json:"channel"`
+	ChatID  string                        `json:"chatId"`
+	Name    string                        `json:"name"`
+	Brief   string                        `json:"brief"`
+	Model   valueobject.ServingModel      `json:"model"`
+	Guard   *valueobject.GuardCheckpoints `json:"guard"`
+	Ceiling string                        `json:"ceiling"`
+	// Enabled is Off when false: the group keeps its configuration and no
+	// message from it is answered. Nil on a save keeps an existing group's
+	// state, and creates a new group on.
+	Enabled       *bool     `json:"enabled"`
+	MemberDefault string    `json:"memberDefault"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
+	// ExpectUpdatedAt refuses the save when the stored group moved since the
+	// owner opened it. Only an existing group compares it.
+	ExpectUpdatedAt *time.Time `json:"expectUpdatedAt,omitempty"`
 }
 
-// CreateInput is a new contact as the owner submits it.
+// CreateInput is a new contact as the owner submits it. Enabled nil is on: a
+// new contact is enabled unless the owner creates it Off.
 type CreateInput struct {
 	Name           string                        `json:"name"`
 	Notes          string                        `json:"notes"`
 	Brief          string                        `json:"brief"`
 	Model          valueobject.ServingModel      `json:"model"`
 	Policy         string                        `json:"policy"`
+	Enabled        *bool                         `json:"enabled"`
 	AccessOverride valueobject.AccessOverride    `json:"accessOverride"`
 	Identities     []valueobject.ContactIdentity `json:"identities"`
 }
@@ -83,8 +104,12 @@ type UpdateInput struct {
 	Brief          *string                        `json:"brief"`
 	Model          *valueobject.ServingModel      `json:"model"`
 	Policy         *string                        `json:"policy"`
+	Enabled        *bool                          `json:"enabled"`
 	AccessOverride *valueobject.AccessOverride    `json:"accessOverride"`
 	Identities     *[]valueobject.ContactIdentity `json:"identities"`
+	// ExpectUpdatedAt refuses the save when the stored contact moved since
+	// the owner opened it (409 save_conflict).
+	ExpectUpdatedAt *time.Time `json:"expectUpdatedAt"`
 }
 
 // Suggestion is a possible duplicate-contact group; it never merges by itself.
@@ -108,12 +133,12 @@ func view(c *aggregate.Contact) View {
 	if ids == nil {
 		ids = []valueobject.ContactIdentity{}
 	}
-	return View{ID: c.ID(), Name: c.Name(), Notes: c.Notes(), Brief: c.Brief(), Model: c.Model(), Policy: c.Policy().String(), AccessOverride: c.AccessOverride(), Identities: ids, CreatedAt: c.CreatedAt(), UpdatedAt: c.UpdatedAt()}
+	return View{ID: c.ID(), Name: c.Name(), Notes: c.Notes(), Brief: c.Brief(), Model: c.Model(), Policy: c.Policy().String(), Enabled: c.Enabled(), AccessOverride: c.AccessOverride(), Identities: ids, CreatedAt: c.CreatedAt(), UpdatedAt: c.UpdatedAt()}
 }
 
 func groupView(g *aggregate.ContactGroup) GroupView {
-	guard := g.Guard()
-	return GroupView{Channel: g.Channel(), ChatID: g.ChatID(), Name: g.Name(), Brief: g.Brief(), Model: g.Model(), Guard: &guard, Ceiling: string(g.Ceiling()), MemberDefault: string(g.MemberDefault()), CreatedAt: g.CreatedAt()}
+	guard, enabled := g.Guard(), g.Enabled()
+	return GroupView{Channel: g.Channel(), ChatID: g.ChatID(), Name: g.Name(), Brief: g.Brief(), Model: g.Model(), Guard: &guard, Ceiling: string(g.Ceiling()), Enabled: &enabled, MemberDefault: string(g.MemberDefault()), CreatedAt: g.CreatedAt(), UpdatedAt: g.UpdatedAt()}
 }
 
 func bad(err error) error {
@@ -193,6 +218,11 @@ func (a *App) Create(ctx context.Context, in CreateInput) (View, error) {
 	if err := c.SetModel(in.Model, a.now()); err != nil {
 		return View{}, bad(err)
 	}
+	if in.Enabled != nil && !*in.Enabled {
+		if err := c.SetEnabled(false, a.now()); err != nil {
+			return View{}, bad(err)
+		}
+	}
 	if err := a.contacts.Create(ctx, c); err != nil {
 		return View{}, err
 	}
@@ -207,6 +237,11 @@ func (a *App) Update(ctx context.Context, id string, in UpdateInput) (View, erro
 	c, err := a.contacts.Get(ctx, id)
 	if err != nil {
 		return View{}, err
+	}
+	// An edit made against a record that moved since it was opened is refused
+	// whole: nothing of it lands (ADR-0015 §2).
+	if in.ExpectUpdatedAt != nil && !in.ExpectUpdatedAt.Equal(c.UpdatedAt()) {
+		return View{}, saveConflict("contact")
 	}
 	now := a.now()
 	if in.Name != nil {
@@ -226,6 +261,11 @@ func (a *App) Update(ctx context.Context, id string, in UpdateInput) (View, erro
 	}
 	if in.Model != nil {
 		if err := c.SetModel(*in.Model, now); err != nil {
+			return View{}, bad(err)
+		}
+	}
+	if in.Enabled != nil {
+		if err := c.SetEnabled(*in.Enabled, now); err != nil {
 			return View{}, bad(err)
 		}
 	}
@@ -343,9 +383,21 @@ func (a *App) SaveGroup(ctx context.Context, in GroupView) (GroupView, error) {
 	}
 	created := a.now()
 	guard := valueobject.AllGuardCheckpoints
+	// Off is carried only when the request says so: a save that omits it
+	// keeps an existing group's state, and a new group starts on.
+	enabled := true
 	if old, err := a.access.Group(ctx, in.Channel, in.ChatID); err == nil {
+		// A save of a group that moved since the owner opened it is refused:
+		// another editor's ceiling or member rule is never silently reverted.
+		if in.ExpectUpdatedAt != nil && !in.ExpectUpdatedAt.Equal(old.UpdatedAt()) {
+			return GroupView{}, saveConflict("group")
+		}
 		created = old.CreatedAt()
 		guard = old.Guard()
+		enabled = old.Enabled()
+	}
+	if in.Enabled != nil {
+		enabled = *in.Enabled
 	}
 	if in.Guard != nil {
 		guard = *in.Guard
@@ -355,6 +407,7 @@ func (a *App) SaveGroup(ctx context.Context, in GroupView) (GroupView, error) {
 		return GroupView{}, bad(err)
 	}
 	g.SetGuard(guard)
+	g.SetEnabled(enabled, a.now())
 	if err := g.SetBrief(in.Brief); err != nil {
 		return GroupView{}, bad(err)
 	}
@@ -457,17 +510,6 @@ func (a *App) Resolve(ctx context.Context, in ResolveInput) (aggregate.Admission
 		}
 		if err == nil {
 			group = g
-			// The group's name mirrors the channel's title, learned at
-			// admission: refresh it when this message teaches a new one.
-			// A failure here never fails admission — the stored row is
-			// retried on the next message from the group.
-			if folded := strings.Join(strings.Fields(in.ChatName), " "); folded != "" && folded != group.Name() {
-				if rerr := group.Rename(folded); rerr == nil {
-					if err := a.access.RenameGroup(ctx, in.Channel, in.ChatID, group.Name()); err != nil {
-						a.log.Warn("could not refresh a group name", "channel", in.Channel, "chatId", in.ChatID, "error", err)
-					}
-				}
-			}
 		}
 	}
 	rule, err := a.access.UnknownRule(ctx, in.Channel)
@@ -495,6 +537,38 @@ func (a *App) Resolve(ctx context.Context, in ResolveInput) (aggregate.Admission
 		}
 	}
 	return adm, nil
+}
+
+// LearnGroupNames renames the channel's registered groups to the titles it
+// reports. A group the owner never added is ignored: a title is metadata,
+// never admission. One failed rename is logged and the rest still apply.
+func (a *App) LearnGroupNames(ctx context.Context, channel string, names []dservice.GroupName) error {
+	groups, err := a.access.Groups(ctx)
+	if err != nil {
+		return err
+	}
+	registered := make(map[string]*aggregate.ContactGroup, len(groups))
+	for _, g := range groups {
+		if g.Channel() == channel {
+			registered[g.ChatID()] = g
+		}
+	}
+	for _, n := range names {
+		g := registered[n.ChatID]
+		if g == nil {
+			continue
+		}
+		folded := strings.Join(strings.Fields(n.Name), " ")
+		if folded == "" || folded == g.Name() {
+			continue
+		}
+		if rerr := g.Rename(folded); rerr == nil {
+			if err := a.access.RenameGroup(ctx, channel, n.ChatID, g.Name()); err != nil {
+				a.log.Warn("could not refresh a group name", "channel", channel, "chatId", n.ChatID, "error", err)
+			}
+		}
+	}
+	return nil
 }
 
 // SpeakerBriefs answers, for each identity that names a contact with a

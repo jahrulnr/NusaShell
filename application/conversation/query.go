@@ -34,19 +34,26 @@ func (app *ConversationApp) Info(ctx context.Context, id string) (drepo.Conversa
 	info.Runtime = enum.RuntimeOfBinding(info.AgentID, info.Studio)
 	// Binding health is a fact about the stored owner intent. A running
 	// fallback turn may answer with another model, but it never makes that
-	// model the room's binding.
+	// model the room's binding. One room's links answer both the health
+	// verdict and the row's chats.
 	stored := []drepo.ConversationInfo{info}
-	if err := app.decorateBindingHealth(ctx, deps, stored); err != nil {
+	var links []aggregate.ChannelLink
+	if app.channelLinks != nil {
+		if links, err = app.channelLinks.ListByConversation(ctx, id); err != nil {
+			return info, err
+		}
+	}
+	if err := decorateBindingHealth(ctx, deps, stored, links); err != nil {
 		return info, err
 	}
-	status, fallback := stored[0].BindingStatus, stored[0].BindingFallback
+	status, fallback, chatLinks := stored[0].BindingStatus, stored[0].BindingFallback, stored[0].ChatLinks
 	if active, ok := app.activeBinding(id); ok {
 		info.Runtime = active.Kind
 		info.AgentID = active.AgentID
 		info.ProviderID = active.ProviderID
 		info.ModelID = active.ModelID
 	}
-	info.BindingStatus, info.BindingFallback = status, fallback
+	info.BindingStatus, info.BindingFallback, info.ChatLinks = status, fallback, chatLinks
 	if info.FusionID != "" {
 		side, ok, err := app.Sidekick(ctx, id)
 		if err != nil {
@@ -136,15 +143,24 @@ func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo,
 		// never orphaned.
 		return r.WatchOf != "" && roomExists[r.WatchOf]
 	})
-	if err := app.decorateBindingHealth(ctx, deps, rows); err != nil {
+	// One link read answers both the binding-health test and each row's
+	// chats — the sidebar's Channels section is never a per-room query.
+	var links []aggregate.ChannelLink
+	if app.channelLinks != nil {
+		if links, err = app.channelLinks.List(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if err := decorateBindingHealth(ctx, deps, rows, links); err != nil {
 		return nil, err
 	}
 	return rows, nil
 }
 
 // decorateBindingHealth computes every row from one provider/agent catalog
-// read and one channel-link read — never one catalog query per room.
-func (app *ConversationApp) decorateBindingHealth(ctx context.Context, deps appjob.Deps, rows []drepo.ConversationInfo) error {
+// read and the channel links the caller already read — never one catalog or
+// link query per room. It also fills each row's ChatLinks.
+func decorateBindingHealth(ctx context.Context, deps appjob.Deps, rows []drepo.ConversationInfo, links []aggregate.ChannelLink) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -153,16 +169,21 @@ func (app *ConversationApp) decorateBindingHealth(ctx context.Context, deps appj
 		return err
 	}
 	channelRooms := map[string]bool{}
-	if app.channelLinks != nil {
-		links, err := app.channelLinks.List(ctx)
-		if err != nil {
-			return err
-		}
-		for _, link := range links {
-			channelRooms[link.ConversationID()] = true
-		}
+	byRoom := map[string][]drepo.ChatLinkInfo{}
+	for _, link := range links {
+		c := link.Chat()
+		channelRooms[link.ConversationID()] = true
+		byRoom[link.ConversationID()] = append(byRoom[link.ConversationID()], drepo.ChatLinkInfo{
+			Channel: c.Channel(), ChatID: c.ChatID(), Thread: c.Thread(), Key: c.Key(),
+			Display: link.Display(), Group: link.IsGroup(), Since: link.CreatedAt(),
+		})
 	}
 	appjob.DecorateBindingHealth(rows, snap, deps.Models, channelRooms)
+	for i := range rows {
+		chatLinks := byRoom[rows[i].ID]
+		slices.SortStableFunc(chatLinks, func(a, b drepo.ChatLinkInfo) int { return a.Since.Compare(b.Since) })
+		rows[i].ChatLinks = chatLinks
+	}
 	return nil
 }
 

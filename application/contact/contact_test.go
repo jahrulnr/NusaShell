@@ -10,6 +10,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repocontact "github.com/jahrulnr/nusashell/infrastructure/repository/contact"
@@ -26,6 +27,11 @@ func setup(t *testing.T) (*App, *repocontact.Repository, context.Context) {
 	r := repocontact.New(db)
 	return New(r, r, nil), r, context.Background()
 }
+
+// groupOn and groupOff are the Enabled stamps a group save carries in tests.
+func groupOn() *bool { v := true; return &v }
+
+func groupOff() *bool { v := false; return &v }
 
 func cid(ch, ext string) valueobject.ContactIdentity {
 	x, err := valueobject.NewContactIdentity(ch, ext)
@@ -115,7 +121,7 @@ func TestOwnerDeleteAndSuggestions(t *testing.T) {
 
 func TestGroupAdmissionAndUnknownGroupRequest(t *testing.T) {
 	a, _, ctx := setup(t)
-	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Name: "G", Ceiling: "trusted", MemberDefault: "refuse"}); err != nil {
+	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Name: "G", Ceiling: "trusted", MemberDefault: "refuse", Enabled: groupOn()}); err != nil {
 		t.Fatal(err)
 	}
 	adm, err := a.Resolve(ctx, ResolveInput{Channel: "whatsapp", Group: true, ChatID: "g@g.us", Sender: []valueobject.ContactIdentity{cid("whatsapp", "x@s.whatsapp.net")}})
@@ -228,7 +234,7 @@ func TestEffectiveAccessPolicy(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Name: "G", Ceiling: "narrow", MemberDefault: "refuse"}); err != nil {
+	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Name: "G", Ceiling: "narrow", MemberDefault: "refuse", Enabled: groupOn()}); err != nil {
 		t.Fatal(err)
 	}
 	adm, err = a.Resolve(ctx, ResolveInput{Channel: "whatsapp", Group: true, ChatID: "g@g.us", Sender: []valueobject.ContactIdentity{cid("whatsapp", "me@s.whatsapp.net")}})
@@ -250,7 +256,7 @@ func TestEffectiveAccessPolicy(t *testing.T) {
 	}
 
 	// A ceiling never widens a guest into an agent runtime.
-	if _, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-100@g.us", Ceiling: "team", MemberDefault: "guest"}); err != nil {
+	if _, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-100@g.us", Ceiling: "team", MemberDefault: "guest", Enabled: groupOn()}); err != nil {
 		t.Fatal(err)
 	}
 	adm, err = a.Resolve(ctx, ResolveInput{Channel: "telegram", Group: true, ChatID: "-100@g.us", Sender: []valueobject.ContactIdentity{cid("telegram", "999")}})
@@ -276,14 +282,26 @@ func TestAccessPolicyRejectsOwnerMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Downgrading the policy while the override still claims owner memory
-	// is refused; clearing the override first is the way through.
+	// The owner keeps the owner policy (ADR-0015 §1): the downgrade is
+	// refused whichever override rides with it, and the stored record keeps
+	// its owner memory.
 	trusted := "trusted"
-	if _, err := a.Update(ctx, owner.ID, UpdateInput{Policy: &trusted}); apperror.As(err).StatusCode() != 400 {
-		t.Fatalf("downgrade keeping owner memory = %v", err)
+	for _, in := range []UpdateInput{{Policy: &trusted}, {Policy: &trusted, AccessOverride: &valueobject.AccessOverride{}}} {
+		if _, err := a.Update(ctx, owner.ID, in); apperror.As(err).StatusCode() != 400 {
+			t.Fatalf("owner downgrade = %v", err)
+		}
 	}
-	if _, err := a.Update(ctx, owner.ID, UpdateInput{Policy: &trusted, AccessOverride: &valueobject.AccessOverride{}}); err != nil {
-		t.Fatalf("downgrade with cleared override = %v", err)
+	stored, err := a.Get(ctx, owner.ID)
+	if err != nil || stored.Policy != "owner" || stored.AccessOverride.MemoryScope == nil || *stored.AccessOverride.MemoryScope != ownerScope {
+		t.Fatalf("the owner record changed: %+v %v", stored, err)
+	}
+	// A contact that is not the owner moves between policies freely.
+	other, err := a.Create(ctx, CreateInput{Name: "T2", Policy: "trusted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Update(ctx, other.ID, UpdateInput{Policy: &trusted}); err != nil {
+		t.Fatalf("downgrade of a non-owner contact = %v", err)
 	}
 }
 
@@ -298,7 +316,7 @@ func TestUnknownPolicyInputRejected(t *testing.T) {
 	if _, err := a.Update(ctx, "contact_missing", UpdateInput{Policy: &policy}); apperror.As(err).StatusCode() != 404 {
 		t.Fatalf("update missing contact = %v", err)
 	}
-	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Ceiling: "ghost-policy", MemberDefault: "refuse"}); apperror.As(err).StatusCode() != 400 {
+	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Ceiling: "ghost-policy", MemberDefault: "refuse", Enabled: groupOn()}); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("group ceiling = %v", err)
 	}
 	// blocked stays a valid contact policy but never a ceiling.
@@ -309,7 +327,7 @@ func TestUnknownPolicyInputRejected(t *testing.T) {
 	if err != nil || adm.Admit || adm.Reason != aggregate.RefuseBlocked {
 		t.Fatalf("blocked sender %+v %v", adm, err)
 	}
-	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "h@g.us", Ceiling: "blocked", MemberDefault: "refuse"}); apperror.As(err).StatusCode() != 400 {
+	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "h@g.us", Ceiling: "blocked", MemberDefault: "refuse", Enabled: groupOn()}); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("blocked ceiling = %v", err)
 	}
 }
@@ -474,7 +492,7 @@ func TestBriefNeverChangesAccessAndRoundTrips(t *testing.T) {
 	}
 
 	// Group brief and model ride the group view and its save.
-	gv, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-1", Name: "Team", Ceiling: "trusted", MemberDefault: "refuse",
+	gv, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-1", Name: "Team", Ceiling: "trusted", MemberDefault: "refuse", Enabled: groupOn(),
 		Brief: "group register", Model: valueobject.ServingModel{Provider: "or", Model: "auto"}})
 	if err != nil {
 		t.Fatal(err)
@@ -517,7 +535,7 @@ func TestGroupGuardTogglesDecideInGroup(t *testing.T) {
 	// ...but in a group with only the reply checkpoint on, that decides —
 	// while the prompt remains hers (here: none, from her policy).
 	only := valueobject.GuardCheckpoints{Reply: true}
-	gv, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-9", Name: "Team", Ceiling: "unguarded", MemberDefault: "refuse", Guard: &only})
+	gv, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-9", Name: "Team", Ceiling: "unguarded", MemberDefault: "refuse", Guard: &only, Enabled: groupOn()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,7 +550,7 @@ func TestGroupGuardTogglesDecideInGroup(t *testing.T) {
 		t.Fatalf("group guard %+v, want reply only", grp.Access.Guard.GuardCheckpoints)
 	}
 	// A save that omits guard keeps the group's toggles.
-	gv2, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-9", Name: "Team renamed", Ceiling: "unguarded", MemberDefault: "guest"})
+	gv2, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-9", Name: "Team renamed", Ceiling: "unguarded", MemberDefault: "guest", Enabled: groupOn()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,31 +580,22 @@ func (r *renameCounter) RenameGroup(ctx context.Context, channel, chatID, name s
 	return r.ContactAccess.RenameGroup(ctx, channel, chatID, name)
 }
 
-// A group's name mirrors the channel title learned at admission: a
-// differing ChatName renames through RenameGroup only (ceiling and
-// member default untouched); an empty or equal ChatName never calls it.
-// A turned-away sender's request carries the group's title.
-func TestResolveLearnsGroupName(t *testing.T) {
+// A channel's reported titles rename registered groups only: an empty
+// stored name takes the title, whitespace folds, an unchanged or empty
+// title writes nothing, and a chat the owner never added gets no record —
+// a title is metadata, never admission (ADR-0015). Resolve itself no
+// longer learns names.
+func TestLearnGroupNames(t *testing.T) {
 	_, repo, ctx := setup(t)
 	counter := &renameCounter{ContactAccess: repo}
 	a := New(repo, counter, nil)
 
-	if _, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-9", Name: "", Ceiling: "guest", MemberDefault: "guest"}); err != nil {
+	if _, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-9", Name: "", Ceiling: "guest", MemberDefault: "guest", Enabled: groupOn()}); err != nil {
 		t.Fatal(err)
 	}
-	resolve := func(chatName string) aggregate.Admission {
-		adm, err := a.Resolve(ctx, ResolveInput{Channel: "telegram", ChatID: "-9", Group: true, ChatName: chatName,
-			Sender: []valueobject.ContactIdentity{cid("telegram", "ana")}, SenderName: "Ana"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return adm
-	}
-	// The sender is a guest member under the group's default; the name
-	// is still learned.
-	adm := resolve("  Family\n Chat ")
-	if !adm.Admit || adm.Group == nil || adm.Group.Name() != "Family Chat" {
-		t.Fatalf("admission %+v group %+v", adm, adm.Group)
+	// An empty stored name takes the channel's title, whitespace folded.
+	if err := a.LearnGroupNames(ctx, "telegram", []dservice.GroupName{{ChatID: "-9", Name: "  Family\n Chat "}}); err != nil {
+		t.Fatal(err)
 	}
 	if counter.calls != 1 || counter.names[0] != "Family Chat" {
 		t.Fatalf("rename calls = %d %q", counter.calls, counter.names)
@@ -595,31 +604,51 @@ func TestResolveLearnsGroupName(t *testing.T) {
 	if err != nil || stored.Name() != "Family Chat" || stored.Ceiling() != valueobject.ContactPolicyGuest || stored.MemberDefault() != enum.UnknownSenderGuest {
 		t.Fatalf("stored group %+v %v", stored, err)
 	}
-	// Equal and empty titles do not rename again.
-	_ = resolve("Family Chat")
-	_ = resolve("")
-	_ = resolve("  Family   Chat ")
-	if counter.calls != 1 {
-		t.Fatalf("rename calls after equal/empty = %d, want 1", counter.calls)
+	// A new title renames again; an unchanged, empty, or whitespace-only
+	// one writes nothing.
+	if err := a.LearnGroupNames(ctx, "telegram", []dservice.GroupName{
+		{ChatID: "-9", Name: "Family Chat"},
+		{ChatID: "-9", Name: ""},
+		{ChatID: "-9", Name: "   "},
+		{ChatID: "-9", Name: "Family Chat 2"},
+	}); err != nil {
+		t.Fatal(err)
 	}
-	// A new title renames again.
-	_ = resolve("Family Chat 2")
 	if counter.calls != 2 || counter.names[1] != "Family Chat 2" {
-		t.Fatalf("second rename calls = %d %q", counter.calls, counter.names)
+		t.Fatalf("rename calls = %d %q", counter.calls, counter.names)
 	}
-
-	// A sender turned away in an unrecorded group: the request carries
-	// the group's title as reported.
-	adm = func() aggregate.Admission {
-		adm, err := a.Resolve(ctx, ResolveInput{Channel: "telegram", ChatID: "-404", Group: true, ChatName: "Nowhere Group",
-			Sender: []valueobject.ContactIdentity{cid("telegram", "bob")}, SenderName: "Bob"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return adm
-	}()
-	if adm.Admit {
-		t.Fatal("unrecorded group admitted")
+	// A chat the owner never registered is ignored — no record appears,
+	// and the same chatID under another channel is not this group.
+	if err := a.LearnGroupNames(ctx, "telegram", []dservice.GroupName{{ChatID: "-404", Name: "Nowhere"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.LearnGroupNames(ctx, "whatsapp", []dservice.GroupName{{ChatID: "-9", Name: "Other"}}); err != nil {
+		t.Fatal(err)
+	}
+	if counter.calls != 2 {
+		t.Fatalf("rename calls for unregistered/other-channel = %d, want 2", counter.calls)
+	}
+	if groups, err := a.Groups(ctx); err != nil || len(groups) != 1 {
+		t.Fatalf("groups = %+v %v — a reported title must not create a record", groups, err)
+	}
+	// Resolve no longer learns names: the same ChatName leaves the stored
+	// title alone, and a turned-away sender's request still carries it.
+	adm, err := a.Resolve(ctx, ResolveInput{Channel: "telegram", ChatID: "-9", Group: true, ChatName: "Admission Title",
+		Sender: []valueobject.ContactIdentity{cid("telegram", "ana")}, SenderName: "Ana"})
+	if err != nil || !adm.Admit {
+		t.Fatalf("resolve %+v %v", adm, err)
+	}
+	if counter.calls != 2 {
+		t.Fatalf("resolve renamed the group: calls = %d", counter.calls)
+	}
+	stored, _ = repo.Group(ctx, "telegram", "-9")
+	if stored.Name() != "Family Chat 2" {
+		t.Fatalf("resolve changed the stored name to %q", stored.Name())
+	}
+	adm, err = a.Resolve(ctx, ResolveInput{Channel: "telegram", ChatID: "-404", Group: true, ChatName: "Nowhere Group",
+		Sender: []valueobject.ContactIdentity{cid("telegram", "bob")}, SenderName: "Bob"})
+	if err != nil || adm.Admit {
+		t.Fatalf("unrecorded group %+v %v", adm, err)
 	}
 	reqs, err := a.Requests(ctx)
 	if err != nil {
@@ -636,5 +665,157 @@ func TestResolveLearnsGroupName(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("no request recorded: %+v", reqs)
+	}
+}
+
+// Off is silent: a direct message from a disabled contact is refused without
+// asking the owner and without a contact request, and a disabled group
+// records nothing either. Passive discovery never writes an admission record.
+func TestResolveOffRecordsNoRequest(t *testing.T) {
+	a, _, ctx := setup(t)
+	c, err := a.Create(ctx, CreateInput{Name: "Ana", Policy: "trusted", Identities: []valueobject.ContactIdentity{cid("telegram", "42")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	if _, err := a.Update(ctx, c.ID, UpdateInput{Enabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	adm, err := a.Resolve(ctx, ResolveInput{Channel: "telegram", Sender: []valueobject.ContactIdentity{cid("telegram", "42")}, SenderName: "Ana"})
+	if err != nil || adm.Admit || adm.Reason != aggregate.RefuseOff || adm.AskOwner {
+		t.Fatalf("off resolve %+v %v", adm, err)
+	}
+	if reqs, _ := a.Requests(ctx); len(reqs) != 0 {
+		t.Fatalf("an off contact recorded a request: %+v", reqs)
+	}
+	if _, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-9", Name: "Team", Ceiling: "trusted", MemberDefault: "guest", Enabled: groupOff()}); err != nil {
+		t.Fatal(err)
+	}
+	adm, err = a.Resolve(ctx, ResolveInput{Channel: "telegram", Group: true, ChatID: "-9", ChatName: "Team",
+		Sender: []valueobject.ContactIdentity{cid("telegram", "newcomer")}, SenderName: "New"})
+	if err != nil || adm.Admit || adm.Reason != aggregate.RefuseGroupOff {
+		t.Fatalf("off group resolve %+v %v", adm, err)
+	}
+	if reqs, _ := a.Requests(ctx); len(reqs) != 0 {
+		t.Fatalf("an off group recorded a request: %+v", reqs)
+	}
+	// The same message with the group on: the guest default admits, and the
+	// contact in it who is off counts as a member without a contact.
+	if _, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-9", Name: "Team", Ceiling: "trusted", MemberDefault: "guest", Enabled: groupOn()}); err != nil {
+		t.Fatal(err)
+	}
+	adm, err = a.Resolve(ctx, ResolveInput{Channel: "telegram", Group: true, ChatID: "-9", ChatName: "Team",
+		Sender: []valueobject.ContactIdentity{cid("telegram", "42")}, SenderName: "Ana"})
+	if err != nil || !adm.Admit || adm.Reason != aggregate.AdmitGuest || adm.Contact != nil {
+		t.Fatalf("off contact in a guest group %+v %v", adm, err)
+	}
+}
+
+// A stranger who writes is the only thing that records a request; nothing
+// else — an ingest, a directory read, a resolve that admitted — creates a
+// contact or a group.
+func TestPassiveTrafficCreatesNoRecords(t *testing.T) {
+	a, _, ctx := setup(t)
+	if _, err := a.Create(ctx, CreateInput{Name: "Ana", Policy: "trusted", Identities: []valueobject.ContactIdentity{cid("telegram", "ana")}}); err != nil {
+		t.Fatal(err)
+	}
+	// An admitted sender, an unknown sender refused, and a directory read of
+	// unknown people: only the refusal leaves a request behind.
+	if _, err := a.Resolve(ctx, ResolveInput{Channel: "telegram", Sender: []valueobject.ContactIdentity{cid("telegram", "ana")}}); err != nil {
+		t.Fatal(err)
+	}
+	a.UseDirectory(fakeDirectory{discoveries: []ChannelDiscovery{{Channel: "telegram", Offered: false,
+		Seen: []drepo.ChatSummary{{Channel: "telegram", Chat: "ghost", ChatName: "Ghost", LastAt: time.Unix(10, 0)}}}}})
+	if _, err := a.Directory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	contacts, _ := a.List(ctx)
+	if len(contacts) != 1 {
+		t.Fatalf("discovery created a contact: %+v", contacts)
+	}
+	groups, _ := a.Groups(ctx)
+	if len(groups) != 0 {
+		t.Fatalf("discovery created a group: %+v", groups)
+	}
+	if reqs, _ := a.Requests(ctx); len(reqs) != 0 {
+		t.Fatalf("an admitted resolve and a directory read recorded requests: %+v", reqs)
+	}
+	if _, err := a.Resolve(ctx, ResolveInput{Channel: "telegram", Sender: []valueobject.ContactIdentity{cid("telegram", "stranger")}}); err != nil {
+		t.Fatal(err)
+	}
+	if reqs, _ := a.Requests(ctx); len(reqs) != 1 {
+		t.Fatalf("the refused stranger recorded no request: %+v", reqs)
+	}
+	// Still one contact: a refusal does not create one either.
+	if contacts, _ := a.List(ctx); len(contacts) != 1 {
+		t.Fatalf("a refusal created a contact: %+v", contacts)
+	}
+}
+
+// An edit made against a record that moved since it was opened is refused
+// whole — 409 save_conflict — for a contact and for a group (ADR-0015 §2).
+func TestSaveConflict(t *testing.T) {
+	a, _, ctx := setup(t)
+	c, err := a.Create(ctx, CreateInput{Name: "Ana", Policy: "trusted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := c.UpdatedAt.Add(-time.Minute)
+	name := "Ana renamed"
+	if _, err := a.Update(ctx, c.ID, UpdateInput{Name: &name, ExpectUpdatedAt: &stale}); apperror.As(err).Code() != "save_conflict" {
+		t.Fatalf("stale contact save = %v", err)
+	}
+	if stored, _ := a.Get(ctx, c.ID); stored.Name != "Ana" {
+		t.Fatalf("a refused save landed: %q", stored.Name)
+	}
+	fresh := c.UpdatedAt
+	if _, err := a.Update(ctx, c.ID, UpdateInput{Name: &name, ExpectUpdatedAt: &fresh}); err != nil {
+		t.Fatalf("current save = %v", err)
+	}
+
+	gv, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-1", Name: "Team", Ceiling: "trusted", MemberDefault: "refuse", Enabled: groupOn()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleGroup := gv.UpdatedAt.Add(-time.Minute)
+	if _, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-1", Name: "Hijacked", Ceiling: "owner", MemberDefault: "guest",
+		Enabled: groupOn(), ExpectUpdatedAt: &staleGroup}); apperror.As(err).Code() != "save_conflict" {
+		t.Fatalf("stale group save = %v", err)
+	}
+	if groups, _ := a.Groups(ctx); len(groups) != 1 || groups[0].Name != "Team" || groups[0].Ceiling != "trusted" {
+		t.Fatalf("a refused group save landed: %+v", groups)
+	}
+	// A new group ignores the stamp: there is nothing it could have missed.
+	if _, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-2", Name: "New", Ceiling: "guest", MemberDefault: "refuse",
+		Enabled: groupOn(), ExpectUpdatedAt: &staleGroup}); err != nil {
+		t.Fatalf("new group with a stamp = %v", err)
+	}
+}
+
+// A save that omits Enabled keeps the stored state (and a new group starts
+// on): a full-record PUT from an editor that does not know the field can
+// never silently switch a group off.
+func TestGroupEnabledNilKeepsTheStoredState(t *testing.T) {
+	a, _, ctx := setup(t)
+	if _, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-1", Name: "Team", Ceiling: "trusted", MemberDefault: "refuse", Enabled: groupOff()}); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-1", Name: "Team renamed", Ceiling: "trusted", MemberDefault: "guest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept.Enabled == nil || *kept.Enabled {
+		t.Fatalf("an omitted Enabled did not keep Off: %v", kept.Enabled)
+	}
+	if stored, _ := a.Groups(ctx); len(stored) != 1 || stored[0].Enabled == nil || *stored[0].Enabled {
+		t.Fatalf("stored group %+v", stored)
+	}
+	// A new group that omits it starts answering.
+	fresh, err := a.SaveGroup(ctx, GroupView{Channel: "telegram", ChatID: "-2", Name: "New", Ceiling: "guest", MemberDefault: "refuse"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.Enabled == nil || !*fresh.Enabled {
+		t.Fatalf("a new group with an omitted Enabled = %v, want on", fresh.Enabled)
 	}
 }

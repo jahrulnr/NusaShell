@@ -411,7 +411,7 @@ function Annotations({ list }) {
 // by who sent it. origin is the provenance the line carries (lib/turn.js
 // provenance): the head, the chat line, and the quote are drawn from it, and
 // the text is always the sender's words alone, rendered literally.
-function UserMessage({ room, msg, text, refs, files, annotations, recording, pending, steer, origin = {} }) {
+function UserMessage({ room, msg, text, refs, files, annotations, recording, pending, steer, enter = false, origin = {} }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text);
   // Where this message's uploads belong, and whether it is the owner's to
@@ -474,7 +474,7 @@ function UserMessage({ room, msg, text, refs, files, annotations, recording, pen
     ${rec && html`<span class="inline-flex items-center gap-1.5 h-7 pl-2 pr-2.5 rounded-lg border border-line bg-panel text-[11px] text-muted" title=${'Browser recording ' + rec.id}>
       <${Icon} name="video" size=${12} /> Browser recording · ${rec.status || 'unknown'}
     </span>`}`;
-  return html`<div class="group flex flex-col items-end gap-1">
+  return html`<div class=${cx('group flex flex-col items-end gap-1', enter && 'msg-enter')}>
     ${(chat || steer) && html`<div data-user-meta class="flex items-center gap-1.5 text-[11px] text-faint">
       ${chat && html`<span class="inline-flex items-center gap-1" title=${chat.who ? `Sent by ${chat.who === 'You' ? 'you' : chat.who} through ${chat.channel}` : `Arrived through ${chat.channel}`}>
         <${Icon} name="message" size=${12} />${chat.label}
@@ -1065,7 +1065,7 @@ export function Transcript({ room, scroller }) {
         ${withCopy(histEnds)(it, i, false)}
       </${RecycledRow}>`;
     })}
-    ${!!(r.pendingOpen?.text || r.pendingOpen?.files?.length || r.pendingOpen?.recording) && r.pendingOpen.kind === 'send' && html`<${UserMessage} room=${r} text=${r.pendingOpen.text} refs=${r.pendingOpen.references} files=${r.pendingOpen.files} recording=${r.pendingOpen.recording} pending />`}
+    ${!!(r.pendingOpen?.text || r.pendingOpen?.files?.length || r.pendingOpen?.recording) && r.pendingOpen.kind === 'send' && html`<${UserMessage} room=${r} text=${r.pendingOpen.text} refs=${r.pendingOpen.references} files=${r.pendingOpen.files} recording=${r.pendingOpen.recording} pending enter />`}
     ${!!(r.live?.userText || r.live?.userFiles?.length || r.live?.userAnnotations?.length || r.live?.userRecording) && html`<${UserMessage} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} annotations=${r.live.userAnnotations} recording=${r.live.userRecording} pending=${!r.live.terminal} />`}
     ${liveGroups.map((it, i) => html`<${RecycledRow} key=${'live:' + it.id} scroller=${scroller} estimate=${estimateRowHeight(it)} initiallyMounted=${i >= liveGroups.length - START_ROWS}>
       ${withCopy(liveEnds)(it, i, !r.live.terminal && i === liveGroups.length - 1)}

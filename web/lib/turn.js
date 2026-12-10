@@ -338,15 +338,25 @@ export function provenance(src) {
   return out;
 }
 
-// CHANNEL_NAME is how the transcript names a linked chat's channel.
+// CHANNEL_NAME is how the app names a linked chat's channel; CHANNEL_BADGE is
+// the two-letter mark the links popover and the sidebar's Channels header use.
 const CHANNEL_NAME = { whatsapp: 'WhatsApp', telegram: 'Telegram' };
+const CHANNEL_BADGE = { whatsapp: 'WA', telegram: 'TG' };
+
+// channelName names a channel the way the owner reads it, falling back to the
+// server's own word for a channel this build does not know.
+export function channelName(channel) { return CHANNEL_NAME[channel] || channel || ''; }
+
+// channelBadge is the short mark for a channel: WA, TG, or the first two
+// letters of a channel this build does not know.
+export function channelBadge(channel) { return CHANNEL_BADGE[channel] || (channel || '').slice(0, 2).toUpperCase(); }
 
 // chatOrigin answers the line a chat message's bubble is headed by: who wrote
 // it (the owner, a group member by name, or just "via" the channel) and the
 // channel it came through — from the chat record alone.
 export function chatOrigin(chat) {
   if (!chat?.channel) return null;
-  const channel = CHANNEL_NAME[chat.channel] || chat.channel;
+  const channel = channelName(chat.channel);
   const who = chat.owner ? 'You' : (chat.sender || '');
   return { who, channel, label: who ? `${who} · ${channel}` : `via ${channel}` };
 }

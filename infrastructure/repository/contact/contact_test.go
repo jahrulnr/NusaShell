@@ -415,3 +415,91 @@ func TestRenameGroupAndRequestChatName(t *testing.T) {
 		t.Fatalf("request after rename upsert %+v", reqs)
 	}
 }
+
+// Off is a stored column, and a group's updated_at moves with its saves while
+// created_at stays put (migration 0039).
+func TestContactAndGroupOffRoundTrip(t *testing.T) {
+	r, ctx := open(t)
+	c := contact(t, "Ana", "trusted", cid("telegram", "42"))
+	_ = c.SetModel(valueobject.ServingModel{Provider: "or", Model: "auto"}, time.Unix(150, 0))
+	if err := r.Create(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetEnabled(false, time.Unix(200, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Get(ctx, c.ID())
+	if err != nil || got.Enabled() || !got.UpdatedAt().Equal(time.Unix(200, 0).UTC()) {
+		t.Fatalf("stored off contact %+v %v", got, err)
+	}
+	if got.Model() != (valueobject.ServingModel{Provider: "or", Model: "auto"}) || len(got.Identities()) != 1 {
+		t.Fatalf("off lost the contact's configuration: %+v", got)
+	}
+	if err := got.SetEnabled(true, time.Unix(300, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := r.Get(ctx, c.ID()); !again.Enabled() {
+		t.Fatal("re-enabled contact stored as off")
+	}
+
+	g, err := aggregate.NewContactGroup("whatsapp", "g@g.us", "Group", valueobject.ContactPolicyTrusted, enum.UnknownSenderGuest, time.Unix(10, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveGroup(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	if stored, _ := r.Group(ctx, "whatsapp", "g@g.us"); !stored.UpdatedAt().Equal(time.Unix(10, 0).UTC()) {
+		t.Fatalf("a new group's updated_at = %v, want created_at", stored.UpdatedAt())
+	}
+	g.SetEnabled(false, time.Unix(20, 0))
+	if err := r.SaveGroup(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := r.Group(ctx, "whatsapp", "g@g.us")
+	if err != nil || stored.Enabled() || !stored.UpdatedAt().Equal(time.Unix(20, 0).UTC()) || !stored.CreatedAt().Equal(time.Unix(10, 0).UTC()) {
+		t.Fatalf("stored off group %+v %v", stored, err)
+	}
+	if stored.MemberDefault() != enum.UnknownSenderGuest || stored.Ceiling() != valueobject.ContactPolicyTrusted {
+		t.Fatalf("off lost the group's configuration: %+v", stored)
+	}
+}
+
+// A save that collides on an identity leaves the stored contact exactly as it
+// was: the row and its identity set move in one transaction.
+func TestSaveConflictLeavesTheStoredContactUnchanged(t *testing.T) {
+	r, ctx := open(t)
+	taken := contact(t, "Taken", "guest", cid("whatsapp", "b"))
+	if err := r.Create(ctx, taken); err != nil {
+		t.Fatal(err)
+	}
+	ana := contact(t, "Ana", "trusted", cid("telegram", "42"))
+	if err := r.Create(ctx, ana); err != nil {
+		t.Fatal(err)
+	}
+	if err := ana.Rename("Ana Renamed", time.Unix(200, 0)); err != nil {
+		t.Fatal(err)
+	}
+	ana.AddIdentities(time.Unix(200, 0), cid("whatsapp", "b"))
+	if err := r.Save(ctx, ana); apperror.As(err).Code() != "identity_taken" {
+		t.Fatalf("colliding save = %v, want identity_taken", err)
+	}
+	got, err := r.Get(ctx, ana.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name() != "Ana" || len(got.Identities()) != 1 || got.Identities()[0].ExternalID != "42" {
+		t.Fatalf("a failed save leaked half its write: %+v", got)
+	}
+	// The other contact kept its own identity, and the new->old swap did not
+	// delete it either.
+	if other, _ := r.Get(ctx, taken.ID()); len(other.Identities()) != 1 || other.Identities()[0].ExternalID != "b" {
+		t.Fatalf("the identity's owner changed: %+v", other)
+	}
+}

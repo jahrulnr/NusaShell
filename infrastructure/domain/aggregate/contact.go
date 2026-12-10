@@ -11,7 +11,9 @@ import (
 )
 
 // Contact is one person the assistant may know, across their channel
-// identities.
+// identities. Enabled false is Off: the record and everything it configures
+// stay, but the assistant does not answer the person (ADR-0015 §1) — Off is
+// not Blocked, which refuses them everywhere.
 type Contact struct {
 	id, name, notes string
 	brief           string
@@ -19,29 +21,35 @@ type Contact struct {
 	policy          valueobject.PolicyID
 	override        valueobject.AccessOverride
 	identities      []valueobject.ContactIdentity
+	enabled         bool
 	createdAt       time.Time
 	updatedAt       time.Time
 }
 
-// NewContact builds a contact, minting its id when id is empty.
+// NewContact builds an enabled contact, minting its id when id is empty.
 func NewContact(id, name string, policy valueobject.PolicyID, ids []valueobject.ContactIdentity, now time.Time) (*Contact, error) {
 	vo, err := valueobject.NewID("contact", id)
 	if err != nil {
 		return nil, err
 	}
-	return hydrateContact(vo.String(), name, "", "", valueobject.ServingModel{}, policy, valueobject.AccessOverride{}, ids, now, now)
+	return hydrateContact(vo.String(), name, "", "", valueobject.ServingModel{}, policy, valueobject.AccessOverride{}, ids, true, now, now)
 }
 
-// HydrateContact validates a stored contact without minting its id.
-func HydrateContact(id, name, notes, brief string, model valueobject.ServingModel, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, createdAt, updatedAt time.Time) (*Contact, error) {
+// HydrateContact validates a stored contact without minting its id. The
+// owner is always enabled: the record that says otherwise is corrupted,
+// and the owner's permanent place does not depend on a column.
+func HydrateContact(id, name, notes, brief string, model valueobject.ServingModel, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, enabled bool, createdAt, updatedAt time.Time) (*Contact, error) {
 	if err := valueobject.ValidID(id); err != nil {
 		return nil, err
 	}
-	return hydrateContact(id, name, notes, brief, model, policy, override, ids, createdAt, updatedAt)
+	if policy == valueobject.ContactPolicyOwner {
+		enabled = true
+	}
+	return hydrateContact(id, name, notes, brief, model, policy, override, ids, enabled, createdAt, updatedAt)
 }
 
-func hydrateContact(id, name, notes, brief string, model valueobject.ServingModel, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, createdAt, updatedAt time.Time) (*Contact, error) {
-	c := &Contact{id: id, createdAt: createdAt, updatedAt: updatedAt}
+func hydrateContact(id, name, notes, brief string, model valueobject.ServingModel, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, enabled bool, createdAt, updatedAt time.Time) (*Contact, error) {
+	c := &Contact{id: id, enabled: enabled, createdAt: createdAt, updatedAt: updatedAt}
 	if err := c.Rename(name, updatedAt); err != nil {
 		return nil, err
 	}
@@ -103,6 +111,22 @@ func (c *Contact) UpdatedAt() time.Time { return c.updatedAt }
 // Owner reports whether this is the owner contact.
 func (c *Contact) Owner() bool { return c.policy == valueobject.ContactPolicyOwner }
 
+// Enabled reports whether the assistant answers this person. False is Off:
+// a direct message is refused and, in a group, the person counts as a
+// member without a contact.
+func (c *Contact) Enabled() bool { return c.enabled }
+
+// SetEnabled switches the contact on or off. Off keeps the record — policy,
+// override, brief, model, identities, guard — so re-enabling costs nothing.
+// The owner can never be turned off: their place is not a decision.
+func (c *Contact) SetEnabled(on bool, now time.Time) error {
+	if !on && c.Owner() {
+		return errors.New("the owner contact cannot be turned off")
+	}
+	c.enabled, c.updatedAt = on, now
+	return nil
+}
+
 // Rename sets the display name.
 func (c *Contact) Rename(name string, now time.Time) error {
 	name = strings.TrimSpace(name)
@@ -150,10 +174,15 @@ func (c *Contact) SetModel(m valueobject.ServingModel, now time.Time) error {
 
 // SetAccess changes the policy and the per-field override. The override is
 // checked against the new policy — for example the owner memory scope
-// survives only on the owner policy.
+// survives only on the owner policy. The owner keeps the owner policy: a
+// contact that may be demoted is not the owner, and Blocked is a decision
+// about someone else.
 func (c *Contact) SetAccess(p valueobject.PolicyID, override valueobject.AccessOverride, now time.Time) error {
 	if _, ok := valueobject.ParseContactPolicy(p.String()); !ok {
 		return errors.New("unknown contact policy")
+	}
+	if c.Owner() && p != valueobject.ContactPolicyOwner {
+		return errors.New("the owner contact keeps the owner policy")
 	}
 	if err := override.Apply(valueobject.AccessRules{}).Validate(p); err != nil {
 		return err

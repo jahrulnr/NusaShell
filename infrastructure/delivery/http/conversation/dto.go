@@ -142,6 +142,35 @@ type conversationDTO struct {
 	Retry        string `json:"retry,omitempty"`
 	RetryAt      *int64 `json:"retryAt,omitempty"`
 	AgentMessage string `json:"agentMessage,omitempty"`
+	// Links are the chats linked to this room, oldest first — the sidebar's
+	// Channels section reads them from the row, so a row replaced from a
+	// single-room answer keeps its chats. Absent on a room no chat answers.
+	Links []linkDTO `json:"links,omitempty"`
+}
+
+// linkDTO is one chat linked to a room, in the shape the channel link routes
+// serve: the channel, the chat's id there, its optional thread, the stable
+// key, the display name, whether it is a group, and when it was linked.
+type linkDTO struct {
+	Channel string    `json:"channel"`
+	ChatID  string    `json:"chatId"`
+	Thread  string    `json:"thread,omitempty"`
+	Key     string    `json:"key"`
+	Display string    `json:"display"`
+	Group   bool      `json:"group"`
+	Since   time.Time `json:"since"`
+}
+
+func toLinks(links []drepo.ChatLinkInfo) []linkDTO {
+	if len(links) == 0 {
+		return nil
+	}
+	out := make([]linkDTO, 0, len(links))
+	for _, l := range links {
+		out = append(out, linkDTO{Channel: l.Channel, ChatID: l.ChatID, Thread: l.Thread, Key: l.Key,
+			Display: l.Display, Group: l.Group, Since: l.Since})
+	}
+	return out
 }
 
 // agentOptionsDTO is an agent room's session options as the agent answered: the
@@ -322,6 +351,7 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		// Unknown until applyLifecycle reads the live turn and the terminal.
 		// A forgotten call stays unknown, which is never a claim of idle.
 		Lifecycle: appconversation.LifecycleUnknown,
+		Links:     toLinks(i.ChatLinks),
 	}
 }
 

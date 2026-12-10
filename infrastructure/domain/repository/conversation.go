@@ -96,6 +96,23 @@ type ConversationInfo struct {
 	Interruption *valueobject.TurnInterruption
 	// AutoContinue is the room's resume pick; inherit when unset.
 	AutoContinue enum.AutoContinue
+	// ChatLinks are the chats linked to the room, decorated by the
+	// application from one link read; storage never holds them. A room with
+	// none is a room no chat answers.
+	ChatLinks []ChatLinkInfo
+}
+
+// ChatLinkInfo is one chat linked to a room, as a room projection carries
+// it: the channel and its chat id, the optional thread inside it, the stable
+// key, the display name, whether it is a group, and when the link was made.
+type ChatLinkInfo struct {
+	Channel string
+	ChatID  string
+	Thread  string
+	Key     string
+	Display string
+	Group   bool
+	Since   time.Time
 }
 
 // Kind is the room's runtime. A projection that already carries one wins,

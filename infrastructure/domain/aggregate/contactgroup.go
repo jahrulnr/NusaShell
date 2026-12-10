@@ -11,7 +11,9 @@ import (
 )
 
 // ContactGroup is a group the assistant may answer in: a policy ceiling and
-// the admission of members who are not contacts.
+// the admission of members who are not contacts. Enabled false is Off: the
+// record keeps its ceiling, member default, brief, model, and guard, and no
+// message from the group is answered.
 type ContactGroup struct {
 	channel, chatID, name string
 	brief                 string
@@ -19,7 +21,9 @@ type ContactGroup struct {
 	guard                 valueobject.GuardCheckpoints
 	ceiling               valueobject.PolicyID
 	memberDefault         enum.UnknownSenderRule
+	enabled               bool
 	createdAt             time.Time
+	updatedAt             time.Time
 }
 
 // NewContactGroup validates a group admission record.
@@ -28,7 +32,7 @@ func NewContactGroup(channel, chatID, name string, ceiling valueobject.PolicyID,
 	if channel == "" || strings.ContainsAny(channel, " \t\r\n") || chatID == "" || strings.ContainsAny(chatID, " \t\r\n") {
 		return nil, errors.New("contact group channel and chat id are required and must not contain whitespace")
 	}
-	g := &ContactGroup{channel: channel, chatID: chatID, guard: valueobject.AllGuardCheckpoints, createdAt: now}
+	g := &ContactGroup{channel: channel, chatID: chatID, guard: valueobject.AllGuardCheckpoints, enabled: true, createdAt: now, updatedAt: now}
 	if err := g.Rename(name); err != nil {
 		return nil, err
 	}
@@ -38,6 +42,24 @@ func NewContactGroup(channel, chatID, name string, ceiling valueobject.PolicyID,
 	if err := g.SetMemberDefault(memberDefault); err != nil {
 		return nil, err
 	}
+	return g, nil
+}
+
+// HydrateContactGroup restores a stored group, its enable flag and its
+// timestamps included, so the repository reads exactly what it wrote.
+func HydrateContactGroup(channel, chatID, name, brief string, model valueobject.ServingModel, guard valueobject.GuardCheckpoints, ceiling valueobject.PolicyID, memberDefault enum.UnknownSenderRule, enabled bool, createdAt, updatedAt time.Time) (*ContactGroup, error) {
+	g, err := NewContactGroup(channel, chatID, name, ceiling, memberDefault, createdAt)
+	if err != nil {
+		return nil, err
+	}
+	if err := g.SetBrief(brief); err != nil {
+		return nil, err
+	}
+	if err := g.SetModel(model); err != nil {
+		return nil, err
+	}
+	g.guard = guard
+	g.enabled, g.updatedAt = enabled, updatedAt
 	return g, nil
 }
 
@@ -70,6 +92,19 @@ func (g *ContactGroup) MemberDefault() enum.UnknownSenderRule { return g.memberD
 
 // CreatedAt is when the record was created.
 func (g *ContactGroup) CreatedAt() time.Time { return g.createdAt }
+
+// UpdatedAt is when it last changed.
+func (g *ContactGroup) UpdatedAt() time.Time { return g.updatedAt }
+
+// Enabled reports whether the assistant answers in this group. False is
+// Off: every message from it is refused, the owner's included.
+func (g *ContactGroup) Enabled() bool { return g.enabled }
+
+// SetEnabled switches the group on or off, keeping everything it
+// configures so re-enabling costs nothing.
+func (g *ContactGroup) SetEnabled(on bool, now time.Time) {
+	g.enabled, g.updatedAt = on, now
+}
 
 // Rename sets the display name: folded to one line and capped at 100
 // runes, because the name reaches the guard prompt as the audience.

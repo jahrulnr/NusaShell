@@ -1,10 +1,16 @@
-// Sidebar: projects first (pinned projects lead — server order), each folds
-// open onto its threads (pinned threads first, then newest), then loose
-// threads grouped by recency with the same pin-before-recency rule.
-// Search filters both by name.
+// Sidebar: the rooms a chat answers (Channels), then projects (pinned
+// projects lead — server order), each folds open onto its threads (pinned
+// threads first, then newest), then loose threads grouped by recency with the
+// same pin-before-recency rule. Search filters every list by name, and a
+// channel row also by the chat that answers it.
+//
+// Channels is a smart index, not a folder: one row per room however many chats
+// answer it, drawn by the same ThreadRow as everywhere else, and a linked room
+// that belongs to a project is also still in that project.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, setPref } from '../lib/store.js';
-import { loadConversations, loadProjects, loadProjectThreads, PROJECT_THREADS, newThreadIn, annotateRoom, removeRoomById, watching, rowWorkTitle, rowStatus, isBossRoom } from '../lib/chat.js';
+import { loadConversations, loadProjects, loadProjectThreads, loadChannelRooms, PROJECT_THREADS, newThreadIn, annotateRoom, removeRoomById, watching, rowWorkTitle, rowStatus, isBossRoom } from '../lib/chat.js';
+import { channelName, channelBadge } from '../lib/turn.js';
 import { api, errorText } from '../lib/api.js';
 import { toast } from '../lib/store.js';
 import { Icon, Logo } from './icons.js';
@@ -55,6 +61,41 @@ export function mergeProjectThreads(lists) {
   return [...byId.values()].sort(byPinThenRecent);
 }
 
+// mergeChannelRooms is the Channels index: every room a chat answers, merged
+// by id across the sources the tab holds (the Channels read, the main list,
+// the project lists) with later sources winning — the same rule
+// mergeProjectThreads keeps. Only a row that carries its chats counts, so a
+// staler copy of a room without them can never take the row away. One room
+// answered by two chats is one row.
+export function mergeChannelRooms(lists) {
+  const byId = new Map();
+  for (const list of lists || []) {
+    for (const x of list || []) if (x?.id && x.links?.length) byId.set(x.id, x);
+  }
+  return [...byId.values()].sort(byPinThenRecent);
+}
+
+// chatSummary is a channel row's second line: the first chat that answers the
+// room — its channel, its display name, whether it is a group, its topic —
+// and how many more chats reach the room.
+export function chatSummary(links) {
+  const [first, ...rest] = links || [];
+  if (!first) return '';
+  const parts = [channelName(first.channel), first.display || first.chatId];
+  if (first.group) parts.push('group');
+  if (first.thread) parts.push('topic ' + first.thread);
+  if (rest.length) parts.push(`+${rest.length} more`);
+  return parts.join(' · ');
+}
+
+// chatTitles is a channel row's tooltip: every chat that answers the room, one
+// per line — "WhatsApp — Bandung Mendadak (group)".
+export function chatTitles(links) {
+  return (links || [])
+    .map((l) => `${channelName(l.channel)} — ${l.display || l.chatId}${l.group ? ' (group)' : ''}${l.thread ? ' · topic ' + l.thread : ''}`)
+    .join('\n');
+}
+
 // compact is the desktop rail: the lists fold away and the fixed actions show as
 // icons. onToggleCompact is passed on the desktop only, and its presence marks one.
 export function Sidebar({ compact = false, onToggleCompact } = {}) {
@@ -78,8 +119,22 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
   const projects = s.projects.items;
   const known = new Set(projects.map((p) => p.id));
   const inProject = (x) => x.projectId && known.has(x.projectId);
-  // NusaBoss has its own fixed entry above the lists, never a row in them.
-  const loose = c.items.filter((x) => !isBossRoom(x) && !inProject(x) && match(x.title || 'Untitled thread'));
+  // Channels: every room a chat answers, from the set the server answers whole
+  // plus the rows the lists already carry — so a linked room shows at once,
+  // before the Channels read lands. A row the owner searches for also matches
+  // the chat that answers it.
+  const channelRows = mergeChannelRooms([s.channelRooms.items, c.items, Object.values(s.projectThreads).flat()])
+    .filter((x) => !isBossRoom(x));
+  const matchChannel = (x) => !needle
+    || (x.title || 'Untitled thread').toLowerCase().includes(needle)
+    || (x.links || []).some((l) => (l.display || '').toLowerCase().includes(needle));
+  const channelHits = channelRows.filter(matchChannel);
+  // A search opens the section: its hits are the only rows worth seeing then.
+  const channelsOpen = needle ? true : s.prefs.channelsOpen === true;
+  // NusaBoss has its own fixed entry above the lists, never a row in them. A
+  // linked room is the Channels section's: loose Threads does not repeat it,
+  // while a project keeps the linked rooms assigned to it.
+  const loose = c.items.filter((x) => !isBossRoom(x) && !inProject(x) && !x.links?.length && match(x.title || 'Untitled thread'));
   const collapsed = new Set(s.prefs.collapsedProjects || []);
   const toggle = (id) => {
     const next = new Set(collapsed);
@@ -145,7 +200,9 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
     }
   });
 
-  const thread = (x, nested) => html`<${ThreadRow} key=${x.id} thread=${x} active=${x.id === activeId} compact=${nested}
+  // chats is the room's linked chats, passed only from the Channels section:
+  // the same row everywhere, with one extra line where a chat answers it.
+  const thread = (x, nested, chats) => html`<${ThreadRow} key=${x.id} thread=${x} active=${x.id === activeId} compact=${nested} chats=${chats}
     projects=${projects} onDelete=${() => setConfirm(x)} />`;
 
   // From the rail, search expands the sidebar and keeps any query it had; expanded,
@@ -188,6 +245,17 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
     </div>`}
 
     <div id=${desktop ? 'thread-list' : undefined} class=${cx('flex-1 min-h-0 overflow-y-auto px-2 pb-2', compact && 'hidden')}>
+      ${(channelHits.length > 0 || (s.channelRooms.status === 'error' && !channelRows.length)) && html`<div class="pt-4 pb-1">
+        ${channelHits.length > 0 ? html`<${ChannelsRow} open=${channelsOpen} rows=${channelHits} onToggle=${() => setPref('channelsOpen', !channelsOpen)} />
+          ${channelsOpen && html`<ul id="channel-rooms" class="ml-3 pl-2 border-l border-line flex flex-col gap-px my-0.5">
+            ${channelHits.map((x) => html`<li key=${x.id}>${thread(x, true, x.links)}</li>`)}
+          </ul>`}`
+          : html`<div class="flex items-center gap-2 h-8 px-2.5 text-[13px] text-faint">
+              <span>Channels unavailable</span>
+              <button type="button" onClick=${() => loadChannelRooms()} class="text-accent hover:underline focus-visible:ring-1 ring-accent rounded">Retry</button>
+            </div>`}
+      </div>`}
+
       <div class="flex items-center justify-between pl-2 pr-1 pt-5 pb-1 text-xs text-faint">
         <span>Projects</span>
         <${IconButton} icon="plus" size=${14} label="New project" class="size-6" onClick=${() => editProject({ isNew: true })} />
@@ -226,7 +294,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
       </div>`}
       ${c.status === 'error' && html`<${ErrorBlock} class="mx-1" title="Threads unavailable" message=${c.error} onRetry=${() => loadConversations()} />`}
       ${c.status === 'ready' && !c.items.length && html`<p class="px-2.5 py-2 text-[13px] text-faint">No threads yet. Start one from New thread.</p>`}
-      ${c.status === 'ready' && needle && !loose.length && !shownProjects.length && html`<p class="px-2.5 py-2 text-[13px] text-faint">Nothing loaded matches “${q}”.</p>`}
+      ${c.status === 'ready' && needle && !loose.length && !shownProjects.length && !channelHits.length && html`<p class="px-2.5 py-2 text-[13px] text-faint">Nothing loaded matches “${q}”.</p>`}
       ${groups([...loose].sort(byPinThenRecent)).map(([label, list]) => html`<div key=${label}>
         <div class="px-2.5 pt-2 pb-0.5 text-[11px] text-faint">${label}</div>
         <ul class="flex flex-col gap-px">${list.map((x) => html`<li key=${x.id}>${thread(x, false)}</li>`)}</ul>
@@ -262,6 +330,28 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
       <p class="text-muted">“${confirm?.title || 'Untitled thread'}” and its history are removed permanently.</p>
     </${Dialog}>
   </nav>`;
+}
+
+// ChannelsRow is the Channels section's header: the same metrics as a project
+// row, plus what the section holds that a folder cannot show — which channels
+// answer these rooms, whether one is working, and how many rows there are. It
+// is a button, never a drop target: a thread does not belong to "a chat".
+function ChannelsRow({ open, rows, onToggle }) {
+  // Every channel any row is answered on, WhatsApp first as the links popover
+  // orders its rows, so the header says what the section holds at a glance.
+  const channels = [...new Set(rows.flatMap((x) => (x.links || []).map((l) => l.channel)).filter(Boolean))]
+    .sort((a, b) => (a === 'whatsapp' ? -1 : b === 'whatsapp' ? 1 : a.localeCompare(b)));
+  const live = rows.some(watching);
+  return html`<button type="button" onClick=${onToggle} aria-expanded=${open} aria-controls="channel-rooms"
+    class="w-full flex items-center gap-1.5 h-8 rounded-lg hover:bg-hover pl-1.5 pr-1 text-[13px] text-left focus-visible:ring-1 ring-accent">
+    <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${13} class="text-faint" />
+    <${Icon} name="message" size=${14} class="text-muted" />
+    <span class="flex-1 truncate">Channels</span>
+    ${live && html`<span class="orb live" title="Working"></span>`}
+    ${channels.map((c) => html`<span key=${c} title=${channelName(c)}
+      class="text-[10px] leading-4 px-1 rounded border border-line text-faint">${channelBadge(c)}</span>`)}
+    <span class="text-[11px] text-faint tabular-nums">${rows.length}</span>
+  </button>`;
 }
 
 function ProjectRow({ project: p, open, count, onToggle, target, dropOver }) {
@@ -333,7 +423,9 @@ function BossEntry({ row, boss, active, compact }) {
   </a>`;
 }
 
-function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
+// chats is optional: the linked chats of a room the Channels section lists.
+// Every other list passes none, and the row reads exactly as it always has.
+function ThreadRow({ thread: x, active, compact, projects, onDelete, chats }) {
   const s = useStore();
   const [menu, setMenu] = useState(false);
   const press = usePopoverTrigger(menu, setMenu);
@@ -344,6 +436,9 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
   const saving = !!s.writing[x.id];
   const work = rowWorkTitle(x);
   const status = rowStatus(x);
+  // A channel row says what answers it when the room itself says nothing:
+  // the turn's status wins, because it is happening now.
+  const chatLine = !status && chats?.length ? chatSummary(chats) : '';
   // A failed last turn marks the row until the next turn runs — the server's
   // lifecycle is the fact, so the dot and the bad-toned status stay while the
   // record says failed and clear when a turn starts, not when the room opens.
@@ -355,13 +450,16 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete }) {
   return html`<div class=${cx('group relative flex items-center rounded-lg', active ? 'bg-hover' : 'hover:bg-hover', deleting && 'opacity-50 pointer-events-none')}
     aria-busy=${deleting || saving || undefined}>
     <a href=${'#/c/' + encodeURIComponent(x.id)} aria-current=${active ? 'page' : undefined} data-thread-row=${x.id}
+      title=${chats?.length ? chatTitles(chats) : undefined}
       draggable=${true} onDragStart=${(e) => setDrag(e, { kind: 'conversation', id: x.id, name: x.label || '', detail: x.title || '' })}
-      class=${cx('flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 text-[13px]', status ? 'min-h-8 py-1' : compact ? 'h-7' : 'h-8', active ? 'text-fg' : 'text-muted hover:text-fg')}>
+      class=${cx('flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 text-[13px]', status || chatLine ? 'min-h-8 py-1' : compact ? 'h-7' : 'h-8', active ? 'text-fg' : 'text-muted hover:text-fg')}>
       ${watching(x) ? html`<span class="orb live" title="Working"></span>` : failed ? html`<span class="size-2 shrink-0 rounded-full bg-bad" title="Last turn failed"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : compact ? null : html`<span class="size-2 shrink-0"></span>`}
       <span aria-hidden="true" class="flex size-5 shrink-0 items-center justify-center rounded-md bg-raised text-[12px] leading-none text-muted">${roomAvatar(x)}</span>
       <span class="min-w-0 flex-1 flex flex-col">
         <span class="truncate">${x.title || 'Untitled thread'}</span>
-        ${status && html`<span class=${cx('truncate text-[11px]', failed ? 'text-bad' : 'text-faint')}>${status}</span>`}
+        ${status
+          ? html`<span class=${cx('truncate text-[11px]', failed ? 'text-bad' : 'text-faint')}>${status}</span>`
+          : chatLine ? html`<span class="truncate text-[11px] text-faint">${chatLine}</span>` : null}
       </span>
       ${bindFact && html`<span data-binding-badge role="img" aria-label=${bindFact} title=${bindFact}
         class="size-1.5 shrink-0 rounded-full bg-warn"></span>`}

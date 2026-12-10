@@ -1,9 +1,11 @@
-// Settings → Contacts: who may talk to the assistant on WhatsApp and
-// Telegram (ADR-0015). A contact is one person with their addresses on each
-// channel and a policy; a group is a chat the assistant may answer in; a
-// stranger's direct chat follows each channel's rule. Senders turned away
-// wait here until they are added or dismissed.
-import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
+// Settings → Contacts is one directory of everybody the assistant can meet on
+// WhatsApp and Telegram (ADR-0015 §1). The list is for scanning; every
+// decision lives on an entry's own page. Visibility is not permission: the
+// page renders the server's directory pages (`GET /api/contacts/directory`)
+// as they are, and only the effect sentence for a draft is composed here — the one
+// place client text may be computed, because it describes what is not saved
+// yet.
+import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { askConfirm, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
@@ -22,51 +24,472 @@ const RULES = [
   { value: 'ask', text: 'Refuse and tell me' },
   { value: 'guest', text: 'Answer as a guest' },
 ];
+const RULE_LABEL = { refuse: 'Refuse', ask: 'Refuse and tell me', guest: 'Answer as a guest' };
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 const areaCls = 'rounded-lg bg-raised border border-line px-2.5 py-2 text-[13px] outline-none focus:border-accent w-full';
 
 // waIdentity turns what the owner typed for WhatsApp into a JID: a phone
 // number with its country code becomes its number JID; a JID stays.
-function waIdentity(raw) {
+export function waIdentity(raw) {
   const v = raw.trim();
   if (v.includes('@')) return v.toLowerCase();
   const digits = v.replace(/[^0-9]/g, '');
   return digits ? `${digits}@s.whatsapp.net` : '';
 }
 
-const identityText = (i) => (i.channel === 'whatsapp' && i.externalId.endsWith('@s.whatsapp.net')
+export const identityText = (i) => (i.channel === 'whatsapp' && i.externalId.endsWith('@s.whatsapp.net')
   ? '+' + i.externalId.slice(0, -'@s.whatsapp.net'.length)
   : i.externalId);
 
+// ── status and names ────────────────────────────────────────────────────
+
+// TONES are the one place a status word's color is decided: the decision is
+// the accent for the owner, green for an allowed person, amber for a guest,
+// red for blocked, and grey for Off — never a health tone.
+const TONES = {
+  accent: { chip: 'border-accent text-accent', dot: 'bg-accent' },
+  ok: { chip: 'border-ok text-ok', dot: 'bg-ok' },
+  warn: { chip: 'border-warn text-warn', dot: 'bg-warn' },
+  bad: { chip: 'border-bad text-bad', dot: 'bg-bad' },
+  faint: { chip: 'border-line text-faint', dot: 'bg-faint' },
+  muted: { chip: 'border-line text-muted', dot: 'bg-muted' },
+};
+
+const POLICY_STATUS = {
+  owner: { label: 'Owner', tone: 'accent', reason: 'This is you — always on.' },
+  trusted: { label: 'Trusted', tone: 'ok', reason: 'A contact with the Trusted policy.' },
+  guest: { label: 'Guest', tone: 'warn', reason: 'A contact with the Guest policy.' },
+  blocked: { label: 'Blocked', tone: 'bad', reason: 'Blocked. Never answered — not in direct messages, not in any group.' },
+  off: { label: 'Off', tone: 'faint', reason: 'Turned off; the record keeps its settings for when you turn it back on.' },
+};
+
+const GROUP_STATUS = {
+  contacts_only: { label: 'Contacts only', tone: 'ok', reason: 'Only members who are your contacts are answered; unknown members follow the rule below.' },
+  guests_allowed: { label: 'Guests allowed', tone: 'warn', reason: 'Unknown members are answered as guests, inside this group’s ceiling.' },
+  off: { label: 'Off', tone: 'faint', reason: 'Nobody in this group is answered; its settings are kept.' },
+  not_added: { label: 'Off', tone: 'faint', reason: 'No record — nobody in this group is answered.' },
+};
+
+// fallbackName never shows a raw address: an unnamed entry is named by its
+// channel and kind, never by the id.
+export function fallbackName(entry) {
+  const ch = primaryChannel(entry) ? channelName(primaryChannel(entry)) + ' ' : '';
+  return entry?.kind === 'group' ? `Unnamed ${ch}group` : `Unnamed ${ch}contact`;
+}
+
+// primaryChannel is the channel an entry belongs to: its first identity's,
+// else the first channel any source named.
+export const primaryChannel = (entry) => entry?.identities?.[0]?.channel || entry?.channels?.[0] || '';
+
+export const entryName = (entry) => entry?.name || fallbackName(entry);
+
+// statusOf is the permission decision for an entry, with a draft's choices
+// standing in when one exists. It is deliberately not derived from `health`.
+export function statusOf(entry, draft, policies = []) {
+  if (entry.kind === 'group') {
+    const first = GROUP_STATUS[entry.status] || GROUP_STATUS.off;
+    if (!draft) return { key: entry.status, ...first };
+    if (draft.enabled === false) return { key: 'off', ...GROUP_STATUS.off };
+    if (draft.recorded === false) return { key: 'not_added', ...GROUP_STATUS.not_added };
+    if (draft.memberDefault === 'guest') return { key: 'guests_allowed', ...GROUP_STATUS.guests_allowed };
+    return { key: 'contacts_only', ...GROUP_STATUS.contacts_only };
+  }
+  if (entry.recorded && (draft?.policy ?? entry.policy) === 'owner') {
+    return { key: 'owner', ...POLICY_STATUS.owner };
+  }
+  if (!entry.recorded && !draft) {
+    // What happens if this person writes now: their channel's stranger rule.
+    if (entry.status === 'guest') return { key: 'guest', ...POLICY_STATUS.guest, reason: `Not a contact — ${channelName(primaryChannel(entry))}’s stranger rule answers their direct messages as a Guest.` };
+    return { key: 'off', ...POLICY_STATUS.off, reason: `Not a contact — ${channelName(primaryChannel(entry))}’s stranger rule doesn’t answer their direct messages.` };
+  }
+  const policy = draft?.policy ?? entry.policy;
+  const enabled = draft ? draft.enabled !== false : entry.enabled !== false;
+  if (policy === 'blocked') return { key: 'blocked', ...POLICY_STATUS.blocked };
+  if (!enabled) return { key: 'off', ...POLICY_STATUS.off };
+  if (POLICY_STATUS[policy]) return { key: policy, ...POLICY_STATUS[policy] };
+  return { key: 'custom', label: policyName(policies, policy), tone: 'muted', reason: `A contact with the ${policyName(policies, policy)} policy.` };
+}
+
+// HEALTH is the metadata badge vocabulary; each one explains itself on the
+// detail page, and none of them is ever drawn like a status.
+const HEALTH = {
+  unnamed: { label: 'No name', why: 'No name is known for this address yet; it appears when the channel or you give one.' },
+  lid_only: { label: 'LID only', why: 'WhatsApp only gave a private LID address; no phone number or name is known.' },
+  duplicate: { label: 'Possible duplicate', why: 'Looks like the same person or group as another entry.' },
+  not_joined: { label: 'Not joined', why: 'This group is no longer among the account’s joined groups.' },
+  stale: { label: 'May be outdated', why: 'The channel isn’t reachable now, so this may be out of date.' },
+  model_missing: { label: 'Model missing', why: 'The model chosen here is no longer offered; the Chat channels model answers instead.' },
+};
+export function healthChips(entry) {
+  return (entry?.health || []).filter((h) => HEALTH[h]).map((h) => ({ key: h, ...HEALTH[h] }));
+}
+
+// effectSentence is the security effect of the DRAFT, in the owner's words —
+// the one sentence a decision page opens with. Marked nouns carry ** so the
+// renderer can emphasise them without a Markdown pass.
+export function effectSentence(kind, entry, draft, coverage = []) {
+  if (kind === 'group' || entry?.kind === 'group') {
+    if (!draft || draft.recorded === false) {
+      return 'Not added. Nobody in this group is answered. Adding it never lets anyone in by itself — each member still needs rights of their own or the group’s guest setting.';
+    }
+    if (draft.enabled === false) return 'Turned off. Nobody in this group is answered. Its settings are kept for when you turn it back on.';
+    const ceiling = policyShort(draft.ceiling);
+    if (draft.memberDefault === 'guest') {
+      return `Members who are your contacts are answered with their own rights, capped by **${ceiling}**. Unknown members are answered as **Guests**.`;
+    }
+    const told = draft.memberDefault === 'ask' ? ' You’re told when one writes.' : '';
+    return `Only members who are your contacts are answered — each with their own rights, capped by this group’s ceiling (**${ceiling}**). Unknown members are **refused**.${told}`;
+  }
+  const channel = channelName(primaryChannel(entry));
+  const rule = coverage.find((c) => c.channel === primaryChannel(entry))?.strangerRule || 'refuse';
+  if (!entry?.recorded && !draft) {
+    if (rule === 'guest') return `Not a contact. ${channel}’s stranger rule answers their direct messages as a **Guest**.`;
+    return `Not a contact. Their direct messages aren’t answered (${channel}’s stranger rule: ${RULE_LABEL[rule] || 'Refuse'}).`;
+  }
+  if (draft && !draft.recorded) {
+    // Adding this person: the sentence describes what saving would do.
+    if (draft.policy === 'blocked') return POLICY_STATUS.blocked.reason;
+    return `This person can write direct messages as **${policyShort(draft.policy)}**. In groups, the group’s ceiling still applies.`;
+  }
+  if (draft?.policy === 'owner' || (!draft && entry?.policy === 'owner')) {
+    return 'This is you. You can use everything here, and this can’t be turned off.';
+  }
+  if (draft?.policy === 'blocked' || (!draft && entry?.policy === 'blocked')) return POLICY_STATUS.blocked.reason;
+  if (draft?.enabled === false || (!draft && entry?.recorded && entry?.enabled === false)) {
+    return 'Turned off. Their direct messages aren’t answered. In a group that allows guests they speak as a guest, like anyone who isn’t a contact. Their settings are kept for when you turn them back on.';
+  }
+  const policy = draft?.policy ?? entry?.policy;
+  return `This person can write direct messages as **${policyShort(policy)}**. In groups, the group’s ceiling still applies.`;
+}
+
+const policyShort = (id) => (POLICY_LABELS.get(id) || id || '').replace(' — you', '').replace(' — never answered', '');
+
+// emph renders the **marked** nouns of an effect sentence as emphasis. The
+// text itself is never Markdown-parsed.
+export function emph(text) {
+  return String(text || '').split(/\*\*(.+?)\*\*/g).filter((s) => s !== '').map((part, i) => (i % 2 ? html`<strong key=${i} class="font-semibold text-fg">${part}</strong>` : part));
+}
+
+// ── drafts ──────────────────────────────────────────────────────────────
+// A draft is a decision in progress. It lives here, keyed by entry, so
+// leaving the page, the tab, or the detail never loses typed text; only
+// Discard (or a save) throws it away.
+const drafts = new Map();
+// resetDrafts forgets every draft — a test's fresh page load; the app never
+// calls it, because nothing but Discard or a save throws a draft away.
+export const resetDrafts = () => drafts.clear();
+const draftOf = (key) => drafts.get(key) || null;
+const dropDraft = (key) => drafts.delete(key);
+
+function initialDraft(entry, record) {
+  if (entry.kind === 'group') {
+    return {
+      kind: 'group', recorded: entry.recorded, channel: entry.channels[0] || '', chatId: entry.chatId || '',
+      name: record?.name ?? entry.name, brief: record?.brief || '', model: record?.model || {},
+      ceiling: record?.ceiling || entry.ceiling || 'guest',
+      memberDefault: record?.memberDefault || entry.memberDefault || 'refuse',
+      guard: record?.guard ? { input: !!record.guard.input, tool: !!record.guard.tool, reply: !!record.guard.reply } : { input: true, tool: true, reply: true },
+      enabled: record ? record.enabled !== false : entry.recorded ? entry.enabled : true,
+    };
+  }
+  if (entry.recorded && record) {
+    return {
+      kind: 'person', recorded: true, contactId: record.id, name: record.name, policy: record.policy,
+      enabled: record.enabled !== false, notes: record.notes || '', brief: record.brief || '', model: record.model || {},
+      identities: record.identities || [],
+      override: record.accessOverride || {},
+      guardOn: !!record.accessOverride?.guard,
+      guard: guardValue(record.accessOverride?.guard),
+    };
+  }
+  return {
+    kind: 'person', recorded: false, name: entry.name || '', policy: 'guest', enabled: true,
+    notes: '', brief: '', model: {},
+    identities: entry.identities?.length ? entry.identities : entry.externalId ? [{ channel: entry.channels[0], externalId: entry.externalId }] : [],
+    override: {}, guardOn: false, guard: guardValue(null),
+  };
+}
+
+const sig = (v) => JSON.stringify(v);
+
+// dirty reports whether the draft differs from what the entry holds — the
+// save bar, the row's Draft chip, and the request body all read this.
+export function dirty(entry, record, draft) {
+  return !!draft && sig(draft) !== sig(initialDraft(entry, record));
+}
+
+// personBody is the ONE PATCH a person save sends: only the fields that moved,
+// plus the updatedAt the editor opened. A new contact sends the same shape as
+// a create.
+export function personBody(entry, record, draft) {
+  const base = initialDraft(entry, record);
+  if (!draft.recorded) {
+    const body = { name: draft.name.trim(), policy: draft.policy, enabled: draft.enabled, identities: draft.identities };
+    if (draft.notes) body.notes = draft.notes;
+    if (draft.brief) body.brief = draft.brief;
+    if (!isEmptyModel(draft.model)) body.model = draft.model;
+    if (body.policy === 'blocked') body.policy = 'blocked';
+    return { create: true, body };
+  }
+  const body = {};
+  if (draft.name !== base.name) body.name = draft.name.trim();
+  if (draft.notes !== base.notes) body.notes = draft.notes;
+  if (draft.brief !== base.brief) body.brief = draft.brief;
+  if (sig(draft.model) !== sig(base.model)) body.model = draft.model;
+  if (sig(draft.identities) !== sig(base.identities)) body.identities = draft.identities;
+  if (draft.policy !== base.policy) body.policy = draft.policy;
+  if (draft.enabled !== base.enabled) body.enabled = draft.enabled;
+  if (draft.guardOn !== base.guardOn || (draft.guardOn && sig(draft.guard) !== sig(base.guard))) {
+    // The override is replaced whole, so every field this page does not edit
+    // rides along from the record.
+    const override = { ...(record.accessOverride || {}) };
+    if (draft.guardOn) override.guard = draft.guard;
+    else delete override.guard;
+    body.accessOverride = override;
+  }
+  if (record.updatedAt) body.expectUpdatedAt = record.updatedAt;
+  return { create: false, body };
+}
+
+// groupBody is the PUT a group save sends: the whole record (a group save is
+// a full replace), with the stamp when one is stored.
+export function groupBody(record, draft) {
+  const body = {
+    channel: draft.channel, chatId: draft.chatId, name: draft.name.trim(), brief: draft.brief, model: draft.model,
+    ceiling: draft.ceiling, memberDefault: draft.memberDefault, guard: draft.guard, enabled: draft.enabled,
+  };
+  if (record?.updatedAt) body.expectUpdatedAt = record.updatedAt;
+  return body;
+}
+
+const isEmptyModel = (m) => !m || (!m.agent && !m.provider);
+
+// ── page ────────────────────────────────────────────────────────────────
+
+const PAGE = 50;
+const KIND_OF_TAB = { people: 'person', groups: 'group' };
+const emptyList = () => ({ items: [], next: '', matched: 0, status: 'idle', error: '', more: 'idle', stale: false });
+
 export function Contacts() {
   const [data, setData] = useState({ status: 'loading', error: '' });
+  const [, bump] = useState(0);
+  // The lists' own state lives here per kind, so coming back from a detail
+  // restores the search, the filter, and the loaded pages without a refetch.
+  const [search, setSearch] = useState({ person: '', group: '' });
+  const [filter, setFilter] = useState({ person: 'all', group: 'all' });
+  const [tab, setTab] = useState('people');
+  const [open, setOpen] = useState(null); // { key, entry? } — entry is the row's, until the entry page answers
+  const listsRef = useRef({ person: emptyList(), group: emptyList() });
+  const [lists, setListsState] = useState(listsRef.current);
+  const [counts, setCounts] = useState(null);
+  const [coverage, setCoverage] = useState([]);
+  const [detailSeq, setDetailSeq] = useState(0);
+  const page = useRef(null);
+  const scroller = useRef(null);
+  const scrollAt = useRef(0);
+  const sentinel = useRef(null);
+  const sentinelSeen = useRef(false);
+  // What the server is asked: the applied query per kind, read by every
+  // fetch so a page never mixes two searches.
+  const queryRef = useRef({ person: { q: '', filter: 'all' }, group: { q: '', filter: 'all' } });
+  const inflight = useRef({ person: null, group: null });
+  const seq = useRef({ person: 0, group: 0 });
+  const timers = useRef({});
+
+  // setList is the one writer of a kind's list state; listsRef mirrors it
+  // synchronously so guards (loadMore, the tab effect) never read a stale
+  // frame behind a state update still in flight.
+  const setList = (kind, patch) => {
+    listsRef.current = { ...listsRef.current, [kind]: { ...listsRef.current[kind], ...patch } };
+    setListsState(listsRef.current);
+  };
+
   const load = async () => {
     try {
-      const [contacts, groups, requests, suggestions, wa, tg, policies, settings] = await Promise.all([
-        api.contacts(), api.contactGroups(), api.contactRequests(), api.contactSuggestions(),
-        api.contactRule('whatsapp'), api.contactRule('telegram'), api.accessPolicies(),
-        api.settings().catch(() => null),
+      const [contacts, groups, policies, settings, wa, tg] = await Promise.all([
+        api.contacts(), api.contactGroups(), api.accessPolicies(),
+        api.settings().catch(() => null), api.contactRule('whatsapp'), api.contactRule('telegram'),
       ]);
-      setData({ status: 'ready', error: '', contacts: contacts.items, groups: groups.items, requests: requests.items,
-        suggestions: suggestions.items, rules: { whatsapp: wa.unknownSender, telegram: tg.unknownSender },
+      setData({
+        status: 'ready', error: '',
+        contacts: contacts.items || [], groups: groups.items || [],
+        policies: (policies.items || []).map(({ id, builtIn, rules }) => ({ value: id, text: POLICY_LABELS.get(id) || id, builtIn: !!builtIn, rules })),
         guardAssigned: !!(settings?.models?.guard?.provider && settings?.models?.guard?.model),
-        policies: policies.items.map(({ id, builtIn, rules }) => ({ value: id, text: POLICY_LABELS.get(id) || id, builtIn: !!builtIn, rules })) });
+        rules: { whatsapp: wa.unknownSender, telegram: tg.unknownSender },
+      });
     } catch (e) {
       setData((d) => (d.status === 'ready' ? { ...d, error: errorText(e) } : { status: 'error', error: errorText(e) }));
     }
   };
   useEffect(() => { load(); }, []);
-  const [adding, setAdding] = useState(null);
-  return html`<div class="flex flex-col gap-6">
-    <div class="flex items-start gap-3">
+  useEffect(() => () => { for (const k in timers.current) clearTimeout(timers.current[k]); }, []);
+  // A draft is unsaved work: closing the tab asks first.
+  useEffect(() => {
+    const guard = (e) => { if (drafts.size) { e.preventDefault(); e.returnValue = ''; } };
+    window.addEventListener('beforeunload', guard);
+    return () => window.removeEventListener('beforeunload', guard);
+  }, []);
+
+  // fetchFirst (re)reads a kind's first page under the applied query. keep
+  // holds the loaded rows on screen while the fresh page lands — a mutation
+  // refetch uses it so the scroll depth survives; a new search or filter
+  // resets the list.
+  const fetchFirst = (kind, limit = PAGE, keep = false) => {
+    inflight.current[kind]?.abort();
+    const ctrl = new AbortController();
+    inflight.current[kind] = ctrl;
+    const my = ++seq.current[kind];
+    const { q, filter: f } = queryRef.current[kind];
+    const params = { kind, limit };
+    const needle = (q || '').trim();
+    if (needle) params.q = needle;
+    if (f && f !== 'all') params.filter = f;
+    setList(kind, keep
+      ? { status: 'loading', error: '', more: 'idle', stale: false }
+      : { items: [], next: '', matched: 0, status: 'loading', error: '', more: 'idle', stale: false });
+    api.contactsDirectory(params, ctrl.signal)
+      .then((page) => {
+        if (my !== seq.current[kind] || ctrl.signal.aborted) return;
+        setList(kind, { items: page.items || [], next: page.next || '', matched: page.matched || 0, status: 'ready', error: '', more: 'idle', stale: false });
+        setCounts(page.counts || null);
+        setCoverage(page.coverage || []);
+      })
+      .catch((e) => {
+        if (my !== seq.current[kind] || ctrl.signal.aborted) return;
+        setList(kind, { status: 'error', error: errorText(e) });
+      });
+  };
+
+  // loadMore appends the page after the cursor, deduped by key. It carries
+  // the same query and filter as the first page — the cursor only has
+  // meaning inside that result set.
+  const loadMore = (kind) => {
+    const s = listsRef.current[kind];
+    if (!s.next || s.more === 'loading' || s.status === 'loading') return;
+    const cursor = s.next;
+    const my = seq.current[kind];
+    const { q, filter: f } = queryRef.current[kind];
+    const params = { kind, cursor, limit: PAGE };
+    const needle = (q || '').trim();
+    if (needle) params.q = needle;
+    if (f && f !== 'all') params.filter = f;
+    setList(kind, { more: 'loading' });
+    api.contactsDirectory(params)
+      .then((page) => {
+        if (my !== seq.current[kind]) return;
+        const cur = listsRef.current[kind];
+        const seen = new Set(cur.items.map((e) => e.key));
+        setList(kind, {
+          items: [...cur.items, ...(page.items || []).filter((e) => !seen.has(e.key))],
+          next: page.next || '',
+          matched: page.matched ?? cur.matched,
+          more: 'idle',
+        });
+        setCounts(page.counts || null);
+        setCoverage(page.coverage || []);
+      })
+      .catch(() => {
+        if (my !== seq.current[kind]) return;
+        setList(kind, { more: 'error' });
+      });
+  };
+
+  // A kind's first page loads the first time its tab shows, and again when a
+  // mutation marked it stale; groups wait for their tab so the people page
+  // is the only directory read on mount.
+  useEffect(() => {
+    const kind = KIND_OF_TAB[tab];
+    if (!kind) return;
+    const s = lists[kind];
+    if (s.status === 'idle' || s.stale) fetchFirst(kind, PAGE, s.items.length > 0);
+  }, [tab, lists]);
+
+  // The sentinel after the list asks for the next page before it scrolls
+  // into view; without IntersectionObserver (node tests) the Load more
+  // button is the way. The deps are the moments EntryList (and so the
+  // sentinel) remounts — a tab switch, a detail opening or closing, the
+  // records landing — not every appended page, which keeps the same node.
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver((entries) => {
+      sentinelSeen.current = entries.some((e) => e.isIntersecting);
+      if (!sentinelSeen.current) return;
+      const kind = KIND_OF_TAB[tab];
+      if (kind) loadMore(kind);
+    }, { root: page.current?.closest?.('.overflow-y-auto') || null, rootMargin: '600px' });
+    io.observe(el);
+    return () => { sentinelSeen.current = false; io.disconnect(); };
+  }, [tab, open, data.status]);
+
+  // A page that lands with the sentinel still in view (a short page, or the
+  // scroll anchor holding the bottom after a filter) crosses no threshold, so
+  // the observer stays quiet; continue from here instead.
+  useEffect(() => {
+    const kind = KIND_OF_TAB[tab];
+    if (!kind || !sentinelSeen.current) return;
+    const s = lists[kind];
+    if (s.status === 'ready' && s.more === 'idle' && s.next) loadMore(kind);
+  }, [tab, lists]);
+
+  const openEntry = (entry) => {
+    const el = page.current?.closest?.('.overflow-y-auto');
+    scroller.current = el || null;
+    scrollAt.current = el?.scrollTop || 0;
+    setOpen({ key: entry.key, entry });
+  };
+  const openKey = (key) => setOpen({ key });
+  const back = () => {
+    setOpen(null);
+    bump((n) => n + 1);
+    const el = scroller.current;
+    if (el) requestAnimationFrame(() => { el.scrollTop = scrollAt.current; });
+  };
+
+  const onSearch = (kind, v) => {
+    setSearch((s) => ({ ...s, [kind]: v }));
+    queryRef.current[kind].q = v;
+    clearTimeout(timers.current[kind]);
+    timers.current[kind] = setTimeout(() => fetchFirst(kind), 250);
+  };
+  const onFilter = (kind, v) => {
+    setFilter((f) => ({ ...f, [kind]: v }));
+    queryRef.current[kind].filter = v;
+    clearTimeout(timers.current[kind]);
+    fetchFirst(kind);
+  };
+
+  // After any mutation the records reload, the open entry refetches, the
+  // current tab's first page comes back deep enough to keep the loaded
+  // rows, and the other kind is marked stale for its next showing.
+  const reload = async () => {
+    await load();
+    setDetailSeq((n) => n + 1);
+    const kind = KIND_OF_TAB[tab];
+    if (kind) {
+      fetchFirst(kind, Math.min(200, Math.max(PAGE, listsRef.current[kind].items.length)), true);
+      setList(kind === 'person' ? 'group' : 'person', { stale: true });
+    } else {
+      setList('person', { stale: true });
+      setList('group', { stale: true });
+    }
+  };
+
+  const recordOf = (entry) => (entry?.kind === 'group'
+    ? data.groups?.find((g) => g.channel === entry.channels?.[0] && g.chatId === entry.chatId)
+    : data.contacts?.find((c) => c.id === entry?.contactId));
+
+  return html`<div ref=${page} class="flex flex-col gap-5">
+    ${!open && html`<div class="flex items-start gap-3">
       <div class="flex-1 min-w-0">
         <h2 class="text-[17px] font-semibold">Contacts</h2>
-        <p class="text-muted text-[13px] mt-0.5">Who may talk to the assistant on WhatsApp and Telegram. A contact is one person, with their address on each channel. Policies decide which tools, workspaces, and runtimes a contact can use. A group ceiling can only narrow those rights.</p>
+        <p class="text-muted text-[13px] mt-0.5">Everyone NusaShell can see on WhatsApp and Telegram. Seeing someone here never lets them in — only what you set on their page does.</p>
       </div>
-      ${data.status === 'ready' && !adding && html`<${Button} kind="primary" onClick=${() => setAdding({ name: '', policy: 'trusted', notes: '', identities: [] })}><${Icon} name="plus" size=${14} /> New contact</${Button}>`}
-    </div>
-    ${data.status === 'loading' && html`<div class="flex flex-col gap-3">${[1, 2, 3].map((i) => html`<div key=${i} class="skeleton h-16 rounded-xl"></div>`)}</div>`}
-    ${data.status === 'error' && html`<${ErrorBlock} title="Could not load contacts" message=${data.error} onRetry=${load} />`}
+    </div>`}
+    ${data.status === 'loading' && html`<div class="flex flex-col gap-2" aria-busy="true">
+      ${[1, 2, 3, 4].map((i) => html`<div key=${i} class="skeleton h-14 rounded-xl"></div>`)}
+    </div>`}
+    ${data.status === 'error' && html`<${ErrorBlock} title="Could not load contacts" message=${data.error} onRetry=${reload} />`}
     ${data.status === 'ready' && html`
       ${data.error && html`<${ErrorBlock} title="Could not refresh contacts" message=${data.error} onRetry=${load} />`}
       ${!data.guardAssigned && data.policies.some((p) => p.value !== 'owner' && guardOn(p.rules?.guard)) && html`<div class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-[13px] flex items-center gap-3">
@@ -74,105 +497,497 @@ export function Contacts() {
         <p class="flex-1 min-w-0">No guard model is assigned, so every guarded checkpoint denies. Assign one in Settings → Models.</p>
         <${Button} onClick=${() => { location.hash = '#/settings/models'; }}>Open Models</${Button}>
       </div>`}
-      ${adding && html`<section class="rounded-xl border border-accent bg-panel px-4 py-3">
-        <${ContactForm} initial=${adding} policies=${data.policies} onCancel=${() => setAdding(null)}
-          onSave=${async (body) => { await api.createContact(body); toast('Contact added.'); setAdding(null); load(); }} />
-      </section>`}
-      <${Requests} items=${data.requests} reload=${load} onAdd=${(r) => setAdding({ name: r.name || '', policy: 'trusted', notes: '', identities: [{ channel: r.channel, externalId: r.externalId }] })} />
-      <${Policies} policies=${data.policies} reload=${load} />
-      <${Suggestions} items=${data.suggestions} reload=${load} />
-      <${ContactList} contacts=${data.contacts} policies=${data.policies} reload=${load} />
-      <${Groups} groups=${data.groups} policies=${data.policies} reload=${load} />
-      <${Strangers} rules=${data.rules} reload=${load} />`}
+      ${!open && html`<${Coverage} coverage=${coverage} rules=${data.rules} reload=${reload} />`}
+      ${!open && html`<div role="tablist" aria-label="Contacts" class="flex gap-1 border-b border-line">
+        ${[['people', counts ? `People (${counts.people})` : 'People'], ['groups', counts ? `Groups (${counts.groups})` : 'Groups'], ['policies', 'Policies']].map(([id, label]) => html`<button key=${id} type="button" role="tab" aria-selected=${tab === id}
+          class=${cx('inline-flex items-center h-9 px-2.5 -mb-px border-b-2 text-[13px] whitespace-nowrap', tab === id ? 'border-accent text-fg font-medium' : 'border-transparent text-muted hover:text-fg')}
+          onClick=${() => setTab(id)}>${label}</button>`)}
+      </div>`}
+      ${!open && tab === 'people' && html`<${EntryList} kind="person" list=${lists.person} recordOf=${recordOf} policies=${data.policies}
+        q=${search.person} filter=${filter.person} onSearch=${(v) => onSearch('person', v)} onFilter=${(v) => onFilter('person', v)}
+        onOpen=${openEntry} onMore=${loadMore} onRetry=${() => fetchFirst('person', PAGE, lists.person.items.length > 0)} sentinel=${sentinel} />`}
+      ${!open && tab === 'groups' && html`<${EntryList} kind="group" list=${lists.group} recordOf=${recordOf} policies=${data.policies}
+        q=${search.group} filter=${filter.group} onSearch=${(v) => onSearch('group', v)} onFilter=${(v) => onFilter('group', v)}
+        onOpen=${openEntry} onMore=${loadMore} onRetry=${() => fetchFirst('group', PAGE, lists.group.items.length > 0)} sentinel=${sentinel} />`}
+      ${!open && tab === 'policies' && html`<${Policies} policies=${data.policies} reload=${reload} />`}
+      ${open && html`<${Detail} key=${open.key} open=${open} recordOf=${recordOf} policies=${data.policies} coverage=${coverage}
+        onBack=${back} onReload=${reload} onOpenKey=${openKey} bump=${bump} detailSeq=${detailSeq} />`}
+    `}
   </div>`;
 }
 
-function Section({ title, hint, children, action }) {
+// Coverage is the honesty strip: what each channel can list, what it cannot,
+// and what a stranger's direct message gets there.
+function Coverage({ coverage, rules, reload }) {
+  if (!coverage.length) return null;
+  const setRule = async (channel, rule) => {
+    try { await api.saveContactRule(channel, { unknownSender: rule }); toast('Saved.'); reload(); }
+    catch (e) { toast(errorText(e), 'error'); }
+  };
+  const describe = (c) => {
+    const name = channelName(c.channel);
+    if (c.people === 'address_book' && c.groups === 'joined') return `${name} · address book and joined groups`;
+    if (c.error) return `${name} · ${c.error} — showing only chats seen before`;
+    if (c.channel === 'telegram') return `${name} · only people and groups that wrote to the bot — Telegram can’t list contacts`;
+    return `${name} · showing only chats seen before`;
+  };
   return html`<section class="flex flex-col gap-2">
-    <div class="flex items-end gap-3">
-      <div class="flex-1 min-w-0"><h3 class="text-[14px] font-medium">${title}</h3>${hint && html`<p class="text-xs text-muted">${hint}</p>`}</div>
-      ${action}
+    ${coverage.map((c) => html`<div key=${c.channel} class=${cx('rounded-xl border px-3 py-2.5 text-[12px] flex flex-wrap items-center gap-2',
+      c.error ? 'border-warn/40 bg-warn/10 text-warn' : 'border-line bg-panel text-muted')}>
+      <${Icon} name=${c.error ? 'alert' : 'message'} size=${13} class="shrink-0" />
+      <span class="flex-1 min-w-[14rem]">${describe(c)}</span>
+      <span class="flex items-center gap-2 shrink-0 ml-auto">
+        <span class="whitespace-nowrap">Strangers’ direct messages:</span>
+        <${Select} dense class="w-44 max-w-full" label=${'Strangers’ direct messages on ' + channelName(c.channel)} value=${rules[c.channel] || c.strangerRule}
+          options=${RULES} onChange=${(v) => setRule(c.channel, v)} />
+      </span>
+    </div>`)}
+  </section>`;
+}
+
+const PEOPLE_FILTERS = [
+  { value: 'all', text: 'All' },
+  { value: 'allowed', text: 'Allowed' },
+  { value: 'off', text: 'Off' },
+  { value: 'blocked', text: 'Blocked' },
+  { value: 'attention', text: 'Needs attention' },
+];
+const GROUP_FILTERS = [
+  { value: 'all', text: 'All' },
+  { value: 'answering', text: 'Answering' },
+  { value: 'off', text: 'Off' },
+  { value: 'attention', text: 'Needs attention' },
+];
+
+// EntryList is one tab's list: the server owns the search, the filter, and
+// the order; this draws one page at a time and asks for more as it scrolls.
+// Nothing here mutates a decision — a row opens the entry.
+function EntryList({ kind, list, recordOf, policies, q, filter, onSearch, onFilter, onOpen, onMore, onRetry, sentinel }) {
+  const filters = kind === 'group' ? GROUP_FILTERS : PEOPLE_FILTERS;
+  const items = list.items || [];
+  const pristine = !q.trim() && filter === 'all';
+  const empty = pristine && list.matched === 0
+    ? (kind === 'group'
+      ? 'No groups yet. Groups appear when WhatsApp is connected or a group writes to NusaShell.'
+      : 'No one yet. People appear here when they’re in your WhatsApp address book or write to NusaShell.')
+    : (kind === 'group' ? 'No group matches.' : 'No one matches.');
+  return html`<section class="flex flex-col gap-3">
+    <div class="flex flex-wrap items-center gap-2">
+      <input class=${cx(inputCls, 'sm:w-64')} aria-label=${kind === 'group' ? 'Search groups' : 'Search people'} value=${q}
+        onInput=${(ev) => onSearch(ev.target.value)} placeholder=${kind === 'group' ? 'Search groups by name or id' : 'Search people by name or address'} />
+      <div class="flex flex-wrap gap-1" role="group" aria-label="Filter">
+        ${filters.map((f) => html`<button key=${f.value} type="button" aria-pressed=${filter === f.value} onClick=${() => onFilter(f.value)}
+          class=${cx('h-7 px-2.5 rounded-full border text-[12px]', filter === f.value ? 'border-accent text-accent bg-accent/10' : 'border-line text-muted hover:text-fg')}>${f.text}</button>`)}
+      </div>
     </div>
+    ${(list.status === 'idle' || list.status === 'loading') && !items.length && html`<div class="flex flex-col gap-2" aria-busy="true">
+      ${[1, 2, 3].map((i) => html`<div key=${i} class="skeleton h-14 rounded-xl"></div>`)}
+    </div>`}
+    ${list.status === 'error' && !items.length && html`<${ErrorBlock} title="Could not load the directory" message=${list.error} onRetry=${onRetry} />`}
+    ${list.status === 'ready' && !items.length && html`<p class="text-[13px] text-faint px-1">${empty}</p>`}
+    ${items.length > 0 && html`<ul class="rounded-xl border border-line bg-panel divide-y divide-line">
+      ${items.map((e) => html`<li key=${e.key}><${Row} entry=${e} status=${statusOf(e, null, policies)} draft=${dirty(e, recordOf(e), draftOf(e.key))} onOpen=${() => onOpen(e)} /></li>`)}
+    </ul>`}
+    ${list.status === 'error' && items.length > 0 && html`<p class="text-[12px] text-bad text-center">Couldn’t refresh — <button type="button" class="underline" onClick=${onRetry}>Retry</button></p>`}
+    ${list.next && html`<div class="flex flex-col items-center gap-1.5">
+      <${Button} kind="ghost" onClick=${() => onMore(kind)}>Load more</${Button}>
+      <p class="text-[11px] text-faint">Showing ${items.length} of ${list.matched}</p>
+    </div>`}
+    ${list.more === 'error' && html`<p class="text-[12px] text-bad text-center">Couldn’t load more · <button type="button" class="underline" onClick=${() => onMore(kind)}>Retry</button></p>`}
+    <div ref=${sentinel} />
+  </section>`;
+}
+
+// Row is one entry as the list draws it: the decision first, the identity
+// second, and the metadata badges apart from both.
+function Row({ entry, status, draft, onOpen }) {
+  const tone = TONES[status.tone] || TONES.muted;
+  const id = primaryID(entry);
+  return html`<button type="button" onClick=${onOpen} class="w-full text-left px-3 py-2.5 flex items-start gap-3 hover:bg-raised focus-visible:ring-1 ring-accent rounded-xl">
+    <span class="mt-1.5 size-2 shrink-0 rounded-full ${tone.dot}" aria-hidden="true"></span>
+    <span class="flex-1 min-w-0 flex flex-col gap-1">
+      <span class="flex flex-wrap items-center gap-2">
+        <span class="truncate text-[13px] font-medium">${entryName(entry)}</span>
+        <span class=${cx('text-[11px] px-1.5 py-0.5 rounded border shrink-0', tone.chip)} title=${status.reason || ''}>${status.label}</span>
+        ${draft && html`<span class="text-[10px] px-1 rounded border border-accent text-accent shrink-0">Draft</span>`}
+      </span>
+      <span class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-faint">
+        ${id && html`<span class="font-mono truncate">${id}</span>`}
+        ${id && html`<${Copy} text=${id} label=${'Copy ' + id} />`}
+        <span>· ${(entry.channels || []).map(channelName).join(', ')}</span>
+        ${entry.lastSeenAt && html`<span>· last seen ${relTime(entry.lastSeenAt)}</span>`}
+        ${entry.participants ? html`<span>· ${entry.participants} members</span>` : null}
+      </span>
+      ${(healthChips(entry).length > 0 || entry.request) && html`<span class="flex flex-wrap gap-1">
+        ${healthChips(entry).map((h) => html`<span key=${h.key} title=${h.why} class="text-[10px] px-1 rounded border border-warn/50 text-warn">${h.label}</span>`)}
+        ${entry.request && html`<span class="text-[10px] px-1 rounded border border-line text-muted" title=${'A message from them was turned away ' + relTime(entry.request.lastAt)}>Wrote ${relTime(entry.request.lastAt)}</span>`}
+      </span>`}
+    </span>
+    <${Icon} name="chevronRight" size=${13} class="text-faint mt-1 shrink-0" />
+  </button>`;
+}
+
+// primaryID is the address the row shows: a person's own address (a WhatsApp
+// phone number as +62…), a group's chat id.
+export function primaryID(entry) {
+  if (entry.kind === 'group') return entry.chatId || '';
+  const first = entry.identities?.[0];
+  return first ? identityText(first) : entry.externalId || '';
+}
+
+function Copy({ text, label }) {
+  const [done, setDone] = useState(false);
+  return html`<span onClick=${(e) => e.stopPropagation()} onPointerDown=${(e) => e.stopPropagation()}>
+    <${IconBtn} done=${done} label=${label} onClick=${async () => {
+      try { await globalThis.navigator?.clipboard?.writeText?.(text); } catch { /* the address stays selectable */ }
+      toast('Copied'); setDone(true); setTimeout(() => setDone(false), 1200);
+    }} />
+  </span>`;
+}
+
+const IconBtn = ({ done, label, onClick }) => html`<button type="button" aria-label=${label} title="Copy"
+  class="inline-flex items-center justify-center size-6 rounded-md text-faint hover:text-fg hover:bg-hover" onClick=${onClick}>
+  <${Icon} name=${done ? 'check' : 'copy'} size=${12} />
+</button>`;
+
+// ── detail ──────────────────────────────────────────────────────────────
+
+// Detail is one entry's own page. It opens on the row's entry at once when
+// the list had it, then `GET /directory/entry` replaces it with the fresh
+// view — the entry plus its duplicates resolved — or says the entry is gone.
+function Detail({ open, recordOf, policies, coverage, onBack, onReload, onOpenKey, bump, detailSeq }) {
+  const [view, setView] = useState({ status: 'loading', entry: null, duplicates: [], error: '' });
+  const [conflict, setConflict] = useState(false);
+  const [failure, setFailure] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const entrySeq = useRef(0);
+  const loadEntry = () => {
+    const my = ++entrySeq.current;
+    api.contactsDirectoryEntry(open.key)
+      .then((v) => { if (my === entrySeq.current) setView({ status: 'ready', entry: v.entry, duplicates: v.duplicates || [], error: '' }); })
+      .catch((e) => {
+        if (my !== entrySeq.current) return;
+        setView((v) => (e?.status === 404
+          ? { status: 'missing', entry: null, duplicates: [], error: '' }
+          : { ...v, status: 'error', error: errorText(e) }));
+      });
+  };
+  useEffect(() => { loadEntry(); }, [open.key, detailSeq]);
+
+  const entry = view.entry || open.entry;
+  const kindLabel = open.entry?.kind === 'group' || view.entry?.kind === 'group' ? 'Groups' : 'People';
+  if (view.status === 'missing') return html`<div class="flex flex-col gap-4">
+    <div class="flex items-center gap-2">
+      <${Button} kind="ghost" onClick=${onBack}><${Icon} name="arrowLeft" size=${14} /> ${kindLabel}</${Button}>
+    </div>
+    <p class="text-[13px] text-muted">This entry is no longer in the directory.</p>
+  </div>`;
+  if (!entry) {
+    if (view.status === 'error') return html`<div class="flex flex-col gap-4">
+      <div class="flex items-center gap-2">
+        <${Button} kind="ghost" onClick=${onBack}><${Icon} name="arrowLeft" size=${14} /> ${kindLabel}</${Button}>
+      </div>
+      <${ErrorBlock} title="Could not load this entry" message=${view.error} onRetry=${loadEntry} />
+    </div>`;
+    return html`<div class="flex items-center gap-2 text-muted py-8"><${Spinner} /> Loading…</div>`;
+  }
+
+  const record = recordOf(entry);
+  const draft = draftOf(entry.key) || initialDraft(entry, record);
+  // An entry with no record is not saved yet, so its page always offers the
+  // one action that creates it; a recorded one offers Save only when the
+  // draft actually differs.
+  const touched = !draft.recorded || dirty(entry, record, draft);
+  const edit = (patch) => { drafts.set(entry.key, { ...draft, ...patch }); setConflict(false); setFailure(''); bump((n) => n + 1); };
+  const status = statusOf(entry, draft, policies);
+  const tone = TONES[status.tone] || TONES.muted;
+  const ids = entry.kind === 'group' ? [entry.chatId] : (entry.identities || []).map((i) => identityText(i));
+
+  const save = async () => {
+    setBusy(true);
+    setConflict(false);
+    setFailure('');
+    try {
+      if (entry.kind === 'group') {
+        await api.saveContactGroup(groupBody(record, draft));
+        toast('Saved.');
+        dropDraft(entry.key);
+        await onReload();
+      } else if (!draft.recorded) {
+        const created = await api.createContact(personBody(entry, record, draft).body);
+        toast('Contact added.');
+        dropDraft(entry.key);
+        await onReload();
+        // The record has its own key now; the same person stays open.
+        if (created?.id) onOpenKey('contact:' + created.id);
+      } else {
+        const { body } = personBody(entry, record, draft);
+        if (Object.keys(body).length) await api.saveContact(entry.contactId, body);
+        toast('Saved.');
+        dropDraft(entry.key);
+        await onReload();
+      }
+    } catch (e) {
+      if (e?.status === 409 && e?.code === 'save_conflict') setConflict(true);
+      else setFailure(errorText(e));
+    }
+    setBusy(false);
+    bump((n) => n + 1);
+  };
+  const discard = async () => {
+    if (!(await askConfirm({ title: 'Discard these changes?', body: 'Everything you typed on this page is thrown away.', confirm: 'Discard', danger: true }))) return;
+    dropDraft(entry.key);
+    bump((n) => n + 1);
+  };
+
+  return html`<div class="flex flex-col gap-4">
+    <div class="flex items-center gap-2">
+      <${Button} kind="ghost" onClick=${onBack}><${Icon} name="arrowLeft" size=${14} /> ${kindLabel}</${Button}>
+    </div>
+    <div class="flex flex-col gap-1.5">
+      <div class="flex flex-wrap items-center gap-2">
+        <h2 class="text-[17px] font-semibold min-w-0 truncate">${entryName(entry)}</h2>
+        <span class=${cx('text-[11px] px-1.5 py-0.5 rounded border', tone.chip)} title=${status.reason || ''}>${status.label}</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 text-[12px] text-faint">
+        ${ids.filter(Boolean).map((x) => html`<span key=${x} class="font-mono">${x}</span><${Copy} text=${x} label=${'Copy ' + x} />`)}
+        <span>· ${(entry.channels || []).map(channelName).join(', ')}</span>
+        ${entry.lastSeenAt && html`<span>· last seen ${relTime(entry.lastSeenAt)}</span>`}
+        ${entry.participants ? html`<span>· ${entry.participants} members</span>` : null}
+      </div>
+      ${healthChips(entry).length > 0 && html`<div class="flex flex-col gap-1 mt-1">
+        ${healthChips(entry).map((h) => html`<span key=${h.key} class="text-[11px] text-warn flex items-start gap-1.5">
+          <${Icon} name="alert" size=${12} class="shrink-0 mt-0.5" /><span><span class="font-medium">${h.label}:</span> ${h.why}</span>
+        </span>`)}
+      </div>`}
+    </div>
+
+    <div class="rounded-xl border border-accent/40 bg-accent/5 px-4 py-3">
+      <p class="text-[13px] leading-relaxed">${emph(effectSentence(entry.kind, entry, draft, coverage))}</p>
+    </div>
+
+    ${entry.kind === 'group'
+      ? html`<${GroupForm} entry=${entry} draft=${draft} edit=${edit} policies=${policies} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`
+      : html`<${PersonForm} entry=${entry} draft=${draft} edit=${edit} policies=${policies} duplicates=${view.duplicates} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`}
+
+    ${entry.request && html`<div class="rounded-xl border border-line bg-panel px-4 py-3 text-[12px] flex flex-wrap items-center gap-2">
+      <span class="flex-1 min-w-0">Wrote ${entry.request.count} ${entry.request.count === 1 ? 'time' : 'times'}, last ${relTime(entry.request.lastAt)}${entry.request.chatName ? ` in ${entry.request.chatName}` : ''}.</span>
+      <${Button} kind="ghost" onClick=${async () => { try { await api.dismissContactRequest(entry.request.channel, entry.request.externalId); toast('Dismissed.'); onReload(); } catch (e) { toast(errorText(e), 'error'); } }}>Dismiss</${Button}>
+    </div>`}
+
+    ${view.status === 'error' && html`<p class="text-[12px] text-bad">Couldn’t refresh this entry — <button type="button" class="underline" onClick=${loadEntry}>Retry</button></p>`}
+    ${failure && html`<p role="alert" class="text-[12px] text-bad">${failure}</p>`}
+    ${conflict && html`<div role="alert" class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-[12px] flex flex-wrap items-center gap-2">
+      <span class="flex-1 min-w-0">This ${entry.kind === 'group' ? 'group' : 'contact'} changed somewhere else. Your edits are still here — reload to see the latest, then save again.</span>
+      <${Button} onClick=${async () => { await onReload(); bump((n) => n + 1); }}>Reload latest</${Button}>
+    </div>`}
+    ${touched && html`<div class="sticky bottom-0 -mx-1 px-1 py-2 bg-panel border-t border-line flex flex-wrap items-center gap-2">
+      <span class="text-[12px] text-muted">${draft.recorded ? 'Unsaved changes' : entry.kind === 'group' ? 'Not added yet' : 'Not a contact yet'}</span>
+      <span class="flex-1"></span>
+      <${Button} kind="ghost" onClick=${discard}>Discard</${Button}>
+      <${Button} kind="primary" busy=${busy} onClick=${save}>${!draft.recorded ? (entry.kind === 'group' ? 'Add group' : 'Add as contact') : 'Save'}</${Button}>
+    </div>`}
+  </div>`;
+}
+
+function FormSection({ title, children, hint }) {
+  return html`<section class="rounded-xl border border-line bg-panel px-4 py-3 flex flex-col gap-3">
+    ${title && html`<div><h3 class="text-[13px] font-medium">${title}</h3>${hint && html`<p class="text-[11px] text-faint">${hint}</p>`}</div>`}
     ${children}
   </section>`;
 }
 
-function Requests({ items, reload, onAdd }) {
-  if (!items.length) return null;
-  const addGroup = async (r) => {
-    try { await api.saveContactGroup({ channel: r.channel, chatId: r.chatId, name: r.chatName || '', ceiling: 'trusted', memberDefault: 'refuse' }); toast('Group added: only its members who are contacts are answered.'); reload(); }
-    catch (e) { toast(errorText(e), 'error'); }
-  };
-  const dismiss = async (r) => {
-    try { await api.dismissContactRequest(r.channel, r.externalId); reload(); } catch (e) { toast(errorText(e), 'error'); }
-  };
-  return html`<${Section} title="Waiting to be let in" hint="Senders the assistant turned away. Add one as a contact, or add the group they wrote in.">
-    <div class="rounded-xl border border-line bg-panel divide-y divide-line">
-      ${items.map((r) => html`<div key=${r.channel + r.externalId + r.chatId} class="flex items-center gap-3 px-4 py-2.5 text-[13px]">
-        <div class="flex-1 min-w-0">
-          <div class="truncate">${r.name || identityText(r)} <span class="text-faint">· ${channelName(r.channel)}${r.group ? ` · in ${r.chatName || 'a group'}` : ''}</span></div>
-          <div class="text-[11px] text-faint font-mono truncate">${r.externalId}${r.group ? ` in ${r.chatName || r.chatId}` : ''} · ${r.count > 1 ? `${r.count} messages · ` : ''}${relTime(r.lastAt)}</div>
-        </div>
-        ${r.group && html`<${Button} onClick=${() => addGroup(r)}>Add group</${Button}>`}
-        <${Button} onClick=${() => onAdd(r)}>Add contact</${Button}>
-        <${Button} kind="ghost" onClick=${() => dismiss(r)}>Dismiss</${Button}>
-      </div>`)}
-    </div>
-  </${Section}>`;
+// PersonForm is a person's page: the decision first, then everything a
+// contact carries. Every control edits the draft; nothing writes until Save.
+function PersonForm({ entry, draft, edit, policies, duplicates, showAll, setShowAll, onBack, onReload }) {
+  const owner = draft.policy === 'owner';
+  const policyOptions = policies.filter((p) => p.value !== 'owner');
+  const runtimes = policies.find((p) => p.value === draft.policy)?.rules?.runtimes;
+  const candidates = duplicates || [];
+  return html`<div class="flex flex-col gap-3">
+    <${FormSection} title="Answering">
+      <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit" role="radiogroup" aria-label="Answering">
+        ${[['on', 'On'], ['off', 'Off'], ['blocked', 'Blocked']].map(([v, t]) => {
+          const cur = draft.policy === 'blocked' ? 'blocked' : draft.enabled === false ? 'off' : 'on';
+          return html`<button key=${v} type="button" role="radio" aria-checked=${cur === v} disabled=${owner && v !== 'on'}
+            class=${cx('px-3 h-7 rounded-md text-[13px] disabled:opacity-40', cur === v ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
+            onClick=${() => {
+              if (v === 'blocked') edit({ policy: 'blocked', enabled: true });
+              else if (v === 'off') edit({ enabled: false, policy: draft.policy === 'blocked' ? 'guest' : draft.policy });
+              else edit({ enabled: true, policy: draft.policy === 'blocked' ? 'guest' : draft.policy });
+            }}>${t}</button>`;
+        })}
+      </div>
+      ${owner
+        ? html`<p class="text-[11px] text-faint">The owner is always on.</p>`
+        : html`<div class="flex flex-col gap-1.5 max-w-xs">
+            <span class="text-muted text-[12px]">Policy</span>
+            <${Select} label="Policy" value=${draft.policy === 'blocked' ? 'blocked' : draft.policy} disabled=${draft.enabled === false}
+              options=${policyOptions} onChange=${(v) => edit({ policy: v, enabled: v === 'blocked' ? true : draft.enabled })} />
+            ${draft.enabled === false && html`<span class="text-[11px] text-faint">Kept for when you turn them back on.</span>`}
+          </div>`}
+      ${!draft.recorded && html`<p class="text-[11px] text-faint">Not added yet — saving turns this into a contact with these settings.</p>`}
+    </${FormSection}>
+
+    <${FormSection} title="Who they are">
+      <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Name</span>
+        <input class=${inputCls} aria-label="Name" value=${draft.name} onInput=${(e) => edit({ name: e.target.value })} placeholder="Ana" /></label>
+      <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Notes <span class="text-faint">· for you; the assistant does not read them</span></span>
+        <textarea class=${areaCls} aria-label="Notes" rows="2" value=${draft.notes} onInput=${(e) => edit({ notes: e.target.value })}></textarea></label>
+      <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Contact persona</span>
+        <textarea class=${areaCls} aria-label="Contact persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
+          placeholder="My manager; formal Indonesian, precise numbers, no small talk"></textarea>
+        <span class="text-[11px] text-faint">How the assistant talks to them — relation, language, register. Shapes tone only; grants nothing.</span></label>
+    </${FormSection}>
+
+    <${FormSection} title="Addresses" hint="The same person on each channel.">
+      ${draft.identities.length > 0 && html`<div class="flex flex-wrap gap-1.5">${draft.identities.map((i) => html`<span key=${i.channel + i.externalId} class="inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-xs">
+        <span class="text-muted">${channelName(i.channel)}</span><span class="font-mono">${identityText(i)}</span>
+        <button type="button" aria-label=${'Remove ' + i.externalId} class="text-faint hover:text-bad"
+          onClick=${() => edit({ identities: draft.identities.filter((x) => !(x.channel === i.channel && x.externalId === i.externalId)) })}><${Icon} name="x" size=${12} /></button>
+      </span>`)}</div>`}
+      <${IdentityAdd} onAdd=${(i) => edit({ identities: [...draft.identities, i] })} />
+      ${candidates.length > 0 && html`<div class="flex flex-col gap-1.5 pt-1 border-t border-line">
+        <span class="text-[11px] text-warn">Looks like the same person as ${candidates.map((c) => entryName(c)).join(', ')}.</span>
+        ${candidates.map((c) => html`<div key=${c.key} class="flex items-center gap-2 text-[12px]">
+          <span class="flex-1 min-w-0 truncate">${entryName(c)} <span class="text-faint">· ${(c.identities || []).map(identityText).join(', ')}</span></span>
+          ${c.recorded && draft.recorded && c.contactId && c.contactId !== draft.contactId
+            ? html`<${Button} kind="ghost" onClick=${async () => {
+                if (!(await askConfirm({ title: `Merge ${entryName(c)} into this contact?`, body: `${entryName(c)} is removed; their addresses move here, and this contact keeps its own name, notes, and policy.`, confirm: 'Merge' }))) return;
+                try { await api.mergeContact(draft.contactId, c.contactId); toast('Merged.'); dropDraft(entry.key); onBack(); await onReload(); } catch (e) { toast(errorText(e), 'error'); }
+              }}>Merge into this contact</${Button}>`
+            : html`<${Button} kind="ghost" onClick=${() => edit({ identities: unionIdentities(draft.identities, c.identities || []) })}>Add this address here</${Button}>`}
+        </div>`)}
+      </div>`}
+    </${FormSection}>
+
+    <${FormSection} title="How it answers">
+      <${ServingModelPicker} value=${draft.model} runtimes=${runtimes} onChange=${(m) => edit({ model: m })} />
+    </${FormSection}>
+
+    <${FormSection}>
+      <button type="button" class="flex items-center gap-2 text-[12px] text-muted hover:text-fg" aria-expanded=${showAll} onClick=${() => setShowAll(!showAll)}>
+        <${Icon} name=${showAll ? 'chevronDown' : 'chevronRight'} size=${13} /> Guard checks for this person
+      </button>
+      ${showAll && html`<div class="flex flex-col gap-2">
+        <${Checkbox} checked=${draft.guardOn} onChange=${(v) => edit({ guardOn: v, guard: v ? guardValue(draft.guardOn ? draft.guard : policies.find((p) => p.value === draft.policy)?.rules?.guard) : draft.guard })}>Override the policy’s guard</${Checkbox}>
+        <p class="text-[11px] text-faint">${draft.guardOn ? 'Replaces the policy’s guard entirely.' : 'Inherited from ' + policyName(policies, draft.policy) + '.'}</p>
+        ${draft.guardOn
+          ? html`<${GuardBlock} value=${draft.guard} onChange=${(g) => edit({ guard: g })} />`
+          : html`<${GuardBlock} value=${guardValue(policies.find((p) => p.value === draft.policy)?.rules?.guard)} readOnly onChange=${() => {}} />`}
+      </div>`}
+    </${FormSection}>
+
+    ${draft.recorded && entry.policy !== 'owner' && html`<${FormSection} title="Danger zone">
+      <div class="flex flex-wrap items-center gap-2 text-[12px]">
+        <span class="flex-1 min-w-0 text-muted">Deleting forgets this person; their messages are turned away again by the stranger rule.</span>
+        <${Button} kind="danger" onClick=${async () => {
+          if (!(await askConfirm({ title: `Delete ${entryName(entry)}?`, body: 'Their messages are turned away again, by the rule for strangers.', confirm: 'Delete', danger: true }))) return;
+          try { await api.deleteContact(entry.contactId); toast('Contact deleted.'); dropDraft(entry.key); onBack(); await onReload(); } catch (e) { toast(errorText(e), 'error'); }
+        }}>Delete contact</${Button}>
+      </div>
+    </${FormSection}>`}
+  </div>`;
 }
 
-function Suggestions({ items, reload }) {
-  if (!items.length) return null;
-  // The owner's contact, when it is one of them, keeps its place: an owner
-  // is merged into, never away.
-  const merge = async (s) => {
-    const into = s.contacts.find((c) => c.policy === 'owner') || s.contacts[0];
-    const rest = s.contacts.filter((c) => c.id !== into.id);
-    if (!(await askConfirm({ title: `Merge into ${into.name}?`, body: `${rest.map((c) => c.name).join(', ')} will be removed; their addresses move to ${into.name}, who keeps their own name, notes, and policy.`, confirm: 'Merge' }))) return;
-    try { for (const c of rest) await api.mergeContact(into.id, c.id); toast('Merged.'); reload(); }
-    catch (e) { toast(errorText(e), 'error'); }
+const unionIdentities = (a, b) => {
+  const out = [...a];
+  for (const i of b) if (!out.some((x) => x.channel === i.channel && x.externalId === i.externalId)) out.push(i);
+  return out;
+};
+
+function IdentityAdd({ onAdd }) {
+  const [channel, setChannel] = useState('whatsapp');
+  const [address, setAddress] = useState('');
+  const add = () => {
+    const externalId = channel === 'whatsapp' ? waIdentity(address) : address.trim();
+    if (!externalId) return;
+    onAdd({ channel, externalId });
+    setAddress('');
   };
-  return html`<${Section} title="Possibly the same person" hint="Same name on different contacts. Nothing is merged until you say so.">
-    <div class="rounded-xl border border-line bg-panel divide-y divide-line">
-      ${items.map((s) => html`<div key=${s.contacts.map((c) => c.id).join()} class="flex items-center gap-3 px-4 py-2.5 text-[13px]">
-        <div class="flex-1 min-w-0 truncate">${s.contacts.map((c) => `${c.name} (${c.identities.map((i) => channelName(i.channel)).join(', ') || 'no address'})`).join(' · ')}</div>
-        <${Button} onClick=${() => merge(s)}>Merge</${Button}>
-      </div>`)}
-    </div>
-  </${Section}>`;
+  return html`<div class="flex gap-2">
+    <${Select} label="Channel" class="w-36 shrink-0" value=${channel} options=${CHANNELS} onChange=${setChannel} />
+    <input class=${inputCls} aria-label="Address" value=${address} onInput=${(e) => setAddress(e.target.value)}
+      onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}
+      placeholder=${channel === 'whatsapp' ? '+62 812 3456 7890, or a JID such as 1234@lid' : 'Telegram user id, e.g. 123456789'} />
+    <${Button} disabled=${!address.trim()} onClick=${add}>Add</${Button}>
+  </div>`;
 }
 
-function ContactList({ contacts, policies, reload }) {
-  const [open, setOpen] = useState('');
-  return html`<${Section} title="People" hint=${contacts.length ? '' : 'No contacts yet. Add yourself as the owner first, then the people who may write in.'}>
-    ${contacts.length > 0 && html`<div class="rounded-xl border border-line bg-panel divide-y divide-line">
-      ${contacts.map((c) => html`<div key=${c.id}>
-        <button type="button" class="w-full flex items-center gap-3 px-4 py-2.5 text-left text-[13px] hover:bg-raised"
-          aria-expanded=${open === c.id} onClick=${() => setOpen(open === c.id ? '' : c.id)}>
-          <span class="flex-1 min-w-0">
-            <span class="block truncate">${c.name}</span>
-            <span class="block text-[11px] text-faint truncate">${c.identities.map((i) => `${channelName(i.channel)} ${identityText(i)}`).join(' · ') || 'No address yet'}</span>
-          </span>
-          <span class=${cx('text-[11px] px-1.5 py-0.5 rounded border', c.policy === 'owner' ? 'border-accent text-accent' : c.policy === 'blocked' ? 'border-bad text-bad' : 'border-line text-muted')}>${c.policy}</span>
-          <${Icon} name=${open === c.id ? 'chevronUp' : 'chevronDown'} size=${14} class="text-faint" />
-        </button>
-        ${open === c.id && html`<div class="px-4 pb-4 pt-1">
-          <${ContactForm} initial=${c} others=${contacts.filter((x) => x.id !== c.id)} policies=${policies} onCancel=${() => setOpen('')}
-            onSave=${async (body) => { await api.saveContact(c.id, body); toast('Saved.'); reload(); }}
-            onDelete=${c.policy === 'owner' ? null : async () => {
-              if (!(await askConfirm({ title: `Delete ${c.name}?`, body: 'Their messages are turned away again, by the rule for strangers.', confirm: 'Delete', danger: true }))) return;
-              try { await api.deleteContact(c.id); setOpen(''); reload(); } catch (e) { toast(errorText(e), 'error'); }
-            }}
-            onMerge=${async (from) => {
-              const other = contacts.find((x) => x.id === from);
-              if (!(await askConfirm({ title: `Merge ${other?.name} into ${c.name}?`, body: `${other?.name} is removed; their addresses move to ${c.name}, who keeps their own name, notes, and policy.`, confirm: 'Merge' }))) return;
-              try { await api.mergeContact(c.id, from); toast('Merged.'); reload(); } catch (e) { toast(errorText(e), 'error'); }
-            }} />
-        </div>`}
-      </div>`)}
-    </div>`}
-  </${Section}>`;
+// GroupForm is a group's page: its audience, then what serves it.
+function GroupForm({ entry, draft, edit, policies, showAll, setShowAll, onBack, onReload }) {
+  const ceilings = policies.filter((p) => p.value !== 'blocked');
+  return html`<div class="flex flex-col gap-3">
+    <${FormSection} title="Answering">
+      <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit" role="radiogroup" aria-label="Answering">
+        ${[['on', 'On'], ['off', 'Off']].map(([v, t]) => html`<button key=${v} type="button" role="radio" aria-checked=${(draft.enabled !== false) === (v === 'on')}
+          class=${cx('px-3 h-7 rounded-md text-[13px]', (draft.enabled !== false) === (v === 'on') ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
+          onClick=${() => edit({ enabled: v === 'on' })}>${t}</button>`)}
+      </div>
+      ${!draft.recorded && html`<p class="text-[11px] text-faint">Not added yet — saving records this group with these settings.</p>`}
+    </${FormSection}>
+
+    <${FormSection} title="Audience" hint="Who in this group is answered, and with what rights.">
+      <div role="radiogroup" aria-label="Audience" class="flex flex-col gap-1.5 text-[13px]">
+        ${[['refuse', 'Contacts only', 'Members who are your contacts are answered; everyone else is refused.'],
+           ['ask', 'Contacts only, and tell me about others', 'Like Contacts only, and a message from an unknown member tells you.'],
+           ['guest', 'Guests allowed', 'Unknown members are answered as guests, inside the ceiling.']].map(([v, t, d]) => html`<button key=${v} type="button" role="radio" aria-checked=${draft.memberDefault === v}
+          class=${cx('flex items-start gap-2 rounded-lg border px-3 py-2 text-left', draft.memberDefault === v ? 'border-accent bg-accent/5' : 'border-line hover:bg-raised')}
+          onClick=${() => edit({ memberDefault: v })}>
+          <span class=${cx('mt-1 size-3 shrink-0 rounded-full border', draft.memberDefault === v ? 'border-accent bg-accent' : 'border-line')}></span>
+          <span class="min-w-0"><span class="block">${t}</span><span class="block text-[11px] text-faint">${d}</span></span>
+        </button>`)}
+      </div>
+      <label class="flex flex-col gap-1.5 max-w-xs"><span class="text-muted text-[12px]">Ceiling — the most any member can get here</span>
+        <${Select} label="Ceiling" value=${draft.ceiling} options=${ceilings} onChange=${(v) => edit({ ceiling: v })} /></label>
+    </${FormSection}>
+
+    <${FormSection} title="What serves this group">
+      <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Group persona</span>
+        <textarea class=${areaCls} aria-label="Group persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
+          placeholder="The team stand-up; concise, English, no small talk"></textarea>
+        <span class="text-[11px] text-faint">How the assistant talks in this group — relation, language, register. Shapes tone only; grants nothing.</span></label>
+      <${ServingModelPicker} value=${draft.model} runtimes=${policies.find((p) => p.value === draft.ceiling)?.rules?.runtimes} onChange=${(m) => edit({ model: m })} />
+    </${FormSection}>
+
+    <${FormSection}>
+      <button type="button" class="flex items-center gap-2 text-[12px] text-muted hover:text-fg" aria-expanded=${showAll} onClick=${() => setShowAll(!showAll)}>
+        <${Icon} name=${showAll ? 'chevronDown' : 'chevronRight'} size=${13} /> Guard checks in this group
+      </button>
+      ${showAll && html`<div class="flex flex-col gap-2">
+        ${GUARD_CHECKS.map((c) => html`<div key=${c.key} class="flex items-center gap-2.5 text-[13px]">
+          <${Toggle} checked=${!!draft.guard[c.key]} label=${c.label} onChange=${(v) => edit({ guard: { ...draft.guard, [c.key]: v } })} />
+          <span>${c.label}</span>
+        </div>`)}
+        <span class="text-[11px] text-faint">In a group these replace each member’s own toggles.</span>
+      </div>`}
+    </${FormSection}>
+
+    <${FormSection} title="This group">
+      <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Name</span>
+        <input class=${inputCls} aria-label="Group name" value=${draft.name} onInput=${(e) => edit({ name: e.target.value })} /></label>
+      <div class="text-[11px] text-faint flex flex-wrap items-center gap-2">
+        <span class="font-mono">${draft.chatId}</span><${Copy} text=${draft.chatId} label=${'Copy ' + draft.chatId} />
+        <span>· ${channelName(draft.channel)}</span>
+        ${entry.participants ? html`<span>· ${entry.participants} members</span>` : null}
+        ${entry.lastSeenAt && html`<span>· last seen ${relTime(entry.lastSeenAt)}</span>`}
+      </div>
+    </${FormSection}>
+
+    ${draft.recorded && html`<${FormSection} title="Danger zone">
+      <div class="flex flex-wrap items-center gap-2 text-[12px]">
+        <span class="flex-1 min-w-0 text-muted">Removing this group stops answering in it; its settings are not kept.</span>
+        <${Button} kind="danger" onClick=${async () => {
+          if (!(await askConfirm({ title: `Remove ${entryName(entry)}?`, body: 'Messages in this group are turned away, even yours.', confirm: 'Remove', danger: true }))) return;
+          try { await api.deleteContactGroup(draft.channel, draft.chatId); toast('Group removed.'); dropDraft(entry.key); onBack(); await onReload(); } catch (e) { toast(errorText(e), 'error'); }
+        }}>Remove group</${Button}>
+      </div>
+    </${FormSection}>`}
+  </div>`;
 }
+
+// ── policies (unchanged from the previous screen) ───────────────────────
 
 // servingModelKey encodes a ServingModel for the picker: '' is the Chat
 // channels default, 'agent:<id>' an ACP agent, '<provider>/<model>' a
@@ -215,7 +1030,7 @@ function ServingModelPicker({ value, onChange, runtimes }) {
   const kind = servingModelKind(value);
   const denied = kind !== '' && Array.isArray(runtimes) && !runtimes.includes(kind);
   return html`<div class="flex flex-col gap-1.5">
-    <span class="text-muted">Model</span>
+    <span class="text-muted text-[12px]">Model</span>
     ${cat.status === 'loading' && html`<div class="flex items-center gap-2 text-xs text-muted"><${Spinner} size=${12} /> Loading agents and models…</div>`}
     ${cat.status === 'error' && html`<div class="flex items-center gap-2 text-xs"><span class="text-bad">${cat.error}</span><${Button} onClick=${load}>Retry</${Button}></div>`}
     ${cat.status === 'ready' && (cat.options.length > 1
@@ -245,7 +1060,7 @@ const guardSummary = (g) => {
 const policyName = (policies, id) => policies.find((p) => p.value === id)?.text || id;
 
 // ServerList edits a list of server names as chips over an add field —
-// the same shape as the identity editor below.
+// the same shape as the identity editor above.
 function ServerList({ label, hint, value, onChange, readOnly = false }) {
   const [draft, setDraft] = useState('');
   const add = () => {
@@ -288,99 +1103,6 @@ function GuardBlock({ value, onChange, readOnly = false }) {
   </div>`;
 }
 
-// ContactForm edits one contact; saving sends the whole form. A refused save
-// keeps what was typed.
-function ContactForm({ initial, others = [], policies = [], onSave, onCancel, onDelete, onMerge }) {
-  const [name, setName] = useState(initial.name);
-  const [policy, setPolicy] = useState(initial.policy);
-  const [notes, setNotes] = useState(initial.notes || '');
-  const [brief, setBrief] = useState(initial.brief || '');
-  const [model, setModel] = useState(initial.model || {});
-  const [ids, setIds] = useState(initial.identities || []);
-  const [channel, setChannel] = useState('whatsapp');
-  const [address, setAddress] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [mergeFrom, setMergeFrom] = useState('');
-  const add = () => {
-    const externalId = channel === 'whatsapp' ? waIdentity(address) : address.trim();
-    if (!externalId) return;
-    if (!ids.some((i) => i.channel === channel && i.externalId === externalId)) setIds([...ids, { channel, externalId }]);
-    setAddress('');
-  };
-  // The guard override: unchecked sends no guard key (the policy's block
-  // stands, and an existing override's other fields are untouched);
-  // checked replaces the whole block. Unchecking after an override
-  // existed sends the override without its guard, which clears it.
-  const [guardOverride, setGuardOverride] = useState(!!initial.accessOverride?.guard);
-  const [guardVal, setGuardVal] = useState(() => guardValue(initial.accessOverride?.guard));
-  const inheritedGuard = guardValue(policies.find((p) => p.value === policy)?.rules?.guard);
-  const save = async () => {
-    setBusy(true);
-    try {
-      const body = { name: name.trim(), policy, notes, brief, model, identities: ids };
-      if (guardOverride) body.accessOverride = { ...(initial.accessOverride || {}), guard: guardVal };
-      else if (initial.accessOverride?.guard) {
-        const rest = { ...initial.accessOverride };
-        delete rest.guard;
-        body.accessOverride = rest;
-      }
-      await onSave(body);
-    } catch (e) { toast(errorText(e), 'error'); }
-    setBusy(false);
-  };
-  // The runtimes the picked model may use: the contact's override when it
-  // sets them, else the selected policy's. Unknown policy data warns
-  // about nothing.
-  const runtimes = Array.isArray(initial.accessOverride?.runtimes)
-    ? initial.accessOverride.runtimes
-    : policies.find((p) => p.value === policy)?.rules?.runtimes;
-  return html`<div class="flex flex-col gap-3 text-[13px]">
-    <div class="grid sm:grid-cols-2 gap-3">
-      <label class="flex flex-col gap-1.5"><span class="text-muted">Name</span>
-        <input class=${inputCls} value=${name} onInput=${(e) => setName(e.target.value)} placeholder="Ana" /></label>
-      <div class="flex flex-col gap-1.5"><span class="text-muted">Policy</span>
-        <${Select} label="Policy" value=${policy} options=${policies} onChange=${setPolicy} /></div>
-    </div>
-    <label class="flex flex-col gap-1.5"><span class="text-muted">Notes <span class="text-faint">· for you; the assistant does not read them</span></span>
-      <textarea class=${areaCls} rows="2" value=${notes} onInput=${(e) => setNotes(e.target.value)}></textarea></label>
-    <label class="flex flex-col gap-1.5"><span class="text-muted">Contact persona</span>
-      <textarea class=${areaCls} rows="3" value=${brief} onInput=${(e) => setBrief(e.target.value)}
-        placeholder="My manager; formal Indonesian, precise numbers, no small talk"></textarea>
-      <span class="text-[11px] text-faint">How the assistant talks to them — relation, language, register. Shapes tone only; grants nothing.</span></label>
-    <${ServingModelPicker} value=${model} runtimes=${runtimes} onChange=${setModel} />
-    ${policy !== 'blocked' && html`<div class="flex flex-col gap-2 rounded-lg border border-line px-3 py-2.5">
-      <${Checkbox} checked=${guardOverride} onChange=${(v) => { if (v) setGuardVal(guardValue(inheritedGuard)); setGuardOverride(v); }}>Override the policy's guard</${Checkbox}>
-      ${guardOverride
-        ? html`<p class="text-xs text-muted">Override — replaces the policy's guard entirely</p>
-            <${GuardBlock} value=${guardVal} onChange=${setGuardVal} />`
-        : html`<p class="text-xs text-muted">Inherited from ${policyName(policies, policy)}</p>
-            <${GuardBlock} value=${inheritedGuard} readOnly onChange=${() => {}} />`}
-    </div>`}
-    <div class="flex flex-col gap-1.5">
-      <span class="text-muted">Addresses <span class="text-faint">· the same person on each channel</span></span>
-      ${ids.length > 0 && html`<div class="flex flex-wrap gap-1.5">${ids.map((i) => html`<span key=${i.channel + i.externalId} class="inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-xs">
-        <span class="text-muted">${channelName(i.channel)}</span><span class="font-mono">${identityText(i)}</span>
-        <button type="button" aria-label=${'Remove ' + i.externalId} class="text-faint hover:text-bad" onClick=${() => setIds(ids.filter((x) => x !== i))}><${Icon} name="x" size=${12} /></button>
-      </span>`)}</div>`}
-      <div class="flex gap-2">
-        <${Select} label="Channel" class="w-36 shrink-0" value=${channel} options=${CHANNELS} onChange=${setChannel} />
-        <input class=${inputCls} value=${address} onInput=${(e) => setAddress(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}
-          placeholder=${channel === 'whatsapp' ? '+62 812 3456 7890, or a JID such as 1234@lid' : 'Telegram user id, e.g. 123456789'} />
-        <${Button} disabled=${!address.trim()} onClick=${add}>Add</${Button}>
-      </div>
-    </div>
-    <div class="flex flex-wrap items-center gap-2">
-      <${Button} kind="primary" busy=${busy} disabled=${!name.trim()} onClick=${save}>Save</${Button}>
-      <${Button} kind="ghost" onClick=${onCancel}>Cancel</${Button}>
-      <span class="flex-1"></span>
-      ${onMerge && others.length > 0 && html`<${Select} label="Merge another contact into this one" class="w-56" value=${mergeFrom}
-        options=${[{ value: '', text: 'Merge another into this…' }, ...others.filter((o) => o.policy !== 'owner').map((o) => ({ value: o.id, text: o.name }))]}
-        onChange=${(v) => { setMergeFrom(''); if (v) onMerge(v); }} />`}
-      ${onDelete && html`<${Button} kind="danger" onClick=${onDelete}>Delete</${Button}>`}
-    </div>
-  </div>`;
-}
-
 // Policies lists the access policies with their guard blocks. The
 // built-ins are read-only; a custom policy's guard block edits here
 // (its other grants ride along unchanged on save). A new policy starts
@@ -388,8 +1110,12 @@ function ContactForm({ initial, others = [], policies = [], onSave, onCancel, on
 function Policies({ policies = [], reload }) {
   const [open, setOpen] = useState('');
   const [adding, setAdding] = useState(false);
-  return html`<${Section} title="Policies" hint="What each policy allows — and how the guard judges it. The built-ins cannot change."
-    action=${!adding && html`<${Button} onClick=${() => setAdding(true)}><${Icon} name="plus" size=${14} /> New policy</${Button}>`}>
+  return html`<section class="flex flex-col gap-2">
+    <div class="flex items-end gap-3">
+      <div class="flex-1 min-w-0"><h3 class="text-[14px] font-medium">Policies</h3>
+        <p class="text-xs text-muted">What each policy allows — and how the guard judges it. The built-ins cannot change.</p></div>
+      ${!adding && html`<${Button} onClick=${() => setAdding(true)}><${Icon} name="plus" size=${14} /> New policy</${Button}>`}
+    </div>
     ${adding && html`<${PolicyForm} onCancel=${() => setAdding(false)}
       onSave=${async (id, rules) => { await api.saveAccessPolicy(id, rules); toast('Policy saved.'); setAdding(false); reload(); }} />`}
     ${policies.length > 0 && html`<div class="rounded-xl border border-line bg-panel divide-y divide-line">
@@ -418,22 +1144,32 @@ function Policies({ policies = [], reload }) {
         </div>`;
       })}
     </div>`}
-  </${Section}>`;
+  </section>`;
 }
 
-// PolicyForm edits one custom policy's guard block; saving sends the
-// policy's full rules with the guard replaced. A new policy (no id)
+// ROOM_FOLDER is the grant that means "the chat's own folder" (server:
+// valueobject.AccessRoomFolder). It is a name, never a path, so the form shows
+// it as the checkbox below and keeps it out of the folder listing.
+const ROOM_FOLDER = '@room';
+
+// PolicyForm edits one custom policy's room grant and guard block; saving
+// sends the policy's full rules with those replaced. A new policy (no id)
 // starts from no grants and every checkpoint on.
 function PolicyForm({ id = '', rules = {}, onSave, onCancel }) {
   const [pid, setPid] = useState(id);
   const [guard, setGuard] = useState(() => (id ? guardValue(rules.guard) : { input: true, tool: true, reply: true, prompt: '', sensitiveMcp: [] }));
+  // Every other folder the policy grants rides along untouched; this form only
+  // adds or removes the chat-workspace grant.
+  const [folders, setFolders] = useState(() => (Array.isArray(rules.folders) ? rules.folders : []));
+  const roomFolder = folders.includes(ROOM_FOLDER);
+  const otherFolders = folders.filter((f) => f !== ROOM_FOLDER);
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true);
     try {
       const base = id
-        ? { ...rules, guard }
-        : { tools: [], mcpServers: [], folders: [], projects: [], runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 0, guard };
+        ? { ...rules, folders, guard }
+        : { tools: [], mcpServers: [], folders, projects: [], runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 0, guard };
       await onSave(pid.trim(), base);
     } catch (e) { toast(errorText(e), 'error'); }
     setBusy(false);
@@ -441,6 +1177,13 @@ function PolicyForm({ id = '', rules = {}, onSave, onCancel }) {
   return html`<div class="flex flex-col gap-3 text-[13px]">
     ${!id && html`<label class="flex flex-col gap-1.5"><span class="text-muted">Policy id</span>
       <input class=${inputCls} value=${pid} onInput=${(e) => setPid(e.target.value)} placeholder="e.g. family" /></label>`}
+    <div class="flex flex-col gap-1.5">
+      <span class="text-muted">Folders</span>
+      <${Checkbox} checked=${roomFolder}
+        onChange=${(v) => setFolders(v ? [...otherFolders, ROOM_FOLDER] : otherFolders)}>This chat's own folder</${Checkbox}>
+      <span class="text-[11px] text-faint">Each chat's room works in its own folder; this grants that folder only — combine with Read/Write files.</span>
+      ${otherFolders.length > 0 && html`<span class="text-[11px] text-faint break-all">Other folders granted: ${otherFolders.join(', ')}</span>`}
+    </div>
     <span class="text-muted">Guard</span>
     <${GuardBlock} value=${guard} onChange=${setGuard} />
     <div class="flex flex-wrap items-center gap-2">
@@ -448,148 +1191,4 @@ function PolicyForm({ id = '', rules = {}, onSave, onCancel }) {
       <${Button} kind="ghost" onClick=${onCancel}>Cancel</${Button}>
     </div>
   </div>`;
-}
-
-function Groups({ groups, policies = [], reload }) {
-  const ceilings = policies.filter((p) => p.value !== 'blocked');
-  const [adding, setAdding] = useState(false);
-  const [open, setOpen] = useState('');
-  const remove = async (g) => {
-    if (!(await askConfirm({ title: `Stop answering in ${g.name || 'this group'}?`, body: 'Messages in this group are turned away, even yours.', confirm: 'Remove', danger: true }))) return;
-    try { await api.deleteContactGroup(g.channel, g.chatId); setOpen(''); reload(); } catch (e) { toast(errorText(e), 'error'); }
-  };
-  return html`<${Section} title="Groups" hint="Groups the assistant may answer in. Members who are contacts get their own policy, never more than the group's ceiling; the rest get the member rule. The group's persona and model serve the whole room."
-    action=${!adding && html`<${Button} onClick=${() => setAdding(true)}><${Icon} name="plus" size=${14} /> Add group</${Button}>`}>
-    ${adding && html`<${AddGroup} existing=${groups} onDone=${() => { setAdding(false); reload(); }} />`}
-    ${groups.length > 0
-      ? html`<div class="rounded-xl border border-line bg-panel divide-y divide-line">
-          ${groups.map((g) => {
-            const key = g.channel + g.chatId;
-            return html`<div key=${key}>
-              <button type="button" class="w-full flex items-center gap-3 px-4 py-2.5 text-left text-[13px] hover:bg-raised"
-                aria-expanded=${open === key} onClick=${() => setOpen(open === key ? '' : key)}>
-                <span class="flex-1 min-w-0">
-                  <span class="block truncate">${g.name || 'Unnamed group'} <span class="text-faint">· ${channelName(g.channel)}</span></span>
-                  ${!g.name && html`<span class="block text-[11px] text-faint truncate">${g.chatId} · its name shows with the group's next message</span>`}
-                </span>
-                <span class="text-[11px] px-1.5 py-0.5 rounded border border-line text-muted">${g.ceiling}</span>
-                <${Icon} name=${open === key ? 'chevronUp' : 'chevronDown'} size=${14} class="text-faint" />
-              </button>
-              ${open === key && html`<div class="px-4 pb-4 pt-1">
-                <${GroupForm} initial=${g} ceilings=${ceilings} policies=${policies}
-                  onCancel=${() => setOpen('')}
-                  onSave=${async (body) => { await api.saveContactGroup({ ...g, ...body }); toast('Saved.'); reload(); }}
-                  onRemove=${() => remove(g)} />
-              </div>`}
-            </div>`;
-          })}
-        </div>`
-      : !adding && html`<p class="text-xs text-faint">No groups: the assistant answers no group, yours included.</p>`}
-  </${Section}>`;
-}
-
-// GroupForm edits one group: its ceiling, member rule, persona, and model.
-// Saving sends the whole form. A refused save keeps what was typed.
-function GroupForm({ initial, ceilings = [], policies = [], onSave, onCancel, onRemove }) {
-  const [ceiling, setCeiling] = useState(initial.ceiling);
-  const [memberDefault, setMemberDefault] = useState(initial.memberDefault);
-  const [brief, setBrief] = useState(initial.brief || '');
-  const [model, setModel] = useState(initial.model || {});
-  const [guard, setGuard] = useState(() => (initial.guard ? { input: !!initial.guard.input, tool: !!initial.guard.tool, reply: !!initial.guard.reply } : { input: true, tool: true, reply: true }));
-  const [busy, setBusy] = useState(false);
-  const save = async () => {
-    setBusy(true);
-    try { await onSave({ ceiling, memberDefault, brief, model, guard }); } catch (e) { toast(errorText(e), 'error'); }
-    setBusy(false);
-  };
-  const runtimes = policies.find((p) => p.value === ceiling)?.rules?.runtimes;
-  return html`<div class="flex flex-col gap-3 text-[13px]">
-    <div class="flex flex-wrap gap-3">
-      <label class="flex flex-col gap-1.5"><span class="text-muted">Ceiling</span>
-        <${Select} label=${'Ceiling for ' + (initial.name || 'this group')} class="w-40" value=${ceiling} options=${ceilings} onChange=${setCeiling} /></label>
-      <label class="flex flex-col gap-1.5"><span class="text-muted">Members who are not contacts</span>
-        <${Select} label=${'Members who are not contacts in ' + (initial.name || 'this group')} class="w-48" value=${memberDefault} options=${RULES} onChange=${setMemberDefault} /></label>
-    </div>
-    <label class="flex flex-col gap-1.5"><span class="text-muted">Group persona</span>
-      <textarea class=${areaCls} rows="3" value=${brief} onInput=${(e) => setBrief(e.target.value)}
-        placeholder="The team stand-up; concise, English, no small talk"></textarea>
-      <span class="text-[11px] text-faint">How the assistant talks in this group — relation, language, register. Shapes tone only; grants nothing.</span></label>
-    <${ServingModelPicker} value=${model} runtimes=${runtimes} onChange=${setModel} />
-    <div class="flex flex-col gap-1.5">
-      <span class="text-muted">Guard checks in this group</span>
-      ${GUARD_CHECKS.map((c) => html`<div key=${c.key} class="flex items-center gap-2.5">
-        <${Toggle} checked=${!!guard[c.key]} label=${c.label} onChange=${(v) => setGuard({ ...guard, [c.key]: v })} />
-        <span>${c.label}</span>
-      </div>`)}
-      <span class="text-[11px] text-faint">In a group these replace each member's own toggles.</span>
-    </div>
-    <div class="flex flex-wrap items-center gap-2">
-      <${Button} kind="primary" busy=${busy} onClick=${save}>Save</${Button}>
-      <${Button} kind="ghost" onClick=${onCancel}>Cancel</${Button}>
-      <span class="flex-1"></span>
-      ${onRemove && html`<${Button} kind="danger" onClick=${onRemove}>Remove group</${Button}>`}
-    </div>
-  </div>`;
-}
-
-// AddGroup picks a WhatsApp group from those the account joined, or takes a
-// Telegram group id.
-function AddGroup({ existing, onDone }) {
-  const [channel, setChannel] = useState('whatsapp');
-  const [joined, setJoined] = useState({ status: 'idle', list: [], error: '' });
-  const [chatId, setChatId] = useState('');
-  const [memberDefault, setMemberDefault] = useState('refuse');
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (channel !== 'whatsapp') return;
-    setJoined({ status: 'loading', list: [], error: '' });
-    api.channelGroups('whatsapp')
-      .then((r) => setJoined({ status: 'ready', list: r.data.filter((g) => !existing.some((x) => x.channel === 'whatsapp' && x.chatId === g.jid)), error: '' }))
-      .catch((e) => setJoined({ status: 'error', list: [], error: errorText(e) }));
-  }, [channel]);
-  const add = async (id, name = '') => {
-    setBusy(true);
-    try { await api.saveContactGroup({ channel, chatId: id.trim(), name, ceiling: 'trusted', memberDefault }); toast('Group added.'); onDone(); }
-    catch (e) { toast(errorText(e), 'error'); }
-    setBusy(false);
-  };
-  return html`<div class="rounded-xl border border-accent bg-panel px-4 py-3 flex flex-col gap-3 text-[13px]">
-    <div class="flex flex-wrap gap-2 items-center">
-      <${Select} label="Channel" class="w-36" value=${channel} options=${CHANNELS} onChange=${setChannel} />
-      <span class="text-muted">Members who are not contacts:</span>
-      <${Select} label="Members who are not contacts" class="w-48" value=${memberDefault} options=${RULES} onChange=${setMemberDefault} />
-      <span class="flex-1"></span>
-      <${Button} kind="ghost" onClick=${onDone}>Cancel</${Button}>
-    </div>
-    ${channel === 'whatsapp' && html`
-      ${joined.status === 'loading' && html`<div class="flex items-center gap-2 text-muted text-xs"><${Spinner} size=${12} /> Loading the groups this account joined…</div>`}
-      ${joined.status === 'error' && html`<p class="text-xs text-bad">${joined.error}</p>`}
-      ${joined.status === 'ready' && (joined.list.length
-        ? html`<div class="rounded-lg border border-line divide-y divide-line max-h-56 overflow-y-auto">
-            ${joined.list.map((g) => html`<div key=${g.jid} class="flex items-center gap-3 px-3 h-10">
-              <span class="flex-1 min-w-0 truncate">${g.name || g.jid}</span>
-              <span class="text-[11px] text-faint">${g.participants} members</span>
-              <${Button} busy=${busy} onClick=${() => add(g.jid, g.name)}>Add</${Button}>
-            </div>`)}
-          </div>`
-        : html`<p class="text-xs text-faint">Every group this account joined is already here.</p>`)}`}
-    ${channel === 'telegram' && html`<div class="flex gap-2">
-      <input class=${inputCls} value=${chatId} onInput=${(e) => setChatId(e.target.value)} placeholder="Group id, e.g. -1001234567890 (it shows under Waiting to be let in)" />
-      <${Button} kind="primary" busy=${busy} disabled=${!chatId.trim()} onClick=${() => add(chatId)}>Add</${Button}>
-    </div>`}
-  </div>`;
-}
-
-function Strangers({ rules, reload }) {
-  const save = async (channel, rule) => {
-    try { await api.saveContactRule(channel, { unknownSender: rule }); reload(); } catch (e) { toast(errorText(e), 'error'); }
-  };
-  return html`<${Section} title="Strangers" hint="A direct chat from someone who is not a contact. Whoever is turned away waits above.">
-    <div class="rounded-xl border border-line bg-panel divide-y divide-line">
-      ${CHANNELS.map((c) => html`<div key=${c.value} class="flex items-center justify-between gap-4 px-4 py-2.5 text-[13px]">
-        <span>${c.text}</span>
-        <${Select} label=${c.text + ' strangers'} class="w-56" value=${rules[c.value]} options=${RULES} onChange=${(v) => save(c.value, v)} />
-      </div>`)}
-    </div>
-  </${Section}>`;
 }

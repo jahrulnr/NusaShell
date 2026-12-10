@@ -319,7 +319,9 @@ func (app *ConversationApp) RunCommand(ctx context.Context, convID string, in Co
 		if err := app.Compact(ctx, convID); err != nil {
 			return CommandResult{}, err
 		}
-		if info, err = deps.Convs.Info(ctx, convID); err != nil {
+		// The answer is a room projection the web applies to its list, so the
+		// chats that answer the room ride it like every other projection's.
+		if info, err = app.Info(ctx, convID); err != nil {
 			return CommandResult{}, err
 		}
 		app.notifyChanged(convID)
@@ -333,7 +335,7 @@ func (app *ConversationApp) RunCommand(ctx context.Context, convID string, in Co
 		if err := app.Clear(ctx, convID); err != nil {
 			return CommandResult{}, err
 		}
-		if info, err = deps.Convs.Info(ctx, convID); err != nil {
+		if info, err = app.Info(ctx, convID); err != nil {
 			return CommandResult{}, err
 		}
 		app.notifyChanged(convID)
@@ -352,7 +354,7 @@ func (app *ConversationApp) RunCommand(ctx context.Context, convID string, in Co
 		if err := app.Fork(ctx, convID, dst); err != nil {
 			return CommandResult{}, err
 		}
-		if info, err = deps.Convs.Info(ctx, dst.ID()); err != nil {
+		if info, err = app.Info(ctx, dst.ID()); err != nil {
 			return CommandResult{}, err
 		}
 		// The copy is a new room every tab's list lacks; its projection rides

@@ -306,16 +306,28 @@ func TestChannelOriginUsesChatRole(t *testing.T) {
 	}
 }
 
-type testChannelLinks struct{ links []aggregate.ChannelLink }
+type testChannelLinks struct {
+	links []aggregate.ChannelLink
+	// listCalls and byConvCalls count the store's reads, so a test can prove
+	// a projection takes one per surface, never one per room.
+	listCalls   *int
+	byConvCalls *int
+}
 
 func (f testChannelLinks) Find(context.Context, valueobject.ChatRef) (*aggregate.ChannelLink, error) {
 	return nil, apperror.NewNotFoundError("channel link", nil)
 }
 func (f testChannelLinks) Save(context.Context, aggregate.ChannelLink) error { return nil }
 func (f testChannelLinks) List(context.Context) ([]aggregate.ChannelLink, error) {
+	if f.listCalls != nil {
+		*f.listCalls++
+	}
 	return append([]aggregate.ChannelLink(nil), f.links...), nil
 }
 func (f testChannelLinks) ListByConversation(_ context.Context, convID string) ([]aggregate.ChannelLink, error) {
+	if f.byConvCalls != nil {
+		*f.byConvCalls++
+	}
 	var out []aggregate.ChannelLink
 	for _, link := range f.links {
 		if link.ConversationID() == convID {

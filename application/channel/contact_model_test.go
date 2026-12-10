@@ -24,6 +24,10 @@ func (m modelContacts) Intake(context.Context, string) (enum.ChannelIntake, erro
 	return enum.ChannelIntakeQueue, nil
 }
 
+func (m modelContacts) LearnGroupNames(context.Context, string, []dservice.GroupName) error {
+	return nil
+}
+
 func modelAdmission(t *testing.T, contactModel, groupModel valueobject.ServingModel, inGroup bool) aggregate.Admission {
 	t.Helper()
 	contact, err := aggregate.NewContact("", "Ana", valueobject.ContactPolicyTrusted, nil, time.Now())

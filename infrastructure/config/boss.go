@@ -66,13 +66,20 @@ func (c BossConfig) HeartbeatOn() bool { return c.Heartbeat != "off" }
 // WorkspaceDir resolves the workspace to an absolute path, expanding "~"
 // against the owner's home directory.
 func (c BossConfig) WorkspaceDir() (string, error) {
-	w := c.Workspace
-	if w == "~" || strings.HasPrefix(w, "~/") {
+	return expandWorkspace("boss.workspace", c.Workspace)
+}
+
+// expandWorkspace resolves a configured workspace folder — the resident
+// assistant's and every chat's share the rule: "~" is the owner's home
+// directory, anything else is a path cleaned as it is. key names the
+// setting, so a home lookup that fails says which folder it was for.
+func expandWorkspace(key, workspace string) (string, error) {
+	if workspace == "~" || strings.HasPrefix(workspace, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", fmt.Errorf("resolve home for boss.workspace: %w", err)
+			return "", fmt.Errorf("resolve home for %s: %w", key, err)
 		}
-		return filepath.Join(home, strings.TrimPrefix(w, "~")), nil
+		return filepath.Join(home, strings.TrimPrefix(workspace, "~")), nil
 	}
-	return filepath.Clean(w), nil
+	return filepath.Clean(workspace), nil
 }

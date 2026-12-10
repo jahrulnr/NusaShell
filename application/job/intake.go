@@ -38,7 +38,16 @@ func (d Deps) steerAdmits(ctx context.Context, convID string, turnAccess valueob
 	if adm.Access.TurnsPerDay > 0 {
 		return false
 	}
-	if !turnAccess.Within(adm.Access) {
+	// The running turn's folders are already resolved, so the sender's @room
+	// grant is resolved the same way before the comparison: the two sides
+	// must speak about the same folder.
+	roomDir := ""
+	if d.Convs != nil {
+		if conv, cerr := d.Convs.Load(ctx, convID); cerr == nil {
+			roomDir = d.chatRoomDir(conv)
+		}
+	}
+	if !turnAccess.Within(adm.Access.ForRoom(roomDir)) {
 		return false
 	}
 	scope := newGuardScope(convID, *in.Chat, adm)

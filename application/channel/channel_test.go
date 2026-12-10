@@ -166,6 +166,10 @@ type runCall struct {
 	effort                                  enum.Effort
 	body                                    string
 	chat                                    *valueobject.ChatSource
+	// workspace is the folder the turn was told to work in, and ready
+	// whether that folder existed when the turn ran.
+	workspace      string
+	workspaceReady bool
 }
 
 // modelText renders an input the way the room's model reads it.
@@ -201,8 +205,16 @@ type fakeRunner struct {
 }
 
 func (f *fakeRunner) Run(_ context.Context, convID, providerID, modelID, content string, attachments []valueobject.Attachment, opts appjob.SendOptions, observe event.TurnEventHandler) (string, appconversation.SendResult, error) {
+	ready := false
+	if opts.Workspace != "" {
+		if info, err := os.Stat(opts.Workspace); err == nil && info.IsDir() {
+			ready = true
+		}
+	}
 	f.mu.Lock()
-	f.calls = append(f.calls, runCall{convID, providerID, modelID, opts.Agent, modelText(valueobject.UserInput{Text: content, Chat: opts.Chat}), opts.Origin, opts.Effort, content, opts.Chat})
+	f.calls = append(f.calls, runCall{convID: convID, provider: providerID, model: modelID, agent: opts.Agent,
+		content: modelText(valueobject.UserInput{Text: content, Chat: opts.Chat}), origin: opts.Origin, effort: opts.Effort,
+		body: content, chat: opts.Chat, workspace: opts.Workspace, workspaceReady: ready})
 	f.files = append(f.files, attachments)
 	f.refs = append(f.refs, opts.References)
 	evs, fail := f.events, f.fail
@@ -226,6 +238,11 @@ func (f *fakeRunner) Run(_ context.Context, convID, providerID, modelID, content
 	info.ID = convID
 	if info.AgentID == "" && info.ProviderID == "" {
 		info.AgentID, info.ProviderID, info.ModelID = opts.Agent, providerID, modelID
+	}
+	// A turn told to work in a folder binds the room to it, as the job's
+	// SetWorkspace does.
+	if opts.Workspace != "" {
+		info.Workspace = opts.Workspace
 	}
 	f.rooms.infos[convID] = info
 	f.rooms.history[convID] = append(f.rooms.history[convID], user, reply)
@@ -290,6 +307,11 @@ type fakeContacts struct {
 	err       error
 	intake    enum.ChannelIntake
 	intakeErr error
+	// access, when set, replaces the builtin grant every admitted sender
+	// gets — a policy's rules as application/contact would resolve them.
+	access *valueobject.AccessRules
+	// names records the group titles HandleGroupNames handed over.
+	names []dservice.GroupName
 }
 
 func ownerIdentity() valueobject.ContactIdentity {
@@ -340,7 +362,17 @@ func (f *fakeContacts) Resolve(_ context.Context, in appcontact.ResolveInput) (a
 	if p, ok := aggregate.BuiltinAccessPolicy(policy); ok {
 		access = p.Rules()
 	}
+	if f.access != nil {
+		access = *f.access
+	}
 	return aggregate.Admission{Admit: true, Reason: aggregate.AdmitContact, Owner: owner, Access: access}, nil
+}
+
+func (f *fakeContacts) LearnGroupNames(_ context.Context, _ string, names []dservice.GroupName) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.names = append(f.names, names...)
+	return nil
 }
 
 type fakeCatalog struct{ runtime Runtime }
@@ -828,6 +860,23 @@ func TestReplyFiles(t *testing.T) {
 	rooms.mu.Unlock()
 	if want := []string{msgID + " delivered", msgID + " read"}; !slices.Equal(notes, want) {
 		t.Fatalf("receipts = %q, want %q", notes, want)
+	}
+}
+
+// Group titles a channel reports are handed to contacts as they come;
+// nothing is created and an empty report is dropped.
+func TestHandleGroupNames(t *testing.T) {
+	app, _, _, _, _ := setup(t)
+	contacts := app.contacts.(*fakeContacts)
+	ctx := context.Background()
+	app.HandleGroupNames(ctx, "telegram", nil)
+	app.HandleGroupNames(ctx, "telegram", []dservice.GroupName{})
+	if len(contacts.names) != 0 {
+		t.Fatalf("empty reports reached contacts: %+v", contacts.names)
+	}
+	app.HandleGroupNames(ctx, "telegram", []dservice.GroupName{{ChatID: "-9", Name: "Team"}})
+	if len(contacts.names) != 1 || contacts.names[0].ChatID != "-9" || contacts.names[0].Name != "Team" {
+		t.Fatalf("contacts saw %+v", contacts.names)
 	}
 }
 

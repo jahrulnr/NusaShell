@@ -21,6 +21,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repocontact "github.com/jahrulnr/nusashell/infrastructure/repository/contact"
 	repoguard "github.com/jahrulnr/nusashell/infrastructure/repository/guard"
@@ -459,5 +460,183 @@ func TestGuardDecisionsFilters(t *testing.T) {
 		if code, body := do(t, r, http.MethodGet, "/api/guard-decisions?"+bad, ""); code != 400 {
 			t.Fatalf("%s = %d %v, want 400", bad, code, body)
 		}
+	}
+}
+
+// directorySources is the discovery the channel app would answer, without a
+// live channel: a WhatsApp that lists people but not groups, and a Telegram
+// that can list neither.
+type directorySources struct{}
+
+func (directorySources) Discover(context.Context) []appcontact.ChannelDiscovery {
+	return []appcontact.ChannelDiscovery{
+		{Channel: "telegram", Connected: false, Offered: false},
+		{Channel: "whatsapp", Connected: true, Offered: true, Live: dservice.ChannelDirectory{
+			People:      []dservice.DirectoryPerson{{ExternalID: "6281234567890@s.whatsapp.net", Name: "Budi"}},
+			GroupsError: "WhatsApp is not connected",
+		}},
+	}
+}
+
+func (directorySources) ServingModels(context.Context) ([]valueobject.ServingModel, error) {
+	return []valueobject.ServingModel{{Provider: "or", Model: "auto"}}, nil
+}
+
+// The directory endpoint answers the contract's page shape: a seeded
+// record, a discovered person with no record, a joined-but-not-added group,
+// and the coverage row that says WhatsApp cannot list groups right now. The
+// entry endpoint answers one entry with its duplicates resolved.
+func TestDirectoryRoute(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	repo := repocontact.New(db)
+	app := appcontact.New(repo, repo, nil)
+	app.UseDirectory(directorySources{})
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	Register(r.Group("/api"), app)
+
+	if code, body := do(t, r, http.MethodPost, "/api/contacts",
+		`{"name":"Ana","policy":"trusted","identities":[{"channel":"whatsapp","externalId":"6281234567890@s.whatsapp.net"}]}`); code != 201 {
+		t.Fatalf("seed contact = %d %v", code, body)
+	}
+	joined, err := aggregate.NewContactGroup("whatsapp", "120363@g.us", "Kopi Pagi", valueobject.ContactPolicyTrusted, enum.UnknownSenderGuest, time.Unix(100, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveGroup(t.Context(), joined); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RecordRequest(t.Context(), valueobject.ContactRequest{Channel: "telegram", ExternalID: "77", Name: "Rina",
+		FirstAt: time.Unix(200, 0), LastAt: time.Unix(200, 0)}); err != nil {
+		t.Fatal(err)
+	}
+
+	// kind defaults to person; the page carries items, the cursor, the
+	// matched count, unfiltered totals, and coverage.
+	code, doc := do(t, r, http.MethodGet, "/api/contacts/directory", "")
+	if code != 200 {
+		t.Fatalf("directory = %d %v", code, doc)
+	}
+	people, _ := doc["items"].([]any)
+	if doc["next"] != "" || doc["matched"].(float64) != 2 {
+		t.Fatalf("page envelope %v", doc)
+	}
+	counts, _ := doc["counts"].(map[string]any)
+	if counts["people"].(float64) != 2 || counts["groups"].(float64) != 1 {
+		t.Fatalf("counts %v", counts)
+	}
+	coverage, _ := doc["coverage"].([]any)
+	if len(coverage) != 2 {
+		t.Fatalf("coverage rows %v", coverage)
+	}
+	if len(people) != 2 {
+		t.Fatalf("people page %v", people)
+	}
+	// The discovered person folds into the record that holds his identity;
+	// recorded sorts before discovered.
+	ana := people[0].(map[string]any)
+	if ana["status"] != "trusted" || ana["kind"] != "person" || ana["recorded"] != true || ana["enabled"] != true ||
+		ana["name"] != "Ana" || ana["nameSource"] != "contact" {
+		t.Fatalf("recorded person %v", ana)
+	}
+	rina := people[1].(map[string]any)
+	if rina["status"] != "off" || rina["statusReason"] != "stranger_rule" || rina["recorded"] != false ||
+		rina["nameSource"] != "request" || rina["kind"] != "person" {
+		t.Fatalf("discovered person %v", rina)
+	}
+
+	// The group page answers the one kind asked for.
+	code, gpage := do(t, r, http.MethodGet, "/api/contacts/directory?kind=group", "")
+	if code != 200 {
+		t.Fatalf("group page = %d %v", code, gpage)
+	}
+	groups, _ := gpage["items"].([]any)
+	if len(groups) != 1 {
+		t.Fatalf("group items %v", groups)
+	}
+	// The group is recorded but the channel cannot confirm it is joined:
+	// status stays its decision, health carries the doubt.
+	kopi := groups[0].(map[string]any)
+	if kopi["status"] != "guests_allowed" || kopi["ceiling"] != "trusted" || kopi["chatId"] != "120363@g.us" ||
+		kopi["enabled"] != true || kopi["updatedAt"] == nil {
+		t.Fatalf("group %v", kopi)
+	}
+	health, _ := kopi["health"].([]any)
+	if len(health) != 1 || health[0] != "stale" {
+		t.Fatalf("group health %v", health)
+	}
+	wa := coverage[1].(map[string]any)
+	if wa["channel"] != "whatsapp" || wa["people"] != "address_book" || wa["groups"] != "seen_only" ||
+		wa["connected"] != true || wa["error"] != "WhatsApp is not connected" || wa["strangerRule"] != "refuse" {
+		t.Fatalf("whatsapp coverage %v", wa)
+	}
+	tg := coverage[0].(map[string]any)
+	if tg["channel"] != "telegram" || tg["people"] != "seen_only" || tg["groups"] != "seen_only" || tg["connected"] != false {
+		t.Fatalf("telegram coverage %v", tg)
+	}
+
+	// Paging: limit=1 walks the two people by cursor with no repeats.
+	code, first := do(t, r, http.MethodGet, "/api/contacts/directory?limit=1", "")
+	if code != 200 || first["next"] == "" {
+		t.Fatalf("first page = %d %v", code, first)
+	}
+	code, second := do(t, r, http.MethodGet, "/api/contacts/directory?limit=1&cursor="+url.QueryEscape(first["next"].(string)), "")
+	if code != 200 {
+		t.Fatalf("second page = %d %v", code, second)
+	}
+	items1, _ := first["items"].([]any)
+	items2, _ := second["items"].([]any)
+	if len(items1) != 1 || len(items2) != 1 || items1[0].(map[string]any)["key"] == items2[0].(map[string]any)["key"] || second["next"] != "" {
+		t.Fatalf("pages %v then %v", items1, items2)
+	}
+
+	// The entry endpoint answers one entry with duplicates resolved.
+	contactID := ana["contactId"].(string)
+	code, view := do(t, r, http.MethodGet, "/api/contacts/directory/entry?key=contact%3A"+contactID, "")
+	if code != 200 {
+		t.Fatalf("entry = %d %v", code, view)
+	}
+	entry, _ := view["entry"].(map[string]any)
+	dups, _ := view["duplicates"].([]any)
+	if entry["key"] != "contact:"+contactID || entry["name"] != "Ana" || dups == nil {
+		t.Fatalf("entry view %v", view)
+	}
+	code, rview := do(t, r, http.MethodGet, "/api/contacts/directory/entry?key=person%3Atelegram%3A77", "")
+	if code != 200 || rview["entry"].(map[string]any)["name"] != "Rina" {
+		t.Fatalf("request entry = %d %v", code, rview)
+	}
+
+	// Malformed page requests are 400s; an absent key is a 404.
+	for _, bad := range []string{
+		"/api/contacts/directory?kind=bogus",
+		"/api/contacts/directory?kind=group&filter=allowed",
+		"/api/contacts/directory?filter=nonsense",
+		"/api/contacts/directory?limit=many",
+		"/api/contacts/directory?limit=201",
+		"/api/contacts/directory?cursor=@@@",
+		"/api/contacts/directory/entry",
+	} {
+		if code, body := do(t, r, http.MethodGet, bad, ""); code != 400 {
+			t.Fatalf("%s = %d %v, want 400", bad, code, body)
+		}
+	}
+	if code, _ := do(t, r, http.MethodGet, "/api/contacts/directory/entry?key=contact%3Anope", ""); code != 404 {
+		t.Fatalf("absent entry = %d, want 404", code)
+	}
+
+	// A refused save of a stale record is the existing 409 problem document.
+	code, conflict := do(t, r, http.MethodPatch, "/api/contacts/"+contactID,
+		`{"name":"Renamed","expectUpdatedAt":"2000-01-01T00:00:00Z"}`)
+	if code != 409 || conflict["code"] != "save_conflict" {
+		t.Fatalf("stale contact save = %d %v", code, conflict)
+	}
+	// Off rides the same routes as any other field.
+	off := fmt.Sprintf(`{"enabled":false,"expectUpdatedAt":%q}`, ana["updatedAt"].(string))
+	if code, body := do(t, r, http.MethodPatch, "/api/contacts/"+contactID, off); code != 200 || body["enabled"] != false {
+		t.Fatalf("turn off = %d %v", code, body)
 	}
 }

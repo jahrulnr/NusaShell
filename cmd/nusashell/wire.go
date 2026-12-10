@@ -606,6 +606,15 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithPersonas(personaRepo),
 		appconversation.WithFusions(fusionRepo),
 		appconversation.WithMedia(mediaModels, cfg.Boss.WorkspaceDir),
+		// Every linked chat's room works in its own folder under this root;
+		// the settings file is read on use, so a change reaches the next turn.
+		appconversation.WithChatWorkspaceRoot(func() (string, error) {
+			live := cfg
+			if err := live.Load(repoconfig.NewLocal(), configPath); err != nil {
+				return "", err
+			}
+			return live.Chats.WorkspaceDir()
+		}),
 		appconversation.WithToolOutputs(toolOutputs),
 		appconversation.WithChannelLinks(repochannel.New(db)),
 		appconversation.WithUploads(uploads, picks),

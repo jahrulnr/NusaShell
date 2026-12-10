@@ -123,7 +123,12 @@ type Deps struct {
 	// StudioRoot names the boss workspace root studio media folders are
 	// created under. Nil means no default studio workspace can be made.
 	StudioRoot func() (string, error)
-	Config     config.ConversationConfig
+	// ChatWorkspaceRoot names the root each linked chat's room keeps its own
+	// folder under — chats.workspace, read fresh so a Settings change reaches
+	// the next turn. Nil means no room is recognized as a chat workspace, and
+	// the @room folder grant resolves to nothing.
+	ChatWorkspaceRoot func() (string, error)
+	Config            config.ConversationConfig
 	// Models carries the configured role assignments fallback resolution reads.
 	// It is refreshed with the rest of the live config on each use.
 	Models config.ModelsConfig

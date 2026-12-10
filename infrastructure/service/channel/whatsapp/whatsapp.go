@@ -37,6 +37,13 @@ const (
 	maxReplyRunes = 30000
 	maxMessageAge = 2 * time.Hour
 	typingEvery   = 8 * time.Second
+	// groupNameRetry is how long a failed title lookup answers the
+	// fallback before WhatsApp is asked again.
+	groupNameRetry = 5 * time.Minute
+	// joinedGroupsTTL caches the joined-groups listing between reads.
+	joinedGroupsTTL = time.Minute
+	// groupSyncTimeout bounds one title fetch or push.
+	groupSyncTimeout = 30 * time.Second
 )
 
 // Channel is the WhatsApp adapter.
@@ -61,7 +68,14 @@ type Channel struct {
 	stopQR     context.CancelFunc
 	updated    time.Time
 	life       context.Context
+	// groupNames holds real titles only — a fallback is never stored.
+	// groupMiss is when each title lookup last failed, so a failure does
+	// not turn into a lookup per message. groupsList/groupsAt cache the
+	// joined-groups listing for joinedGroupsTTL.
 	groupNames map[string]string
+	groupMiss  map[string]time.Time
+	groupsList []Group
+	groupsAt   time.Time
 
 	// polls keeps the option names of polls seen or sent, by chat:message,
 	// so votes read back as names.
@@ -78,7 +92,7 @@ func New(dbPath, appName string, settings drepo.ChannelSettings, index drepo.Cha
 	}
 	return &Channel{dbPath: dbPath, appName: appName, settings: settings, index: index, log: log.With("channel", name),
 		cfg: failClosed(), state: "unpaired", life: context.Background(), groupNames: map[string]string{},
-		polls: map[string][]string{}, pacer: newPacer()}
+		groupMiss: map[string]time.Time{}, polls: map[string][]string{}, pacer: newPacer()}
 }
 
 // current is the settings in force.
@@ -352,6 +366,17 @@ func (c *Channel) handleEvent(evt any) {
 	case *events.Connected:
 		c.setState("connected", "")
 		c.log.Info("WhatsApp connected")
+		go c.syncGroupNames()
+	case *events.GroupInfo:
+		// Membership and metadata changed: the joined listing is stale,
+		// and a new title is learned whether or not it came with a name.
+		c.invalidateGroups()
+		if v.Name != nil {
+			c.learnGroupName(v.JID, v.Name.Name)
+		}
+	case *events.JoinedGroup:
+		c.invalidateGroups()
+		c.learnGroupName(v.GroupInfo.JID, v.GroupInfo.GroupName.Name)
 	case *events.Disconnected:
 		c.setState("reconnecting", "Connection lost; reconnecting.")
 	case *events.LoggedOut:
@@ -741,24 +766,98 @@ func (c *Channel) stripOwnMentions(text string) string {
 // name is not known yet — an id in words, never a learned title.
 func groupFallbackName(jid types.JID) string { return "Group +" + jid.User }
 
+// learnGroupName records a title the channel just learned — from a lookup,
+// a metadata event, or the joined-groups listing — and hands it to the app,
+// which renames the groups the owner registered. An empty title teaches
+// nothing.
+func (c *Channel) learnGroupName(jid types.JID, title string) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return
+	}
+	key := jid.ToNonAD().String()
+	c.mu.Lock()
+	c.groupNames[key] = title
+	delete(c.groupMiss, key)
+	c.mu.Unlock()
+	c.pushGroupNames(dservice.GroupName{ChatID: key, Name: title})
+}
+
+// pushGroupNames hands titles to the app off the caller's goroutine; the
+// app decides which registered groups they rename.
+func (c *Channel) pushGroupNames(names ...dservice.GroupName) {
+	if len(names) == 0 {
+		return
+	}
+	c.mu.Lock()
+	handler := c.handler
+	c.mu.Unlock()
+	if handler == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), groupSyncTimeout)
+		defer cancel()
+		handler.HandleGroupNames(ctx, name, names)
+	}()
+}
+
+// invalidateGroups drops the joined-groups listing cache after a change
+// event so the next read asks WhatsApp again.
+func (c *Channel) invalidateGroups() {
+	c.mu.Lock()
+	c.groupsAt = time.Time{}
+	c.mu.Unlock()
+}
+
+// syncGroupNames learns every joined group's title after a connect, so a
+// registered group gets its name without waiting for a message.
+func (c *Channel) syncGroupNames() {
+	ctx, cancel := context.WithTimeout(context.Background(), groupSyncTimeout)
+	defer cancel()
+	groups, err := c.fetchGroups(ctx)
+	if err != nil {
+		c.log.Warn("could not sync WhatsApp group names", "error", err)
+		return
+	}
+	names := make([]dservice.GroupName, 0, len(groups))
+	for _, g := range groups {
+		if title := strings.TrimSpace(g.Name); title != "" {
+			names = append(names, dservice.GroupName{ChatID: g.JID, Name: title})
+		}
+	}
+	c.pushGroupNames(names...)
+}
+
 func (c *Channel) groupName(ctx context.Context, jid types.JID) string {
 	key := jid.ToNonAD().String()
 	c.mu.Lock()
 	n, ok := c.groupNames[key]
+	recentMiss := false
+	if at, seen := c.groupMiss[key]; seen {
+		recentMiss = time.Since(at) < groupNameRetry
+	}
 	c.mu.Unlock()
 	if ok {
 		return n
 	}
-	n = groupFallbackName(jid)
+	if recentMiss {
+		return groupFallbackName(jid)
+	}
+	title := ""
 	if client := c.clientCopy(); client != nil && client.IsLoggedIn() {
-		if info, err := client.GetGroupInfo(ctx, jid); err == nil && info != nil && strings.TrimSpace(info.GroupName.Name) != "" {
-			n = strings.TrimSpace(info.GroupName.Name)
+		if info, err := client.GetGroupInfo(ctx, jid); err == nil && info != nil {
+			title = info.GroupName.Name
 		}
 	}
-	c.mu.Lock()
-	c.groupNames[key] = n
-	c.mu.Unlock()
-	return n
+	if strings.TrimSpace(title) == "" {
+		c.mu.Lock()
+		c.groupMiss[key] = time.Now()
+		c.mu.Unlock()
+		return groupFallbackName(jid)
+	}
+	c.learnGroupName(jid, title)
+	return strings.TrimSpace(title)
 }
 
 func parseJID(chat valueobject.ChatRef) (types.JID, error) {
@@ -833,8 +932,23 @@ type Group struct {
 }
 
 // Groups lists the joined groups, for picking the ones the assistant may
-// answer in (contact groups).
+// answer in (contact groups). The listing is cached for joinedGroupsTTL;
+// every fresh fetch also learns the titles it carries.
 func (c *Channel) Groups(ctx context.Context) ([]Group, error) {
+	c.mu.Lock()
+	if !c.groupsAt.IsZero() && time.Since(c.groupsAt) < joinedGroupsTTL {
+		out := c.groupsList
+		c.mu.Unlock()
+		return out, nil
+	}
+	c.mu.Unlock()
+	return c.fetchGroups(ctx)
+}
+
+// fetchGroups asks WhatsApp for the joined groups, caches the listing, and
+// learns every title it carries. syncGroupNames uses it for the connect
+// sweep; Groups serves it through the cache.
+func (c *Channel) fetchGroups(ctx context.Context) ([]Group, error) {
 	client := c.clientCopy()
 	if client == nil || !client.IsLoggedIn() {
 		return nil, errors.New("WhatsApp is not connected")
@@ -844,13 +958,20 @@ func (c *Channel) Groups(ctx context.Context) ([]Group, error) {
 		return nil, err
 	}
 	out := []Group{}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	for _, g := range list {
 		if g == nil || g.JID.IsEmpty() {
 			continue
 		}
 		jid := g.JID.ToNonAD().String()
+		if title := strings.TrimSpace(g.GroupName.Name); title != "" {
+			c.groupNames[jid] = title
+			delete(c.groupMiss, jid)
+		}
 		out = append(out, Group{JID: jid, Name: g.GroupName.Name, Participants: g.ParticipantCount})
 	}
+	c.groupsList, c.groupsAt = out, time.Now()
 	return out, nil
 }
 

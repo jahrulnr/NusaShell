@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	stdhttp "net/http"
 	"net/http/httptest"
 	"os"
@@ -956,5 +957,129 @@ func TestSkillsRoutesRegisterThroughTheConstructor(t *testing.T) {
 	rec = do(t, h, "GET", "/api/skills", "", "")
 	if rec.Code != 404 {
 		t.Fatalf("without the ports the page answered %d, want no route: %s", rec.Code, rec.Body)
+	}
+}
+
+// channelLinkInfo is one chat a room answers, as the application decorates it
+// from the link store.
+func channelLinkInfo(channel, chatID, thread string, group bool, since time.Time) drepo.ChatLinkInfo {
+	key := channel + ":" + chatID + ":" + thread
+	return drepo.ChatLinkInfo{Channel: channel, ChatID: chatID, Thread: thread, Key: key,
+		Display: chatID, Group: group, Since: since}
+}
+
+// A room a chat answers carries its chats, and ?channelLinked=true is how the
+// sidebar asks for exactly those rooms — the ones no chat answers stay out.
+func TestConversationRowsCarryTheirChatLinks(t *testing.T) {
+	since := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	linked := mkInfo("c_linked")
+	linked.ChatLinks = []drepo.ChatLinkInfo{
+		channelLinkInfo("whatsapp", "6281234567890@s.whatsapp.net", "", false, since),
+		channelLinkInfo("telegram", "-100123", "42", true, since.Add(time.Minute)),
+	}
+	plain := mkInfo("c_plain")
+	fc := &fakeConversations{infos: []drepo.ConversationInfo{linked, plain}}
+	h := newTestHandler(t, Deps{Conversations: fc})
+
+	// The plain list carries the links of a linked room and nothing on an
+	// unlinked one.
+	rows := decodeBody(t, do(t, h, "GET", "/api/conversations?limit=10", "", ""))["data"].([]any)
+	if len(rows) != 2 {
+		t.Fatalf("rows = %v", rows)
+	}
+	for _, item := range rows {
+		row := item.(map[string]any)
+		switch row["id"] {
+		case "c_linked":
+			links, _ := row["links"].([]any)
+			if len(links) != 2 {
+				t.Fatalf("linked row links = %v", row["links"])
+			}
+			first, _ := links[0].(map[string]any)
+			if first["channel"] != "whatsapp" || first["chatId"] != "6281234567890@s.whatsapp.net" || first["key"] != "whatsapp:6281234567890@s.whatsapp.net:" ||
+				first["group"] != false || first["since"] == nil {
+				t.Fatalf("first link = %v", first)
+			}
+			if _, ok := first["thread"]; ok {
+				t.Fatalf("a private chat carries no thread: %v", first)
+			}
+			second, _ := links[1].(map[string]any)
+			if second["channel"] != "telegram" || second["thread"] != "42" || second["group"] != true {
+				t.Fatalf("second link = %v", second)
+			}
+		case "c_plain":
+			if _, ok := row["links"]; ok {
+				t.Fatalf("an unlinked room must omit links: %v", row)
+			}
+		}
+	}
+
+	// The channels filter answers the linked room alone, with both links, and
+	// never as a page: it is the complete set whatever the list's own size.
+	doc := decodeBody(t, do(t, h, "GET", "/api/conversations?channelLinked=true", "", ""))
+	data := doc["data"].([]any)
+	if len(data) != 1 || data[0].(map[string]any)["id"] != "c_linked" {
+		t.Fatalf("channelLinked rows = %v", data)
+	}
+	if links, _ := data[0].(map[string]any)["links"].([]any); len(links) != 2 {
+		t.Fatalf("channelLinked row links = %v", data[0])
+	}
+	if page := doc["page"].(map[string]any); page["total"] != float64(1) || page["offset"] != float64(0) ||
+		page["limit"] != float64(1) || page["hasMore"] != false {
+		t.Fatalf("page = %v, want the whole set: offset 0, limit = total, hasMore false", page)
+	}
+	// A paged request together with the filter is refused, not quietly sliced:
+	// a Channels section that saw a page would silently miss rooms.
+	for _, q := range []string{"channelLinked=true&limit=100", "channelLinked=true&offset=0", "channelLinked=true&offset=0&limit=2"} {
+		rec := do(t, h, "GET", "/api/conversations?"+q, "", "")
+		if rec.Code != 400 || decodeBody(t, rec)["code"] != "invalid_argument" {
+			t.Fatalf("%s = %d %v, want 400 invalid_argument", q, rec.Code, rec.Body.String())
+		}
+		if detail := decodeBody(t, rec)["detail"]; detail != "channelLinked answers every linked room; offset and limit do not apply" {
+			t.Fatalf("%s detail = %v", q, detail)
+		}
+	}
+
+	// The same row from the single-room read keeps its links, so a sidebar row
+	// replaced from it cannot lose the chats it was grouped by.
+	detail := decodeBody(t, do(t, h, "GET", "/api/conversations/c_linked", "", ""))
+	if links, _ := detail["links"].([]any); len(links) != 2 {
+		t.Fatalf("detail links = %v", detail["links"])
+	}
+
+	// Any other value says nothing this route can answer for.
+	for _, q := range []string{"channelLinked=1", "channelLinked=false", "channelLinked=yes"} {
+		rec := do(t, h, "GET", "/api/conversations?"+q, "", "")
+		if rec.Code != 400 || decodeBody(t, rec)["code"] != "invalid_argument" {
+			t.Fatalf("%s = %d %v, want 400 invalid_argument", q, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// More chat-linked rooms than a page holds: the filter is the complete set in
+// one answer, with no cursor to follow.
+func TestChannelLinkedAnswersEveryLinkedRoom(t *testing.T) {
+	infos := make([]drepo.ConversationInfo, 0, 130)
+	for i := range 130 {
+		row := mkInfo(fmt.Sprintf("c_linked_%03d", i))
+		row.ChatLinks = []drepo.ChatLinkInfo{channelLinkInfo("telegram", fmt.Sprintf("-%d", 1000+i), "", false, time.Now())}
+		infos = append(infos, row)
+		if i%3 == 0 {
+			infos = append(infos, mkInfo(fmt.Sprintf("c_plain_%03d", i)))
+		}
+	}
+	h := newTestHandler(t, Deps{Conversations: &fakeConversations{infos: infos}})
+	doc := decodeBody(t, do(t, h, "GET", "/api/conversations?channelLinked=true", "", ""))
+	data := doc["data"].([]any)
+	if len(data) != 130 {
+		t.Fatalf("channelLinked rows = %d, want every one of the 130 linked rooms", len(data))
+	}
+	for _, item := range data {
+		if links, _ := item.(map[string]any)["links"].([]any); len(links) != 1 {
+			t.Fatalf("row lost its links: %v", item)
+		}
+	}
+	if page := doc["page"].(map[string]any); page["total"] != float64(130) || page["limit"] != float64(130) || page["hasMore"] != false {
+		t.Fatalf("page = %v, want offset 0, limit = total = 130, hasMore false", page)
 	}
 }

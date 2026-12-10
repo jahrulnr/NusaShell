@@ -65,8 +65,11 @@ test('reconnect with a loaded, idle room costs one catch-up read per window', as
   assert.equal(hits('/api/conversations/c_vis/messages'), 1, calls.map((c) => c.url));
   assert.equal(calls.filter((c) => c.url === '/api/conversations/c_vis').length, 1, calls.map((c) => c.url));
   assert.equal(state.rooms.c_vis.messages.at(-1).content, 'hi');
-  const listReads = calls.filter((c) => c.url.startsWith('/api/conversations?'));
-  assert.ok(listReads.length <= 1, calls.map((c) => c.url));
+  // The refresh also re-reads the chats that answer rooms (#50): that read is
+  // its own complete set, so it is not a second page of the main list.
+  const listReads = calls.filter((c) => c.url.startsWith('/api/conversations?') && !c.url.includes('channelLinked'));
+  assert.ok(listReads.length <= 1, calls.map((c) => c.url).join(', '));
+  assert.ok(calls.filter((c) => c.url === '/api/conversations?channelLinked=true').length <= 1, calls.map((c) => c.url).join(', '));
 });
 
 test('activity for another room reads nothing of that room', async () => {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -135,5 +136,71 @@ func TestContactsMigrationFrom019(t *testing.T) {
 	found, err := r.FindByIdentities(ctx, []valueobject.ContactIdentity{{Channel: "whatsapp", ExternalID: "6281378487032@s.whatsapp.net"}})
 	if err != nil || len(found) != 1 || !found[0].Owner() {
 		t.Fatalf("hydrate owner %v %v", found, err)
+	}
+}
+
+// 0039 adds Off without disturbing what a live install already has: every
+// existing contact and group stays enabled, and every group's updated_at
+// starts at its created_at so a first save compares against something real.
+func TestOffMigrationKeepsExistingRecordsEnabled(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	before := fstest.MapFS{}
+	entries, err := fs.ReadDir(migration.Files, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		n, _ := strconv.Atoi(strings.SplitN(e.Name(), "_", 2)[0])
+		if n > 38 {
+			continue
+		}
+		data, err := fs.ReadFile(migration.Files, e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[e.Name()] = &fstest.MapFile{Data: data}
+	}
+	db, err := store.Open(ctx, path, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO contacts(id,name,notes,brief,model,policy,access_override,created_at,updated_at)
+		VALUES('contact_old','Budi','','','{}','trusted','{}',100,100)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO contact_identities(channel,external_id,contact_id) VALUES('whatsapp','62811@s.whatsapp.net','contact_old')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO contact_groups(channel,chat_id,name,ceiling,member_default,created_at)
+		VALUES('whatsapp','120363000000000000@g.us','Old group','trusted','guest',500)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	r := New(db)
+	c, err := r.Get(ctx, "contact_old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Enabled() || c.Name() != "Budi" || len(c.Identities()) != 1 || !c.UpdatedAt().Equal(time.Unix(100, 0).UTC()) {
+		t.Fatalf("migrated contact %+v", c)
+	}
+	g, err := r.Group(ctx, "whatsapp", "120363000000000000@g.us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !g.Enabled() || !g.UpdatedAt().Equal(time.Unix(500, 0).UTC()) || !g.CreatedAt().Equal(time.Unix(500, 0).UTC()) {
+		t.Fatalf("migrated group enabled=%v updated=%v created=%v", g.Enabled(), g.UpdatedAt(), g.CreatedAt())
+	}
+	if g.Name() != "Old group" || g.MemberDefault() != enum.UnknownSenderGuest {
+		t.Fatalf("migrated group lost its fields: %+v", g)
 	}
 }

@@ -5,6 +5,7 @@ package contact
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -35,6 +36,11 @@ type Service interface {
 	DismissRequests(ctx context.Context, channel, externalID string) error
 	Policies(ctx context.Context) ([]appcontact.PolicyView, error)
 	SavePolicy(ctx context.Context, id string, rules valueobject.AccessRules) (appcontact.PolicyView, error)
+	// DirectoryPage is one filtered, searched page of one kind of the
+	// unified directory; DirectoryEntry is one entry's own page with its
+	// duplicate candidates resolved (ADR-0015 §1).
+	DirectoryPage(ctx context.Context, q appcontact.DirectoryQuery) (appcontact.DirectoryPage, error)
+	DirectoryEntry(ctx context.Context, key string) (appcontact.DirectoryEntryView, error)
 }
 
 // Register mounts the routes under /api. A nil service registers nothing.
@@ -99,6 +105,50 @@ func Register(api *gin.RouterGroup, svc Service) {
 			return
 		}
 		v, err := svc.Merge(c.Request.Context(), c.Param("id"), in.From)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, v)
+	})
+	// The directory answers one kind, filtered, searched, and paged by a
+	// keyset cursor — the projection is rebuilt per request, so a page is
+	// honest about the moment it was read. A channel's own trouble rides its
+	// coverage row, never this status: a WhatsApp that is not paired still
+	// answers Telegram's rows.
+	api.GET("/contacts/directory", func(c *gin.Context) {
+		kind := c.Query("kind")
+		if kind == "" {
+			kind = "person"
+		}
+		q := appcontact.DirectoryQuery{
+			Kind:   kind,
+			Query:  c.Query("q"),
+			Filter: c.Query("filter"),
+			Cursor: c.Query("cursor"),
+		}
+		if raw := c.Query("limit"); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil {
+				transport.RespondError(c, apperror.New(400, "limit must be an integer", nil))
+				return
+			}
+			q.Limit = n
+		}
+		v, err := svc.DirectoryPage(c.Request.Context(), q)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, v)
+	})
+	api.GET("/contacts/directory/entry", func(c *gin.Context) {
+		key := c.Query("key")
+		if key == "" {
+			transport.RespondError(c, apperror.New(400, "key is required", nil))
+			return
+		}
+		v, err := svc.DirectoryEntry(c.Request.Context(), key)
 		if err != nil {
 			transport.RespondError(c, err)
 			return

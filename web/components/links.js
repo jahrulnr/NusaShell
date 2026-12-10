@@ -3,8 +3,9 @@
 // reply routing.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { emit, toast } from '../lib/store.js';
-import { applyRoomInfo } from '../lib/chat.js';
+import { applyRoomInfo, loadConversations, loadChannelRooms } from '../lib/chat.js';
 import { api, errorText } from '../lib/api.js';
+import { channelName, channelBadge } from '../lib/turn.js';
 import { Icon } from './icons.js';
 import { cx, IconButton, Popover, Spinner, Toggle, usePopoverOpen } from './ui.js';
 
@@ -63,7 +64,14 @@ export function LinksButton({ room: r }) {
     catch (e) { toast(errorText(e), 'error'); }
   };
   const unlink = async (key) => {
-    try { await api.unlink(r.id, key); load(); } catch (e) { toast(errorText(e), 'error'); }
+    try {
+      await api.unlink(r.id, key);
+      load();
+      // The room may have just left the sidebar's Channels section, and the
+      // list rows carry the chats they answer: both reads follow the unlink.
+      loadChannelRooms();
+      loadConversations();
+    } catch (e) { toast(errorText(e), 'error'); }
   };
   const count = links.list.length;
   return html`<div class="relative">
@@ -77,7 +85,7 @@ export function LinksButton({ room: r }) {
       ${links.status === 'error' && html`<p class="px-3 py-2 text-bad text-xs">${links.error}</p>`}
       ${links.status === 'ready' && !count && html`<p class="px-3 pb-2 text-[13px] text-muted">No chat talks to this thread yet. From WhatsApp or Telegram, send <code class="font-mono">/room @${r.info?.label || 'label'}</code>.</p>`}
       ${links.list.map((l) => html`<div key=${l.key} class="flex items-center gap-2 px-3 h-10">
-        <span class="text-[11px] px-1 rounded border border-line text-faint">${l.channel === 'whatsapp' ? 'WA' : 'TG'}</span>
+        <span class="text-[11px] px-1 rounded border border-line text-faint" title=${channelName(l.channel)}>${channelBadge(l.channel)}</span>
         <span class="flex-1 min-w-0 truncate">${l.display}${l.group ? html` <span class="text-faint">group</span>` : ''}</span>
         <${IconButton} icon="x" size=${13} label=${'Unlink ' + l.display} class="size-7" onClick=${() => unlink(l.key)} />
       </div>`)}

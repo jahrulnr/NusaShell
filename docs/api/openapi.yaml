@@ -330,6 +330,16 @@ paths:
           in: query
           schema: { type: string }
           description: When set, only that project's threads, in the same pin/`updatedAt` order.
+        - name: channelLinked
+          in: query
+          schema: { type: string, enum: ["true"] }
+          description: |
+            `true` answers **the complete set, not a page**: every room a chat
+            answers, each carrying `links`. `offset` and `limit` do not apply —
+            given together with it they are `400` `invalid_argument` — and the
+            page meta is `offset: 0`, `limit` = `total` = the row count,
+            `hasMore: false`. The sidebar's Channels section reads exactly this
+            set. Any other value is `400` `invalid_argument`.
       responses:
         "200":
           description: One page of conversation projections.
@@ -3584,6 +3594,68 @@ paths:
               schema: { $ref: "#/components/schemas/ContactRule" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/contacts/directory:
+    get:
+      operationId: contactDirectory
+      tags: [contacts]
+      summary: One page of the people or groups the owner could meet
+      description: |
+        The unified directory (ADR-0015 §1), served one kind at a time:
+        `kind=person` (the default) or `kind=group` answers `{ items, next,
+        matched, counts, coverage }` — one page of `DirectoryEntry` rows in
+        the directory's stable order (owner first, recorded, newest
+        `lastSeenAt`, name, key). Every contact and group record is merged
+        with what each channel can list live (the WhatsApp address book and
+        joined groups), what the chat archive has seen, and the senders
+        recently turned away. `status` is the permission decision that would
+        apply if the person or group wrote right now; `health` is the
+        separate metadata facts and never mixed into it. **Visibility is not
+        permission**: a read never creates, enables, merges, or admits anyone —
+        a joined group with no record reads `off`/`not_added`, and a discovered
+        person with no record reads its channel's stranger rule. Each channel's
+        honesty rides its coverage row (Telegram can list nobody: `seen_only`),
+        and a channel's own trouble is coverage data, never this request's
+        failure. Reading the stored records failing is the normal error.
+      parameters:
+        - { name: kind, in: query, required: false, schema: { type: string, enum: [person, group], default: person }, description: Which list to page. }
+        - { name: q, in: query, required: false, schema: { type: string }, description: Case-insensitive substring over name, channels, identities, and ids; a leading `+` also matches the bare digits. }
+        - { name: filter, in: query, required: false, schema: { type: string }, description: "`all` (default); people: `allowed`, `off`, `blocked`, `attention`; groups: `answering`, `off`, `attention`." }
+        - { name: cursor, in: query, required: false, schema: { type: string }, description: The opaque `next` of the previous page — a keyset position, stable under new activity. }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200, default: 50 }, description: Page size; 0 picks the default. }
+      responses:
+        "200":
+          description: The page.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContactDirectoryPage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/contacts/directory/entry:
+    get:
+      operationId: contactDirectoryEntry
+      tags: [contacts]
+      summary: One directory entry with its duplicates resolved
+      description: |
+        The entry's own page: `{ entry, duplicates, coverage }`, where
+        `duplicates` resolves the entry's `duplicates` keys to the entries
+        they name (still-existing ones only, `[]` when none), so the page can
+        offer a merge. A missing `key` is `400`; a key the projection does
+        not hold is `404`.
+      parameters:
+        - { name: key, in: query, required: true, schema: { type: string }, description: "`contact:<id>`, `person:<channel>:<externalId>`, or `group:<channel>:<chatId>`." }
+      responses:
+        "200":
+          description: The entry view.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContactDirectoryEntryView" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /api/contact-requests:
     get:
@@ -7023,6 +7095,15 @@ components:
         brief: { type: string, maxLength: 2000, description: "The owner's brief about this contact (relation, language, register). Rendered into requests at request time beside the sender's name; it shapes tone only and never grants tools, folders, or exceptions. Not stored in message history." }
         model: { $ref: "#/components/schemas/ServingModel", description: "What serves this contact's direct chats; `{}` (unset) falls back to the Chat channels model. Applies to rooms opened after the change." }
         policy: { $ref: "#/components/schemas/AccessPolicyId" }
+        enabled:
+          type: boolean
+          description: |
+            Whether the assistant answers this person. `false` is **Off**: the
+            record keeps everything it configures and a direct message is
+            refused — no stranger rule, no owner prompt, no request. In a group
+            an Off contact is an ordinary member without a contact, and the
+            group's `memberDefault` decides. Off is not `blocked`, which refuses
+            everywhere. The owner is always `true`.
         accessOverride: { $ref: "#/components/schemas/AccessOverride", description: "The contact's per-field deviation from its policy; an omitted field inherits, a present empty list removes every grant for that field." }
         identities: { type: array, items: { $ref: "#/components/schemas/ContactIdentity" } }
         createdAt: { type: string, format: date-time }
@@ -7036,6 +7117,7 @@ components:
         brief: { type: string, maxLength: 2000 }
         model: { $ref: "#/components/schemas/ServingModel" }
         policy: { $ref: "#/components/schemas/AccessPolicyId" }
+        enabled: { type: boolean, description: "Omitted is on. `false` creates the contact Off; the record is complete and can be turned on later." }
         accessOverride: { $ref: "#/components/schemas/AccessOverride" }
         identities: { type: array, items: { $ref: "#/components/schemas/ContactIdentity" } }
     ContactPatch:
@@ -7050,12 +7132,20 @@ components:
             - type: "null"
           description: "Replaces the serving model; `{}` clears it back to the Chat channels model. Absent or `null` leaves it alone. The shape is validated at save; existence is resolved when a room opens." 
         policy: { $ref: "#/components/schemas/AccessPolicyId" }
+        enabled: { type: boolean, description: "Turns the contact On or Off; absent leaves it. Off keeps the record and its configuration. The owner cannot be turned off, nor moved off the owner policy (`400`)." }
         accessOverride:
           oneOf:
             - $ref: "#/components/schemas/AccessOverride"
             - type: "null"
           description: "Replaces the whole override when supplied — `{}` clears it; `null` or absent leaves it alone."
         identities: { type: array, items: { $ref: "#/components/schemas/ContactIdentity" }, description: Replaces the set. }
+        expectUpdatedAt:
+          type: string
+          format: date-time
+          description: |
+            The `updatedAt` the editor opened. When the stored contact has moved
+            since, the whole patch is refused `409 save_conflict` and nothing
+            lands. Absent skips the check.
     ContactGroup:
       type: object
       required: [channel, chatId, ceiling, memberDefault]
@@ -7079,7 +7169,117 @@ components:
             input: { type: boolean }
             tool: { type: boolean }
             reply: { type: boolean }
+        enabled:
+          type: boolean
+          nullable: true
+          description: |
+            Whether the group is answered at all. `false` is **Off**: every
+            message from it is refused — the owner's included — and the record
+            keeps its ceiling, member default, brief, model, and guard.
+            Projections always carry it. A `PUT` that omits it keeps an existing
+            group's state and starts a new group on, so an editor that never saw
+            this column can never switch a group off by omission.
         createdAt: { type: string, format: date-time, readOnly: true }
+        updatedAt: { type: string, format: date-time, readOnly: true }
+        expectUpdatedAt:
+          type: string
+          format: date-time
+          description: |
+            On an existing group, refuses the save `409 save_conflict` when the
+            stored group moved since the editor opened it. A new group ignores
+            it.
+    ContactDirectoryPage:
+      type: object
+      required: [items, next, matched, counts, coverage]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/DirectoryEntry" }, description: "One page, in the directory's stable order (owner first, recorded, newest `lastSeenAt`, name, key)." }
+        next:
+          type: string
+          description: "Opaque keyset cursor for the page after this — the sort position of the page's last row, stable under new activity; empty on the last page."
+        matched: { type: integer, description: "Entries of this kind matching `q`+`filter`, before paging." }
+        counts:
+          type: object
+          required: [people, groups]
+          properties:
+            people: { type: integer, description: Unfiltered people total. }
+            groups: { type: integer, description: Unfiltered groups total. }
+        coverage: { type: array, items: { $ref: "#/components/schemas/ChannelCoverage" } }
+    ContactDirectoryEntryView:
+      type: object
+      required: [entry, duplicates, coverage]
+      properties:
+        entry: { $ref: "#/components/schemas/DirectoryEntry" }
+        duplicates:
+          type: array
+          items: { $ref: "#/components/schemas/DirectoryEntry" }
+          description: "The entries `entry.duplicates` names, resolved while they still exist; `[]` when none."
+        coverage: { type: array, items: { $ref: "#/components/schemas/ChannelCoverage" } }
+    ChannelCoverage:
+      type: object
+      required: [channel, connected, people, groups, strangerRule]
+      properties:
+        channel: { type: string, description: A registered channel. }
+        connected: { type: boolean, description: The channel's own status. }
+        people:
+          type: string
+          enum: [address_book, seen_only]
+          description: "`address_book` when the channel lists people live; else `seen_only` — the archive and requests are all the owner gets (a Telegram bot cannot enumerate users)."
+        groups:
+          type: string
+          enum: [joined, seen_only]
+          description: "`joined` when the channel lists its joined groups live; else `seen_only`."
+        error:
+          type: string
+          description: "The channel's own words when half its list is unavailable (a WhatsApp that is not paired lists no people; one that is disconnected lists no groups)."
+        strangerRule:
+          type: string
+          enum: [refuse, ask, guest]
+          description: What an unadded person's direct chat gets on this channel.
+    DirectoryEntry:
+      type: object
+      required: [key, kind, channels, name, sources, status, statusReason, recorded, enabled, health]
+      properties:
+        key:
+          type: string
+          description: "`contact:<id>`, `person:<channel>:<externalId>`, or `group:<channel>:<chatId>` — the merge identity."
+        kind: { type: string, enum: [person, group] }
+        channels: { type: array, items: { type: string }, description: The channels this entry is known on, sorted. }
+        name: { type: string, description: "The best human name available; empty when none resolves — the client shows `Unnamed WhatsApp contact/group` rather than an address." }
+        nameSource:
+          type: string
+          enum: [contact, address_book, push, joined, chat, request]
+          description: "Where `name` came from: a person's record, the address book, the name they gave themselves, a group's live title, the stored record, a chat title the archive saw, or a refused sender's own name."
+        externalId: { type: string, description: "Person: the primary address (the first identity)." }
+        chatId: { type: string, description: "Group: the channel's group id." }
+        identities: { type: array, items: { $ref: "#/components/schemas/ContactIdentity" }, description: "A recorded person's identities; the discovered address for a person with no record." }
+        sources: { type: array, items: { type: string, enum: [record, address_book, joined, archive, request] } }
+        lastSeenAt: { type: string, format: date-time, description: "Newest of the archive's last message and the newest request." }
+        status:
+          type: string
+          description: |
+            The permission decision, never a metadata fact. For a person:
+            `owner`, `trusted`, `guest`, `blocked`, `custom` (an owner-defined
+            policy), or `off` (disabled, or no record and the stranger rule is
+            not guest). For a group: `contacts_only`, `guests_allowed`, or
+            `off` (disabled, or no record).
+        statusReason:
+          type: string
+          enum: [contact, stranger_rule, disabled, not_added]
+          description: "Why the status says what it says: a record, the channel's stranger rule, a disabled record, or no record at all."
+        recorded: { type: boolean, description: Whether an admission record exists. }
+        enabled: { type: boolean, description: "`recorded && enabled` — an unrecorded entry is never enabled." }
+        contactId: { type: string }
+        policy: { type: string, description: A recorded person's policy id. }
+        ceiling: { type: string, description: A recorded group's ceiling policy. }
+        memberDefault: { type: string, enum: [refuse, ask, guest] }
+        participants: { type: integer, description: A joined group's member count, when the channel reported it. }
+        updatedAt: { type: string, format: date-time, description: "The record's `updatedAt`, for `expectUpdatedAt` in a save." }
+        health:
+          type: array
+          items: { type: string, enum: [unnamed, lid_only, duplicate, not_joined, stale, model_missing] }
+          description: "Metadata badges, drawn apart from the status: no resolvable name; only an opaque WhatsApp LID; a duplicate candidate (see `duplicates`); a recorded group the live list no longer shows; a channel whose live list is unavailable and did not confirm this entry; a configured serving model the catalog no longer offers."
+        duplicates: { type: array, items: { type: string }, description: "Keys of entries that may be the same person or group. The owner merges; the directory never does." }
+        request: { $ref: "#/components/schemas/ContactRequest", description: The newest pending request for this entry, when one is waiting. }
     ContactRule:
       type: object
       required: [channel, unknownSender, intake]
@@ -7730,6 +7930,15 @@ components:
           $ref: "#/components/schemas/Pending"
         inputs:
           $ref: "#/components/schemas/InputQueueState"
+        links:
+          type: array
+          description: |
+            The chats linked to this room, oldest first — the same shape the
+            channel link routes serve. Present on list rows and on a single
+            room's read, so a row replaced from either keeps the chats the
+            sidebar's Channels section groups it by; absent on a room no chat
+            answers.
+          items: { $ref: "#/components/schemas/ChatLink" }
       additionalProperties: false
 
     InputQueueState:

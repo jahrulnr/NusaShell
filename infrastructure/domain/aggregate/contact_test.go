@@ -275,3 +275,102 @@ func TestContactGroupRenameFoldsAndCaps(t *testing.T) {
 		t.Fatalf("blank rename = %q %v", g.Name(), err)
 	}
 }
+
+// Off is not Blocked (ADR-0015 §1): a disabled contact keeps its record and
+// loses only the direct chat; in a group they are a member without a contact.
+func TestAdmitSenderOff(t *testing.T) {
+	now := time.Now()
+	off, _ := NewContact("", "Off", valueobject.ContactPolicyTrusted, nil, now)
+	if err := off.SetEnabled(false, now); err != nil {
+		t.Fatal(err)
+	}
+	owner, _ := NewContact("", "Owner", valueobject.ContactPolicyOwner, nil, now)
+	blocked, _ := NewContact("", "Blocked", valueobject.ContactPolicyBlocked, nil, now)
+	guestGroup := mustGroup(t, enum.UnknownSenderGuest)
+	refuseGroup := mustGroup(t, enum.UnknownSenderRefuse)
+	blockedOff, _ := NewContact("", "Both", valueobject.ContactPolicyBlocked, nil, now)
+	_ = blockedOff.SetEnabled(false, now)
+
+	// Direct: refused as Off, with no stranger rule and no owner prompt.
+	dm := AdmitSender(off, false, nil, enum.UnknownSenderAsk)
+	if dm.Admit || dm.Reason != RefuseOff || dm.AskOwner || dm.Contact == nil || dm.Access.Runtimes != nil {
+		t.Fatalf("off dm: %+v", dm)
+	}
+	// In a group with a guest member default: admitted as a guest, no contact.
+	grp := AdmitSender(off, true, guestGroup, enum.UnknownSenderRefuse)
+	if !grp.Admit || grp.Reason != AdmitGuest || grp.Contact != nil {
+		t.Fatalf("off in guest group: %+v", grp)
+	}
+	// In a group that refuses strangers, the member default decides.
+	if got := AdmitSender(off, true, refuseGroup, enum.UnknownSenderGuest); got.Admit || got.Reason != RefuseUnknown {
+		t.Fatalf("off in refuse group: %+v", got)
+	}
+	// Blocked still refuses everywhere, a guest group included.
+	if got := AdmitSender(blocked, true, guestGroup, enum.UnknownSenderRefuse); got.Admit || got.Reason != RefuseBlocked {
+		t.Fatalf("blocked in guest group: %+v", got)
+	}
+	// Blocked outranks Off when a record carries both.
+	if got := AdmitSender(blockedOff, false, nil, enum.UnknownSenderGuest); got.Reason != RefuseBlocked {
+		t.Fatalf("blocked and off dm: %+v", got)
+	}
+	// The owner is never off, and the policy cannot be taken away.
+	if err := owner.SetEnabled(false, now); err == nil {
+		t.Fatal("the owner contact was turned off")
+	}
+	if !owner.Enabled() {
+		t.Fatal("the owner is not enabled")
+	}
+	if err := owner.SetAccess(valueobject.ContactPolicyGuest, valueobject.AccessOverride{}, now); err == nil {
+		t.Fatal("the owner policy was replaced")
+	}
+	// Turning a contact off and back on keeps everything it configures.
+	ana, _ := NewContact("", "Ana", valueobject.ContactPolicyTrusted, []valueobject.ContactIdentity{cid("telegram", "42")}, now)
+	_ = ana.SetBrief("my manager", now)
+	_ = ana.SetModel(valueobject.ServingModel{Provider: "or", Model: "auto"}, now)
+	override := valueobject.AccessOverride{TurnsPerDay: new(int)}
+	*override.TurnsPerDay = 5
+	_ = ana.SetAccess(valueobject.ContactPolicyTrusted, override, now)
+	if err := ana.SetEnabled(false, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ana.SetEnabled(true, now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if !ana.Enabled() || ana.Policy() != valueobject.ContactPolicyTrusted || ana.Brief() != "my manager" ||
+		ana.Model() != (valueobject.ServingModel{Provider: "or", Model: "auto"}) || *ana.AccessOverride().TurnsPerDay != 5 ||
+		len(ana.Identities()) != 1 {
+		t.Fatalf("a re-enabled contact lost its configuration: %+v", ana)
+	}
+	// Off never outlives storage for the owner: a stored row that says
+	// otherwise hydrates enabled.
+	stored, err := HydrateContact(owner.ID(), "Owner", "", "", valueobject.ServingModel{}, valueobject.ContactPolicyOwner,
+		valueobject.AccessOverride{}, nil, false, now, now)
+	if err != nil || !stored.Enabled() {
+		t.Fatalf("hydrated owner enabled=%v err=%v", stored != nil && stored.Enabled(), err)
+	}
+}
+
+// A group that is Off answers nobody — the owner included — and keeps its
+// configuration while it is off.
+func TestAdmitSenderGroupOff(t *testing.T) {
+	now := time.Now()
+	owner, _ := NewContact("", "Owner", valueobject.ContactPolicyOwner, nil, now)
+	trusted, _ := NewContact("", "T", valueobject.ContactPolicyTrusted, nil, now)
+	group := mustGroup(t, enum.UnknownSenderGuest)
+	_ = group.SetBrief("standup")
+	_ = group.SetCeiling(valueobject.ContactPolicyOwner)
+	group.SetEnabled(false, now.Add(time.Minute))
+
+	for name, sender := range map[string]*Contact{"owner": owner, "contact": trusted, "unknown": nil} {
+		if got := AdmitSender(sender, true, group, enum.UnknownSenderGuest); got.Admit || got.Reason != RefuseGroupOff {
+			t.Fatalf("%s in an off group: %+v", name, got)
+		}
+	}
+	group.SetEnabled(true, now.Add(2*time.Minute))
+	if got := AdmitSender(trusted, true, group, enum.UnknownSenderRefuse); !got.Admit {
+		t.Fatalf("re-enabled group refused a contact: %+v", got)
+	}
+	if group.Brief() != "standup" || group.Ceiling() != valueobject.ContactPolicyOwner || !group.UpdatedAt().After(now) {
+		t.Fatalf("a re-enabled group lost its configuration: %+v", group)
+	}
+}

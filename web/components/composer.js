@@ -302,9 +302,14 @@ export function useDictation(onText, key) {
   return { phase, elapsed: phase === 'recording' ? Date.now() - since : 0, start, stop: () => rec.current?.stop(), discard: () => rec.current?.discard() };
 }
 
-export function Composer({ room, hero = false }) {
+export function Composer({ room }) {
   const s = useStore();
   const r = room;
+  // A fresh room has no thread yet: the home screen already offers the mode,
+  // the persona and the heading, so this composer asks the one question and
+  // carries the one-line field a sent thread's composer has — the same height
+  // before and after the route change.
+  const fresh = !r.id;
   const studio = studioKind(r);
   const mediaModel = studio ? studioModel(r) : null;
   const ta = useRef();
@@ -547,11 +552,11 @@ export function Composer({ room, hero = false }) {
   // that declared it, queue behind a busy room or one already holding
   // inputs, send only into an idle room with an empty queue.
   const queues = busy || hasOpenInputs(r);
-  const placeholder = steering ? 'Steer this turn…' : queues ? 'Queue a follow-up…' : studioPlaceholder || (hero ? 'What should we work on?' : 'Reply…');
+  const placeholder = steering ? 'Steer this turn…' : queues ? 'Queue a follow-up…' : studioPlaceholder || (fresh ? 'What should we work on?' : 'Reply…');
   const primaryLabel = native ? `Run /${native}` : steering ? 'Steer' : queues ? 'Add to queue' : 'Send';
   const primaryTitle = primaryLabel + ' (Enter)';
 
-  return html`<div class=${cx('w-full', hero ? '' : 'pb-[max(12px,env(safe-area-inset-bottom))]')}>
+  return html`<div class="w-full pb-[max(12px,env(safe-area-inset-bottom))]">
     ${bindingLine && html`<p data-binding-line class="mb-1.5 px-1 text-[13px] text-muted break-words">${bindingLine}</p>`}
     <${Tray} room=${r} />
     ${open && html`<${ReferenceMenu} prefix=${open.prefix} items=${matches} message=${choices.message} loading=${choices.loading} active=${active} onPick=${pick} />`}
@@ -606,7 +611,7 @@ export function Composer({ room, hero = false }) {
       ${r.command && (r.command.phase === 'failed'
         ? html`<${CommandFailure} room=${r} field=${ta} />`
         : html`<${CommandReceipt} command=${r.command} />`)}
-      <textarea ref=${ta} rows=${hero ? 3 : 1} value=${r.draft} placeholder=${placeholder} aria-label="Message"
+      <textarea ref=${ta} rows=${1} value=${r.draft} placeholder=${placeholder} aria-label="Message"
         role="combobox" aria-autocomplete="list" aria-expanded=${!!(open && (matches.length || choices.message))}
         aria-controls="reference-menu" aria-activedescendant=${open && matches.length ? 'ref-opt-' + Math.min(active, matches.length - 1) : undefined}
         onBeforeInput=${(e) => { edit.current = { start: e.target.selectionStart, end: e.target.selectionEnd, type: e.inputType || '' }; }}
@@ -633,7 +638,7 @@ export function Composer({ room, hero = false }) {
         <button type="button" onClick=${() => fileInput.current?.click()}
           title=${studio === 'image' ? 'Reference images' : studio === 'video' ? 'First frame, last frame, or soundtrack' : 'Attach files'} aria-label="Attach files"
           class="size-8 shrink-0 inline-flex items-center justify-center rounded-lg text-muted hover:text-fg hover:bg-hover"><${Icon} name="paperclip" size=${16} /></button>`}
-        ${!hero && !studio && html`<${PersonaPicker} room=${r} />`}
+        ${!fresh && !studio && html`<${PersonaPicker} room=${r} />`}
         <${ModelPicker} room=${r} />
         <div class="hidden sm:flex items-center gap-1 min-w-0 shrink-[3]"><${GenerationPicker} room=${r} /><${WorkspacePicker} room=${r} /></div>
         <div class="flex-1"></div>

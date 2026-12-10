@@ -120,6 +120,9 @@ var leaves = map[string]bool{
 	"boss.workspace":          true,
 	"boss.heartbeat":          true,
 	"boss.heartbeat_interval": true,
+	// Each linked chat works in its own folder under this root — a path the
+	// owner chooses, like the resident assistant's.
+	"chats.workspace": true,
 }
 
 // project reduces the persisted config document to the whitelisted

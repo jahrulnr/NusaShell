@@ -505,7 +505,11 @@ export const FIELDS = [
 ];
 
 
-function SettingField({ field, value, onSaved }) {
+// SettingField is one settings leaf: a box that saves on blur or Enter, a
+// spinner while the write is in flight, and the leaf's own refusal when the
+// server says no. It is exported for the pages that own a card of their own
+// (Settings → Channels keeps its chat folders), so every leaf reads alike.
+export function SettingField({ field, value, onSaved }) {
   const show = (v) => (field.type === 'list' ? (v || []).join(', ') : v ?? '');
   const [text, setText] = useState(show(value));
   const [st, setSt] = useState({ s: 'idle' });

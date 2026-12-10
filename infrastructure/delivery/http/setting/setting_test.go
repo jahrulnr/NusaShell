@@ -415,3 +415,41 @@ func TestAutoContinueLeafRoundTrips(t *testing.T) {
 		t.Fatalf("string for a boolean leaf = %d, want 400", rec.Code)
 	}
 }
+
+// The chat workspace root is an ordinary path leaf, beside the resident
+// assistant's: readable with its default, writable, and refused when the
+// value is not an absolute path.
+func TestChatsWorkspaceLeafRoundTrips(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	chats := func() map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/settings")
+		if rec.Code != 200 {
+			t.Fatalf("GET = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		section, _ := doc["chats"].(map[string]any)
+		return section
+	}
+	if got := chats()["workspace"]; got != "~/nusashell/chats" {
+		t.Fatalf("GET chats.workspace = %v, want the default root", got)
+	}
+	if rec := doBody(t, r, "PATCH", "/api/settings", `{"values":{"chats.workspace":"/srv/nusashell/chats"}}`); rec.Code != 200 {
+		t.Fatalf("PATCH = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := chats()["workspace"]; got != "/srv/nusashell/chats" {
+		t.Fatalf("chats.workspace after PATCH = %v", got)
+	}
+	if rec := doBody(t, r, "PATCH", "/api/settings", `{"values":{"chats.workspace":"relative/chats"}}`); rec.Code != 400 {
+		t.Fatalf("relative chats.workspace = %d, want 400", rec.Code)
+	}
+	if got := chats()["workspace"]; got != "/srv/nusashell/chats" {
+		t.Fatalf("a refused write changed the root: %v", got)
+	}
+}

@@ -149,6 +149,7 @@ type inbox struct {
 	mentions []dservice.ChannelMention
 	queries  []string
 	asked    []dservice.AdmitQuery
+	names    []dservice.GroupName
 }
 
 // refusedSender is the one user the test contacts turn away.
@@ -181,6 +182,18 @@ func (i *inbox) Mentions(_ context.Context, query string) []dservice.ChannelMent
 }
 
 func (i *inbox) HandleReceipt(context.Context, string, []string, valueobject.Receipt) {}
+
+func (i *inbox) HandleGroupNames(_ context.Context, _ string, names []dservice.GroupName) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.names = append(i.names, names...)
+}
+
+func (i *inbox) groupNames() []dservice.GroupName {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return append([]dservice.GroupName(nil), i.names...)
+}
 
 func (i *inbox) messages() []dservice.InboundMessage {
 	i.mu.Lock()
@@ -368,6 +381,64 @@ func TestTelegramGatesAndReplies(t *testing.T) {
 	}
 	if err := ch.Logout(ctx); err != nil || ch.Status().State != "unconfigured" {
 		t.Fatalf("logout: %v, state %q", err, ch.Status().State)
+	}
+}
+
+// A group's title reaches the contacts before the command, policy, and age
+// gates: a group whose messages are never answered — here groupPolicy
+// disabled — still gets named, once per change.
+func TestGroupTitlePushesBeforeTheGates(t *testing.T) {
+	ctx := t.Context()
+	api := &botAPI{}
+	srv := httptest.NewServer(api)
+	defer srv.Close()
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	secrets, _ := reposecret.New(":memory:")
+	defer secrets.Close()
+	ch := New(repochannel.New(db), secrets, nil)
+	ch.base = srv.URL
+	in := &inbox{}
+	if err := ch.Start(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	doc := `{"token":"123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ","groupPolicy":"disabled"}`
+	if err := ch.UpdateSettings(ctx, json.RawMessage(doc)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return ch.Status().State == "connected" })
+	group := tgChat{ID: -100, Type: "supergroup", Title: "Team"}
+	renamed := group
+	renamed.Title = "Team Two"
+	api.mu.Lock()
+	api.queue = []tgUpdate{
+		tgUpd(1, group, 55, "hello"),
+		tgUpd(2, group, 55, "again, same title"),
+		tgUpd(3, renamed, 55, "the group was renamed"),
+		tgUpd(4, tgChat{ID: 42, Type: "private"}, 42, "a direct chat has no title"),
+	}
+	api.mu.Unlock()
+	waitFor(t, func() bool { return len(in.groupNames()) == 2 && len(in.messages()) == 1 })
+	// Only the private message reached the room: the disabled group policy
+	// still drops every group message.
+	if got := in.messages(); len(got) != 1 || got[0].Group {
+		t.Fatalf("a disabled group reached the room: %+v", got)
+	}
+	// One push per title change: "Team" then "Team Two" — order between the
+	// two async pushes is not guaranteed, so compare as a set.
+	got := in.groupNames()
+	titles := map[string]bool{}
+	for _, n := range got {
+		if n.ChatID != "-100" {
+			t.Fatalf("pushed %+v for a non-group chat", n)
+		}
+		titles[n.Name] = true
+	}
+	if len(got) != 2 || !titles["Team"] || !titles["Team Two"] {
+		t.Fatalf("pushed titles = %+v, want Team and Team Two once each", got)
 	}
 }
 

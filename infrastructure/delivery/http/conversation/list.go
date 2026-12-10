@@ -33,6 +33,21 @@ type messagePage struct {
 }
 
 func (s *server) list(c *gin.Context) {
+	// channelLinked=true answers the complete set of chat-linked rooms in one
+	// response — the sidebar's Channels section must never depend on a page —
+	// so offset and limit do not apply to it.
+	linked := c.Query("channelLinked")
+	switch linked {
+	case "":
+	case "true":
+		if c.Query("offset") != "" || c.Query("limit") != "" {
+			transport.WriteProblem(c, 400, "invalid_argument", "channelLinked answers every linked room; offset and limit do not apply")
+			return
+		}
+	default:
+		transport.WriteProblem(c, 400, "invalid_argument", "channelLinked must be true")
+		return
+	}
 	offset, limit, ok := transport.ParsePageParams(c, defaultListLimit, maxLimit)
 	if !ok {
 		return
@@ -47,11 +62,19 @@ func (s *server) list(c *gin.Context) {
 	if pid := c.Query("projectId"); pid != "" {
 		infos = slices.DeleteFunc(infos, func(i drepo.ConversationInfo) bool { return i.ProjectID != pid })
 	}
-	page := transport.SlicePage(infos, offset, limit)
+	total := len(infos)
+	var page []drepo.ConversationInfo
+	if linked == "true" {
+		page = slices.DeleteFunc(infos, func(i drepo.ConversationInfo) bool { return len(i.ChatLinks) == 0 })
+		total = len(page)
+		offset, limit = 0, total
+	} else {
+		page = transport.SlicePage(infos, offset, limit)
+	}
 	out := conversationPage{
 		Data: make([]conversationDTO, 0, len(page)),
-		Page: transport.PageMeta{Offset: offset, Limit: limit, Total: len(infos),
-			HasMore: offset+len(page) < len(infos)},
+		Page: transport.PageMeta{Offset: offset, Limit: limit, Total: total,
+			HasMore: offset+len(page) < total},
 	}
 	for _, i := range page {
 		dto := toConversation(i)

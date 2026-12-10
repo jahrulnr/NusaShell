@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -98,6 +99,9 @@ type Contacts interface {
 	Resolve(ctx context.Context, in appcontact.ResolveInput) (aggregate.Admission, error)
 	// Intake answers a channel's mid-turn rule (ADR-0015 §7).
 	Intake(ctx context.Context, channel string) (enum.ChannelIntake, error)
+	// LearnGroupNames renames the channel's registered groups to the titles
+	// it reports; groups the owner never added are ignored.
+	LearnGroupNames(ctx context.Context, channel string, names []dservice.GroupName) error
 }
 
 type askedSender struct{ channel, externalID string }
@@ -120,14 +124,19 @@ type App struct {
 	index drepo.ChatIndex
 	// resident names the resident room (NusaBoss), "" while there is none.
 	// The owner's private chats talk to it instead of a thread of their own.
-	resident       func() string
-	inbound        drepo.InboundLog
-	uploads        drepo.Uploads
-	projects       drepo.Project
-	rooms          Rooms
-	runner         Runner
-	catalog        Catalog
-	contacts       Contacts
+	resident func() string
+	inbound  drepo.InboundLog
+	uploads  drepo.Uploads
+	projects drepo.Project
+	rooms    Rooms
+	runner   Runner
+	catalog  Catalog
+	contacts Contacts
+
+	// chatRoot answers chats.workspace: the root each chat's own folder sits
+	// under. Nil means the composition wired none, and no room is bound to a
+	// chat workspace.
+	chatRoot       func() (string, error)
 	askOwner       func(channel, name string)
 	asked          map[askedSender]time.Time
 	contactsWarned bool
@@ -251,6 +260,47 @@ func (a *App) UseAskOwner(fn func(channel, name string)) {
 	a.mu.Lock()
 	a.askOwner = fn
 	a.mu.Unlock()
+}
+
+// UseChatWorkspace sets the root each chat's room keeps its own folder
+// under (chats.workspace). It must be called before Start; nil leaves every
+// room on the driver's own default workspace.
+func (a *App) UseChatWorkspace(root func() (string, error)) {
+	a.mu.Lock()
+	a.chatRoot = root
+	a.mu.Unlock()
+}
+
+// chatWorkspaceRoot answers the wired chats.workspace resolver, nil when the
+// composition set none.
+func (a *App) chatWorkspaceRoot() func() (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.chatRoot
+}
+
+// prepareChatWorkspace creates the folder this chat's room works in and
+// answers it. A composition with no root wired answers "", nil — the room
+// keeps the driver's default workspace. Every failure is the caller's to
+// report: a chat whose folder cannot be made never falls back to another
+// folder, the owner's home included.
+func (a *App) prepareChatWorkspace(chat valueobject.ChatRef) (string, error) {
+	root := a.chatWorkspaceRoot()
+	if root == nil {
+		return "", nil
+	}
+	dir, err := root()
+	if err != nil {
+		return "", err
+	}
+	workspace, err := valueobject.ChatWorkspaceDir(dir, chat)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		return "", err
+	}
+	return workspace, nil
 }
 
 // Admit is the channel's early gate; HandleInbound resolves again before use.
@@ -425,6 +475,24 @@ func (a *App) Stop() {
 // so a slow turn never stalls the channel's receive loop.
 func (a *App) HandleInbound(_ context.Context, in dservice.InboundMessage) {
 	a.wg.Go(func() { a.process(context.Background(), in) })
+}
+
+// HandleGroupNames takes the titles a channel reports for groups it knows
+// and lets contacts rename the registered ones. Nothing is created: a title
+// is metadata, never admission (ADR-0015).
+func (a *App) HandleGroupNames(ctx context.Context, channel string, names []dservice.GroupName) {
+	if len(names) == 0 {
+		return
+	}
+	a.mu.Lock()
+	contacts := a.contacts
+	a.mu.Unlock()
+	if contacts == nil {
+		return
+	}
+	if err := contacts.LearnGroupNames(ctx, channel, names); err != nil {
+		a.log.Warn("could not learn group names", "channel", channel, "error", err)
+	}
 }
 
 // reply sends text to the chat a message came from; failures are logged.
@@ -606,6 +674,9 @@ func (a *App) contactRuntime(ctx context.Context, adm aggregate.Admission) Runti
 func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, body string, source valueobject.ChatSource, files []valueobject.Attachment, refs []valueobject.Reference, adm aggregate.Admission) {
 	chat := in.Chat
 	fresh := convID == ""
+	// workspace is the chat's own folder this turn binds, "" when the room
+	// keeps the workspace it has.
+	workspace := ""
 	rt := a.takeNext(convID)
 	if fresh {
 		if pick := a.takeNext("chat:" + chat.Key()); !pick.empty() {
@@ -629,6 +700,13 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 				return
 			}
 		}
+		// The chat's own folder is made before its room exists, so a room
+		// that could not get one is never opened on another folder.
+		if workspace, err = a.prepareChatWorkspace(chat); err != nil {
+			a.log.Warn("could not prepare a chat's workspace", "channel", chat.Channel(), "chat", chat.ChatID(), "error", err)
+			a.reply(ctx, chat, "Could not prepare this chat's workspace: "+err.Error())
+			return
+		}
 		if err := a.link(ctx, in, convID); err != nil {
 			a.reply(ctx, chat, "Could not link this chat: "+err.Error())
 			return
@@ -639,6 +717,17 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 		info, err := a.rooms.Info(ctx, convID)
 		if err == nil && info.Routing != nil {
 			routing = *info.Routing
+		}
+		// A room nobody has bound yet adopts its chat's own folder: an owner
+		// rebind, the resident room and its watch room, and an earlier chat
+		// folder are all bindings this path never touches — once bound, a
+		// room keeps its folder for good.
+		if err == nil && info.Workspace == "" && info.ProjectID == "" && !info.Resident && info.WatchOf == "" {
+			if workspace, err = a.prepareChatWorkspace(chat); err != nil {
+				a.log.Warn("could not prepare a chat's workspace", "channel", chat.Channel(), "chat", chat.ChatID(), "error", err)
+				a.reply(ctx, chat, "Could not prepare this chat's workspace: "+err.Error())
+				return
+			}
 		}
 		// A room nobody has bound yet (the resident room before the owner
 		// picked its model) runs on the chat default, as a new room would.
@@ -674,7 +763,7 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 			a.dropPolls(func(w *pollWaiter) bool { return w.elicitation == id })
 		}
 	}
-	opts := appjob.SendOptions{Agent: rt.AgentID, Effort: rt.Effort, References: refs, Chat: &source,
+	opts := appjob.SendOptions{Agent: rt.AgentID, Effort: rt.Effort, References: refs, Chat: &source, Workspace: workspace,
 		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: chat.Channel()}}
 	a.mu.Lock()
 	a.origins[convID] = chat
@@ -715,7 +804,17 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 			current := a.admission(ctx, dservice.AdmitQuery{Channel: chat.Channel(), Sender: in.Sender, ChatID: chat.ChatID(), Group: in.Group, SenderName: in.SenderName})
 			out := valueobject.AccessRules{}
 			if current.Admit {
-				out = adm.Access.Intersect(answer.Access).Intersect(current.Access)
+				// A room that works in its chat's own folder needs @room
+				// resolved on both snapshots before grants can be compared:
+				// the turn's answer already carries the resolved rules.
+				roomDir := ""
+				if root := a.chatWorkspaceRoot(); root != nil {
+					rootDir, _ := root()
+					if info, ierr := a.rooms.Info(ctx, convID); ierr == nil && valueobject.IsChatWorkspace(rootDir, info.Workspace) {
+						roomDir = info.Workspace
+					}
+				}
+				out = adm.Access.ForRoom(roomDir).Intersect(answer.Access).Intersect(current.Access.ForRoom(roomDir))
 			}
 			a.deliverAnswer(dservice.WithContactAccess(ctx, out), convID, chat, answer.Routing, answer.ReplyID, answer.ReplyText, answer.ReplyMedia)
 		}

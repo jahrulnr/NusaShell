@@ -91,7 +91,11 @@ export const api = {
   logout: () => request('POST', '/api/auth/logout'),
   changePassword: (current, next) => request('POST', '/api/owner/password', { body: { current, new: next } }),
 
-  conversations: (offset = 0, limit = 30, projectId) => request('GET', '/api/conversations' + q({ offset, limit, projectId })),
+  // conversations reads the room list: one page by default, one project's
+  // threads with projectId. channelLinked asks for every room a chat answers —
+  // the server answers that set whole, so it takes no offset and no limit.
+  conversations: (offset = 0, limit = 30, { projectId, channelLinked } = {}) => request('GET', '/api/conversations'
+    + q(channelLinked ? { channelLinked: true } : { offset, limit, projectId })),
   conversation: (cid) => request('GET', `/api/conversations/${id(cid)}`),
   messages: (cid, start, limit = 60) => request('GET', `/api/conversations/${id(cid)}/messages` + q({ start, limit })),
   // annotate sets any of { title, projectId ('' leaves the project), pinned }.
@@ -155,6 +159,16 @@ export const api = {
   channelAction: (name, action) => request('POST', `/api/channels/${id(name)}/${action}`, { timeout: 60_000 }),
   channelGroups: (name) => request('GET', `/api/channels/${id(name)}/groups`),
   channelQR: (name) => `/api/channels/${id(name)}/qr`,
+  // contactsDirectory is one page of the unified directory: kind, q,
+  // filter, cursor, and limit select it (ADR-0015 §1). contactsDirectoryEntry
+  // is one entry's own page with its duplicates resolved.
+  contactsDirectory: (params = {}, signal) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') qs.set(k, v);
+    const q = qs.toString();
+    return request('GET', '/api/contacts/directory' + (q ? '?' + q : ''), { signal });
+  },
+  contactsDirectoryEntry: (key, signal) => request('GET', '/api/contacts/directory/entry?' + new URLSearchParams({ key }), { signal }),
   contacts: () => request('GET', '/api/contacts'),
   createContact: (body) => request('POST', '/api/contacts', { body }),
   saveContact: (cid, body) => request('PATCH', `/api/contacts/${id(cid)}`, { body }),

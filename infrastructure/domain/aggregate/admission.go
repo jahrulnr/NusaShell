@@ -15,10 +15,16 @@ const (
 	AdmitGuest AdmissionReason = "guest"
 	// RefuseBlocked refuses a blocked contact.
 	RefuseBlocked AdmissionReason = "blocked"
+	// RefuseOff refuses a direct message from a contact that is Off. Off is
+	// not Blocked: the record keeps its configuration, and the person is
+	// simply not answered — no stranger rule, no owner prompt, no request.
+	RefuseOff AdmissionReason = "contact_off"
 	// RefuseUnknown refuses a sender with no contact.
 	RefuseUnknown AdmissionReason = "unknown_sender"
 	// RefuseGroupNotAdded refuses a group with no group record.
 	RefuseGroupNotAdded AdmissionReason = "group_not_added"
+	// RefuseGroupOff refuses every message from a group that is Off.
+	RefuseGroupOff AdmissionReason = "group_off"
 	// RefuseAmbiguous refuses identities that name more than one contact.
 	RefuseAmbiguous AdmissionReason = "ambiguous_identity"
 )
@@ -73,16 +79,33 @@ func (a Admission) Brief() valueobject.ContactBrief {
 }
 
 // AdmitSender decides whether a message may become a turn. In a group, a
-// group record must exist — for the owner too.
+// group record must exist — for the owner too — and a group that is Off
+// answers nobody. Blocked refuses a person everywhere; Off refuses their
+// direct messages while leaving them an ordinary member in a group, where
+// the group's member default decides (ADR-0015 §1).
 func AdmitSender(sender *Contact, inGroup bool, group *ContactGroup, unknown enum.UnknownSenderRule) Admission {
 	if inGroup && group == nil {
 		return Admission{Reason: RefuseGroupNotAdded}
 	}
 	base := Admission{Group: group}
+	if inGroup && !group.Enabled() {
+		return Admission{Reason: RefuseGroupOff}
+	}
 	if sender != nil && sender.Policy() == valueobject.ContactPolicyBlocked {
 		base.Reason = RefuseBlocked
 		base.Contact = sender
 		return base
+	}
+	if sender != nil && !sender.Enabled() {
+		if !inGroup {
+			base.Reason = RefuseOff
+			base.Contact = sender
+			return base
+		}
+		// In a group an Off contact is a member without a contact: the
+		// group's own rule admits or refuses them, and their configuration
+		// never reaches the turn.
+		sender = nil
 	}
 	if sender != nil {
 		base.Admit = true

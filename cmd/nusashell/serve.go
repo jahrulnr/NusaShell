@@ -281,10 +281,24 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		},
 	}, slog.Default())
 	chats.UseContacts(eng.contacts)
+	// Every linked chat's room keeps its own folder under chats.workspace.
+	// The root is read from the file on use, so a Settings change applies to
+	// the next chat turn.
+	chats.UseChatWorkspace(func() (string, error) {
+		c, err := liveConfig()
+		if err != nil {
+			return "", err
+		}
+		return c.Chats.WorkspaceDir()
+	})
 	chats.Register(telegram.New(channelRepo, b.Secrets(), slog.Default()))
 	chatIndex := repochatindex.New(eng.db)
 	chats.UseChatIndex(chatIndex)
 	chats.Register(whatsapp.New(filepath.Join(eng.storageDir, "whatsapp.db"), admin.ProductName, channelRepo, chatIndex, slog.Default()))
+	// The contacts directory reads what the registered channels can list and
+	// what the chat archive has seen (ADR-0015 §1). It is a read model:
+	// discovery never creates or enables a record.
+	eng.contacts.UseDirectory(chats)
 	hub.OnFinished(chats.TurnFinished)
 	// The utility model names a thread after its first turn.
 	eng.conversations.UseUtility(func() (string, string) {

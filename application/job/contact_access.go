@@ -25,12 +25,23 @@ func (d Deps) bindContactAccess(ctx context.Context, conv *aggregate.Conversatio
 	if err != nil {
 		return ctx, aggregate.Admission{}, err
 	}
-	rules := adm.Access
+	// A room that works in its chat's own folder resolves the policy's
+	// @room grant first: the grant is written once for every chat and means
+	// this room's folder, so the tool gates below see a real path.
+	roomDir := d.chatRoomDir(conv)
+	rules := adm.Access.ForRoom(roomDir)
+	// The resolved rules are this turn's rules everywhere downstream — the
+	// turn fact's access a channel reply is delivered under, the fold gate,
+	// and the quota claim all read this admission.
+	adm.Access = rules
 	if !rules.AllowsRuntime(conv.Runtime()) || !rules.AllowsProject(conv.ProjectID()) {
 		return ctx, adm, apperror.NewCoded(403, "channel_access", "this contact cannot use the room's runtime or project", nil)
 	}
 	for _, root := range append([]string{conv.Workspace()}, extra...) {
-		if root != "" && !rules.AllowsFolder(root) {
+		// The room's own chat workspace hosts the turn without a folder
+		// grant; what the contact may do inside it is the tool gates'
+		// decision.
+		if root != "" && !rules.AllowsRoomRoot(root, roomDir) {
 			return ctx, adm, apperror.NewCoded(403, "channel_access", "this contact cannot use the room's workspace", nil)
 		}
 	}
@@ -46,6 +57,21 @@ func (d Deps) bindContactAccess(ctx context.Context, conv *aggregate.Conversatio
 	// turn this admits carries its prefilled guard query.
 	bound := withGuardScope(ctx, newGuardScope(conv.ID(), source, adm))
 	return dservice.WithContactBrief(dservice.WithContactAccess(bound, rules), adm.Brief()), adm, nil
+}
+
+// chatRoomDir answers the folder a room works in when it is that chat's own
+// workspace (chats.workspace/<channel>/<id>), "" for any other room. It is
+// what makes a room's own folder host its turn and what @room resolves to;
+// an unwired root or an unreadable one answers nothing.
+func (d Deps) chatRoomDir(conv *aggregate.Conversation) string {
+	if d.ChatWorkspaceRoot == nil {
+		return ""
+	}
+	root, err := d.ChatWorkspaceRoot()
+	if err != nil || !valueobject.IsChatWorkspace(root, conv.Workspace()) {
+		return ""
+	}
+	return conv.Workspace()
 }
 
 // restrictedToolAllowed is the per-schema gate a scoped contact's turn

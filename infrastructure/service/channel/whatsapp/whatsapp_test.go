@@ -344,6 +344,7 @@ type waInbox struct {
 	mu     sync.Mutex
 	got    []dservice.InboundMessage
 	asked  []dservice.AdmitQuery
+	names  []dservice.GroupName
 	refuse bool
 }
 
@@ -361,6 +362,16 @@ func (i *waInbox) HandleInbound(_ context.Context, in dservice.InboundMessage) {
 }
 func (i *waInbox) Mentions(context.Context, string) []dservice.ChannelMention           { return nil }
 func (i *waInbox) HandleReceipt(context.Context, string, []string, valueobject.Receipt) {}
+func (i *waInbox) HandleGroupNames(_ context.Context, _ string, names []dservice.GroupName) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.names = append(i.names, names...)
+}
+func (i *waInbox) groupNames() []dservice.GroupName {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return append([]dservice.GroupName(nil), i.names...)
+}
 func (i *waInbox) messages() []dservice.InboundMessage {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -525,5 +536,97 @@ func TestAdmissionComesFromTheHandler(t *testing.T) {
 	got := inbox.messages()
 	if len(got) != 1 || !slices.Equal(got[0].Sender, want) || got[0].FromOwner {
 		t.Fatalf("admitted message = %+v", got)
+	}
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not reached in time")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A failed title lookup answers the fallback without caching it and
+// records a miss, so one failure is not a lookup per message; a learned
+// title — here a GroupInfo event — stores it, clears the miss, and reaches
+// the handler. The fallback is never stored as a title.
+func TestGroupNameMissAndLearn(t *testing.T) {
+	ch, inbox, group, _, _ := setupWhatsAppGate(t)
+	key := group.ToNonAD().String()
+
+	fallback := ch.groupName(context.Background(), group)
+	if fallback != groupFallbackName(group) {
+		t.Fatalf("groupName = %q, want the fallback", fallback)
+	}
+	ch.mu.Lock()
+	_, cached := ch.groupNames[key]
+	_, missed := ch.groupMiss[key]
+	ch.mu.Unlock()
+	if cached {
+		t.Fatal("the fallback was stored as a title")
+	}
+	if !missed {
+		t.Fatal("a failed lookup recorded no miss")
+	}
+	// Inside the retry window the fallback answers again.
+	if got := ch.groupName(context.Background(), group); got != fallback {
+		t.Fatalf("second groupName = %q", got)
+	}
+
+	// A GroupInfo event learns the title, clears the miss, and pushes it;
+	// it also invalidates the joined-groups listing.
+	ch.mu.Lock()
+	ch.groupsAt = time.Now()
+	ch.mu.Unlock()
+	ch.handleEvent(&events.GroupInfo{JID: group, Name: &types.GroupName{Name: "  Renamed Group  "}})
+	ch.mu.Lock()
+	got, cached := ch.groupNames[key]
+	_, missed = ch.groupMiss[key]
+	groupsAt := ch.groupsAt
+	ch.mu.Unlock()
+	if !cached || got != "Renamed Group" || missed {
+		t.Fatalf("after GroupInfo: names[%q]=%q missed=%v", key, got, missed)
+	}
+	if !groupsAt.IsZero() {
+		t.Fatal("a GroupInfo event did not invalidate the joined-groups cache")
+	}
+	waitFor(t, func() bool { return len(inbox.groupNames()) == 1 })
+	if n := inbox.groupNames()[0]; n.ChatID != key || n.Name != "Renamed Group" {
+		t.Fatalf("pushed = %+v", n)
+	}
+	// The cache now answers without asking WhatsApp again.
+	if got := ch.groupName(context.Background(), group); got != "Renamed Group" {
+		t.Fatalf("cached groupName = %q", got)
+	}
+
+	// A JoinedGroup event learns its title the same way.
+	joined := types.NewJID("120364", types.GroupServer)
+	ch.handleEvent(&events.JoinedGroup{GroupInfo: types.GroupInfo{
+		JID:       joined,
+		GroupName: types.GroupName{Name: "Fresh Group"},
+	}})
+	waitFor(t, func() bool { return len(inbox.groupNames()) == 2 })
+	if n := inbox.groupNames()[1]; n.ChatID != joined.ToNonAD().String() || n.Name != "Fresh Group" {
+		t.Fatalf("joined push = %+v", n)
+	}
+
+	// An event without a name change still invalidates the listing but
+	// pushes nothing.
+	ch.mu.Lock()
+	ch.groupsAt = time.Now()
+	ch.mu.Unlock()
+	ch.handleEvent(&events.GroupInfo{JID: group, Join: []types.JID{types.NewJID("1", types.DefaultUserServer)}})
+	ch.mu.Lock()
+	groupsAt = ch.groupsAt
+	ch.mu.Unlock()
+	if !groupsAt.IsZero() {
+		t.Fatal("a nameless GroupInfo did not invalidate the joined-groups cache")
+	}
+	if pushes := len(inbox.groupNames()); pushes != 2 {
+		t.Fatalf("a nameless GroupInfo pushed a title: %d pushes", pushes)
 	}
 }

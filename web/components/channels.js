@@ -7,6 +7,8 @@ import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Button, Select, Toggle, ErrorBlock, Spinner } from './ui.js';
 import { NumberField } from './fields.js';
+import { useSettingsDoc, getPath } from '../lib/settings.js';
+import { SettingField } from './settings.js';
 
 const POLICIES = [
   { value: 'mention', text: 'Only when mentioned or replied to' },
@@ -26,6 +28,10 @@ const INTAKE_WARNING = 'Steer trades isolation for speed: a message can join a t
 
 export function Channels() {
   const [list, setList] = useState({ status: 'loading', items: [], error: '' });
+  // The one leaf of this page that lives in the settings document: where each
+  // chat's own folder sits. Its own read, so a channel status that fails to
+  // load never hides the field.
+  const [doc, docActions] = useSettingsDoc();
   const load = async () => {
     try { const r = await api.channels(); setList((l) => (l.status === 'ready' && l.error === '' && same(l.items, r.data) ? l : { status: 'ready', items: r.data, error: '' })); }
     catch (e) { setList((l) => { const error = errorText(e); const status = l.items.length ? 'ready' : 'error'; return l.status === status && l.error === error ? l : { ...l, status, error }; }); }
@@ -43,6 +49,17 @@ export function Channels() {
     ${list.status === 'ready' && html`
       <${WhatsAppCard} status=${status('whatsapp')} refresh=${load} />
       <${TelegramCard} status=${status('telegram')} refresh=${load} />`}
+    <section>
+      <h2 class="text-[17px] font-semibold">Workspace</h2>
+      <p class="text-muted text-[13px] mt-0.5">Each chat's room keeps its files in its own folder, so two chats never read or write each other's files.</p>
+      ${doc.status === 'error' && html`<div class="mt-3"><${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${docActions.reload} /></div>`}
+      ${doc.status === 'loading' && html`<div class="mt-3 rounded-xl border border-line bg-panel px-4 py-3.5"><div class="skeleton h-4 w-1/3"></div></div>`}
+      ${doc.status === 'ready' && html`<div class="mt-3 rounded-xl border border-line bg-panel">
+        <${SettingField} field=${{ key: 'chats.workspace', label: 'Chat folders', type: 'text',
+          desc: 'Each WhatsApp or Telegram chat’s room works in its own folder under this one. ~ is your home folder; folders are created when a chat’s room opens. Changing it does not move existing rooms.' }}
+          value=${getPath(doc.d, 'chats.workspace')} onSaved=${docActions.saved} />
+      </div>`}
+    </section>
   </div>`;
 }
 

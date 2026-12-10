@@ -443,7 +443,85 @@ func TestMigration0038AddsChannelIntake(t *testing.T) {
 	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 38 {
-		t.Fatalf("user_version = %d, want 38", version)
+	// Every migration file runs in order, so the schema ends at the newest
+	// version this build carries.
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// newestVersion is the highest migration number the build embeds.
+func newestVersion(t *testing.T) int {
+	t.Helper()
+	entries, err := fs.ReadDir(migration.Files, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newest := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
+			continue
+		}
+		num, _, _ := strings.Cut(e.Name(), "_")
+		v := 0
+		for _, ch := range num {
+			v = v*10 + int(ch-'0')
+		}
+		if v > newest {
+			newest = v
+		}
+	}
+	return newest
+}
+
+// 0039 gives contacts and groups an Off switch (ADR-0015 §1) without losing
+// what an existing install already holds: every stored record stays enabled,
+// and a group's updated_at starts at its created_at.
+func TestMigration0039AddsOff(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 38))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO contacts(id,name,notes,brief,model,policy,access_override,created_at,updated_at)
+		VALUES('contact_a','Budi','','','{}','trusted','{}',100,150)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO contact_groups(channel,chat_id,name,ceiling,member_default,created_at)
+		VALUES('whatsapp','120363@g.us','Old','trusted','guest',200)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var cEnabled int
+	var ua int64
+	if err := db2.QueryRowContext(ctx, `SELECT enabled, updated_at FROM contacts WHERE id='contact_a'`).Scan(&cEnabled, &ua); err != nil {
+		t.Fatal(err)
+	}
+	if cEnabled != 1 || ua != 150 {
+		t.Fatalf("migrated contact enabled=%d updated=%d, want 1/150", cEnabled, ua)
+	}
+	var gEnabled int64
+	var gCreated, gUpdated int64
+	if err := db2.QueryRowContext(ctx, `SELECT enabled, created_at, updated_at FROM contact_groups WHERE chat_id='120363@g.us'`).Scan(&gEnabled, &gCreated, &gUpdated); err != nil {
+		t.Fatal(err)
+	}
+	if gEnabled != 1 || gCreated != 200 || gUpdated != 200 {
+		t.Fatalf("migrated group enabled=%d created=%d updated=%d, want 1/200/200", gEnabled, gCreated, gUpdated)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
 	}
 }

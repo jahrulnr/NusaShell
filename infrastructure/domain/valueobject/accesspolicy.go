@@ -68,6 +68,10 @@ const (
 	MemoryScopeOwner AccessMemoryScope = "owner"
 )
 
+// AccessRoomFolder is the folder grant that means "the channel room's own
+// chat workspace" — resolved per turn by ForRoom, never a literal path.
+const AccessRoomFolder = "@room"
+
 // AccessRules is a policy's grant set: every list is a default-deny
 // allowlist where "*" admits all of that kind, folders are exact roots the
 // runtime later confines tool operations within, and TurnsPerDay 0 is
@@ -184,6 +188,37 @@ func (r AccessRules) AllowsTool(c AccessCategory) bool { return slices.Contains(
 
 // AllowsMCP reports whether the named MCP server is granted.
 func (r AccessRules) AllowsMCP(name string) bool { return accessContains(r.MCPServers, name) }
+
+// ForRoom resolves the @room grant against the room's chat workspace:
+// "@room" becomes roomDir, or is dropped when roomDir is "" (a room with
+// no chat workspace gets nothing from it). Other entries are untouched; "*"
+// still covers everything. A set that names no @room is returned as it is,
+// so a caller that mutates the result clones it first.
+func (r AccessRules) ForRoom(roomDir string) AccessRules {
+	if !slices.Contains(r.Folders, AccessRoomFolder) {
+		return r
+	}
+	r = r.Clone()
+	resolved := make([]string, 0, len(r.Folders))
+	for _, folder := range r.Folders {
+		if folder != AccessRoomFolder {
+			resolved = append(resolved, folder)
+		}
+	}
+	if roomDir != "" {
+		resolved = append(resolved, roomDir)
+	}
+	r.Folders = resolved
+	return r
+}
+
+// AllowsRoomRoot reports whether a contact's turn may run in a room whose
+// bound root is root: the room's own chat workspace (roomDir) never needs a
+// folder grant to host the turn — the tool gates still decide what the
+// contact may do in it — any other root must be a granted folder.
+func (r AccessRules) AllowsRoomRoot(root, roomDir string) bool {
+	return (root != "" && root == roomDir) || r.AllowsFolder(root)
+}
 
 // AllowsFolder reports whether the path is a granted folder root.
 func (r AccessRules) AllowsFolder(path string) bool {
@@ -391,11 +426,11 @@ func (r AccessRules) Validate(id PolicyID) error {
 		}
 	}
 	for _, folder := range r.Folders {
-		if folder == "*" {
+		if folder == "*" || folder == AccessRoomFolder {
 			continue
 		}
 		if !filepath.IsAbs(folder) || filepath.Clean(folder) != folder {
-			return fmt.Errorf("folder %q must be \"*\" or a clean absolute path", folder)
+			return fmt.Errorf("folder %q must be \"*\", %q, or a clean absolute path", folder, AccessRoomFolder)
 		}
 	}
 	switch r.MemoryScope {

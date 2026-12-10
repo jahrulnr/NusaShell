@@ -248,6 +248,14 @@ func WithMedia(media appjob.StudioMedia, studioRoot func() (string, error)) Opti
 	}
 }
 
+// WithChatWorkspaceRoot names the root each linked chat's room keeps its
+// own folder under (chats.workspace), read on use so a Settings change
+// reaches the next turn. It is what makes a room's own chat folder host
+// its turn and resolve the policy's "@room" folder grant.
+func WithChatWorkspaceRoot(root func() (string, error)) Option {
+	return func(app *ConversationApp) { app.deps.ChatWorkspaceRoot = root }
+}
+
 // WithChannelLinks lets binding-health previews choose the same role a
 // channel-born room's interactive send would use.
 func WithChannelLinks(links drepo.ChannelLink) Option {

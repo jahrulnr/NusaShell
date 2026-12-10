@@ -483,6 +483,9 @@ function applyRoute() {
     history.replaceState(null, '', '/#/c/' + link[1]);
   }
   const h = location.hash.replace(/^#\/?/, '');
+  // The route the address names is applied now, so nothing the previous view
+  // held for the frame in between is drawn again (see state.mintingRoom).
+  state.mintingRoom = null;
   const [a, b] = h.split('/');
   if (a === 'c' && b) {
     try { state.route = { view: 'chat', id: decodeURIComponent(b) }; }
@@ -530,6 +533,7 @@ export function start() {
   loadPersonas();
   loadFusions();
   loadProjects();
+  loadChannelRooms();
   loadUsage();
   checkUpdate();
   setInterval(checkUpdate, 60 * 60_000);
@@ -667,8 +671,10 @@ function refreshConversationsSoon(ms = 250) {
   convTimer = setTimeout(() => {
     loadConversations();
     loadBoss();
-    // Thread counts and the project lists change with the threads.
+    // Thread counts, the project lists, and the chats that answer a room
+    // change with the threads.
     loadProjects();
+    loadChannelRooms();
     for (const pid of Object.keys(state.projectThreads)) loadProjectThreads(pid);
   }, ms);
 }
@@ -688,7 +694,7 @@ export async function loadProjectThreads(pid) {
     let page;
     for (let attempt = 0; ; attempt++) {
       const seen = writes;
-      page = await api.conversations(0, PROJECT_THREADS, pid);
+      page = await api.conversations(0, PROJECT_THREADS, { projectId: pid });
       if (writes === seen || attempt === 1) break;
     }
     noteRooms(page.data.map((x) => x.id));
@@ -700,6 +706,38 @@ export async function loadProjectThreads(pid) {
     }
   } catch { /* the main list still shows what it has */ }
   if (changed) emit();
+}
+
+// loadChannelRooms reads the rooms a chat answers. The server answers that set
+// whole — not a page — so the sidebar's Channels section never depends on what
+// the main list has paged in. A failed refresh keeps the rows the tab holds; a
+// failed first read is an honest error the section offers Retry for.
+export async function loadChannelRooms() {
+  const c = state.channelRooms;
+  const before = { status: c.status, total: c.total, items: c.items, error: c.error };
+  if (!c.items.length && c.status !== 'loading') {
+    c.status = 'loading';
+  }
+  try {
+    // A change applied here while the read was in flight is newer than it:
+    // read again for an answer that carries it (twice at most).
+    let page;
+    for (let attempt = 0; ; attempt++) {
+      const seen = writes;
+      page = await api.conversations(undefined, undefined, { channelLinked: true });
+      if (writes === seen || attempt === 1) break;
+    }
+    noteRooms(page.data.map((x) => x.id));
+    const same = page.data.length === c.items.length && page.data.every((x, i) => sameRecords(x, c.items[i]));
+    Object.assign(c, same
+      ? { status: 'ready', total: page.page.total, error: null }
+      : { items: page.data, status: 'ready', total: page.page.total, error: null });
+  } catch (err) {
+    const msg = errorText(err);
+    if (!c.items.length) Object.assign(c, { status: 'error', error: msg });
+    else toast('Could not refresh channels: ' + msg, 'error');
+  }
+  if (c.status !== before.status || c.total !== before.total || c.items !== before.items || c.error !== before.error) emit();
 }
 
 // loadThreadDefault reads what a new thread starts on (Settings → Models →
@@ -1635,7 +1673,11 @@ const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 
   // agent deleted elsewhere): without these two, sameRecords() would call the
   // answer unchanged and the page would keep claiming binding=ok until a
   // full reload (B-143).
-  'bindingStatus', 'bindingFallback'];
+  'bindingStatus', 'bindingFallback',
+  // The chats that answer the room (#50) change without touching anything
+  // else a row shows: an unlinked chat must not leave the sidebar's Channels
+  // section claiming the room until a reload.
+  'links'];
 const recordKey = (x) => (x ? RECORD_FIELDS.map((k) => (typeof x[k] === 'object' && x[k] !== null ? JSON.stringify(x[k]) : x[k]) ?? '').join('\u0000') : '');
 const sameRecords = (a, b) => !!a && !!b && recordKey(a) === recordKey(b);
 
@@ -1658,6 +1700,11 @@ export function applyRoomInfo(info) {
     lists[pid] = list.map((x, k) => (k === j ? row(x) : x));
   }
   if (lists) state.projectThreads = lists;
+  // The Channels row is the same projection: a pin, a rename, or a project move
+  // shows there at once, without waiting for the next refresh.
+  const channels = state.channelRooms.items;
+  const j = channels.findIndex((c) => c.id === info.id);
+  if (j >= 0) state.channelRooms = { ...state.channelRooms, items: channels.map((c, k) => (k === j ? row(c) : c)) };
 }
 
 // persistSelection binds the room to what the picker shows, so a turn that
@@ -2494,6 +2541,11 @@ function onOpened(f) {
     state.rooms[f.conversationId] = moved;
     noteRooms([f.conversationId]);
     state.rooms[FRESH] = blankRoom(FRESH, null);
+    // The address change is a task away, and the home renders again in this
+    // frame — with a brand-new fresh room, which would flash its empty state
+    // under the message just sent. HomeView draws this room's transcript
+    // instead until applyRoute takes over.
+    state.mintingRoom = moved;
     req.key = f.conversationId;
     r = moved;
     state.newProjectId = '';
@@ -2950,6 +3002,7 @@ export async function deleteAllRooms() {
   state.rooms = {};
   state.convs = { items: [], total: 0, hasMore: false, status: 'loading', error: null, more: false };
   state.projectThreads = {};
+  state.channelRooms = { status: 'idle', items: [], error: null, total: 0 };
   navigate('#/');
   loadProjects();
   loadConversations();
@@ -2966,9 +3019,11 @@ function forgetThread(id) {
   if (state.convs.items.some((c) => c.id === id)) state.convs.total = Math.max(0, state.convs.total - 1);
   state.convs.items = state.convs.items.filter((c) => c.id !== id);
   state.projectThreads = Object.fromEntries(Object.entries(state.projectThreads).map(([pid, list]) => [pid, list.filter((c) => c.id !== id)]));
+  state.channelRooms = { ...state.channelRooms, items: state.channelRooms.items.filter((c) => c.id !== id) };
   if (state.route.id === id) navigate('#/');
   loadProjects();
   loadConversations();
+  loadChannelRooms();
 }
 
 // ---------- native commands ----------

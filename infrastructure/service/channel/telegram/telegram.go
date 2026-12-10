@@ -34,6 +34,8 @@ const (
 	maxMessageUnits    = 4096
 	typingEvery        = 4 * time.Second
 	tokenTimeout       = 15 * time.Second
+	// groupTitleTimeout bounds one group-title push to the app.
+	groupTitleTimeout = 30 * time.Second
 )
 
 var menuCommands = []botCommand{
@@ -75,6 +77,10 @@ type Channel struct {
 	// newly connected bot starts with none.
 	menuMu sync.Mutex
 	menus  map[string]string
+
+	// pushedTitles is the last group title handed to the app per chat id,
+	// so a title is pushed once per change, not once per message.
+	pushedTitles map[string]string
 }
 
 // New builds the channel; nothing runs until Start.
@@ -83,7 +89,8 @@ func New(settings drepo.ChannelSettings, secrets drepo.SecretStore, log *slog.Lo
 		log = slog.Default()
 	}
 	return &Channel{settings: settings, secrets: secrets, log: log.With("channel", name), base: apiBase,
-		cfg: failClosed(), state: "disconnected", life: context.Background(), albums: map[string]*albumBatch{}, menus: map[string]string{}}
+		cfg: failClosed(), state: "disconnected", life: context.Background(), albums: map[string]*albumBatch{}, menus: map[string]string{},
+		pushedTitles: map[string]string{}}
 }
 
 var _ dservice.Channel = (*Channel)(nil)
@@ -244,6 +251,13 @@ func (c *Channel) handle(ctx context.Context, m *tgMessage) {
 	if !group && m.Chat.Type != "private" {
 		return
 	}
+	chatID := strconv.FormatInt(m.Chat.ID, 10)
+	if group {
+		// The title rides every group message; hand it on before the
+		// command, policy, and age gates so a group whose messages are
+		// never answered still gets named.
+		c.learnGroupTitle(handler, chatID, m.Chat.Title)
+	}
 	text := strings.TrimSpace(m.Text)
 	if text == "" {
 		text = strings.TrimSpace(m.Caption)
@@ -277,7 +291,6 @@ func (c *Channel) handle(ctx context.Context, m *tgMessage) {
 	if m.Date > 0 && time.Since(time.Unix(m.Date, 0)) > maxMessageAge {
 		return
 	}
-	chatID := strconv.FormatInt(m.Chat.ID, 10)
 	senderID := strconv.FormatInt(m.From.ID, 10)
 	sender := displayName(m.From)
 	// Contacts decide who may talk to the bot; ask before any media is
@@ -336,6 +349,29 @@ func (c *Channel) handle(ctx context.Context, m *tgMessage) {
 		return
 	}
 	handler.HandleInbound(ctx, in)
+}
+
+// learnGroupTitle hands a group's current title to the app when it differs
+// from the last one pushed for that chat. Telegram has no group listing —
+// the title arrives with each message — so this is the only way a group
+// name reaches the contacts, answered or not.
+func (c *Channel) learnGroupTitle(handler dservice.InboundHandler, chatID, title string) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.pushedTitles[chatID] == title {
+		c.mu.Unlock()
+		return
+	}
+	c.pushedTitles[chatID] = title
+	c.mu.Unlock()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), groupTitleTimeout)
+		defer cancel()
+		handler.HandleGroupNames(ctx, name, []dservice.GroupName{{ChatID: chatID, Name: title}})
+	}()
 }
 
 // quoteOf is what a reply quotes: the replied-to message's text or caption,

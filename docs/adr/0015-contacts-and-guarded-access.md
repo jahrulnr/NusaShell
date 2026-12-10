@@ -10,6 +10,15 @@ channel feature on its own. Phase 1 is the first to change behavior.
 agent acts on (§4); built-in policies carry default guard instructions (§4);
 chat intake is a setting, `queue` or `steer` (§7).
 
+**Amended — 2026-12-10** (#50): a channel room works in its own folder under
+`chats.workspace`, and a policy's `folders` may name `@room` for it (§8). The
+built-in policies are unchanged.
+
+**Amended — 2026-12-10** (#46): Off is a decision of its own, distinct from
+Blocked (§1); the contacts screen is a unified directory whose visibility is
+not permission (§1, the directory); and a save carries the `updatedAt` the
+editor opened, so a stale edit is refused instead of overwriting (§2).
+
 ## Context
 
 A linked chat (WhatsApp, Telegram) knows only two kinds of sender: the owner
@@ -91,7 +100,21 @@ The rules for creating and changing contacts:
   merge (same number, same name) but never performs one. A contact is the
   basis of access, so a wrong merge grants a person someone else's rights.
 - **The owner.** The owner is a contact like any other, holding the built-in
-  `owner` policy. That contact replaces `ownerNumber` and `ownerUserId`.
+  `owner` policy. That contact replaces `ownerNumber` and `ownerUserId`. The
+  owner is the one exception that is not a decision about someone else: the
+  owner contact can never be turned Off and can never leave the `owner`
+  policy.
+- **Off is not Blocked.** A contact can be switched **Off** while keeping
+  everything it configures — policy, override, brief, model, identities,
+  guard — so turning it back on costs nothing. The two are different
+  decisions:
+  - **Blocked** refuses the person everywhere, a group included.
+  - **Off** refuses their direct messages: no stranger-rule fallback, no
+    owner prompt, no contact request. In a group an Off contact is an ordinary
+    member without a contact, and the group's `memberDefault` decides. A group
+    record can be Off the same way: every message from it is refused, the
+    owner's included, and its ceiling, member default, brief, model, and guard
+    stay. Re-enabling never loses configuration.
 - **Groups.** A group is not a contact. A group keeps its own record, with a
   policy ceiling (§2) and the existing `groupPolicy`. Each sender in a group
   resolves to their own contact.
@@ -153,6 +176,33 @@ decision about that space, and one rule with no exception stays predictable.
 To do more than a group allows, the owner raises the group's ceiling or
 direct-messages the assistant. The owner-only room commands (#30) are
 unchanged.
+
+**Saving is a decision made against what was opened.** A contact or group
+save carries the `updatedAt` the editor started from (`expectUpdatedAt`). A
+record that moved since — another tab, a name learned on the inbound path, a
+second owner in another window — refuses the whole save with
+`409 save_conflict` and nothing lands. A contact's row and its identities are
+written in one transaction, so a colliding identity leaves the stored contact
+exactly as it was.
+
+**The directory: visibility is not permission.** Settings → Contacts is one
+directory of everybody the owner could meet: every record, merged with what
+each channel can list (the WhatsApp address book and joined groups), what the
+chat archive has seen, and the senders recently turned away. Each entry carries
+the decision that would apply if that person or group wrote right now — a
+person's policy or the channel's stranger rule, a group's member default or
+`off` — and, separately, badges about its metadata (unnamed, LID-only, a
+duplicate candidate, no longer joined, stale, a missing model). Status and
+health are never mixed: a stale name is not a permission.
+
+Directory reads are read-only. Discovery **never** creates, enables, merges, or
+admits: a joined group with no record reads `off`/`not_added` until the owner
+adds it, a discovered person with no record reads the stranger rule, and a
+duplicate is only *pointed at* — merging is the owner's explicit action.
+Coverage is stated honestly per channel: Telegram cannot enumerate users or
+chats, so its rows are the archive and requests only (`seen_only`); a channel
+that cannot list half of its catalogue says why, rather than showing a short
+list as if it were complete.
 
 Enforcement differs by runtime:
 
@@ -382,6 +432,44 @@ A fold has fixed security semantics:
 Settings → Channels states the trade-off when `steer` is chosen: one reply may
 answer several people's messages at once, inside one turn.
 
+### 8. A channel room works in its own folder
+
+A room opened from a chat is bound to its own folder,
+`<chats.workspace>/<channel>/<encoded chatID>[~<encoded thread>]` — one folder
+per chat, with a Telegram forum topic getting its own. A chat's **identity** is
+that two-level path under the root: the channel is part of it, so the same chat
+id on two channels never shares a folder (`~/nusashell/chats/whatsapp/6281234567890@s.whatsapp.net/`
+and `~/nusashell/chats/telegram/6281234567890/` are two rooms' folders). Every
+id is encoded segment by segment: `[a-z0-9@.-]` stay literal, a `.` that would
+be the first or last byte of a segment is escaped, and every other byte becomes
+`_` plus two hex digits. The encoding is injective and unable to produce a
+separator, a `~`, or a stray `_`, so no id can reach another chat's folder or
+step outside the root, and `enc(chatID) + "~" + enc(thread)` splits
+unambiguously. Exactly two levels below the root are a chat's folder: the
+channel folder alone is not one, so `@room` never covers a whole channel.
+
+The rules:
+
+- **The room's own folder hosts the turn without a folder grant.** The turn's
+  runtime, project, and every other reachable folder must still sit inside the
+  contact's grant, but the room's own chat folder needs nothing: the tool gates
+  decide what the contact may do *in* it. `read_workspace` /`write_workspace`
+  are still required, so the narrow built-ins — which grant no tools — still
+  withhold file tools there. A room bound to any other folder (an owner rebind,
+  the resident room, a project) is judged exactly as before.
+- **`@room` names that folder.** `folders: ["@room"]` is resolved per turn to
+  the room's own chat workspace, and dropped when the room has no such folder.
+  It is a policy name, not a path: it is validated beside `*`, it intersects
+  like any other named folder (a group ceiling keeps it only by naming it), and
+  it means the same folder for the tool gates and for reply file delivery.
+  Built-in policies keep their shapes — none of them names `@room`.
+- **The binding is made once, and never unmade.** A fresh room gets its folder
+  before it is linked; a folder that cannot be created answers the chat with
+  the reason and opens no room — never a fallback to the owner's home. An
+  existing room adopts the folder on its next channel turn only while it has
+  no workspace and no project; a rebind, a rename, or a merge never moves a
+  bound room. Deleting or unlinking a room never deletes its folder.
+
 ## Consequences
 
 - **Allowlist editing moves.** It leaves channel settings and becomes contact
@@ -415,6 +503,11 @@ Each phase ships on its own.
    the serving agent, and the audit log (§4).
 5. **Chat intake:** the per-channel `queue`/`steer` setting and its fold
    rules (§7).
+6. **Chat workspaces:** one folder per linked chat under `chats.workspace`,
+   the `@room` folder grant, and the Channels section of the sidebar (§8).
+7. **Unified directory:** one Contacts screen over records and discovery, Off
+   as its own decision, save conflicts, and honest coverage (§1, §2, the
+   directory).
 
 ## Limitations
 
