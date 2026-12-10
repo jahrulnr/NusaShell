@@ -198,6 +198,21 @@ test('history flattens messages into the same segment shapes', () => {
   assert.equal(items.find((i) => i.kind === 'delivery').receipt, 'read');
 });
 
+test('history emits a delivery item for a reply whose chats refused it', () => {
+  const items = historyItems([
+    { id: 'm1', role: 'user', content: 'hi' },
+    {
+      id: 'm2', role: 'assistant', content: 'the reply',
+      deliveryFailures: [{ channel: 'telegram', chat: '42', reason: 'rate limited' }],
+    },
+  ]);
+  assert.deepEqual(items.map((i) => i.kind), ['user', 'text', 'delivery']);
+  const delivery = items.find((i) => i.kind === 'delivery');
+  assert.deepEqual(delivery.failures, [{ channel: 'telegram', chat: '42', reason: 'rate limited' }]);
+  assert.deepEqual(delivery.files, []);
+  assert.equal(delivery.receipt, '');
+});
+
 test('history keeps a workspace injection as the tools\' folder, not a row', () => {
   const items = historyItems([{
     id: 'm1', role: 'assistant',

@@ -27,3 +27,12 @@ func (r Receipt) After(prev Receipt) bool {
 	rank := map[Receipt]int{ReceiptNone: 0, ReceiptDelivered: 1, ReceiptRead: 2}
 	return rank[r] > rank[prev]
 }
+
+// DeliveryFailure is one chat that refused a reply: the channel, the chat it
+// named, and the reason the channel gave. It is recorded on the reply so a
+// lost message can never be read as a delivered one.
+type DeliveryFailure struct {
+	Channel string `json:"channel"`
+	Chat    string `json:"chat,omitempty"`
+	Reason  string `json:"reason"`
+}

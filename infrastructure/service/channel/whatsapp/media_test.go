@@ -35,7 +35,7 @@ func TestPollText(t *testing.T) {
 // A poll's options are kept under the device-free chat JID too, so a vote
 // whose key names another device still reads back; an added option joins.
 func TestPollOptionsCache(t *testing.T) {
-	c := New("", "test", nil, nil, nil)
+	c := New("", "test", nil, nil, FakeServer{}, nil)
 	c.rememberPoll("628123:3@s.whatsapp.net", "P1", []string{"Yes", "No"})
 	key := &waCommon.MessageKey{RemoteJID: new("628123@s.whatsapp.net"), ID: new("P1")}
 	if got := c.pollOptions(key); len(got) != 2 || got[0] != "Yes" {
@@ -149,7 +149,7 @@ func mediaArchiveChannel(t *testing.T) (*Channel, drepo.ChatIndex) {
 	}
 	t.Cleanup(func() { db.Close() })
 	index := repochatindex.New(db)
-	return New("", "test", nil, index, nil), index
+	return New("", "test", nil, index, FakeServer{}, nil), index
 }
 
 func keepMediaMessage(t *testing.T, index drepo.ChatIndex, id string, msg *waE2E.Message) {

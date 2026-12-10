@@ -679,6 +679,15 @@ function refreshConversationsSoon(ms = 250) {
   }, ms);
 }
 
+let providersTimer;
+// refreshProvidersSoon batches provider/catalog notices into one read: a burst
+// of saves, or one import pass touching many providers, collapses to a single
+// GET that every picker renders from.
+function refreshProvidersSoon(ms = 250) {
+  clearTimeout(providersTimer);
+  providersTimer = setTimeout(() => { loadProviders(); }, ms);
+}
+
 // PROJECT_THREADS caps one project's list; the sidebar says when more exist.
 export const PROJECT_THREADS = 100;
 
@@ -2411,6 +2420,7 @@ function onFrame(f) {
     }
     case 'plan.usage': return upsertUsage(f.payload);
     case 'board.changed': return boardChanged(f.payload);
+    case 'providers.changed': return refreshProvidersSoon();
     case 'turn.opened': return onOpened(f);
     case 'error': return onError(f);
     case 'conversation.activity': return onActivity(f);

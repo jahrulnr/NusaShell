@@ -18,6 +18,8 @@ import (
 type ToolCall struct {
 	id                string
 	name              string
+	title             string
+	kind              string
 	input             string
 	output            string
 	outputSet         bool
@@ -62,6 +64,23 @@ func NewToolCall(id, name, input string, ttype enum.Tooltype) (ToolCall, error) 
 func (t ToolCall) ID() string    { return t.id }
 func (t ToolCall) Name() string  { return t.name }
 func (t ToolCall) Input() string { return t.input }
+
+// Title is the label an external agent gave a delegated call. Display only:
+// it is never the call's identity and never replayed as a call.
+func (t ToolCall) Title() string { return t.title }
+
+// SetTitle records that label. Repository hydration and the ACP adapter's
+// render path only.
+func (t *ToolCall) SetTitle(title string) { t.title = title }
+
+// Kind is the ACP kind an external agent reported for a delegated call
+// (read, edit, execute, …). Display and projection only: it names the verb an
+// activity line carries, never the call's identity.
+func (t ToolCall) Kind() string { return t.kind }
+
+// SetKind records that kind. Repository hydration and the ACP adapter's
+// render path only.
+func (t *ToolCall) SetKind(kind string) { t.kind = kind }
 
 // Output is the exact result recorded for the call, without provider markup.
 func (t ToolCall) Output() string { return t.output }

@@ -198,6 +198,9 @@ func (app *ConversationApp) QueueInput(ctx context.Context, convID, providerID, 
 			return 0, false, perr
 		}
 		app.notifyQueue(convID)
+		// A waiting acceptance offers the drain itself: the idle moment
+		// it raced may already have passed (#71).
+		app.drainIfPending(convID)
 		return position, true, nil
 	}
 	if _, err := app.admit(convID, j); err != nil {
@@ -453,7 +456,10 @@ func (app *ConversationApp) InputSweep(ctx context.Context) {
 // AcceptedInputs lists the room generation's open acceptances — waiting
 // and held, in FIFO order after hold evaluation — for the owner surface
 // (ADR-0006). The list is the queue's truth: a held head appears in
-// place, never skipped.
+// place, never skipped. A record a live turn still holds is not a queue
+// entry — the owner sees it once, as that turn's pending steer — and it
+// returns to this list the moment that turn is gone without folding it
+// (steerHeld).
 func (app *ConversationApp) AcceptedInputs(ctx context.Context, convID string) ([]entity.AcceptedInput, error) {
 	deps := app.depsSnapshot()
 	if deps.Inputs == nil {
@@ -463,7 +469,17 @@ func (app *ConversationApp) AcceptedInputs(ctx context.Context, convID string) (
 	if err != nil {
 		return nil, err
 	}
-	return deps.Inputs.Queue(ctx, convID, generation, time.Now())
+	open, err := deps.Inputs.Queue(ctx, convID, generation, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	queued := open[:0]
+	for _, rec := range open {
+		if !app.steerHeld(convID, rec) {
+			queued = append(queued, rec)
+		}
+	}
+	return queued, nil
 }
 
 // inputForRoom resolves one acceptance and proves it belongs to this
@@ -488,11 +504,22 @@ func (app *ConversationApp) inputForRoom(ctx context.Context, convID, inputID st
 // claim — the owner-facing recall, which is also the cancel of a held
 // input (ADR-0006 §3/§5). A claimed or persisted record answers
 // already-consumed.
+//
+// A steer has two halves: the turn mailbox that holds the input and this
+// durable acceptance. One withdrawal settles both — the record first,
+// the authoritative half that can still run the words, then the mailbox
+// copy behind it — for a steer that named its turn and for one that
+// joined the room's running job alike. A recall that could not move the
+// record is the caller's error, never a successful cancel: a storage
+// failure is answered, not swallowed.
 func (app *ConversationApp) RecallAcceptedInput(ctx context.Context, convID, inputID string) error {
-	if _, err := app.inputForRoom(ctx, convID, inputID); err != nil {
+	rec, err := app.inputForRoom(ctx, convID, inputID)
+	if err != nil {
 		return err
 	}
-	if err := app.depsSnapshot().Inputs.Recall(ctx, inputID, time.Now()); err != nil {
+	// The record leads: its refusal — already consumed, or the store's own
+	// failure — is this cancel's answer.
+	if err := app.RecallInput(convID, rec.TargetTurnID(), inputID); err != nil {
 		if errors.Is(err, entity.ErrInputTransition) {
 			return apperror.New(409, "accepted input already consumed", err)
 		}

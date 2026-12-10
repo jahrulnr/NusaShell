@@ -30,8 +30,7 @@ func connected(t *testing.T, api *botAPI, in *inbox) *Channel {
 	t.Cleanup(func() { db.Close() })
 	secrets, _ := reposecret.New(":memory:")
 	t.Cleanup(func() { secrets.Close() })
-	ch := New(repochannel.New(db), secrets, nil)
-	ch.base = srv.URL
+	ch := New(repochannel.New(db), secrets, srv.URL, nil)
 	if err := ch.Start(ctx, in); err != nil {
 		t.Fatal(err)
 	}

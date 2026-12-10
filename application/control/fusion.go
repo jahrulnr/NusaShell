@@ -566,6 +566,26 @@ func (a *App) SidekickAnswer(ctx context.Context, self string, in AnswerInput) (
 	}, nil
 }
 
+// toolEntry is one sidekick tool call as the lead reads it: the machine tool
+// name, what the call did, and how it ended — never its raw input or output.
+type toolEntry struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Status      string `json:"status"` // "pending" | "completed" | "failed"
+}
+
+// toolStatus is the call's lifecycle word — the same vocabulary the HTTP
+// history DTO uses, so a lead and the owner read one status set.
+func toolStatus(c entity.ToolCall) string {
+	switch {
+	case !c.HasOutput():
+		return "pending"
+	case c.Failed():
+		return "failed"
+	}
+	return "completed"
+}
+
 // report reads the sidekick's thread since its latest handoff: the report when
 // done, else the activity so far. A report is the closing text of the
 // sidekick's last reply that has any (entity.Message.Closing): the text after
@@ -591,7 +611,7 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 			break
 		}
 	}
-	final, reportSeq, tools := "", 0, []string{}
+	final, reportSeq, tools := "", 0, []toolEntry{}
 	for i := from; i < len(hist); i++ {
 		m := hist[i]
 		if m.Role() != enum.RoleAssistant {
@@ -601,7 +621,7 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 			final, reportSeq = text, start+i
 		}
 		for _, c := range m.ToolCalls() {
-			tools = append(tools, c.Name())
+			tools = append(tools, toolEntry{Name: c.Name(), Description: c.Activity(), Status: toolStatus(c)})
 		}
 	}
 	out := map[string]any{"sidekick": a.thread(ctx, self, info)}

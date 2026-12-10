@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 installDOM();
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { Contacts, effectSentence, statusOf, fallbackName, entryName, healthChips, primaryID, personBody, groupBody, resetDrafts } = await import('../components/contacts.js');
+const { loadAgents, loadProviders } = await import('../lib/chat.js');
 
 const fire = (el, type, props = {}) => { const e = new Ev(type, { bubbles: true }); Object.assign(e, props); el.dispatchEvent(e); return e; };
 const byText = (root, tag, text) => [...root.querySelectorAll(tag)].find((el) => el.textContent.trim() === text);
@@ -602,5 +603,66 @@ test('opening a row fetches its entry page, and the duplicate candidate comes fr
     assert.ok(calls.some((c) => c.url.startsWith('/api/contacts/directory/entry?key=contact%3Ac_ana')), 'the detail asked for its entry');
     assert.ok(contains(host, 'Looks like the same person as Ana Be.'), 'the resolved duplicate offers a merge');
     assert.ok(byText(host, 'button', 'Merge into this contact'), 'a recorded duplicate can merge');
+  } finally { unmount(host); }
+});
+
+test('the serving model picker offers only listed models and keeps a vanished pick visible', async () => {
+  const rec = record({ model: { provider: 'or', model: 'small-hidden' } });
+  const dir = { people: [person()], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir, [rec]);
+  routes['GET /api/agents'] = { data: [{ id: 'devin', name: 'Devin' }] };
+  routes['GET /api/providers'] = { data: [
+    { id: 'or', name: 'OpenRouter', broken: false, models: [
+      { id: 'large', name: 'Large Chat', listed: true },
+      { id: 'plain', name: 'Plain' },
+      { id: 'small-hidden', name: 'Small Hidden', listed: false },
+    ] },
+    { id: 'broken', name: 'Broken', broken: true, models: [{ id: 'broken-model', name: 'Broken Model', listed: true }] },
+  ] };
+  const host = await mount(routes);
+  try {
+    await Promise.all([loadProviders(), loadAgents()]);
+    await openPerson(host);
+    const picker = host.querySelector('select[aria-label="Model"]');
+    assert.ok(picker?._slim, 'the model picker mounted');
+    const values = picker._slim.data.map((o) => o.value);
+    assert.deepEqual(values, ['', 'agent:devin', 'or/large', 'or/plain', 'or/small-hidden']);
+    assert.equal(picker._slim.data.find((o) => o.value === 'or/small-hidden')?.text, 'or/small-hidden',
+      'the bound model stays visible as the current key rather than disappearing');
+    assert.ok(!values.includes('or/broken-model'), 'a broken provider offers nothing');
+  } finally { unmount(host); }
+});
+
+// ── the missing guard model, beside the guard controls ─────────────────
+
+test('the group guard editor warns when the guard is on with no model assigned, and not when one is', async () => {
+  const dir = { people: [], groups: [group()], coverage: coverage() };
+  const warning = 'Assign one in Settings → Models or turn this group\'s guard off.';
+  const openGroup = async (host) => {
+    fire(byText(host, 'button', 'Groups (1)'), 'click');
+    await sleep(10);
+    await openPerson(host, 'Kopi Pagi');
+    const toggle = [...host.querySelectorAll('button')].find((b) => b.textContent.includes('Guard checks in this group'));
+    assert.ok(toggle, 'the guard section toggle is offered');
+    fire(toggle, 'click');
+    await sleep(10);
+  };
+
+  // No guard model assigned: the page banner alone would not carry the
+  // remedy beside the toggles — the editor must repeat it there.
+  const unassigned = pageRoutes(dir, [], [groupRecord()]);
+  unassigned['GET /api/settings'] = { models: { guard: {} } };
+  let host = await mount(unassigned);
+  try {
+    await openGroup(host);
+    assert.ok(contains(host, warning), 'the group editor warns beside its guard toggles');
+  } finally { unmount(host); }
+
+  // A model is assigned (the pageRoutes default): no warning anywhere.
+  host = await mount(pageRoutes(dir, [], [groupRecord()]));
+  try {
+    await openGroup(host);
+    assert.ok(!contains(host, warning), 'no editor warning when a guard model is assigned');
+    assert.ok(!contains(host, 'No guard model is assigned'), 'no missing-model warning at all');
   } finally { unmount(host); }
 });

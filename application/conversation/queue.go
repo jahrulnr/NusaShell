@@ -128,6 +128,9 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 			}
 			app.noteArrival(convID, arrival, "queued")
 			app.notifyQueue(convID)
+			// A waiting acceptance offers the drain itself: the idle
+			// moment it raced may already have passed (#71).
+			app.drainIfPending(convID)
 			return position, nil
 		}
 	}

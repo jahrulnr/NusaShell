@@ -2127,3 +2127,18 @@ test('a sidekick answer for an id the lead no longer names is dropped', async ()
   await read;
   assert.notEqual(r.sidekick?.id, 'c_old');
 });
+
+test('a providers.changed frame rereads the shared provider catalog', async () => {
+  let body = { data: [{ id: 'or', name: 'OpenRouter', broken: false, models: [{ id: 'm1', name: 'Model One', listed: true }] }] };
+  mockApi({ 'GET /api/providers': () => body });
+  await chat.loadProviders();
+  assert.deepEqual(state.providers.items, body.data);
+
+  body = { data: [{ id: 'or', name: 'OpenRouter', broken: false, models: [{ id: 'm2', name: 'Model Two', listed: true }] }] };
+  calls.length = 0;
+  ws.serve({ type: 'providers.changed', payload: { providerId: 'or' } });
+  for (let i = 0; i < 20 && state.providers.items[0]?.models?.[0]?.id !== 'm2'; i++) await sleep(50);
+  assert.deepEqual(state.providers.items, body.data);
+  const reads = calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/providers'));
+  assert.equal(reads.length, 1, 'the debounced notice causes one catalog read');
+});

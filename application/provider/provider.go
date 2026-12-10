@@ -34,8 +34,22 @@ type ProviderApp struct {
 	secrets   drepo.SecretStore
 	catalog   dservice.ModelCatalog
 	mu        sync.Mutex
+	// onChange hears about every committed change to a provider record — a
+	// save, a catalog merge, a removal. It is set once at composition; nil is
+	// allowed.
+	onChange func(providerID string)
 }
 
 func New(providers drepo.Provider, secrets drepo.SecretStore, catalog dservice.ModelCatalog) *ProviderApp {
 	return &ProviderApp{providers: providers, secrets: secrets, catalog: catalog}
+}
+
+// OnChange sets the socket broadcast hook. It is called after every committed
+// change; nil is allowed.
+func (app *ProviderApp) OnChange(fn func(providerID string)) { app.onChange = fn }
+
+func (app *ProviderApp) changed(providerID string) {
+	if app.onChange != nil {
+		app.onChange(providerID)
+	}
 }

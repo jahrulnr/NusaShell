@@ -1,0 +1,171 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
+)
+
+func telemetryUpdate(t *testing.T, body string) acp.SessionUpdate {
+	t.Helper()
+	var u acp.SessionUpdate
+	if err := json.Unmarshal([]byte(body), &u); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func newTelemetrySink(events *[]event.TurnEvent) *turnSink {
+	return newTurnSink(context.Background(), func(ev event.TurnEvent) { *events = append(*events, ev) }, nil)
+}
+
+func finishTelemetry(t *testing.T, sink *turnSink, events *[]event.TurnEvent, res acp.PromptResult) valueobject.AgentTurnTelemetry {
+	t.Helper()
+	if _, err := sink.finish(res, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range *events {
+		if ev.Kind() == enum.TurnEventFinished {
+			return ev.AgentTelemetry()
+		}
+	}
+	t.Fatal("finish emitted no finished event")
+	return valueobject.AgentTurnTelemetry{}
+}
+
+// The wait for the first token is the prompt write to the first agent
+// activity. A session info update is not activity; the answer chunk after it
+// is.
+func TestAgentTelemetryFirstActivitySetsTTFT(t *testing.T) {
+	var events []event.TurnEvent
+	sink := newTelemetrySink(&events)
+	sink.markPrompted(time.Now().Add(-60 * time.Millisecond).UnixMilli())
+	sink.update(telemetryUpdate(t, `{"sessionUpdate":"session_info_update","title":"agent session"}`))
+	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}`))
+
+	telemetry := finishTelemetry(t, sink, &events, acp.PromptResult{StopReason: "end_turn"})
+	if telemetry.TTFTMS < 50 || telemetry.TTFTMS >= 2000 {
+		t.Fatalf("ttft = %dms, want the measured wait (50ms..2s)", telemetry.TTFTMS)
+	}
+}
+
+// A steer gate delays applying an update, not its arrival: the measured TTFT
+// is the stamp taken when the chunk reached the sink, before the release.
+func TestAgentTelemetrySteerGateDoesNotDistortTTFT(t *testing.T) {
+	var events []event.TurnEvent
+	sink := newTelemetrySink(&events)
+	sink.markPrompted(time.Now().Add(-40 * time.Millisecond).UnixMilli())
+	if !sink.gate() {
+		t.Fatal("gate refused")
+	}
+	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"held"}}`))
+	time.Sleep(150 * time.Millisecond)
+	if !sink.release(valueobject.UserInput{Text: "steer"}, nil, true, nil) {
+		t.Fatal("release refused a live turn")
+	}
+
+	telemetry := finishTelemetry(t, sink, &events, acp.PromptResult{StopReason: "end_turn"})
+	if telemetry.TTFTMS < 10 || telemetry.TTFTMS >= 120 {
+		t.Fatalf("ttft = %dms, want arrival before the gate release", telemetry.TTFTMS)
+	}
+}
+
+// Only visible answer text feeds the estimate: thoughts, tool calls and
+// outputs, the owner's echo, media, and plans are working material, not the
+// answer the owner reads.
+func TestAgentTelemetryEstimatesVisibleAnswerTextOnly(t *testing.T) {
+	var events []event.TurnEvent
+	sink := newTelemetrySink(&events)
+	sink.markPrompted(time.Now().Add(-20 * time.Millisecond).UnixMilli())
+	for _, body := range []string{
+		`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hidden reasoning"}}`,
+		`{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Read file","kind":"read","status":"in_progress","rawInput":{"file_path":"/tmp/x"}}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","rawOutput":"tool output"}`,
+		`{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"the owner's echo"}}`,
+		`{"sessionUpdate":"agent_message_chunk","content":{"type":"image","data":"","mimeType":"image/png"}}`,
+		`{"sessionUpdate":"plan","entries":[{"content":"Step 1","priority":"high","status":"pending"}]}`,
+	} {
+		sink.update(telemetryUpdate(t, body))
+	}
+	answer := "the visible answer the owner reads"
+	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":`+strconv.Quote(answer)+`}}`))
+
+	telemetry := finishTelemetry(t, sink, &events, acp.PromptResult{StopReason: "end_turn"})
+	if want := len(answer) / 4; telemetry.OutputEstimate != want {
+		t.Fatalf("output estimate = %d, want visible answer only %d", telemetry.OutputEstimate, want)
+	}
+}
+
+// Provider-reported output always wins over the bytes/4 estimate. The span
+// still comes from the text stream because the provider does not report it.
+func TestAgentTelemetryExactUsageWins(t *testing.T) {
+	var events []event.TurnEvent
+	sink := newTelemetrySink(&events)
+	sink.markPrompted(time.Now().Add(-20 * time.Millisecond).UnixMilli())
+	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"first"}}`))
+	time.Sleep(5 * time.Millisecond)
+	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"second"}}`))
+
+	res := acp.PromptResult{StopReason: "end_turn", Usage: json.RawMessage(`{"outputTokens":42}`)}
+	telemetry := finishTelemetry(t, sink, &events, res)
+	if telemetry.OutputEstimate != 0 {
+		t.Fatalf("output estimate = %d, want none beside exact usage", telemetry.OutputEstimate)
+	}
+	if telemetry.OutputSpanMS <= 0 {
+		t.Fatalf("output span = %d, want the measured text span", telemetry.OutputSpanMS)
+	}
+}
+
+// Speed needs a first and a last text update. One update is a count without a
+// measurable span.
+func TestAgentTelemetryOneTextUpdateHasNoSpan(t *testing.T) {
+	var events []event.TurnEvent
+	sink := newTelemetrySink(&events)
+	sink.markPrompted(time.Now().Add(-20 * time.Millisecond).UnixMilli())
+	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"whole answer"}}`))
+
+	telemetry := finishTelemetry(t, sink, &events, acp.PromptResult{StopReason: "end_turn"})
+	if telemetry.OutputSpanMS != 0 {
+		t.Fatalf("output span = %d, want none for one text update", telemetry.OutputSpanMS)
+	}
+	if telemetry.OutputEstimate <= 0 {
+		t.Fatal("the single visible answer still feeds the estimate")
+	}
+}
+
+// ACP v2 whole-message updates upsert by message id: the latest text replaces
+// the earlier content instead of appending to the estimate.
+func TestAgentTelemetryV2UpsertReplacesText(t *testing.T) {
+	var events []event.TurnEvent
+	sink := newTelemetrySink(&events)
+	sink.markPrompted(time.Now().Add(-20 * time.Millisecond).UnixMilli())
+	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message","messageId":"m1","content":[{"type":"text","text":"aaaaaaaaaa"}]}`))
+	latest := "bbbbbbbb"
+	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message","messageId":"m1","content":[{"type":"text","text":`+strconv.Quote(latest)+`}]}`))
+
+	telemetry := finishTelemetry(t, sink, &events, acp.PromptResult{StopReason: "end_turn"})
+	if want := len(latest) / 4; telemetry.OutputEstimate != want {
+		t.Fatalf("output estimate = %d, want latest upsert only %d", telemetry.OutputEstimate, want)
+	}
+}
+
+// Anything that arrived before the prompt write belongs to session setup, not
+// this prompt's wait or answer.
+func TestAgentTelemetryBeforePromptMeasuresNothing(t *testing.T) {
+	var events []event.TurnEvent
+	sink := newTelemetrySink(&events)
+	sink.update(telemetryUpdate(t, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"before the prompt"}}`))
+	sink.markPrompted(time.Now().UnixMilli())
+
+	telemetry := finishTelemetry(t, sink, &events, acp.PromptResult{StopReason: "end_turn"})
+	if telemetry.TTFTMS != 0 || telemetry.OutputEstimate != 0 {
+		t.Fatalf("pre-prompt telemetry = %+v, want zero", telemetry)
+	}
+}

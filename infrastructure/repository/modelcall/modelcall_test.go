@@ -274,3 +274,36 @@ func TestUsageEmptyWindow(t *testing.T) {
 		t.Fatalf("empty breakdowns must be non-nil slices: %+v", report)
 	}
 }
+
+// The estimate marker and measured output span round-trip; a row that leaves
+// them unset reads both zero values.
+func TestRecordRoundTripsOutputEstimateAndSpan(t *testing.T) {
+	r := newRepo(t)
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	record(t, r, valueobject.ModelCall{
+		At: at, ConversationID: "room-a", Runtime: enum.RuntimeAgent, RuntimeID: "estimated",
+		Model: "opus", Purpose: enum.CallPurposeTurn, Output: 12, OutputEstimated: true,
+		TTFTMS: 80, OutputSpanMS: 900,
+	})
+	record(t, r, valueobject.ModelCall{
+		At: at.Add(time.Minute), ConversationID: "room-a", Runtime: enum.RuntimeAgent, RuntimeID: "plain",
+		Model: "opus", Purpose: enum.CallPurposeTurn, Output: 42,
+	})
+
+	rows, err := r.List(t.Context(), drepo.ModelCallQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byRuntimeID := map[string]valueobject.ModelCall{}
+	for _, row := range rows {
+		byRuntimeID[row.RuntimeID] = row
+	}
+	estimated := byRuntimeID["estimated"]
+	if estimated.Output != 12 || !estimated.OutputEstimated || estimated.OutputSpanMS != 900 || estimated.TTFTMS != 80 {
+		t.Fatalf("estimated row round-trip: %+v", estimated)
+	}
+	plain := byRuntimeID["plain"]
+	if plain.Output != 42 || plain.OutputEstimated || plain.OutputSpanMS != 0 {
+		t.Fatalf("plain row round-trip: %+v", plain)
+	}
+}

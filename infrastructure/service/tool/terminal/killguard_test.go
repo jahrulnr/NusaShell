@@ -89,6 +89,77 @@ func TestKillGuardRefusesPatternKillsOnly(t *testing.T) {
 	}
 }
 
+// sudo/doas flags carry values, and getting that wrong hides the wrapped
+// command: a parser that stops at `--user` reads `root` as the command and
+// lets `pkill` run. Long options, their `=` form, clustered shorts, and the
+// unambiguous abbreviations sudo itself accepts must all resolve to the same
+// wrapped command — while an explicit pid stays allowed.
+func TestKillGuardSeesThroughSudoFlagValues(t *testing.T) {
+	refused := []string{
+		// Every sudo value flag, separate and attached forms.
+		"sudo --user root pkill chrome",
+		"sudo --user=root pkill chrome",
+		"sudo -u root pkill chrome",
+		"sudo -uroot pkill chrome",
+		"sudo --group staff pkill chrome",
+		"sudo --group=staff pkill chrome",
+		"sudo -g staff pkill chrome",
+		"sudo --prompt prompt pkill chrome",
+		"sudo --prompt=prompt pkill chrome",
+		"sudo -p prompt pkill chrome",
+		"sudo --close-from 3 pkill chrome",
+		"sudo --close-from=3 pkill chrome",
+		"sudo -C 3 pkill chrome",
+		"sudo --host host pkill chrome",
+		"sudo --host=host pkill chrome",
+		"sudo -h host pkill chrome",
+		"sudo --role role pkill chrome",
+		"sudo --role=role pkill chrome",
+		"sudo -r role pkill chrome",
+		"sudo --type type pkill chrome",
+		"sudo --type=type pkill chrome",
+		"sudo -t type pkill chrome",
+		"sudo --other-user root pkill chrome",
+		"sudo --other-user=root pkill chrome",
+		"sudo -U root pkill chrome",
+		"sudo --chdir /tmp pkill chrome",
+		"sudo --chdir=/tmp pkill chrome",
+		"sudo -D /tmp pkill chrome",
+		"sudo --chroot /tmp pkill chrome",
+		"sudo --chroot=/tmp pkill chrome",
+		"sudo -R /tmp pkill chrome",
+		"sudo --command-timeout 5 pkill chrome",
+		"sudo --command-timeout=5 pkill chrome",
+		"sudo -T 5 pkill chrome",
+		// Unambiguous long-option abbreviations sudo accepts.
+		"sudo --us root pkill chrome",
+		"sudo --chdi /tmp pkill chrome",
+		// Clustered short flags: the value letter last takes the next word,
+		// not last carries it attached.
+		"sudo -Eu root pkill chrome",
+		"sudo -Euroot pkill chrome",
+		"sudo -u root -E pkill chrome",
+		// A fully quoted flag is still a flag.
+		`sudo "--user" root pkill chrome`,
+	}
+	for _, cmd := range refused {
+		if err := killRefusal(cmd, false); err == nil {
+			t.Fatalf("%q was allowed, want a refusal", cmd)
+		}
+	}
+
+	allowed := []string{
+		"sudo --user root kill 4162",
+		"sudo --user=root kill -9 4162",
+		"sudo -Eu root kill -9 4162",
+	}
+	for _, cmd := range allowed {
+		if err := killRefusal(cmd, false); err != nil {
+			t.Fatalf("%q was refused: %v", cmd, err)
+		}
+	}
+}
+
 // The escape hatch is explicit: a deliberate machine-wide stop still names
 // itself, and the one command that means "everything" stays refused.
 func TestKillGuardEscapeHatch(t *testing.T) {
@@ -172,6 +243,14 @@ func TestKillGuardMalformedInputNeverPanics(t *testing.T) {
 		"eval 'pkill",
 		"sh -c 'echo `",
 		"python3 - <<'EOF'\nx = \"`a`\"\ny=`\nEOF\necho ok",
+		// sudo flags whose value never arrives — the parser must not read
+		// past the end or mistake a following flag for the command.
+		"sudo --user",
+		"sudo -u",
+		"sudo --",
+		"sudo -",
+		"sudo --user --preserve-env pkill chrome",
+		"sudo -u -E pkill chrome",
 	}
 	for _, cmd := range commands {
 		for _, allowBroad := range []bool{false, true} {
@@ -195,6 +274,7 @@ func FuzzKillRefusal(f *testing.F) {
 		"kill -9 `", "kill -9 $(pgrep -f x)", "PID=$(pgrep -f x); kill -9 $PID",
 		"python3 - <<'EOF'\nx = \"`a`\"\ny=`\nEOF\necho ok",
 		"sh -c 'pkill chrome'", "eval 'echo $(pkill x)'", "sudo -u root pkill x",
+		"sudo --user root pkill x", "sudo -Eu root pkill x", "sudo --us root pkill x",
 		"kill -9 -1", "pkill chrome", "💥 ` $( ",
 	}
 	for _, s := range seeds {

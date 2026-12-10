@@ -139,11 +139,15 @@ export function applyFrame(t, f) {
         if (typeof p.title === 'string' && p.title) existing.title = p.title;
         if (typeof p.kind === 'string' && p.kind) existing.toolKind = p.kind;
         if (typeof p.name === 'string' && p.name) existing.name = p.name;
+        // A later frame carries what the call reads as now: an agent update can
+        // replace the title and input the server derived it from.
+        if (typeof p.description === 'string' && p.description) existing.description = p.description;
       } else {
         t.segments.push({
           id: `${t.turnId}:${++t.n}`, kind: 'tool', callId: p.callId, name: p.name, input: '', output: '',
           status: 'requested', parent: toolParent(p), keys, title: typeof p.title === 'string' ? p.title : '',
-          toolKind: typeof p.kind === 'string' ? p.kind : '', at: Date.now(),
+          toolKind: typeof p.kind === 'string' ? p.kind : '',
+          description: typeof p.description === 'string' ? p.description : '', at: Date.now(),
         });
       }
       if (t.phase?.phase === 'reasoning') t.phase = null;
@@ -291,6 +295,7 @@ export function snapshotSegments(t, parts) {
           id, kind: 'tool', callId: p.callId, name: p.name, input: p.input || '', output: p.output || '',
           status: p.status || 'requested', parent: toolParent(p), keys: toolKeys(p),
           title: typeof p.title === 'string' ? p.title : '', toolKind: typeof p.kind === 'string' ? p.kind : '',
+          description: typeof p.description === 'string' ? p.description : '',
         });
         break;
       case 'steer':
@@ -774,14 +779,15 @@ export function historyItems(messages, cwd = '') {
           parent: toolParent(c), keys: toolKeys(c),
           title: typeof c.title === 'string' ? c.title : '',
           toolKind: typeof c.kind === 'string' ? c.kind : '',
+          description: typeof c.description === 'string' ? c.description : '',
           turnEnd: m.finishReason === 'interrupted' ? 'stopped' : m.finishReason ? 'finished' : '',
         });
       }
     }
     if (m.finishReason === 'interrupted') out.push({ id: `${m.id}:int`, kind: 'interrupted' });
-    // A reply that went out to a chat carries what was sent with it and
-    // how far the chat confirmed it.
-    if (m.sentFiles?.length || m.receipt) out.push({ id: `${m.id}:sent`, kind: 'delivery', files: m.sentFiles || [], receipt: m.receipt || '' });
+    // A reply that went out to a chat carries what was sent with it, how
+    // far the chat confirmed it, and the chats that refused it.
+    if (m.sentFiles?.length || m.receipt || m.deliveryFailures?.length) out.push({ id: `${m.id}:sent`, kind: 'delivery', files: m.sentFiles || [], receipt: m.receipt || '', failures: m.deliveryFailures || [] });
   }
   return out;
 }
@@ -1189,6 +1195,8 @@ export function toolClock(item, now = Date.now()) {
 }
 
 // toolSummary renders a one-line label for a tool call from its arguments.
+// It is only the fallback for a segment without a server description (an old
+// record or an incomplete frame); the server's `description` is the contract.
 export function toolSummary(name, input) {
   let args = null;
   try { args = JSON.parse(input || '{}'); } catch { /* partial while streaming */ }

@@ -760,6 +760,18 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 		s.reasonsDemo(id)
 		return
 	}
+	if strings.Contains(text.String(), "no-usage-test") {
+		s.noUsageDemo(id)
+		return
+	}
+	if strings.Contains(text.String(), "batch-answer-test") {
+		s.batchAnswerDemo(id)
+		return
+	}
+	if strings.Contains(text.String(), "v2-message-test") {
+		s.v2MessageDemo(id)
+		return
+	}
 	s.update(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{
 		"type": "text", "text": "The fake agent received the prompt and is checking a safe path before acting.",
 	}})
@@ -820,6 +832,57 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 	s.respond(id, map[string]any{"stopReason": "end_turn", "usage": map[string]any{
 		"totalTokens": 1280, "inputTokens": 1180, "outputTokens": 100,
 	}})
+}
+
+// noUsageDemo streams a chunked answer and answers the prompt without usage —
+// what an agent like Claude Code does, and what the telemetry estimate covers.
+func (s *server) noUsageDemo(id json.RawMessage) {
+	for _, word := range strings.Fields("The quick brown fox jumps over the lazy dog and keeps running until the very end of this short sentence") {
+		time.Sleep(20 * time.Millisecond)
+		s.chunk(word + " ")
+	}
+	s.respond(id, map[string]any{"stopReason": "end_turn"})
+}
+
+// batchAnswerDemo sends the whole answer as one chunk: a single visible-text
+// update, so no speed can be measured from it.
+func (s *server) batchAnswerDemo(id json.RawMessage) {
+	s.chunk("The whole answer arrived at once in a single chunk, so its speed cannot be measured.")
+	s.respond(id, map[string]any{"stopReason": "end_turn"})
+}
+
+// v2MessageDemo answers the way an ACP v2 agent may: whole-message updates
+// upserted by messageId and the tagged plan update instead of a chunk stream.
+// The answer is sent three times under one id — first whole, then longer, then
+// shorter — so the reply must hold only the last text, once.
+func (s *server) v2MessageDemo(id json.RawMessage) {
+	send := func(update map[string]any) {
+		if body, err := json.Marshal(update); err == nil {
+			trace("v2_update " + string(body))
+		}
+		s.update(update)
+	}
+	plan := func(status string) map[string]any {
+		return map[string]any{"type": "items", "planId": "plan-1",
+			"entries": []any{map[string]any{"content": "Answer in whole messages", "status": status}}}
+	}
+	send(map[string]any{"sessionUpdate": "plan_update", "plan": plan("in_progress")})
+	send(map[string]any{"sessionUpdate": "agent_thought", "messageId": "thought-1", "content": []any{
+		map[string]any{"type": "text", "text": "The whole-message form needs no chunk stream."},
+	}})
+	send(map[string]any{"sessionUpdate": "agent_message", "messageId": "answer-1", "content": []any{
+		map[string]any{"type": "text", "text": "A whole message arrives in one update."},
+	}})
+	time.Sleep(20 * time.Millisecond)
+	send(map[string]any{"sessionUpdate": "agent_message", "messageId": "answer-1", "content": []any{
+		map[string]any{"type": "text", "text": "A whole message arrives in one update, and a later one can replace it."},
+	}})
+	time.Sleep(20 * time.Millisecond)
+	send(map[string]any{"sessionUpdate": "agent_message", "messageId": "answer-1", "content": []any{
+		map[string]any{"type": "text", "text": "Replaced: a whole message replaces what the same id carried."},
+	}})
+	send(map[string]any{"sessionUpdate": "plan_update", "plan": plan("completed")})
+	s.respond(id, map[string]any{"stopReason": "end_turn"})
 }
 
 // infoDemo sends what an agent says about the session rather than the work:

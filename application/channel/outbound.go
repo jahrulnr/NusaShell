@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -250,6 +252,42 @@ func readBounded(s drepo.WorkspaceSession, rel string) ([]byte, bool) {
 	return data, true
 }
 
+// deliveryReason is the one line the room shows for a refused reply: the
+// channel's own words, bounded so a provider's wall of text cannot fill the
+// transcript. It is never empty — the stored record refuses a reasonless
+// failure, so a channel that failed silently still says it failed.
+func deliveryReason(err error) string {
+	s := strings.TrimSpace(err.Error())
+	if s == "" {
+		s = "send failed"
+	}
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "…"
+	}
+	return s
+}
+
+// transientRetryDelay is how long a refused text waits before its one retry:
+// the channel said it took nothing, so the repeat cannot duplicate.
+const transientRetryDelay = 2 * time.Second
+
+// sendText sends one text, retrying once when the channel reports a
+// transient refusal. Anything else — including a transport error, where the
+// message may already be gone — returns at once.
+func sendText(ctx context.Context, ch dservice.Channel, chat valueobject.ChatRef, text string) ([]string, error) {
+	ids, err := ch.Send(ctx, chat, text)
+	var te dservice.TransientError
+	if err == nil || !errors.As(err, &te) || !te.Transient() {
+		return ids, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, err
+	case <-time.After(transientRetryDelay):
+	}
+	return ch.Send(ctx, chat, text)
+}
+
 // sendReply delivers a prepared reply to one chat. A chat that takes files
 // gets the text without their links and then each file; a file that does
 // not go through is named in a note. Other chats get the text as written.
@@ -264,13 +302,13 @@ func (a *App) sendReply(ctx context.Context, chat valueobject.ChatRef, out outbo
 		if out.text == "" {
 			return nil, nil, nil // a reply of files only, for a chat that takes none
 		}
-		ids, err := ch.Send(ctx, chat, out.text)
+		ids, err := sendText(ctx, ch, chat, out.text)
 		return ids, nil, err
 	}
 	var ids []string
 	if out.stripped != "" {
 		var err error
-		if ids, err = ch.Send(ctx, chat, out.stripped); err != nil {
+		if ids, err = sendText(ctx, ch, chat, out.stripped); err != nil {
 			return nil, nil, err
 		}
 	}

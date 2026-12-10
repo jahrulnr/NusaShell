@@ -232,16 +232,17 @@ A `message` line's `data` is a `messageRecord`:
 | `userType` | `origin` (real user input), `system` (harness-injected), `compaction`, `relay` (another thread's words), `event` (a system event), or `harness` (machine context the harness writes itself — an auto-continue nudge, or the typed `owner_question_resolution` record a settled non-blocking `ask_owner` question injects) |
 | `relay`, `event`, `handoff`, `chat` | provenance records, each its own object and never text inside `content`: who relayed the prompt `{id, label, title}`; the system event `{key, source, severity, title}`; a fusion lead's brief `{kind}` (`first`/`next`/`update`); the linked chat that delivered the line `{channel, sender, owner, quote, lost}`. The head or frame a model reads is rendered from them at request time |
 | `bindingFallback` | a fallback turn's routing provenance `{reason, role, from, to}` on its own system line — the notice clients draw from the record, never by parsing `content` |
-| `guard` | a guard denial (ADR-0015 §4) on its own system line: `{decisionId?, checkpoint, verdict, reason, confidence?, withheld, messageId?}`. `content` is the feedback a model reads; a client draws the line from this record. `messageId` names the message judged — the contact's input line (`input`) or the withheld reply (`reply`) — and `verdict` is always `deny`; a record with any other checkpoint or verdict fails the load |
+| `guard` | a guard denial (ADR-0015 §4) on its own system line: `{decisionId?, checkpoint, verdict, reason, confidence?, withheld, misconfigured?, messageId?}`. `content` is the feedback a model reads; a client draws the line from this record. `messageId` names the message judged — the contact's input line (`input`) or the withheld reply (`reply`) — and `verdict` is always `deny`; a record with any other checkpoint or verdict fails the load. `misconfigured` marks a deny that is a configuration gap, not a judgment: no guard model is assigned, so every checkpoint denies (fail-closed) |
 | `inputId` | on a line a running turn folded mid-turn (a steer): the submitting request id, or the line's own id when it was written at acceptance. Absent on a queued line |
 | `author` | on an assistant reply: `agentId` or `providerId`, plus `modelId` — the runtime that wrote it; absent = not recorded |
 | `finishReason` | `stop`/`tool_calls`/`length`/`content_filter` |
-| `parts` | Ordered assistant text, reasoning, and tool-call positions, and an agent's records: `plan` (its JSON entries, the latest only), `approval` (`{id, callId, title, action, input, options, optionId}`), `elicitation` (`{id, mode, message, url, action, resolvedBy, content?, answerType?, options?, allowCustom?, blocking?}` — the request and its outcome; an `accept` keeps the canonical answer content, and the part's own `toolCallId` ties an `ask_owner` question to its call), and `steer` (input the owner sent into the running agent turn, where the agent took it) |
-| `toolCalls` | each with `id`, `name`, `input`, raw `output`, `outputSet`, `outputLatency`, `outputBudget`, `outputAttachments`, `type` (`origin`/`injection`), `callAt`, `optionalContent` |
+| `parts` | Ordered assistant text, reasoning, and tool-call positions, and an agent's records: `plan` (its JSON entries, the latest only — ACP v2's `plan_update` item variant replaces it too), `approval` (`{id, callId, title, action, input, options, optionId}`), `elicitation` (`{id, mode, message, url, action, resolvedBy, content?, answerType?, options?, allowCustom?, blocking?}` — the request and its outcome; an `accept` keeps the canonical answer content, and the part's own `toolCallId` ties an `ask_owner` question to its call), and `steer` (input the owner sent into the running agent turn, where the agent took it) |
+| `toolCalls` | each with `id`, `name`, an optional `title` (the label an external agent gave a delegated call) and `kind` (the ACP kind it reported — both additive; display only, absent on every older line), `input`, raw `output`, `outputSet`, `outputLatency`, `outputBudget`, `outputAttachments`, `type` (`origin`/`injection`/`delegated`), `callAt`, `optionalContent`. The activity description is not stored: it is projected on read |
 | `attachments` | `uri` + `mediaType`, optional `name` and `sha256` pin — stored references (`file://`, `https://`), materialized by adapters at send time. Owner uploads point into `uploads/` |
 | `references` | the owner's selections in `content`: `{kind, id, label, start, end}`, byte offsets; `kind` is `file`, `folder`, `skill`, `mcp`, `command`, `conversation`, or `project`. Checked against `content` on load; an edit of the text drops them |
 | `annotations` | live-page marks the message carried: `{marker, comment, screenshot, descriptor}`; `descriptor.kind` is `element`, `region`, or `page`. Their kept screenshots are the last `attachments`, in order |
 | `recording` | the browser recording a user message attached: `{id, status, summary}` — the summary as it read at send time (a live one's meta brief) |
+| `deliveryFailures` | the chats that refused this reply: `{channel, chat?, reason}` each — a lost message the room states rather than hides |
 | `optionalContent` | adapter-namespaced extras like `completion.reasoning_content`; domain never interprets values |
 
 Hydration (`decodeMessage`) goes through the public entity constructors
@@ -299,6 +300,13 @@ remaining calls honestly pending instead of losing every result.
 `RecordDelivery` (`updatetool.go`) appends a `delivery` patch line the
 same way; a rewrite that keeps the message re-encodes it with its
 `sentFiles` and `receipt` in the `messageRecord`.
+`RecordDeliveryFailure` (`updatetool.go`) patches the message's own
+record in place instead — a refusal is part of the reply's shape, not a
+later append — by decoding the stored line, amending it through the
+entity, and rewriting `active.jsonl` atomically; the `deliveryFailures`
+field it writes is part of `messageRecord`, so a rewrite that keeps the
+message re-encodes it too, and a message that is gone from the live tail
+reports not found.
 
 ### `Compact` — sealing history
 
@@ -585,7 +593,7 @@ new numbered file; a shipped file never changes.
 | `contact_channel_rules` | per channel, what a stranger's direct chat gets (`unknown_sender`) and what a message that arrives while the room's turn runs does (`intake`: `queue` — the default — or `steer`, ADR-0015 §7); no row is `refuse`/`queue` |
 | `contact_requests` | senders turned away: (`channel`, `external_id`, `chat_id`), `name`, `chat_name` (the group's title as the channel last reported it; empty in a direct chat), `is_group`, first / last time, `count`; the newest 200 are kept |
 | `guard_decisions` | the guard's audit log (ADR-0015 §4): `id`, `at_ms`, `conversation_id`, `channel`, `contact_id`, `contact_name`, `checkpoint` (`input`/`tool`/`reply`), `decision` (`allow`/`deny` — binary, and a question the guard could not judge is a deny), `reason` (a mechanical summary with the pick's confidence — the decision model returns no prose), `failed` (fail-closed: no model, an error, the timeout, or a refusal), `confidence` (the pick's confidence, 0 when none), latency and token counts, and the guard `model` (`provider/model`). Migration 0037 rewrote older `escalate` rows as `deny` and dropped the `resolution` column: a verdict is final |
-| `model_calls` | the telemetry ledger (migration 0034): one row per model call — a provider request (`runtime` `harness`, `runtime_id` the provider) or one agent turn (`runtime` `agent`, `runtime_id` the agent; studio is never recorded). `at_ms`, `conversation_id`, `model`, `purpose` (`turn`/`compact`/`title`/`guard`/`utility`), `stream`, `failed`, `status_code`, `error_kind`, `error` (public message, ≤500 runes), `finish_reason`, token counts (`input` uncached, `cache_read`, `cache_write`, `output`), `cost_usd` (NULL when the model has no price set, or an agent turn), `duration_ms`, `ttft_ms`, `request_bytes`, `messages`, `tools`, `tool_schema_bytes`. Rows older than 90 days are pruned at start and daily. Read via `GET /api/telemetry/usage` and `/api/telemetry/calls` |
+| `model_calls` | the telemetry ledger (migration 0034): one row per model call — a provider request (`runtime` `harness`, `runtime_id` the provider) or one agent turn (`runtime` `agent`, `runtime_id` the agent; studio is never recorded). `at_ms`, `conversation_id`, `model`, `purpose` (`turn`/`compact`/`title`/`guard`/`utility`), `stream`, `failed`, `status_code`, `error_kind`, `error` (public message, ≤500 runes), `finish_reason`, token counts (`input` uncached, `cache_read`, `cache_write`, `output`), `cost_usd` (NULL when the model has no price set, or an agent turn), `duration_ms`, `ttft_ms`, `output_estimated` (1 when `output` is an estimate), `output_span_ms` (the span its visible answer text arrived over), `request_bytes`, `messages`, `tools`, `tool_schema_bytes`. Rows older than 90 days are pruned at start and daily. Read via `GET /api/telemetry/usage` and `/api/telemetry/calls` |
 | `automations` | scheduled prompts: name, prompt, runtime (`agent_id` or `provider_id` + `model_id`), schedule (`schedule_kind` `once`/`cron`, `cron`, `run_at`, `timezone`), `thread` (`new`/`same`) and the kept `conversation_id`, `project_id`, result chat (`notify_channel`, `notify_chat`, `notify_thread`), `expires_at`, `enabled`, `next_run_at`, `version`, created / updated times. Times are unix nanoseconds, `0` = unset. `version` grows on every write and guards claims and saves against each other; `updated_at` changes only on owner edits and refuses an edit based on a stale read |
 | `browser_logins` | logins saved in a browser profile: `profile`, `origin`, `username` (unique together), created / updated times. Passwords live in `secrets.db` under `browser-login/<id>` |
 | `mcp_servers` | the owner's MCP servers: `name` (unique), `transport`, `command`, `args` (JSON), `url`, `enabled`, created / updated times. Environment and header values live in `secrets.db` under `mcp/<id>` |
@@ -596,8 +604,40 @@ new numbered file; a shipped file never changes.
 `at_ms` marks the model-call attempt start. `duration_ms` is one provider HTTP
 request for harness rows, and the whole ACP prompt turn for agent rows; an
 agent turn can include local tool execution and waits such as `sidekick_wait`.
-`ttft_ms` is recorded for a harness stream's first payload only; unary requests
-and ACP rows have no TTFT sample.
+`ttft_ms` is a harness stream's first payload, and for an agent row the wait
+from the prompt write to the agent's first activity — which may be a tool call,
+not text. A unary harness request has no TTFT sample.
+
+An agent row carries only what the ACP update stream let NusaShell measure, and
+says so. When the prompt result reports no output tokens, `output` is an
+estimate — about four characters per token of the visible answer text, read from
+`agent_message_chunk` and (per message id, replacing earlier content) ACP v2
+`agent_message` updates, the same heuristic as the conversation's context
+estimate — and `output_estimated` is 1. Provider-reported output always wins and
+keeps the flag 0; the estimate is never written over it, and it never feeds cost
+(an agent row carries none). An estimate counts in the token totals — `output`
+is a plain `SUM` — and in the charts exactly like a provider count; the row's own
+flag is the only thing that says which it was, and only a `runtime: agent` row
+can carry one. Input, cache, and cost are never estimated: the
+stream hides the system prompt, compaction, and the agent's own internal model
+calls, and `usage_update` reports are context-window occupancy, not call
+accounting.
+
+`output_span_ms` is the first visible answer-text update to the last — the only
+honest basis for an agent turn's speed, since the turn's duration also holds
+tool execution, approvals, and waits. It is 0 when the text arrived in fewer than
+two updates, and no speed is shown then. Narration chunks interleaved with long
+tool runs inflate the span, so the number is an estimate and the WebUI prints it
+with a `~`. ACP v2's whole-message updates feed the same estimate: a message's
+chunks and the whole-message updates that replace it share one count per
+message id, so re-sending text that already streamed adds nothing.
+
+An agent reply's text and reasoning parts are keyed the same way: a chunk
+appends to the message it names and a whole-message `agent_message` /
+`agent_thought` replaces that message's content, so one message keeps one part
+and a reply streamed as chunks and later re-sent whole is never stored twice.
+A replacement cannot retract deltas already sent: the live view keeps what
+streamed, and the stored reply is what the room shows when the turn ends.
 
 Project membership lives on each conversation's own `meta.json`
 (`projectId`), not in this table: a room's record stays complete on its

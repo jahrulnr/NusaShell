@@ -200,14 +200,6 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
-	// Model catalogs refresh on an hourly cadence, first pass at boot —
-	// newly advertised ids merge into provider records so the WebUI picker
-	// sees them without a manual import. Outcomes land in the diagnostic
-	// log; the loop dies with the signal context on shutdown.
-	go b.Providers().StartAutoImport(ctx, time.Hour, func(r appprovider.AutoImportResult) {
-		eng.logger.Append(context.Background(), "provider.autoimport", r)
-	})
-
 	gin.SetMode(gin.ReleaseMode)
 	portText := strconv.Itoa(port)
 	listenAuthority := net.JoinHostPort(srvCfg.Bind, portText)
@@ -291,10 +283,26 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		return c.Chats.WorkspaceDir()
 	})
-	chats.Register(telegram.New(channelRepo, b.Secrets(), slog.Default()))
+	// chats.telegram.api_base, chats.whatsapp.endpoint and
+	// chats.whatsapp.root_key are process settings for development against a
+	// fake server (FakeChannels): read once here at startup, never shown in
+	// Settings. Empty means the real services.
+	chatsCfg := b.Config().Chats
+	if chatsCfg.Telegram.APIBase != "" {
+		slog.Warn("Telegram is redirected", "api_base", chatsCfg.Telegram.APIBase)
+	}
+	chats.Register(telegram.New(channelRepo, b.Secrets(), chatsCfg.Telegram.APIBase, slog.Default()))
 	chatIndex := repochatindex.New(eng.db)
 	chats.UseChatIndex(chatIndex)
-	chats.Register(whatsapp.New(filepath.Join(eng.storageDir, "whatsapp.db"), admin.ProductName, channelRepo, chatIndex, slog.Default()))
+	var waFake whatsapp.FakeServer
+	if chatsCfg.WhatsApp.Endpoint != "" {
+		key, err := chatsCfg.WhatsApp.RootKeyBytes()
+		if err != nil {
+			return err
+		}
+		waFake = whatsapp.FakeServer{Addr: chatsCfg.WhatsApp.Endpoint, RootKey: key}
+	}
+	chats.Register(whatsapp.New(filepath.Join(eng.storageDir, "whatsapp.db"), admin.ProductName, channelRepo, chatIndex, waFake, slog.Default()))
 	// The contacts directory reads what the registered channels can list and
 	// what the chat archive has seen (ADR-0015 §1). It is a read model:
 	// discovery never creates or enables a record.
@@ -393,6 +401,15 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 	}()
 	eng.conversations.OnChanged(hub.RoomChanged)
+	b.Providers().OnChange(hub.ProvidersChanged)
+	// Model catalogs refresh on an hourly cadence, first pass at boot —
+	// newly advertised ids merge into provider records so the WebUI picker
+	// sees them without a manual import. Outcomes land in the diagnostic
+	// log; the loop dies with the signal context on shutdown. The hook is
+	// wired before the first pass so a boot-time merge is broadcast too.
+	go b.Providers().StartAutoImport(ctx, time.Hour, func(r appprovider.AutoImportResult) {
+		eng.logger.Append(context.Background(), "provider.autoimport", r)
+	})
 	// A command runs only in an idle room: the hub is the one place that knows
 	// whether a transport turn is live, so commands read it from there.
 	// A queued turn still has an audience — its room. The hub journals it like a
@@ -413,7 +430,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
 			return eng.conversations.AcceptSteer(context.Background(), convID, turnID, in)
 		},
-		func(convID, turnID, inputID string) bool {
+		func(convID, turnID, inputID string) error {
 			return eng.conversations.RecallInput(convID, turnID, inputID)
 		},
 	)

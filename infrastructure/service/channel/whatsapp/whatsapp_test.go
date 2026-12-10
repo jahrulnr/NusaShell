@@ -73,7 +73,7 @@ func TestConcurrentSettingsUpdatesKeepBothFields(t *testing.T) {
 	defer db.Close()
 	repo := repochannel.New(db)
 	gated := newOverlappingSettings(repo)
-	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", gated, repochatindex.New(db), nil)
+	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", gated, repochatindex.New(db), FakeServer{}, nil)
 	errs := make(chan error, 2)
 	go func() { errs <- ch.UpdateSettings(ctx, json.RawMessage(`{"groupPolicy":"all"}`)) }()
 	select {
@@ -101,7 +101,7 @@ func TestConcurrentSettingsUpdatesKeepBothFields(t *testing.T) {
 // number first, then a LID, never the LID's digits as a bare number, and
 // never a group or broadcast address.
 func TestIdentitiesKeepEachJIDInItsNamespace(t *testing.T) {
-	ch := New("", "test", nil, nil, nil)
+	ch := New("", "test", nil, nil, FakeServer{}, nil)
 	lid := types.NewJID("628112222333", types.HiddenUserServer)
 	pn := types.NewJID("6281234567890", types.DefaultUserServer)
 	pn.Device = 12
@@ -120,7 +120,7 @@ func TestUnpairedDeviceStartsAndRefusesToSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", repochannel.New(db), repochatindex.New(db), nil)
+	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", repochannel.New(db), repochatindex.New(db), FakeServer{}, nil)
 	if err := ch.Start(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestUnpairedDeviceStartsAndRefusesToSend(t *testing.T) {
 // The pacer keeps the least gap between two sends to one chat, runs them
 // in order, and refuses past the queue cap; a stop fails what waits.
 func TestPacer(t *testing.T) {
-	c := New("", "test", nil, nil, nil)
+	c := New("", "test", nil, nil, FakeServer{}, nil)
 	c.cfg = defaults()
 	c.cfg.SendPacing, c.cfg.QueueCap = 1, 2
 	ctx := t.Context()
@@ -281,7 +281,7 @@ func TestIngestOnlyRoundTrip(t *testing.T) {
 	}
 	defer db.Close()
 	repo := repochannel.New(db)
-	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", repo, repochatindex.New(db), nil)
+	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", repo, repochatindex.New(db), FakeServer{}, nil)
 	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"ingestOnly":true}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestIngestOnlyRoundTrip(t *testing.T) {
 	if !ch.current().IngestOnly || !ch.Status().IngestOnly || !strings.Contains(string(raw), `"ingestOnly":true`) {
 		t.Fatalf("after an unrelated update: settings %s, status %+v", raw, ch.Status())
 	}
-	fresh := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", repo, repochatindex.New(db), nil)
+	fresh := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", repo, repochatindex.New(db), FakeServer{}, nil)
 	if loaded := fresh.load(ctx, failClosed()); !loaded.IngestOnly || loaded.QueueCap != 7 {
 		t.Fatalf("loaded from the store = %+v", loaded)
 	}
@@ -321,7 +321,7 @@ func TestIngestOnlyStillIndexesTheMessage(t *testing.T) {
 	}
 	defer db.Close()
 	index := repochatindex.New(db)
-	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", repochannel.New(db), index, nil)
+	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", repochannel.New(db), index, FakeServer{}, nil)
 	// Enabled, so the gate alone stops the message from becoming a turn.
 	if err := ch.UpdateSettings(ctx, json.RawMessage(`{"enabled":true,"ingestOnly":true}`)); err != nil {
 		t.Fatal(err)
@@ -386,7 +386,7 @@ func setupWhatsAppGate(t *testing.T) (*Channel, *waInbox, types.JID, types.JID, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", repochannel.New(db), repochatindex.New(db), nil)
+	ch := New(filepath.Join(dir, "whatsapp.db"), "NusaShell", repochannel.New(db), repochatindex.New(db), FakeServer{}, nil)
 	inbox := &waInbox{}
 	if err := ch.Start(ctx, inbox); err != nil {
 		db.Close()

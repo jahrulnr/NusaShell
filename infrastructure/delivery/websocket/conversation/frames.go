@@ -306,9 +306,12 @@ type reasoningPayload struct {
 }
 
 type toolCallPayload struct {
-	CallID string            `json:"callId"`
-	Name   string            `json:"name"`
-	Keys   map[string]string `json:"keys,omitempty"`
+	CallID string `json:"callId"`
+	Name   string `json:"name"`
+	// Description is what the call does, as the domain projects it: one
+	// bounded line the client renders as the row's detail.
+	Description string            `json:"description"`
+	Keys        map[string]string `json:"keys,omitempty"`
 }
 
 type toolInputPayload struct {

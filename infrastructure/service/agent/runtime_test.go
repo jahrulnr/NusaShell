@@ -302,11 +302,14 @@ func TestDelegatedCallsReplayAsTextForModels(t *testing.T) {
 	if len(last.ToolCalls()) != 0 {
 		t.Fatalf("a model must not replay agent-run calls as its own: %+v", last.ToolCalls())
 	}
-	if !strings.Contains(last.Content(), "[agent tool: Read workspace files]") || !strings.Contains(last.Content(), "README.md") {
+	// The machine name keeps the call's identity and the agent's own title
+	// rides beside it — the replay is neither a bare name nor only a title.
+	if !strings.Contains(last.Content(), "[agent tool: read (Read workspace files)]") || !strings.Contains(last.Content(), "README.md") {
 		t.Fatalf("replayed content = %q", last.Content())
 	}
-	if len(in.Conversation.Last().ToolCalls()) != 1 {
-		t.Fatal("the stored history must keep the agent's call")
+	stored := in.Conversation.Last().ToolCalls()
+	if len(stored) != 1 || stored[0].Name() != "read" || stored[0].Title() != "Read workspace files" {
+		t.Fatalf("the stored history must keep the agent's call with its title: %+v", stored)
 	}
 }
 

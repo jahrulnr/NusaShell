@@ -679,7 +679,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				// the job quietly: no turn runs, nothing fails visibly,
 				// and the record stays where it is for the owner's next
 				// move (ADR-0006 §3 as amended).
-				if errors.Is(err, entity.ErrInputTransition) || apperror.As(err).StatusCode() == apperror.StatusNotFound {
+				if inputWithdrawn(err) {
 					j.Deferred = true
 					if d.Log != nil {
 						d.Log.Debug("accepted input not claimable; job defers", "conversation", convID, "input", inputID, "error", err)

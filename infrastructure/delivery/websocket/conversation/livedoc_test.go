@@ -118,3 +118,40 @@ func TestLiveDocTrimCountsUnpersistedContent(t *testing.T) {
 		t.Fatalf("parts = %d (%d bytes), want the unpersisted tail at the bound", len(d.parts), len(d.parts[0].Text))
 	}
 }
+
+// A tool row's activity description is part of what the document holds: it is
+// counted with the rest of the part, and a re-announcement that rewrites the
+// name and description moves the accounting with it.
+func TestLiveDocCountsTheToolDescription(t *testing.T) {
+	d := newLiveDoc()
+	p := &livePart{Kind: "tool", CallID: "call_1", Name: "exec", Description: "Ran go test ./...", Status: "requested"}
+	d.tools["call_1"] = p
+	d.push(p)
+	if d.bytes != partBytes(p) || d.bytes < len("Ran go test ./...") {
+		t.Fatalf("bytes = %d, want the description counted (%d)", d.bytes, partBytes(p))
+	}
+	before := d.bytes
+
+	// The keys re-announcement replaces the name and description: the count
+	// follows, never drifting from what the parts actually hold.
+	d.replaceMeta("call_1", "read", "Read /x.go", map[string]string{"acp.subagent.parent": "agent-1"})
+	if d.bytes != before-len("Ran go test ./...")-len("exec")+len("Read /x.go")+len("read")+len("acp.subagent.parent")+len("agent-1") {
+		t.Fatalf("bytes = %d after the re-announcement, want the delta applied", d.bytes)
+	}
+	if want := partBytes(p); d.bytes != want {
+		t.Fatalf("bytes = %d, want %d (part bytes)", d.bytes, want)
+	}
+	if p.Name != "read" || p.Description != "Read /x.go" {
+		t.Fatalf("part = %+v, want the replaced name and description", p)
+	}
+
+	// A shorter description shrinks the count back, and it never goes negative.
+	d.replaceMeta("call_1", "read", "", nil)
+	if want := partBytes(p); d.bytes != want {
+		t.Fatalf("bytes = %d after clearing, want %d", d.bytes, want)
+	}
+	d.replaceMeta("call_1", "read", "", nil)
+	if d.bytes < 0 {
+		t.Fatalf("bytes = %d, want non-negative", d.bytes)
+	}
+}

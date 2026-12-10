@@ -619,6 +619,7 @@ paths:
                     toolCalls:
                       - id: "call_9f2a"
                         name: "read_file"
+                        description: "Read README.md"
                         status: "completed"
                         input: "{\"path\":\"README.md\"}"
                         output: "…"
@@ -1486,11 +1487,12 @@ paths:
     put:
       operationId: updateProject
       tags: [projects]
-      summary: Replace a project's name, folders, and pin
+      summary: Replace a project's name, folders, instructions, and pin
       description: |
         A full edit. `updatedAt` must be the value of the project the edit
         started from; a project saved since is refused `409`, so a stale tab
-        cannot overwrite a newer folder list.
+        cannot overwrite a newer folder list. The body is the whole of the
+        project, so an omitted or empty `instructions` clears them.
       requestBody:
         required: true
         content:
@@ -1562,10 +1564,11 @@ paths:
       tags: [projects]
       summary: Undo a project's deletion
       description: |
-        Recreates the project under its old id with the name, folders, and
-        pin sent. The threads in `released` rejoin it while they are still
-        outside any project; one that joined another project meanwhile stays
-        there. A project with that id existing again is `409`.
+        Recreates the project under its old id with the name, folders,
+        instructions, and pin sent — a restore carries the instructions back.
+        The threads in `released` rejoin it while they are still outside any
+        project; one that joined another project meanwhile stays there. A
+        project with that id existing again is `409`.
       requestBody:
         required: true
         content:
@@ -1576,6 +1579,12 @@ paths:
                 name: { type: string }
                 folders: { type: array, items: { type: string } }
                 pinned: { type: boolean }
+                instructions:
+                  type: string
+                  description: |
+                    The project's standing guidance, restored with it; omitted
+                    or empty means none. At most 16384 UTF-8 bytes; over-cap is
+                    `400`, never truncated.
                 released: { type: array, items: { type: string }, description: The ids the delete answered with. }
               additionalProperties: false
       responses:
@@ -3765,8 +3774,15 @@ paths:
         is the attempt start. `durationMs` is one provider HTTP request for
         `runtime: harness`, and the full ACP turn for `runtime: agent`,
         including local tools and waits such as `sidekick_wait`. `ttftMs` is
-        the first stream payload time for harness streams; unary and ACP rows
-        have no TTFT sample. `before` pages older rows (a call id); `next` is
+        the first provider stream payload time for harness streams, and for an
+        agent row the prompt write to the agent's first activity (which may be
+        a tool call, not text); a unary harness request has none.
+        `outputEstimated` marks an agent row's `output` as an estimate — about
+        four characters per token of the visible answer text, used only when
+        the agent reported no usage — and `outputSpanMs` is the span that text
+        arrived over: the basis of an agent row's speed, printed `~x tok/s` in
+        the WebUI and `0` when the text arrived in fewer than two updates.
+        `before` pages older rows (a call id); `next` is
         the last row's id when a full page came back, else `null`. `status`
         filters to successful (`ok`) or failed (`error`) calls. A room that no
         longer exists reads as deleted with an empty `title`.
@@ -7034,6 +7050,9 @@ components:
         withheld:
           type: boolean
           description: True when what was judged did not go through — the call was not executed, the reply was not delivered, the request is not carried out.
+        misconfigured:
+          type: boolean
+          description: True when the deny is a configuration gap, not a judgment — no guard model is assigned, so every checkpoint denies. Clients render the remedy line from this flag, not by matching `reason`.
         messageId:
           type: string
           description: The message judged — the contact's input line (`input`) or the withheld assistant reply (`reply`). Omitted for a tool denial.
@@ -7431,7 +7450,7 @@ components:
             deleted: { type: boolean }
     TelemetryCall:
       type: object
-      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, costUsd, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
+      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, outputEstimated, outputSpanMs, costUsd, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
       properties:
         id: { type: integer, format: int64 }
         at: { type: string, format: date-time }
@@ -7452,6 +7471,8 @@ components:
         cacheRead: { type: integer }
         cacheWrite: { type: integer }
         output: { type: integer }
+        outputEstimated: { type: boolean, description: "True when output is an estimate for an ACP agent turn; never feeds cost." }
+        outputSpanMs: { type: integer, format: int64, description: "Agent rows: first to last visible answer-text update, the basis of the speed estimate; 0 when unmeasurable." }
         costUsd: { type: number, format: double, nullable: true, description: "Null when the model has no price set, or for an agent turn." }
         durationMs: { type: integer, format: int64 }
         ttftMs: { type: integer, format: int64 }
@@ -7952,6 +7973,9 @@ components:
         produces — absent when nothing is held. Present on detail and
         list items when the server wires the queue, omitted otherwise and
         when the read fails rather than failing the room.
+        A record a live turn still holds is not counted: a steer whose target
+        turn has not folded it yet keeps that turn's pending steer as its one
+        visible state, and enters `waiting` only once the turn is gone.
       properties:
         waiting: { type: integer, minimum: 0 }
         held: { $ref: "#/components/schemas/AcceptedInput" }
@@ -7966,7 +7990,7 @@ components:
         `holdReason` names the rule that held it — `aged` (past the hold
         window) or `failed` (the room's last turn ended failed or
         owner-stopped). `targetTurnId` names the turn a steer targeted
-        when it was accepted; `origin` is the acceptance's provenance
+        when it was accepted; a record is not listed while that turn is still live in this process, `origin` is the acceptance's provenance
         kind. `input` carries the restorable submission resolved for the
         draft — references, live upload refs, annotation notes, the
         recording, and `missing` naming what could not be restored — so
@@ -8266,6 +8290,16 @@ components:
           properties:
             id: { type: string }
             status: { type: string }
+        deliveryFailures:
+          type: array
+          description: 'The chats that refused this reply, recorded on the reply itself, so a client draws a refusal line from the record instead of inferring delivery from the absence of a receipt.'
+          items:
+            type: object
+            required: [channel, reason]
+            properties:
+              channel: { type: string, description: 'The channel that refused — `whatsapp` or `telegram`.' }
+              chat: { type: string, description: The chat id the reply was refused by; absent when the channel named none. }
+              reason: { type: string, description: The channel's own words for the refusal, bounded. }
         createdAt: { type: string, format: date-time }
       additionalProperties: false
 
@@ -8318,11 +8352,16 @@ components:
 
     ToolCallRef:
       type: object
-      required: [id, name, status, input]
+      required: [id, name, description, status, input]
       properties:
         id: { type: string, description: "Provider-issued call id.", example: "call_9f2a" }
         name: { type: string, example: "read_file" }
-        type: { type: string, enum: [injection, origin], description: "`origin` = a call the model issued; `injection` = a call the application inserted as context (e.g. workspace hydration)." }
+        description:
+          type: string
+          maxLength: 120
+          description: "What this call does — the server's projection of the stored call as one bounded line with its verb (never the input, the output, or stdin). A projection, not a field of its own: it is derived on read from the stored call, so a later edit of that record reads differently here, while a live frame keeps the line it was drawn with. An empty description is never sent; a call with nothing safe to say reads as its tool name."
+          example: "Run the control package tests"
+        type: { type: string, enum: [injection, origin, delegated], description: "`origin` = a call the model issued; `injection` = a call the application inserted as context (e.g. workspace hydration); `delegated` = a call an external ACP agent ran inside its own turn — its `name` is the tool name the agent reported, or the ACP kind, and its activity description carries the agent's own label when that names the action." }
         status:
           type: string
           enum: [pending, completed, failed]
@@ -9090,12 +9129,22 @@ components:
 
     Project:
       type: object
-      required: [id, name, folders, pinned, threads, createdAt, updatedAt]
+      required: [id, name, folders, pinned, instructions, threads, createdAt, updatedAt]
       properties:
         id: { type: string, example: "p_ITVTPFHGKREMTNTBZ76CAX34BV" }
         name: { type: string }
         folders: { type: array, items: { type: string }, description: Absolute folders; the first is the primary. }
         pinned: { type: boolean }
+        instructions:
+          type: string
+          description: |
+            The owner's standing guidance for every thread in the project;
+            empty when the owner wrote none. A thread's next turn reads it
+            after its persona: an API-model room as a labeled system-prompt
+            section, an ACP agent as standing context told once and revoked
+            when cleared. It is owner context, never a grant — the owner's
+            current message and NusaShell's safety and access rules take
+            precedence, and it widens no tool, contact, or folder access.
         threads: { type: integer, minimum: 0, description: Threads in the project; filled by the list. }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time, description: The conflict token of a full edit. }
@@ -9105,6 +9154,14 @@ components:
         name: { type: string, description: Defaults to the primary folder's name. }
         folders: { type: array, items: { type: string } }
         pinned: { type: boolean }
+        instructions:
+          type: string
+          description: |
+            Standing guidance for every thread in the project; omitted or
+            empty means none. At most 16384 UTF-8 bytes; over-cap is `400`,
+            never truncated. It is owner context, not an access grant: the
+            owner's current message and NusaShell's safety and access rules
+            take precedence.
       additionalProperties: false
     ProjectUpdate:
       type: object
@@ -9113,6 +9170,12 @@ components:
         name: { type: string }
         folders: { type: array, items: { type: string } }
         pinned: { type: boolean }
+        instructions:
+          type: string
+          description: |
+            Replaces the project's standing guidance; omitted or empty clears
+            it. At most 16384 UTF-8 bytes; over-cap is `400`, never truncated.
+            It is owner context, not an access grant.
         updatedAt: { type: string, format: date-time, description: "The `updatedAt` of the project the edit started from." }
       additionalProperties: false
 

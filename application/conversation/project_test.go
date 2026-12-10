@@ -27,10 +27,10 @@ func TestRoomsWorkInTheirProjectFolders(t *testing.T) {
 	pa := appproject.New(projects, repoworkspace.NewLocal(), app)
 
 	primary, extra := t.TempDir(), t.TempDir()
-	if _, err := pa.Create(ctx, "", []string{filepath.Join(primary, "missing")}, false); apperror.As(err).StatusCode() != 400 {
+	if _, err := pa.Create(ctx, "", []string{filepath.Join(primary, "missing")}, "", false); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("a missing folder must be refused, got %v", err)
 	}
-	p, err := pa.Create(ctx, "", []string{primary, extra, primary}, false)
+	p, err := pa.Create(ctx, "", []string{primary, extra, primary}, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,10 +51,10 @@ func TestRoomsWorkInTheirProjectFolders(t *testing.T) {
 	}
 
 	// A stale edit is refused; a fresh one swaps the primary folder.
-	if _, err := pa.Update(ctx, p.ID, "renamed", []string{extra}, true, p.UpdatedAt.Add(-1)); apperror.As(err).StatusCode() != 409 {
+	if _, err := pa.Update(ctx, p.ID, "renamed", []string{extra}, "", true, p.UpdatedAt.Add(-1)); apperror.As(err).StatusCode() != 409 {
 		t.Fatalf("stale edit err = %v, want 409", err)
 	}
-	p2, err := pa.Update(ctx, p.ID, "renamed", []string{extra}, true, p.UpdatedAt)
+	p2, err := pa.Update(ctx, p.ID, "renamed", []string{extra}, "", true, p.UpdatedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,14 +88,14 @@ func TestRoomsWorkInTheirProjectFolders(t *testing.T) {
 
 	// Undo: the project returns under its id with the rooms still outside
 	// any project; one moved elsewhere since, and one never seen, stay out.
-	other, err := pa.Create(ctx, "other", []string{primary}, false)
+	other, err := pa.Create(ctx, "other", []string{primary}, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := app.Annotate(ctx, "c_proj2", appconversation.Annotation{ProjectID: &other.ID}); err != nil {
 		t.Fatal(err)
 	}
-	back, rejoined, err := pa.Restore(ctx, p2.ID, p2.Name, p2.Folders, p2.Pinned, append(released, "c_gone"))
+	back, rejoined, err := pa.Restore(ctx, p2.ID, p2.Name, p2.Folders, "", p2.Pinned, append(released, "c_gone"))
 	if err != nil || back.ID != p2.ID || !back.Pinned || len(rejoined) != 1 || rejoined[0] != "c_proj1" {
 		t.Fatalf("restore = %+v %v %v", back, rejoined, err)
 	}
@@ -105,7 +105,7 @@ func TestRoomsWorkInTheirProjectFolders(t *testing.T) {
 	if info, _ := app.Info(ctx, "c_proj2"); info.ProjectID != other.ID {
 		t.Fatalf("c_proj2 left its new project: %q", info.ProjectID)
 	}
-	if _, _, err := pa.Restore(ctx, p2.ID, p2.Name, p2.Folders, false, nil); apperror.As(err).StatusCode() != 409 {
+	if _, _, err := pa.Restore(ctx, p2.ID, p2.Name, p2.Folders, "", false, nil); apperror.As(err).StatusCode() != 409 {
 		t.Fatalf("restoring a live project err = %v, want 409", err)
 	}
 }

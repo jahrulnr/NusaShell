@@ -5,6 +5,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -26,6 +27,28 @@ func (d Deps) applyProject(ctx context.Context, conv *aggregate.Conversation) (e
 	}
 	conv.SetWorkspace(primary)
 	return extra, nil
+}
+
+// ProjectInstructions answers the owner's instructions for the room's
+// project as this turn may see them: none outside a project or for a project
+// that no longer exists, and none for a contact-scoped turn whose grant does
+// not carry owner memory — the same gate the owner profile passes. Project
+// instructions are owner context; they never widen access.
+func (d Deps) ProjectInstructions(ctx context.Context, conv *aggregate.Conversation) (string, error) {
+	if conv.ProjectID() == "" || d.Projects == nil {
+		return "", nil
+	}
+	if access, scoped := dservice.ContactAccessFrom(ctx); scoped && !access.AllowsOwnerMemory() {
+		return "", nil
+	}
+	p, err := d.Projects.Get(ctx, conv.ProjectID())
+	if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return p.Instructions(), nil
 }
 
 // projectFolders is the one project read both the mutating turn path and the

@@ -332,6 +332,16 @@ func (app *ConversationApp) RecordDelivery(ctx context.Context, convID, msgID st
 	return nil
 }
 
+// RecordDeliveryFailure notes on a reply a chat that refused it, and tells
+// open views — the room must show the loss, not an unanswered silence.
+func (app *ConversationApp) RecordDeliveryFailure(ctx context.Context, convID, msgID string, failure valueobject.DeliveryFailure) error {
+	if err := app.depsSnapshot().Convs.RecordDeliveryFailure(ctx, convID, msgID, failure); err != nil {
+		return err
+	}
+	app.notifyChanged(convID)
+	return nil
+}
+
 func (app *ConversationApp) notifyChanged(convID string) {
 	app.mu.Lock()
 	hooks := slices.Clone(app.changed)

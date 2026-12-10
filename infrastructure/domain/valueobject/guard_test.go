@@ -153,6 +153,16 @@ func TestGuardFeedbackText(t *testing.T) {
 		t.Fatalf("confidence attribute missing:\n%s", fb.Text())
 	}
 
+	// Misconfigured propagates from decision to feedback and back only
+	// when set: the judged deny above carries none.
+	mis := GuardDecision{Verdict: enum.GuardDeny, Reason: "no guard model is assigned", Failed: true, Misconfigured: true}.Feedback(enum.GuardInput)
+	if !mis.Misconfigured {
+		t.Fatalf("misconfigured feedback %+v, want Misconfigured true", mis)
+	}
+	if fb := deny.Feedback(enum.GuardInput); fb.Misconfigured {
+		t.Fatalf("judged feedback %+v, want Misconfigured false", fb)
+	}
+
 	// A deny with no audit row and no reason still renders its record.
 	bare := GuardDecision{Verdict: enum.GuardDeny}.Feedback(enum.GuardReply)
 	if !strings.HasPrefix(bare.Text(), `<guard_feedback checkpoint="reply" verdict="deny" withheld="true">`) {

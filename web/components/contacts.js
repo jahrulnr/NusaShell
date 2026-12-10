@@ -6,8 +6,9 @@
 // place client text may be computed, because it describes what is not saved
 // yet.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { askConfirm, toast } from '../lib/store.js';
+import { askConfirm, toast, useStore } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
+import { loadAgents, loadProviders } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, Select, Spinner, Toggle, relTime } from './ui.js';
 
@@ -510,7 +511,7 @@ export function Contacts() {
         q=${search.group} filter=${filter.group} onSearch=${(v) => onSearch('group', v)} onFilter=${(v) => onFilter('group', v)}
         onOpen=${openEntry} onMore=${loadMore} onRetry=${() => fetchFirst('group', PAGE, lists.group.items.length > 0)} sentinel=${sentinel} />`}
       ${!open && tab === 'policies' && html`<${Policies} policies=${data.policies} reload=${reload} />`}
-      ${open && html`<${Detail} key=${open.key} open=${open} recordOf=${recordOf} policies=${data.policies} coverage=${coverage}
+      ${open && html`<${Detail} key=${open.key} open=${open} recordOf=${recordOf} policies=${data.policies} coverage=${coverage} guardAssigned=${data.guardAssigned}
         onBack=${back} onReload=${reload} onOpenKey=${openKey} bump=${bump} detailSeq=${detailSeq} />`}
     `}
   </div>`;
@@ -655,7 +656,7 @@ const IconBtn = ({ done, label, onClick }) => html`<button type="button" aria-la
 // Detail is one entry's own page. It opens on the row's entry at once when
 // the list had it, then `GET /directory/entry` replaces it with the fresh
 // view — the entry plus its duplicates resolved — or says the entry is gone.
-function Detail({ open, recordOf, policies, coverage, onBack, onReload, onOpenKey, bump, detailSeq }) {
+function Detail({ open, recordOf, policies, coverage, guardAssigned, onBack, onReload, onOpenKey, bump, detailSeq }) {
   const [view, setView] = useState({ status: 'loading', entry: null, duplicates: [], error: '' });
   const [conflict, setConflict] = useState(false);
   const [failure, setFailure] = useState('');
@@ -768,8 +769,8 @@ function Detail({ open, recordOf, policies, coverage, onBack, onReload, onOpenKe
     </div>
 
     ${entry.kind === 'group'
-      ? html`<${GroupForm} entry=${entry} draft=${draft} edit=${edit} policies=${policies} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`
-      : html`<${PersonForm} entry=${entry} draft=${draft} edit=${edit} policies=${policies} duplicates=${view.duplicates} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`}
+      ? html`<${GroupForm} entry=${entry} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`
+      : html`<${PersonForm} entry=${entry} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} duplicates=${view.duplicates} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`}
 
     ${entry.request && html`<div class="rounded-xl border border-line bg-panel px-4 py-3 text-[12px] flex flex-wrap items-center gap-2">
       <span class="flex-1 min-w-0">Wrote ${entry.request.count} ${entry.request.count === 1 ? 'time' : 'times'}, last ${relTime(entry.request.lastAt)}${entry.request.chatName ? ` in ${entry.request.chatName}` : ''}.</span>
@@ -800,7 +801,7 @@ function FormSection({ title, children, hint }) {
 
 // PersonForm is a person's page: the decision first, then everything a
 // contact carries. Every control edits the draft; nothing writes until Save.
-function PersonForm({ entry, draft, edit, policies, duplicates, showAll, setShowAll, onBack, onReload }) {
+function PersonForm({ entry, draft, edit, policies, guardAssigned, duplicates, showAll, setShowAll, onBack, onReload }) {
   const owner = draft.policy === 'owner';
   const policyOptions = policies.filter((p) => p.value !== 'owner');
   const runtimes = policies.find((p) => p.value === draft.policy)?.rules?.runtimes;
@@ -873,6 +874,7 @@ function PersonForm({ entry, draft, edit, policies, duplicates, showAll, setShow
       ${showAll && html`<div class="flex flex-col gap-2">
         <${Checkbox} checked=${draft.guardOn} onChange=${(v) => edit({ guardOn: v, guard: v ? guardValue(draft.guardOn ? draft.guard : policies.find((p) => p.value === draft.policy)?.rules?.guard) : draft.guard })}>Override the policy’s guard</${Checkbox}>
         <p class="text-[11px] text-faint">${draft.guardOn ? 'Replaces the policy’s guard entirely.' : 'Inherited from ' + policyName(policies, draft.policy) + '.'}</p>
+        ${!guardAssigned && (draft.guardOn ? guardOn(draft.guard) : guardOn(policies.find((p) => p.value === draft.policy)?.rules?.guard)) && html`<p class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-warn">No guard model is assigned — every guarded checkpoint denies. Assign one in Settings → Models or turn this guard off.</p>`}
         ${draft.guardOn
           ? html`<${GuardBlock} value=${draft.guard} onChange=${(g) => edit({ guard: g })} />`
           : html`<${GuardBlock} value=${guardValue(policies.find((p) => p.value === draft.policy)?.rules?.guard)} readOnly onChange=${() => {}} />`}
@@ -916,7 +918,7 @@ function IdentityAdd({ onAdd }) {
 }
 
 // GroupForm is a group's page: its audience, then what serves it.
-function GroupForm({ entry, draft, edit, policies, showAll, setShowAll, onBack, onReload }) {
+function GroupForm({ entry, draft, edit, policies, guardAssigned, showAll, setShowAll, onBack, onReload }) {
   const ceilings = policies.filter((p) => p.value !== 'blocked');
   return html`<div class="flex flex-col gap-3">
     <${FormSection} title="Answering">
@@ -960,6 +962,7 @@ function GroupForm({ entry, draft, edit, policies, showAll, setShowAll, onBack, 
           <${Toggle} checked=${!!draft.guard[c.key]} label=${c.label} onChange=${(v) => edit({ guard: { ...draft.guard, [c.key]: v } })} />
           <span>${c.label}</span>
         </div>`)}
+        ${!guardAssigned && guardOn(draft.guard) && html`<p class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-warn">No guard model is assigned — every guarded checkpoint denies. Assign one in Settings → Models or turn this group's guard off.</p>`}
         <span class="text-[11px] text-faint">In a group these replace each member’s own toggles.</span>
       </div>`}
     </${FormSection}>
@@ -1007,34 +1010,30 @@ const servingModelKind = (m) => (m?.agent ? 'agent' : m?.provider ? 'harness' : 
 // runtime kind the effective runtimes do not allow warns that the Chat
 // channels model serves instead (ADR-0015 §5 bounds the choice by policy).
 function ServingModelPicker({ value, onChange, runtimes }) {
-  const [cat, setCat] = useState({ status: 'loading', error: '', options: [] });
-  const load = () => {
-    setCat((c) => ({ ...c, status: 'loading', error: '' }));
-    Promise.all([api.agents(), api.providers()])
-      .then(([agents, providers]) => {
-        const options = [{ value: '', text: 'Default (Chat channels model)' }];
-        for (const a of agents.data || []) if (a.id) options.push({ value: `agent:${a.id}`, text: `${a.name || a.id} (agent)` });
-        for (const p of providers.data || []) {
-          if (p.broken) continue;
-          for (const m of p.models || []) if (m.id) options.push({ value: `${p.id}/${m.id}`, text: `${m.name || m.id} — ${p.name || p.id}` });
-        }
-        // A pick the catalog no longer offers stays visible, so saving an
-        // unrelated edit does not silently clear it.
-        const cur = servingModelKey(value);
-        if (cur && !options.some((o) => o.value === cur)) options.push({ value: cur, text: cur });
-        setCat({ status: 'ready', error: '', options });
-      })
-      .catch((e) => setCat({ status: 'error', error: errorText(e), options: [] }));
-  };
-  useEffect(load, []);
+  const s = useStore();
+  const options = [{ value: '', text: 'Default (Chat channels model)' }];
+  for (const a of s.agents.items || []) if (a.id) options.push({ value: `agent:${a.id}`, text: `${a.name || a.id} (agent)` });
+  for (const p of s.providers.items || []) {
+    if (p.broken) continue;
+    for (const m of p.models || []) {
+      if (m.id && m.listed !== false) options.push({ value: `${p.id}/${m.id}`, text: `${m.name || m.id} — ${p.name || p.id}` });
+    }
+  }
+  // A pick the catalog no longer offers stays visible, so saving an
+  // unrelated edit does not silently clear it.
+  const cur = servingModelKey(value);
+  if (cur && !options.some((o) => o.value === cur)) options.push({ value: cur, text: cur });
+  const error = s.providers.status === 'error' ? s.providers.error : s.agents.status === 'error' ? s.agents.error : '';
+  const loading = !error && (s.providers.status === 'loading' || s.agents.status === 'loading');
+  const retry = () => { loadProviders(); loadAgents(); };
   const kind = servingModelKind(value);
   const denied = kind !== '' && Array.isArray(runtimes) && !runtimes.includes(kind);
   return html`<div class="flex flex-col gap-1.5">
     <span class="text-muted text-[12px]">Model</span>
-    ${cat.status === 'loading' && html`<div class="flex items-center gap-2 text-xs text-muted"><${Spinner} size=${12} /> Loading agents and models…</div>`}
-    ${cat.status === 'error' && html`<div class="flex items-center gap-2 text-xs"><span class="text-bad">${cat.error}</span><${Button} onClick=${load}>Retry</${Button}></div>`}
-    ${cat.status === 'ready' && (cat.options.length > 1
-      ? html`<${Select} label="Model" value=${servingModelKey(value)} options=${cat.options} onChange=${(k) => onChange(servingModelFromKey(k))} search=${cat.options.length > 8} />`
+    ${loading && html`<div class="flex items-center gap-2 text-xs text-muted"><${Spinner} size=${12} /> Loading agents and models…</div>`}
+    ${error && html`<div class="flex items-center gap-2 text-xs"><span class="text-bad">${error}</span><${Button} onClick=${retry}>Retry</${Button}></div>`}
+    ${!loading && !error && (options.length > 1
+      ? html`<${Select} label="Model" value=${cur} options=${options} onChange=${(k) => onChange(servingModelFromKey(k))} search=${options.length > 8} />`
       : html`<p class="text-xs text-faint">No agent or provider model is configured — the Chat channels model serves this chat.</p>`)}
     <p class="text-[11px] text-faint">Applies to rooms opened after the change; /use switches an existing room.</p>
     ${denied && html`<p class="text-[11px] text-bad">This policy does not allow that kind of runtime — the Chat channels model is used instead.</p>`}

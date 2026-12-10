@@ -64,7 +64,7 @@ type Turns interface {
 // The project aggregate and its application own folder validation; control
 // only coordinates the cross-thread call and its activity record.
 type ProjectCreator interface {
-	Create(ctx context.Context, name string, folders []string, pinned bool) (appproject.View, error)
+	Create(ctx context.Context, name string, folders []string, instructions string, pinned bool) (appproject.View, error)
 }
 
 // Steers carries a prompt into a room's running turn. It answers whether a live
@@ -334,7 +334,7 @@ func (a *App) CreateProject(ctx context.Context, self string, in CreateProjectIn
 	if a.projectCreator == nil {
 		return appproject.View{}, apperror.New(503, "project creation is unavailable", nil)
 	}
-	out, err = a.projectCreator.Create(ctx, in.Name, in.Folders, in.Pinned)
+	out, err = a.projectCreator.Create(ctx, in.Name, in.Folders, "", in.Pinned)
 	if err != nil {
 		return appproject.View{}, err
 	}
@@ -495,12 +495,16 @@ func (a *App) window(ctx context.Context, id string, start, end int, tools, whol
 		msg := Message{Seq: start + n, Role: string(m.Role()), By: transcript.AuthorOf(m), Text: cut(m.Content(), textLimit), At: m.CreatedAt().UTC().Format(time.RFC3339)}
 		for _, c := range m.ToolCalls() {
 			if whole {
-				msg.Calls = append(msg.Calls, transcript.Tool{Name: c.Name(), Input: cut(c.Input(), maxWholeCall), Output: cut(c.Output(), maxWholeCall), Failed: c.Failed()})
+				msg.Calls = append(msg.Calls, transcript.Tool{Name: c.Name(), Description: c.Activity(), Input: cut(c.Input(), maxWholeCall), Output: cut(c.Output(), maxWholeCall), Failed: c.Failed()})
 				continue
 			}
 			line := c.Name()
+			// The description says what the call did; the exact input stays
+			// behind the tools flag (or the whole read).
 			if tools {
 				line += " " + cut(c.Input(), maxToolInput)
+			} else if a := c.Activity(); a != c.Name() {
+				line += ": " + a
 			}
 			msg.Tools = append(msg.Tools, line)
 		}
@@ -1085,7 +1089,7 @@ func (a *App) Search(ctx context.Context, self string, in SearchInput) (result m
 			}
 			if slices.Contains(kinds, "tool") {
 				for _, c := range m.ToolCalls() {
-					hit("tool", c.Name()+" "+c.Input()+"\n"+c.Output())
+					hit("tool", c.Name()+" "+c.Activity()+" "+c.Input()+"\n"+c.Output())
 				}
 			}
 		}

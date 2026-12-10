@@ -76,15 +76,18 @@ type GuardQuery struct {
 // GuardDecision is the guard's answer to one check, with the cost and
 // latency the audit record persists beside it.
 type GuardDecision struct {
-	ID           string // the audit record id
-	Verdict      enum.GuardVerdict
-	Reason       string
-	Confidence   float64 // the pick's confidence, 0 when the model gave none
-	Failed       bool    // fail-closed deny: no model, error, timeout, refusal
-	LatencyMS    int64
-	InputTokens  int
-	OutputTokens int
-	Model        string // "provider/model", "" when none
+	ID         string // the audit record id
+	Verdict    enum.GuardVerdict
+	Reason     string
+	Confidence float64 // the pick's confidence, 0 when the model gave none
+	Failed     bool    // fail-closed deny: no model, error, timeout, refusal
+	// Misconfigured marks a deny that is a configuration gap, not a
+	// judgment: no guard model is assigned, so every checkpoint denies.
+	Misconfigured bool
+	LatencyMS     int64
+	InputTokens   int
+	OutputTokens  int
+	Model         string // "provider/model", "" when none
 }
 
 // GuardFeedback is a guard denial told to the agent serving a contact
@@ -109,11 +112,14 @@ type GuardFeedback struct {
 	// was not executed, the reply was not delivered, the request is not
 	// to be carried out.
 	Withheld bool `json:"withheld"`
+	// Misconfigured is true when the deny is a configuration gap, not a
+	// judgment: no guard model is assigned.
+	Misconfigured bool `json:"misconfigured,omitempty"`
 }
 
 // Feedback is this decision as feedback for the agent at checkpoint c.
 func (d GuardDecision) Feedback(c enum.GuardCheckpoint) GuardFeedback {
-	f := GuardFeedback{DecisionID: d.ID, Checkpoint: c, Verdict: enum.GuardDeny, Reason: d.Reason, Withheld: true}
+	f := GuardFeedback{DecisionID: d.ID, Checkpoint: c, Verdict: enum.GuardDeny, Reason: d.Reason, Withheld: true, Misconfigured: d.Misconfigured}
 	if d.Confidence > 0 {
 		conf := d.Confidence
 		f.Confidence = &conf

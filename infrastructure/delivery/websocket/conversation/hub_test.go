@@ -2032,6 +2032,27 @@ func TestBoardChangedBroadcastsServerLevelNotice(t *testing.T) {
 	}
 }
 
+// A provider change belongs to no room and no turn: every socket hears the
+// provider notice as an unsequenced payload-only frame.
+func TestProvidersChangedBroadcastsServerLevelNotice(t *testing.T) {
+	h := newHub(t, stubSender{})
+	ws := dial(t, h)
+	h.ProvidersChanged("or")
+	f := readFrame(t, ws)
+	if f.Type != "providers.changed" || f.ConversationID != "" || f.TurnID != "" || f.Seq != nil {
+		t.Fatalf("providers frame = %+v", f)
+	}
+	var payload struct {
+		ProviderID string `json:"providerId"`
+	}
+	if err := json.Unmarshal(f.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.ProviderID != "or" {
+		t.Fatalf("payload = %+v", payload)
+	}
+}
+
 // The queued notice carries the durable queue's own projection beside the
 // worker depth — the same {waiting, held?} the room DTO renders, so a tab
 // never reads two truths.

@@ -10,6 +10,11 @@ import (
 // layer already routes on, letting the caller rebind.
 func (app *ProviderApp) Delete(ctx context.Context, id string) error {
 	app.mu.Lock()
-	defer app.mu.Unlock()
-	return app.providers.Delete(ctx, id)
+	err := app.providers.Delete(ctx, id)
+	app.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	app.changed(id)
+	return nil
 }

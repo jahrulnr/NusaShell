@@ -19,15 +19,20 @@ const liveDocMaxBytes = 384 << 10
 // part is pointer-shared between `parts` order and its index maps;
 // updates land through the doc's helpers so the byte accounting holds.
 type livePart struct {
-	Kind    string `json:"kind"`
-	Text    string `json:"text,omitempty"`
-	CallID  string `json:"callId,omitempty"`
-	Name    string `json:"name,omitempty"`
-	Input   string `json:"input,omitempty"`
-	Output  string `json:"output,omitempty"`
-	Status  string `json:"status,omitempty"`
-	InputID string `json:"inputId,omitempty"`
-	Final   bool   `json:"final,omitempty"`
+	Kind   string `json:"kind"`
+	Text   string `json:"text,omitempty"`
+	CallID string `json:"callId,omitempty"`
+	Name   string `json:"name,omitempty"`
+	// Description is what a tool part's call does, projected by the domain as
+	// the call read when its frame went out. A repeated tool_call for the same
+	// call (the subagent keys re-announcement) replaces it; a later agent
+	// title/input change reaches history, not this document.
+	Description string `json:"description,omitempty"`
+	Input       string `json:"input,omitempty"`
+	Output      string `json:"output,omitempty"`
+	Status      string `json:"status,omitempty"`
+	InputID     string `json:"inputId,omitempty"`
+	Final       bool   `json:"final,omitempty"`
 	// steerOrigin is a steer part's provenance; empty on every other kind.
 	steerOrigin
 	Entries  json.RawMessage `json:"entries,omitempty"`
@@ -219,7 +224,7 @@ func (d *liveDoc) truncateTail() {
 // plan entries hold memory inside the same bound as text does.
 func partBytes(p *livePart) int {
 	n := len(p.Text) + len(p.Input) + len(p.Output) + len(p.Entries) + len(p.Content) +
-		len(p.CallID) + len(p.Name) + len(p.InputID) + len(p.OptionID) + len(p.Action) + len(p.UserType)
+		len(p.CallID) + len(p.Name) + len(p.Description) + len(p.InputID) + len(p.OptionID) + len(p.Action) + len(p.UserType)
 	if p.Relay != nil {
 		n += len(p.Relay.ID) + len(p.Relay.Label) + len(p.Relay.Title)
 	}
@@ -250,13 +255,17 @@ func partBytes(p *livePart) int {
 	return n
 }
 
-// replaceKeys writes the subagent family onto the existing tool row.
-func (d *liveDoc) replaceKeys(callID string, keys map[string]string) {
+// replaceMeta rewrites the tool row's call metadata — name, activity
+// description, and the subagent family — keeping the document's byte
+// accounting in step with the change.
+func (d *liveDoc) replaceMeta(callID, name, description string, keys map[string]string) {
 	p := d.tools[callID]
 	if p == nil {
 		return
 	}
 	before := partBytes(p)
+	p.Name = name
+	p.Description = description
 	p.Keys = keys
 	d.bytes += partBytes(p) - before
 	if d.bytes < 0 {

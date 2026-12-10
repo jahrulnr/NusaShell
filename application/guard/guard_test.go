@@ -164,6 +164,9 @@ func TestCheckDecisionMapping(t *testing.T) {
 			if d.Confidence != tc.wantConf {
 				t.Fatalf("confidence = %v, want %v", d.Confidence, tc.wantConf)
 			}
+			if d.Misconfigured {
+				t.Fatalf("judged decision %+v, want Misconfigured false (a model was assigned)", d)
+			}
 			if d.InputTokens != tc.answer.Usage.InputTokens() || d.OutputTokens != tc.answer.Usage.OutputTokens() ||
 				d.Model != "or/decide-1" || d.ID == "" {
 				t.Fatalf("accounting %+v", d)
@@ -187,7 +190,8 @@ func TestCheckFailClosedPaths(t *testing.T) {
 	repo := auditRepo(t)
 	providers := providersFake{prov: guardProvider(t)}
 
-	// No guard model: deny + Failed, decide untouched, still audited,
+	// No guard model: deny + Failed + Misconfigured (fail-closed stays:
+	// the verdict is still deny), decide untouched, still audited,
 	// no telemetry row (no call was made).
 	decide := &fakeDecide{}
 	calls := &fakeCalls{}
@@ -195,6 +199,9 @@ func TestCheckFailClosedPaths(t *testing.T) {
 	d := app.Check(ctx, baseQuery())
 	if d.Verdict != enum.GuardDeny || !d.Failed || d.LatencyMS != 0 || d.Model != "" {
 		t.Fatalf("no-model decision %+v", d)
+	}
+	if !d.Misconfigured || d.Reason != "no guard model is assigned" {
+		t.Fatalf("no-model decision %+v, want Misconfigured true with the missing-model reason (verdict %s above proves fail-closed)", d, d.Verdict)
 	}
 	if decide.calls != 0 || len(calls.rows) != 0 {
 		t.Fatalf("no-model check called decide %d times, recorded %d rows", decide.calls, len(calls.rows))

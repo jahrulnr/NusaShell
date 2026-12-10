@@ -58,6 +58,9 @@ type View struct {
 	Name    string   `json:"name"`
 	Folders []string `json:"folders"`
 	Pinned  bool     `json:"pinned"`
+	// Instructions is the owner's standing guidance for the project's
+	// threads; empty when the owner wrote none.
+	Instructions string `json:"instructions"`
 	// Threads counts the project's threads; List fills it.
 	Threads   int       `json:"threads"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -65,7 +68,7 @@ type View struct {
 }
 
 func view(p aggregate.Project) View {
-	return View{ID: p.ID(), Name: p.Name(), Folders: p.Folders(), Pinned: p.Pinned(), CreatedAt: p.CreatedAt(), UpdatedAt: p.UpdatedAt()}
+	return View{ID: p.ID(), Name: p.Name(), Folders: p.Folders(), Pinned: p.Pinned(), Instructions: p.Instructions(), CreatedAt: p.CreatedAt(), UpdatedAt: p.UpdatedAt()}
 }
 
 // List returns every project, pinned first, then by name.
@@ -129,7 +132,7 @@ func (a *ProjectApp) resolve(folders []string) ([]string, error) {
 }
 
 // Create adds a project. An empty name takes the primary folder's name.
-func (a *ProjectApp) Create(ctx context.Context, name string, folders []string, pinned bool) (View, error) {
+func (a *ProjectApp) Create(ctx context.Context, name string, folders []string, instructions string, pinned bool) (View, error) {
 	roots, err := a.resolve(folders)
 	if err != nil {
 		return View{}, err
@@ -138,6 +141,9 @@ func (a *ProjectApp) Create(ctx context.Context, name string, folders []string, 
 	if err != nil {
 		return View{}, apperror.New(400, "invalid project", err)
 	}
+	if err := p.SetInstructions(instructions); err != nil {
+		return View{}, apperror.New(400, "invalid project: "+err.Error(), err)
+	}
 	p.SetPinned(pinned)
 	if err := a.projects.Create(ctx, p); err != nil {
 		return View{}, err
@@ -145,10 +151,10 @@ func (a *ProjectApp) Create(ctx context.Context, name string, folders []string, 
 	return view(*p), nil
 }
 
-// Update is a full edit of name, folders, and pin. readAt is the
-// updatedAt the edit was based on; a project saved since is refused (409)
-// so one tab cannot silently undo another's folder change.
-func (a *ProjectApp) Update(ctx context.Context, id, name string, folders []string, pinned bool, readAt time.Time) (View, error) {
+// Update is a full edit of name, folders, instructions, and pin. readAt is
+// the updatedAt the edit was based on; a project saved since is refused
+// (409) so one tab cannot silently undo another's folder change.
+func (a *ProjectApp) Update(ctx context.Context, id, name string, folders []string, instructions string, pinned bool, readAt time.Time) (View, error) {
 	roots, err := a.resolve(folders)
 	if err != nil {
 		return View{}, err
@@ -161,6 +167,9 @@ func (a *ProjectApp) Update(ctx context.Context, id, name string, folders []stri
 	}
 	if err := p.SetFolders(roots); err != nil {
 		return View{}, apperror.New(400, "invalid project", err)
+	}
+	if err := p.SetInstructions(instructions); err != nil {
+		return View{}, apperror.New(400, "invalid project: "+err.Error(), err)
 	}
 	p.Rename(name)
 	p.SetPinned(pinned)
@@ -228,7 +237,7 @@ func (a *ProjectApp) Delete(ctx context.Context, id string) ([]string, error) {
 // still outside any project, so one moved elsewhere since stays there; a
 // room deleted since is skipped. It returns the ids of the rooms that
 // rejoined. A project with that id already existing is refused (409).
-func (a *ProjectApp) Restore(ctx context.Context, id, name string, folders []string, pinned bool, roomIDs []string) (View, []string, error) {
+func (a *ProjectApp) Restore(ctx context.Context, id, name string, folders []string, instructions string, pinned bool, roomIDs []string) (View, []string, error) {
 	if id == "" {
 		return View{}, nil, apperror.New(400, "a restored project needs its id", nil)
 	}
@@ -239,6 +248,9 @@ func (a *ProjectApp) Restore(ctx context.Context, id, name string, folders []str
 	p, err := aggregate.NewProject(id, name, roots, a.now())
 	if err != nil {
 		return View{}, nil, apperror.New(400, "invalid project", err)
+	}
+	if err := p.SetInstructions(instructions); err != nil {
+		return View{}, nil, apperror.New(400, "invalid project: "+err.Error(), err)
 	}
 	p.SetPinned(pinned)
 	if err := a.projects.Create(ctx, p); err != nil {

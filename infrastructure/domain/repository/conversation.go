@@ -311,6 +311,11 @@ type Conversation interface {
 	// the live history ignores it.
 	RecordDelivery(ctx context.Context, convID, msgID string, files []valueobject.Attachment, receipt valueobject.Receipt) error
 
+	// RecordDeliveryFailure notes on message msgID a chat that refused the
+	// reply (see Message.RecordDeliveryFailure). A message that is gone
+	// from the live history reports not found.
+	RecordDeliveryFailure(ctx context.Context, convID, msgID string, failure valueobject.DeliveryFailure) error
+
 	// AppendMessagePart appends one part to a stored message — the same
 	// append-only patch shape as UpdateToolCallOutput: an independent
 	// record the reader folds onto its target by message id, so

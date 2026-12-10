@@ -3,10 +3,12 @@ package wsconversation
 import (
 	"encoding/json"
 	"hash/fnv"
+	"net/http"
 	"strings"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // turnOutcome records the emitted terminal verdict so a late
@@ -361,8 +363,16 @@ func (h *Hub) turnSteerRecall(c *conn, cmd command) {
 	turnID := t.id
 	h.mu.Unlock()
 
-	if !recall(convID, turnID, payload.InputID) {
-		c.push(errorFrame(cmd.RequestID, "not_found", "steering input already consumed"))
+	if err := recall(convID, turnID, payload.InputID); err != nil {
+		// Only a committed withdrawal may answer turn.steer_recalled
+		// (ADR-0006 §1): a record already consumed, or one this turn never
+		// held, is not_found, and a store that could not withdraw it is an
+		// internal failure the caller must not read as a withdrawn input.
+		if apperror.As(err).StatusCode() < http.StatusInternalServerError {
+			c.push(errorFrame(cmd.RequestID, "not_found", "steering input already consumed"))
+			return
+		}
+		c.push(errorFrame(cmd.RequestID, "internal", "could not withdraw the input"))
 		return
 	}
 

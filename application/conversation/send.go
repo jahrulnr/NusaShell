@@ -135,6 +135,14 @@ func (app *ConversationApp) Send(
 		}
 		if waits {
 			app.notifyQueue(convID)
+			// The decision to wait is the last thing this acceptance does, so
+			// it is the input — not the room — that must offer the drain: the
+			// idle moment that would have delivered this room's head may
+			// already have passed between the commit above and this read, and
+			// nothing else will offer it again. postIdle's guarded submit
+			// keeps the offer honest — a room that is busy refuses it and its
+			// own end offers the head.
+			app.drainIfPending(convID)
 			return SendResult{ConversationID: convID, Queued: true, InputID: j.InputID}, nil
 		}
 	}

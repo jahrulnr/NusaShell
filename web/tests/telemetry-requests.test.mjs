@@ -1,0 +1,97 @@
+// Telemetry → Requests: the speed column names what an agent row measured,
+// and the expanded row carries the provenance the number cannot.
+import { mockApi, sleep } from './env.mjs';
+import { installDOM, doc } from './dom.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as chat from '../lib/chat.js';
+
+installDOM();
+const { html, render } = await import('/vendor/preact/htm-preact.mjs');
+const { TelemetryView } = await import('../components/telemetry.js');
+const { setFilters } = await import('../lib/telemetry.js');
+
+const AT = new Date(Date.UTC(2026, 11, 9, 10, 0, 0)).toISOString();
+const callRow = (patch = {}) => ({
+  id: 0, at: AT, conversationId: 'c_1', title: 'Measured thread', deleted: false,
+  runtime: 'harness', runtimeId: 'fake', model: 'fake-fast', purpose: 'turn',
+  stream: true, failed: false, statusCode: 0, errorKind: '', error: '', finishReason: 'end_turn',
+  input: 0, cacheRead: 0, cacheWrite: 0, output: 0, costUsd: null,
+  durationMs: 0, ttftMs: 0, outputEstimated: false, outputSpanMs: 0,
+  requestBytes: 0, messages: 0, tools: 0, toolSchemaBytes: 0,
+  ...patch,
+});
+const rows = [
+  callRow({ id: 1, runtime: 'agent', runtimeId: 'claude', model: 'opus', output: 100, outputEstimated: true, outputSpanMs: 2500, ttftMs: 1200, durationMs: 90000 }),
+  callRow({ id: 2, runtime: 'agent', runtimeId: 'claude', model: 'opus', output: 20, outputEstimated: true, outputSpanMs: 0, durationMs: 30000 }),
+  callRow({ id: 3, runtime: 'harness', runtimeId: 'provider', model: 'fast', output: 100, outputSpanMs: 0, ttftMs: 1000, durationMs: 3000 }),
+  // No count and no estimate: the zero is an absence, not a measurement.
+  callRow({ id: 4, runtime: 'agent', runtimeId: 'claude', model: 'opus', output: 0, outputEstimated: false, outputSpanMs: 0, durationMs: 20000 }),
+];
+
+const routes = () => ({
+  'GET /api/telemetry/usage': { range: '7d', from: '', to: '', zone: 'UTC', totals: {}, previous: {}, buckets: [], models: [] },
+  'GET /api/telemetry/calls': { calls: rows, next: null },
+});
+
+const settle = async (ready, what) => {
+  for (let i = 0; i < 100 && !ready(); i++) await sleep(10);
+  assert.ok(ready(), what);
+};
+const mount = async () => {
+  setFilters({
+    range: '7d', runtime: '', runtimeId: '', model: '', purpose: '', status: '',
+    conversation: '', conversationTitle: '', guardContact: '', guardCheckpoint: '', guardVerdict: '',
+  });
+  mockApi(routes());
+  chat.navigate('#/telemetry/requests');
+  await sleep(10);
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${TelemetryView} />`, host);
+  return host;
+};
+const mainRows = (host) => [...host.querySelectorAll('tbody tr')].filter((tr) => tr.querySelectorAll('td').length === 12);
+const speedCell = (tr) => tr.querySelectorAll('td')[10].textContent.trim();
+
+chat.start();
+
+test('the speed cell marks an agent estimate and leaves an unmeasured one empty', async () => {
+  const host = await mount();
+  try {
+    await settle(() => mainRows(host).length === 4, 'request rows never rendered');
+    const [agent, batch, harness, absent] = mainRows(host);
+    assert.equal(speedCell(agent), '~40 tok/s');
+    assert.equal(speedCell(batch), '—');
+    assert.equal(speedCell(harness), '50 tok/s');
+    assert.equal(speedCell(absent), '—');
+  } finally {
+    render(null, host);
+  }
+});
+
+test('the expanded row explains TTFT, output, and speed provenance per runtime', async () => {
+  const host = await mount();
+  try {
+    await settle(() => mainRows(host).length === 4, 'request rows never rendered');
+    const [agent, , harness, absent] = mainRows(host);
+    agent.click();
+    await settle(() => host.textContent.includes('Estimated — about four characters per token'), 'agent detail never opened');
+    let text = host.textContent;
+    assert.ok(text.includes('Prompt write to the agent\'s first activity — a tool call counts, not only text'), 'agent TTFT scope missing');
+    assert.ok(text.includes('Visible answer text spanned 2.5 s; narration between tool runs lengthens it'), `agent speed basis missing: ${text}`);
+
+    harness.click();
+    await settle(() => host.textContent.includes('Provider request elapsed after TTFT'), 'harness detail never opened');
+    text = host.textContent;
+    assert.ok(text.includes('Provider-reported'), 'harness output provenance missing');
+    assert.ok(text.includes('Request sent to the first provider stream payload (a unary request records none)'), 'harness TTFT scope missing');
+    assert.ok(!text.includes('Visible answer text spanned 2.5 s'), 'the agent detail stayed open');
+
+    absent.click();
+    await settle(() => host.textContent.includes('Not reported — the turn carried no output count'), 'the empty agent row claims a report');
+    assert.ok(host.textContent.includes('Unmeasured — the answer text arrived in fewer than two updates'), 'the empty agent row lost its span copy');
+  } finally {
+    render(null, host);
+  }
+});

@@ -273,6 +273,9 @@ type messageRecord struct {
 	OptionalContent map[string]string   `json:"optionalContent,omitempty"`
 	SentFiles       []attachmentRecord  `json:"sentFiles,omitempty"`
 	Receipt         string              `json:"receipt,omitempty"`
+	// DeliveryFailures are the chats that refused this reply: a lost
+	// message the room states rather than hides.
+	DeliveryFailures []deliveryFailureRecord `json:"deliveryFailures,omitempty"`
 }
 
 // authorRecord is the runtime that wrote a reply.
@@ -342,8 +345,14 @@ func decodeMessagePart(rec messagePartRecord) (entity.MessagePart, error) {
 }
 
 type toolCallRecord struct {
-	ID                string             `json:"id"`
-	Name              string             `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Title is the label an external agent gave a delegated call — additive,
+	// display only, and absent on every record written before it existed.
+	Title string `json:"title,omitempty"`
+	// Kind is the ACP kind that call reported (read, edit, execute, …) — the
+	// same kind of additive, display-only field.
+	Kind              string             `json:"kind,omitempty"`
 	Input             string             `json:"input"`
 	Output            string             `json:"output,omitempty"`
 	OutputSet         bool               `json:"outputSet,omitempty"`
@@ -361,6 +370,13 @@ type attachmentRecord struct {
 	MediaType string `json:"mediaType"`
 	Name      string `json:"name,omitempty"`
 	SHA256    string `json:"sha256,omitempty"`
+}
+
+// deliveryFailureRecord is one chat that refused a reply.
+type deliveryFailureRecord struct {
+	Channel string `json:"channel"`
+	Chat    string `json:"chat,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 // messageEnvelope is the envelope a message line carries — the one line type
@@ -400,6 +416,8 @@ func encodeMessage(m entity.Message) messageRecord {
 		rec := toolCallRecord{
 			ID:              tc.ID(),
 			Name:            tc.Name(),
+			Title:           tc.Title(),
+			Kind:            tc.Kind(),
 			Input:           tc.Input(),
 			Output:          tc.Output(),
 			OutputSet:       tc.HasOutput(),
@@ -441,6 +459,9 @@ func encodeMessage(m entity.Message) messageRecord {
 	}
 	r.SentFiles = encodeAttachments(m.SentFiles())
 	r.Receipt = string(m.Receipt())
+	for _, f := range m.DeliveryFailures() {
+		r.DeliveryFailures = append(r.DeliveryFailures, deliveryFailureRecord{Channel: f.Channel, Chat: f.Chat, Reason: f.Reason})
+	}
 	return r
 }
 
@@ -574,6 +595,12 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 		}
 		m.RecordDelivery(sent, receipt)
 	}
+	for _, f := range r.DeliveryFailures {
+		if f.Channel == "" || f.Reason == "" {
+			return entity.Message{}, fmt.Errorf("delivery failure with no channel/reason")
+		}
+		m.RecordDeliveryFailure(valueobject.DeliveryFailure{Channel: f.Channel, Chat: f.Chat, Reason: f.Reason})
+	}
 	if len(r.References) > 0 {
 		refs := make([]valueobject.Reference, 0, len(r.References))
 		for _, rec := range r.References {
@@ -638,6 +665,8 @@ func decodeToolCall(r toolCallRecord) (entity.ToolCall, error) {
 		return entity.ToolCall{}, fmt.Errorf("toolCall %q: %w", r.ID, err)
 	}
 	tc.SetCallAt(r.CallAt)
+	tc.SetTitle(r.Title)
+	tc.SetKind(r.Kind)
 	tc.SetFailed(r.Failed)
 	if r.OutputBudget > 0 {
 		tc.SetOutputBudget(r.OutputBudget)

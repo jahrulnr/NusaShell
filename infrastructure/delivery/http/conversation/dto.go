@@ -365,8 +365,11 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 // pointers so absent facts omit the key rather than inventing a
 // result or the zero time.
 type toolCallDTO struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Description is what the call does, as the domain projects it: one
+	// bounded line, never the input and never the output.
+	Description string            `json:"description"`
 	Type        string            `json:"type"`   // "origin" | "injection"
 	Status      string            `json:"status"` // "pending" | "completed" | "failed"
 	Input       string            `json:"input"`
@@ -378,11 +381,12 @@ type toolCallDTO struct {
 
 func toToolCall(t entity.ToolCall) toolCallDTO {
 	d := toolCallDTO{
-		ID:     t.ID(),
-		Name:   t.Name(),
-		Type:   t.Type().String(),
-		Status: "completed",
-		Input:  t.Input(),
+		ID:          t.ID(),
+		Name:        t.Name(),
+		Description: t.Activity(),
+		Type:        t.Type().String(),
+		Status:      "completed",
+		Input:       t.Input(),
 	}
 	if at := t.CallAt(); !at.IsZero() {
 		d.CalledAt = &at
@@ -485,7 +489,17 @@ type messageDTO struct {
 	// chat confirmed it ("delivered" or "read").
 	SentFiles []attachmentDTO `json:"sentFiles,omitempty"`
 	Receipt   string          `json:"receipt,omitempty"`
-	CreatedAt time.Time       `json:"createdAt"`
+	// DeliveryFailures are the chats that refused this reply: a lost
+	// message the room states rather than hides.
+	DeliveryFailures []deliveryFailureDTO `json:"deliveryFailures,omitempty"`
+	CreatedAt        time.Time            `json:"createdAt"`
+}
+
+// deliveryFailureDTO is one chat that refused a reply.
+type deliveryFailureDTO struct {
+	Channel string `json:"channel"`
+	Chat    string `json:"chat,omitempty"`
+	Reason  string `json:"reason"`
 }
 
 // referenceDTO is a selection in the message text; start and end are
@@ -578,6 +592,9 @@ func toMessage(m entity.Message) messageDTO {
 		out.SentFiles = append(out.SentFiles, toAttachment(a))
 	}
 	out.Receipt = string(m.Receipt())
+	for _, f := range m.DeliveryFailures() {
+		out.DeliveryFailures = append(out.DeliveryFailures, deliveryFailureDTO{Channel: f.Channel, Chat: f.Chat, Reason: f.Reason})
+	}
 	for _, an := range m.Annotations() {
 		out.Annotations = append(out.Annotations, annotationDTO{Marker: an.Marker, Comment: an.Comment, Screenshot: an.Screenshot, Descriptor: an.Descriptor})
 	}

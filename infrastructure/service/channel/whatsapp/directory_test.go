@@ -106,7 +106,7 @@ func countPNs(js []types.JID) int {
 // The adapter's half-by-half availability is honest: an unpaired device lists
 // no people, and a disconnected one lists no groups.
 func TestDirectoryAvailability(t *testing.T) {
-	ch := New(t.TempDir()+"/store.db", "test", nil, nil, nil)
+	ch := New(t.TempDir()+"/store.db", "test", nil, nil, FakeServer{}, nil)
 	dir := ch.Directory(context.Background())
 	if dir.PeopleError != "WhatsApp is not paired" || dir.GroupsError == "" {
 		t.Fatalf("unpaired directory %+v", dir)

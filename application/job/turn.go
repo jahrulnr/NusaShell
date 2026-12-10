@@ -138,7 +138,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		if err != nil {
 			return err
 		}
-		sp := prompt.ConversationPrompt(conv.Resident() || conv.WatchOf() != "", persona)
+		instructions, err := d.ProjectInstructions(ctx, conv)
+		if err != nil {
+			return err
+		}
+		sp := prompt.ConversationPrompt(conv.Resident() || conv.WatchOf() != "", persona, instructions)
 		if brief, ok := dservice.ContactBriefFrom(ctx); ok {
 			if standing := brief.Standing(); standing != "" {
 				sp += "\n\n" + standing
@@ -256,11 +260,16 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			}
 			for _, input := range steers.claim() {
 				// ADR-0006: the durable acceptance is claimed with the
-				// mailbox entry. A record already recalled or consumed
-				// stays undelivered — its receipt remains claimed, an
-				// honest "unconsumed".
+				// mailbox entry. A record the owner withdrew (or another
+				// path consumed) between the mailbox claim and this one
+				// leaves the turn withdrawn — never claimed with nothing
+				// in history. A storage failure withdraws nothing: the
+				// record still waits, and a later attempt may claim it.
 				if input.input.InputID != "" && d.Inputs != nil {
 					if _, err := d.Inputs.Claim(ctx, input.input.InputID, steerClaim, time.Now()); err != nil {
+						if inputWithdrawn(err) && input.receipt != nil {
+							input.receipt.markRecalled()
+						}
 						continue
 					}
 				}

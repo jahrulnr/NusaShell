@@ -64,6 +64,9 @@ type Rooms interface {
 	// RecordDelivery notes on a reply the files that went to a chat with
 	// it and the chat's receipt.
 	RecordDelivery(ctx context.Context, convID, msgID string, files []valueobject.Attachment, receipt valueobject.Receipt) error
+	// RecordDeliveryFailure notes on a reply a chat that refused it, so the
+	// room shows the loss instead of an unanswered silence.
+	RecordDeliveryFailure(ctx context.Context, convID, msgID string, failure valueobject.DeliveryFailure) error
 }
 
 // Runtime is what a turn runs on: an agent, or a provider and model with
@@ -905,15 +908,22 @@ func (a *App) sendAnswer(ctx context.Context, convID, replyID, text string, medi
 	out := a.prepare(ctx, convID, strings.TrimSpace(text), media)
 	sent := map[string]dservice.ChannelFile{}
 	var errs []error
+	var failures []valueobject.DeliveryFailure
 	for _, chat := range chats {
 		ids, files, err := a.sendReply(ctx, chat, out)
 		if err != nil {
 			a.log.Warn("could not reply on channel", "channel", chat.Channel(), "error", err)
 			errs = append(errs, err)
+			failures = append(failures, valueobject.DeliveryFailure{Channel: chat.Channel(), Chat: chat.ChatID(), Reason: deliveryReason(err)})
 		}
 		a.rememberSent(chat.Channel(), ids, convID, replyID)
 		for _, f := range files {
 			sent[f.Name] = f
+		}
+	}
+	for _, f := range failures {
+		if err := a.rooms.RecordDeliveryFailure(ctx, convID, replyID, f); err != nil {
+			a.log.Warn("could not note a refused reply", "conversation", convID, "channel", f.Channel, "error", err)
 		}
 	}
 	var atts []valueobject.Attachment

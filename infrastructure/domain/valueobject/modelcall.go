@@ -28,30 +28,50 @@ func CutErrorMessage(s string) string {
 // UNCACHED input count. CostUSD is nil when the model has no price set
 // (all four rates zero) or the call was an agent turn.
 type ModelCall struct {
-	ID              int64
-	At              time.Time
-	ConversationID  string
-	Runtime         enum.Runtime // harness | agent
-	RuntimeID       string       // provider id or agent id
-	Model           string
-	Purpose         enum.CallPurpose
-	Stream          bool
-	Failed          bool
-	StatusCode      int
-	ErrorKind       string
-	Error           string // public apperror message, cut to 500 runes
-	FinishReason    string
-	Input           int // uncached input
-	CacheRead       int
-	CacheWrite      int
-	Output          int
+	ID             int64
+	At             time.Time
+	ConversationID string
+	Runtime        enum.Runtime // harness | agent
+	RuntimeID      string       // provider id or agent id
+	Model          string
+	Purpose        enum.CallPurpose
+	Stream         bool
+	Failed         bool
+	StatusCode     int
+	ErrorKind      string
+	Error          string // public apperror message, cut to 500 runes
+	FinishReason   string
+	Input          int // uncached input
+	CacheRead      int
+	CacheWrite     int
+	Output         int
+	// OutputEstimated marks Output as an estimate — bytes/4 of an ACP turn's
+	// visible answer text — rather than a provider-reported count. Estimated
+	// output never feeds cost.
+	OutputEstimated bool
 	CostUSD         *float64
 	DurationMS      int64
 	TTFTMS          int64
+	// OutputSpanMS is the measured basis of an agent turn's speed estimate:
+	// the first visible answer-text update to the last one. 0 when the text
+	// arrived in fewer than two updates, so no speed can be derived from it.
+	OutputSpanMS    int64
 	RequestBytes    int
 	Messages        int
 	Tools           int
 	ToolSchemaBytes int
+}
+
+// AgentTurnTelemetry is what an ACP session's update stream let one prompt
+// measure: the wait for the agent's first activity, and the span its visible
+// answer text arrived over. TTFTMS and OutputSpanMS are measured latencies;
+// OutputEstimate is an estimate (bytes/4 of the visible answer text — the same
+// heuristic as Conversation.EstimatedTokens) and stays 0 when the prompt
+// result reported usage, because provider accounting always wins.
+type AgentTurnTelemetry struct {
+	TTFTMS         int64
+	OutputEstimate int
+	OutputSpanMS   int64
 }
 
 // callPurposeKey tags a context with the purpose of the model calls made

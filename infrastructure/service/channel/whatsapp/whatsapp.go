@@ -53,6 +53,7 @@ type Channel struct {
 	index    drepo.ChatIndex
 	log      *slog.Logger
 	appName  string
+	fake     FakeServer
 	pacer    *pacer
 
 	mu         sync.Mutex
@@ -85,12 +86,20 @@ type Channel struct {
 
 // New builds the channel. dbPath is the device store file; appName is how
 // the device is named in the phone's linked-devices list; index keeps the
-// account's messages for search.
-func New(dbPath, appName string, settings drepo.ChannelSettings, index drepo.ChatIndex, log *slog.Logger) *Channel {
+// account's messages for search; fake redirects every connection to a test
+// double — the zero value talks to real WhatsApp.
+func New(dbPath, appName string, settings drepo.ChannelSettings, index drepo.ChatIndex, fake FakeServer, log *slog.Logger) *Channel {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Channel{dbPath: dbPath, appName: appName, settings: settings, index: index, log: log.With("channel", name),
+	log = log.With("channel", name)
+	if fake.Addr != "" {
+		// Process-global: at construction no client exists yet, and from
+		// here on this process cannot reach real WhatsApp.
+		whatsmeow.WACertPubKey = fake.RootKey
+		log.Warn("WhatsApp is redirected to a fake server; this process cannot reach real WhatsApp", "addr", fake.Addr)
+	}
+	return &Channel{dbPath: dbPath, appName: appName, settings: settings, index: index, fake: fake, log: log,
 		cfg: failClosed(), state: "unpaired", life: context.Background(), groupNames: map[string]string{},
 		groupMiss: map[string]time.Time{}, polls: map[string][]string{}, pacer: newPacer()}
 }
@@ -147,6 +156,12 @@ func (c *Channel) ensureClientLocked(ctx context.Context) error {
 		return err
 	}
 	client := whatsmeow.NewClient(device, waLogger{log: c.log, module: "client"})
+	if c.fake.Addr != "" {
+		hc := c.fake.httpClient()
+		client.SetPreLoginHTTPClient(hc)
+		client.SetWebsocketHTTPClient(hc)
+		client.SetMediaHTTPClient(hc)
+	}
 	client.EnableAutoReconnect = true
 	client.AddEventHandler(c.handleEvent)
 	c.client = client

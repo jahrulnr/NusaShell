@@ -16,7 +16,9 @@ const modelListUsage = `usage: ` + CLIName + ` model list (--agent <id> | --prov
 
 The catalog a runtime can use, through the running server. Exactly one of
 --agent and --provider. Neither, or both, is a usage error and does not
-call the server. The command does not start an agent.
+call the server. The command does not start an agent. A provider catalog
+lists only models the shared picker floor marks listed; a settings default
+outside that set stays the catalog default rather than becoming a row.
 
 --json prints one ModelCatalog object. known lists each model. A known
 empty catalog prints "no models". unknown prints unknown, the default
@@ -147,8 +149,9 @@ func providerCatalog(id string, raw, settings []byte) (catalogDoc, string, error
 		Endpoint string `json:"endpoint"`
 		Broken   bool   `json:"broken"`
 		Models   []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
+			ID     string `json:"id"`
+			Name   string `json:"name"`
+			Listed bool   `json:"listed"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(raw, &rec); err != nil {
@@ -167,7 +170,7 @@ func providerCatalog(id string, raw, settings []byte) (catalogDoc, string, error
 	}
 	rows := make([]catalogModel, 0, len(rec.Models))
 	for _, m := range rec.Models {
-		if m.ID == "" {
+		if m.ID == "" || !m.Listed {
 			continue
 		}
 		name := m.Name

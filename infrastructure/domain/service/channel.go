@@ -212,3 +212,12 @@ type Channel interface {
 	Settings(ctx context.Context) (json.RawMessage, error)
 	UpdateSettings(ctx context.Context, doc json.RawMessage) error
 }
+
+// TransientError is a channel failure a retry may fix: the server refused
+// the request without taking it (rate limit, overload). A transport error is
+// not one — the message may already have been accepted, and a duplicate
+// reply is worse than a reported loss.
+type TransientError interface {
+	error
+	Transient() bool
+}

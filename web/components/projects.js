@@ -6,11 +6,21 @@ import { useStore, toast, state, emit } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadProjects, loadConversations, newThreadIn } from '../lib/chat.js';
 import { Icon } from './icons.js';
-import { Button, Dialog, ErrorBlock, Toggle } from './ui.js';
+import { Button, Dialog, ErrorBlock, Toggle, cx } from './ui.js';
 import { FolderBrowser } from './folders.js';
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
+// The instructions field is the same field shape as inputCls, multiline: it
+// grows from six rows to a ceiling and is resized by the owner, never fixed.
+const areaCls = 'min-h-28 max-h-80 resize-y py-2 leading-relaxed rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 const base = (p) => (p ? p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p : '');
+// ProjectInstructionsMax mirrors the server's cap (aggregate.ProjectInstructionsMax).
+const INSTRUCTIONS_MAX = 16 * 1024;
+// byteLength counts what the server counts: the UTF-8 bytes as written.
+const byteLength = (s) => new TextEncoder().encode(s).length;
+// fmtKB is the counter's number: whole kilobytes, rounded up, so a value that
+// only just passes the cap reads as the next whole one.
+const fmtKB = (n) => String(Math.ceil(n / 1024));
 
 // editProject opens the project editor over whatever view is showing:
 // { isNew: true } for a new project, or a project to edit. Projects are
@@ -35,23 +45,46 @@ export function ProjectDialog({ project, onClose }) {
   const isNew = !!project?.isNew;
   const [name, setName] = useState(project?.name || '');
   const [folders, setFolders] = useState(project?.folders || []);
+  const [instructions, setInstructions] = useState(project?.instructions || '');
   const [pinned, setPinned] = useState(!!project?.pinned);
   const [browsing, setBrowsing] = useState(isNew);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
+  const [conflict, setConflict] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const added = isNew ? folders : folders.filter((f) => !(project?.folders || []).includes(f));
+  const size = byteLength(instructions);
+  const over = size > INSTRUCTIONS_MAX;
+  // The counter appears only as the cap comes into view, so a short
+  // instruction is not framed as a budget to fill.
+  const nearCap = size >= INSTRUCTIONS_MAX * 0.8;
+  // Dirty compares what a save would write — the name is saved trimmed, the
+  // folders in order, and the text exactly as typed.
+  const dirty = !isNew && (name.trim() !== (project?.name || '')
+    || folders.join('\n') !== (project?.folders || []).join('\n')
+    || pinned !== !!project?.pinned
+    || instructions !== (project?.instructions || ''));
 
   const save = async () => {
-    setBusy('save'); setErr('');
+    setBusy('save'); setErr(''); setConflict(false);
     try {
-      const doc = { name: name.trim(), folders, pinned };
+      // A full edit always carries the instructions: the field is the whole
+      // of them, so leaving it out of the document would clear them.
+      const doc = { name: name.trim(), folders, pinned, instructions };
       const saved = isNew ? await api.createProject(doc) : await api.updateProject(project.id, { ...doc, updatedAt: project.updatedAt });
       await loadProjects();
       toast(`Saved ${saved.name}.`);
       onClose();
       if (isNew) newThreadIn(saved.id);
-    } catch (e) { setErr(errorText(e)); }
+    } catch (e) {
+      if (e?.status === 409) {
+        // Someone saved this project after this editor opened: keep the
+        // draft and re-read the projects so the next Save carries the
+        // fresh updatedAt instead of failing on the old one again.
+        setConflict(true);
+        await loadProjects();
+      } else { setErr(errorText(e)); }
+    }
     setBusy('');
   };
   const remove = async () => {
@@ -74,9 +107,11 @@ export function ProjectDialog({ project, onClose }) {
             <${Button} kind="danger" busy=${busy === 'delete'} onClick=${remove}>Delete</${Button}>
             <${Button} kind="ghost" onClick=${() => setConfirmDelete(false)}>Keep</${Button}></span>`
         : html`<${Button} kind="danger" class="mr-auto" disabled=${!!busy} onClick=${() => setConfirmDelete(true)}>Delete</${Button}>`)}
+      ${dirty && !busy && html`<span class="text-xs text-muted">Unsaved changes</span>`}
       <${Button} kind="ghost" disabled=${!!busy} onClick=${onClose}>Cancel</${Button}>
-      <${Button} kind="primary" busy=${busy === 'save'} disabled=${!folders.length || !!busy} onClick=${save}>${isNew ? 'Create project' : 'Save'}</${Button}>`}>
-    <form noValidate class="flex flex-col gap-4" onSubmit=${(e) => { e.preventDefault(); if (folders.length) save(); }}>
+      <${Button} kind="primary" busy=${busy === 'save'} disabled=${!folders.length || !!busy || over} onClick=${save}>${isNew ? 'Create project' : 'Save'}</${Button}>`}>
+    <form noValidate class="flex flex-col gap-4" onSubmit=${(e) => { e.preventDefault(); if (folders.length && !over && !busy) save(); }}>
+      ${conflict && html`<${ErrorBlock} title="Changed elsewhere" message="Someone saved this project after you opened it. Your draft is still here — Save again to replace their version, or Cancel to keep theirs." />`}
       ${err && html`<${ErrorBlock} title="Could not save" message=${err} />`}
       <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Name</span>
         <input class=${inputCls} value=${name} onInput=${(e) => setName(e.target.value)} placeholder=${base(folders[0]) || 'Defaults to the primary folder’s name'} />
@@ -105,6 +140,13 @@ export function ProjectDialog({ project, onClose }) {
           : html`<div><${Button} onClick=${() => setBrowsing(true)}><${Icon} name="plus" size=${14} /> Add folder</${Button}></div>`}
         ${added.length > 0 && html`<p class="text-xs text-warn">Threads in this project — and the agents they run — will be able to read and change files in ${added.length === 1 ? 'this folder' : 'these folders'}.</p>`}
       </div>
+      <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Instructions</span>
+        <textarea class=${areaCls} rows="6" value=${instructions} disabled=${!!busy}
+          onInput=${(e) => setInstructions(e.target.value)}
+          placeholder='Optional — e.g. "Answer in Indonesian. Run make check before saying a change is done."'></textarea>
+        <span class="text-xs text-muted">Every thread in this project follows these from its next turn. Your message in a thread and NusaShell's access rules still come first.</span>
+        ${nearCap && html`<span class=${cx('text-xs text-right tabular-nums', over ? 'text-bad' : 'text-faint')}>${fmtKB(size)} / 16 KB${over ? ' · Too long — trim to 16 KB to save.' : ''}</span>`}
+      </label>
       <div class="flex items-center justify-between text-[13px]">
         <div><div>Pin to the top</div><div class="text-xs text-muted">Pinned projects lead the sidebar.</div></div>
         <${Toggle} checked=${pinned} onChange=${setPinned} label="Pin project" />
@@ -117,7 +159,7 @@ export function ProjectDialog({ project, onClose }) {
 // the threads the delete released, except ones moved or deleted since.
 async function restoreProject(project, released) {
   try {
-    const r = await api.restoreProject(project.id, { name: project.name, folders: project.folders, pinned: !!project.pinned, released });
+    const r = await api.restoreProject(project.id, { name: project.name, folders: project.folders, instructions: project.instructions || '', pinned: !!project.pinned, released });
     await Promise.all([loadProjects(), loadConversations()]);
     const left = released.length - r.rejoined.length;
     toast(left ? `Restored ${project.name}. ${left} ${left === 1 ? 'thread' : 'threads'} had moved and stayed put.` : `Restored ${project.name}.`);

@@ -3,6 +3,7 @@ package wsconversation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // A queued turn opens exactly one journal, and a watcher that never issued the
@@ -274,11 +276,14 @@ func TestJobOwnedSteerCommandReachesTheWorkerAndRecallNamesThatInput(t *testing.
 			}
 			return receipt, true
 		},
-		func(convID, turnID, inputID string) bool {
+		func(convID, turnID, inputID string) error {
 			if convID != "c_job" {
-				return false
+				return apperror.New(409, "steering input already consumed", nil)
 			}
-			return box.RecallID(inputID)
+			if box.RecallID(inputID) {
+				return nil
+			}
+			return apperror.New(409, "steering input already consumed", nil)
 		},
 	)
 	ws := dial(t, h)
@@ -315,6 +320,66 @@ func TestJobOwnedSteerCommandReachesTheWorkerAndRecallNamesThatInput(t *testing.
 	}
 }
 
+// A recall the room could not complete is an internal failure, not a
+// withdrawn input: the socket must answer error/internal and must never
+// draw turn.steer_recalled for words that are still the record's to run
+// (ADR-0006 §1).
+func TestSteerRecallStoreFailureAnswersInternal(t *testing.T) {
+	box := appjob.NewSteeringInput()
+	h := newHub(t, stubSender{})
+	h.UseJobControl(nil,
+		func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
+			receipt, err := box.SubmitBefore(in, 0, nil)
+			if err != nil {
+				return nil, false
+			}
+			return receipt, true
+		},
+		func(convID, turnID, inputID string) error {
+			return errors.New("the store is gone")
+		},
+	)
+	ws := dial(t, h)
+	handler, seal, _ := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
+	if handler == nil {
+		t.Fatal("surface refused the turn")
+	}
+	defer seal(true, nil)
+	turnID := activityTurn(t, ws, "c_job")
+
+	sendCommand(t, ws, `{"type":"turn.steer","requestId":"s1","conversationId":"c_job","turnId":"`+turnID+`","payload":{"content":"held words"}}`)
+	if id := inputIDOf(t, readUntil(t, ws, "turn.steer_ack")); id != "s1" {
+		t.Fatalf("ack input = %q, want s1", id)
+	}
+
+	sendCommand(t, ws, `{"type":"turn.steer_recall","requestId":"rc","conversationId":"c_job","turnId":"`+turnID+`","payload":{"inputId":"s1"}}`)
+	f := readFrame(t, ws)
+	if f.Type == "turn.steer_recalled" {
+		t.Fatalf("a failed recall drew turn.steer_recalled: %+v", f)
+	}
+	if f.Type != "error" || f.Code != "internal" {
+		t.Fatalf("recall answer = %+v, want error frame code internal", f)
+	}
+	// The failure is the whole answer: a recalled frame arriving after it
+	// would still draw a withdrawal that never committed. The trailing
+	// window is short — anything the hub still owed this command lands
+	// with the error or not at all.
+	_ = ws.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	for {
+		_, raw, err := ws.ReadMessage()
+		if err != nil {
+			break
+		}
+		var extra frame
+		if json.Unmarshal(raw, &extra) != nil || extra.Type == "conversation.activity" {
+			continue
+		}
+		if extra.Type == "turn.steer_recalled" {
+			t.Fatalf("a failed recall drew turn.steer_recalled after the error: %+v", extra)
+		}
+	}
+}
+
 // A worker that refuses the forward stores nothing and does not ack.
 func TestRefusedJobSteerStoresNothing(t *testing.T) {
 	calls := 0
@@ -322,9 +387,9 @@ func TestRefusedJobSteerStoresNothing(t *testing.T) {
 	h.UseJobControl(nil, func(string, string, valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
 		calls++
 		return nil, false
-	}, func(string, string, string) bool {
+	}, func(string, string, string) error {
 		t.Fatal("recall ran for a steer the worker refused")
-		return false
+		return nil
 	})
 	ws := dial(t, h)
 	handler, seal, _ := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})

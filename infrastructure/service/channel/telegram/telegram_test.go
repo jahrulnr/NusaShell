@@ -258,7 +258,7 @@ func TestConcurrentSettingsUpdatesKeepBothFields(t *testing.T) {
 	defer secrets.Close()
 	repo := repochannel.New(db)
 	gated := newOverlappingSettings(repo)
-	ch := New(gated, secrets, nil)
+	ch := New(gated, secrets, "", nil)
 	errs := make(chan error, 2)
 	go func() { errs <- ch.UpdateSettings(ctx, json.RawMessage(`{"enabled":false}`)) }()
 	select {
@@ -292,8 +292,7 @@ func TestTelegramGatesAndReplies(t *testing.T) {
 	defer db.Close()
 	secrets, _ := reposecret.New(":memory:")
 	defer secrets.Close()
-	ch := New(repochannel.New(db), secrets, nil)
-	ch.base = srv.URL
+	ch := New(repochannel.New(db), secrets, srv.URL, nil)
 	in := &inbox{}
 	if err := ch.Start(ctx, in); err != nil {
 		t.Fatal(err)
@@ -399,8 +398,7 @@ func TestGroupTitlePushesBeforeTheGates(t *testing.T) {
 	defer db.Close()
 	secrets, _ := reposecret.New(":memory:")
 	defer secrets.Close()
-	ch := New(repochannel.New(db), secrets, nil)
-	ch.base = srv.URL
+	ch := New(repochannel.New(db), secrets, srv.URL, nil)
 	in := &inbox{}
 	if err := ch.Start(ctx, in); err != nil {
 		t.Fatal(err)
@@ -505,8 +503,7 @@ func TestMentionPolicyAlbumsCarryTheAddressedDecision(t *testing.T) {
 	defer db.Close()
 	secrets, _ := reposecret.New(":memory:")
 	defer secrets.Close()
-	ch := New(repochannel.New(db), secrets, nil)
-	ch.base = srv.URL
+	ch := New(repochannel.New(db), secrets, srv.URL, nil)
 	in := &inbox{}
 	if err := ch.Start(ctx, in); err != nil {
 		t.Fatal(err)

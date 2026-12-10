@@ -81,10 +81,13 @@ func (app *ProviderApp) RefreshModels(ctx context.Context) []AutoImportResult {
 			continue // corrupt record — nothing safe to merge into
 		}
 		r := AutoImportResult{Provider: snap.Provider.ID()}
-		if added, err := app.importModels(ctx, snap.Provider.ID()); err != nil {
+		if added, changed, err := app.importModels(ctx, snap.Provider.ID()); err != nil {
 			r.Error = err.Error()
 		} else {
 			r.Added = added
+			if changed {
+				app.changed(snap.Provider.ID())
+			}
 		}
 		results = append(results, r)
 	}
@@ -101,12 +104,15 @@ func (app *ProviderApp) ImportModels(ctx context.Context, id string) (UpsertOutc
 	if app.catalog == nil {
 		return UpsertOutcome{}, apperror.NewInternalError("model import unavailable", nil)
 	}
-	added, err := app.importModels(ctx, id)
+	added, changed, err := app.importModels(ctx, id)
 	if err != nil {
 		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
 			return UpsertOutcome{}, err
 		}
 		return UpsertOutcome{CatalogError: err.Error()}, nil
+	}
+	if changed {
+		app.changed(id)
 	}
 	return UpsertOutcome{Added: added}, nil
 }
@@ -118,38 +124,40 @@ func (app *ProviderApp) ImportModels(ctx context.Context, id string) (UpsertOutc
 // holds it so a concurrent Upsert can't clobber the merged set. The merged
 // record goes through Save, which writes apiKey verbatim — safe only
 // because Inspect's snapshot carries the raw ref, never resolved material.
-func (app *ProviderApp) importModels(ctx context.Context, id string) ([]string, error) {
+// changed is true only when that merge committed a save; every error or
+// skipped merge answers false.
+func (app *ProviderApp) importModels(ctx context.Context, id string) (added []string, changed bool, err error) {
 	// The ref is the stored credential identity. Load resolves it, so a
 	// later compare of Provider.ApiKey alone cannot see that the record
 	// still names the same "secret:" slot.
 	before, err := app.providers.Inspect(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	loaded, err := app.providers.Load(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	listCtx, cancel := context.WithTimeout(ctx, catalogListTimeout)
 	catalog, err := app.catalog.ListModels(listCtx, loaded)
 	cancel()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	snap, err := app.providers.Inspect(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if snap.Provider == nil {
-		return nil, nil // became unreadable between list and merge — skip
+		return nil, false, nil // became unreadable between list and merge — skip
 	}
 	// Resolved material catches a rotation that keeps the same secret
 	// ref: the vault value changed, the stored "secret:" string did not.
 	now, err := app.providers.Load(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// The catalog was fetched against the record as it was — an Upsert
 	// that replaced the endpoint, the style, or the credential since is
@@ -157,19 +165,18 @@ func (app *ProviderApp) importModels(ctx context.Context, id string) ([]string, 
 	// provider they cannot serve.
 	if snap.Provider.Endpoint() != loaded.Endpoint() || snap.Provider.Style() != loaded.Style() ||
 		snap.ApiKeyRef != before.ApiKeyRef || now.ApiKey() != loaded.ApiKey() {
-		return nil, nil
+		return nil, false, nil
 	}
 	models := snap.Provider.Models()
 	index := make(map[string]int, len(models))
 	for i, m := range models {
 		index[m.ID()] = i
 	}
-	var added []string
-	changed := false
+	merged := false
 	for _, cm := range catalog {
 		if i, ok := index[cm.ID]; ok {
 			if applyCatalogModel(&models[i], cm, snap.Provider.Style()) {
-				changed = true
+				merged = true
 			}
 			continue
 		}
@@ -181,10 +188,10 @@ func (app *ProviderApp) importModels(ctx context.Context, id string) ([]string, 
 		models = append(models, m)
 		added = append(added, cm.ID)
 		index[cm.ID] = len(models) - 1
-		changed = true
+		merged = true
 	}
-	if !changed {
-		return nil, nil
+	if !merged {
+		return nil, false, nil
 	}
 	snap.Provider.SetModels(models)
 	// Inspect hydrates with an empty apiKey — the record's credential field
@@ -193,9 +200,9 @@ func (app *ProviderApp) importModels(ctx context.Context, id string) ([]string, 
 	// Load's resolved material, which Save would persist as plaintext.
 	snap.Provider.SetApiKey(snap.ApiKeyRef)
 	if err := app.providers.Save(ctx, snap.Provider); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return added, nil
+	return added, true, nil
 }
 
 // applyCatalogModel backfills provider-declared metadata onto a stored

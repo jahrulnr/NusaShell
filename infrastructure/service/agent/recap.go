@@ -154,6 +154,11 @@ func renderRecap(msgs []entity.Message, inputID string, file dservice.ThreadTran
 		}
 		for _, c := range calls {
 			line := c.Name()
+			// The title an agent gave the call rides beside its machine name,
+			// so a reader can tell "read" from "read" without the input.
+			if title := c.Title(); title != "" && title != c.Name() {
+				line += " (" + title + ")"
+			}
 			if input := c.Input(); input != "" && input != "{}" {
 				line += " " + input
 			}

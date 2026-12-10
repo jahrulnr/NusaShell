@@ -19,6 +19,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 )
@@ -66,7 +67,12 @@ func steerBox(h *Hub) *appjob.SteeringInput {
 		func(_ string, _ string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
 			return box.Submit(in), true
 		},
-		func(_ string, _ string, inputID string) bool { return box.RecallID(inputID) })
+		func(_ string, _ string, inputID string) error {
+			if box.RecallID(inputID) {
+				return nil
+			}
+			return apperror.New(409, "steering input already consumed", nil)
+		})
 	return box
 }
 
@@ -77,7 +83,7 @@ func appSteer(h *Hub, app *appconversation.ConversationApp) {
 		func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
 			return app.AcceptSteer(context.Background(), convID, turnID, in)
 		},
-		func(convID, turnID, inputID string) bool { return app.RecallInput(convID, turnID, inputID) })
+		func(convID, turnID, inputID string) error { return app.RecallInput(convID, turnID, inputID) })
 }
 
 // gatedTool blocks in Execute until released — the deterministic window

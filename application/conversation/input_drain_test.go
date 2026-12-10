@@ -261,3 +261,56 @@ func TestHeldHeadBlocksDrainUntilResume(t *testing.T) {
 		})
 	}
 }
+
+// An acceptance that has to wait offers the drain itself (#71). The room
+// here is idle with older records already waiting and no worker left to
+// announce another idle moment — exactly the state a stall leaves — so the
+// third input's own offer is the only thing that can deliver the queue.
+func TestAnAcceptanceThatWaitsOffersTheDrain(t *testing.T) {
+	app, _, _ := durableFixtureAt(t, t.TempDir(), okHandler)
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "c_offer", "gw1", "m1", "seed", nil, webSend(), nil); err != nil {
+		t.Fatal(err)
+	}
+	// The seed turn must be over and its idle moment gone: a record accepted
+	// after that moment is what a stall is made of.
+	waitForWithin(t, 10*time.Second, "the seed turn and its idle moment finishing", func() bool {
+		app.mu.Lock()
+		w := app.workers["c_offer"]
+		app.mu.Unlock()
+		return !app.running("c_offer") && app.QueueDepth("c_offer") == 0 && (w == nil || w.Idle())
+	})
+	first := acceptRecord(t, app, "c_offer", "first waiting", time.Now())
+	second := acceptRecord(t, app, "c_offer", "second waiting", time.Now())
+
+	res, err := app.Send(ctx, "c_offer", "gw1", "m1", "third", nil, webSend(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Queued {
+		t.Fatalf("the third input ran instead of waiting behind two records: %+v", res)
+	}
+	for _, id := range []string{first, second, res.InputID} {
+		waitForWithin(t, 15*time.Second, "acceptance "+id+" persisting", func() bool {
+			return recordStatus(t, app, id) == enum.InputStatusPersisted
+		})
+	}
+	conv, err := app.deps.Convs.Load(ctx, "c_offer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos := map[string]int{}
+	for i, m := range conv.Messages() {
+		if id := m.InputID(); id != "" {
+			pos[id] = i
+		}
+	}
+	for _, id := range []string{first, second, res.InputID} {
+		if _, ok := pos[id]; !ok {
+			t.Fatalf("a waiting input produced no line: %v", pos)
+		}
+	}
+	if !(pos[first] < pos[second] && pos[second] < pos[res.InputID]) {
+		t.Fatalf("line order = %v, want the acceptances in FIFO order", pos)
+	}
+}

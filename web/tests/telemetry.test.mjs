@@ -85,6 +85,9 @@ test('speed needs output and a post-TTFT run', () => {
   assert.equal(speed({ output: 0, durationMs: 2000, ttftMs: 1000 }), null);
   assert.equal(speed({ output: 10, durationMs: 500, ttftMs: 500 }), null);
   assert.equal(speed(null), null);
+  assert.equal(speed({ runtime: 'agent', output: 60, outputSpanMs: 2000, durationMs: 60000, ttftMs: 3000 }), 30);
+  assert.equal(speed({ runtime: 'agent', output: 60, outputSpanMs: 0, durationMs: 60000 }), null);
+  assert.equal(speed({ runtime: 'agent', output: 0, outputSpanMs: 2000 }), null);
 });
 
 test('series colours stick to the entity when a filter drops a series', () => {

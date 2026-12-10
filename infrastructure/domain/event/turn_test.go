@@ -41,3 +41,26 @@ func TestTurnEventKinds(t *testing.T) {
 		t.Fatalf("error event malformed: %+v", ee)
 	}
 }
+
+// An agent finished event keeps the harness finished contract and adds the
+// measurement the agent turn made; ordinary finished events stay without it.
+func TestAgentFinishedEventCarriesTelemetry(t *testing.T) {
+	u, err := valueobject.NewUsage(1, 2, 3, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	telemetry := valueobject.AgentTurnTelemetry{TTFTMS: 80, OutputEstimate: 12, OutputSpanMS: 900}
+	ev := NewAgentFinishedEvent(enum.FinishReasonStop, u, telemetry)
+	if ev.Kind() != enum.TurnEventFinished || ev.FinishReason() != enum.FinishReasonStop {
+		t.Fatalf("finished event malformed: %+v", ev)
+	}
+	if ev.Usage().Total() != 10 {
+		t.Fatalf("usage total = %d, want 10", ev.Usage().Total())
+	}
+	if ev.AgentTelemetry() != telemetry {
+		t.Fatalf("telemetry = %+v, want %+v", ev.AgentTelemetry(), telemetry)
+	}
+	if NewFinishedEvent(enum.FinishReasonStop, u).AgentTelemetry() != (valueobject.AgentTurnTelemetry{}) {
+		t.Fatal("a harness finished event must carry no agent telemetry")
+	}
+}

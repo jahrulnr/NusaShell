@@ -104,3 +104,74 @@ func TestAgentTurnRecordsFailedRow(t *testing.T) {
 		t.Fatalf("attribution: %+v", rec)
 	}
 }
+
+// Without provider output accounting, the turn's measured visible-text
+// estimate fills the row and is marked as an estimate.
+func TestAgentTurnTelemetryEstimateFillsMissingOutput(t *testing.T) {
+	telemetry := valueobject.AgentTurnTelemetry{TTFTMS: 80, OutputEstimate: 12, OutputSpanMS: 900}
+	stub := &promptStub{}
+	stub.fn = func(p dservice.AgentPrompt, _ int, on event.TurnEventHandler) error {
+		p.Conversation.SetAgentSession("sess-1")
+		on(event.NewAgentFinishedEvent(enum.FinishReasonStop, valueobject.Usage{}, telemetry))
+		m, err := entity.NewMessage(enum.RoleAssistant, "agent reply")
+		if err != nil {
+			return err
+		}
+		m.SetFinishReason(enum.FinishReasonStop)
+		p.Conversation.Append(m)
+		return nil
+	}
+	d := honestDeps(t, stub)
+	calls := &telemetryFake{}
+	d.Calls = calls
+	conv, input := agentRoom(t, d, "room-telemetry-estimate", "hello")
+	if err := d.runAgentTurn(t.Context(), conv.ID(), conv, nil, input, nil, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls.recs) != 1 {
+		t.Fatalf("recorded rows = %d, want 1", len(calls.recs))
+	}
+	rec := calls.recs[0]
+	if rec.Output != 12 || !rec.OutputEstimated {
+		t.Fatalf("estimated output = %d marked %v, want 12 marked true", rec.Output, rec.OutputEstimated)
+	}
+	if rec.TTFTMS != 80 || rec.OutputSpanMS != 900 {
+		t.Fatalf("measured latencies = ttft %d span %d, want 80/900", rec.TTFTMS, rec.OutputSpanMS)
+	}
+}
+
+// Exact provider output accounting wins over the visible-text estimate; the
+// measured latencies still land on the same row.
+func TestAgentTurnTelemetryExactUsageWinsOverEstimate(t *testing.T) {
+	usage := mustUsage(t, 10, 0, 0, 42)
+	telemetry := valueobject.AgentTurnTelemetry{TTFTMS: 75, OutputEstimate: 12, OutputSpanMS: 800}
+	stub := &promptStub{}
+	stub.fn = func(p dservice.AgentPrompt, _ int, on event.TurnEventHandler) error {
+		p.Conversation.SetAgentSession("sess-1")
+		on(event.NewAgentFinishedEvent(enum.FinishReasonStop, usage, telemetry))
+		m, err := entity.NewMessage(enum.RoleAssistant, "agent reply")
+		if err != nil {
+			return err
+		}
+		m.SetFinishReason(enum.FinishReasonStop)
+		p.Conversation.Append(m)
+		return nil
+	}
+	d := honestDeps(t, stub)
+	calls := &telemetryFake{}
+	d.Calls = calls
+	conv, input := agentRoom(t, d, "room-telemetry-exact", "hello")
+	if err := d.runAgentTurn(t.Context(), conv.ID(), conv, nil, input, nil, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls.recs) != 1 {
+		t.Fatalf("recorded rows = %d, want 1", len(calls.recs))
+	}
+	rec := calls.recs[0]
+	if rec.Output != 42 || rec.OutputEstimated {
+		t.Fatalf("exact output = %d marked %v, want 42 marked false", rec.Output, rec.OutputEstimated)
+	}
+	if rec.TTFTMS != 75 || rec.OutputSpanMS != 800 {
+		t.Fatalf("measured latencies = ttft %d span %d, want 75/800", rec.TTFTMS, rec.OutputSpanMS)
+	}
+}

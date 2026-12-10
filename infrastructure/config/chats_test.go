@@ -1,10 +1,13 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // A chat workspace nobody set is the default under the owner's home.
@@ -83,5 +86,81 @@ func TestChatsWorkspaceValidation(t *testing.T) {
 	}
 	if c.Chats.Workspace != "/srv/chats" {
 		t.Fatalf("trimmed chats.workspace = %q", c.Chats.Workspace)
+	}
+}
+
+// The fake-server settings are process settings: empty means the real
+// services, a set value must be well-formed, and the pair is validated
+// together — a root key without an endpoint, or an endpoint without a
+// root key, redirects nothing and fails loudly instead.
+func TestChatsFakeServerSettings(t *testing.T) {
+	rootKey := strings.Repeat("ab", 32)
+	valid := []struct {
+		name string
+		raw  string
+		want ChatsConfig
+	}{
+		{"empty sections", `{"chats":{}}`, ChatsConfig{Workspace: "~/nusashell/chats"}},
+		{"telegram api base", `{"chats":{"telegram":{"api_base":" http://127.0.0.1:11120/ "}}}`,
+			ChatsConfig{Workspace: "~/nusashell/chats", Telegram: ChatsTelegramConfig{APIBase: "http://127.0.0.1:11120"}}},
+		{"https api base", `{"chats":{"telegram":{"api_base":"https://bot.example.com"}}}`,
+			ChatsConfig{Workspace: "~/nusashell/chats", Telegram: ChatsTelegramConfig{APIBase: "https://bot.example.com"}}},
+		{"whatsapp endpoint and root key", `{"chats":{"whatsapp":{"endpoint":" 127.0.0.1:11120 ","root_key":" ` + rootKey + ` "}}}`,
+			ChatsConfig{Workspace: "~/nusashell/chats", WhatsApp: ChatsWhatsAppConfig{Endpoint: "127.0.0.1:11120", RootKey: rootKey}}},
+	}
+	for _, tc := range valid {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Validate([]byte(tc.raw))
+			if err != nil {
+				t.Fatalf("%s refused: %v", tc.raw, err)
+			}
+			if c.Chats != tc.want {
+				t.Fatalf("%s = %+v, want %+v", tc.raw, c.Chats, tc.want)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"api base without a scheme", `{"chats":{"telegram":{"api_base":"127.0.0.1:11120"}}}`, "chats.telegram.api_base must be"},
+		{"api base with a non-http scheme", `{"chats":{"telegram":{"api_base":"ftp://127.0.0.1:11120"}}}`, "chats.telegram.api_base must be"},
+		{"api base without a host", `{"chats":{"telegram":{"api_base":"http:///bot"}}}`, "chats.telegram.api_base must be"},
+		{"api base with a query", `{"chats":{"telegram":{"api_base":"http://127.0.0.1:11120/?x=1"}}}`, "chats.telegram.api_base must be"},
+		{"api base with a fragment", `{"chats":{"telegram":{"api_base":"http://127.0.0.1:11120/#frag"}}}`, "chats.telegram.api_base must be"},
+		{"endpoint without a port", `{"chats":{"whatsapp":{"endpoint":"127.0.0.1","root_key":"` + rootKey + `"}}}`, "chats.whatsapp.endpoint must be"},
+		{"endpoint with an empty port", `{"chats":{"whatsapp":{"endpoint":"127.0.0.1:","root_key":"` + rootKey + `"}}}`, "chats.whatsapp.endpoint must be"},
+		{"endpoint without a root key", `{"chats":{"whatsapp":{"endpoint":"127.0.0.1:11120"}}}`, "chats.whatsapp.root_key must be"},
+		{"root key without an endpoint", `{"chats":{"whatsapp":{"root_key":"` + rootKey + `"}}}`, "chats.whatsapp.root_key requires"},
+		{"short root key", `{"chats":{"whatsapp":{"endpoint":"127.0.0.1:11120","root_key":"abcd"}}}`, "chats.whatsapp.root_key must be"},
+		{"non-hex root key", `{"chats":{"whatsapp":{"endpoint":"127.0.0.1:11120","root_key":"` + strings.Repeat("zz", 32) + `"}}}`, "chats.whatsapp.root_key must be"},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Validate([]byte(tc.raw))
+			if err == nil {
+				t.Fatalf("%s was accepted", tc.raw)
+			}
+			if caused := apperror.As(err).Caused(); !strings.Contains(caused, tc.want) {
+				t.Fatalf("%s: caused by = %q, want it to name %q", tc.raw, caused, tc.want)
+			}
+		})
+	}
+}
+
+// RootKeyBytes decodes the 64 hex characters into the 32-byte key the
+// wiring hands the adapter.
+func TestChatsWhatsAppRootKeyBytes(t *testing.T) {
+	key, err := (ChatsWhatsAppConfig{RootKey: strings.Repeat("0a1B", 16)}).RootKeyBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprintf("%x", key); got != strings.Repeat("0a1b", 16) {
+		t.Fatalf("RootKeyBytes = %s", got)
+	}
+	if _, err := (ChatsWhatsAppConfig{}).RootKeyBytes(); err == nil {
+		t.Fatal("an empty root key decoded")
 	}
 }

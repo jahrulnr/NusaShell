@@ -121,3 +121,93 @@ func TestImportRoundTripDigestIdempotencyAndConflict(t *testing.T) {
 		t.Fatalf("different re-import error = %v, want import conflict", err)
 	}
 }
+
+// A project's instructions survive the round trip as written — multiline
+// text included — an edit replaces them, and an empty edit clears them. The
+// import digest covers the column too: the same id with different
+// instructions is a conflict, never a silent overwrite.
+func TestProjectInstructionsRoundTripAndImportDigest(t *testing.T) {
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo := New(db)
+	const text = "  Run go test ./... before you report.\n\nThen paste the tail.  "
+	p, err := aggregate.NewProject("p_instr", "Instr", []string{"/var/tmp/instr"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetInstructions(text); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Get(t.Context(), p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Instructions() != text {
+		t.Fatalf("stored instructions = %q, want them as written", got.Instructions())
+	}
+	readAt := got.UpdatedAt()
+	if err := got.SetInstructions("second version"); err != nil {
+		t.Fatal(err)
+	}
+	got.Touch(readAt.Add(time.Minute))
+	if err := repo.Update(t.Context(), got, readAt); err != nil {
+		t.Fatal(err)
+	}
+	got, err = repo.Get(t.Context(), p.ID())
+	if err != nil || got.Instructions() != "second version" {
+		t.Fatalf("after edit instructions = %q, %v", got.Instructions(), err)
+	}
+	readAt = got.UpdatedAt()
+	if err := got.SetInstructions(""); err != nil {
+		t.Fatal(err)
+	}
+	got.Touch(readAt.Add(time.Minute))
+	if err := repo.Update(t.Context(), got, readAt); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := repo.List(t.Context())
+	if err != nil || len(listed) != 1 || listed[0].Instructions() != "" {
+		t.Fatalf("after clearing instructions = %+v, %v", listed, err)
+	}
+
+	// The digest is the import verification: same id, one instruction
+	// byte different, is a conflict.
+	created := time.UnixMilli(1712345678901).UTC()
+	imported, err := aggregate.NewProject("p_imp_instr", "Imported", []string{"/var/tmp/imported"}, created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := imported.SetInstructions("first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Import(t.Context(), imported, created, created); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := repo.ImportDigest(t.Context(), imported.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Import(t.Context(), imported, created, created); err != nil {
+		t.Fatalf("identical re-import must be a no-op: %v", err)
+	}
+	differs, err := aggregate.NewProject(imported.ID(), "Imported", []string{"/var/tmp/imported"}, created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := differs.SetInstructions("second"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Import(t.Context(), differs, created, created); !errors.Is(err, ErrProjectImportConflict) {
+		t.Fatalf("re-import of different instructions = %v, want import conflict", err)
+	}
+	again, err := repo.ImportDigest(t.Context(), imported.ID())
+	if err != nil || again != digest {
+		t.Fatalf("a refused import changed the stored digest: %q vs %q (%v)", again, digest, err)
+	}
+}

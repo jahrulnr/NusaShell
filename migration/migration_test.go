@@ -525,3 +525,102 @@ func TestMigration0039AddsOff(t *testing.T) {
 		t.Fatalf("user_version = %d, want %d", version, want)
 	}
 }
+
+// 0040 adds project instructions (#58): a database migrated from 0039 keeps
+// its project rows — every other column unchanged — and gains an empty
+// instructions column.
+func TestMigration0040AddsProjectInstructions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 39))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,name,folders,pinned,created_at,updated_at)
+		VALUES('p_old','Old','["/work/old"]',1,100,200)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var name, folders, instructions string
+	var pinned int
+	var created, updated int64
+	if err := db2.QueryRowContext(ctx, `SELECT name, folders, instructions, pinned, created_at, updated_at FROM projects WHERE id='p_old'`).
+		Scan(&name, &folders, &instructions, &pinned, &created, &updated); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Old" || folders != `["/work/old"]` || pinned != 1 || created != 100 || updated != 200 {
+		t.Fatalf("migrated project name=%q folders=%q pinned=%d created=%d updated=%d", name, folders, pinned, created, updated)
+	}
+	if instructions != "" {
+		t.Fatalf("migrated project instructions = %q, want empty", instructions)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// Migration 0041 applies on a database at 0040: model_calls gains the output
+// estimate marker and measured output span, appended after the 0034 columns,
+// and rows written before it read zero for both.
+func TestMigration0041AddsModelCallEstimates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,purpose,output) VALUES(1,'agent','claude','turn',5)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, fsUpTo(t, 41))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	want := []string{
+		"id", "at_ms", "conversation_id", "runtime", "runtime_id", "model", "purpose",
+		"stream", "failed", "status_code", "error_kind", "error", "finish_reason",
+		"input", "cache_read", "cache_write", "output", "cost_usd", "duration_ms",
+		"ttft_ms", "request_bytes", "messages", "tools", "tool_schema_bytes",
+		"output_estimated", "output_span_ms",
+	}
+	cols := columnNames(t, fsUpTo(t, 41), path, "model_calls")
+	if len(cols) != len(want) {
+		t.Fatalf("model_calls columns = %v, want %v", cols, want)
+	}
+	for i, w := range want {
+		if cols[i] != w {
+			t.Fatalf("column %d = %q, want %q (all: %v)", i, cols[i], w, cols)
+		}
+	}
+	var outputEstimated, outputSpanMS int
+	if err := db2.QueryRowContext(ctx, `SELECT output_estimated, output_span_ms FROM model_calls WHERE runtime_id='claude'`).Scan(&outputEstimated, &outputSpanMS); err != nil {
+		t.Fatal(err)
+	}
+	if outputEstimated != 0 || outputSpanMS != 0 {
+		t.Fatalf("pre-existing row estimate columns = %d/%d, want 0/0", outputEstimated, outputSpanMS)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 41 {
+		t.Fatalf("user_version = %d, want 41", version)
+	}
+}

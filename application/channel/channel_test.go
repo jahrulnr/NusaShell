@@ -35,8 +35,12 @@ import (
 
 // fakeChannel records what it was asked to send.
 type fakeChannel struct {
-	mu   sync.Mutex
-	sent []string // "chatID: text"
+	mu        sync.Mutex
+	sent      []string // "chatID: text"
+	sendCalls int
+	// sendErrs is consumed one per Send — a nil entry delivers; once empty,
+	// every send succeeds.
+	sendErrs []error
 }
 
 func (f *fakeChannel) Name() string                                         { return "telegram" }
@@ -49,6 +53,14 @@ func (f *fakeChannel) Send(_ context.Context, chat valueobject.ChatRef, text str
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, chat.ChatID()+": "+text)
+	f.sendCalls++
+	if len(f.sendErrs) > 0 {
+		err := f.sendErrs[0]
+		f.sendErrs = f.sendErrs[1:]
+		if err != nil {
+			return nil, err
+		}
+	}
 	return []string{fmt.Sprintf("m%d", len(f.sent))}, nil
 }
 func (f *fakeChannel) SendFile(_ context.Context, chat valueobject.ChatRef, file dservice.ChannelFile) error {
@@ -85,6 +97,14 @@ type fakeRooms struct {
 	commands []dservice.AgentCommand
 	// deliveries are "msgID receipt file,file" notes, in order.
 	deliveries []string
+	// failures are the refused-reply notes RecordDeliveryFailure kept.
+	failures []recordedFailure
+}
+
+// recordedFailure is one RecordDeliveryFailure call, with its target.
+type recordedFailure struct {
+	convID, msgID string
+	failure       valueobject.DeliveryFailure
 }
 
 func (r *fakeRooms) RecordDelivery(_ context.Context, _, msgID string, files []valueobject.Attachment, receipt valueobject.Receipt) error {
@@ -95,6 +115,13 @@ func (r *fakeRooms) RecordDelivery(_ context.Context, _, msgID string, files []v
 		names = append(names, f.Name())
 	}
 	r.deliveries = append(r.deliveries, strings.TrimSpace(msgID+" "+string(receipt)+" "+strings.Join(names, ",")))
+	return nil
+}
+
+func (r *fakeRooms) RecordDeliveryFailure(_ context.Context, convID, msgID string, failure valueobject.DeliveryFailure) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failures = append(r.failures, recordedFailure{convID: convID, msgID: msgID, failure: failure})
 	return nil
 }
 
@@ -1871,5 +1898,59 @@ func TestChatIntakeResidentRoomRule(t *testing.T) {
 	app.process(ctx, ownerMsg("42", "3", "still there"))
 	if len(runner.steers) != 1 || len(runner.calls) != 2 {
 		t.Fatalf("unreadable intake: steers = %q runs = %+v", runner.steers, runner.calls)
+	}
+}
+
+// transientSendErr is a channel refusal a retry may fix.
+type transientSendErr struct{ msg string }
+
+func (e transientSendErr) Error() string  { return e.msg }
+func (e transientSendErr) Transient() bool { return true }
+
+// A chat that refuses the reply leaves the loss on the reply itself: one
+// failure naming the channel, the chat, and the channel's reason — and a
+// plain error is never retried, because the message may already be gone.
+func TestRefusedReplyIsRecordedOnTheMessage(t *testing.T) {
+	app, ch, runner, rooms, _ := setup(t)
+	ch.sendErrs = []error{errors.New("connection reset by peer")}
+	app.process(context.Background(), msg("42", "1", "hello"))
+	if ch.sendCalls != 1 {
+		t.Fatalf("send calls = %d, want 1 — a plain error is not retried", ch.sendCalls)
+	}
+	convID := runner.calls[0].convID
+	rooms.mu.Lock()
+	failures := slices.Clone(rooms.failures)
+	reply := rooms.history[convID][1]
+	rooms.mu.Unlock()
+	if len(failures) != 1 {
+		t.Fatalf("failures = %+v, want exactly one", failures)
+	}
+	f := failures[0]
+	if f.convID != convID || f.msgID != reply.ID() {
+		t.Fatalf("failure target = %s/%s, want the reply %s/%s", f.convID, f.msgID, convID, reply.ID())
+	}
+	if f.failure.Channel != "telegram" || f.failure.Chat != "42" || f.failure.Reason != "connection reset by peer" {
+		t.Fatalf("failure = %+v", f.failure)
+	}
+}
+
+// A refusal the channel did not act on — a rate limit, an overload — is
+// retried once; the repeat cannot duplicate, so the delivered retry leaves
+// no failure on the reply.
+func TestTransientRefusalIsRetriedOnce(t *testing.T) {
+	app, ch, _, rooms, _ := setup(t)
+	ch.sendErrs = []error{transientSendErr{"429: too many requests"}}
+	app.process(context.Background(), msg("42", "1", "hello"))
+	if ch.sendCalls != 2 {
+		t.Fatalf("send calls = %d, want 2 — one retry after a transient refusal", ch.sendCalls)
+	}
+	if got := ch.take(); len(got) != 2 || got[0] != "42: reply to hello" || got[1] != "42: reply to hello" {
+		t.Fatalf("sent = %q", got)
+	}
+	rooms.mu.Lock()
+	n := len(rooms.failures)
+	rooms.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("failures = %+v, want none — the retry delivered", rooms.failures)
 	}
 }

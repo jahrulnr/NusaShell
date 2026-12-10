@@ -101,6 +101,7 @@ func (a *App) Check(ctx context.Context, q valueobject.GuardQuery) valueobject.G
 		decision.Verdict = enum.GuardDeny
 		decision.Reason = "no guard model is assigned"
 		decision.Failed = true
+		decision.Misconfigured = true
 	case a.decide == nil || a.providers == nil:
 		decision.Verdict = enum.GuardDeny
 		decision.Reason = "guard call failed"

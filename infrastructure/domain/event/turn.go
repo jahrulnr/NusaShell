@@ -10,13 +10,15 @@ import (
 )
 
 // TurnEvent is a domain event emitted while Send streams a response.
-// Exactly one payload field is populated per Kind.
+// Each kind carries its own payload; a finished event carries the finish
+// reason, its usage, and (for an agent turn) the turn's measured telemetry.
 type TurnEvent struct {
 	kind              enum.TurnEventKind
 	delta             string
 	toolCall          entity.ToolCall
 	finishReason      enum.FinishReason
 	usage             valueobject.Usage
+	telemetry         valueobject.AgentTurnTelemetry
 	err               error
 	status            enum.TurnStatus
 	wait              time.Duration
@@ -139,6 +141,14 @@ func NewFinishedEvent(reason enum.FinishReason, usage valueobject.Usage) TurnEve
 	return TurnEvent{kind: enum.TurnEventFinished, finishReason: reason, usage: usage}
 }
 
+// NewAgentFinishedEvent is NewFinishedEvent for an ACP agent turn: it also
+// carries what the session's update stream measured — the wait for the agent's
+// first activity and the span its visible answer text arrived over. Harness
+// streams keep NewFinishedEvent; their numbers are the provider's own.
+func NewAgentFinishedEvent(reason enum.FinishReason, usage valueobject.Usage, t valueobject.AgentTurnTelemetry) TurnEvent {
+	return TurnEvent{kind: enum.TurnEventFinished, finishReason: reason, usage: usage, telemetry: t}
+}
+
 func NewErrorEvent(err error) TurnEvent {
 	return TurnEvent{kind: enum.TurnEventError, err: err}
 }
@@ -238,12 +248,15 @@ func (e TurnEvent) ToolCall() entity.ToolCall           { return e.toolCall }
 func (e TurnEvent) ToolFailed() bool                    { return e.toolFailed }
 func (e TurnEvent) FinishReason() enum.FinishReason     { return e.finishReason }
 func (e TurnEvent) Usage() valueobject.Usage            { return e.usage }
-func (e TurnEvent) Err() error                          { return e.err }
-func (e TurnEvent) Status() enum.TurnStatus             { return e.status }
-func (e TurnEvent) Wait() time.Duration                 { return e.wait }
-func (e TurnEvent) Clock() string                       { return e.clock }
-func (e TurnEvent) PromptedAt() int64                   { return e.promptedAt }
-func (e TurnEvent) LastUpdateAt() int64                 { return e.lastUpdateAt }
+func (e TurnEvent) AgentTelemetry() valueobject.AgentTurnTelemetry {
+	return e.telemetry
+}
+func (e TurnEvent) Err() error              { return e.err }
+func (e TurnEvent) Status() enum.TurnStatus { return e.status }
+func (e TurnEvent) Wait() time.Duration     { return e.wait }
+func (e TurnEvent) Clock() string           { return e.clock }
+func (e TurnEvent) PromptedAt() int64       { return e.promptedAt }
+func (e TurnEvent) LastUpdateAt() int64     { return e.lastUpdateAt }
 func (e TurnEvent) Approval() valueobject.ApprovalRequest {
 	return e.approval
 }

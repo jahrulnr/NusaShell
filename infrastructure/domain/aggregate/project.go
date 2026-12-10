@@ -2,6 +2,7 @@ package aggregate
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,18 +15,22 @@ import (
 // project: someone saved it in between.
 var ErrProjectChanged = errors.New("project was changed elsewhere")
 
+// ProjectInstructionsMax caps a project's instructions, in bytes.
+const ProjectInstructionsMax = 16 * 1024
+
 // Project groups conversations that work on the same folders. Its first
 // folder is the primary one — the working directory of every room in the
 // project; the others are extra folders those rooms may also reach. A
 // conversation belongs to at most one project, and removing a project
 // removes no conversation.
 type Project struct {
-	id        string
-	name      string
-	folders   []string
-	pinned    bool
-	createdAt time.Time
-	updatedAt time.Time
+	id           string
+	name         string
+	folders      []string
+	instructions string
+	pinned       bool
+	createdAt    time.Time
+	updatedAt    time.Time
 }
 
 // NewProject builds a project from already-resolved absolute folders. An
@@ -77,6 +82,20 @@ func (p *Project) Rename(name string) {
 // SetPinned keeps the project at the top of the list.
 func (p *Project) SetPinned(pinned bool) { p.pinned = pinned }
 
+// SetInstructions sets the owner's standing instructions for the project's
+// threads. Text is kept as written; text that is only whitespace is stored
+// empty. Over ProjectInstructionsMax bytes is refused, never truncated.
+func (p *Project) SetInstructions(text string) error {
+	if len(text) > ProjectInstructionsMax {
+		return fmt.Errorf("project instructions exceed %d KiB", ProjectInstructionsMax/1024)
+	}
+	if strings.TrimSpace(text) == "" {
+		text = ""
+	}
+	p.instructions = text
+	return nil
+}
+
 // Touch records a save at now. A save based on a read whose updatedAt is
 // not the stored one is refused with ErrProjectChanged by the repository.
 func (p *Project) Touch(now time.Time) { p.updatedAt = now }
@@ -89,6 +108,7 @@ func (p *Project) Restore(createdAt, updatedAt time.Time) {
 func (p Project) ID() string           { return p.id }
 func (p Project) Name() string         { return p.name }
 func (p Project) Folders() []string    { return slices.Clone(p.folders) }
+func (p Project) Instructions() string { return p.instructions }
 func (p Project) Primary() string      { return p.folders[0] }
 func (p Project) Pinned() bool         { return p.pinned }
 func (p Project) CreatedAt() time.Time { return p.createdAt }

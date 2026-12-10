@@ -10,15 +10,16 @@ import (
 )
 
 type fakeProjectCreator struct {
-	name    string
-	folders []string
-	pinned  bool
-	view    appproject.View
-	err     error
+	name         string
+	folders      []string
+	instructions string
+	pinned       bool
+	view         appproject.View
+	err          error
 }
 
-func (f *fakeProjectCreator) Create(_ context.Context, name string, folders []string, pinned bool) (appproject.View, error) {
-	f.name, f.folders, f.pinned = name, append([]string(nil), folders...), pinned
+func (f *fakeProjectCreator) Create(_ context.Context, name string, folders []string, instructions string, pinned bool) (appproject.View, error) {
+	f.name, f.folders, f.instructions, f.pinned = name, append([]string(nil), folders...), instructions, pinned
 	return f.view, f.err
 }
 

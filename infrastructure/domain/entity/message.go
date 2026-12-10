@@ -48,6 +48,8 @@ type Message struct {
 	// to see, never replayed to a model.
 	sentFiles []valueobject.Attachment
 	receipt   valueobject.Receipt
+	// deliveryFailures are the chats that refused this reply; empty = none.
+	deliveryFailures []valueobject.DeliveryFailure
 	// inputID is the client request that submitted this message, when the
 	// transport issued one — a steer input's id, or the durable acceptance
 	// id an ordinary send carries (ADR-0006). It lets a reloaded history
@@ -548,6 +550,12 @@ func (m Message) SentFiles() []valueobject.Attachment { return m.sentFiles }
 // Receipt is the furthest receipt a chat reported for this reply.
 func (m Message) Receipt() valueobject.Receipt { return m.receipt }
 
+// DeliveryFailures are the chats that refused this reply, in the order they
+// failed. The returned slice cannot mutate the message.
+func (m Message) DeliveryFailures() []valueobject.DeliveryFailure {
+	return slices.Clone(m.deliveryFailures)
+}
+
 // RecordDelivery adds files that went to a chat with this reply (a file
 // already recorded by digest or URI is not repeated) and raises the
 // receipt; a receipt never goes back from read to delivered.
@@ -567,6 +575,18 @@ func (m *Message) RecordDelivery(files []valueobject.Attachment, receipt valueob
 	if receipt.After(m.receipt) {
 		m.receipt = receipt
 	}
+}
+
+// RecordDeliveryFailure notes a chat that refused this reply. A later
+// failure for the same channel and chat replaces the earlier reason.
+func (m *Message) RecordDeliveryFailure(f valueobject.DeliveryFailure) {
+	for i, have := range m.deliveryFailures {
+		if have.Channel == f.Channel && have.Chat == f.Chat {
+			m.deliveryFailures[i] = f
+			return
+		}
+	}
+	m.deliveryFailures = append(m.deliveryFailures, f)
 }
 
 // SetToolOutput records the result of a previously added tool call, matching
@@ -659,7 +679,15 @@ func (m Message) AsModelReplay() Message {
 		if len(out) > delegatedReplayOutput {
 			out = out[:delegatedReplayOutput] + "…"
 		}
-		text := "[agent tool: " + tc.name + "]"
+		// The machine name keeps the call's identity; the title an agent gave
+		// it rides beside it. Neither is the activity description — a model
+		// replaying another runtime's work reads what the call was, not a
+		// display summary of it.
+		label := tc.name
+		if tc.title != "" && tc.title != tc.name {
+			label += " (" + tc.title + ")"
+		}
+		text := "[agent tool: " + label + "]"
 		if tc.input != "" && tc.input != "{}" {
 			text += "\ninput: " + tc.input
 		}

@@ -63,27 +63,31 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 		tc := ev.ToolCall()
 		keys := subagentKeys(tc.OptionalContent())
 		t.live.phase = nil
-		// A later frame for a call already on the row replaces keys.
+		// A later frame for a call already on the row — the subagent keys
+		// re-announcement — replaces the row's name, description, and keys.
 		// It does not open a second row and does not stream the input again.
-		if p := t.live.tools[tc.ID()]; p != nil {
-			t.live.replaceKeys(tc.ID(), keys)
+		if t.live.tools[tc.ID()] != nil {
+			description := tc.Activity()
+			t.live.replaceMeta(tc.ID(), tc.Name(), description, keys)
 			if !h.emitLocked(t, "turn.tool_call", toolCallPayload{
-				CallID: tc.ID(),
-				Name:   tc.Name(),
-				Keys:   keys,
+				CallID:      tc.ID(),
+				Name:        tc.Name(),
+				Description: description,
+				Keys:        keys,
 			}, false) {
 				h.markOverflowedLocked(t)
 			}
 			break
 		}
-		p := &livePart{Kind: "tool", CallID: tc.ID(), Name: tc.Name(), Status: "requested", Keys: keys}
+		p := &livePart{Kind: "tool", CallID: tc.ID(), Name: tc.Name(), Description: tc.Activity(), Status: "requested", Keys: keys}
 		t.live.tools[tc.ID()] = p
 		t.live.push(p)
 		t.live.toolInput(tc.ID(), tc.Input())
 		if !h.emitLocked(t, "turn.tool_call", toolCallPayload{
-			CallID: tc.ID(),
-			Name:   tc.Name(),
-			Keys:   keys,
+			CallID:      tc.ID(),
+			Name:        tc.Name(),
+			Description: p.Description,
+			Keys:        keys,
 		}, false) {
 			// Provider-originated metadata exceeded the frame bound —
 			// terminate this turn only, sanitized.

@@ -28,8 +28,7 @@ func sendTestChannel(t *testing.T) (*Channel, *botAPI) {
 	t.Cleanup(func() { db.Close() })
 	secrets, _ := reposecret.New(":memory:")
 	t.Cleanup(func() { _ = secrets.Close() })
-	ch := New(repochannel.New(db), secrets, nil)
-	ch.base = srv.URL
+	ch := New(repochannel.New(db), secrets, srv.URL, nil)
 	if err := ch.Start(t.Context(), &inbox{}); err != nil {
 		t.Fatal(err)
 	}

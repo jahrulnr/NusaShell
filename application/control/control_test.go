@@ -1137,9 +1137,20 @@ func TestReadOneMessageWhole(t *testing.T) {
 	if got := read(ReadInput{}); strings.HasSuffix(got.Text, "END") || got.Calls != nil || got.By == nil || got.By.Agent != "devin" {
 		t.Fatalf("window row = %+v", got)
 	}
+	// Without the tools flag a call reads by what it did, not by its raw
+	// input; with the flag the exact input is still what crosses.
+	if got := read(ReadInput{}); len(got.Tools) != 1 || got.Tools[0] != "exec: Ran ls" {
+		t.Fatalf("window tools = %q, want the activity line", got.Tools)
+	}
+	if got := read(ReadInput{IncludeToolData: true}); len(got.Tools) != 1 || got.Tools[0] != `exec {"command":"ls"}` {
+		t.Fatalf("window tools with the flag = %q", got.Tools)
+	}
 	seq := 0
 	if got := read(ReadInput{Seq: &seq}); got.Text != long || len(got.Calls) != 1 || got.Calls[0].Output != "OUTPUT" {
 		t.Fatalf("whole row calls = %+v, text %d bytes", got.Calls, len(got.Text))
+	}
+	if got := read(ReadInput{Seq: &seq}); got.Calls[0].Description != "Ran ls" || got.Calls[0].Name != "exec" {
+		t.Fatalf("whole row description = %q (name %q)", got.Calls[0].Description, got.Calls[0].Name)
 	}
 	missing := 5
 	if _, err := app.Read(context.Background(), "c_self", ReadInput{Thread: "c_other", Seq: &missing}); apperror.As(err).StatusCode() != 404 {

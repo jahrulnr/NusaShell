@@ -41,13 +41,18 @@ func (app *ConversationApp) ContextFooterStats(ctx context.Context, convID, prov
 		} else {
 			// Mirror send/runTurn: system prompt and tool catalog are code
 			// applied every request, not restored from the conversation
-			// record.
+			// record — the project's instructions included, through the same
+			// gate the turn uses.
 			if conv.SystemPrompt() == "" {
 				persona, err := deps.RoomPersona(ctx, conv)
 				if err != nil {
 					return stats, err
 				}
-				conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident() || conv.WatchOf() != "", persona))
+				instructions, err := deps.ProjectInstructions(ctx, conv)
+				if err != nil {
+					return stats, err
+				}
+				conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident() || conv.WatchOf() != "", persona, instructions))
 			}
 			driver := deps.Environments[conv.Environment()]
 			if driver == nil {

@@ -149,6 +149,11 @@ export function ToolRow({ room, item, cwd }) {
   const { verb, detail } = subject || toolSummary(item.name, item.input);
   const shell = SHELL_TOOLS.has(item.name);
   const args = parseArgs(item.input);
+  // The server owns the row's label: `description` is what the call does, one
+  // bounded line. The local summary is only the fallback for a segment without
+  // one (an old record or an incomplete frame). A room tool keeps its own
+  // rendering — its subject is a thread, not a tool call.
+  const described = !subject && typeof item.description === 'string' && item.description.trim() !== '';
   // How this call ended, in one value (lib/turn.js): the row's word and mark,
   // its footer, and the group's count all read this, so they cannot disagree.
   const ending = toolEnding(item);
@@ -202,15 +207,17 @@ export function ToolRow({ room, item, cwd }) {
       class="group flex-1 flex items-center gap-2 py-1 text-left text-[13px] text-muted hover:text-fg min-w-0">
       ${ending.mark !== 'none' && html`<span class=${cx('orb', ending.mark)} aria-hidden="true"></span>`}
       <span class="min-w-0 flex items-baseline gap-1 overflow-hidden">
-        <span class=${cx('shrink-0', running && 'shimmer')}>${verb}</span>
-        ${!subject && html`<span class="min-w-0 truncate text-muted">${detail}</span>`}
-        ${subject?.detail && html`<span class="min-w-0 truncate text-muted">${subject.detail}</span>`}
-        ${subject && subject.names.slice(0, ROOM_NAMES_SHOWN).map((n) => html`<span class="min-w-0 flex items-baseline gap-1">
-          ${n.label && html`<span class="shrink-0 whitespace-nowrap text-accent">@${n.label}</span>`}
-          ${n.title && html`<span class="min-w-0 truncate">“${n.title}”</span>`}
-          ${n.short && html`<span class="shrink-0 font-mono text-muted">${n.short}</span>`}
-        </span>`)}
-        ${subject && subject.names.length > ROOM_NAMES_SHOWN && html`<span class="shrink-0 text-faint">+${subject.names.length - ROOM_NAMES_SHOWN} more</span>`}
+        ${described
+          ? html`<span class=${cx('min-w-0 truncate', running && 'shimmer')} title=${item.description}>${item.description}</span>`
+          : html`<span class=${cx('shrink-0', running && 'shimmer')}>${verb}</span>
+            ${!subject && html`<span class="min-w-0 truncate text-muted">${detail}</span>`}
+            ${subject?.detail && html`<span class="min-w-0 truncate text-muted">${subject.detail}</span>`}
+            ${subject && subject.names.slice(0, ROOM_NAMES_SHOWN).map((n) => html`<span class="min-w-0 flex items-baseline gap-1">
+              ${n.label && html`<span class="shrink-0 whitespace-nowrap text-accent">@${n.label}</span>`}
+              ${n.title && html`<span class="min-w-0 truncate">“${n.title}”</span>`}
+              ${n.short && html`<span class="shrink-0 font-mono text-muted">${n.short}</span>`}
+            </span>`)}
+            ${subject && subject.names.length > ROOM_NAMES_SHOWN && html`<span class="shrink-0 text-faint">+${subject.names.length - ROOM_NAMES_SHOWN} more</span>`}`}
       </span>
       <span class="tool-tail ml-auto shrink-0 flex items-center gap-1.5">
         ${ending.word && html`<span class=${cx('text-[12.5px] font-medium', tone)}> ${ending.word}</span>`}

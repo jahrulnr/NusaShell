@@ -387,10 +387,29 @@ function RequestsTab({ onLoaded }) {
   const elapsedScope = (c) => c.runtime === 'agent'
     ? 'ACP agent turn elapsed; includes local tool execution and wait time'
     : 'Harness provider request elapsed';
+  const ttftScope = (c) => c.runtime === 'agent'
+    ? "Prompt write to the agent's first activity — a tool call counts, not only text"
+    : 'Request sent to the first provider stream payload (a unary request records none)';
+  const outputBasis = (c) => {
+    if (c.runtime !== 'agent') return 'Provider-reported';
+    if (c.outputEstimated) return 'Estimated — about four characters per token of the visible answer text, because the agent reported no usage';
+    if (c.output > 0) return 'Provider-reported';
+    // Neither a count nor an estimate: the agent reported no usage and sent no
+    // visible answer text, so the zero is an absence, not a measurement.
+    return 'Not reported — the turn carried no output count and no visible answer text';
+  };
+  const speedBasis = (c) => {
+    if (c.runtime !== 'agent') return 'Provider request elapsed after TTFT';
+    if (!(c.outputSpanMs > 0)) return 'Unmeasured — the answer text arrived in fewer than two updates';
+    return `Visible answer text spanned ${fmtMs(c.outputSpanMs)}; narration between tool runs lengthens it`;
+  };
   const head = ['Time', 'Model', 'Thread', 'Purpose', 'Input', 'Cache read', 'Output', 'Cost', 'TTFT', 'Elapsed', 'Speed', 'Status'];
   const detailRow = (c) => {
     const fields = [
       ['Elapsed scope', elapsedScope(c)],
+      ['TTFT scope', ttftScope(c)],
+      ['Output', outputBasis(c)],
+      ['Speed basis', speedBasis(c)],
       ['Stream', c.stream ? 'yes' : 'no'],
       ['Status code', c.statusCode || '—'],
       ['Error kind', c.errorKind || '—'],
@@ -460,7 +479,9 @@ function RequestsTab({ onLoaded }) {
                   <div>${fmtMs(c.durationMs)}</div>
                   <div class="text-[10px] text-faint">${c.runtime === 'agent' ? 'agent turn' : 'provider request'}</div>
                 </td>
-                <td class="py-2 px-2 whitespace-nowrap">${speed(c) != null ? `${Math.round(speed(c))} tok/s` : '—'}</td>
+                <td class="py-2 px-2 whitespace-nowrap" title=${c.runtime === 'agent'
+                  ? 'Estimated: the visible answer text over the span it arrived in'
+                  : 'Provider-reported output over the request after TTFT'}>${speed(c) != null ? `${c.runtime === 'agent' ? '~' : ''}${Math.round(speed(c))} tok/s` : '—'}</td>
                 <td class="py-2 px-2 whitespace-nowrap">
                   ${c.failed
                     ? html`<span class="inline-flex items-center gap-1 text-[11px] font-medium text-bad border border-bad/30 bg-bad/10 rounded-full px-2 py-0.5">${c.errorKind || 'failed'}</span>`

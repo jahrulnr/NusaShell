@@ -83,6 +83,24 @@ test('the input row says the message was declined, with the reason', () => {
   } finally { render(null, host); }
 });
 
+test('a misconfigured denial names the missing model and links to Settings, without repeating the reason', () => {
+  const misconfigured = { checkpoint: 'input', verdict: 'deny', reason: 'no guard model is assigned', misconfigured: true };
+  const host = mount({ id: 'h3', kind: 'guard', guard: misconfigured });
+  try {
+    const text = host.textContent;
+    assert.match(text, /The guard denied this because no guard model is assigned — every guarded checkpoint denies\./);
+    const link = host.querySelector('a');
+    assert.ok(link, 'the settings link is rendered');
+    assert.equal(link.getAttribute('href'), '#/settings/models');
+    assert.match(link.textContent, /Assign one in Settings → Models/);
+    // The reason line is not rendered on top of the sentence: one paragraph,
+    // and the reason words appear only inside the remedy sentence.
+    assert.equal(host.querySelectorAll('p').length, 1, `expected one paragraph, got: ${text}`);
+    assert.equal(text.match(/no guard model is assigned/g).length, 1, `the reason was rendered twice: ${text}`);
+    assert.equal(host.querySelector('[data-guard-line]').getAttribute('data-guard-line'), 'input');
+  } finally { render(null, host); }
+});
+
 test('the reply row says the contact never received it, with its reason', () => {
   const host = mount({ id: 'h2', kind: 'guard', guard: replyDenial });
   try {

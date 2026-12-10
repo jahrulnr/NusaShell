@@ -92,6 +92,23 @@ func (app *ConversationApp) steeringFor(convID, turnID string) (*appjob.Steering
 	return app.steering[convID][turnID], app.workers[convID]
 }
 
+// steerHeld reports whether a waiting acceptance is still the live turn's to
+// fold: the turn it names is running in this process, so the input already has
+// one visible state — the pending steer in that turn — and must not present as
+// a queue entry beside it. The record's durable status stays waiting: it is
+// accepted and nothing has delivered it, and the moment the turn is gone
+// without folding it the record is a genuine queue entry again — the fallback
+// ADR-0006 §3 promises. A steer accepted with no turn id (a channel or relay
+// input joining the room's own job) is not covered: with no turn to name, its
+// queue row is the only place the owner sees it waiting.
+func (app *ConversationApp) steerHeld(convID string, rec entity.AcceptedInput) bool {
+	if rec.TargetTurnID() == "" || rec.Status() != enum.InputStatusWaiting {
+		return false
+	}
+	box, _ := app.steeringFor(convID, rec.TargetTurnID())
+	return box != nil
+}
+
 // AcceptSteer is the journal's view of SteerInput: the receipt is the one the
 // running job will claim and persist, so a hub record that keeps it sees the
 // same state the fold does. turnID names the exact live turn when the transport
@@ -104,28 +121,53 @@ func (app *ConversationApp) AcceptSteer(ctx context.Context, convID, turnID stri
 	return receipt, true
 }
 
-// RecallInput withdraws one pending steer by the id it was submitted under.
-func (app *ConversationApp) RecallInput(convID, turnID, inputID string) bool {
+// RecallInput withdraws one input by the id it was submitted under: the
+// durable acceptance, and the turn mailbox that still holds a copy of it.
+//
+// The record is the authoritative half — the one that can still run the
+// words, and the one a fold, a drain and the tray all read — so it is
+// withdrawn first and its refusal is this call's answer: a claimed or
+// persisted record answers ErrInputTransition, a store failure stays a
+// store failure, and neither is ever reported as a successful recall
+// (ADR-0006 §1). The mailbox entry is a cache of that record: dropped
+// once the record is settled, best effort, and never able to turn a moved
+// record into a success. A mailbox copy that survives a committed recall
+// is harmless — the fold's claim refuses a recalled record and marks its
+// receipt recalled (inputWithdrawn), so the words are not delivered.
+func (app *ConversationApp) RecallInput(convID, turnID, inputID string) error {
 	if strings.TrimSpace(inputID) == "" {
-		return false
+		return apperror.New(400, "inputId is required", nil)
+	}
+	durable := false
+	if inputs := app.depsSnapshot().Inputs; inputs != nil {
+		err := inputs.Recall(context.Background(), inputID, time.Now())
+		// A record already consumed carries the domain's transition
+		// refusal, which has no status of its own — give it the
+		// already-consumed answer the surfaces route on, not a store
+		// failure.
+		if errors.Is(err, entity.ErrInputTransition) {
+			return apperror.New(409, "steering input already consumed", err)
+		}
+		// A composition with a queue may still hold an input it never
+		// accepted — an event or handoff steer keeps the ephemeral path —
+		// so "no record" leaves the mailbox below as the only half.
+		if err != nil && apperror.As(err).StatusCode() != apperror.StatusNotFound {
+			return err
+		}
+		durable = err == nil
 	}
 	box, w := app.steeringFor(convID, turnID)
-	if box != nil {
-		if !box.RecallID(inputID) {
-			return false
-		}
-	} else {
-		if w == nil || !w.RecallInput(inputID) {
-			return false
-		}
+	held := false
+	switch {
+	case box != nil:
+		held = box.RecallID(inputID)
+	case w != nil:
+		held = w.RecallInput(inputID)
 	}
-	// The mailbox withdrawal won the race against the fold, so the durable
-	// acceptance is still waiting — recall it too. A claimed record refuses
-	// the move and stays consumed, which is the already-consumed answer.
-	if inputs := app.depsSnapshot().Inputs; inputs != nil {
-		_ = inputs.Recall(context.Background(), inputID, time.Now())
+	if durable || held {
+		return nil
 	}
-	return true
+	return apperror.NewNotFoundError("steering input "+inputID, nil)
 }
 
 func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID string, in valueobject.UserInput) (bool, *entity.Message, *appjob.SteeringReceipt, error) {

@@ -269,9 +269,17 @@ export function delta(cur, prev) {
   return { pct: ((c - p) / p) * 100, dir: c > p ? 'up' : 'down' };
 }
 
-// speed is a call's output throughput once the first token arrived.
+// speed is a call's output throughput. A harness row counts the output over the
+// provider request after its first payload. An agent row measures what was
+// measured of the turn — the span its visible answer text arrived over — because
+// a turn's duration also holds tool execution and waits; without two text
+// updates there is no honest basis, so it answers null and the cell shows —.
 export function speed(call) {
   if (!call || !(call.output > 0)) return null;
+  if (call.runtime === 'agent') {
+    const span = call.outputSpanMs || 0;
+    return span > 0 ? call.output / (span / 1000) : null;
+  }
   const runMs = (call.durationMs || 0) - (call.ttftMs || 0);
   if (runMs <= 0) return null;
   return call.output / (runMs / 1000);

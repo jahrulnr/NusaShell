@@ -38,6 +38,10 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	if err != nil {
 		return err
 	}
+	projectInstructions, err := d.ProjectInstructions(ctx, conv)
+	if err != nil {
+		return err
+	}
 	// A channel contact's register brief (ADR-0015 §3) rides the prompt as
 	// standing context; in a group, the sender's own brief also rides
 	// their line. Both are request-time renderings on copies — the stored
@@ -294,10 +298,14 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 					entries := steers.claim()
 					for i, in := range entries {
 						// The durable acceptance is claimed with the
-						// mailbox entry; a recalled or consumed record
-						// is never steered.
+						// mailbox entry; a record the owner withdrew (or
+						// another path consumed) is never steered, and its
+						// receipt says so instead of staying claimed.
 						if in.input.InputID != "" && d.Inputs != nil {
 							if _, err := d.Inputs.Claim(ctx, in.input.InputID, steerClaim, time.Now()); err != nil {
+								if inputWithdrawn(err) && in.receipt != nil {
+									in.receipt.markRecalled()
+								}
 								continue
 							}
 						}
@@ -353,7 +361,7 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 				guardFeedback = fb
 			}
 		}
-		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ContactBrief: contactBrief, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback}, emit, approve)
+		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback}, emit, approve)
 		stopLive()
 		steering.Wait()
 		mu.Lock()
@@ -368,9 +376,11 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 		// rides WithoutCancel so a canceled turn still records.
 		if d.Calls != nil {
 			var usage valueobject.Usage
+			var telemetry valueobject.AgentTurnTelemetry
 			for _, ev := range pending {
 				if ev.Kind() == enum.TurnEventFinished {
 					usage = usage.Add(ev.Usage())
+					telemetry = ev.AgentTelemetry()
 				}
 			}
 			call := valueobject.ModelCall{
@@ -381,10 +391,18 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 				Model:          attempted,
 				Purpose:        enum.CallPurposeTurn,
 				DurationMS:     time.Since(promptStart).Milliseconds(),
+				TTFTMS:         telemetry.TTFTMS,
+				OutputSpanMS:   telemetry.OutputSpanMS,
 				Input:          usage.InputTokens(),
 				CacheRead:      usage.CacheReadTokens(),
 				CacheWrite:     usage.CacheWriteTokens(),
 				Output:         usage.OutputTokens(),
+			}
+			// The visible-output count is an estimate only when the agent reported
+			// none; the row says so, so no reader mistakes it for accounting.
+			if call.Output == 0 && telemetry.OutputEstimate > 0 {
+				call.Output = telemetry.OutputEstimate
+				call.OutputEstimated = true
 			}
 			if err != nil {
 				appErr := apperror.As(err)
@@ -497,6 +515,9 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 					continue
 				}
 				if _, err := d.Inputs.Claim(ctx, e.input.InputID, claimID.String(), time.Now()); err != nil {
+					if inputWithdrawn(err) && e.receipt != nil {
+						e.receipt.markRecalled()
+					}
 					continue
 				}
 				deliverable = append(deliverable, e)

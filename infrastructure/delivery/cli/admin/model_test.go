@@ -214,7 +214,7 @@ func TestModelListUsageDoesNotCallTheServer(t *testing.T) {
 func TestModelListProviderCatalog(t *testing.T) {
 	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
 	f := &modelListServer{
-		prov: `{"id":"gw","endpoint":"https://example.test","broken":false,"models":[{"id":"grok-4.7","name":"Grok 4.7"},{"id":"plain","name":""}]}`,
+		prov: `{"id":"gw","endpoint":"https://example.test","broken":false,"models":[{"id":"grok-4.7","name":"Grok 4.7","listed":true},{"id":"plain","name":"","listed":true},{"id":"hidden","name":"Hidden","listed":false}]}`,
 		sets: `{"models":{"threads":{"provider":"gw","model":"grok-4.7"}}}`,
 	}
 	srv := httptest.NewServer(f)
@@ -226,6 +226,9 @@ func TestModelListProviderCatalog(t *testing.T) {
 	}
 	if !strings.Contains(out, "grok-4.7  Grok 4.7  current") || !strings.Contains(out, "plain  plain") {
 		t.Fatalf("rows = %q", out)
+	}
+	if strings.Contains(out, "hidden") {
+		t.Fatalf("an unlisted model reached the usable catalog: %q", out)
 	}
 	if strings.Contains(out, "unknown") || strings.Contains(out, "no models") {
 		t.Fatalf("known catalog = %q", out)

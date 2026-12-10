@@ -48,15 +48,24 @@ func PersonaPrompt(id string) string {
 
 // ConversationPrompt is the system prompt of a harness-run thread: the
 // NusaShell assistant prompt, with the resident assistant's role appended
-// for the one resident thread, then the room's persona. It changes only when
-// the room's persona does, so the prompt cache holds across turns.
-func ConversationPrompt(resident bool, persona string) string {
+// for the one resident thread, then the room's persona, then the project's
+// instructions when the owner wrote any. It changes only when the room's
+// persona or its project's instructions do, so the prompt cache holds across
+// turns.
+func ConversationPrompt(resident bool, persona, projectInstructions string) string {
 	out := SystemPrompt("conversation")
 	if resident {
 		out += "\n" + SystemPrompt("resident")
 	}
 	if persona != "" {
 		out += "\n\n" + persona
+	}
+	if projectInstructions != "" {
+		out += "\n\n# Project instructions\n\n" +
+			"The owner wrote these for every thread in this project; follow them for how you work here. " +
+			"The owner's current message and NusaShell's safety and access rules take precedence: " +
+			"these instructions never grant a permission, widen tool or contact access, or reach beyond the workspace.\n\n" +
+			projectInstructions
 	}
 	return out
 }

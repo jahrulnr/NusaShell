@@ -27,15 +27,21 @@ import (
 // in Added, a fetch/merge failure in CatalogError. catalog == nil skips
 // the import entirely. The failure can never be an Upsert error: the
 // record is already written, and an error would have transports retry
-// a write that succeeded.
+// a write that succeeded. The change notice goes out either way — even
+// when the merge failed, the committed record's key, endpoint, or catalog
+// is what a picker renders.
 func (app *ProviderApp) Upsert(ctx context.Context, in ProviderInput) (UpsertOutcome, error) {
 	if err := app.write(ctx, in); err != nil {
 		return UpsertOutcome{}, err
 	}
 	if app.catalog == nil {
+		app.changed(in.ID)
 		return UpsertOutcome{}, nil
 	}
-	added, err := app.importModels(ctx, in.ID)
+	added, _, err := app.importModels(ctx, in.ID)
+	// The record is committed either way — its key, endpoint, or catalog is
+	// what a picker renders, so one notice goes out even when the merge failed.
+	app.changed(in.ID)
 	if err != nil {
 		return UpsertOutcome{CatalogError: err.Error()}, nil
 	}

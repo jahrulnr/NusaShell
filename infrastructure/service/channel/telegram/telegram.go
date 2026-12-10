@@ -25,7 +25,6 @@ import (
 
 const (
 	name               = "telegram"
-	apiBase            = "https://api.telegram.org"
 	pollTimeout        = 50 * time.Second
 	pollRequestTimeout = pollTimeout + 15*time.Second
 	pollRetryDelay     = 3 * time.Second
@@ -83,10 +82,15 @@ type Channel struct {
 	pushedTitles map[string]string
 }
 
-// New builds the channel; nothing runs until Start.
-func New(settings drepo.ChannelSettings, secrets drepo.SecretStore, log *slog.Logger) *Channel {
+// New builds the channel; nothing runs until Start. apiBase is the Bot API
+// root — empty is the public https://api.telegram.org; a test double such as
+// FakeChannels supplies its own.
+func New(settings drepo.ChannelSettings, secrets drepo.SecretStore, apiBase string, log *slog.Logger) *Channel {
 	if log == nil {
 		log = slog.Default()
+	}
+	if apiBase == "" {
+		apiBase = defaultAPIBase
 	}
 	return &Channel{settings: settings, secrets: secrets, log: log.With("channel", name), base: apiBase,
 		cfg: failClosed(), state: "disconnected", life: context.Background(), albums: map[string]*albumBatch{}, menus: map[string]string{},

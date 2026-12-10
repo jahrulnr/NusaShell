@@ -192,6 +192,10 @@ by history: exact text and reasoning parts plus references to tool calls.
 Provider replay continues to use `optionalContent`; the history timeline
 does not replace or rewrite those adapter-owned values.
 
+For an agent turn, each ACP message keeps one part: chunks append to it and ACP
+v2's whole-message `agent_message` / `agent_thought` updates replace it, so a
+message streamed and later re-sent whole is stored once.
+
 Tool results attach to the calls on the message: `AddToolCall` records an
 invocation, and `SetToolOutput(id, output)`,
 `SetToolOutputAttachments(id, atts)`, and `SetStoredToolOutput(id, output, latency)`
@@ -201,11 +205,21 @@ must remain fixed across replay.
 
 ### ToolCall — `entity/toolcall.go`
 
-`ToolCall` records one tool invocation: `id`, `name`, `input`, raw `output`,
-completion state, fixed output latency,
+`ToolCall` records one tool invocation: `id`, `name`, an optional `title`
+and `kind`, `input`, raw `output`, completion state, fixed output latency,
 `outputBudget`, `outputAttachments`, provenance `ttype`, `callAt`, and its
 own `optionalContent` map (for per-call artifacts such as a thought
 signature bound to one function call).
+
+`name` is always the call's machine identity — what executes and what a
+provider replays. `title` is the label an external agent gave a delegated
+call ("Read file", "Ran grep"), and `kind` the ACP kind it reported for that
+call (`read`, `edit`, `execute`, …): both display only, never the identity,
+never replayed as a call. `Activity()` (`entity/toolactivity.go`) is neither: it
+is a projection of the stored call computed on read — the one bounded line
+that answers "what is this call doing?" for the owner, the transcript, and
+a fusion lead. It is never stored, never replayed, and never read by tool
+execution.
 
 `ttype` distinguishes `TooltypeOrigin` calls — originated by the model and
 executed by the application — from `TooltypeInjection` calls, which are
@@ -333,7 +347,7 @@ adapter.
 | `Role` | `system`, `user`, `developer`, `assistant` | Message authorship |
 | `Style` | `completion`, `responses`, `messages`, `generatecontent` | Wire paradigm; the provider owns it and the app keys adapters on it |
 | `Aggregator` | `""`, `omniroute`, `9router` | Self-hosted aggregator a provider declares; adapters key its media and web surfaces on it |
-| `Tooltype` | `injection`, `origin` | App-injected hydration call vs model-originated call |
+| `Tooltype` | `injection`, `origin`, `delegated` | App-injected hydration call, model-originated call, or a call an external ACP agent ran inside its own turn (name is its tool name or ACP kind; title and kind ride beside it) |
 | `TurnOriginKind` | `web`, `channel`, `automation`, `conversation` | Where a turn started; carried per turn, never in the system prompt |
 | `LLMUserType` | `origin`, `system` | Real user input vs system payload (compaction checkpoints are `system`) |
 | `ToolPermission` | `system`, `agent`, `general` | Who may invoke a `ToolSchema` |
@@ -542,7 +556,9 @@ one-to-one onto `TurnEventKind`: `NewDeltaEvent` (text chunk),
 of the answer), `NewToolCallEvent` (completed call), `NewToolOutputEvent`
 (live chunk from a running call, with the call id riding in `ToolCall()` so
 parallel calls stay attributable), `NewFinishedEvent` (finish reason plus
-usage), `NewErrorEvent`. `TurnEventHandler` is a synchronous `func` —
+usage), `NewAgentFinishedEvent` (the same for an ACP turn, plus what its update
+stream measured: the wait for the agent's first activity and the span its
+visible answer text arrived over), `NewErrorEvent`. `TurnEventHandler` is a synchronous `func` —
 slow handlers apply backpressure on the read loop, and implementations
 must not invoke it concurrently.
 

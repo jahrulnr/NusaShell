@@ -10,6 +10,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // ErrMailboxFull answers a submission the mailbox has no room for. Nothing was
@@ -330,6 +331,15 @@ func (d Deps) rescueFailed(convID, step, msgID string, err error) {
 	d.Log.Warn("relay rescue failed", "conversation", convID, "message", msgID, "step", step, "error", err)
 }
 
+// inputWithdrawn reports whether a claim refusal means the acceptance left
+// this turn's hands for good — the owner recalled it, another path consumed
+// it, or it is gone. A storage failure is not a withdrawal: the record is
+// still waiting and the words are still the owner's, so nothing about the
+// receipt changes.
+func inputWithdrawn(err error) bool {
+	return errors.Is(err, entity.ErrInputTransition) || apperror.As(err).StatusCode() == apperror.StatusNotFound
+}
+
 // rescueSteers closes the turn's mailbox and delivers what acceptance already
 // recorded but this turn did not consume. It never writes provenance:
 // acceptance owns the one relay line. An owner's steer is not the caller's to
@@ -350,10 +360,19 @@ func (d Deps) rescueSteers(convID string, box *SteeringInput, origin valueobject
 				continue
 			}
 			if e.input.InputID != "" && d.Inputs != nil {
-				// This turn's acceptance is withdrawn; the next turn
-				// accepts the same words as a new record, so the durable
-				// queue never holds two acceptances for one input.
-				_ = d.Inputs.Recall(context.Background(), e.input.InputID, time.Now())
+				// This turn's acceptance is withdrawn; the next turn accepts
+				// the same words as a new record, so the durable queue never
+				// holds two acceptances for one input. An acceptance the owner
+				// already withdrew — or another path consumed — is that
+				// decision: the words are never resurrected into a turn they
+				// cancelled. A storage failure withdraws nothing, so the rescue
+				// still hands the words on.
+				if rerr := d.Inputs.Recall(context.Background(), e.input.InputID, time.Now()); rerr != nil && inputWithdrawn(rerr) {
+					if e.receipt != nil {
+						e.receipt.markRecalled()
+					}
+					continue
+				}
 			}
 			if err := d.NextTurn(convID, e.input, origin); err != nil {
 				d.rescueFailed(convID, "next turn", e.input.InputID, err)

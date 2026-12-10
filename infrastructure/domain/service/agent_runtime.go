@@ -67,6 +67,11 @@ type AgentPrompt struct {
 	// Persona is the room's persona as the model reads it; "" adds nothing.
 	// The runtime tells the session again only when it changes.
 	Persona string
+	// ProjectInstructions is the project's instructions as the application
+	// gated them; "" adds nothing. The runtime only renders them: it tells
+	// the session again when they change, and revokes them in words when
+	// they are cleared.
+	ProjectInstructions string
 	// ContactBrief is the Standing() text of the channel contact's (or
 	// group's) register brief (ADR-0015 §3); "" adds nothing. The runtime
 	// tells the session again only when it changes, and revokes it in

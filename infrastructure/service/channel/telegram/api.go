@@ -48,6 +48,10 @@ func (e *apiError) Error() string {
 	return "telegram api error: " + e.desc
 }
 
+// Transient reports a refusal the server did not act on: a rate limit or an
+// overload. Telegram answered ok:false, so nothing was delivered.
+func (e *apiError) Transient() bool { return e.code == 429 || e.code >= 500 }
+
 // retryAfterDelay reads Telegram's 429 hint. A hint above a minute is capped
 // so a hostile or buggy response cannot park a poll loop indefinitely.
 func retryAfterDelay(err error) (time.Duration, bool) {

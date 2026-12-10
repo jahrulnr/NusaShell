@@ -300,10 +300,16 @@ func commandWord(segment string) (string, []string) {
 		case isAssignment(w):
 			continue
 		case w == "sudo" || w == "doas":
-			// Their flags carry values: `sudo -u someone pkill …`.
-			for i+1 < len(words) && strings.HasPrefix(words[i+1], "-") {
+			// Their flags carry values: `sudo -u someone pkill …`. A quoted
+			// flag is still a flag; a value that starts with `-` is scanned
+			// as a flag rather than silently eaten.
+			for i+1 < len(words) {
+				flag := unquote(words[i+1])
+				if !strings.HasPrefix(flag, "-") {
+					break
+				}
 				i++
-				if sudoFlagTakesValue(words[i]) && i+1 < len(words) && !strings.HasPrefix(words[i+1], "-") {
+				if sudoFlagNeedsSeparateValue(words[i]) && i+1 < len(words) && !strings.HasPrefix(unquote(words[i+1]), "-") {
 					i++
 				}
 			}
@@ -350,13 +356,77 @@ func isWrapper(w string) bool {
 	return false
 }
 
-// sudoFlagTakesValue reports the sudo/doas flags whose argument is a separate
-// word — the user, group, prompt, or host list a kill could hide behind.
-func sudoFlagTakesValue(flag string) bool {
-	switch strings.TrimPrefix(flag, "--") {
-	case "-u", "--user", "-g", "--group", "-p", "--prompt", "-C", "--close-from",
-		"-h", "--host", "-r", "--role", "-t", "--type", "-U", "--other-user":
-		return true
+// sudoLongOptions is sudo's closed set of long options. takesValue marks the
+// ones whose argument is a separate word — or attached with `=` — and the
+// no-value entries matter too: sudo accepts any unambiguous abbreviation
+// (`--us` for `--user`), so a prefix is only resolved when exactly one option
+// matches it.
+var sudoLongOptions = []struct {
+	name       string
+	takesValue bool
+}{
+	{"askpass", false},
+	{"background", false},
+	{"bell", false},
+	{"close-from", true},
+	{"chdir", true},
+	{"chroot", true},
+	{"command-timeout", true},
+	{"edit", false},
+	{"group", true},
+	{"help", false},
+	{"host", true},
+	{"list", false},
+	{"login", false},
+	{"non-interactive", false},
+	{"other-user", true},
+	{"preserve-env", false},
+	{"preserve-groups", false},
+	{"prompt", true},
+	{"remove-timestamp", false},
+	{"reset-timestamp", false},
+	{"role", true},
+	{"set-home", false},
+	{"shell", false},
+	{"stdin", false},
+	{"type", true},
+	{"user", true},
+	{"validate", false},
+	{"version", false},
+}
+
+// sudoFlagNeedsSeparateValue reports whether this sudo/doas flag consumes the
+// next word as its value — `sudo -u someone pkill …`, `sudo --user root …`.
+// A long option's `=value` travels inside the token, and in a short cluster a
+// value letter that is not last carries its attached value (`-uroot`), so
+// neither consumes a following word.
+func sudoFlagNeedsSeparateValue(flag string) bool {
+	flag = unquote(flag)
+	if strings.HasPrefix(flag, "--") {
+		name, _, attached := strings.Cut(strings.TrimPrefix(flag, "--"), "=")
+		if attached {
+			return false // --user=root carries its value inside this token
+		}
+		matches := 0
+		takesValue := false
+		for _, option := range sudoLongOptions {
+			if option.name == name {
+				return option.takesValue
+			}
+			if strings.HasPrefix(option.name, name) {
+				matches++
+				takesValue = option.takesValue
+			}
+		}
+		return matches == 1 && takesValue
+	}
+	if len(flag) < 2 || flag[0] != '-' {
+		return false
+	}
+	for i := 1; i < len(flag); i++ {
+		if strings.ContainsRune("CDRTUughprt", rune(flag[i])) {
+			return i == len(flag)-1
+		}
 	}
 	return false
 }

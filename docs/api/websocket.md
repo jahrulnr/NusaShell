@@ -51,7 +51,12 @@ upgrade — it does not define frames.
   tab with a board open reloads the list or the ticket it shows instead
   of replaying frames. It carries no `seq`, belongs to no room, and a
   tab that missed it simply reads `GET /api/projects/{id}/tickets` when
-  it next looks. Neither notice makes a tab observe the
+  it next looks. `providers.changed` is the same kind of nudge for
+  provider records: broadcast to every socket whenever a provider record
+  changes — a save, a catalog import merge, or a removal — with payload
+  `{providerId}`, identifiers only. It carries no `seq`, belongs to no
+  room, and a tab that missed it reads `GET /api/providers`. These
+  notices do not make a tab observe the
   turn's stream; it sees persisted state through HTTP reads.
 - **Reloading a room.** `GET /api/conversations/{id}` and each item of
   `GET /api/conversations` include
@@ -433,6 +438,10 @@ Common envelope fields:
 - A persisted input answers `error`/`not_found`
   (`"steering input already consumed"`) — consumed input is never
   restored by recall.
+- A recall the room could not complete — the record's withdrawal
+  failed at the store — answers `error`/`internal`
+  (`"could not withdraw the input"`) instead of `turn.steer_recalled`:
+  only a committed withdrawal may draw the input as cancelled.
 - Re-recalling an already-recalled input answers with an unsequenced
   `turn.steer_recalled` reply — recall is idempotent, so a lost ack
   reconciles safely on retry without growing the journal.
@@ -632,7 +641,7 @@ to resolve.
     ],
     "parts": [
       { "kind": "text", "text": "Looking at the repo…" },
-      { "kind": "tool", "callId": "call_1", "name": "exec",
+      { "kind": "tool", "callId": "call_1", "name": "exec", "description": "Ran ls",
         "input": "{\"command\":\"ls\"}", "output": "docs\nsrc", "status": "streaming" }
     ],
     "dropped": 0
@@ -731,7 +740,7 @@ reproduces it.
   `inputs` field carries, including `holdReason` (`aged` | `failed`).
   It is emitted on every durable-queue transition — accept, claim and
   persist, hold, resume, recall, purge — so a tab renders the server's
-  list, never a queue of its own.
+  list, never a queue of its own. A record a live turn still holds is not counted here: a steer whose target turn has not folded it yet is that turn's pending steer, and enters `waiting` only once the turn is gone.
 - A queued message is an **acceptance, not a promise**: nothing here says when
   its turn runs — but it is a *durable* one (ADR-0006): the record survives
   a restart and drains in FIFO order once the room is idle. A turn that
@@ -855,14 +864,22 @@ untrusted display content — render it escaped, never as markup:
 
 `turn.tool_call` — the model requested a tool. This frame carries only
 call metadata, so oversized arguments can never turn the request itself
-into an oversized frame. When the call is a Devin subagent run or one
-of its members, `keys` carries the `acp.subagent` family
+into an oversized frame. `name` is the machine identity the call executes
+and replays as; `description` is what the call does, the server's bounded
+one-line projection of the stored call (never the input, the output, or
+stdin — a projection, not a stored field), reading as the call did when
+the frame went out. When the call is a Devin subagent run or one of its
+members, `keys` carries the `acp.subagent` family
 ([ACP subagent](./contract.md#acp-subagent)); ordinary tools omit
-`keys`. A later `turn.tool_call` with the same `callId` replaces
-`keys` when a lifecycle fact arrives and does not add a row. Its
+`keys`. A repeated `turn.tool_call` with the same `callId` is the subagent
+keys re-announcement: it replaces the row's `name`, `description`, and
+`keys` and does not add a row. It is the only repeat an ACP agent produces
+— a later `tool_call_update` that changes the title or input does not
+re-emit, so the live row keeps the line it was drawn with while history,
+the fusion report, and a reload read the finished record. Its
 `callId` is always the parent tool-call id, never the subagent
-`agentId`. Input, output, and result frames do not carry `keys` —
-they correlate by `callId`:
+`agentId`. Input, output, and result frames do not carry `keys` or
+`description` — they correlate by `callId`:
 
 ```json
 {
@@ -870,7 +887,7 @@ they correlate by `callId`:
   "conversationId": "c_k4j9xm2p8q1vz7w0t6nb5r3yhd",
   "turnId": "t_3kd9xm2p8q1vz7w0t6nb5r4yhf",
   "seq": 3,
-  "payload": { "callId": "call_9f2a", "name": "read_file" }
+  "payload": { "callId": "call_9f2a", "name": "read_file", "description": "Read README.md" }
 }
 ```
 

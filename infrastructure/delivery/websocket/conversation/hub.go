@@ -250,10 +250,12 @@ type Hub struct {
 	// and unsteerable through the hub — the same blind run they had before,
 	// never a crash. Steer carries the full input, including the command's
 	// request id, and returns the mailbox receipt the journal shares with
-	// the job. Recall withdraws that same id.
+	// the job. Recall withdraws that same id, answering the record's
+	// refusal — nil only when a withdrawal committed, an error otherwise:
+	// a consumed record is not a successful recall.
 	jobControlCancel func(convID string) bool
 	jobControlSteer  func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool)
-	jobControlRecall func(convID, turnID, inputID string) bool
+	jobControlRecall func(convID, turnID, inputID string) error
 	// finished run after every turn ends (see OnFinished); events see
 	// every turn event (see OnEvent).
 	finished []*finishHook
@@ -298,7 +300,7 @@ func (h *Hub) UseUploads(u Uploads) { h.uploads = u }
 // and steer answers true only when the job named by turnID — or, with no id,
 // the running one — accepted the input. Set once at composition time — see the
 // field comment for the direction rule.
-func (h *Hub) UseJobControl(cancel func(convID string) bool, steer func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool), recall func(convID, turnID, inputID string) bool) {
+func (h *Hub) UseJobControl(cancel func(convID string) bool, steer func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool), recall func(convID, turnID, inputID string) error) {
 	h.mu.Lock()
 	h.jobControlCancel = cancel
 	h.jobControlSteer = steer
@@ -1258,6 +1260,15 @@ func (h *Hub) BoardChanged(projectID, ticketID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.broadcastLocked(serverFrame{Type: "board.changed", Payload: map[string]string{"projectId": projectID, "ticketId": ticketID}})
+}
+
+// ProvidersChanged tells every socket that a provider record changed outside a
+// room — a save, a catalog merge, or a removal. It belongs to no room, so the
+// frame is unsequenced and unjournaled; the payload names the provider.
+func (h *Hub) ProvidersChanged(providerID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(serverFrame{Type: "providers.changed", Payload: map[string]string{"providerId": providerID}})
 }
 
 // broadcastLocked delivers one unsequenced, unjournaled room-level

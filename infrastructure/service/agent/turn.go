@@ -66,18 +66,36 @@ type turnSink struct {
 	media     int
 	// droppedUnknown logs one contentless or unbound update per id, not once per pulse.
 	droppedUnknown map[string]bool
+	// streams holds each named ACP message's place in the reply, keyed by
+	// part kind and message id: a chunk appends to it and a v2 whole-message
+	// update replaces it, so one message keeps one part.
+	streams map[string]*streamPart
 	// clock is preparing until markPrompted, waiting until the first agent
 	// update, and working from then on while the turn is open (D-27).
 	// promptedAt and lastUpdateAt are unix milliseconds; zero means that
 	// stamp has not been written.
 	promptedAt   int64
 	lastUpdateAt int64
+	measure      turnMeasure
+}
+
+// turnMeasure is what one prompt's update stream measured. Every stamp is unix
+// milliseconds taken when the update arrived — in update(), before a steer gate
+// can hold it — and stays 0 until written.
+type turnMeasure struct {
+	firstActivityAt int64
+	firstTextAt     int64
+	lastTextAt      int64
+	textUpdates     int
+	visibleChars    int
+	upserts         map[string]string // answer text per ACP message id: chunks appended, whole messages replaced
 }
 
 // callRecord is the latest known state of one agent tool call.
 type callRecord struct {
 	id         string
 	title      string
+	name       string
 	kind       string
 	input      string
 	output     string
@@ -91,7 +109,7 @@ type callRecord struct {
 }
 
 func newTurnSink(ctx context.Context, onEvent event.TurnEventHandler, approve dservice.Approver) *turnSink {
-	return &turnSink{ctx: ctx, onEvent: onEvent, approve: approve, calls: map[string]*callRecord{}, terms: map[string]string{}, droppedUnknown: map[string]bool{}}
+	return &turnSink{ctx: ctx, onEvent: onEvent, approve: approve, calls: map[string]*callRecord{}, terms: map[string]string{}, droppedUnknown: map[string]bool{}, streams: map[string]*streamPart{}}
 }
 
 func (t *turnSink) emit(ev event.TurnEvent) {
@@ -100,16 +118,46 @@ func (t *turnSink) emit(ev event.TurnEvent) {
 	}
 }
 
+// streamPart is one named ACP message's place in the reply, how many of the
+// pictures, sounds, or files it carried have been shown, and whether a whole
+// message can still replace its text.
+type streamPart struct {
+	part  int  // index in parts
+	media int  // media blocks already shown for this message
+	whole bool // a whole-message update already replaced this part's text
+}
+
 // appendText adds streamed text or reasoning, merging into the previous
-// part of the same kind so the stored order matches what streamed.
+// part of the same kind so the stored order matches what streamed. A part a
+// whole-message update can replace is never merged into: that message owns it.
 func (t *turnSink) appendText(kind, text string) {
 	if text == "" {
 		return
 	}
-	if n := len(t.parts); n > 0 && t.parts[n-1].Kind == kind {
+	if n := len(t.parts); n > 0 && t.parts[n-1].Kind == kind && !t.replaceablePart(n-1) {
 		t.parts[n-1].Text += text
 	} else {
 		t.parts = append(t.parts, entity.MessagePart{Kind: kind, Text: text})
+	}
+	t.emitText(kind, text)
+}
+
+// replaceablePart reports whether a part holds a named ACP message a
+// whole-message update can replace. An unnamed chunk never merges into one:
+// the replacement would drop the text it merged.
+func (t *turnSink) replaceablePart(i int) bool {
+	for _, m := range t.streams {
+		if m.part == i {
+			return m.whole
+		}
+	}
+	return false
+}
+
+// emitText sends one stretch of text to the live stream.
+func (t *turnSink) emitText(kind, text string) {
+	if text == "" {
+		return
 	}
 	if kind == entity.MessagePartReasoning {
 		t.emit(event.NewReasoningEvent(text))
@@ -119,11 +167,13 @@ func (t *turnSink) appendText(kind, text string) {
 }
 
 func (t *turnSink) update(u acp.SessionUpdate) {
+	at := time.Now().UnixMilli()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.done {
 		return
 	}
+	t.noteArrivalLocked(u, at)
 	if t.gated {
 		t.held = append(t.held, u)
 		return
@@ -205,6 +255,60 @@ func agentUpdateKind(kind string) bool {
 	}
 }
 
+// noteArrivalLocked records one update's arrival for telemetry. Arrival is the
+// measurement, not apply time: an update held behind a steer gate arrived when
+// the agent sent it. Only activity after the prompt write counts, the same
+// stretch the clock calls waiting-then-working (D-27). Callers hold t.mu.
+func (t *turnSink) noteArrivalLocked(u acp.SessionUpdate, at int64) {
+	if t.promptedAt == 0 || !agentUpdateKind(u.SessionUpdate) {
+		return
+	}
+	if t.measure.firstActivityAt == 0 {
+		t.measure.firstActivityAt = at
+	}
+	text, messageID, whole := answerText(u)
+	if text == "" && !whole {
+		return
+	}
+	if text != "" {
+		if t.measure.firstTextAt == 0 {
+			t.measure.firstTextAt = at
+		}
+		t.measure.lastTextAt = at
+		t.measure.textUpdates++
+	}
+	if messageID == "" {
+		t.measure.visibleChars += len(text)
+		return
+	}
+	if t.measure.upserts == nil {
+		t.measure.upserts = map[string]string{}
+	}
+	prev := t.measure.upserts[messageID]
+	if whole {
+		// A whole message replaces what the id carried, chunks included:
+		// re-sending streamed text adds nothing to the estimate.
+		t.measure.visibleChars += len(text) - len(prev)
+		t.measure.upserts[messageID] = text
+		return
+	}
+	t.measure.visibleChars += len(text)
+	t.measure.upserts[messageID] = prev + text
+}
+
+// answerText answers the visible answer text one update carries, the ACP
+// message carrying it, and whether the update replaces that message's content
+// instead of appending to it. Reasoning, tool content, plans, media, and the
+// owner's own echoed message carry none: the estimate counts only what the
+// owner reads.
+func answerText(u acp.SessionUpdate) (text, messageID string, whole bool) {
+	w, ok := messageWriteOf(u)
+	if !ok || w.kind != entity.MessagePartText {
+		return "", "", false
+	}
+	return w.text, w.id, w.whole
+}
+
 // noteWorkingLocked stamps the update. Callers hold t.mu. A clock of
 // working before the prompt write is not emitted. Once an update has
 // stamped working, the open turn stays there: silence afterwards is not
@@ -223,15 +327,8 @@ func (t *turnSink) apply(u acp.SessionUpdate) {
 		t.noteWorkingLocked()
 	}
 	switch u.SessionUpdate {
-	case "agent_message_chunk":
-		var block acp.ContentBlock
-		if json.Unmarshal(u.Content, &block) == nil && block.Type != "" && block.Type != "text" {
-			t.addMedia(block)
-			return
-		}
-		t.appendText(entity.MessagePartText, acp.DecodeTextContent(u.Content))
-	case "agent_thought_chunk":
-		t.appendText(entity.MessagePartReasoning, acp.DecodeTextContent(u.Content))
+	case "agent_message_chunk", "agent_thought_chunk", "agent_message", "agent_thought":
+		t.applyMessage(u)
 	case "session_info_update":
 		// The agent's own name for the session; the room adopts it when
 		// nobody else has named the room.
@@ -248,9 +345,22 @@ func (t *turnSink) apply(u acp.SessionUpdate) {
 		// The summary the agent writes of its own context is its working
 		// material, and the owner's message is already in the room.
 
-	case "plan":
-		entries := strings.TrimSpace(string(u.Entries))
-		if entries == "" || entries == "null" || !json.Valid(u.Entries) {
+	case "plan", "plan_update":
+		// ACP v2 tags the plan and names it; the item variant is what carries
+		// entries, and entries are what the reply stores either way.
+		raw := u.Entries
+		if u.SessionUpdate == "plan_update" {
+			var plan struct {
+				Type    string          `json:"type"`
+				Entries json.RawMessage `json:"entries"`
+			}
+			if json.Unmarshal(u.Plan, &plan) != nil || (plan.Type != "" && plan.Type != "items") {
+				return
+			}
+			raw = plan.Entries
+		}
+		entries := strings.TrimSpace(string(raw))
+		if entries == "" || entries == "null" || !json.Valid(raw) {
 			return
 		}
 		// A plan update replaces the plan: one plan part per turn, kept
@@ -298,6 +408,9 @@ func (t *turnSink) apply(u acp.SessionUpdate) {
 		} else if u.Name != "" && c.title == "" {
 			c.title = u.Name
 		}
+		if u.Name != "" {
+			c.name = u.Name
+		}
 		if u.Kind != "" {
 			c.kind = u.Kind
 		}
@@ -330,6 +443,127 @@ func (t *turnSink) apply(u acp.SessionUpdate) {
 			}
 		}
 		t.progress(c)
+	}
+}
+
+// messageWrite is one ACP update's content for a single message: a chunk
+// appends its text to the message, a whole-message update replaces it.
+type messageWrite struct {
+	kind  string             // entity.MessagePartText or MessagePartReasoning
+	id    string             // the ACP messageId; "" when the update names none
+	text  string             // the text blocks the update carries
+	media []acp.ContentBlock // non-text blocks of a whole message
+	whole bool               // replaces the message's content instead of appending
+}
+
+// messageWriteOf answers the message write one session update carries, and
+// false for one that writes no text — a chunk carrying a picture or a sound,
+// or an update that is not a message at all.
+func messageWriteOf(u acp.SessionUpdate) (messageWrite, bool) {
+	w := messageWrite{id: u.MessageID, kind: entity.MessagePartText}
+	switch u.SessionUpdate {
+	case "agent_thought_chunk", "agent_thought":
+		w.kind = entity.MessagePartReasoning
+	}
+	switch u.SessionUpdate {
+	case "agent_message_chunk", "agent_thought_chunk":
+		var block acp.ContentBlock
+		if json.Unmarshal(u.Content, &block) != nil {
+			return messageWrite{}, false
+		}
+		if block.Type != "" && block.Type != "text" {
+			return messageWrite{}, false
+		}
+		w.text = block.Text
+		return w, true
+	case "agent_message", "agent_thought":
+		blocks, ok := messageBlocks(u.Content)
+		if !ok {
+			return messageWrite{}, false
+		}
+		var text strings.Builder
+		for _, b := range blocks {
+			if b.Type == "" || b.Type == "text" {
+				text.WriteString(b.Text)
+				continue
+			}
+			w.media = append(w.media, b)
+		}
+		w.text, w.whole = text.String(), true
+		return w, true
+	}
+	return messageWrite{}, false
+}
+
+// messageBlocks reads a whole-message update's content. An absent content is
+// a metadata-only patch that leaves the message alone; null and [] clear it;
+// any array is the message's new content.
+func messageBlocks(raw json.RawMessage) ([]acp.ContentBlock, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	var blocks []acp.ContentBlock
+	if json.Unmarshal(raw, &blocks) != nil {
+		return nil, false
+	}
+	return blocks, true
+}
+
+// applyMessage folds one ACP message update into the reply. Callers hold t.mu.
+func (t *turnSink) applyMessage(u acp.SessionUpdate) {
+	w, ok := messageWriteOf(u)
+	if !ok {
+		// A chunk that carries no text: a picture, a sound, or a file the
+		// agent sent inline becomes a part of its own where it arrived.
+		if u.SessionUpdate == "agent_message_chunk" {
+			var block acp.ContentBlock
+			if json.Unmarshal(u.Content, &block) == nil && block.Type != "" && block.Type != "text" {
+				t.addMedia(block)
+			}
+		}
+		return
+	}
+	t.writeMessage(w)
+}
+
+// writeMessage folds one content write into the reply. A chunk appends to the
+// message it names and a whole-message update replaces what that message
+// carried, so a message streamed as chunks and later re-sent whole keeps one
+// part. Deltas already sent cannot be retracted: a replacement that keeps what
+// streamed sends only its tail, one that rewrites or shrinks sends nothing,
+// and the stored reply is what the room shows when the turn ends. Callers hold
+// t.mu.
+func (t *turnSink) writeMessage(w messageWrite) {
+	if w.id == "" {
+		// No id names what a v1 stream appends to: it joins the run of
+		// same-kind text before it, as it always has.
+		t.appendText(w.kind, w.text)
+		return
+	}
+	key := w.kind + "\x00" + w.id
+	m := t.streams[key]
+	switch {
+	case m == nil:
+		if w.text == "" && len(w.media) == 0 {
+			return
+		}
+		m = &streamPart{part: len(t.parts), whole: w.whole}
+		t.streams[key] = m
+		t.parts = append(t.parts, entity.MessagePart{Kind: w.kind, Text: w.text})
+		t.emitText(w.kind, w.text)
+	case w.whole:
+		prev := t.parts[m.part].Text
+		m.whole = true
+		t.parts[m.part].Text = w.text
+		if strings.HasPrefix(w.text, prev) {
+			t.emitText(w.kind, w.text[len(prev):])
+		}
+	default:
+		t.parts[m.part].Text += w.text
+		t.emitText(w.kind, w.text)
+	}
+	for ; m.media < len(w.media); m.media++ {
+		t.addMedia(w.media[m.media])
 	}
 }
 
@@ -709,7 +943,9 @@ func (t *turnSink) emitCall(c *callRecord) {
 
 // entity renders the record as a delegated tool call.
 func (c *callRecord) entity() (entity.ToolCall, error) {
-	name := c.title
+	// The machine identity of a delegated call is the agent's tool name when it
+	// reports one, else its ACP kind; the human title rides beside it.
+	name := c.name
 	if name == "" {
 		name = c.kind
 	}
@@ -724,6 +960,8 @@ func (c *callRecord) entity() (entity.ToolCall, error) {
 	if err != nil {
 		return entity.ToolCall{}, err
 	}
+	tc.SetTitle(c.title)
+	tc.SetKind(c.kind)
 	for key, value := range c.keys {
 		tc.SetOptionalContent(key, value)
 	}
@@ -935,8 +1173,27 @@ func (t *turnSink) finish(res acp.PromptResult, callErr error, cancelled bool) (
 	}
 	msg.SetParts(t.parts)
 	msg.SetFinishReason(reason)
-	t.emit(event.NewFinishedEvent(reason, usage(res.Usage)))
+	u := usage(res.Usage)
+	t.emit(event.NewAgentFinishedEvent(reason, u, t.telemetryLocked(u)))
 	return &msg, nil
+}
+
+// telemetryLocked answers what this prompt measured for the telemetry row. The
+// output count is an estimate only when the prompt result reported no output
+// tokens; provider-reported usage always wins. A span needs two text updates to
+// exist at all, and a zero span yields no speed.
+func (t *turnSink) telemetryLocked(u valueobject.Usage) valueobject.AgentTurnTelemetry {
+	out := valueobject.AgentTurnTelemetry{}
+	if t.promptedAt > 0 && t.measure.firstActivityAt > t.promptedAt {
+		out.TTFTMS = t.measure.firstActivityAt - t.promptedAt
+	}
+	if t.measure.textUpdates >= 2 && t.measure.lastTextAt > t.measure.firstTextAt {
+		out.OutputSpanMS = t.measure.lastTextAt - t.measure.firstTextAt
+	}
+	if u.OutputTokens() == 0 && t.measure.visibleChars > 0 {
+		out.OutputEstimate = t.measure.visibleChars / 4
+	}
+	return out
 }
 
 // finishReason maps an ACP stop reason onto the normalized set.

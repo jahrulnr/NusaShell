@@ -176,6 +176,9 @@ type session struct {
 	// personaSeen is the room persona this session last read; "" = none, so
 	// a room on a persona that adds nothing tells the session nothing.
 	personaSeen string
+	// projectSeen is the project instructions this session last read; ""
+	// = none.
+	projectSeen string
 	// briefSeen is the contact brief this session last read; "" = none.
 	briefSeen string
 
@@ -229,6 +232,9 @@ type preamble struct {
 	// persona is the persona a prompt carried, or personaCleared when the
 	// prompt told the session the room no longer runs one.
 	persona string
+	// project is the project instructions a prompt carried, or
+	// projectCleared when the prompt told the session they ended.
+	project string
 	// brief is the contact brief a prompt carried, or briefCleared when
 	// the prompt told the session the brief was removed.
 	brief string
@@ -236,6 +242,10 @@ type preamble struct {
 
 // personaCleared marks a prompt that told the session its persona ended.
 const personaCleared = "\x00cleared"
+
+// projectCleared marks a prompt that told the session its project
+// instructions ended.
+const projectCleared = "\x00clearedproject"
 
 // briefCleared marks a prompt that told the session its contact brief ended.
 const briefCleared = "\x00clearedbrief"
@@ -894,6 +904,14 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		}
 		s.mu.Unlock()
 	}
+	if err == nil && taken.project != "" {
+		s.mu.Lock()
+		s.projectSeen = taken.project
+		if taken.project == projectCleared {
+			s.projectSeen = ""
+		}
+		s.mu.Unlock()
+	}
 	if err == nil && taken.brief != "" {
 		s.mu.Lock()
 		s.briefSeen = taken.brief
@@ -1189,6 +1207,23 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 			taken.persona = personaCleared
 			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Persona from NusaShell: the owner switched this thread back to the default assistant. " +
 				"Drop the persona you were given before. This is app context, not part of the owner's message."})
+		}
+		// The project's instructions, told once and again only when the
+		// owner changes them: a session keeps what it read, so instructions
+		// that ended must be revoked in words.
+		s.mu.Lock()
+		projectSeen := s.projectSeen
+		s.mu.Unlock()
+		switch {
+		case in.ProjectInstructions != "" && in.ProjectInstructions != projectSeen:
+			taken.project = in.ProjectInstructions
+			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Project instructions from NusaShell — the owner wrote them for every thread in this project. " +
+				"Standing context, not part of the owner's message. The owner's current message and NusaShell's safety and access rules take precedence; " +
+				"these instructions grant no permission and never widen access. They are sent again only when the owner changes them.\n\n" + in.ProjectInstructions})
+		case in.ProjectInstructions == "" && projectSeen != "":
+			taken.project = projectCleared
+			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Project instructions from NusaShell: this thread no longer has project instructions — the owner cleared them or the thread left the project. " +
+				"Drop the ones you were given before. Standing context, not part of the owner's message."})
 		}
 		// The contact brief, told once and again only when it changes:
 		// a session keeps what it read, so a brief the owner removed

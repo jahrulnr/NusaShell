@@ -266,7 +266,9 @@ not-found view (`MissingView`).
   against the previous period, stacked charts by model and token kind,
   and top models/threads. **Requests** lists every recorded call
   (`GET /api/telemetry/calls`) with usage, cost, TTFT, duration and
-  speed, expandable to the full row. **Server log** reads the retained
+  speed, expandable to the full row. An agent row's speed is an estimate
+  measured over the span its visible answer text arrived in and printed `~x
+  tok/s`; an answer that arrived in one update shows `—`. **Server log** reads the retained
   slog records (`GET /api/telemetry/server-log`) — the in-memory ring
   of the last 5,000 lines since process start, with a follow mode.
   **Diagnostics** reads the rotating diagnostic log

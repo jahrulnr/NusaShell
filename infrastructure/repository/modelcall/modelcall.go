@@ -23,9 +23,9 @@ func New(db *sql.DB) *Repository { return &Repository{db: db} }
 
 var _ drepo.ModelCalls = (*Repository)(nil)
 
-const columns = `id,at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes`
+const columns = `id,at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,output_span_ms`
 
-const insertColumns = `at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes`
+const insertColumns = `at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,output_span_ms`
 
 // Record implements the repository port. A zero At is stored as the
 // current time; a nil CostUSD stores NULL (no price set).
@@ -38,11 +38,11 @@ func (r *Repository) Record(ctx context.Context, c valueobject.ModelCall) error 
 	if c.CostUSD != nil {
 		cost = *c.CostUSD
 	}
-	_, err := r.db.ExecContext(ctx, `INSERT INTO model_calls(`+insertColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := r.db.ExecContext(ctx, `INSERT INTO model_calls(`+insertColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		at.UnixMilli(), c.ConversationID, string(c.Runtime), c.RuntimeID, c.Model, string(c.Purpose),
 		c.Stream, c.Failed, c.StatusCode, c.ErrorKind, c.Error, c.FinishReason,
 		c.Input, c.CacheRead, c.CacheWrite, c.Output, cost, c.DurationMS, c.TTFTMS,
-		c.RequestBytes, c.Messages, c.Tools, c.ToolSchemaBytes)
+		c.RequestBytes, c.Messages, c.Tools, c.ToolSchemaBytes, c.OutputEstimated, c.OutputSpanMS)
 	return err
 }
 
@@ -54,7 +54,7 @@ func scan(row interface{ Scan(...any) error }) (valueobject.ModelCall, error) {
 	if err := row.Scan(&c.ID, &at, &c.ConversationID, &runtime, &c.RuntimeID, &c.Model, &purpose,
 		&c.Stream, &c.Failed, &c.StatusCode, &c.ErrorKind, &c.Error, &c.FinishReason,
 		&c.Input, &c.CacheRead, &c.CacheWrite, &c.Output, &cost, &c.DurationMS, &c.TTFTMS,
-		&c.RequestBytes, &c.Messages, &c.Tools, &c.ToolSchemaBytes); err != nil {
+		&c.RequestBytes, &c.Messages, &c.Tools, &c.ToolSchemaBytes, &c.OutputEstimated, &c.OutputSpanMS); err != nil {
 		return valueobject.ModelCall{}, err
 	}
 	c.At = time.UnixMilli(at).UTC()

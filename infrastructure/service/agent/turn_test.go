@@ -284,7 +284,10 @@ func TestSelfDescribingUnknownToolCallUpdateMintsOneRecord(t *testing.T) {
 	if c == nil || c.title != "Read file" || c.kind != "read" {
 		t.Fatalf("self-describing update record = %+v", c)
 	}
-	if len(events) != 1 || events[0].Kind() != enum.TurnEventToolCall || events[0].ToolCall().Name() != "Read file" {
+	// The machine identity is the ACP kind when the agent reports no tool
+	// name; the agent's title rides beside it.
+	if len(events) != 1 || events[0].Kind() != enum.TurnEventToolCall ||
+		events[0].ToolCall().Name() != "read" || events[0].ToolCall().Title() != "Read file" {
 		t.Fatalf("events = %v", events)
 	}
 }

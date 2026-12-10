@@ -34,10 +34,13 @@ func AuthorOf(m entity.Message) *Author {
 
 // Tool is one tool call. Output is present only when it was asked for.
 type Tool struct {
-	Name   string `json:"name"`
-	Input  string `json:"input"`
-	Output string `json:"output,omitempty"`
-	Failed bool   `json:"failed,omitempty"`
+	Name string `json:"name"`
+	// Description is what the call does, projected by the domain — one line,
+	// never the input or the output.
+	Description string `json:"description,omitempty"`
+	Input       string `json:"input"`
+	Output      string `json:"output,omitempty"`
+	Failed      bool   `json:"failed,omitempty"`
 }
 
 type line struct {
@@ -73,7 +76,7 @@ func Write(w io.Writer, threadID, title string, history []entity.Message, includ
 			}
 		}
 		for _, c := range m.ToolCalls() {
-			t := Tool{Name: c.Name(), Input: c.Input(), Failed: c.Failed()}
+			t := Tool{Name: c.Name(), Description: c.Activity(), Input: c.Input(), Failed: c.Failed()}
 			if includeToolOutput {
 				t.Output = c.Output()
 			}

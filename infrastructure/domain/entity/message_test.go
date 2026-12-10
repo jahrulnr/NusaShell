@@ -187,6 +187,33 @@ func TestAgentReplyReplaysUnderItsAuthor(t *testing.T) {
 	}
 }
 
+// A delegated call replays as its machine name with the agent's own title
+// beside it — never only the title (an older record's name), and never the
+// activity projection, which is a display line rather than a call's identity.
+func TestDelegatedReplayNamesTheCallAndItsTitle(t *testing.T) {
+	reply, err := NewMessage(enum.RoleAssistant, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := NewToolCall("call-1", "read", `{"file_path":"/a/b.go"}`, enum.TooltypeDelegated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.SetTitle("Read file")
+	run.SetOutput("package a")
+	if err := reply.AddToolCall(run); err != nil {
+		t.Fatal(err)
+	}
+	reply.SetParts([]MessagePart{{Kind: MessagePartToolCall, ToolCallID: "call-1"}})
+	got := reply.AsModelReplay()
+	if !strings.Contains(got.Content(), "[agent tool: read (Read file)]") {
+		t.Fatalf("replay = %q", got.Content())
+	}
+	if strings.Contains(got.Content(), "[agent tool: Read file]") {
+		t.Fatalf("replay used the title as the identity: %q", got.Content())
+	}
+}
+
 // Only the owner's own words are editable: the empty type is an old
 // record's owner line, "origin" the explicit mark, and every other type —
 // payload, relay, or harness — is not the owner's words in this room.
@@ -228,5 +255,36 @@ func TestMessageInterruptCause(t *testing.T) {
 	m.SetInterruptCause(enum.InterruptCauseUser)
 	if m.InterruptCause() != enum.InterruptCauseUser {
 		t.Fatalf("cause = %q", m.InterruptCause())
+	}
+}
+
+// A refused chat is recorded on the reply itself: each failure appends in
+// order, and a later refusal of the same channel and chat replaces the
+// earlier reason instead of duplicating the row.
+func TestMessageRecordDeliveryFailure(t *testing.T) {
+	m, err := NewMessage(enum.RoleAssistant, "the reply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.DeliveryFailures(); len(got) != 0 {
+		t.Fatalf("fresh failures = %v", got)
+	}
+	m.RecordDeliveryFailure(valueobject.DeliveryFailure{Channel: "telegram", Chat: "42", Reason: "rate limited"})
+	m.RecordDeliveryFailure(valueobject.DeliveryFailure{Channel: "whatsapp", Chat: "", Reason: "connection reset"})
+	m.RecordDeliveryFailure(valueobject.DeliveryFailure{Channel: "telegram", Chat: "42", Reason: "blocked"})
+	got := m.DeliveryFailures()
+	if len(got) != 2 {
+		t.Fatalf("failures = %v", got)
+	}
+	if got[0].Channel != "telegram" || got[0].Chat != "42" || got[0].Reason != "blocked" {
+		t.Fatalf("first failure = %+v", got[0])
+	}
+	if got[1].Channel != "whatsapp" || got[1].Reason != "connection reset" {
+		t.Fatalf("second failure = %+v", got[1])
+	}
+	// The getter hands out a copy: mutating it cannot reach the message.
+	got[0].Reason = "tampered"
+	if m.DeliveryFailures()[0].Reason != "blocked" {
+		t.Fatal("DeliveryFailures returned the message's own slice")
 	}
 }

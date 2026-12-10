@@ -17,11 +17,11 @@ import (
 type Service interface {
 	List(ctx context.Context) ([]appproject.View, error)
 	Get(ctx context.Context, id string) (appproject.View, error)
-	Create(ctx context.Context, name string, folders []string, pinned bool) (appproject.View, error)
-	Update(ctx context.Context, id, name string, folders []string, pinned bool, readAt time.Time) (appproject.View, error)
+	Create(ctx context.Context, name string, folders []string, instructions string, pinned bool) (appproject.View, error)
+	Update(ctx context.Context, id, name string, folders []string, instructions string, pinned bool, readAt time.Time) (appproject.View, error)
 	SetPinned(ctx context.Context, id string, pinned bool) (appproject.View, error)
 	Delete(ctx context.Context, id string) ([]string, error)
-	Restore(ctx context.Context, id, name string, folders []string, pinned bool, roomIDs []string) (appproject.View, []string, error)
+	Restore(ctx context.Context, id, name string, folders []string, instructions string, pinned bool, roomIDs []string) (appproject.View, []string, error)
 }
 
 // Register mounts the routes under /api. A nil service registers nothing.
@@ -64,9 +64,10 @@ func (s *server) get(c *gin.Context) {
 }
 
 type createBody struct {
-	Name    string   `json:"name"`
-	Folders []string `json:"folders"`
-	Pinned  bool     `json:"pinned"`
+	Name         string   `json:"name"`
+	Folders      []string `json:"folders"`
+	Instructions string   `json:"instructions"`
+	Pinned       bool     `json:"pinned"`
 }
 
 func (s *server) create(c *gin.Context) {
@@ -74,7 +75,7 @@ func (s *server) create(c *gin.Context) {
 	if !transport.DecodeJSON(c, &body) {
 		return
 	}
-	v, err := s.svc.Create(c.Request.Context(), body.Name, body.Folders, body.Pinned)
+	v, err := s.svc.Create(c.Request.Context(), body.Name, body.Folders, body.Instructions, body.Pinned)
 	if err != nil {
 		transport.RespondError(c, err)
 		return
@@ -83,10 +84,11 @@ func (s *server) create(c *gin.Context) {
 }
 
 type updateBody struct {
-	Name      string     `json:"name"`
-	Folders   []string   `json:"folders"`
-	Pinned    bool       `json:"pinned"`
-	UpdatedAt *time.Time `json:"updatedAt"`
+	Name         string     `json:"name"`
+	Folders      []string   `json:"folders"`
+	Instructions string     `json:"instructions"`
+	Pinned       bool       `json:"pinned"`
+	UpdatedAt    *time.Time `json:"updatedAt"`
 }
 
 func (s *server) update(c *gin.Context) {
@@ -102,7 +104,7 @@ func (s *server) update(c *gin.Context) {
 		transport.WriteProblem(c, 400, "invalid_argument", "updatedAt from the project you edited is required")
 		return
 	}
-	v, err := s.svc.Update(c.Request.Context(), id, body.Name, body.Folders, body.Pinned, *body.UpdatedAt)
+	v, err := s.svc.Update(c.Request.Context(), id, body.Name, body.Folders, body.Instructions, body.Pinned, *body.UpdatedAt)
 	if err != nil {
 		transport.RespondError(c, err)
 		return
@@ -150,9 +152,10 @@ func (s *server) delete(c *gin.Context) {
 }
 
 type restoreBody struct {
-	Name    string   `json:"name"`
-	Folders []string `json:"folders"`
-	Pinned  bool     `json:"pinned"`
+	Name         string   `json:"name"`
+	Folders      []string `json:"folders"`
+	Instructions string   `json:"instructions"`
+	Pinned       bool     `json:"pinned"`
 	// Released are the thread ids the delete answered with.
 	Released []string `json:"released"`
 }
@@ -166,7 +169,7 @@ func (s *server) restore(c *gin.Context) {
 	if !transport.DecodeJSON(c, &body) {
 		return
 	}
-	v, rejoined, err := s.svc.Restore(c.Request.Context(), id, body.Name, body.Folders, body.Pinned, body.Released)
+	v, rejoined, err := s.svc.Restore(c.Request.Context(), id, body.Name, body.Folders, body.Instructions, body.Pinned, body.Released)
 	if err != nil {
 		transport.RespondError(c, err)
 		return

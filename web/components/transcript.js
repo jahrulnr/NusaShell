@@ -377,14 +377,22 @@ function CopyButton({ text, label = 'Copy' }) {
   </button>`;
 }
 
-// Delivery is what a reply took to a chat: the files sent with it and
-// the chat's receipt — one tick delivered, two ticks read.
+// Delivery is what a reply took to a chat: the files sent with it, the
+// chats that refused it, and the chat's receipt — one tick delivered, two
+// ticks read.
 const RECEIPT = { delivered: ['check', 'Delivered', 'text-faint'], read: ['checks', 'Read', 'text-accent'] };
+const CHANNEL_NAME = { whatsapp: 'WhatsApp', telegram: 'Telegram' };
 function Delivery({ room, item }) {
   const mark = RECEIPT[item.receipt];
   return html`<div class="flex flex-col items-start gap-1 -mt-2">
     ${item.files.length > 0 && html`<span class="text-[11px] text-faint">Sent to the chat</span>`}
     <${Attachments} room=${room} list=${item.files} start />
+    ${item.failures?.length > 0 && html`<div data-delivery-failed class="flex flex-col items-start gap-0.5">
+      ${item.failures.map((f, i) => html`<span key=${i} class="inline-flex items-start gap-1 text-[11px] text-warn max-w-full">
+        <${Icon} name="alert" size=${14} class="mt-px shrink-0" />
+        <span class="min-w-0 break-words">Not delivered${f.channel ? ` to ${CHANNEL_NAME[f.channel] || f.channel}` : ''} — ${f.reason}</span>
+      </span>`)}
+    </div>`}
     ${mark && html`<span class="inline-flex items-center gap-1 text-[11px] text-faint" title=${mark[1] + ' in the chat'}>
       <${Icon} name=${mark[0]} size=${14} class=${mark[2]} />${mark[1]}
     </span>`}
@@ -570,8 +578,12 @@ export function GuardLine({ item }) {
   return html`<div data-guard-line=${g.checkpoint || ''} class="flex items-start gap-2 py-1 px-1 text-[13px] text-muted">
     <${Icon} name="shield" size=${14} class="mt-0.5 shrink-0 text-warn" />
     <div class="min-w-0">
-      <p>${what}</p>
-      ${why && html`<p class="text-xs text-faint">${why}</p>`}
+      ${g.misconfigured
+        // A configuration gap, not a judgment: the reason would only
+        // repeat this sentence, so the remedy line replaces it.
+        ? html`<p class="text-warn">The guard denied this because no guard model is assigned — every guarded checkpoint denies. <a href="#/settings/models" class="underline">Assign one in Settings → Models</a></p>`
+        : html`<p>${what}</p>
+          ${why && html`<p class="text-xs text-faint">${why}</p>`}`}
     </div>
   </div>`;
 }

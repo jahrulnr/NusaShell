@@ -25,10 +25,10 @@ type createProjectStub struct {
 	pinned  bool
 }
 
-func (s *createProjectStub) Create(_ context.Context, name string, folders []string, pinned bool) (appproject.View, error) {
+func (s *createProjectStub) Create(_ context.Context, name string, folders []string, instructions string, pinned bool) (appproject.View, error) {
 	s.name, s.folders, s.pinned = name, append([]string(nil), folders...), pinned
 	at := time.Date(2026, 2, 20, 12, 0, 0, 0, time.UTC)
-	return appproject.View{ID: "p_new", Name: name, Folders: folders, Pinned: pinned, CreatedAt: at, UpdatedAt: at}, nil
+	return appproject.View{ID: "p_new", Name: name, Folders: folders, Instructions: instructions, Pinned: pinned, CreatedAt: at, UpdatedAt: at}, nil
 }
 
 func conversationCatalogForCreateProject(creator *createProjectStub) Catalog {

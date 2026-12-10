@@ -365,6 +365,7 @@ type SessionUpdate struct {
 	RawInput          json.RawMessage `json:"rawInput,omitempty"`
 	RawOutput         json.RawMessage `json:"rawOutput,omitempty"`
 	Entries           json.RawMessage `json:"entries,omitempty"`
+	Plan              json.RawMessage `json:"plan,omitempty"`
 	AvailableCommands json.RawMessage `json:"availableCommands,omitempty"`
 	CurrentModeID     string          `json:"currentModeId,omitempty"`
 	ConfigOptions     json.RawMessage `json:"configOptions,omitempty"`
