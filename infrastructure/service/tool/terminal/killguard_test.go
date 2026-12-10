@@ -146,3 +146,62 @@ func TestExecSessionRefusesPatternKill(t *testing.T) {
 		t.Fatal("exec_session opened a session for a refused command")
 	}
 }
+
+// The guard parses arbitrary command text, so malformed quoting and
+// substitutions are parser input, not a crash: every shape below must
+// return — allowed or refused — but never panic. The lone-backtick
+// assignment is the exact slice overlap that used to panic isPgrepLookup,
+// and the heredoc body is how it arrived in practice: a script's inline
+// code is not a shell substitution.
+func TestKillGuardMalformedInputNeverPanics(t *testing.T) {
+	commands := []string{
+		"X=`",       // one backtick is not a substitution
+		"X=`pgrep ", // unterminated backtick
+		"X=\"`\"",
+		"X='`'",
+		"X=$(",
+		"X=$()",
+		"X=``", // two backticks bound an empty substitution
+		"X=` `",
+		"X=`a`b`", // trailing malformed backtick
+		"X=`\\`",
+		"kill -9 `",        // the same lone backtick as a kill target
+		"kill -9 '$(pgrep", // unterminated quote and substitution
+		"echo \"unterminated",
+		"X='unterminated",
+		"eval 'pkill",
+		"sh -c 'echo `",
+		"python3 - <<'EOF'\nx = \"`a`\"\ny=`\nEOF\necho ok",
+	}
+	for _, cmd := range commands {
+		for _, allowBroad := range []bool{false, true} {
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Fatalf("killRefusal(%q, %v) panicked: %v", cmd, allowBroad, r)
+					}
+				}()
+				_ = killRefusal(cmd, allowBroad)
+			}()
+		}
+	}
+}
+
+// The parser sees whatever a model writes — fuzz the entry point so a
+// malformed shape can never panic the turn again.
+func FuzzKillRefusal(f *testing.F) {
+	seeds := []string{
+		"", "`", "``", "$(", "$()", "X=`", "X=``", "X=`pgrep ", "X=\"`\"",
+		"kill -9 `", "kill -9 $(pgrep -f x)", "PID=$(pgrep -f x); kill -9 $PID",
+		"python3 - <<'EOF'\nx = \"`a`\"\ny=`\nEOF\necho ok",
+		"sh -c 'pkill chrome'", "eval 'echo $(pkill x)'", "sudo -u root pkill x",
+		"kill -9 -1", "pkill chrome", "💥 ` $( ",
+	}
+	for _, s := range seeds {
+		f.Add(s, false)
+		f.Add(s, true)
+	}
+	f.Fuzz(func(t *testing.T, command string, allowBroad bool) {
+		_ = killRefusal(command, allowBroad)
+	})
+}

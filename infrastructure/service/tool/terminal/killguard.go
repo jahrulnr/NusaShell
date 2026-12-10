@@ -76,7 +76,9 @@ func isPgrepLookup(value string) bool {
 	switch {
 	case strings.HasPrefix(value, "$(") && strings.HasSuffix(value, ")"):
 		inner = value[2 : len(value)-1]
-	case strings.HasPrefix(value, "`") && strings.HasSuffix(value, "`"):
+	case len(value) >= 2 && strings.HasPrefix(value, "`") && strings.HasSuffix(value, "`"):
+		// Two distinct delimiters are required: a lone backtick cannot be
+		// both the opening and the closing one.
 		inner = value[1 : len(value)-1]
 	default:
 		return false

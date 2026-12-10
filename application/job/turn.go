@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -897,7 +899,23 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				if !dservice.Unbounded(call.Name()) {
 					deadlineCtx, deadlineStop = context.WithTimeout(ctx, toolCallDeadline)
 				}
-				res, err := tool.Execute(deadlineCtx, call, emit)
+				// The recover boundary for a tool's own bug: a panic becomes
+				// the call's failed result — the model reads an honest error
+				// and the turn continues — while the stack goes to the log,
+				// never into the output the owner and model see.
+				res, err := func() (res dservice.ToolResult, err error) {
+					defer func() {
+						if r := recover(); r != nil {
+							log := d.Log
+							if log == nil {
+								log = slog.Default()
+							}
+							log.Error("tool panicked", "conversation", convID, "tool", call.Name(), "panic", r, "stack", string(debug.Stack()))
+							err = apperror.New(500, "the tool hit an internal bug (panic); the stack trace is in the server log", fmt.Errorf("panic: %v", r))
+						}
+					}()
+					return tool.Execute(deadlineCtx, call, emit)
+				}()
 				deadlineStop()
 				switch {
 				case err == nil:
