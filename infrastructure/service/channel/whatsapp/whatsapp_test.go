@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
 	repochatindex "github.com/jahrulnr/nusashell/infrastructure/repository/chatindex"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
@@ -628,5 +630,97 @@ func TestGroupNameMissAndLearn(t *testing.T) {
 	}
 	if pushes := len(inbox.groupNames()); pushes != 2 {
 		t.Fatalf("a nameless GroupInfo pushed a title: %d pushes", pushes)
+	}
+}
+
+// GroupJSON is one GetGroupInfo call: name, topic (always present, "" when
+// unset), topicSetAt only when set, participants, and owner only from
+// OwnerJID — never OwnerPN — without touching the name caches.
+func TestGroupJSON(t *testing.T) {
+	ctx := context.Background()
+	setAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	lc := &fakeLookup{loggedIn: true, groupInfo: &types.GroupInfo{
+		JID:              types.NewJID("120363", types.GroupServer),
+		OwnerJID:         types.NewJID("628111", types.DefaultUserServer),
+		OwnerPN:          types.NewJID("628999", types.DefaultUserServer),
+		GroupName:        types.GroupName{Name: "Family"},
+		GroupTopic:       types.GroupTopic{Topic: "Weekly dinner", TopicSetAt: setAt},
+		ParticipantCount: 12,
+	}}
+	c := New("", "test", nil, nil, FakeServer{}, nil)
+	raw, err := groupDetail(ctx, lc, "120363@g.us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["jid"] != "120363@g.us" || out["name"] != "Family" || out["topic"] != "Weekly dinner" ||
+		out["participants"] != float64(12) || out["owner"] != "628111@s.whatsapp.net" {
+		t.Fatalf("group = %v", out)
+	}
+	if out["topicSetAt"] == nil || out["topicSetAt"] == "" {
+		t.Fatalf("topicSetAt = %v", out["topicSetAt"])
+	}
+	if _, ok := out["pictureId"]; ok {
+		t.Fatal("GroupInfo carries no pictureId; it must not appear")
+	}
+	if lc.groupCalls != 1 {
+		t.Fatalf("GetGroupInfo calls = %d, want exactly 1", lc.groupCalls)
+	}
+	c.mu.Lock()
+	names, miss := len(c.groupNames), len(c.groupMiss)
+	c.mu.Unlock()
+	if names != 0 || miss != 0 {
+		t.Fatal("a group lookup must not learn names or record misses")
+	}
+}
+
+// A group without a topic still answers topic:""; topicSetAt and owner
+// are omitted when WhatsApp has none.
+func TestGroupJSONMinimal(t *testing.T) {
+	lc := &fakeLookup{loggedIn: true, groupInfo: &types.GroupInfo{
+		GroupName:        types.GroupName{Name: "Quiet"},
+		ParticipantCount: 3,
+	}}
+	raw, err := groupDetail(context.Background(), lc, "120364@g.us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["topic"] != "" {
+		t.Fatalf("topic = %v, want \"\"", out["topic"])
+	}
+	for _, key := range []string{"topicSetAt", "owner"} {
+		if _, ok := out[key]; ok {
+			t.Fatalf("%s must be omitted, got %v", key, out[key])
+		}
+	}
+}
+
+func TestGroupJSONFailures(t *testing.T) {
+	ctx := context.Background()
+	lc := &fakeLookup{loggedIn: true, groupInfo: &types.GroupInfo{GroupName: types.GroupName{Name: "G"}}}
+	for _, id := range []string{"", "not-a-jid", "6281@s.whatsapp.net", "120363@lid", "a@b@g.us", "@g.us", "120363@broadcast"} {
+		if _, err := groupDetail(ctx, lc, id); apperror.As(err).StatusCode() != 400 {
+			t.Fatalf("%q status = %d err = %v", id, apperror.As(err).StatusCode(), err)
+		}
+	}
+	if lc.groupCalls != 0 {
+		t.Fatal("a bad JID must not reach WhatsApp")
+	}
+	if _, err := New("", "test", nil, nil, FakeServer{}, nil).GroupJSON(ctx, "120363@g.us"); apperror.As(err).StatusCode() != 503 {
+		t.Fatalf("no client status = %d", apperror.As(err).StatusCode())
+	}
+	if _, err := groupDetail(ctx, &fakeLookup{loggedIn: false}, "120363@g.us"); apperror.As(err).StatusCode() != 503 {
+		t.Fatalf("logged-out status = %d", apperror.As(err).StatusCode())
+	}
+	failing := &fakeLookup{loggedIn: true, groupErr: errors.New("iq refused")}
+	if _, err := groupDetail(ctx, failing, "120363@g.us"); apperror.As(err).StatusCode() != 502 {
+		t.Fatalf("upstream status = %d err = %v", apperror.As(err).StatusCode(), err)
 	}
 }

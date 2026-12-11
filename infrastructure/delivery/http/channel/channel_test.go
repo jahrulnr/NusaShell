@@ -46,6 +46,34 @@ func (c *testMediaChannel) MediaFile(context.Context, string, string) (dservice.
 	return c.file, c.err
 }
 
+// testPictureChannel offers the PictureSource capability and records the
+// lookup it was asked for.
+type testPictureChannel struct {
+	testChannel
+	file dservice.ChannelFile
+	err  error
+	chat string
+	full bool
+}
+
+func (c *testPictureChannel) PictureFile(_ context.Context, chat string, full bool) (dservice.ChannelFile, error) {
+	c.chat, c.full = chat, full
+	return c.file, c.err
+}
+
+// testGroupChannel offers the group-detail capability and records the id.
+type testGroupChannel struct {
+	testChannel
+	out json.RawMessage
+	err error
+	id  string
+}
+
+func (c *testGroupChannel) GroupJSON(_ context.Context, id string) (json.RawMessage, error) {
+	c.id = id
+	return c.out, c.err
+}
+
 // testPairChannel offers the phone-pairing capability and records calls.
 type testPairChannel struct {
 	testChannel
@@ -122,6 +150,104 @@ func TestMediaEndpointErrors(t *testing.T) {
 	plain := &testChannel{name: "telegram"}
 	if rec := testGet(testRouter(plain), "/api/channels/telegram/media?chat=1&id=M1"); rec.Code != 404 {
 		t.Fatalf("capability status = %d", rec.Code)
+	}
+}
+
+func TestPictureEndpointHeadersAndBody(t *testing.T) {
+	body := []byte("avatar bytes")
+	ch := &testPictureChannel{testChannel: testChannel{name: "whatsapp"},
+		file: dservice.ChannelFile{Name: "avatar-6281.jpg", MediaType: "image/jpeg", Data: body}}
+	r := testRouter(ch)
+	rec := testGet(r, "/api/channels/whatsapp/picture?chat=6281%40s.whatsapp.net")
+	if rec.Code != 200 || rec.Body.String() != string(body) {
+		t.Fatalf("status/body = %d %q", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); got != "image/jpeg" {
+		t.Fatalf("Content-Type = %q", got)
+	}
+	if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename=avatar-6281.jpg` {
+		t.Fatalf("Content-Disposition = %q", got)
+	}
+	want := fmt.Sprintf("%x", sha256.Sum256(body))
+	if got := rec.Header().Get("X-Content-Sha256"); got != want {
+		t.Fatalf("sha header = %q want %q", got, want)
+	}
+	if ch.chat != "6281@s.whatsapp.net" || ch.full {
+		t.Fatalf("lookup = chat %q full %v", ch.chat, ch.full)
+	}
+	// full=1 and full=true both ask for the full image; anything else is preview.
+	for _, q := range []string{"full=1", "full=true"} {
+		ch.full = false
+		if rec := testGet(r, "/api/channels/whatsapp/picture?chat=g%40g.us&"+q); rec.Code != 200 || !ch.full {
+			t.Fatalf("%s: status %d full %v", q, rec.Code, ch.full)
+		}
+	}
+	ch.full = true
+	if rec := testGet(r, "/api/channels/whatsapp/picture?chat=g%40g.us&full=0"); rec.Code != 200 || ch.full {
+		t.Fatalf("full=0 must stay preview: %d %v", rec.Code, ch.full)
+	}
+}
+
+func TestPictureEndpointErrors(t *testing.T) {
+	r := testRouter(&testPictureChannel{testChannel: testChannel{name: "whatsapp"}})
+	if rec := testGet(r, "/api/channels/whatsapp/picture"); rec.Code != 400 {
+		t.Fatalf("missing chat status = %d", rec.Code)
+	}
+	for _, tc := range []struct {
+		status int
+		want   int
+	}{
+		{400, 400}, {403, 403}, {404, 404}, {413, 413}, {502, 502}, {503, 503},
+	} {
+		ch := &testPictureChannel{testChannel: testChannel{name: "whatsapp"},
+			err: apperror.New(tc.status, "the picture answer", errors.New("cause"))}
+		rec := testGet(testRouter(ch), "/api/channels/whatsapp/picture?chat=6281%40s.whatsapp.net")
+		if rec.Code != tc.want {
+			t.Fatalf("service %d -> http %d, want %d", tc.status, rec.Code, tc.want)
+		}
+	}
+	// The privacy-hidden answer keeps its own 403 instead of folding into 502.
+	hidden := &testPictureChannel{testChannel: testChannel{name: "whatsapp"},
+		err: apperror.New(403, "the profile picture is hidden by privacy settings", nil)}
+	rec := testGet(testRouter(hidden), "/api/channels/whatsapp/picture?chat=6281%40s.whatsapp.net")
+	if rec.Code != 403 || !strings.Contains(rec.Body.String(), "hidden by privacy") {
+		t.Fatalf("hidden status/body = %d %s", rec.Code, rec.Body.String())
+	}
+	plain := &testChannel{name: "telegram"}
+	if rec := testGet(testRouter(plain), "/api/channels/telegram/picture?chat=1"); rec.Code != 404 {
+		t.Fatalf("capability status = %d", rec.Code)
+	}
+}
+
+func TestGroupEndpoint(t *testing.T) {
+	out := json.RawMessage(`{"jid":"120363@g.us","name":"Family","topic":"","participants":3}`)
+	ch := &testGroupChannel{testChannel: testChannel{name: "whatsapp"}, out: out}
+	r := testRouter(ch)
+	rec := testGet(r, "/api/channels/whatsapp/group?id=120363%40g.us")
+	if rec.Code != 200 || rec.Body.String() != string(out) {
+		t.Fatalf("status/body = %d %q", rec.Code, rec.Body.String())
+	}
+	if ch.id != "120363@g.us" {
+		t.Fatalf("id = %q", ch.id)
+	}
+	if rec := testGet(r, "/api/channels/whatsapp/group"); rec.Code != 400 {
+		t.Fatalf("missing id status = %d", rec.Code)
+	}
+	plain := &testChannel{name: "telegram"}
+	if rec := testGet(testRouter(plain), "/api/channels/telegram/group?id=1"); rec.Code != 404 {
+		t.Fatalf("capability status = %d", rec.Code)
+	}
+	for _, tc := range []struct {
+		status int
+		want   int
+	}{
+		{400, 400}, {502, 502}, {503, 503},
+	} {
+		bad := &testGroupChannel{testChannel: testChannel{name: "whatsapp"},
+			err: apperror.New(tc.status, "the group answer", errors.New("cause"))}
+		if rec := testGet(testRouter(bad), "/api/channels/whatsapp/group?id=120363%40g.us"); rec.Code != tc.want {
+			t.Fatalf("service %d -> http %d, want %d", tc.status, rec.Code, tc.want)
+		}
 	}
 }
 

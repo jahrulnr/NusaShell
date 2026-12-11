@@ -29,6 +29,7 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/markup"
 )
 
@@ -481,6 +482,27 @@ func (c *Channel) clientCopy() *whatsmeow.Client {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.client
+}
+
+// lookupClient is the slice of the WhatsApp client the on-demand lookups
+// need: group detail and profile pictures. *whatsmeow.Client satisfies it;
+// tests substitute a fake.
+type lookupClient interface {
+	IsLoggedIn() bool
+	GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error)
+	GetProfilePictureInfo(ctx context.Context, jid types.JID, params *whatsmeow.GetProfilePictureParams) (*types.ProfilePictureInfo, error)
+}
+
+var _ lookupClient = (*whatsmeow.Client)(nil)
+
+// lookup returns the connected client through the lookupClient interface,
+// or nil when nothing is connected. clientCopy's typed nil must not leak
+// into the interface or the disconnected check would never fire.
+func (c *Channel) lookup() lookupClient {
+	if client := c.clientCopy(); client != nil {
+		return client
+	}
+	return nil
 }
 
 // handleMessage gates one message and hands it on.
@@ -1058,4 +1080,46 @@ func (c *Channel) GroupsJSON(ctx context.Context) (json.RawMessage, error) {
 		return nil, err
 	}
 	return json.Marshal(map[string]any{"data": groups})
+}
+
+// GroupJSON is one group's detail through the running connection: name,
+// topic, participant count, and owner — a single GetGroupInfo call. It is
+// read-only and uncached: it neither touches the joined-groups listing nor
+// teaches groupNames, and it never fills a contact group's brief.
+func (c *Channel) GroupJSON(ctx context.Context, target string) (json.RawMessage, error) {
+	return groupDetail(ctx, c.lookup(), target)
+}
+
+// groupDetail is the GroupJSON lookup itself, split out so tests can drive
+// it with a fake client.
+func groupDetail(ctx context.Context, lc lookupClient, target string) (json.RawMessage, error) {
+	raw := strings.TrimSpace(target)
+	jid, err := types.ParseJID(raw)
+	if err != nil || jid.IsEmpty() || jid.User == "" || jid.Server != types.GroupServer || strings.Count(raw, "@") != 1 {
+		return nil, apperror.New(400, "id must be a WhatsApp group JID (…@g.us)", err)
+	}
+	jid = jid.ToNonAD()
+	if lc == nil || !lc.IsLoggedIn() {
+		return nil, apperror.New(503, "WhatsApp is not connected", nil)
+	}
+	info, err := lc.GetGroupInfo(ctx, jid)
+	if err != nil {
+		return nil, apperror.New(502, "could not get the group from WhatsApp", err)
+	}
+	if info == nil {
+		return nil, apperror.New(502, "WhatsApp returned no group info", nil)
+	}
+	out := map[string]any{
+		"jid":          jid.String(),
+		"name":         info.GroupName.Name,
+		"topic":        info.Topic,
+		"participants": info.ParticipantCount,
+	}
+	if !info.TopicSetAt.IsZero() {
+		out["topicSetAt"] = info.TopicSetAt
+	}
+	if !info.OwnerJID.IsEmpty() {
+		out["owner"] = info.OwnerJID.ToNonAD().String()
+	}
+	return json.Marshal(out)
 }

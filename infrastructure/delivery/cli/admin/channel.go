@@ -32,11 +32,13 @@ $` + EnvAddr + `, else the configured port).
   <channel> show               its settings (JSON)
   <channel> set [flags]        change settings; only the given flags change
   whatsapp groups              joined groups: JID, name
+  whatsapp group JID           one group's name, topic, owner (JSON)
   whatsapp send --to T --text S
   whatsapp send --to T --file PATH [--caption S]
   whatsapp send < request.json  any message type (see below)
   telegram send --to CHAT_ID --text S [--thread TOPIC]  starts a message
   whatsapp media --chat JID --id ID [--out PATH]  download a kept message's media
+  whatsapp picture --chat JID [--out PATH] [--full]  download a profile picture
   whatsapp search [flags] [text]  kept messages, newest first (JSON)
       -n N  page size 1-500 (50)   --cursor C  nextCursor of the last page
       --chat JID  --sender JID     --raw  include WhatsApp's own payload
@@ -89,12 +91,12 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	addr := fs.String("addr", "", "the server's HOST:PORT")
 	// Flags of the commands that take them; unused ones stay unset.
 	var (
-		enabled, readReceipts, sendTyping, raw, tokenStdin bool
-		policy, to, text, file, caption                    string
-		thread                                             string
-		cursor, chat, sender                               string
-		id, outPath                                        string
-		retention, pacing, queueCap, limit, page           int
+		enabled, readReceipts, sendTyping, raw, tokenStdin, full bool
+		policy, to, text, file, caption                          string
+		thread                                                     string
+		cursor, chat, sender                                       string
+		id, outPath                                                string
+		retention, pacing, queueCap, limit, page                   int
 	)
 	switch op {
 	case "set":
@@ -120,6 +122,10 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fs.StringVar(&chat, "chat", "", "")
 		fs.StringVar(&id, "id", "", "")
 		fs.StringVar(&outPath, "out", "", "")
+	case "picture":
+		fs.StringVar(&chat, "chat", "", "")
+		fs.StringVar(&outPath, "out", "", "")
+		fs.BoolVar(&full, "full", false, "")
 	case "search":
 		fs.IntVar(&limit, "n", 50, "")
 		fs.StringVar(&cursor, "cursor", "", "")
@@ -129,7 +135,7 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "contacts":
 		fs.IntVar(&limit, "n", 50, "")
 		fs.IntVar(&page, "page", 1, "")
-	case "list", "show", "groups", "user":
+	case "list", "show", "groups", "user", "group":
 	default:
 		fmt.Fprintf(stderr, "%s: unknown channel command %q\n", CLIName, op)
 		fmt.Fprint(stderr, channelUsage)
@@ -139,23 +145,31 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return 2
 	}
-	wantPos := map[string]int{"search": 1, "contacts": 1, "user": 1}[op]
-	if len(pos) > wantPos || (op == "user" && len(pos) != 1) {
+	wantPos := map[string]int{"search": 1, "contacts": 1, "user": 1, "group": 1}[op]
+	if len(pos) > wantPos || ((op == "user" || op == "group") && len(pos) != 1) {
 		fmt.Fprintf(stderr, "%s: unexpected arguments: %s\n", CLIName, strings.Join(pos, " "))
 		return 2
 	}
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 
-	if op == "media" {
+	if op == "media" || op == "picture" {
 		if name != "whatsapp" {
-			fmt.Fprintf(stderr, "%s: media is a whatsapp command\n", CLIName)
+			fmt.Fprintf(stderr, "%s: %s is a whatsapp command\n", CLIName, op)
 			return 2
 		}
-		if chat == "" || id == "" {
-			fmt.Fprintf(stderr, "%s: whatsapp media needs --chat and --id\n", CLIName)
+		need := "--chat"
+		if op == "media" {
+			need += " and --id"
+		}
+		if chat == "" || (op == "media" && id == "") {
+			fmt.Fprintf(stderr, "%s: whatsapp %s needs %s\n", CLIName, op, need)
 			return 2
 		}
+	}
+	if op == "group" && name != "whatsapp" {
+		fmt.Fprintf(stderr, "%s: group is a whatsapp command\n", CLIName)
+		return 2
 	}
 
 	// Build the request before calling the server, so a usage mistake
@@ -262,8 +276,8 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	timeout := 30 * time.Second
-	if op == "send" || op == "media" {
-		timeout = 3 * time.Minute // the chat's queue or media download may hold it a while
+	if op == "send" || op == "media" || op == "picture" {
+		timeout = 3 * time.Minute // the chat's queue or a download may hold it a while
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -301,6 +315,9 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = srv.call(ctx, http.MethodPut, base+"/settings", nil, body, &out)
 	case "groups":
 		err = srv.call(ctx, http.MethodGet, base+"/groups", nil, nil, &out)
+	case "group":
+		q.Set("id", pos[0])
+		err = srv.call(ctx, http.MethodGet, base+"/group", q, nil, &out)
 	case "send":
 		err = srv.call(ctx, http.MethodPost, base+"/send", nil, body, &out)
 	case "user":
@@ -313,12 +330,16 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		q.Set("limit", strconv.Itoa(limit))
 		q.Set("page", strconv.Itoa(page))
 		err = srv.call(ctx, http.MethodGet, base+"/contacts", q, nil, &out)
-	case "media":
+	case "media", "picture":
 		q.Set("chat", chat)
-		q.Set("id", id)
+		if op == "media" {
+			q.Set("id", id)
+		} else if full {
+			q.Set("full", "1")
+		}
 		var data []byte
 		var header http.Header
-		data, header, err = srv.fetch(ctx, base+"/media", q)
+		data, header, err = srv.fetch(ctx, base+"/"+op, q)
 		if err == nil {
 			var written string
 			written, err = writeChannelMedia(outPath, header, data)

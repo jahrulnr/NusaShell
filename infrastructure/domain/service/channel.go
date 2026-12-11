@@ -188,6 +188,16 @@ type PhonePairer interface {
 	CancelPhonePairing(ctx context.Context) error
 }
 
+// PictureSource is the optional capability of a channel that fetches a
+// chat's profile picture on demand — a user, a LID, or a group — through
+// its live connection, without any archived message behind it. full asks
+// for the full image instead of the preview. The answer is an ordinary
+// channel file; the channel keeps no copy of the picture or of the URL it
+// was fetched from.
+type PictureSource interface {
+	PictureFile(ctx context.Context, chat string, full bool) (ChannelFile, error)
+}
+
 // ChannelStatus is what the owner sees about a channel.
 type ChannelStatus struct {
 	Name    string `json:"name"`

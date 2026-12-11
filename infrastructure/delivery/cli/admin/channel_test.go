@@ -226,6 +226,105 @@ func TestChannelWhatsAppMediaDownload(t *testing.T) {
 	}
 }
 
+func TestChannelWhatsAppGroupAndPicture(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	body := []byte("avatar bytes")
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/auth/status" {
+			w.Write([]byte(`{"required":false}`))
+			return
+		}
+		if r.URL.Path == "/api/channels/whatsapp/group" {
+			w.Write([]byte(`{"jid":"120363@g.us","name":"Family","topic":"dinner","participants":4,"owner":"6281@s.whatsapp.net"}`))
+			return
+		}
+		if r.URL.Path != "/api/channels/whatsapp/picture" {
+			http.NotFound(w, r)
+			return
+		}
+		gotQuery = r.URL.RawQuery
+		user := strings.SplitN(r.URL.Query().Get("chat"), "@", 2)[0]
+		name := "avatar-" + user + ".png"
+		if r.URL.Query().Get("full") == "1" {
+			name = "avatar-" + user + "-full.png"
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+		w.Header().Set("X-Content-Sha256", fmt.Sprintf("%x", sha256.Sum256(body)))
+		w.Write(body)
+	}))
+	defer srv.Close()
+
+	code, out, errOut := runChannel(t, srv, "", "whatsapp", "group", "120363@g.us")
+	if code != 0 || !strings.Contains(out, `"name": "Family"`) {
+		t.Fatalf("group: %d %q %q", code, out, errOut)
+	}
+
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "me.png")
+	code, out, errOut = runChannel(t, srv, "", "whatsapp", "picture", "--chat", "6281@s.whatsapp.net", "--out", outPath)
+	if code != 0 {
+		t.Fatalf("picture: %d %q", code, errOut)
+	}
+	if gotQuery != "chat=6281%40s.whatsapp.net" {
+		t.Fatalf("picture query = %s", gotQuery)
+	}
+	var result struct {
+		Path      string `json:"path"`
+		MediaType string `json:"mediaType"`
+		Size      int    `json:"size"`
+		SHA256    string `json:"sha256"`
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("output %q: %v", out, err)
+	}
+	if result.Path != outPath || result.MediaType != "image/png" || result.Size != len(body) ||
+		result.SHA256 != fmt.Sprintf("%x", sha256.Sum256(body)) {
+		t.Fatalf("result = %+v", result)
+	}
+	if got, err := os.ReadFile(outPath); err != nil || string(got) != string(body) {
+		t.Fatalf("written = %q err %v", got, err)
+	}
+
+	// --full maps to full=1; without --out the response filename lands in
+	// the working directory and an existing file is never overwritten.
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	if code, _, errOut = runChannel(t, srv, "", "whatsapp", "picture", "--chat", "g@g.us", "--full"); code != 0 {
+		t.Fatalf("picture full: %d %q", code, errOut)
+	}
+	if gotQuery != "chat=g%40g.us&full=1" {
+		t.Fatalf("full query = %s", gotQuery)
+	}
+	if code, out, errOut = runChannel(t, srv, "", "whatsapp", "picture", "--chat", "6281@s.whatsapp.net"); code != 0 {
+		t.Fatalf("picture cwd: %d %q", code, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil || result.Path != filepath.Join(cwd, "avatar-6281.png") {
+		t.Fatalf("cwd result = %+v err %v", result, err)
+	}
+	if code, _, errOut = runChannel(t, srv, "", "whatsapp", "picture", "--chat", "6281@s.whatsapp.net"); code != 1 || !strings.Contains(errOut, "already exists") {
+		t.Fatalf("overwrite: %d %q", code, errOut)
+	}
+}
+
+func TestChannelGroupPictureUsage(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	for _, args := range [][]string{
+		{"telegram", "group", "120363@g.us"},
+		{"telegram", "picture", "--chat", "1"},
+		{"whatsapp", "picture"},                    // no --chat
+		{"whatsapp", "picture", "--chat", "1", "x"}, // stray positional
+		{"whatsapp", "group"},                      // no JID
+		{"whatsapp", "group", "a", "b"},            // two JIDs
+	} {
+		var out, errb bytes.Buffer
+		if code := Channel(args, strings.NewReader(""), &out, &errb); code != 2 {
+			t.Fatalf("%v: %d %q", args, code, errb.String())
+		}
+	}
+}
+
 func TestChannelWhatsAppMediaUsage(t *testing.T) {
 	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
 	var out, errb bytes.Buffer

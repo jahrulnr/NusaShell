@@ -87,6 +87,20 @@ nusashell channel whatsapp media --chat <JID> --id <MSGID> --out <path>
 
 Each search result includes its `id` without `--raw`; use its JID as returned. The message must remain in the archive with complete `raw` data, and the running NusaShell server must have its WhatsApp connection; the download returns only the first payload as bytes, and the server keeps no copy. `--out` saves to the path you specify; without it, the CLI writes to the current working directory using the supplied filename, refuses to overwrite an existing file, and prints the absolute path, media type, size, and SHA-256 as JSON. The CLI verifies the response's `X-Content-Sha256` and removes a file if the checksum does not match. Downloads are limited to 25 MB (`413`) and time out after 90 seconds (the CLI command times out after 3 minutes); expired WhatsApp media returns `410`, missing messages or messages without media return `404`, invalid chat parameters return `400`, a disconnected channel or unavailable archive returns `503`, and other upstream failures return `502`. Telegram has no media-download command. A message deleted for everyone loses its text, so a search for its words no longer finds it.
 
+Two lookups need no archive row at all. `group` prints one group's detail as JSON — name, topic, participant count, and owner:
+
+```sh
+nusashell channel whatsapp group <JID>
+```
+
+`picture` downloads a chat's profile photo — a user (`…@s.whatsapp.net`), LID (`…@lid`), or group (`…@g.us`) JID — through the running connection:
+
+```sh
+nusashell channel whatsapp picture --chat <JID> [--out PATH] [--full]
+```
+
+The picture is a preview unless `--full` asks WhatsApp for the full image. The same file rules as `media` apply: `--out` picks the path, otherwise the answer's filename lands in the current working directory, an existing file is never overwritten, the response's SHA-256 is verified, and one JSON line reports the absolute `path`, `mediaType`, `size`, and `sha256`. Pictures are capped at 5 MB (`413`); a chat with no photo returns `404`, one hidden by privacy settings `403`, invalid JIDs `400`, and a disconnected channel `503`.
+
 **Keep messages for search** sets how many days the archive keeps, and `0` keeps everything. Older messages are dropped once a day. A newly paired device sees the messages WhatsApp sends after pairing and its history sync, so the archive can start later than your conversations did.
 
 ## Ask the agent about your chats

@@ -1,8 +1,8 @@
 // Package channel is the HTTP boundary for chat channels: statuses, each
 // channel's own settings document, connect/disconnect/logout, the pairing
 // QR, the chats linked to a room, and — for the CLI — WhatsApp's joined
-// groups, explicit sends, user and contact lookups, and the search over
-// the kept messages.
+// groups, one group's detail, explicit sends, user, contact, and profile
+// picture lookups, and the search over the kept messages.
 package channel
 
 import (
@@ -52,10 +52,12 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.DELETE("/channels/:name/pair-phone", s.cancelPhonePair)
 	api.GET("/channels/:name/qr", s.qr)
 	api.GET("/channels/:name/groups", s.groups)
+	api.GET("/channels/:name/group", s.group)
 	api.POST("/channels/:name/send", s.send)
 	api.GET("/channels/:name/user", s.user)
 	api.GET("/channels/:name/contacts", s.contacts)
 	api.GET("/channels/:name/media", s.media)
+	api.GET("/channels/:name/picture", s.picture)
 	api.GET("/channels/:name/messages", s.messages)
 	api.GET("/chats", s.chats)
 	api.GET("/conversations/:id/links", s.links)
@@ -210,6 +212,11 @@ type groupSource interface {
 	GroupsJSON(ctx context.Context) (json.RawMessage, error)
 }
 
+// groupDetailSource is implemented by channels that look up one group.
+type groupDetailSource interface {
+	GroupJSON(ctx context.Context, id string) (json.RawMessage, error)
+}
+
 // The optional capabilities a channel adapter may offer the CLI. Each
 // takes and answers the adapter's own JSON shapes.
 type (
@@ -338,6 +345,66 @@ func (s *server) media(c *gin.Context) {
 	}
 	file, err := src.MediaFile(c.Request.Context(), chat, id)
 	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	sum := sha256.Sum256(file.Data)
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": file.Name}))
+	c.Header("X-Content-Sha256", fmt.Sprintf("%x", sum))
+	c.Data(200, file.MediaType, file.Data)
+}
+
+// group answers one group's detail — name, topic, participants, owner —
+// as the channel reports it live.
+func (s *server) group(c *gin.Context) {
+	ch, ok := s.channel(c)
+	if !ok {
+		return
+	}
+	src, ok := ch.(groupDetailSource)
+	if !ok {
+		transport.WriteProblem(c, 404, "not_found", "this channel has no group lookup")
+		return
+	}
+	id := c.Query("id")
+	if id == "" {
+		transport.WriteProblem(c, 400, "invalid_argument", "id is required")
+		return
+	}
+	out, err := src.GroupJSON(c.Request.Context(), id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.Data(200, "application/json", out)
+}
+
+// picture answers a chat's profile picture as bytes, like media: the
+// server keeps no copy, and integrity rides in the response header. A
+// picture hidden by privacy settings is a deliberate 403 — RespondError
+// would fold it into an upstream 502, so it is written directly.
+func (s *server) picture(c *gin.Context) {
+	ch, ok := s.channel(c)
+	if !ok {
+		return
+	}
+	src, ok := ch.(dservice.PictureSource)
+	if !ok {
+		transport.WriteProblem(c, 404, "not_found", "this channel has no picture download")
+		return
+	}
+	chat := c.Query("chat")
+	if chat == "" {
+		transport.WriteProblem(c, 400, "invalid_argument", "chat is required")
+		return
+	}
+	full := c.Query("full") == "1" || c.Query("full") == "true"
+	file, err := src.PictureFile(c.Request.Context(), chat, full)
+	if err != nil {
+		if ae := apperror.As(err); ae.StatusCode() == 403 {
+			transport.WriteProblem(c, 403, "forbidden", ae.Error())
+			return
+		}
 		transport.RespondError(c, err)
 		return
 	}
