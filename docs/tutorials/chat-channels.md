@@ -78,7 +78,14 @@ While the switch is on, the device does not mark incoming messages as read, so y
 
 ## What the archive holds
 
-The archive keeps text only. Photos, videos, and voice notes are kept as an `[Image]`, `[Video]`, or `[Audio]` marker, or as the caption of a photo or video that has one. Indexing never downloads a file. A message deleted for everyone loses its text, so a search for its words no longer finds it.
+The archive indexes message text. Photos, videos, and voice notes appear as an `[Image]`, `[Video]`, or `[Audio]` marker, or as the caption of a photo or video that has one. Indexing never downloads a file, but that does not mean the media is unavailable: archived WhatsApp media can be downloaded on demand. First search for the message ID (the query is one required positional argument), then pass the result's chat JID and `id` to `media`:
+
+```sh
+nusashell channel whatsapp search "<word>" -n 50 --chat <JID>
+nusashell channel whatsapp media --chat <JID> --id <MSGID> --out <path>
+```
+
+Each search result includes its `id` without `--raw`; use its JID as returned. The message must remain in the archive with complete `raw` data, and the running NusaShell server must have its WhatsApp connection; the download returns only the first payload as bytes, and the server keeps no copy. `--out` saves to the path you specify; without it, the CLI writes to the current working directory using the supplied filename, refuses to overwrite an existing file, and prints the absolute path, media type, size, and SHA-256 as JSON. The CLI verifies the response's `X-Content-Sha256` and removes a file if the checksum does not match. Downloads are limited to 25 MB (`413`) and time out after 90 seconds (the CLI command times out after 3 minutes); expired WhatsApp media returns `410`, missing messages or messages without media return `404`, invalid chat parameters return `400`, a disconnected channel or unavailable archive returns `503`, and other upstream failures return `502`. Telegram has no media-download command. A message deleted for everyone loses its text, so a search for its words no longer finds it.
 
 **Keep messages for search** sets how many days the archive keeps, and `0` keeps everything. Older messages are dropped once a day. A newly paired device sees the messages WhatsApp sends after pairing and its history sync, so the archive can start later than your conversations did.
 
