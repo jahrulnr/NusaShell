@@ -58,15 +58,6 @@ func manifestSlice(files map[string]string) []valueobject.SkillFile {
 	return out
 }
 
-// manifestMap is manifestSlice's inverse.
-func manifestMap(files []valueobject.SkillFile) map[string]string {
-	out := make(map[string]string, len(files))
-	for _, f := range files {
-		out[f.Path] = f.Content
-	}
-	return out
-}
-
 // readManifestFiles reads every manifest-eligible supporting file under dir:
 // regular files inside the three classes whose every component is a non-dot
 // name. Dotfiles — including the writer's own temp files — are invisible to

@@ -134,14 +134,13 @@ func (f reviewProjects) Get(context.Context, string) (*aggregate.Project, error)
 // turn open until the test releases it, roomMsgs are appended to the review
 // room before the launch answers — the agent's work the result scan reads.
 type reviewLaunch struct {
-	mu        sync.Mutex
-	reqs      []ReviewLaunch
-	block     chan struct{}
-	err       error
-	roomMsgs  []entity.Message
-	convs     *reviewConvs
-	states    *reviewStates
-	newRoomID string
+	mu       sync.Mutex
+	reqs     []ReviewLaunch
+	block    chan struct{}
+	err      error
+	roomMsgs []entity.Message
+	convs    *reviewConvs
+	states   *reviewStates
 }
 
 func (l *reviewLaunch) launch(_ context.Context, req ReviewLaunch) (string, error) {

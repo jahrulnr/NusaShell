@@ -249,11 +249,6 @@ func (f *workerServerFixture) stop() {
 	f.proc = nil
 }
 
-func (f *workerServerFixture) restart() {
-	f.stop()
-	f.start()
-}
-
 func (f *workerServerFixture) apiGet(path string) (int, []byte) {
 	f.t.Helper()
 	resp, err := f.client.Get(f.url + path)
