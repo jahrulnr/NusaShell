@@ -79,6 +79,7 @@ func (e *engine) skillSurface(mode, fallback string) skillSurface {
 		Budget:    budget,
 		Log:       e.logger,
 		Review:    reposkill.NewReviewStates(e.db),
+		Rooms:     e.convs,
 	}}
 	if mode != "suggest" {
 		return surface

@@ -1,9 +1,11 @@
 // Package summary provides the compaction checkpoint contract tool.
-// The compaction job builds a scratch conversation whose whole catalog
-// is this schema and reads the checkpoint back out of the model's call —
-// the call input IS the result, so Execute only extracts it. The tool is
-// never registered in a driver's Tools map: it is offered ad hoc inside
-// the scratch dialogue, not part of a room's agent-facing surface.
+// Its schema rides every room's agent-facing catalog — the turn and the
+// fold build their request from the same list so the provider sees a
+// byte-identical tools array — but it is never registered in a driver's
+// Tools map and only the fold executes it: the compaction job reads the
+// checkpoint back out of the model's call (the call input IS the result,
+// so Execute only extracts it), while a turn's summary call is refused
+// in dispatch before any executor could run.
 package summary
 
 import (

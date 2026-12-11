@@ -60,6 +60,7 @@ type App struct {
 	app     string
 	log     *slog.Logger
 	muted   atomic.Bool
+	policy  Policy
 
 	replies     replyRollup
 	bossReports reportRollup
@@ -207,17 +208,47 @@ func New(sender dservice.Notifier, enabled func() bool, rooms Rooms, appName str
 	return a
 }
 
+// Policy is the owner's per-event switchboard, read live like enabled.
+// Category nil means every category is on; SidekickOn nil means the role
+// rule applies — a turn the owner did not ask for stays silent in a
+// sidekick, worker, or watch room.
+type Policy struct {
+	Category   func(dservice.NotificationCategory) bool
+	SidekickOn func() bool
+}
+
+// UsePolicy wires the policy before the finished-turn hooks read it.
+func (a *App) UsePolicy(p Policy) { a.policy = p }
+
 // Status is the notification state for the settings page.
+type StatusCategory struct {
+	ID string `json:"id"`
+	On bool   `json:"on"`
+}
+
 type Status struct {
-	Enabled   bool   `json:"enabled"`
-	Available bool   `json:"available"`
-	Backend   string `json:"backend"`
-	Reason    string `json:"reason,omitempty"`
+	Enabled    bool             `json:"enabled"`
+	Available  bool             `json:"available"`
+	Backend    string           `json:"backend"`
+	Reason     string           `json:"reason,omitempty"`
+	Sidekick   bool             `json:"sidekick"`
+	Categories []StatusCategory `json:"categories"`
 }
 
 // Status reports whether notifications are on and can be shown here.
 func (a *App) Status() Status {
-	return Status{Enabled: a.enabled(), Available: a.sender.Available(), Backend: a.sender.Name(), Reason: a.sender.Reason()}
+	st := Status{
+		Enabled: a.enabled(), Available: a.sender.Available(), Backend: a.sender.Name(),
+		Reason: a.sender.Reason(), Sidekick: a.sidekickEnabled(),
+	}
+	for _, category := range dservice.NotificationCategories() {
+		on := true
+		if a.policy.Category != nil {
+			on = a.policy.Category(category)
+		}
+		st.Categories = append(st.Categories, StatusCategory{ID: string(category), On: on})
+	}
+	return st
 }
 
 // Test shows a sample notification, whatever the setting says.
@@ -283,6 +314,11 @@ func (a *App) Report(_, body string, urgent bool) {
 // delivery starts independently.
 func (a *App) send(category dservice.NotificationCategory, source string, present func(context.Context) dservice.Notification, record func()) {
 	if a.muted.Load() || !a.sender.Available() || !a.enabled() {
+		return
+	}
+	// A category the owner switched off is gated like the global switch:
+	// nothing is queued and no rollup counts it.
+	if a.policy.Category != nil && !a.policy.Category(category) {
 		return
 	}
 
@@ -507,7 +543,7 @@ func (a *App) automationNotification() dservice.Notification {
 // TurnFinished notifies when a turn started from the web ends, whatever
 // opened it — send, edit, or resume. Chat and automation turns report
 // through their own paths; a stopped turn is the owner's own doing.
-func (a *App) TurnFinished(convID, _ string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact) {
+func (a *App) TurnFinished(convID, _ string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact) {
 	if external {
 		return
 	}
@@ -519,6 +555,15 @@ func (a *App) TurnFinished(convID, _ string, origin valueobject.TurnOrigin, exte
 	// An event turn belongs to the resident assistant, which reports its
 	// own results (Report) and keeps a quiet heartbeat silent.
 	if origin.Kind == enum.TurnOriginCompletion || origin.Kind == enum.TurnOriginAutomation || origin.Kind == enum.TurnOriginEvent || origin.Kind == enum.TurnOriginContinue {
+		return
+	}
+	// A turn the owner did not ask for, in a room that is not owner-facing,
+	// stays silent: a sidekick's handoff answer, an ephemeral worker's
+	// settlement, the boss watch room's turn. The lead learns about a
+	// failed sidekick from the handoff result, not from a toast. Only an
+	// owner-asked origin (web, channel) or a room the owner faces skips
+	// the check; notifications.sidekick restores the old behaviour.
+	if !a.ownerAsked(origin) && !fact.OwnerFacing() && !a.sidekickEnabled() {
 		return
 	}
 	if err == nil {
@@ -536,6 +581,19 @@ func (a *App) TurnFinished(convID, _ string, origin valueobject.TurnOrigin, exte
 		return dservice.Notification{Title: "Turn failed", Body: room + "\n" + oneLine(apperror.As(err).Error(), 200),
 			Urgency: dservice.UrgencyNormal}
 	}), nil)
+}
+
+// ownerAsked reports whether the turn's origin is the owner typing — the
+// web UI or a linked chat. Every other origin a finished turn can carry is
+// the harness asking on the owner's behalf.
+func (a *App) ownerAsked(origin valueobject.TurnOrigin) bool {
+	return origin.Kind == enum.TurnOriginWeb || origin.Kind == enum.TurnOriginChannel
+}
+
+// sidekickEnabled reports the owner's choice for role-room turns; no
+// policy wired means the role rule is on and they stay silent.
+func (a *App) sidekickEnabled() bool {
+	return a.policy.SidekickOn != nil && a.policy.SidekickOn()
 }
 
 // TurnEvent notifies when an agent asks permission, in any thread — an

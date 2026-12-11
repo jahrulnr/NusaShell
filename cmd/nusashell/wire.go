@@ -286,8 +286,9 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	if err := wireSymbolMap(tools, configPath, dir, workspaceStore, workspaceRoot); err != nil {
 		return nil, err
 	}
-	// The compaction checkpoint contract rides no room catalog — the
-	// compaction job offers it alone inside its scratch dialogue.
+	// The compaction checkpoint contract's schema rides every room's
+	// catalog — the turn and the fold send the same tools array — and
+	// only the fold executes it.
 	summaryTool, err := toolsummary.NewSummaryTool()
 	if err != nil {
 		return nil, err

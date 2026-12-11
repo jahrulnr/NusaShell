@@ -453,3 +453,65 @@ func TestChatsWorkspaceLeafRoundTrips(t *testing.T) {
 		t.Fatalf("a refused write changed the root: %v", got)
 	}
 }
+
+// The notification leaves — the desktop and sidekick switches plus one
+// leaf per event category — are readable and writable through the same
+// settings document; a category the file never names stays absent, which
+// the server reads as on.
+func TestNotificationLeavesRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	notifications := func() map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/settings")
+		if rec.Code != 200 {
+			t.Fatalf("GET /api/settings = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		section, _ := doc["notifications"].(map[string]any)
+		return section
+	}
+
+	// Defaults: desktop on, the role rule off, no event leaf materialised.
+	section := notifications()
+	if section["desktop"] != "on" || section["sidekick"] != "off" {
+		t.Fatalf("GET notifications = %v, want desktop on / sidekick off", section)
+	}
+	if events, _ := section["events"].(map[string]any); len(events) != 0 {
+		t.Fatalf("events must stay absent until set: %v", events)
+	}
+
+	// Writable: one category off and the role switch on, in one PATCH.
+	rec := doBody(t, r, "PATCH", "/api/settings",
+		`{"values":{"notifications.events.approval":"off","notifications.sidekick":"on"}}`)
+	if rec.Code != 200 {
+		t.Fatalf("PATCH = %d: %s", rec.Code, rec.Body.String())
+	}
+	section = notifications()
+	events, _ := section["events"].(map[string]any)
+	if events["approval"] != "off" || section["sidekick"] != "on" {
+		t.Fatalf("after PATCH: %v", section)
+	}
+
+	// A category outside the closed set is not a writable leaf.
+	rec = doBody(t, r, "PATCH", "/api/settings", `{"values":{"notifications.events.reply-ready":"off"}}`)
+	if rec.Code != 400 {
+		t.Fatalf("unknown category = %d, want 400", rec.Code)
+	}
+	// A known category with a bad value fails validation, naming the key.
+	rec = doBody(t, r, "PATCH", "/api/settings", `{"values":{"notifications.events.update":"maybe"}}`)
+	if rec.Code != 400 || !strings.Contains(problemDetail(t, rec), `"update"`) {
+		t.Fatalf("bad value = %d %s", rec.Code, rec.Body.String())
+	}
+	if events = notifications()["events"].(map[string]any); events["approval"] != "off" || len(events) != 1 {
+		t.Fatalf("refused writes changed the file: %v", events)
+	}
+}

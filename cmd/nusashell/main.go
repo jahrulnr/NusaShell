@@ -87,6 +87,8 @@ func main() {
 			os.Exit(admin.Automation(args[1:], os.Stdout, os.Stderr))
 		case "watcher":
 			os.Exit(admin.Watcher(args[1:], os.Stdout, os.Stderr))
+		case "git":
+			os.Exit(admin.Git(args[1:], os.Stdin, os.Stdout, os.Stderr))
 		case "migrate":
 			os.Exit(admin.Migrate(args[1:], os.Stdout, os.Stderr))
 		case "model":
@@ -97,6 +99,8 @@ func main() {
 			os.Exit(admin.Usage(args[1:], os.Stdout, os.Stderr))
 		case "password":
 			os.Exit(admin.Password(args[1:], os.Stdin, os.Stdout, os.Stderr))
+		case "persona":
+			os.Exit(admin.Persona(args[1:], os.Stdin, os.Stdout, os.Stderr))
 		case "config":
 			os.Exit(admin.Config(args[1:], os.Stdout, os.Stderr))
 		case "conversation":
@@ -154,6 +158,7 @@ Usage:
   ` + admin.CLIName + ` provider <...>   manage API providers — list/show/add/set/delete
   ` + admin.CLIName + ` agent <...>      manage external ACP agents — list/show/detect/add/set/remove
   ` + admin.CLIName + ` password         set the owner password for WebUI logins
+  ` + admin.CLIName + ` persona <...>    personas in local storage — list/show/create/edit/delete/reset
   ` + admin.CLIName + ` config <...>     inspect and patch the config file — show/path/set/unset/validate
   ` + admin.CLIName + ` python [args...] run Python; reuse a suitable host interpreter or download a private standalone runtime
   ` + admin.CLIName + ` conversation repair <id> --discard-duplicate|--commit|--finish-rewrite (offline recovery)
@@ -167,6 +172,7 @@ Usage:
   ` + admin.CLIName + ` contacts <...>   who may talk on WhatsApp/Telegram — contacts, groups, stranger rules, requests
   ` + admin.CLIName + ` automation <...> scheduled prompts through the running server — list/get/add/set/pause/resume/remove/history/run
   ` + admin.CLIName + ` watcher <...>    NusaBoss's checks that run without a model — list/get/add/set/enable/disable/remove/run
+  ` + admin.CLIName + ` git <...>        a place's source control through the running server — repos/status/diff/stage/unstage/discard/commit/pull/push/message
   ` + admin.CLIName + ` migrate <...>    migrate an offline source through read-only preflight (nusamation)
   ` + admin.CLIName + ` skill <...>       skills through the running server — list/show/level/delete; change list/show/revert
   ` + admin.CLIName + ` model <thread> [sel]  a thread's runtime binding — agent:<id>[/<model>] or <provider>/<model>

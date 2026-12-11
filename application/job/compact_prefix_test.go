@@ -3,6 +3,7 @@ package job
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -25,20 +26,23 @@ import (
 
 // prefixBody is one captured request body split into the regions the
 // provider's prefix cache walks: the messages array element by element,
-// and the tools array.
+// and the tools array — raw bytes and elements.
 type prefixBody struct {
 	raw      []byte
 	messages []json.RawMessage
+	toolsRaw []byte
 	tools    []json.RawMessage
 }
 
 func parsePrefixBody(raw []byte) prefixBody {
 	var v struct {
 		Messages []json.RawMessage `json:"messages"`
-		Tools    []json.RawMessage `json:"tools"`
+		Tools    json.RawMessage   `json:"tools"`
 	}
 	_ = json.Unmarshal(raw, &v)
-	return prefixBody{raw: raw, messages: v.Messages, tools: v.Tools}
+	var tools []json.RawMessage
+	_ = json.Unmarshal(v.Tools, &tools)
+	return prefixBody{raw: raw, messages: v.Messages, toolsRaw: v.Tools, tools: tools}
 }
 
 // completionCapture is an httptest provider that records every request
@@ -62,10 +66,13 @@ func (c *completionCapture) server(t *testing.T) *httptest.Server {
 					Name string `json:"name"`
 				} `json:"function"`
 			} `json:"tools"`
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
 		}{}
 		_ = json.Unmarshal(raw, &probe)
 		content := "turn reply: done"
-		if len(probe.Tools) == 1 && probe.Tools[0].Function.Name == "summary" {
+		if n := len(probe.Messages); n > 0 && strings.Contains(probe.Messages[n-1].Content, "[CONTEXT THRESHOLD REACHED]") {
 			content = "CHECKPOINT: the folded history"
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -170,7 +177,7 @@ func TestCompactionRequestKeepsTheTurnPrefix(t *testing.T) {
 	if err := d.runTurn(context.Background(), "room", conv, driver, &prov, model, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatalf("turn: %v", err)
 	}
-	if err := d.compact(context.Background(), conv.ID(), conv, &prov, model, svc, 4, nil); err != nil {
+	if err := d.compact(context.Background(), conv.ID(), conv, driver, &prov, model, svc, 4, nil); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
 
@@ -178,7 +185,7 @@ func TestCompactionRequestKeepsTheTurnPrefix(t *testing.T) {
 	var turn, compact *prefixBody
 	for i := range raw {
 		b := parsePrefixBody(raw[i])
-		isCompact := len(b.tools) == 1 && strings.Contains(string(b.tools[0]), `"summary"`)
+		isCompact := len(b.messages) > 0 && strings.Contains(string(b.messages[len(b.messages)-1]), "[CONTEXT THRESHOLD REACHED]")
 		if isCompact {
 			if compact != nil {
 				t.Fatalf("request %d is a second handoff — the first attempt was refit", i)
@@ -212,11 +219,13 @@ func TestCompactionRequestKeepsTheTurnPrefix(t *testing.T) {
 		t.Fatalf("last handoff message = %.120s, want the compaction instruction", got)
 	}
 
-	// The tools block is the one region still rewritten: the handoff
-	// offers only the summary tool. That divergence is deliberate and
-	// out of this change's scope — named here so a future tools fix
-	// updates this expectation on purpose.
-	if len(compact.tools) != 1 || !strings.Contains(string(compact.tools[0]), `"summary"`) {
-		t.Fatalf("handoff tools = %d, want exactly the summary tool", len(compact.tools))
+	// The tools block is the region this change unifies: the handoff
+	// carries the room's whole call surface — the same array the turn
+	// sent, summary schema included — byte for byte, so the fold's first
+	// chunk shares the turn's cached prefix instead of paying it cold.
+	if !bytes.Equal(turn.toolsRaw, compact.toolsRaw) {
+		t.Fatalf("handoff tools array differs from the turn's (%d vs %d bytes)", len(compact.toolsRaw), len(turn.toolsRaw))
 	}
+	t.Logf("turn and handoff tools arrays are byte-identical: %d schemas, %d bytes, sha256 %x",
+		len(turn.tools), len(turn.toolsRaw), sha256.Sum256(turn.toolsRaw))
 }

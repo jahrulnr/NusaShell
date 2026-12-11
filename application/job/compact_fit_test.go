@@ -95,18 +95,16 @@ type longTurnSvc struct {
 }
 
 func (s *longTurnSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
-	for _, tool := range conv.Tools() {
-		if tool.Name() == toolsummary.ToolName {
-			if s.handoffs.Add(1) == s.failHandoff {
-				return apperror.New(413, "context overflow", nil)
-			}
-			m, _ := entity.NewMessage(enum.RoleAssistant, "")
-			tc, _ := entity.NewToolCall(fmt.Sprintf("sum_%d", s.handoffs.Load()), toolsummary.ToolName, `{"text":"CHECKPOINT"}`, enum.TooltypeOrigin)
-			m.AddToolCall(tc)
-			m.SetFinishReason(enum.FinishReasonToolCalls)
-			conv.Append(m)
-			return nil
+	if isFoldRequest(conv) {
+		if s.handoffs.Add(1) == s.failHandoff {
+			return apperror.New(413, "context overflow", nil)
 		}
+		m, _ := entity.NewMessage(enum.RoleAssistant, "")
+		tc, _ := entity.NewToolCall(fmt.Sprintf("sum_%d", s.handoffs.Load()), toolsummary.ToolName, `{"text":"CHECKPOINT"}`, enum.TooltypeOrigin)
+		m.AddToolCall(tc)
+		m.SetFinishReason(enum.FinishReasonToolCalls)
+		conv.Append(m)
+		return nil
 	}
 	n := s.real.Add(1)
 	if n > 10 {
@@ -244,7 +242,7 @@ func TestContactCompactionOmitsOwnerMemoryToolOutput(t *testing.T) {
 	}
 	svc := &compactSpySvc{}
 	ctx := dservice.WithContactAccess(t.Context(), valueobject.AccessRules{})
-	if err := d.compact(ctx, conv.ID(), conv, &prov, model, svc, 2, nil); err != nil {
+	if err := d.compact(ctx, conv.ID(), conv, EnvironmentBundle{}, &prov, model, svc, 2, nil); err != nil {
 		t.Fatal(err)
 	}
 	if svc.memoryTool {

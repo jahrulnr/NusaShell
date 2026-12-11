@@ -2,12 +2,28 @@
 // model picker writes for its role. Both are promises the server enforces —
 // the leaf is a JSON boolean, and a role without an effort has no such leaf —
 // so the tests hold the page to the wire, not to its own copy of the rules.
-import { calls, mockApi } from './env.mjs';
+import { calls, mockApi, sleep } from './env.mjs';
+import { doc, installDOM } from './dom.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { html, render } from '/vendor/preact/htm-preact.mjs';
+import { dismissToast, state } from '../lib/store.js';
 import { errorText } from '../lib/api.js';
 import { readingConsent, roleLeaves, rolePatch, setReadingConsent, setRoleEffort } from '../lib/settings.js';
 import { ROLES, rolePicker } from '../components/models.js';
+
+installDOM();
+
+const { SettingsView } = await import('../components/settings.js');
+
+const until = async (ok, message, ms = 1000) => {
+  const end = Date.now() + ms;
+  while (!ok()) {
+    if (Date.now() > end) assert.fail(message);
+    await sleep(10);
+  }
+};
+const switchButton = (label) => [...doc.querySelectorAll('button')].find((el) => el.getAttribute('aria-label') === label);
 
 const role = (id) => ROLES.find((r) => r.id === id);
 
@@ -149,4 +165,62 @@ test('an assigned vision model the filter leaves out still reads as itself', () 
   // the model this role names but the catalog no longer has says so
   const gone = rolePicker(role('vision'), providers, [], { provider: 'openrouter', model: 'retired' }).at(-1);
   assert.equal(gone.text, 'openrouter · retired (not found)');
+});
+
+// Settings → Notifications: the category rows come from the server's
+// status list — the page holds no copy of the set — and each toggle writes
+// its own notifications.events.<id> leaf. The sidekick row is the ordinary
+// settings leaf, bound like notifications.desktop.
+test('the Notifications card renders server categories and writes their leaves', async () => {
+  const proto = Object.getPrototypeOf(doc.createElement('div'));
+  proto.showModal = function showModal() { this.open = true; };
+  proto.close = function close() { this.open = false; };
+  doc.body.textContent = '';
+  state.sidebarOpen = false;
+  state.auth = { phase: 'ready', required: false, hasPassword: false, error: null };
+  state.providers = { items: [], status: 'ready', error: null };
+  state.projects = { items: [], status: 'ready', error: null };
+  while (state.toasts[0]) dismissToast(state.toasts[0].id);
+  state.route = { view: 'settings', section: 'general' };
+  mockApi({
+    'GET /api/skills': [404, { code: 'not_found', detail: 'no such skill' }],
+    'GET /api/settings': { notifications: { desktop: 'on', sidekick: 'off' } },
+    'GET /api/notifications': {
+      enabled: true, available: true, backend: 'notify-send', sidekick: false,
+      categories: [
+        { id: 'reply_ready', on: true },
+        { id: 'approval', on: true },
+        { id: 'turn_failed', on: false },
+      ],
+    },
+    'PATCH /api/settings': (call) => [200, { notifications: call.body.values }],
+  });
+  calls.length = 0;
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  try {
+    render(html`<${SettingsView} />`, host);
+    await until(() => switchButton('Approval'), 'the category rows did not render');
+    // One row per server entry, labelled by the spelled-out id — and the
+    // turn_failed row the server marked off reads off.
+    for (const label of ['Reply ready', 'Approval', 'Turn failed']) {
+      assert.ok(switchButton(label), `missing row for ${label}`);
+    }
+    assert.equal(switchButton('Turn failed').getAttribute('aria-checked'), 'false');
+    assert.equal(switchButton('Approval').getAttribute('aria-checked'), 'true');
+    assert.ok(switchButton('Sidekick and worker turns'), 'the sidekick row is missing');
+    assert.equal(switchButton('Sidekick and worker turns').getAttribute('aria-checked'), 'false');
+
+    switchButton('Approval').click();
+    await until(() => calls.some((c) => c.method === 'PATCH'), 'the toggle wrote nothing');
+    assert.deepEqual(calls.find((c) => c.method === 'PATCH').body,
+      { values: { 'notifications.events.approval': 'off' } });
+
+    switchButton('Sidekick and worker turns').click();
+    await until(() => calls.filter((c) => c.method === 'PATCH').length === 2, 'the sidekick toggle wrote nothing');
+    assert.deepEqual(calls.at(-1).body, { values: { 'notifications.sidekick': 'on' } });
+  } finally {
+    render(null, host);
+    host.remove();
+  }
 });

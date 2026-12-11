@@ -621,6 +621,17 @@ type SendInput struct {
 	Attachments []string `json:"attachments"`
 }
 
+// delivery is one prompt-or-event a room can take through the shared ladder:
+// the text, whatever rides beside it, and the provenance that keeps the line
+// from reading as an owner message.
+type delivery struct {
+	text        string
+	attachments []valueobject.Attachment
+	relay       *valueobject.Relay
+	event       *valueobject.SystemEvent
+	origin      valueobject.TurnOrigin
+}
+
 // Send hands text to another thread: it starts a turn on the thread's own
 // runtime, or folds into the running turn when one is going. It does not
 // wait for the reply — read or wait for that.
@@ -656,20 +667,21 @@ func (a *App) Send(ctx context.Context, self string, in SendInput) (result map[s
 		return nil, err
 	}
 	relay := a.relayOrigin(ctx, self)
+	d := delivery{text: text, attachments: attachments, relay: relay, origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}}
 	// A busy room takes the message through its running turn. Acceptance writes
 	// the relay line before delivery; the fold only uses that stored line, so
 	// steer, queue, and turn are timings of one provenance mode. The queue stays
 	// the fallback for the moment no live turn can take input — a turn that just
 	// ended, a shutdown — never the default.
 	if a.turns.Busy(info.ID) {
-		out, record, err := a.steerSend(ctx, self, info, text, attachments, relay)
+		out, record, err := a.steerSend(ctx, self, info, d)
 		if err != nil {
 			return refused(err)
 		}
 		if out != nil {
 			return out, nil
 		}
-		out, err = a.queueSend(ctx, self, info, text, attachments, relay, record)
+		out, err = a.queueSend(ctx, self, info, d, record)
 		if err != nil {
 			return refused(err)
 		}
@@ -678,31 +690,75 @@ func (a *App) Send(ctx context.Context, self string, in SendInput) (result map[s
 	if a.queue != nil && a.queue.QueueDepth(info.ID) > 0 {
 		// Someone else is already waiting: keep arrival order instead of
 		// starting a second turn ahead of them.
-		out, err := a.queueSend(ctx, self, info, text, attachments, relay, nil)
+		out, err := a.queueSend(ctx, self, info, d, nil)
 		if err != nil {
 			return refused(err)
 		}
 		return out, nil
 	}
-	out, err := a.queueSend(ctx, self, info, text, attachments, relay, nil)
+	out, err := a.queueSend(ctx, self, info, d, nil)
 	if err != nil {
 		return refused(err)
 	}
 	return out, nil
 }
 
+// EventInput is one operational event for a room: the board's wake. It takes
+// the same delivery ladder as a prompt — steer a live turn, start a turn when
+// idle, queue only when something is already waiting.
+type EventInput struct {
+	Thread string
+	Text   string
+	Title  string // the SystemEvent title, e.g. "Tickets you watch changed"
+}
+
+// SendEvent delivers an operational event through the one ladder and answers
+// what the ladder did: delivery steer, turn, or queued — or the refusal as the
+// caller expects it (409 pending permission, 429 full queue, 404 unknown room).
+func (a *App) SendEvent(ctx context.Context, in EventInput) (map[string]any, error) {
+	text := strings.TrimSpace(in.Text)
+	if text == "" {
+		return nil, apperror.New(400, "text is required", nil)
+	}
+	info, err := a.resolve(ctx, in.Thread)
+	if err != nil {
+		return nil, err
+	}
+	if n := len(a.rooms.PendingApprovals(info.ID)); n > 0 {
+		return nil, apperror.New(409, "that thread is waiting on a permission answer from the owner", nil)
+	}
+	ev := valueobject.NewSystemEvent("", valueobject.EventSourceBoard, enum.EventRoutine, in.Title)
+	d := delivery{text: text, event: &ev, origin: valueobject.TurnOrigin{Kind: enum.TurnOriginBoard}}
+	// The same ladder Send walks, minus what an event never carries: no
+	// self-send to refuse, no attachments to relay, no sender record.
+	if a.turns.Busy(info.ID) {
+		out, record, err := a.steerSend(ctx, "", info, d)
+		if err != nil {
+			return nil, err
+		}
+		if out != nil {
+			return out, nil
+		}
+		return a.queueSend(ctx, "", info, d, record)
+	}
+	// Nothing is live, so the queue is the only door left; arrival order is
+	// the queue's own property, not a branch here.
+	return a.queueSend(ctx, "", info, d, nil)
+}
+
 // steerSend folds the prompt into the room's running turn. It answers nil with
 // no error when no live turn took it, so the caller falls back to the queue; an
 // error is the refusal itself — a full mailbox is a 429 and nothing was
 // written.
-func (a *App) steerSend(ctx context.Context, self string, info drepo.ConversationInfo, text string, attachments []valueobject.Attachment, relay *valueobject.Relay) (map[string]any, *entity.Message, error) {
+func (a *App) steerSend(ctx context.Context, self string, info drepo.ConversationInfo, d delivery) (map[string]any, *entity.Message, error) {
 	if a.steers == nil {
 		return nil, nil, nil
 	}
 	taken, record, err := a.steers.SteerInput(ctx, info.ID, valueobject.UserInput{
-		Text:        text,
-		Attachments: attachments,
-		Relay:       relay,
+		Text:        d.text,
+		Attachments: d.attachments,
+		Relay:       d.relay,
+		Event:       d.event,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -717,13 +773,14 @@ func (a *App) steerSend(ctx context.Context, self string, info drepo.Conversatio
 // happened: it waits, at this position. Queued is an acceptance, not a promise
 // — nothing here says when the turn runs, and a stop before it does loses the
 // message.
-func (a *App) queueSend(ctx context.Context, self string, info drepo.ConversationInfo, text string, attachments []valueobject.Attachment, relay *valueobject.Relay, accepted *entity.Message) (map[string]any, error) {
+func (a *App) queueSend(ctx context.Context, self string, info drepo.ConversationInfo, d delivery, accepted *entity.Message) (map[string]any, error) {
 	if a.queue == nil {
 		return nil, apperror.New(503, "thread delivery is unavailable in this build", nil)
 	}
-	position, err := a.queue.Enqueue(ctx, info.ID, "", "", text, attachments, appjob.SendOptions{
-		Origin:         valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
-		Relay:          relay,
+	position, err := a.queue.Enqueue(ctx, info.ID, "", "", d.text, d.attachments, appjob.SendOptions{
+		Origin:         d.origin,
+		Relay:          d.relay,
+		Event:          d.event,
 		AcceptedRecord: accepted,
 	})
 	if err != nil {

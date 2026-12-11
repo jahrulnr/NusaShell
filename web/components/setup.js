@@ -292,7 +292,7 @@ export function AcpStep({ onBack, onSaved }) {
       <div class="flex items-center gap-3">
         <a href=${e.docsUrl} target="_blank" rel="noopener noreferrer" class="text-xs text-muted hover:text-fg underline">Documentation</a>
         <span class="flex-1"></span>
-        ${p.auth
+        ${p.auth || p.timedOut
           ? html`<${Button} onClick=${use}>${CHECK_AGAIN}</${Button}>`
           : html`<${Button} kind="primary" busy=${!!p.busy} disabled=${!cand || probing} onClick=${use}>${p.busy ? PROBE_BUSY : 'Use'}</${Button}>`}
       </div>
@@ -373,7 +373,7 @@ export function AcpStep({ onBack, onSaved }) {
           </label>
           ${pm.auth && loginBits(pm, useManual, 'manual:login')}
           ${pm.failed && failBits(pm)}
-          <div class="flex justify-end"><${Button} type="submit" kind="primary" busy=${!!pm.busy} disabled=${!manualOk || probing}
+          <div class="flex justify-end gap-2">${pm.timedOut && html`<${Button} onClick=${(e) => { e.preventDefault(); if (manualOk && !probing) useManual(); }}>${CHECK_AGAIN}</${Button}>`}<${Button} type="submit" kind="primary" busy=${!!pm.busy} disabled=${!manualOk || probing}
             onClick=${(e) => { e.preventDefault(); if (manualOk && !probing) useManual(); }}>${pm.busy ? PROBE_BUSY : 'Add agent'}</${Button}></div>
         </form>`
       : html`<button type="button" onClick=${() => setManual(true)} class="self-start text-[13px] text-muted hover:text-fg underline">Enter a command by hand</button>`)}

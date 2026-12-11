@@ -52,3 +52,24 @@ func RoomTools(conv *aggregate.Conversation, driver EnvironmentDriver) []valueob
 	}
 	return append(all, askOwnerSchema)
 }
+
+// roomToolSchemas is the exact call surface a room's request carries: the
+// driver catalog with the fusion/ask-owner rules, the compaction summary
+// schema last, and the per-room allowlist applied. The turn and the fold
+// build their request from this one function, so the provider sees the same
+// tool array in both and the fold's first chunk shares the turn's prefix
+// instead of paying it cold. The summary schema replaces any same-name
+// external one for the same reason ask_owner does — execution is
+// intercepted: only the fold runs it, and a turn's call is refused in
+// dispatch.
+func roomToolSchemas(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver, summary dservice.Tool) []valueobject.ToolSchema {
+	all := RoomTools(conv, driver)
+	if summary != nil {
+		name := summary.Schema().Name()
+		all = slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool { return s.Name() == name })
+		all = append(all, summary.Schema())
+	}
+	return slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool {
+		return !restrictedToolAllowed(ctx, s)
+	})
+}

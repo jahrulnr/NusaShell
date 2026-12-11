@@ -567,7 +567,7 @@ backpressure the tool, and chunks are never persisted.
 | `custom_tools` | `tool/custom` | System-only hydration of executable directories used by both terminal execution paths |
 | `memory` | `tool/memory` | System-only hydration of the memory index the thread sees (global, its project's, its own); re-recorded only when it changes |
 | `memory_save`, `memory_recall`, `memory_mark`, `memory_forget` | built-in `memory` MCP server (`delivery/mcp/memory.go`) | Write, read/search, verify or flag stale, and forget memories; ACP agents get the same server as `save`/`recall`/`mark`/`forget` |
-| `summary` | `tool/summary` | Compaction checkpoint contract — injected into `Deps`, never in a room's agent-facing catalog |
+| `summary` | `tool/summary` | Compaction checkpoint contract — injected into `Deps`; its schema rides every room's catalog so turn and fold send the same tools array, and only the fold executes it |
 
 Skill discovery uses the injected `repository.Skills` port. The local repository
 reads immediate child directories (including symlinked directories) containing
@@ -1023,15 +1023,16 @@ closes with the same stop line `exec` uses.
 The summary contract (`infrastructure/service/tool/summary`) is not a
 user-or-agent tool in the usual sense: its `text` field *is* the result,
 and `Execute` merely extracts it. The compaction job
-(`application/job/compact.go`) builds a scratch conversation containing
-only this tool's schema and drives `Send` until the model answers through
-it, accepting plain text as a fallback. It is never registered in a
-driver's `Tools` map — the composition root injects it through
-`Deps.SummaryTool` like the terminal-session port.
+(`application/job/compact.go`) builds a scratch conversation carrying the
+room's whole call surface — the same tools array the turn sent — and
+drives `Send` until the model answers through the summary schema,
+accepting plain text as a fallback. A turn that calls `summary` anyway is
+refused in dispatch. It is never registered in a driver's `Tools` map —
+the composition root injects it through `Deps.SummaryTool` like the
+terminal-session port.
 
 **Prefix-bound replay artifacts.** Signed thinking cannot survive a fold.
-The summary scratch replaces the tool catalog and the checkpoint replaces
-the sealed prefix, so the job consults the adapter's optional
+The checkpoint replaces the sealed prefix, so the job consults the adapter's optional
 `dservice.CompactionSanitizer` twice: before building the scratch request
 and on the retained tail it persists. `textmessages` drops
 `thinking`/`redacted_thinking` blocks (keeping text/tool_use placeholders),

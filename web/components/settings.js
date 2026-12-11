@@ -670,7 +670,7 @@ function General() {
     </section>
     ${doc.status === 'loading' && html`<div class="flex flex-col gap-2"><div class="skeleton h-5 w-40"></div><div class="skeleton h-40 rounded-xl"></div></div>`}
     ${doc.status === 'error' && html`<${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${reload} />`}
-    ${doc.status === 'ready' && html`<${Notifications} on=${getPath(doc.d, 'notifications.desktop') !== 'off'} onSaved=${saved} />`}
+    ${doc.status === 'ready' && html`<${Notifications} on=${getPath(doc.d, 'notifications.desktop') !== 'off'} sidekick=${getPath(doc.d, 'notifications.sidekick') === 'on'} onSaved=${saved} />`}
     ${doc.status === 'ready' && FIELDS.map((g) => html`<section key=${g.group}>
       <${SectionTitle} title=${g.group} desc=${g.note} />
       <${Card}>${g.items.map((f) => html`<${SettingField} key=${f.key} field=${f} value=${getPath(doc.d, f.key)} onSaved=${saved} />`)}</${Card}>
@@ -924,14 +924,31 @@ function BossSettings() {
 }
 
 // Desktop notifications show on the machine the server runs on — useful
-// when that is this computer, silent on a headless server.
-function Notifications({ on, onSaved }) {
+// when that is this computer, silent on a headless server. Below it the
+// owner picks which events may notify at all, and whether turns the owner
+// did not ask for still reach the desktop in sidekick, worker, and watch
+// rooms — the category list comes from the server, never a copy here.
+const categoryLabel = (id) => {
+  const words = id.replace(/_/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+function Notifications({ on, sidekick, onSaved }) {
   const [st, setSt] = useState({ status: 'loading' });
   const [busy, setBusy] = useState('');
-  useEffect(() => { api.notifications().then((d) => setSt({ status: 'ready', d }), (e) => setSt({ status: 'error', error: errorText(e) })); }, []);
+  const load = () => { api.notifications().then((d) => setSt({ status: 'ready', d }), (e) => setSt({ status: 'error', error: errorText(e) })); };
+  useEffect(load, []);
   const toggle = async (v) => {
     setBusy('toggle');
     try { onSaved(await api.setSetting('notifications.desktop', v ? 'on' : 'off')); } catch (e) { toast(errorText(e), 'error'); }
+    setBusy('');
+  };
+  const toggleLeaf = async (leaf, v) => {
+    setBusy(leaf);
+    try {
+      onSaved(await api.setSetting(leaf, v ? 'on' : 'off'));
+      load();
+    } catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
   };
   const test = async () => {
@@ -950,6 +967,12 @@ function Notifications({ on, onSaved }) {
       <${Row} title="Desktop notifications" desc=${desc}>
         ${d?.available && html`<${Button} kind="ghost" busy=${busy === 'test'} onClick=${test}><${Icon} name="bell" size=${13} /> Test</${Button}>`}
         <${Toggle} checked=${on} disabled=${busy === 'toggle' || (st.status === 'ready' && !d.available)} onChange=${toggle} label="Desktop notifications" />
+      </${Row}>
+      ${d?.categories?.map((c) => html`<${Row} key=${c.id} title=${categoryLabel(c.id)}>
+        <${Toggle} checked=${c.on} disabled=${busy === 'events.' + c.id} onChange=${(v) => toggleLeaf('notifications.events.' + c.id, v)} label=${categoryLabel(c.id)} />
+      </${Row}>`)}
+      <${Row} title="Sidekick and worker turns" desc="Off keeps a turn the owner did not start silent in sidekick, worker, and watch rooms; a turn the owner types still notifies.">
+        <${Toggle} checked=${sidekick} disabled=${busy === 'notifications.sidekick'} onChange=${(v) => toggleLeaf('notifications.sidekick', v)} label="Sidekick and worker turns" />
       </${Row}>
     </${Card}>
   </section>`;

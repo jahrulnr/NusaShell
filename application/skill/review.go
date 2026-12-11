@@ -43,12 +43,16 @@ const reviewInFlightTTL = 20 * time.Minute
 // cancelled; the state still records the outcome as unavailable.
 const reviewSendTimeout = 10 * time.Minute
 
-// ReviewLaunch is one pass's room turn as the composition root sends it:
-// an existing room by ConvID, or a fresh room named Title inside Project
-// and Workspace when ConvID is empty. The launcher owns the transport —
-// application/skill never sees the send options.
+// ReviewLaunch is one pass's room turn as the composition root sends it.
+// ConvID names the room the pass bound before sending: a room the state
+// already records, or one whose id the pass minted for this first turn.
+// Fresh says that room does not exist yet — only then do Title, Project,
+// and Workspace apply, so a send to a recorded room never rewrites its
+// metadata. The launcher owns the transport — application/skill never sees
+// the send options.
 type ReviewLaunch struct {
 	ConvID     string
+	Fresh      bool
 	ProviderID string
 	ModelID    string
 	Message    string
@@ -148,11 +152,12 @@ func (d ReviewDeps) cadence() int {
 
 // ReviewTrigger is the finished-turn hook's entry: it gates like the
 // candidate pass did — a conversational room, a finished eligible web turn —
-// then counts the source room's tool iterations since the scope's last pass.
-// Under cadence it records the count and stops; at cadence it claims the
-// scope's one in-flight slot and runs the pass beside the hook. A review
-// room's own turns never reach the count: its turns are event-origin, and
-// RoomScope refuses them outright.
+// then adds the turn's own tool iterations to its source room's counter.
+// Under cadence it stops; at cadence it claims the scope's one in-flight
+// slot and runs the pass beside the hook. A review room's own turns never
+// reach the count: its turns are event-origin, and RoomScope refuses them
+// outright. Counting is per room — one room's finish writes only its own
+// counter, so rooms in one project cannot overwrite each other's progress.
 func ReviewTrigger(ctx context.Context, deps ReviewDeps, convID string, origin valueobject.TurnOrigin) {
 	cadence := deps.cadence()
 	if cadence <= 0 || deps.State == nil || deps.Convs == nil || deps.Launch == nil || deps.Resolve == nil {
@@ -177,7 +182,14 @@ func ReviewTrigger(ctx context.Context, deps ReviewDeps, convID string, origin v
 		return
 	}
 	st.Scope, st.Label = scope, label
-	if st.InFlightUntil.After(now) {
+	// The room's own mark bounds both reads: the count adds only this
+	// turn's calls to its counter, and the pass's evidence is the room's
+	// turns since the mark its last reviewed pass left. The count lands
+	// before the in-flight check: a finish during another room's pass still
+	// accrues, and the claim alone decides whether a pass may start.
+	room, _, err := deps.State.RoomIterations(ctx, scope, convID)
+	if err != nil {
+		deps.log().Warn("skill_review_state", "scope", scope, "err", err)
 		return
 	}
 	hist, err := deps.Convs.LoadAt(ctx, convID, -deps.historyWindow(), 0)
@@ -187,15 +199,19 @@ func ReviewTrigger(ctx context.Context, deps ReviewDeps, convID string, origin v
 	}
 	var since []entity.Message
 	for _, m := range hist {
-		if m.CreatedAt().After(st.LastPassAt) {
+		if m.CreatedAt().After(room.LastReviewedAt) {
 			since = append(since, m)
 		}
 	}
-	st.Iterations = reviewIterations(since)
-	if st.Iterations < cadence {
-		if err := deps.State.Save(ctx, st); err != nil {
-			deps.log().Warn("skill_review_state", "scope", scope, "err", err)
-		}
+	total, err := deps.State.AddRoomIterations(ctx, scope, convID, reviewIterations(w.Msgs))
+	if err != nil {
+		deps.log().Warn("skill_review_state", "scope", scope, "err", err)
+		return
+	}
+	if total < cadence {
+		return
+	}
+	if st.InFlightUntil.After(now) {
 		return
 	}
 	won, err := deps.State.ClaimInFlight(ctx, scope, now, now.Add(deps.inFlightTTL()))
@@ -252,45 +268,80 @@ func reviewIterations(msgs []entity.Message) int {
 // review room, send the brief as an event-origin turn, then read the room's
 // own record for what the agent did and record the outcome. triggerAt is
 // the claim's timestamp — the evidence window closed there, so messages the
-// owner wrote while the pass ran belong to the next count.
+// owner wrote while the pass ran belong to the next count. The pass reviews
+// the triggering room's window, so its finish resets only that room's
+// counter and advances only that room's mark.
 func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conversation, since []entity.Message, triggerAt time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), deps.sendTimeout())
 	defer cancel()
+	sourceRoom := ""
+	if src != nil {
+		sourceRoom = src.ID()
+	}
 	finish := func(roomID, result, reason, changeID string, calls, in, out int) {
 		st.LastPassAt = triggerAt
 		st.LastResult = result
 		st.LastReason = reason
 		st.LastChangeID = changeID
-		st.Iterations = 0
+		st.LastCalls = calls
+		st.LastInput = in
+		st.LastOutput = out
 		st.InFlightUntil = time.Time{}
 		if err := deps.State.Save(context.Background(), st); err != nil {
 			deps.log().Warn("skill_review_state", "scope", st.Scope, "err", err)
+		}
+		if sourceRoom != "" {
+			if err := deps.State.ReviewedRoom(context.Background(), st.Scope, sourceRoom, triggerAt); err != nil {
+				deps.log().Warn("skill_review_state", "scope", st.Scope, "err", err)
+			}
 		}
 		deps.log().Info("skill_review", "conv", roomID, "calls", calls, "in", in, "out", out, "result", result)
 	}
 
 	prov, model, err := deps.Resolve(ctx)
 	if err != nil {
-		finish(st.RoomID, reviewResultUnavailable, err.Error(), "", 0, 0, 0)
+		finish(st.RoomID, reviewResultUnavailable, err.Error()+" (no turn ran)", "", 0, 0, 0)
 		return
 	}
 	// The recorded room may be gone — deleted by the owner between passes.
 	// A send to a missing id would mint an empty room with none of the
 	// review room's title, project, or binding, so the pass opens a fresh
-	// one instead and the state learns its id from the launch.
+	// one instead.
 	if st.RoomID != "" {
 		if _, err := deps.Convs.Load(ctx, st.RoomID); err != nil {
 			st.RoomID = ""
 		}
 	}
+	// A fresh room's id is minted and stored before its first turn runs, not
+	// learned from the launch afterwards: the tool allowlist and the turn
+	// limits both resolve a review room through this row, so a first turn
+	// that ran before the row named its room ran with the full catalog —
+	// every tool the boundary exists to withhold. A stored id that names a
+	// room never created is reset above on the next pass.
+	fresh := st.RoomID == ""
+	if fresh {
+		room, err := aggregate.NewConversation("") // mints c_<base32>
+		if err != nil {
+			finish("", reviewResultUnavailable, err.Error()+" (no turn ran)", "", 0, 0, 0)
+			return
+		}
+		st.RoomID = room.ID()
+		if err := deps.State.Save(ctx, st); err != nil {
+			// An id the row does not hold is an unbounded tool surface, so
+			// the pass stops before the send instead of running it unbound.
+			finish(st.RoomID, reviewResultUnavailable, "the review room's binding could not be stored: "+err.Error()+" (no turn ran)", "", 0, 0, 0)
+			return
+		}
+	}
 	req := ReviewLaunch{
 		ConvID:     st.RoomID,
+		Fresh:      fresh,
 		ProviderID: prov,
 		ModelID:    model,
 		Message:    deps.brief(st, since),
 		Workspace:  reviewWorkspace(ctx, st, src, deps.Projects, deps.Fallback),
 	}
-	if req.ConvID == "" {
+	if fresh {
 		req.Title = "Skill review — " + st.Label
 		if st.Scope != "" && !strings.HasPrefix(st.Scope, "conv:") {
 			req.Project = st.Scope
@@ -298,13 +349,20 @@ func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conv
 	}
 	roomID, err := deps.Launch(ctx, req)
 	if err != nil {
-		finish(st.RoomID, reviewResultUnavailable, err.Error(), "", 0, 0, 0)
+		// The turn ran and may have spent real calls before it failed: report
+		// what the room actually used, not zeros. A zero here would read as
+		// "spent nothing" when the truth is "spent and then failed".
+		calls, in, out, uerr := deps.passUsage(ctx, st.RoomID, triggerAt)
+		reason := err.Error()
+		if uerr != nil {
+			reason += " (usage could not be read: " + uerr.Error() + ")"
+		}
+		finish(st.RoomID, reviewResultUnavailable, reason, "", calls, in, out)
 		return
 	}
 	if roomID != "" {
 		st.RoomID = roomID
 	}
-
 	// The pass's own record: every model call the review room made since the
 	// trigger, and what its skill_manage calls answered. A room whose record
 	// cannot be read is an unavailable pass — "none" would claim the agent
@@ -315,7 +373,15 @@ func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conv
 	if roomID != "" {
 		msgs, lerr := deps.Convs.LoadAt(ctx, roomID, -deps.historyWindow(), 0)
 		if lerr != nil {
-			finish(roomID, reviewResultUnavailable, "the review room's record could not be read: "+lerr.Error(), "", 0, 0, 0)
+			// The record is unreadable, but the telemetry still knows what the
+			// room spent — a pass that ran must not report zeros, and the
+			// reason must say which read failed.
+			calls, in, out, uerr := deps.passUsage(ctx, roomID, triggerAt)
+			reason := "the review room's record could not be read: " + lerr.Error()
+			if uerr != nil {
+				reason += " (usage could not be read: " + uerr.Error() + ")"
+			}
+			finish(roomID, reviewResultUnavailable, reason, "", calls, in, out)
 			return
 		}
 		for _, m := range msgs {
@@ -345,17 +411,11 @@ func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conv
 				}
 			}
 		}
-		if deps.Calls != nil {
-			if rows, uerr := deps.Calls.List(ctx, drepo.ModelCallQuery{
-				From:   triggerAt,
-				Limit:  200,
-				Filter: drepo.ModelCallFilter{ConversationID: roomID},
-			}); uerr == nil {
-				for _, c := range rows {
-					in += c.Input + c.CacheRead + c.CacheWrite
-					out += c.Output
-				}
-			}
+		// The telemetry is the spend: one row per model call the room made
+		// in the pass window. It replaces the record's tool-call count when
+		// it has rows — a call that ended without a tool is still money.
+		if used, uin, uout, uerr := deps.passUsage(ctx, roomID, triggerAt); uerr == nil && used > 0 {
+			calls, in, out = used, uin, uout
 		}
 	}
 	if applied > 0 {
@@ -367,6 +427,29 @@ func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conv
 		return
 	}
 	finish(roomID, reviewResultNone, "", "", calls, in, out)
+}
+
+// passUsage answers what the pass's room spent since the trigger: the model
+// calls the telemetry holds for that room and window, with their token sums.
+// A pass that never started a turn answers zero; a read that fails says so,
+// because a zero must mean "spent nothing", never "did not look".
+func (deps ReviewDeps) passUsage(ctx context.Context, roomID string, triggerAt time.Time) (calls, in, out int, err error) {
+	if roomID == "" || deps.Calls == nil {
+		return 0, 0, 0, nil
+	}
+	rows, err := deps.Calls.List(ctx, drepo.ModelCallQuery{
+		From:   triggerAt,
+		Limit:  200,
+		Filter: drepo.ModelCallFilter{ConversationID: roomID},
+	})
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	for _, c := range rows {
+		in += c.Input + c.CacheRead + c.CacheWrite
+		out += c.Output
+	}
+	return len(rows), in, out, nil
 }
 
 // reviewWorkspace is the folder the review room binds: the project's primary

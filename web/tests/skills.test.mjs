@@ -835,7 +835,7 @@ const reviewPass = (over = {}) => ({
   lastResult: 'none',
   lastReason: '',
   lastChangeId: '',
-  iterations: 0,
+  progress: [],
   inFlight: false,
   ...over,
 });
@@ -861,7 +861,16 @@ test('the review section renders every pass state from the contract, with the bu
     'GET /api/skills': page([skill()], {
       budget: { limit: 0, used: 0, remaining: 0 },
       review: [
-        reviewPass({ scope: 'p1', label: 'NusaShell', lastResult: 'applied', lastChangeId: 'sprop_patch', iterations: 3 }),
+        reviewPass({
+          scope: 'p1', label: 'NusaShell', lastResult: 'applied', lastChangeId: 'sprop_patch',
+          // The cadence is per source room: each count names its room, and
+          // a room at zero says nothing.
+          progress: [
+            { roomId: 'c_main', name: '@main', iterations: 3 },
+            { roomId: 'c_side', name: 'side room', iterations: 5 },
+            { roomId: 'c_quiet', name: '@quiet', iterations: 0 },
+          ],
+        }),
         reviewPass({ scope: 'conv:c_b', label: 'deploy room', lastResult: 'none' }),
         reviewPass({ scope: 'conv:c_c', label: 'docs room', lastResult: 'rejected', lastReason: 'evidence-cited: the call cites nothing the pass ran' }),
         reviewPass({ scope: 'conv:c_d', label: 'broken room', lastResult: 'unavailable', lastReason: 'no provider bound', roomId: '' }),
@@ -875,7 +884,9 @@ test('the review section renders every pass state from the contract, with the bu
 
   const applied = reviewRowEl('NusaShell');
   assert.match(applied.textContent, /Applied a skill change/);
-  assert.match(applied.textContent, new RegExp(REVIEW_SINCE.replace(' ', '\\s')));
+  assert.match(applied.textContent, new RegExp('@main — 3\\s+' + REVIEW_SINCE.replace(' ', '\\s')));
+  assert.match(applied.textContent, new RegExp('side room — 5\\s+' + REVIEW_SINCE.replace(' ', '\\s')));
+  assert.doesNotMatch(applied.textContent, /@quiet/, 'a room at zero shows no count');
   assert.ok(button(applied, REVIEW_VIEW_CHANGE), 'an applied pass offers the change');
   const link = [...applied.querySelectorAll('a')].find((a) => a.textContent === REVIEW_OPEN_THREAD);
   assert.equal(link?.getAttribute('href'), '#/c/' + encodeURIComponent('c_review1'));

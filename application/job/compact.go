@@ -76,13 +76,13 @@ func fitCompactionInput(history []entity.Message, fits func([]entity.Message) bo
 }
 
 // compact folds the live history into a checkpoint: the model writes the
-// handoff on a scratch conversation (its own transcript plus the summary
-// tool — never persisted), then the sealed prefix drops and the continue
-// template becomes the new head of the live tail.
+// handoff on a scratch conversation carrying the room's whole call surface
+// (its own transcript, never persisted), then the sealed prefix drops and
+// the continue template becomes the new head of the live tail.
 // onEvent is the turn's stream when the fold runs inside a turn — the
 // fold can take a whole provider call, so the owner is told it is
 // happening. A manual compaction passes nil.
-func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conversation, prov *aggregate.Provider, model entity.Model, svc dservice.TextModelService, keepTail int, onEvent event.TurnEventHandler) error {
+func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, prov *aggregate.Provider, model entity.Model, svc dservice.TextModelService, keepTail int, onEvent event.TurnEventHandler) error {
 	if onEvent != nil {
 		onEvent(event.NewStatusEvent(enum.TurnStatusCompacting, 0))
 	}
@@ -113,8 +113,13 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 	}
 	instruction.SetUserType(enum.LLMUserTypeSystem)
 	// The handoff is a scratch conversation (its own transcript plus the
-	// summary tool), sized to the model: a budget of zero (no known
-	// window) sends the history whole.
+	// room's whole call surface — the same list the turn sends, so the
+	// provider sees a byte-identical tools array and the first chunk
+	// reuses the turn's cached prefix), sized to the model: a budget of
+	// zero (no known window) sends the history whole. Only the summary
+	// executor is the fold's; a turn's summary call is refused in
+	// dispatch, and the fold's own loop refuses every other tool name.
+	list := roomToolSchemas(ctx, conv, driver, summary)
 	wire := model.ApplyUnknownContextDefaults()
 	allowance := wire.CompactionInputAllowance()
 	budget := allowance * compactInputShare / 100
@@ -132,7 +137,7 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 			s.Append(m)
 		}
 		s.Append(instruction)
-		s.SetTools([]valueobject.ToolSchema{summary.Schema()})
+		s.SetTools(list)
 		return s, nil
 	}
 	fitted := func() (*aggregate.Conversation, error) {

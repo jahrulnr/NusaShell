@@ -240,10 +240,8 @@ type skillsFoldService struct {
 }
 
 func (s *skillsFoldService) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, model entity.Model, emit event.TurnEventHandler) error {
-	for _, schema := range conv.Tools() {
-		if schema.Name() == "summary" {
-			return s.inner.Send(ctx, conv, prov, model, emit)
-		}
+	if isFoldRequest(conv) {
+		return s.inner.Send(ctx, conv, prov, model, emit)
 	}
 	if len(skillRecords(conv)) == 0 {
 		s.t.Fatal("provider cannot see catalog after compaction")

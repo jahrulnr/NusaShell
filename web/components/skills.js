@@ -404,7 +404,7 @@ function ReviewSection({ rows, onViewChange }) {
               ${row.lastPassAt && html`<span class="text-xs text-faint">${relTime(row.lastPassAt)}</span>`}
             </div>
             <p class="text-[13px] text-muted break-words">${reviewLine(row)}</p>
-            ${row.iterations > 0 && html`<p class="text-xs text-faint">${row.iterations} ${REVIEW_SINCE}</p>`}
+            ${(row.progress || []).filter((p) => p.iterations > 0).map((p) => html`<p key=${p.roomId} class="text-xs text-faint">${p.name} — ${p.iterations} ${REVIEW_SINCE}</p>`)}
           </div>
           <div class="flex w-full sm:w-auto flex-col sm:flex-row gap-2 shrink-0">
             ${row.roomId && html`<a class="text-xs text-accent hover:underline self-center sm:self-auto" href=${'#/c/' + encodeURIComponent(row.roomId)}>${REVIEW_OPEN_THREAD}</a>`}

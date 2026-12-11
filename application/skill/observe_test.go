@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -35,7 +36,7 @@ func (f *loadOnly) Load(ctx context.Context, _ string) (*aggregate.Conversation,
 }
 
 // logTo writes the observer's log in the text form, without the clock.
-func logTo(buf *bytes.Buffer) *slog.Logger {
+func logTo(buf io.Writer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
 			if a.Key == slog.TimeKey && len(groups) == 0 {

@@ -395,9 +395,11 @@ test('a timed-out probe shows the timeout line, keeps the install handoff, and n
   assert.ok(cardOf(host, 'opencode.ai/v2/install'), 'the install line did not survive the timeout');
   assert.ok(text(host).includes('the agent did not answer within 1m30s'), 'the deadline detail missing');
   assert.equal(probes().length, 1);
-  // Retry is the same Use button — it must probe again, not save.
-  await until(() => buttons(card, 'Use').length === 1, 'Use never came back');
-  buttons(card, 'Use')[0].click();
+  // The timeout state offers Check again — the copy promises it — and it
+  // re-probes, never saves.
+  await until(() => buttons(card, 'Check again').length === 1, 'Check again never showed');
+  assert.equal(buttons(card, 'Use').length, 0, 'Use should be replaced by Check again');
+  buttons(card, 'Check again')[0].click();
   await until(() => probes().length === 2, 'retry never probed again');
   assert.equal(puts().length, 0, 'the retry saved anyway');
   render(null, host);

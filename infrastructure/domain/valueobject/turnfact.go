@@ -29,6 +29,14 @@ type TurnFact struct {
 	BindingSource enum.TurnBindingSource `json:"bindingSource,omitempty"`
 	// Title is the room's title as loaded.
 	Title string `json:"title,omitempty"`
+	// SidekickOf, WorkerOf and WatchOf are the room's role links as loaded —
+	// the lead a sidekick belongs to, the parent a worker reports to, the
+	// resident a watch room serves. Empty means an owner-facing room. A
+	// listener decides from this instead of reading the room again: the
+	// finished-turn hook must not touch storage.
+	SidekickOf string `json:"sidekickOf,omitempty"`
+	WorkerOf   string `json:"workerOf,omitempty"`
+	WatchOf    string `json:"watchOf,omitempty"`
 	// FactsLost marks a fact the hub could not take from the job — the turn
 	// was already sealed. The listener counts nothing for it.
 	FactsLost bool `json:"factsLost,omitempty"`
@@ -63,4 +71,12 @@ type ChannelTurnFact struct {
 	// Declined marks a reply the guard refused to send (ADR-0015 §4):
 	// the channel answers with the decline instead of the reply.
 	Declined bool
+}
+
+// OwnerFacing reports whether the room the turn ran in is one of the owner's
+// own: no sidekick, worker, or watch role. It reads the role links the job
+// loaded with the room, so a finished-turn listener decides without touching
+// storage.
+func (f TurnFact) OwnerFacing() bool {
+	return f.SidekickOf == "" && f.WorkerOf == "" && f.WatchOf == ""
 }

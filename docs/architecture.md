@@ -115,10 +115,11 @@ The application layer speaks almost only to those ports.
 use case: two repository ports, a map of environment drivers, injected
 use-case tools, and normalized config. Each driver bundles its workspace
 repository, provider adapters, and tool executors. Compaction's scratch
-dialogue offers one contract — the `summary` tool the model must answer
-through — which lives in `infrastructure/service/tool/summary` like every
-tool implementation and reaches the job as an injected `service.Tool`
-port on `Deps`. Everything else in `application/` is port-shaped: nothing
+dialogue carries the room's whole call surface — the `summary` tool the
+model must answer through rides every room's catalog, and only the fold
+executes it — and lives in `infrastructure/service/tool/summary` like
+every tool implementation, reaching the job as an injected
+`service.Tool` port on `Deps`. Everything else in `application/` is port-shaped: nothing
 there knows what JSONL is or what SSE stands for.
 
 Everything concrete meets in `cmd/nusashell`. `run` and `serve` load

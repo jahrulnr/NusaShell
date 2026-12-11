@@ -106,12 +106,33 @@ Validation fails with the internal sentinel `ErrInvalidNotification` before any 
 
 Keys contain no title, body, error text, credential, or provider secret. They are not persisted. The epoch plus sequence guarantees uniqueness even when the source API has no event/run ID.
 
+### 2.3 Owner switches — role rooms and per-category events
+
+> A turn the owner did not ask for, in a room that is not owner-facing, stays silent.
+
+Two config leaves implement the rule; both are read live on every decision, like `notifications.desktop`.
+
+**`notifications.sidekick`** (`"on"`/`"off"`, default `"off"`). An owner-facing room is one whose `ConversationInfo` carries no `SidekickOf`, `WorkerOf`, or `WatchOf` — read through the `Rooms.Info` port, never inferred from a title or origin. A finished turn notifies only when the owner asked for it (`web` or `channel` origin) or the room is owner-facing; every other origin — `conversation`, `board` — in a sidekick, ephemeral worker, or boss watch room produces no `reply_ready` and no `turn_failed` toast while the switch is off. A failing sidekick is silent too: the lead learns the outcome from the handoff result, not a notification. `"on"` restores the previous behaviour — those turns notify like any other room's. A room lookup that fails treats the room as owner-facing, so a storage hiccup cannot swallow a real notification.
+
+**`notifications.events.<category>`** (`"on"`/`"off"` per category, absent = on). The closed set is `reply_ready`, `approval`, `turn_failed`, `automation`, `update`, `boss_report`, `boss_urgent`, `contact_request`, `test`; `GET /api/notifications` lists them as `categories: [{id, on}]` and Settings renders one row per entry. A category set to `"off"` is refused at admission beside the global gates — nothing is queued, no rollup counts it, and protected categories lose their protection only in the sense that they never arrive. What silence means per category:
+
+| Category | Off means |
+|---|---|
+| `reply_ready` | finished turns raise no "reply ready" toast |
+| `approval` | permission requests never toast; the room still waits for the answer |
+| `turn_failed` | failed turns stay silent |
+| `automation` | automation run outcomes raise no toast |
+| `update` | new-release notices stay silent |
+| `boss_report` / `boss_urgent` | NusaBoss routine reports and urgent incidents stay silent |
+| `contact_request` | guarded-channel contact requests stay silent |
+| `test` | reserved for the `test` category's own deliveries; the Settings test button always sends its sample — it is the probe that proves the pipe |
+
 ## 3. Source classification
 
 | Current entry point | Condition | Category and presentation |
 |---|---|---|
-| `TurnFinished` | success, not external, origin not completion/automation/event/continue | `reply_ready`; normal urgency; one process-local reply rollup |
-| `TurnFinished` | non-408 error, not external, origin not completion/automation/event/continue | `turn_failed`; title `Turn failed`; normal urgency; protected |
+| `TurnFinished` | success, not external, origin not completion/automation/event/continue, and not a silent role-room turn (§2.3) | `reply_ready`; normal urgency; one process-local reply rollup |
+| `TurnFinished` | non-408 error, not external, origin not completion/automation/event/continue, and not a silent role-room turn (§2.3) | `turn_failed`; title `Turn failed`; normal urgency; protected |
 | `TurnEvent` | approval | `approval`; title `Approval needed`; critical; request ID in key; protected |
 | `Report` | `urgent=false` | `boss_report`; title `NusaBoss`; normal; routine report rollup |
 | `Report` | `urgent=true` | `boss_urgent`; title `NusaBoss`; critical; protected |
@@ -238,7 +259,7 @@ The source records for pending approvals, failed turns, automation runs, updates
 
 ## 8. Public contract and scope
 
-`GET /api/notifications`, `POST /api/notifications/test`, settings projection, WebSocket events, CLI, and storage formats do not change. `notifications.desktop` remains the only setting. No OpenAPI edit is required for this internal service-contract change.
+`GET /api/notifications` gains `sidekick` and `categories[]` beside the existing fields; `POST /api/notifications/test`, WebSocket events, CLI, and storage formats do not change. `notifications.desktop`, `notifications.sidekick`, and `notifications.events.<category>` are the writable leaves; every other notification behaviour is unchanged.
 
 The production implementation lives in `application/notify`, `infrastructure/domain/service`, and `infrastructure/service/notify`; this document is its behavior contract.
 

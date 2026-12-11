@@ -3530,7 +3530,7 @@ paths:
       operationId: getNotifications
       tags: [notifications]
       summary: Desktop notification status
-      description: Whether the switch (`notifications.desktop`) is on, whether this host can show them, and through which backend.
+      description: Whether the switch (`notifications.desktop`) is on, whether this host can show them, through which backend, and the per-event policy — every category with its effective state, plus the role-room switch.
       responses:
         "200":
           description: The status.
@@ -3538,12 +3538,26 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [enabled, available, backend]
+                required: [enabled, available, backend, sidekick, categories]
                 properties:
                   enabled: { type: boolean }
                   available: { type: boolean, description: "Whether a backend (notify-send, gdbus, osascript, PowerShell) was found." }
                   backend: { type: string }
                   reason: { type: string, description: Why notifications are unavailable. }
+                  sidekick:
+                    type: boolean
+                    description: "`notifications.sidekick`: whether a handoff-driven turn in a sidekick, worker, or watch room may notify. Off by default; a turn the owner typed there notifies either way."
+                  categories:
+                    type: array
+                    description: Every category in render order, with its effective state under `notifications.events`.
+                    items:
+                      type: object
+                      required: [id, on]
+                      properties:
+                        id:
+                          type: string
+                          enum: [reply_ready, approval, turn_failed, automation, update, boss_report, boss_urgent, contact_request, test]
+                        on: { type: boolean }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
   /api/boss:
@@ -7019,7 +7033,7 @@ components:
             the review state port is not wired.
     SkillReviewPass:
       type: object
-      required: [scope, label, roomId, lastResult, iterations, inFlight]
+      required: [scope, label, roomId, lastResult, progress, inFlight]
       properties:
         scope:
           type: string
@@ -7044,9 +7058,25 @@ components:
         lastChangeId:
           type: string
           description: The skill change the pass applied; links to /api/skill-changes. Omitted when none.
-        iterations:
-          type: integer
-          description: Tool iterations counted in the scope since the last pass — the cadence numerator.
+        progress:
+          type: array
+          description: |
+            Each source room's own count toward the next pass, in room id
+            order — the cadence is per room, so every number names the room
+            it belongs to.
+          items:
+            type: object
+            required: [roomId, name, iterations]
+            properties:
+              roomId:
+                type: string
+                description: The source room's conversation id.
+              name:
+                type: string
+                description: The room's label (@-prefixed), its title, or its id when the room is gone.
+              iterations:
+                type: integer
+                description: Tool iterations that room logged since its own last reviewed mark — its share of the cadence numerator.
         inFlight:
           type: boolean
           description: A pass is running for this scope right now.
@@ -9264,6 +9294,24 @@ components:
               type: string
               enum: ["on", "off"]
               description: Desktop notifications on the machine the server runs on; read on each notification, so a change applies at once.
+            sidekick:
+              type: string
+              enum: ["on", "off"]
+              description: "Whether a turn the owner did not start in a sidekick, ephemeral-worker, or boss watch room may notify. Off by default; a turn the owner types in such a room notifies regardless."
+            events:
+              type: object
+              description: Per-category policy. A category left out is on.
+              properties:
+                reply_ready: { type: string, enum: ["on", "off"] }
+                approval: { type: string, enum: ["on", "off"] }
+                turn_failed: { type: string, enum: ["on", "off"] }
+                automation: { type: string, enum: ["on", "off"] }
+                update: { type: string, enum: ["on", "off"] }
+                boss_report: { type: string, enum: ["on", "off"] }
+                boss_urgent: { type: string, enum: ["on", "off"] }
+                contact_request: { type: string, enum: ["on", "off"] }
+                test: { type: string, enum: ["on", "off"] }
+              additionalProperties: false
           additionalProperties: false
         skills:
           type: object

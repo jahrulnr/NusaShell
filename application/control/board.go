@@ -7,30 +7,40 @@ import (
 	"path/filepath"
 
 	appboard "github.com/jahrulnr/nusashell/application/board"
-	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// Wake queues a project-board message into a thread. It is never steered into
-// a running turn: board text is not the owner's words, so it waits for the
-// room's FIFO. The SystemEvent record keeps it operational evidence — never
-// an owner instruction — in both the transcript and the model's head.
-func (a *App) Wake(ctx context.Context, convID, text string) error {
-	if _, err := a.rooms.Info(ctx, convID); err != nil {
-		return err
-	}
-	if a.queue == nil {
-		return apperror.New(503, "conversation queue unavailable", nil)
-	}
-	ev := valueobject.NewSystemEvent("", valueobject.EventSourceBoard, enum.EventRoutine, "Tickets you watch changed")
-	_, err := a.queue.Enqueue(ctx, convID, "", "", text, nil, appjob.SendOptions{
-		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginBoard},
-		Event:  &ev,
+// Wake delivers a project-board message into a thread through the same
+// ladder a prompt takes — steer a live turn, start one when idle, queue
+// only behind what is already waiting. What keeps board text from reading
+// as the owner's words is provenance, not the channel: the line carries a
+// SystemEvent, which the transcript records as an operational event
+// (LLMUserTypeEvent), so steering it into a running turn is safe. The
+// outcome says what the ladder did; a room waiting on the owner or a full
+// queue is skipped, not forced — the change stays on the board.
+func (a *App) Wake(ctx context.Context, convID, text string) (appboard.WakeOutcome, error) {
+	out, err := a.SendEvent(ctx, EventInput{
+		Thread: convID,
+		Text:   text,
+		Title:  "Tickets you watch changed",
 	})
-	return err
+	if err != nil {
+		switch apperror.As(err).StatusCode() {
+		case 404:
+			// The room is gone: the board forgets the thread.
+			return appboard.WakeOutcome{}, err
+		case 409:
+			return appboard.WakeOutcome{Delivery: "skipped", Reason: "permission"}, nil
+		case 429:
+			return appboard.WakeOutcome{Delivery: "skipped", Reason: "full"}, nil
+		default:
+			return appboard.WakeOutcome{}, err
+		}
+	}
+	delivery, _ := out["delivery"].(string)
+	return appboard.WakeOutcome{Delivery: delivery}, nil
 }
 
 // SpawnThread opens the project room a board "new" assignee names. It is

@@ -13,7 +13,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	toolsummary "github.com/jahrulnr/nusashell/infrastructure/service/tool/summary"
 )
 
 func agentBinding(t *testing.T, id, model string) *appjob.RuntimeBinding {
@@ -412,11 +411,8 @@ type blockingCompactSvc struct {
 func (s *blockingCompactSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, model entity.Model, h event.TurnEventHandler) error {
 	// Only the fold's own scratch dialogue holds: the room's ordinary turns run
 	// through the same service and must not block.
-	for _, tool := range conv.Tools() {
-		if tool.Name() == toolsummary.ToolName {
-			s.once.Do(func() { close(s.entered); <-s.free })
-			break
-		}
+	if isFoldRequest(conv) {
+		s.once.Do(func() { close(s.entered); <-s.free })
 	}
 	return s.compactSvc.Send(ctx, conv, prov, model, h)
 }

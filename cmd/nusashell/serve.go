@@ -658,6 +658,26 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		return c.Notifications.DesktopOn()
 	}, eng.conversations, admin.ProductName, slog.Default())
+	// The per-event and per-role switches read the live config on every
+	// decision, like the desktop switch above: a settings save applies at
+	// once. A config that cannot be read keeps notifications flowing —
+	// events on, role turns silent, the defaults.
+	alerts.UsePolicy(appnotify.Policy{
+		Category: func(c dservice.NotificationCategory) bool {
+			cfg, err := liveConfig()
+			if err != nil {
+				return true
+			}
+			return cfg.Notifications.EventOn(string(c))
+		},
+		SidekickOn: func() bool {
+			cfg, err := liveConfig()
+			if err != nil {
+				return false
+			}
+			return cfg.Notifications.SidekickOn()
+		},
+	})
 	hub.OnFinished(alerts.TurnFinished)
 	hub.OnEvent(alerts.TurnEvent)
 	chats.UseAskOwner(alerts.ContactRequest)

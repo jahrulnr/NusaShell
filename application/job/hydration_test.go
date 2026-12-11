@@ -37,6 +37,20 @@ func mustSummaryTool(t *testing.T) dservice.Tool {
 	return tool
 }
 
+// isFoldRequest reports whether conv is the compaction scratch: its
+// history carries the handoff instruction, a message no live room ever
+// holds. The tool catalog cannot tell the two apart — the summary schema
+// rides every room's surface so the turn and the fold send the same
+// tools array.
+func isFoldRequest(conv *aggregate.Conversation) bool {
+	for _, m := range conv.Messages() {
+		if strings.Contains(m.Content(), "[CONTEXT THRESHOLD REACHED]") {
+			return true
+		}
+	}
+	return false
+}
+
 // requireWorkspaceContext asserts msg is the workspace context record the
 // turn loop appends after an editable user line: a system-role hydration
 // message carrying one completed injection-typed `workspace` call whose
@@ -244,18 +258,16 @@ func TestRunTurnSingleContextThroughToolLoop(t *testing.T) {
 type overflowOnceSvc struct{ realCalls atomic.Int32 }
 
 func (s *overflowOnceSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
-	for _, tool := range conv.Tools() {
-		if tool.Name() == toolsummary.ToolName {
-			m, _ := entity.NewMessage(enum.RoleAssistant, "")
-			tc, err := entity.NewToolCall("sum_1", toolsummary.ToolName, `{"text":"CHECKPOINT"}`, enum.TooltypeOrigin)
-			if err != nil {
-				return err
-			}
-			m.AddToolCall(tc)
-			m.SetFinishReason(enum.FinishReasonToolCalls)
-			conv.Append(m)
-			return nil
+	if isFoldRequest(conv) {
+		m, _ := entity.NewMessage(enum.RoleAssistant, "")
+		tc, err := entity.NewToolCall("sum_1", toolsummary.ToolName, `{"text":"CHECKPOINT"}`, enum.TooltypeOrigin)
+		if err != nil {
+			return err
 		}
+		m.AddToolCall(tc)
+		m.SetFinishReason(enum.FinishReasonToolCalls)
+		conv.Append(m)
+		return nil
 	}
 	if s.realCalls.Add(1) == 1 {
 		return apperror.New(413, "context overflow", errors.New("too long"))
@@ -529,18 +541,16 @@ type foldWatchSvc struct {
 }
 
 func (s *foldWatchSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
-	for _, tool := range conv.Tools() {
-		if tool.Name() == toolsummary.ToolName {
-			m, _ := entity.NewMessage(enum.RoleAssistant, "")
-			tc, err := entity.NewToolCall("sum_1", toolsummary.ToolName, `{"text":"CHECKPOINT"}`, enum.TooltypeOrigin)
-			if err != nil {
-				return err
-			}
-			m.AddToolCall(tc)
-			m.SetFinishReason(enum.FinishReasonToolCalls)
-			conv.Append(m)
-			return nil
+	if isFoldRequest(conv) {
+		m, _ := entity.NewMessage(enum.RoleAssistant, "")
+		tc, err := entity.NewToolCall("sum_1", toolsummary.ToolName, `{"text":"CHECKPOINT"}`, enum.TooltypeOrigin)
+		if err != nil {
+			return err
 		}
+		m.AddToolCall(tc)
+		m.SetFinishReason(enum.FinishReasonToolCalls)
+		conv.Append(m)
+		return nil
 	}
 	n := s.realCalls.Add(1)
 	if n == s.failAt {

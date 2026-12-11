@@ -97,12 +97,16 @@ func wakeStatus(err error) int {
 	return 0
 }
 
-func TestWakeAlwaysQueuesWithBoardOrigin(t *testing.T) {
+func TestWakeDeliversBoardProvenance(t *testing.T) {
 	rooms := wakeRooms{infos: map[string]drepo.ConversationInfo{"c_1": {ID: "c_1"}}}
 	queue := &wakeQueue{}
-	app := &App{rooms: rooms, queue: queue}
-	if err := app.Wake(context.Background(), "c_1", "Board: tickets you watch changed."); err != nil {
+	app := &App{rooms: rooms, turns: &fakeTurns{}, queue: queue}
+	out, err := app.Wake(context.Background(), "c_1", "Board: tickets you watch changed.")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if out.Delivery != "queued" {
+		t.Fatalf("delivery = %q, want queued", out.Delivery)
 	}
 	if queue.calls != 1 || queue.convID != "c_1" || queue.text == "" || queue.origin.Kind != enum.TurnOriginBoard || queue.origin.Name != "" {
 		t.Fatalf("queue call = %+v origin %+v", queue, queue.origin)
@@ -110,15 +114,16 @@ func TestWakeAlwaysQueuesWithBoardOrigin(t *testing.T) {
 	if queue.event.Source != valueobject.EventSourceBoard || queue.event.Severity != enum.EventRoutine || queue.event.Title == "" {
 		t.Fatalf("wake event = %+v, want a routine board system event", queue.event)
 	}
-	if err := app.Wake(context.Background(), "missing", "x"); wakeStatus(err) != 404 {
+	if _, err := app.Wake(context.Background(), "missing", "x"); wakeStatus(err) != 404 {
 		t.Fatalf("missing room status=%d err=%v", wakeStatus(err), err)
 	}
-	appNoQueue := &App{rooms: rooms}
-	if err := appNoQueue.Wake(context.Background(), "c_1", "x"); wakeStatus(err) != 503 {
+	appNoQueue := &App{rooms: rooms, turns: &fakeTurns{}}
+	if _, err := appNoQueue.Wake(context.Background(), "c_1", "x"); wakeStatus(err) != 503 {
 		t.Fatalf("nil queue status=%d err=%v", wakeStatus(err), err)
 	}
 	queue.err = apperror.New(429, "conversation queue full", nil)
-	if err := app.Wake(context.Background(), "c_1", "x"); wakeStatus(err) != 429 {
-		t.Fatalf("full queue status=%d err=%v", wakeStatus(err), err)
+	out, err = app.Wake(context.Background(), "c_1", "x")
+	if err != nil || out.Delivery != "skipped" || out.Reason != "full" {
+		t.Fatalf("full queue = %+v, %v, want skipped/full with no error", out, err)
 	}
 }

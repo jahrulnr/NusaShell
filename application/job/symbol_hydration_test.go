@@ -270,23 +270,21 @@ type foldMapSvc struct {
 }
 
 func (s *foldMapSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
-	for _, tool := range conv.Tools() {
-		if tool.Name() == toolsummary.ToolName {
-			m, err := entity.NewMessage(enum.RoleAssistant, "")
-			if err != nil {
-				return err
-			}
-			call, err := entity.NewToolCall("sum_1", toolsummary.ToolName, `{"text":"CHECKPOINT"}`, enum.TooltypeOrigin)
-			if err != nil {
-				return err
-			}
-			if err := m.AddToolCall(call); err != nil {
-				return err
-			}
-			m.SetFinishReason(enum.FinishReasonToolCalls)
-			conv.Append(m)
-			return nil
+	if isFoldRequest(conv) {
+		m, err := entity.NewMessage(enum.RoleAssistant, "")
+		if err != nil {
+			return err
 		}
+		call, err := entity.NewToolCall("sum_1", toolsummary.ToolName, `{"text":"CHECKPOINT"}`, enum.TooltypeOrigin)
+		if err != nil {
+			return err
+		}
+		if err := m.AddToolCall(call); err != nil {
+			return err
+		}
+		m.SetFinishReason(enum.FinishReasonToolCalls)
+		conv.Append(m)
+		return nil
 	}
 	s.realCalls++
 	s.sawMap = append(s.sawMap, len(mapRecords(conv)) > 0)

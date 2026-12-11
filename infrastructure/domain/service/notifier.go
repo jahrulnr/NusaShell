@@ -32,6 +32,15 @@ const (
 	CategoryTest           NotificationCategory = "test"
 )
 
+// NotificationCategories lists the closed set in the order the Settings page
+// renders it.
+func NotificationCategories() []NotificationCategory {
+	return []NotificationCategory{
+		CategoryReplyReady, CategoryApproval, CategoryTurnFailed, CategoryAutomation,
+		CategoryUpdate, CategoryBossReport, CategoryBossUrgent, CategoryContactRequest, CategoryTest,
+	}
+}
+
 // ErrInvalidNotification reports an unknown category or an identity that
 // does not satisfy the notification contract.
 var ErrInvalidNotification = errors.New("invalid notification")

@@ -270,3 +270,23 @@ func TestProbeAfterCallerCancellationIsNotATimeout(t *testing.T) {
 		t.Fatalf("result = %+v, want the chained cancellation as the error", out)
 	}
 }
+
+// A caller that brings a shorter deadline is not the server's timeout
+// either: the harness may simply have been slower than the caller's budget,
+// so the answer is the chained context error, not "did not answer within".
+func TestProbeAfterACallerDeadlineIsNotATimeout(t *testing.T) {
+	rt := &probeRuntime{hang: true}
+	app := New(nil, rt, nil, nil, WithProbeDeadline(5*time.Second))
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	out, err := app.Probe(ctx, ProbeInput{Command: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.TimedOut || out.OK {
+		t.Fatalf("result = %+v — a caller deadline must not read as the server timeout", out)
+	}
+	if !strings.Contains(out.Error, "deadline exceeded") || strings.Contains(out.Error, "did not answer within") {
+		t.Fatalf("error = %q, want the chained caller deadline", out.Error)
+	}
+}

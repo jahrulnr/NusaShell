@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,9 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
+	"github.com/jahrulnr/nusashell/migration"
 )
 
 // reviewConvs is the pass's conversation store: Load and LoadAt over a
@@ -52,16 +57,20 @@ func (f *reviewConvs) LoadAt(_ context.Context, id string, _, _ int) ([]entity.M
 	return c.Messages(), nil
 }
 
-// reviewStates is the cadence store: rows plus the room→scope index, with
-// the claim's live-window rule the SQL implements.
+// reviewStates is the cadence store: rows plus the room→scope index and the
+// per-room counters, with the claim's live-window rule the SQL implements.
 type reviewStates struct {
 	mu        sync.Mutex
 	rows      map[string]drepo.SkillReviewState
 	roomScope map[string]string
+	rooms     map[string]drepo.SkillReviewRoom
+	// failSave refuses a write the test names — the binding-store failure a
+	// pass must not send through.
+	failSave func(drepo.SkillReviewState) error
 }
 
 func newReviewStates() *reviewStates {
-	return &reviewStates{rows: map[string]drepo.SkillReviewState{}, roomScope: map[string]string{}}
+	return &reviewStates{rows: map[string]drepo.SkillReviewState{}, roomScope: map[string]string{}, rooms: map[string]drepo.SkillReviewRoom{}}
 }
 
 func (f *reviewStates) Get(_ context.Context, scope string) (drepo.SkillReviewState, bool, error) {
@@ -84,6 +93,11 @@ func (f *reviewStates) List(_ context.Context) ([]drepo.SkillReviewState, error)
 func (f *reviewStates) Save(_ context.Context, st drepo.SkillReviewState) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failSave != nil {
+		if err := f.failSave(st); err != nil {
+			return err
+		}
+	}
 	f.rows[st.Scope] = st
 	if st.RoomID != "" {
 		f.roomScope[st.RoomID] = st.Scope
@@ -108,6 +122,49 @@ func (f *reviewStates) RoomScope(_ context.Context, convID string) (string, bool
 	defer f.mu.Unlock()
 	scope, ok := f.roomScope[convID]
 	return scope, ok, nil
+}
+
+func roomKey(scope, roomID string) string { return scope + "\x00" + roomID }
+
+func (f *reviewStates) AddRoomIterations(_ context.Context, scope, roomID string, n int) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	room := f.rooms[roomKey(scope, roomID)]
+	room.Scope, room.RoomID = scope, roomID
+	room.Iterations += n
+	f.rooms[roomKey(scope, roomID)] = room
+	return room.Iterations, nil
+}
+
+func (f *reviewStates) RoomIterations(_ context.Context, scope, roomID string) (drepo.SkillReviewRoom, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	room, ok := f.rooms[roomKey(scope, roomID)]
+	return room, ok, nil
+}
+
+func (f *reviewStates) RoomProgress(_ context.Context, scope string) ([]drepo.SkillReviewRoom, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []drepo.SkillReviewRoom
+	for _, room := range f.rooms {
+		if room.Scope == scope {
+			out = append(out, room)
+		}
+	}
+	slices.SortFunc(out, func(a, b drepo.SkillReviewRoom) int { return strings.Compare(a.RoomID, b.RoomID) })
+	return out, nil
+}
+
+func (f *reviewStates) ReviewedRoom(_ context.Context, scope, roomID string, at time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	room := f.rooms[roomKey(scope, roomID)]
+	room.Scope, room.RoomID = scope, roomID
+	room.Iterations = 0
+	room.LastReviewedAt = at
+	f.rooms[roomKey(scope, roomID)] = room
+	return nil
 }
 
 func (f *reviewStates) row(scope string) drepo.SkillReviewState {
@@ -150,12 +207,12 @@ func (l *reviewLaunch) launch(_ context.Context, req ReviewLaunch) (string, erro
 	if l.block != nil {
 		<-l.block
 	}
-	if l.err != nil {
-		return "", l.err
-	}
 	roomID := req.ConvID
-	if roomID == "" {
-		c, err := aggregate.NewConversation("")
+	if req.Fresh {
+		// The pass pre-minted the id, so the fake creates the room under it
+		// — exactly what a send to a fresh id does in production, whether
+		// or not the turn that follows settles.
+		c, err := aggregate.NewConversation(roomID)
 		if err != nil {
 			return "", err
 		}
@@ -165,7 +222,9 @@ func (l *reviewLaunch) launch(_ context.Context, req ReviewLaunch) (string, erro
 		}
 		c.SetWorkspace(req.Workspace)
 		l.convs.add(c)
-		roomID = c.ID()
+	}
+	if l.err != nil {
+		return roomID, l.err
 	}
 	if c, err := l.convs.Load(context.Background(), roomID); err == nil {
 		for _, m := range l.roomMsgs {
@@ -209,8 +268,9 @@ func (f reviewCalls) List(_ context.Context, q drepo.ModelCallQuery) ([]valueobj
 	return out, nil
 }
 
-// reviewDeps wires a pass over the fakes; cadence is the trigger knob.
-func reviewDeps(convs *reviewConvs, states *reviewStates, launch ReviewLauncher, cadence func() int) ReviewDeps {
+// reviewDeps wires a pass over the fakes; cadence is the trigger knob. The
+// state port is the interface so a test can swap in the real store.
+func reviewDeps(convs *reviewConvs, states drepo.SkillReviewStates, launch ReviewLauncher, cadence func() int) ReviewDeps {
 	return ReviewDeps{
 		Convs:        convs,
 		Projects:     reviewProjects{},
@@ -284,10 +344,15 @@ func TestReviewTriggerBelowCadenceCountsAndWaits(t *testing.T) {
 	if launch.count() != 0 {
 		t.Fatalf("launched %d passes under cadence", launch.count())
 	}
-	st := states.row("conv:" + conv.ID())
-	if st.Iterations != 3 {
-		t.Fatalf("iterations = %d, want 3", st.Iterations)
+	scope := "conv:" + conv.ID()
+	room, ok, err := states.RoomIterations(context.Background(), scope, conv.ID())
+	if err != nil || !ok {
+		t.Fatalf("room counter missing: ok=%v err=%v", ok, err)
 	}
+	if room.Iterations != 3 {
+		t.Fatalf("iterations = %d, want 3", room.Iterations)
+	}
+	st := states.row(scope)
 	if st.LastResult != "" {
 		t.Fatalf("last_result = %q before any pass", st.LastResult)
 	}
@@ -357,22 +422,312 @@ func TestReviewTriggerTwoSimultaneousClaimsLaunchOnePass(t *testing.T) {
 	}
 }
 
-func TestReviewTriggerCountsOnlyIterationsSinceLastPass(t *testing.T) {
+// The counter accrues per finished turn: each trigger adds only the calls
+// its own turn window holds, so two turns of ten calls read twenty — never
+// the whole window counted a second time.
+func TestReviewTriggerCountsOnlyTheFinishedTurnsCalls(t *testing.T) {
 	convs, states := newReviewConvs(), newReviewStates()
 	launch := &reviewLaunch{convs: convs, states: states}
-	old := time.Now().Add(-time.Hour)
-	conv := workRoom(t, "", "", 10, old)
+	now := time.Now()
+	conv := workRoom(t, "", "", 10, now)
 	convs.add(conv)
 	scope := "conv:" + conv.ID()
-	states.rows[scope] = drepo.SkillReviewState{Scope: scope, LastPassAt: old.Add(30 * time.Minute)}
+	deps := reviewDeps(convs, states, launch.launch, func() int { return 25 })
+	ctx := context.Background()
+
+	ReviewTrigger(ctx, deps, conv.ID(), webTurn)
+	room, ok, err := states.RoomIterations(ctx, scope, conv.ID())
+	if err != nil || !ok || room.Iterations != 10 {
+		t.Fatalf("after the first turn the room counter = %+v ok=%v err=%v, want 10", room, ok, err)
+	}
+
+	conv.Append(newMsg(t, "m9", enum.RoleUser, "more work"))
+	for i := 0; i < 10; i++ {
+		m := callRound(t, fmt.Sprintf("b%d", i), "search", "hits", false)
+		m.SetCreatedAt(now.Add(time.Minute))
+		conv.Append(m)
+	}
+	reply := finalReply(t, "z2", "done again")
+	reply.SetCreatedAt(now.Add(time.Minute))
+	conv.Append(reply)
+	ReviewTrigger(ctx, deps, conv.ID(), webTurn)
+
+	room, _, _ = states.RoomIterations(ctx, scope, conv.ID())
+	if room.Iterations != 20 {
+		t.Fatalf("after the second turn iterations = %d, want 20 — each turn adds its own calls", room.Iterations)
+	}
+	if launch.count() != 0 {
+		t.Fatalf("launched %d passes under cadence 25", launch.count())
+	}
+}
+
+// The pass's evidence is the triggering room's turns since that room's own
+// last reviewed mark — work before the mark is not re-reviewed, and the
+// finish resets only that room's counter and advances only its mark.
+func TestReviewTriggerEvidenceStartsAtTheRoomsOwnMark(t *testing.T) {
+	convs, states := newReviewConvs(), newReviewStates()
+	launch := &reviewLaunch{convs: convs, states: states}
+	t0 := time.Now().Add(-time.Hour)
+	t1 := time.Now()
+	conv := workRoom(t, "", "", 8, t0)
+	owner := newMsg(t, "m9", enum.RoleUser, "second stretch")
+	owner.SetCreatedAt(t1)
+	conv.Append(owner)
+	for i := 0; i < 15; i++ {
+		m := callRound(t, fmt.Sprintf("b%d", i), "search", fmt.Sprintf("hits %d", i), false)
+		m.SetCreatedAt(t1)
+		conv.Append(m)
+	}
+	reply := finalReply(t, "z2", "done again")
+	reply.SetCreatedAt(t1)
+	conv.Append(reply)
+	convs.add(conv)
+	scope := "conv:" + conv.ID()
+	// The room was last reviewed through the middle of its first turn's
+	// window: only the second stretch is new evidence.
+	if err := states.ReviewedRoom(context.Background(), scope, conv.ID(), t0.Add(30*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	deps := reviewDeps(convs, states, launch.launch, cadence15)
 
 	ReviewTrigger(context.Background(), deps, conv.ID(), webTurn)
-	if launch.count() != 0 {
-		t.Fatal("launched a pass over iterations older than the last pass")
+	waitPass(t, states, scope)
+
+	req := launch.last()
+	if !strings.Contains(req.Message, "second stretch") {
+		t.Fatal("the brief lacks the post-mark turn")
 	}
-	if got := states.row(scope).Iterations; got != 0 {
-		t.Fatalf("iterations = %d, want 0 — every call predates last_pass_at", got)
+	if strings.Contains(req.Message, "work the method") {
+		t.Fatal("the brief re-reviewed work from before the room's mark")
+	}
+	room, _, _ := states.RoomIterations(context.Background(), scope, conv.ID())
+	if room.Iterations != 0 || !room.LastReviewedAt.After(t0.Add(30*time.Minute)) {
+		t.Fatalf("room row = %+v, want a reset counter and an advanced mark", room)
+	}
+}
+
+// Two rooms in one project accrue independently: each finish writes only its
+// own counter, a finish under cadence never touches the scope row, and the
+// room that crosses cadence triggers the one pass — after which only its
+// counter resets while the other room keeps its progress.
+func TestReviewTriggerMultiRoomCadenceIsPerRoom(t *testing.T) {
+	convs, states := newReviewConvs(), newReviewStates()
+	launch := &reviewLaunch{convs: convs, states: states}
+	now := time.Now()
+	p, err := aggregate.NewProject("alpha", "Alpha", []string{"/work/alpha"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomA := workRoom(t, "", p.ID(), 8, now)
+	roomB := workRoom(t, "", p.ID(), 8, now)
+	convs.add(roomA)
+	convs.add(roomB)
+	deps := reviewDeps(convs, states, launch.launch, cadence15)
+	deps.Projects = reviewProjects{p: p}
+	scope := p.ID()
+	ctx := context.Background()
+
+	ReviewTrigger(ctx, deps, roomA.ID(), webTurn)
+	ReviewTrigger(ctx, deps, roomB.ID(), webTurn)
+
+	for _, id := range []string{roomA.ID(), roomB.ID()} {
+		room, ok, err := states.RoomIterations(ctx, scope, id)
+		if err != nil || !ok || room.Iterations != 8 {
+			t.Fatalf("room %s counter = %+v ok=%v err=%v, want 8", id, room, ok, err)
+		}
+	}
+	if launch.count() != 0 {
+		t.Fatalf("launched %d passes with every room under cadence", launch.count())
+	}
+	if _, ok, _ := states.Get(ctx, scope); ok {
+		t.Fatal("a below-cadence finish wrote the scope row — that was the clobber")
+	}
+
+	// Room B finishes another turn: 8 + 8 crosses the cadence, and only B's
+	// counter is at stake.
+	owner := newMsg(t, "m9", enum.RoleUser, "keep going")
+	owner.SetCreatedAt(now.Add(time.Minute))
+	roomB.Append(owner)
+	for i := 0; i < 8; i++ {
+		m := callRound(t, fmt.Sprintf("b%d", i), "search", "hits", false)
+		m.SetCreatedAt(now.Add(time.Minute))
+		roomB.Append(m)
+	}
+	reply := finalReply(t, "z2", "done again")
+	reply.SetCreatedAt(now.Add(time.Minute))
+	roomB.Append(reply)
+	ReviewTrigger(ctx, deps, roomB.ID(), webTurn)
+	waitPass(t, states, scope)
+
+	if launch.count() != 1 {
+		t.Fatalf("launched %d passes, want exactly 1", launch.count())
+	}
+	roomAAfter, _, _ := states.RoomIterations(ctx, scope, roomA.ID())
+	if roomAAfter.Iterations != 8 {
+		t.Fatalf("room A counter = %d after B's pass, want its 8 untouched", roomAAfter.Iterations)
+	}
+	roomBAfter, _, _ := states.RoomIterations(ctx, scope, roomB.ID())
+	if roomBAfter.Iterations != 0 || roomBAfter.LastReviewedAt.IsZero() {
+		t.Fatalf("room B counter = %+v, want reset with an advanced mark", roomBAfter)
+	}
+}
+
+// A finish during another room's in-flight pass still accrues its own
+// counter — the claim guards passes, not counting — and it cannot start a
+// second pass.
+func TestReviewTriggerFinishDuringAPassStillAccrues(t *testing.T) {
+	convs, states := newReviewConvs(), newReviewStates()
+	block := make(chan struct{})
+	launch := &reviewLaunch{convs: convs, states: states, block: block}
+	now := time.Now()
+	p, err := aggregate.NewProject("alpha", "Alpha", []string{"/work/alpha"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomA := workRoom(t, "", p.ID(), 15, now)
+	roomB := workRoom(t, "", p.ID(), 8, now)
+	convs.add(roomA)
+	convs.add(roomB)
+	deps := reviewDeps(convs, states, launch.launch, cadence15)
+	deps.Projects = reviewProjects{p: p}
+	scope := p.ID()
+	ctx := context.Background()
+
+	ReviewTrigger(ctx, deps, roomA.ID(), webTurn)
+	// The pass launches beside the hook; the blocked launch is in flight
+	// once its request lands.
+	deadline := time.Now().Add(3 * time.Second)
+	for launch.count() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("launched %d passes, want the cadence crossing to start one", launch.count())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Room B finishes while A's pass is blocked in flight: under cadence it
+	// accrues and stops.
+	ReviewTrigger(ctx, deps, roomB.ID(), webTurn)
+	room, ok, err := states.RoomIterations(ctx, scope, roomB.ID())
+	if err != nil || !ok || room.Iterations != 8 {
+		t.Fatalf("room B counter during the pass = %+v ok=%v err=%v, want its 8 accrued", room, ok, err)
+	}
+
+	// A second B turn crosses the cadence mid-flight: the count still
+	// lands, the in-flight claim still refuses a second pass.
+	owner := newMsg(t, "m9", enum.RoleUser, "keep going")
+	owner.SetCreatedAt(now.Add(time.Minute))
+	roomB.Append(owner)
+	for i := 0; i < 8; i++ {
+		m := callRound(t, fmt.Sprintf("b%d", i), "search", "hits", false)
+		m.SetCreatedAt(now.Add(time.Minute))
+		roomB.Append(m)
+	}
+	reply := finalReply(t, "z2", "done again")
+	reply.SetCreatedAt(now.Add(time.Minute))
+	roomB.Append(reply)
+	ReviewTrigger(ctx, deps, roomB.ID(), webTurn)
+	room, _, _ = states.RoomIterations(ctx, scope, roomB.ID())
+	if room.Iterations != 16 {
+		t.Fatalf("room B counter at cadence during the pass = %d, want 16 accrued", room.Iterations)
+	}
+	if launch.count() != 1 {
+		t.Fatalf("launched %d passes during the flight, want still 1", launch.count())
+	}
+
+	close(block)
+	waitPass(t, states, scope)
+	room, _, _ = states.RoomIterations(ctx, scope, roomB.ID())
+	if room.Iterations != 16 {
+		t.Fatalf("room B counter after the pass = %d, want its 16 kept — only the reviewed room resets", room.Iterations)
+	}
+}
+
+// Two rooms finishing at once against the real store: the per-room upserts
+// cannot lose either count, and the scope's one in-flight claim lets exactly
+// one pass run.
+func TestReviewTriggerConcurrentRoomsClaimOnceAndKeepBothCounts(t *testing.T) {
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "n.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	states := reposkill.NewReviewStates(db)
+	convs := newReviewConvs()
+	// The pass is held open while both rooms cross: its claim stays live for
+	// the whole window, so a second crossing must be refused by that claim
+	// rather than slipping in after a fast pass finished. Asserting after a
+	// sleep raced the wall clock; holding the pass makes the outcome a fact.
+	launch := &reviewLaunch{convs: convs, block: make(chan struct{})}
+	now := time.Now()
+	p, err := aggregate.NewProject("alpha", "Alpha", []string{"/work/alpha"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomA := workRoom(t, "", p.ID(), 15, now)
+	roomB := workRoom(t, "", p.ID(), 15, now)
+	convs.add(roomA)
+	convs.add(roomB)
+	deps := reviewDeps(convs, states, launch.launch, cadence15)
+	deps.Projects = reviewProjects{p: p}
+	scope := p.ID()
+	ctx := context.Background()
+
+	var wg sync.WaitGroup
+	for _, id := range []string{roomA.ID(), roomB.ID()} {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			ReviewTrigger(ctx, deps, id, webTurn)
+		}(id)
+	}
+	wg.Wait()
+
+	// Bounded wait for the one launch that may start while the claim is live.
+	deadline := time.Now().Add(3 * time.Second)
+	for launch.count() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("launched %d passes for two crossings inside one live claim, want 1", launch.count())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(launch.block)
+
+	// Now let the pass finish and prove nothing else launched after the claim
+	// was released.
+	finished := time.Now().Add(3 * time.Second)
+	for {
+		st, _, _ := states.Get(ctx, scope)
+		if st.LastResult != "" && !st.InFlightUntil.After(time.Now()) {
+			break
+		}
+		if time.Now().After(finished) {
+			t.Fatalf("the pass never finished: %+v", st)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if launch.count() != 1 {
+		t.Fatalf("launched %d passes for two crossings inside one live claim, want 1", launch.count())
+	}
+	progress, err := states.RoomProgress(ctx, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(progress) != 2 {
+		t.Fatalf("room progress = %+v, want both rooms' rows", progress)
+	}
+	zero, full := 0, 0
+	for _, room := range progress {
+		switch room.Iterations {
+		case 0:
+			zero++
+		case 15:
+			full++
+		default:
+			t.Fatalf("room %s iterations = %d, want 0 (reviewed) or 15 (kept)", room.RoomID, room.Iterations)
+		}
+	}
+	if zero != 1 || full != 1 {
+		t.Fatalf("progress = %+v, want one reviewed room and one untouched", progress)
 	}
 }
 
@@ -455,6 +810,136 @@ func TestReviewPassResultRejectedCarriesTheReason(t *testing.T) {
 	if !strings.Contains(st.LastReason, "evidence-cited") {
 		t.Fatalf("reason = %q, want the violation", st.LastReason)
 	}
+}
+
+// TestReviewPassReportsTheUsageAFailedPassSpent is #101's deterministic case:
+// a pass whose turn reached the iteration limit has already spent its model
+// calls, and both the log line and the state row must say so. Before the fix
+// this read calls=0 in=0 out=0 — "spent nothing" — for a turn that spent all
+// of it.
+
+// syncBuffer is a log sink a pass goroutine may still be writing while the
+// test reads it: the finish saves the state before it logs, so waitPass can
+// observe the row while the Info call is in flight. A bare bytes.Buffer there
+// is a data race under -race (#97 review).
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// waitLine waits, bounded, for the pass's log line to carry every fragment.
+// Reading once after waitPass races the write; waiting on the line is the
+// same "wait for the real state" rule the trigger itself follows.
+func waitLine(t *testing.T, b *syncBuffer, want ...string) string {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		line := strings.TrimSpace(b.String())
+		missing := ""
+		for _, w := range want {
+			if !strings.Contains(line, w) {
+				missing = w
+				break
+			}
+		}
+		if missing == "" {
+			return line
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("log line = %q, want it to carry %q", line, missing)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestReviewPassReportsTheUsageAFailedPassSpent(t *testing.T) {
+	convs, states := newReviewConvs(), newReviewStates()
+	var buf syncBuffer
+	launch := &reviewLaunch{convs: convs, states: states, err: errors.New("tool loop limit reached")}
+	conv := workRoom(t, "", "", 15, time.Now())
+	convs.add(conv)
+	deps := reviewDeps(convs, states, launch.launch, cadence15)
+	deps.Log = logTo(&buf)
+	// Twelve model calls the room really made before the limit cut the turn.
+	deps.Calls = fixedUsage{calls: 12, per: valueobject.ModelCall{Input: 14_383, Output: 217}}
+
+	ReviewTrigger(context.Background(), deps, conv.ID(), webTurn)
+	st := waitPass(t, states, "conv:"+conv.ID())
+
+	if st.LastResult != reviewResultUnavailable {
+		t.Fatalf("result = %q, want unavailable", st.LastResult)
+	}
+	if !strings.Contains(st.LastReason, "tool loop limit reached") {
+		t.Fatalf("reason = %q, want the turn's own failure", st.LastReason)
+	}
+	if st.LastCalls != 12 || st.LastInput != 12*14_383 || st.LastOutput != 12*217 {
+		t.Fatalf("state usage = calls %d in %d out %d, want 12/%d/%d",
+			st.LastCalls, st.LastInput, st.LastOutput, 12*14_383, 12*217)
+	}
+	waitLine(t, &buf, "calls=12", "in=172596", "out=2604", "result=unavailable")
+}
+
+// TestReviewPassSaysWhenNoTurnRan keeps the genuine zero distinguishable: a
+// pass refused before the send never spent anything, and its reason has to
+// say that rather than leave a bare 0 next to "unavailable".
+func TestReviewPassSaysWhenNoTurnRan(t *testing.T) {
+	convs, states := newReviewConvs(), newReviewStates()
+	launch := &reviewLaunch{convs: convs, states: states}
+	states.failSave = func(st drepo.SkillReviewState) error {
+		if st.RoomID != "" && st.LastResult == "" {
+			return errors.New("the state store is unavailable")
+		}
+		return nil
+	}
+	conv := workRoom(t, "", "", 15, time.Now())
+	convs.add(conv)
+	deps := reviewDeps(convs, states, launch.launch, cadence15)
+	deps.Calls = fixedUsage{calls: 9, per: valueobject.ModelCall{Input: 1000, Output: 100}}
+
+	ReviewTrigger(context.Background(), deps, conv.ID(), webTurn)
+	st := waitPass(t, states, "conv:"+conv.ID())
+
+	if st.LastResult != reviewResultUnavailable {
+		t.Fatalf("result = %q, want unavailable", st.LastResult)
+	}
+	if st.LastCalls != 0 || st.LastInput != 0 || st.LastOutput != 0 {
+		t.Fatalf("a pass that never sent reports %d/%d/%d, want zeros", st.LastCalls, st.LastInput, st.LastOutput)
+	}
+	if !strings.Contains(st.LastReason, "could not be stored") || !strings.Contains(st.LastReason, "no turn ran") {
+		t.Fatalf("reason = %q, want it to name the binding and say no turn ran", st.LastReason)
+	}
+}
+
+// fixedUsage answers the telemetry read with a fixed number of calls for
+// whichever room is asked — the fake launcher mints the review room's id
+// inside the pass, so a fixture keyed by id cannot be written ahead of it.
+type fixedUsage struct {
+	drepo.ModelCalls
+	calls int
+	per   valueobject.ModelCall
+}
+
+func (f fixedUsage) List(_ context.Context, q drepo.ModelCallQuery) ([]valueobject.ModelCall, error) {
+	out := make([]valueobject.ModelCall, 0, f.calls)
+	for i := 0; i < f.calls; i++ {
+		c := f.per
+		c.ConversationID = q.Filter.ConversationID
+		c.At = time.Now()
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 func TestReviewPassResultUnavailableOnLaunchError(t *testing.T) {
@@ -556,8 +1041,102 @@ func TestReviewPassOpensAFreshRoomWhenTheRecordedOneIsGone(t *testing.T) {
 	if st.RoomID == "" || st.RoomID == "c_deleted" {
 		t.Fatalf("room id = %q, want a fresh room", st.RoomID)
 	}
-	if req := launch.last(); req.ConvID != "" {
-		t.Fatalf("launch reused the deleted room id %q", req.ConvID)
+	if req := launch.last(); req.ConvID != st.RoomID || !req.Fresh {
+		t.Fatalf("launch went to %q (fresh=%v), want the freshly bound room %q", req.ConvID, req.Fresh, st.RoomID)
+	}
+}
+
+// TestReviewPassBindsTheRoomBeforeTheFirstTurn is the boundary proof: the
+// allowlist and the turn limits resolve a review room through the state row,
+// so the row must already name the room when the first send is entered —
+// not after it returns, which is how the field's first pass ran with the
+// full catalog.
+func TestReviewPassBindsTheRoomBeforeTheFirstTurn(t *testing.T) {
+	convs, states := newReviewConvs(), newReviewStates()
+	var (
+		launched      ReviewLaunch
+		scopeAtLaunch string
+		boundAtLaunch bool
+	)
+	launch := func(ctx context.Context, req ReviewLaunch) (string, error) {
+		launched = req
+		scopeAtLaunch, boundAtLaunch, _ = states.RoomScope(ctx, req.ConvID)
+		return req.ConvID, nil
+	}
+	conv := workRoom(t, "", "", 15, time.Now())
+	convs.add(conv)
+	deps := reviewDeps(convs, states, launch, cadence15)
+	scope := "conv:" + conv.ID()
+
+	ReviewTrigger(context.Background(), deps, conv.ID(), webTurn)
+	st := waitPass(t, states, scope)
+
+	if launched.ConvID == "" || !launched.Fresh {
+		t.Fatalf("first pass launched %+v, want a freshly minted room", launched)
+	}
+	if !boundAtLaunch || scopeAtLaunch != scope {
+		t.Fatalf("at launch the state did not name %q (bound=%v, scope=%q) — the first turn would run unbound", launched.ConvID, boundAtLaunch, scopeAtLaunch)
+	}
+	if st.RoomID != launched.ConvID {
+		t.Fatalf("room id = %q, want the bound room %q", st.RoomID, launched.ConvID)
+	}
+}
+
+// TestReviewPassKeepsTheBoundRoomWhenTheLaunchFails pins the orphan fix: a
+// failed turn leaves a room that exists, and the next pass sends to it
+// instead of minting another one.
+func TestReviewPassKeepsTheBoundRoomWhenTheLaunchFails(t *testing.T) {
+	convs, states := newReviewConvs(), newReviewStates()
+	launch := &reviewLaunch{convs: convs, states: states, err: errors.New("the provider closed the stream")}
+	conv := workRoom(t, "", "", 15, time.Now())
+	convs.add(conv)
+	deps := reviewDeps(convs, states, launch.launch, cadence15)
+	scope := "conv:" + conv.ID()
+
+	ReviewTrigger(context.Background(), deps, conv.ID(), webTurn)
+	st := waitPass(t, states, scope)
+
+	first := launch.last()
+	if st.RoomID == "" || st.RoomID != first.ConvID {
+		t.Fatalf("state room = %q, launch room = %q, want the bound room kept after a failed turn", st.RoomID, first.ConvID)
+	}
+
+	// The next pass continues in that room: no second "Skill review" room.
+	launch.mu.Lock()
+	launch.err = nil
+	launch.mu.Unlock()
+	deps.reviewPass(st, conv, nil, time.Now())
+	again := launch.last()
+	if again.ConvID != first.ConvID || again.Fresh || again.Title != "" {
+		t.Fatalf("second pass launched %+v, want %q reused as an existing room", again, first.ConvID)
+	}
+}
+
+// TestReviewPassDoesNotLaunchWhenTheBindingCannotBeStored fails closed: an
+// id the state did not keep is an unbounded tool surface, so no turn runs.
+func TestReviewPassDoesNotLaunchWhenTheBindingCannotBeStored(t *testing.T) {
+	convs, states := newReviewConvs(), newReviewStates()
+	launch := &reviewLaunch{convs: convs, states: states}
+	// Only the pre-bind write fails: a room id with no outcome yet is the
+	// binding, and that write refusing must stop the pass before the send.
+	states.failSave = func(st drepo.SkillReviewState) error {
+		if st.RoomID != "" && st.LastResult == "" {
+			return errors.New("the state store is unavailable")
+		}
+		return nil
+	}
+	conv := workRoom(t, "", "", 15, time.Now())
+	convs.add(conv)
+	deps := reviewDeps(convs, states, launch.launch, cadence15)
+
+	ReviewTrigger(context.Background(), deps, conv.ID(), webTurn)
+	st := waitPass(t, states, "conv:"+conv.ID())
+
+	if launch.count() != 0 {
+		t.Fatalf("launched %d passes without a stored binding", launch.count())
+	}
+	if st.LastResult != reviewResultUnavailable || !strings.Contains(st.LastReason, "could not be stored") {
+		t.Fatalf("result = %q reason = %q, want unavailable naming the binding", st.LastResult, st.LastReason)
 	}
 }
 
@@ -708,7 +1287,7 @@ func TestReviewTriggerReadsOnlyEligibleTurns(t *testing.T) {
 
 func TestReviewPassLogsTheOutcomeLine(t *testing.T) {
 	convs, states := newReviewConvs(), newReviewStates()
-	var buf bytes.Buffer
+	var buf syncBuffer
 	logger := logTo(&buf)
 	launch := &reviewLaunch{convs: convs, states: states}
 	conv := workRoom(t, "", "", 15, time.Now())
@@ -722,9 +1301,5 @@ func TestReviewPassLogsTheOutcomeLine(t *testing.T) {
 	ReviewTrigger(context.Background(), deps, conv.ID(), webTurn)
 	st := waitPass(t, states, "conv:"+conv.ID())
 
-	line := strings.TrimSpace(buf.String())
-	if !strings.Contains(line, "skill_review") || !strings.Contains(line, "conv="+st.RoomID) ||
-		!strings.Contains(line, "calls=") || !strings.Contains(line, "result="+reviewResultNone) {
-		t.Fatalf("log line = %q", line)
-	}
+	waitLine(t, &buf, "skill_review", "conv="+st.RoomID, "calls=", "result="+reviewResultNone)
 }

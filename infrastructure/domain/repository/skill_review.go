@@ -5,20 +5,37 @@ import (
 	"time"
 )
 
-// SkillReviewState is one scope's review cadence row: the tool iterations the
-// source room logged since the last finished pass, the last pass's outcome,
-// the review room it ran in, and the live in-flight claim. Scope is a
-// project id, or "conv:<conversation id>" for a room outside every project.
+// SkillReviewState is one scope's review cadence row: the last pass's
+// outcome, the review room it ran in, and the live in-flight claim. Scope is
+// a project id, or "conv:<conversation id>" for a room outside every
+// project. The per-room iteration counters live in SkillReviewRoom rows —
+// this row never carries a count, so no room's finish can overwrite
+// another's progress.
 type SkillReviewState struct {
 	Scope         string
 	Label         string // project name or room title, for the Skills page
-	Iterations    int
 	LastPassAt    time.Time
 	LastResult    string // applied | none | rejected | unavailable
 	LastReason    string
 	LastChangeID  string
 	RoomID        string
 	InFlightUntil time.Time
+	// LastCalls/LastInput/LastOutput are what the last pass actually spent:
+	// model calls and token sums from the telemetry. A pass that never
+	// started a turn keeps zeros and says so in LastReason, so the two
+	// "unavailable" cases stay distinguishable from the row alone.
+	LastCalls  int
+	LastInput  int
+	LastOutput int
+}
+
+// SkillReviewRoom is one source room's cadence counter inside a scope: the
+// tool iterations that room logged since its own last reviewed mark.
+type SkillReviewRoom struct {
+	Scope          string
+	RoomID         string
+	Iterations     int
+	LastReviewedAt time.Time
 }
 
 // SkillReviewStates keeps the review cadence rows (migration 0043). The
@@ -42,4 +59,18 @@ type SkillReviewStates interface {
 	// turn trigger can skip a review room's own turns. ok=false means convID
 	// is not a review room.
 	RoomScope(ctx context.Context, convID string) (scope string, ok bool, err error)
+	// AddRoomIterations adds n to one source room's counter and answers the
+	// new total. One atomic upsert per room: two rooms finishing at once each
+	// write their own key, and two finishes of the same room add up instead
+	// of the later one overwriting the earlier.
+	AddRoomIterations(ctx context.Context, scope, roomID string, n int) (int, error)
+	// RoomIterations answers one room's counter; ok=false means that room has
+	// never accrued in this scope.
+	RoomIterations(ctx context.Context, scope, roomID string) (room SkillReviewRoom, ok bool, err error)
+	// RoomProgress answers every room's counter in a scope, room id order,
+	// for the Skills page.
+	RoomProgress(ctx context.Context, scope string) ([]SkillReviewRoom, error)
+	// ReviewedRoom resets one room's counter and stamps its last reviewed
+	// mark. It touches no other room and no other column.
+	ReviewedRoom(ctx context.Context, scope, roomID string, reviewedAt time.Time) error
 }

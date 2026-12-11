@@ -360,9 +360,9 @@ func (app *AgentApp) Probe(ctx context.Context, in ProbeInput) (ProbeResult, err
 	}
 	out.Models = append(out.Models, res.Models...)
 	if err != nil {
-		// The deadline is our own verdict, not the harness's: say so plainly
-		// instead of reporting a raw context error as the agent's failure.
-		if errors.Is(pctx.Err(), context.DeadlineExceeded) {
+		// The deadline is our own verdict — unless the caller brought a
+		// shorter one, in which case the failure is theirs, not the harness's.
+		if errors.Is(pctx.Err(), context.DeadlineExceeded) && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			out.TimedOut = true
 			out.Error = "the agent did not answer within " + app.probeDeadline.String()
 			return out, nil

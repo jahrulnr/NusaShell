@@ -142,10 +142,11 @@ type Deps struct {
 	// Terminals owns conversation-keyed terminal sessions — reaped here
 	// because sessions outlive the jobs that opened them.
 	Terminals dservice.TerminalSessions
-	// SummaryTool is the compaction checkpoint contract — the scratch
-	// dialogue offers only this schema and the job reads the checkpoint
-	// back out of the model's call. Injected by composition; it is never
-	// part of a room's agent-facing catalog.
+	// SummaryTool is the compaction checkpoint contract — its schema
+	// rides every room's catalog so the turn and the fold send the same
+	// tools array, and only the fold executes it (a turn's summary call
+	// is refused in dispatch). Injected by composition; nil composes a
+	// catalog without it and a fold that cannot run.
 	SummaryTool dservice.Tool
 	// Agents and AgentRuntime serve rooms bound to an external agent;
 	// Approvals holds the permission requests those agents raise. All

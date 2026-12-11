@@ -18,8 +18,8 @@ func NewReviewStates(db *sql.DB) *ReviewStates { return &ReviewStates{db: db} }
 
 var _ drepo.SkillReviewStates = (*ReviewStates)(nil)
 
-const reviewStateCols = `scope, label, iterations, last_pass_at, last_result, last_reason,
-	last_change_id, room_id, in_flight_until`
+const reviewStateCols = `scope, label, last_pass_at, last_result, last_reason,
+	last_change_id, room_id, in_flight_until, last_calls, last_input_tokens, last_output_tokens`
 
 func reviewTime(t time.Time) int64 {
 	if t.IsZero() {
@@ -38,8 +38,9 @@ func reviewTimeOf(v int64) time.Time {
 func (r *ReviewStates) scan(row interface{ Scan(...any) error }) (drepo.SkillReviewState, error) {
 	var st drepo.SkillReviewState
 	var passAt, flight int64
-	err := row.Scan(&st.Scope, &st.Label, &st.Iterations, &passAt, &st.LastResult,
-		&st.LastReason, &st.LastChangeID, &st.RoomID, &flight)
+	err := row.Scan(&st.Scope, &st.Label, &passAt, &st.LastResult,
+		&st.LastReason, &st.LastChangeID, &st.RoomID, &flight,
+		&st.LastCalls, &st.LastInput, &st.LastOutput)
 	if err != nil {
 		return drepo.SkillReviewState{}, err
 	}
@@ -82,18 +83,21 @@ func (r *ReviewStates) List(ctx context.Context) ([]drepo.SkillReviewState, erro
 func (r *ReviewStates) Save(ctx context.Context, st drepo.SkillReviewState) error {
 	_, err := r.db.ExecContext(ctx,
 		`INSERT INTO skill_review_state (`+reviewStateCols+`)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(scope) DO UPDATE SET
 			label = excluded.label,
-			iterations = excluded.iterations,
 			last_pass_at = excluded.last_pass_at,
 			last_result = excluded.last_result,
 			last_reason = excluded.last_reason,
 			last_change_id = excluded.last_change_id,
 			room_id = excluded.room_id,
-			in_flight_until = excluded.in_flight_until`,
-		st.Scope, st.Label, st.Iterations, reviewTime(st.LastPassAt), st.LastResult,
-		st.LastReason, st.LastChangeID, st.RoomID, reviewTime(st.InFlightUntil))
+			in_flight_until = excluded.in_flight_until,
+			last_calls = excluded.last_calls,
+			last_input_tokens = excluded.last_input_tokens,
+			last_output_tokens = excluded.last_output_tokens`,
+		st.Scope, st.Label, reviewTime(st.LastPassAt), st.LastResult,
+		st.LastReason, st.LastChangeID, st.RoomID, reviewTime(st.InFlightUntil),
+		st.LastCalls, st.LastInput, st.LastOutput)
 	return err
 }
 

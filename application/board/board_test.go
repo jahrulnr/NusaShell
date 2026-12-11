@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -45,17 +46,19 @@ func (t testThreads) List(context.Context) ([]drepo.ConversationInfo, error) {
 type wakeCall struct{ convID, text string }
 
 type fakeWaker struct {
-	mu    sync.Mutex
-	calls []wakeCall
-	errs  map[string]error
+	mu      sync.Mutex
+	calls   []wakeCall
+	errs    map[string]error
+	outcome WakeOutcome
 }
 
-func (w *fakeWaker) Wake(_ context.Context, convID, text string) error {
+func (w *fakeWaker) Wake(_ context.Context, convID, text string) (WakeOutcome, error) {
 	w.mu.Lock()
 	w.calls = append(w.calls, wakeCall{convID: convID, text: text})
 	err := w.errs[convID]
+	out := w.outcome
 	w.mu.Unlock()
-	return err
+	return out, err
 }
 
 func (w *fakeWaker) snapshot() []wakeCall {
@@ -243,6 +246,81 @@ func TestWakeBatchesTwoChangesAndExcludesActingThread(t *testing.T) {
 	}
 }
 
+func TestTerminalStatusTransitionDoesNotWakeWatchers(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Ship the thing")
+	if err := fx.app.Watch(ctx, "p_1", "c_a", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+
+	// open puts the ticket in a working status and consumes the wake that
+	// leaving a closed status earns, so the next assertion starts silent.
+	open := func(status string) {
+		t.Helper()
+		s := status
+		if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &s}); err != nil {
+			t.Fatalf("open %s: %v", status, err)
+		}
+		waitFor(t, "the "+status+" wake", 2*time.Second, func() bool { return len(fx.waker.snapshot()) >= 1 })
+		fx.waker.clear()
+	}
+	// close moves the ticket into a closed status and asserts it woke nobody:
+	// the rule reads the status it lands on, never the one it left.
+	close := func(status string) {
+		t.Helper()
+		s := status
+		start := time.Now()
+		if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &s}); err != nil {
+			t.Fatalf("close %s: %v", status, err)
+		}
+		waitPast(start, 2*fx.delay)
+		if calls := fx.waker.snapshot(); len(calls) != 0 {
+			t.Fatalf("a %s transition woke the watcher: %+v", status, calls)
+		}
+	}
+
+	// review → done, then the same from a working status: any X → done ends
+	// the ticket, not only the review column.
+	open("review")
+	close("done")
+	open("in_progress")
+	close("done")
+	// X → canceled follows the same rule, from whichever column.
+	open("in_progress")
+	close("canceled")
+	open("review")
+	close("canceled")
+
+	// A reopen is news again — it proves the silences above came from the
+	// rule, not from a stopped waker.
+	review := "review"
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &review}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the reopen wake", 2*time.Second, func() bool { return len(fx.waker.snapshot()) >= 1 })
+	if text := fx.waker.snapshot()[0].text; !strings.Contains(text, "changed status from canceled to review") {
+		t.Fatalf("reopen wake lacks the transition:\n%s", text)
+	}
+	fx.waker.clear()
+
+	// A patch that closes the ticket *and* changes another field still wakes —
+	// with the other line only, so the terminal transition is never the news.
+	labels := []string{"shipped"}
+	done := "done"
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &done, Labels: &labels}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the labels wake", 2*time.Second, func() bool { return len(fx.waker.snapshot()) >= 1 })
+	calls := fx.waker.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("wake calls = %d, want exactly 1: %+v", len(calls), calls)
+	}
+	if text := calls[0].text; !strings.Contains(text, "changed labels to shipped") || strings.Contains(text, "changed status") {
+		t.Fatalf("wake should carry the labels line and not the terminal transition:\n%s", text)
+	}
+}
+
 func TestMissingWakeTargetIsForgotten(t *testing.T) {
 	fx := setupBoard(t)
 	ctx := context.Background()
@@ -260,6 +338,99 @@ func TestMissingWakeTargetIsForgotten(t *testing.T) {
 	})
 	if calls := fx.waker.snapshot(); len(calls) != 1 || calls[0].convID != "c_a" {
 		t.Fatalf("wake attempts = %+v", calls)
+	}
+}
+
+// A burst across several tickets is one wake: every line lands in the same
+// batched text and the ladder's delivery outcome is logged for the acceptance
+// read.
+func TestWakeBurstDeliversOneBatchedEvent(t *testing.T) {
+	var logs bytes.Buffer
+	fx := setupBoardOptions(t, Options{Log: slog.New(slog.NewTextHandler(&logs, nil))})
+	ctx := context.Background()
+	refs := make([]string, 0, 5)
+	for i := 0; i < 5; i++ {
+		v := createFixtureTicket(t, fx.app, "Burst ticket")
+		if err := fx.app.Watch(ctx, "p_1", "c_a", v.Ref); err != nil {
+			t.Fatal(err)
+		}
+		refs = append(refs, v.Ref)
+	}
+	fx.waker.outcome = WakeOutcome{Delivery: "steer"}
+	start := time.Now()
+	for _, ref := range refs {
+		if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), ref, CommentInput{Body: "ping"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "one batched wake", 2*time.Second, func() bool { return len(fx.waker.snapshot()) >= 1 })
+	waitPast(start, 2*fx.delay)
+	calls := fx.waker.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("wake calls = %d, want exactly 1: %+v", len(calls), calls)
+	}
+	if got := strings.Count(calls[0].text, "\n- "); got != 5 {
+		t.Fatalf("wake lines = %d, want 5:\n%s", got, calls[0].text)
+	}
+	if !strings.Contains(logs.String(), "delivery=steer") {
+		t.Fatalf("log lacks delivery=steer:\n%s", logs.String())
+	}
+}
+
+// A burst larger than the cap keeps the first lines in arrival order, counts
+// the rest in one line, and keeps the board pointer last.
+func TestWakeBurstCapsTheText(t *testing.T) {
+	fx := setupBoard(t)
+	lines := make([]string, 0, 25)
+	for i := 1; i <= 25; i++ {
+		lines = append(lines, "- ticket changed")
+	}
+	fx.app.addWakeLines("c_a", "#1", lines)
+	fx.app.flushWake("c_a")
+	calls := fx.waker.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("wake calls = %d, want 1", len(calls))
+	}
+	text := calls[0].text
+	if got := strings.Count(text, "\n- ticket changed"); got != 20 {
+		t.Fatalf("kept lines = %d, want 20:\n%s", got, text)
+	}
+	if !strings.Contains(text, "…and 5 more tickets changed.") {
+		t.Fatalf("cap line missing:\n%s", text)
+	}
+	if !strings.HasSuffix(text, "Read a ticket with the board get tool before acting on it.") {
+		t.Fatalf("footer not last:\n%s", text)
+	}
+	if strings.Index(text, "…and 5 more") > strings.Index(text, "Read a ticket") {
+		t.Fatalf("cap line sits after the footer:\n%s", text)
+	}
+}
+
+// A skipped delivery is an answer, not a failure: the watch stays and nothing
+// is logged as an error — the change remains on the board for the next wake.
+func TestWakeSkippedKeepsTheWatch(t *testing.T) {
+	var logs bytes.Buffer
+	fx := setupBoardOptions(t, Options{Log: slog.New(slog.NewTextHandler(&logs, nil))})
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Skipped wake")
+	if err := fx.app.Watch(ctx, "p_1", "c_a", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	fx.waker.outcome = WakeOutcome{Delivery: "skipped", Reason: "permission"}
+	if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "still here?"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the skipped wake", 2*time.Second, func() bool { return len(fx.waker.snapshot()) >= 1 })
+	waitPast(time.Now(), 2*fx.delay)
+	watchers, err := fx.repo.Watchers(ctx, v.ID)
+	if err != nil || len(watchers) != 1 {
+		t.Fatalf("watchers = %+v, %v — a skip must keep the watch", watchers, err)
+	}
+	if strings.Contains(logs.String(), "could not wake") {
+		t.Fatalf("a skip logged as an error:\n%s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "delivery=skipped") || !strings.Contains(logs.String(), "reason=permission") {
+		t.Fatalf("log lacks the skip outcome:\n%s", logs.String())
 	}
 }
 

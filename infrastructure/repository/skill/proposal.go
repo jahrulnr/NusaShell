@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -246,7 +247,7 @@ func scanProposal(s interface{ Scan(...any) error }) (*aggregate.SkillProposal, 
 		TargetName: targetName, TargetDigest: targetDigest, TargetLevel: enum.SkillLevel(targetLevel),
 	}, at(created))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("stored skill change %q: %w", id, err)
 	}
 	if err := p.SetStored(enum.SkillProposalStatus(status), acceptedPath, enum.SkillLevel(acceptedLevel), dismissReason, at(created), at(decided), decidedOpen != 0); err != nil {
 		return nil, err

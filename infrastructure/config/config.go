@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -70,6 +71,14 @@ func NewConfig() Config {
 	// own default, then the provider's.
 	c.Models.Threads.Effort = enum.EffortDefault
 	c.Models.Chat.Effort = enum.EffortDefault
+	// The events leaves are per-category switches that only exist once the
+	// owner turns one off; the schema document still carries every category
+	// so `config set notifications.events.<category>` resolves. A file
+	// written without them keeps the map empty — absent means on.
+	c.Notifications.Events = make(map[string]string, len(dservice.NotificationCategories()))
+	for _, category := range dservice.NotificationCategories() {
+		c.Notifications.Events[string(category)] = "on"
+	}
 	return c
 }
 

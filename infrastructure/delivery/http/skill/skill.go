@@ -6,6 +6,7 @@
 package skill
 
 import (
+	"context"
 	"strconv"
 	"time"
 
@@ -42,6 +43,12 @@ type Deps struct {
 	// line. Optional: nil answers an empty list, which reads the same as a
 	// loop that never ran a pass.
 	Review drepo.SkillReviewStates
+	// Rooms names the source rooms the review progress rows belong to —
+	// label, then title, the id when the room is gone or the port is nil.
+	// Optional for the same reason Review is.
+	Rooms interface {
+		Info(context.Context, string) (drepo.ConversationInfo, error)
+	}
 }
 
 // Register mounts the routes under /api. The workspace query parameter
@@ -62,6 +69,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 			Catalog: d.Catalog, Ownership: d.Ownership, Deletions: d.Deletions, Log: d.Log,
 		},
 		review: d.Review,
+		rooms:  d.Rooms,
 	}
 	// The changes are not under /skills. A literal "changes" segment there
 	// would win over :name in gin, so a learned skill named changes could not
@@ -81,6 +89,9 @@ type server struct {
 	applyDeps  appskill.ApplyDeps
 	deleteDeps appskill.DeleteDeps
 	review     drepo.SkillReviewStates
+	rooms      interface {
+		Info(context.Context, string) (drepo.ConversationInfo, error)
+	}
 }
 
 // row is the wire shape of one Skills-page line: the catalog entry the
@@ -138,8 +149,25 @@ type reviewPass struct {
 	LastResult string     `json:"lastResult"`
 	LastReason string     `json:"lastReason,omitempty"`
 	LastChange string     `json:"lastChangeId,omitempty"`
-	Iterations int        `json:"iterations"`
-	InFlight   bool       `json:"inFlight"`
+	// Progress is each source room's own count toward the next pass, with
+	// the room's name — the cadence is per room, so the page shows whose
+	// work the number belongs to.
+	Progress []reviewRoomProgress `json:"progress"`
+	InFlight bool                 `json:"inFlight"`
+	// The last pass's own spend, from its telemetry rows: 0 with a reason
+	// that says no turn ran, non-zero when the pass ran and then failed.
+	LastCalls        int `json:"lastCalls"`
+	LastInputTokens  int `json:"lastInputTokens"`
+	LastOutputTokens int `json:"lastOutputTokens"`
+}
+
+// reviewRoomProgress is one source room's cadence row on the wire: the room
+// the count belongs to, its display name (label, title, or the id when the
+// room is gone), and its tool iterations since its own last reviewed mark.
+type reviewRoomProgress struct {
+	RoomID     string `json:"roomId"`
+	Name       string `json:"name"`
+	Iterations int    `json:"iterations"`
 }
 
 // list answers the page: every live catalog row joined with its effective
@@ -200,14 +228,17 @@ func (s *server) reviewRows(c *gin.Context) []reviewPass {
 	now := time.Now()
 	for _, st := range states {
 		row := reviewPass{
-			Scope:      st.Scope,
-			Label:      st.Label,
-			RoomID:     st.RoomID,
-			LastResult: st.LastResult,
-			LastReason: st.LastReason,
-			LastChange: st.LastChangeID,
-			Iterations: st.Iterations,
-			InFlight:   st.InFlightUntil.After(now),
+			Scope:            st.Scope,
+			Label:            st.Label,
+			RoomID:           st.RoomID,
+			LastResult:       st.LastResult,
+			LastReason:       st.LastReason,
+			LastChange:       st.LastChangeID,
+			Progress:         s.roomProgress(c.Request.Context(), st.Scope),
+			InFlight:         st.InFlightUntil.After(now),
+			LastCalls:        st.LastCalls,
+			LastInputTokens:  st.LastInput,
+			LastOutputTokens: st.LastOutput,
 		}
 		if !st.LastPassAt.IsZero() {
 			at := st.LastPassAt
@@ -216,6 +247,45 @@ func (s *server) reviewRows(c *gin.Context) []reviewPass {
 		out = append(out, row)
 	}
 	return out
+}
+
+// roomProgress projects one scope's per-room counters for the page. A room
+// that still exists names itself by label then title; a deleted room — or a
+// missing rooms port — answers its id, which is still a truthful name.
+func (s *server) roomProgress(ctx context.Context, scope string) []reviewRoomProgress {
+	out := []reviewRoomProgress{}
+	if s.review == nil {
+		return out
+	}
+	rooms, err := s.review.RoomProgress(ctx, scope)
+	if err != nil {
+		return out
+	}
+	for _, room := range rooms {
+		out = append(out, reviewRoomProgress{
+			RoomID:     room.RoomID,
+			Name:       s.roomName(ctx, room.RoomID),
+			Iterations: room.Iterations,
+		})
+	}
+	return out
+}
+
+func (s *server) roomName(ctx context.Context, roomID string) string {
+	if s.rooms == nil {
+		return roomID
+	}
+	info, err := s.rooms.Info(ctx, roomID)
+	if err != nil {
+		return roomID
+	}
+	if info.Label != "" {
+		return "@" + info.Label
+	}
+	if info.Title != "" {
+		return info.Title
+	}
+	return roomID
 }
 
 // readSkill returns one catalog entry's expanded body for CLI inspection.

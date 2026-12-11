@@ -9,6 +9,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	repo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -63,7 +64,20 @@ func (j *Compact) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
-		return d.compact(ctx, convID, conv, prov, model.ApplyUnknownContextDefaults(), svc, keepTail, nil)
+		// The fold sends the room's whole call surface — the same list the
+		// turn builds — so it binds the same per-room limits first: the
+		// identical allowlist and worker-envelope bindings runTurn performs
+		// before cutting the catalog. Without them a scoped room's fold
+		// would offer a wider list than its own turn.
+		if d.ToolAllowlist != nil {
+			if names, ok := d.ToolAllowlist(conv); ok {
+				ctx = dservice.WithToolAllowlist(ctx, names)
+			}
+		}
+		if conv.WorkerEnvelope() == enum.WorkerEnvelopeRead {
+			ctx = dservice.WithReadEnvelope(ctx)
+		}
+		return d.compact(ctx, convID, conv, driver, prov, model.ApplyUnknownContextDefaults(), svc, keepTail, nil)
 	}()
 	return err
 }

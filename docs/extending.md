@@ -312,8 +312,10 @@ tool.
    is sorted by name every turn. A tool owned by one use case's private
    dialogue instead skips the map: `infrastructure/service/tool/summary`
    is constructed at the composition root and injected through
-   `Deps.SummaryTool` (the same seam as `Deps.Terminals`), so only the
-	compaction job's scratch conversation ever offers it. The tool package
+   `Deps.SummaryTool` (the same seam as `Deps.Terminals`): its schema
+   rides every room's catalog so the turn and the fold send the same
+   tools array, but only the fold executes it — a turn's `summary` call
+   is refused in dispatch. The tool package
 	still lives under `tool/` — the difference is the delivery channel,
 	not the boundary.
 

@@ -2,6 +2,7 @@ package appconversation
 
 import (
 	"context"
+	"slices"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -58,7 +59,16 @@ func (app *ConversationApp) ContextFooterStats(ctx context.Context, convID, prov
 			if driver == nil {
 				return stats, apperror.New(400, "conversation environment unavailable", nil)
 			}
-			conv.SetTools(appjob.RoomTools(conv, driver))
+			// The turn's catalog carries the compaction contract's schema
+			// too — the estimate must count what the request sends, with
+			// the same same-name replacement roomToolSchemas applies.
+			tools := appjob.RoomTools(conv, driver)
+			if deps.SummaryTool != nil {
+				name := deps.SummaryTool.Schema().Name()
+				tools = slices.DeleteFunc(tools, func(s valueobject.ToolSchema) bool { return s.Name() == name })
+				tools = append(tools, deps.SummaryTool.Schema())
+			}
+			conv.SetTools(tools)
 			stats.Estimate = conv.EstimatedTokens()
 			if providerID == "" {
 				providerID = conv.ProviderID()

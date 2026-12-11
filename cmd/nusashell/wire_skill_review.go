@@ -73,24 +73,30 @@ func (e *engine) resolveReviewModel(ctx context.Context) (string, string, error)
 	return u.Provider, u.Model, nil
 }
 
-// launchSkillReview runs the pass's one turn. A fresh room is created by
-// the send itself — title, project, and workspace ride the options — and
-// every pass turn is event-origin so it never feeds the cadence again.
+// launchSkillReview runs the pass's one turn. The pass has already minted
+// and stored the room id it is sending to, so a fresh room is created under
+// that id and its title, project, and workspace ride the options on that
+// first turn only — a recorded room keeps its metadata and binding. Every
+// pass turn is event-origin so it never feeds the cadence again.
 func (e *engine) launchSkillReview(ctx context.Context, req appskill.ReviewLaunch) (string, error) {
+	if req.ConvID == "" {
+		// Never let the transport mint an id the state does not know: that
+		// room would run its first turn outside the review allowlist.
+		return "", fmt.Errorf("the review pass has no room bound")
+	}
 	opts := appjob.SendOptions{
 		Origin:        valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "skill_review"},
 		SystemPayload: true,
 	}
-	if req.ConvID == "" {
+	if req.Fresh {
 		opts.Title = req.Title
 		opts.Project = req.Project
 		opts.Workspace = req.Workspace
 	}
 	res, err := e.conversations.Send(ctx, req.ConvID, req.ProviderID, req.ModelID, req.Message, nil, opts, nil)
-	if err != nil {
-		return "", err
-	}
-	return res.ConversationID, nil
+	// The room exists whether or not the turn settled — the state already
+	// names it — so the id answers even on a failed send.
+	return res.ConversationID, err
 }
 
 // reviewToolAllowlister is the production Deps.ToolAllowlist resolver: the

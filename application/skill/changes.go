@@ -60,7 +60,7 @@ func ListChanges(ctx context.Context, deps ListDeps, workspace string, limit int
 	}
 	changes, err := deps.Proposals.Changes(ctx, limit)
 	if err != nil {
-		return nil, err
+		return nil, apperror.New(500, "the skill change log cannot be read: "+err.Error(), err)
 	}
 	st, err := learnedNow(ctx, deps.Catalog, deps.Folders, deps.Ownership, deps.Writer, workspace, nil)
 	if err != nil {

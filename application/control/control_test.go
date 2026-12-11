@@ -323,6 +323,9 @@ type fakeQueue struct {
 	relays []*valueobject.Relay
 	// accepted is the already-written acceptance row each message carried.
 	accepted []*entity.Message
+	// events and origins are the provenance each accepted message carried.
+	events  []*valueobject.SystemEvent
+	origins []valueobject.TurnOrigin
 	// onIdle starts what a real worker starts when nothing waits. It keeps this
 	// fake honest about the production contract: position zero means the turn
 	// was posted, not that it is sitting in a queue.
@@ -351,6 +354,8 @@ func (q *fakeQueue) enqueueLocked(convID, text string, attachments []valueobject
 	q.kept = append(q.kept, attachments)
 	q.relays = append(q.relays, opts.Relay)
 	q.accepted = append(q.accepted, opts.AcceptedRecord)
+	q.events = append(q.events, opts.Event)
+	q.origins = append(q.origins, opts.Origin)
 	if q.depth == 0 && q.onIdle != nil && (q.canStart == nil || q.canStart(convID)) {
 		// An idle worker takes the first accepted message immediately; it is a
 		// running turn, not FIFO position one, and the waiting depth stays zero.

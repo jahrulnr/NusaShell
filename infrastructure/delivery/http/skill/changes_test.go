@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -177,6 +178,50 @@ func TestARevertOverAnOwnerEditIsRefused(t *testing.T) {
 	now, err := os.ReadFile(filepath.Join(nusashell, "fresh-idea", "SKILL.md"))
 	if err != nil || string(now) != edited {
 		t.Fatalf("the refused revert moved the owner's file: %q, %v", now, err)
+	}
+}
+
+// A stored row hydration refuses answers a diagnosable 500 — the problem
+// detail names the row and the rule — while a healthy store still lists its
+// changes. The bad shape is written straight into the table: Add would
+// refuse it, which is exactly the point of the repair path.
+func TestAnUnreadableChangeRowIsDiagnosable(t *testing.T) {
+	ctx := context.Background()
+	r, db := skillsRouter(t, t.TempDir(), t.TempDir(), t.TempDir())
+	name, desc := "release-notes", "Use when writing release notes"
+	body := "## Steps\n1. read the log\n2. group by area and week"
+	if _, err := db.ExecContext(ctx, `INSERT INTO skill_proposals
+		(id, op, kind, name, description, body, evidence, evidence_kind,
+		 status, accepted_path, accepted_level, created_at, decided_at, decided_open)
+		VALUES('sprop_readable','create','method',?,?,?, 'write release notes like the last one','quote',
+		 'accepted','nusashell/release-notes/SKILL.md','agent',1700000000,1700000001,1)`,
+		name, desc, body); err != nil {
+		t.Fatal(err)
+	}
+	rows := changeRows(t, get(t, r, "/api/skill-changes"))
+	if len(rows) != 1 || rows[0]["id"] != "sprop_readable" {
+		t.Fatalf("changes = %v, want the one applied row", rows)
+	}
+
+	bad := "---\nname: " + name + "\ndescription: " + desc + "\n---\n\n" + body
+	if _, err := db.ExecContext(ctx, `UPDATE skill_proposals SET body = ? WHERE id = 'sprop_readable'`, bad); err != nil {
+		t.Fatal(err)
+	}
+	rec := get(t, r, "/api/skill-changes")
+	if rec.Code != 500 {
+		t.Fatalf("the unreadable row answered %d: %s", rec.Code, rec.Body)
+	}
+	var problem struct {
+		Status int    `json:"status"`
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil {
+		t.Fatalf("the problem is not JSON: %v — %s", err, rec.Body)
+	}
+	for _, want := range []string{"sprop_readable", "frontmatter"} {
+		if !strings.Contains(problem.Detail, want) {
+			t.Fatalf("detail %q does not name %q", problem.Detail, want)
+		}
 	}
 }
 

@@ -690,3 +690,133 @@ func TestMigration0042KeepsReleasedSkillProposalsRevertable(t *testing.T) {
 		t.Fatalf("row = %s/%s, want the accepted patch it was", p.Status(), p.Op())
 	}
 }
+
+// Migration 0046 repairs the one stored shape the current draft rule
+// refuses: a patch whose body still opens with the frontmatter the writer
+// rendered from the row's own name and description. The strip fires only on
+// a byte-for-byte duplicate of that block — a row whose embedded description
+// drifted from the column keeps its body untouched.
+func TestMigration0046StripsStoredBodyFrontmatter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 45))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, desc := "release-notes", "Use when writing release notes"
+	body := "---\nname: " + name + "\ndescription: " + desc + "\n---\n\n## Steps\n1. read the log\n2. group by area and week"
+	previous := "---\nname: " + name + "\ndescription: " + desc + "\n---\n\n## Steps\n1. read the log\n2. group by area\n"
+	insert := `INSERT INTO skill_proposals
+		(id, op, kind, name, description, body, reason, evidence, evidence_kind,
+		 target_name, target_digest, target_level, status, accepted_path, accepted_level,
+		 previous_file, created_at, decided_at, decided_open)
+		VALUES(?, 'patch', 'method', ?, ?, ?, 'revert test',
+		 'write release notes like the last one', 'quote',
+		 ?, 'abc123', 'agent', 'accepted', 'nusashell/' || ? || '/SKILL.md', 'agent',
+		 ?, 1700000000, 1700000001, 1)`
+	if _, err := db.ExecContext(ctx, insert, "sprop_embedded", name, desc, body, name, name, previous); err != nil {
+		t.Fatal(err)
+	}
+	// A second row whose embedded description differs from the column is not
+	// the duplicated block: the guard must leave it alone.
+	drifted := "---\nname: drifted-skill\ndescription: Use when writing drifted notes\n---\n\n## Steps\n1. read the log\n2. group by area"
+	if _, err := db.ExecContext(ctx, insert, "sprop_drifted", "drifted-skill", "Use when writing drifted skill notes", drifted, "drifted-skill", "drifted-skill", previous); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var got, gotName, gotDesc, gotStatus, gotEvidenceKind, gotPrevious string
+	if err := db2.QueryRowContext(ctx, `SELECT body, name, description, status, evidence_kind, previous_file FROM skill_proposals WHERE id = 'sprop_embedded'`).
+		Scan(&got, &gotName, &gotDesc, &gotStatus, &gotEvidenceKind, &gotPrevious); err != nil {
+		t.Fatal(err)
+	}
+	if got != "## Steps\n1. read the log\n2. group by area and week" {
+		t.Fatalf("body = %q, want the frontmatter block stripped", got)
+	}
+	if !strings.HasPrefix(got, "## Steps") {
+		t.Fatalf("body does not start at ## Steps: %q", got)
+	}
+	if gotName != name || gotDesc != desc || gotStatus != "accepted" || gotEvidenceKind != "quote" || gotPrevious != previous {
+		t.Fatalf("row drifted: name=%q desc=%q status=%q evidence=%q previous=%q", gotName, gotDesc, gotStatus, gotEvidenceKind, gotPrevious)
+	}
+	var drift string
+	if err := db2.QueryRowContext(ctx, `SELECT body FROM skill_proposals WHERE id = 'sprop_drifted'`).Scan(&drift); err != nil {
+		t.Fatal(err)
+	}
+	if drift != drifted {
+		t.Fatalf("a non-duplicating body was rewritten: %q", drift)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// Migration 0048 applies on a database at 0047 (#97): the scope row's
+// iterations column is dropped — live rows carry 0, so nothing is lost —
+// while every other scope field survives, and the per-room counters land in
+// their own table.
+func TestMigration0048DropsScopeIterations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 47))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A row as 0043–0047 wrote it, with a nonzero count so the drop proves it
+	// discards only that column.
+	if _, err := db.ExecContext(ctx, `INSERT INTO skill_review_state
+		(scope, label, iterations, last_pass_at, last_result, last_reason,
+		 last_change_id, room_id, in_flight_until, last_calls, last_input_tokens, last_output_tokens)
+		VALUES ('p1', 'Alpha', 9, 1700000000, 'applied', '', 'sprop_1', 'c_review', 0, 12, 172596, 2604)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	for _, col := range columnNames(t, migration.Files, path, "skill_review_state") {
+		if col == "iterations" {
+			t.Fatal("skill_review_state still carries iterations")
+		}
+	}
+	var scope, label, result, roomID string
+	var calls, input, output int
+	if err := db2.QueryRowContext(ctx,
+		`SELECT scope, label, last_result, room_id, last_calls, last_input_tokens, last_output_tokens
+		 FROM skill_review_state WHERE scope = 'p1'`).
+		Scan(&scope, &label, &result, &roomID, &calls, &input, &output); err != nil {
+		t.Fatalf("the scope row did not survive the drop: %v", err)
+	}
+	if scope != "p1" || label != "Alpha" || result != "applied" || roomID != "c_review" ||
+		calls != 12 || input != 172596 || output != 2604 {
+		t.Fatalf("scope row drifted: %q %q %q %q %d %d %d", scope, label, result, roomID, calls, input, output)
+	}
+	var table string
+	if err := db2.QueryRowContext(ctx,
+		`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'skill_review_room_iterations'`).Scan(&table); err != nil {
+		t.Fatalf("the per-room table is missing: %v", err)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}

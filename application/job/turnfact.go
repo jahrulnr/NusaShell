@@ -66,6 +66,7 @@ func (f *turnFact) loaded(conv *aggregate.Conversation) {
 	f.failedBefore, f.hadFailure = conv.Failure()
 	f.storedAgent, f.storedProv, f.storedModel = conv.AgentID(), conv.ProviderID(), conv.ModelID()
 	f.fact.Title = conv.Title()
+	f.fact.SidekickOf, f.fact.WorkerOf, f.fact.WatchOf = conv.SidekickOf(), conv.WorkerOf(), conv.WatchOf()
 	f.fact.Resolution = enum.TurnFactIntended
 	f.fact.BindingSource = enum.TurnBindingStored
 	f.fact.Runtime = conv.Runtime()

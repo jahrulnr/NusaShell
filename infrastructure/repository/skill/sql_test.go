@@ -3,10 +3,13 @@ package reposkill
 import (
 	"context"
 	"database/sql"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -1260,5 +1263,92 @@ func TestSQLProposalManifestRoundTrip(t *testing.T) {
 	}
 	if stored.PreviousFile() != "---\nname: manifest-skill\n---\nold bytes\n" {
 		t.Fatalf("previous file = %q", stored.PreviousFile())
+	}
+}
+
+// migrationsThrough rebuilds the embedded set without the files numbered
+// above limit, so a database opens exactly at that schema version — the same
+// shape migration/fsUpTo gives the migration package's own tests.
+func migrationsThrough(t *testing.T, limit int) fs.FS {
+	t.Helper()
+	out := fstest.MapFS{}
+	entries, err := fs.ReadDir(migration.Files, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
+			continue
+		}
+		n, err := strconv.Atoi(strings.SplitN(e.Name(), "_", 2)[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n > limit {
+			continue
+		}
+		data, err := fs.ReadFile(migration.Files, e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[e.Name()] = &fstest.MapFile{Data: data}
+	}
+	return out
+}
+
+// The historical row a released build wrote — an accepted patch whose body
+// still opens with the frontmatter the writer rendered from the row's own
+// name and description — fails hydration before migration 0046, naming the
+// row, and reads cleanly after it strips the duplicated block.
+func TestSQLChangesNamesABrokenRowAndReadsTheRepairedOne(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "n.db")
+	name, desc := "release-notes", "Use when writing release notes"
+	body := "---\nname: " + name + "\ndescription: " + desc + "\n---\n\n## Steps\n1. read the log\n2. group by area and week"
+	previous := "---\nname: " + name + "\ndescription: " + desc + "\n---\n\n## Steps\n1. read the log\n2. group by area\n"
+
+	db, err := store.Open(ctx, path, migrationsThrough(t, 45))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO skill_proposals
+		(id, op, kind, name, description, body, reason, evidence, evidence_kind,
+		 target_name, target_digest, target_level, status, accepted_path, accepted_level,
+		 previous_file, created_at, decided_at, decided_open)
+		VALUES('sprop_embedded','patch','method',?, ?, ?, 'revert test',
+		 'write release notes like the last one','quote',
+		 ?, 'abc123', 'agent', 'accepted', 'nusashell/release-notes/SKILL.md', 'agent',
+		 ?, 1700000000, 1700000001, 1)`,
+		name, desc, body, name, previous); err != nil {
+		t.Fatal(err)
+	}
+	// Before the migration the audit read fails on the stored shape, and the
+	// error names the row so the log can find it.
+	if _, err := NewProposals(db).Changes(ctx, 10); err == nil || !strings.Contains(err.Error(), "sprop_embedded") {
+		t.Fatalf("changes before migration: %v; want an error naming sprop_embedded", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	changes, err := NewProposals(db2).Changes(ctx, 10)
+	if err != nil {
+		t.Fatalf("changes after migration: %v", err)
+	}
+	if len(changes) != 1 {
+		t.Fatalf("changes = %d, want the one repaired row", len(changes))
+	}
+	p := changes[0]
+	if p.ID() != "sprop_embedded" || p.Name() != name || p.Description() != desc ||
+		p.Status() != enum.SkillProposalAccepted || p.PreviousFile() != previous {
+		t.Fatalf("repaired row drifted: %s %q %q %s", p.ID(), p.Name(), p.Description(), p.Status())
+	}
+	if !strings.HasPrefix(p.Body(), "## Steps") {
+		t.Fatalf("body still carries the stored frontmatter: %q", p.Body()[:60])
 	}
 }

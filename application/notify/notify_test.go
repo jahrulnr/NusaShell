@@ -66,15 +66,26 @@ func (f *fakeSender) remaining() []time.Duration {
 type fakeRooms struct {
 	mu     sync.Mutex
 	titles map[string]string
+	roles  map[string]drepo.ConversationInfo
 }
 
 func (r *fakeRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if t, ok := r.titles[id]; ok {
-		return drepo.ConversationInfo{ID: id, Title: t}, nil
+	title, hasTitle := r.titles[id]
+	role, hasRole := r.roles[id]
+	if !hasTitle && !hasRole {
+		return drepo.ConversationInfo{}, apperror.NewNotFoundError("conversation "+id, nil)
 	}
-	return drepo.ConversationInfo{}, apperror.NewNotFoundError("conversation "+id, nil)
+	info := drepo.ConversationInfo{ID: id, Title: title, SidekickOf: role.SidekickOf, WorkerOf: role.WorkerOf, WatchOf: role.WatchOf}
+	return info, nil
+}
+
+// failingRooms answers every lookup with an error, for the fail-open path.
+type failingRooms struct{}
+
+func (failingRooms) Info(context.Context, string) (drepo.ConversationInfo, error) {
+	return drepo.ConversationInfo{}, errors.New("store unavailable")
 }
 
 type changingRooms struct {
@@ -676,5 +687,148 @@ func TestContactRequestNotification(t *testing.T) {
 	}
 	if n.Category.Replaceable() || !strings.HasPrefix(n.Key, "contact-request:") {
 		t.Fatalf("category/key = %v %q", n.Category.Replaceable(), n.Key)
+	}
+}
+
+// roleRooms names the rooms the silent-turn tests use. The role itself rides
+// the TurnFact the job hands the listener — the finished-turn hook reads no
+// store — so this fake answers titles only.
+func roleRooms() *fakeRooms {
+	return &fakeRooms{titles: map[string]string{
+		"lead": "Lead room", "sidekick": "Sidekick room",
+		"worker": "Worker room", "watch": "Watch room",
+	}}
+}
+
+// sidekickFact, workerFact and watchFact are the facts a role room's turn
+// publishes: the role links the job loaded with the room.
+func sidekickFact() valueobject.TurnFact { return valueobject.TurnFact{SidekickOf: "lead"} }
+func workerFact() valueobject.TurnFact   { return valueobject.TurnFact{WorkerOf: "lead"} }
+func watchFact() valueobject.TurnFact    { return valueobject.TurnFact{WatchOf: "lead"} }
+
+func conversationOrigin() valueobject.TurnOrigin {
+	return valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}
+}
+
+// A turn the owner did not ask for stays silent in a room that is not
+// owner-facing — success and failure alike — while the lead's own
+// conversation-origin turn still notifies.
+func TestRoleRoomTurnsStaySilent(t *testing.T) {
+	s := newFakeSender()
+	app := New(s, func() bool { return true }, roleRooms(), "NusaShell", nil)
+	app.TurnFinished("sidekick", "send", conversationOrigin(), false, nil, sidekickFact())
+	app.TurnFinished("sidekick", "send", conversationOrigin(), false, apperror.New(502, "handoff failed", nil), sidekickFact())
+	app.TurnFinished("worker", "send", conversationOrigin(), false, nil, workerFact())
+	app.TurnFinished("watch", "send", conversationOrigin(), false, nil, watchFact())
+	app.TurnFinished("lead", "send", conversationOrigin(), false, nil, valueobject.TurnFact{})
+	got := waitFor(t, s, 1)
+	if len(got) != 1 || got[0].Category != dservice.CategoryReplyReady {
+		t.Fatalf("only the lead's turn may notify: %+v", got)
+	}
+	assertNoNewNotifications(t, s, 1)
+}
+
+// assertNoNewNotifications waits briefly and fails when the sender holds
+// more than the count already observed — take() is cumulative, so this is
+// the "nothing else arrived" check for tests that did see deliveries.
+func assertNoNewNotifications(t *testing.T, s *fakeSender, seen int) {
+	t.Helper()
+	time.Sleep(30 * time.Millisecond)
+	if got := s.take(); len(got) != seen {
+		t.Fatalf("unexpected extra notifications: %+v", got[seen:])
+	}
+}
+
+// The owner asking — a web turn in a sidekick room — still notifies.
+func TestRoleRoomOwnerAskedTurnNotifies(t *testing.T) {
+	s := newFakeSender()
+	app := New(s, func() bool { return true }, roleRooms(), "NusaShell", nil)
+	app.TurnFinished("sidekick", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, sidekickFact())
+	app.TurnFinished("worker", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "whatsapp"}, false, nil, workerFact())
+	got := waitForMatch(t, s, func(n dservice.Notification) bool {
+		return n.Category == dservice.CategoryReplyReady && strings.Contains(n.Body, "2 replies across 2 rooms")
+	})
+	if got.Title != "2 replies ready" {
+		t.Fatalf("owner-asked turns in role rooms must notify: %+v", got)
+	}
+}
+
+// notifications.sidekick restores the old behaviour: the same
+// conversation-origin turn in the sidekick room delivers again.
+func TestSidekickOnRestoresRoleRoomNotifications(t *testing.T) {
+	s := newFakeSender()
+	app := New(s, func() bool { return true }, roleRooms(), "NusaShell", nil)
+	app.UsePolicy(Policy{SidekickOn: func() bool { return true }})
+	app.TurnFinished("sidekick", "send", conversationOrigin(), false, nil, sidekickFact())
+	got := waitFor(t, s, 1)
+	if len(got) != 1 || got[0].Category != dservice.CategoryReplyReady {
+		t.Fatalf("sidekick-on delivery = %+v", got)
+	}
+}
+
+// A category the policy turns off is refused at admission: the approval
+// never arrives while an ordinary reply still does.
+func TestCategoryOffSilencesOnlyThatCategory(t *testing.T) {
+	s := newFakeSender()
+	app := New(s, func() bool { return true }, roleRooms(), "NusaShell", nil)
+	app.UsePolicy(Policy{Category: func(c dservice.NotificationCategory) bool {
+		return c != dservice.CategoryApproval
+	}})
+	app.TurnEvent("lead", approvalEvent(t, "apr_off"))
+	app.TurnFinished("lead", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
+	got := waitFor(t, s, 1)
+	if len(got) != 1 || got[0].Category != dservice.CategoryReplyReady {
+		t.Fatalf("reply_ready must still deliver: %+v", got)
+	}
+	assertNoNewNotifications(t, s, 1)
+}
+
+// The role comes from the fact, not from a lookup: a room the store cannot
+// even describe still decides from what the job loaded, so the finished-turn
+// hook never touches storage.
+func TestRoleDecisionNeverLooksTheRoomUp(t *testing.T) {
+	s := newFakeSender()
+	// failingRooms answers every Info with an error; a listener that read the
+	// store for the role would have to guess here.
+	app := New(s, func() bool { return true }, failingRooms{}, "NusaShell", nil)
+	app.TurnFinished("sidekick", "send", conversationOrigin(), false, nil, sidekickFact())
+	app.TurnFinished("lead", "send", conversationOrigin(), false, nil, valueobject.TurnFact{})
+	got := waitFor(t, s, 1)
+	if len(got) != 1 || got[0].Category != dservice.CategoryReplyReady {
+		t.Fatalf("the fact must decide the role: %+v", got)
+	}
+	assertNoNewNotifications(t, s, 1)
+}
+
+// Status reports the sidekick switch and every category's effective state;
+// no policy wired means role turns are silent and every category is on.
+func TestStatusReportsPolicy(t *testing.T) {
+	s := newFakeSender()
+	app := New(s, func() bool { return true }, roleRooms(), "NusaShell", nil)
+	st := app.Status()
+	if st.Sidekick {
+		t.Fatal("no policy: sidekick turns must read silent")
+	}
+	if len(st.Categories) != len(dservice.NotificationCategories()) {
+		t.Fatalf("categories = %+v", st.Categories)
+	}
+	for _, c := range st.Categories {
+		if !c.On {
+			t.Fatalf("no policy: %s reads off", c.ID)
+		}
+	}
+	app.UsePolicy(Policy{
+		Category:   func(c dservice.NotificationCategory) bool { return c != dservice.CategoryApproval },
+		SidekickOn: func() bool { return true },
+	})
+	st = app.Status()
+	if !st.Sidekick {
+		t.Fatal("policy on: sidekick must read on")
+	}
+	for _, c := range st.Categories {
+		want := c.ID != string(dservice.CategoryApproval)
+		if c.On != want {
+			t.Fatalf("category %s on=%v, want %v", c.ID, c.On, want)
+		}
 	}
 }

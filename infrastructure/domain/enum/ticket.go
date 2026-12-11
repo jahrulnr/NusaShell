@@ -40,6 +40,13 @@ const (
 
 func (s TicketStatus) String() string { return string(s) }
 
+// Terminal reports a status the ticket's work has ended in. Moving into one
+// closes the ticket: nothing waits on it any more, so the transition is not
+// news for a watcher — while leaving it (a reopen) is.
+func (s TicketStatus) Terminal() bool {
+	return s == TicketStatusDone || s == TicketStatusCanceled
+}
+
 func ParseTicketStatus(v string) (TicketStatus, bool) {
 	switch s := TicketStatus(v); s {
 	case TicketStatusBacklog, TicketStatusTodo, TicketStatusInProgress, TicketStatusReview, TicketStatusDone, TicketStatusCanceled:

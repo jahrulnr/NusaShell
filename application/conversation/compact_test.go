@@ -23,8 +23,23 @@ import (
 	toolsummary "github.com/jahrulnr/nusashell/infrastructure/service/tool/summary"
 )
 
-// compactSvc answers the scratch dialogue (the conv carrying the summary
-// tool) with the checkpoint call, and any other conversation normally.
+// isFoldRequest reports whether conv is the compaction scratch: its
+// history carries the handoff instruction, a message no live room ever
+// holds. The tool catalog cannot tell the two apart — the summary schema
+// rides every room's surface so the turn and the fold send the same
+// tools array.
+func isFoldRequest(conv *aggregate.Conversation) bool {
+	for _, m := range conv.Messages() {
+		if strings.Contains(m.Content(), "[CONTEXT THRESHOLD REACHED]") {
+			return true
+		}
+	}
+	return false
+}
+
+// compactSvc answers the scratch dialogue (the conv carrying the handoff
+// instruction) with the checkpoint call, and any other conversation
+// normally.
 type compactSvc struct{ calls atomic.Int32 }
 
 type environmentCompactSvc struct {
@@ -34,11 +49,9 @@ type environmentCompactSvc struct {
 }
 
 func (s *environmentCompactSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, model entity.Model, onEvent event.TurnEventHandler) error {
-	for _, tool := range conv.Tools() {
-		if tool.Name() == toolsummary.ToolName {
-			s.scratchEnvironment = conv.Environment()
-			s.scratchWorkspace = conv.Workspace()
-		}
+	if isFoldRequest(conv) {
+		s.scratchEnvironment = conv.Environment()
+		s.scratchWorkspace = conv.Workspace()
 	}
 	return s.compactSvc.Send(ctx, conv, prov, model, onEvent)
 }
@@ -127,18 +140,16 @@ func TestManualCompactKeepsEnvironmentAndWorkspace(t *testing.T) {
 
 func (s *compactSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls.Add(1)
-	for _, t := range conv.Tools() {
-		if t.Name() == toolsummary.ToolName {
-			m, _ := entity.NewMessage(enum.RoleAssistant, "")
-			tc, err := entity.NewToolCall("sum_1", toolsummary.ToolName, `{"text":"CHECKPOINT: earlier turns summarized"}`, enum.TooltypeOrigin)
-			if err != nil {
-				return err
-			}
-			m.AddToolCall(tc)
-			m.SetFinishReason(enum.FinishReasonToolCalls)
-			conv.Append(m)
-			return nil
+	if isFoldRequest(conv) {
+		m, _ := entity.NewMessage(enum.RoleAssistant, "")
+		tc, err := entity.NewToolCall("sum_1", toolsummary.ToolName, `{"text":"CHECKPOINT: earlier turns summarized"}`, enum.TooltypeOrigin)
+		if err != nil {
+			return err
 		}
+		m.AddToolCall(tc)
+		m.SetFinishReason(enum.FinishReasonToolCalls)
+		conv.Append(m)
+		return nil
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
@@ -156,11 +167,9 @@ type overflowSvc struct {
 }
 
 func (s *overflowSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, m entity.Model, h event.TurnEventHandler) error {
-	for _, t := range conv.Tools() {
-		if t.Name() == toolsummary.ToolName {
-			s.sawCompact.Store(true)
-			return s.inner.Send(ctx, conv, prov, m, h)
-		}
+	if isFoldRequest(conv) {
+		s.sawCompact.Store(true)
+		return s.inner.Send(ctx, conv, prov, m, h)
 	}
 	if s.realCalls.Add(1) == 2 {
 		return apperror.New(413, "context overflow", nil)
@@ -286,11 +295,9 @@ type deadEndSvc struct {
 }
 
 func (s *deadEndSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, m entity.Model, h event.TurnEventHandler) error {
-	for _, t := range conv.Tools() {
-		if t.Name() == toolsummary.ToolName {
-			s.sawCompact.Store(true)
-			return s.inner.Send(ctx, conv, prov, m, h)
-		}
+	if isFoldRequest(conv) {
+		s.sawCompact.Store(true)
+		return s.inner.Send(ctx, conv, prov, m, h)
 	}
 	return apperror.New(413, "context overflow", nil)
 }

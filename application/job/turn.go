@@ -119,12 +119,12 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// the record hydrated. Without this the wire carries no tools and the
 	// model invents names it was never offered. The catalog already
 	// carries the harness's ToolPermissionSystem tools (e.g. workspace)
-	// so the pin's call name resolves — they stay off the wire's list.
-	// A scoped contact sees only the slice its rules allow; the driver's
-	// own slice is never mutated.
-	conv.SetTools(slices.DeleteFunc(RoomTools(conv, driver), func(s valueobject.ToolSchema) bool {
-		return !restrictedToolAllowed(ctx, s)
-	}))
+	// so the pin's call name resolves — they stay off the wire's list —
+	// and the compaction contract's schema, which only the fold executes:
+	// a turn's summary call is refused in dispatch. A scoped contact sees
+	// only the slice its rules allow; the driver's own slice is never
+	// mutated.
+	conv.SetTools(roomToolSchemas(ctx, conv, driver, d.SummaryTool))
 	// Owner memory stays out of a confined turn's replay when the grant
 	// does not carry it — the live history keeps every record. The view is
 	// per-turn state: refresh it every run so a scoped turn's filter never
@@ -193,7 +193,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			(folds == 0 || len(conv.Messages()) >= foldedAt+max(ccfg.CompactKeepTail, 1))
 	}
 	fold := func(m entity.Model) error {
-		if err := d.compact(ctx, convID, conv, prov, m, svc, ccfg.CompactKeepTail, onEvent); err != nil {
+		if err := d.compact(ctx, convID, conv, driver, prov, m, svc, ccfg.CompactKeepTail, onEvent); err != nil {
 			return err
 		}
 		folds++
@@ -825,6 +825,13 @@ func failConversation(conv *aggregate.Conversation, err error) {
 // each result onto the message. hitMediaLimit comes back set when an
 // image result was withheld for the serving's cap.
 func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, model entity.Model, last *entity.Message, onEvent event.TurnEventHandler, origin valueobject.TurnOrigin, hitMediaLimit bool) (bool, error) {
+	// The compaction contract's schema rides every room's catalog now, but
+	// only the fold may run it: a turn that calls it anyway gets a clear
+	// refusal — resolved once here, nil-safe for compositions without one.
+	summaryName := ""
+	if d.SummaryTool != nil {
+		summaryName = d.SummaryTool.Schema().Name()
+	}
 	for _, call := range pendingCalls(*last) {
 		if err := ctx.Err(); err != nil {
 			cause := interruptCause(ctx, err)
@@ -927,6 +934,11 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				if aerr != nil {
 					return aerr
 				}
+			case summaryName != "" && call.Name() == summaryName:
+				// Offered on the wire so the fold's request is
+				// byte-identical to the turn's, but only the fold
+				// executes it — the refusal is the call's result.
+				out, failed = "error: the summary tool is only available during compaction", true
 			case !registered:
 				out, failed = "error: unknown tool "+call.Name(), true
 			default:

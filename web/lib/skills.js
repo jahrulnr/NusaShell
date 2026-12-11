@@ -264,7 +264,7 @@ export const REVIEW_HEADING = 'Skill review';
 export const REVIEW_SUB = 'The loop reviews your finished turns in its own thread and learns a skill when the work shows a method worth keeping. It runs on a cadence, not every turn.';
 export const REVIEW_NEVER = 'No review pass has run yet.';
 export const REVIEW_RUNNING = 'A review pass is running now.';
-export const REVIEW_SINCE = 'calls since the last pass';
+export const REVIEW_SINCE = 'tool calls since its last review';
 export const REVIEW_OPEN_THREAD = 'Open review thread';
 export const REVIEW_VIEW_CHANGE = 'View change';
 

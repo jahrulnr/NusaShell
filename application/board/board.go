@@ -24,10 +24,17 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// Waker delivers a wake message into a thread. The control application
-// implements it when the board is wired.
+// Waker delivers a wake message into a thread and reports what the delivery
+// ladder did with it. The control application implements it when the board
+// is wired.
 type Waker interface {
-	Wake(ctx context.Context, convID, text string) error
+	Wake(ctx context.Context, convID, text string) (WakeOutcome, error)
+}
+
+// WakeOutcome is what the delivery ladder did with one coalesced batch.
+type WakeOutcome struct {
+	Delivery string // steer, turn, queued, skipped
+	Reason   string // skipped: permission | full
 }
 
 // ThreadInfo is the slice of the conversation repository the board needs.
@@ -84,8 +91,13 @@ type Options struct {
 	ThreadRoute func() (ThreadRoute, error)
 }
 
+// wakeLineCap bounds one wake text: a burst larger than this keeps the first
+// lines in arrival order and counts the rest in one line.
+const wakeLineCap = 20
+
 type wakeBatch struct {
 	lines []string
+	refs  []string
 	timer *time.Timer
 }
 
@@ -1300,7 +1312,7 @@ func (a *App) ForgetThread(ctx context.Context, convID string) error {
 		}
 		statuses := make([]enum.TicketStatus, 0, len(enum.TicketStatuses()))
 		for _, status := range enum.TicketStatuses() {
-			if status != enum.TicketStatusDone && status != enum.TicketStatusCanceled {
+			if !status.Terminal() {
 				statuses = append(statuses, status)
 			}
 		}
@@ -1355,11 +1367,11 @@ func (a *App) queueWakeTargets(t *aggregate.Ticket, by valueobject.BoardActor, l
 		return
 	}
 	for _, target := range t.WakeTargets(watchers, by) {
-		a.addWakeLines(target, lines)
+		a.addWakeLines(target, t.Ref(), lines)
 	}
 }
 
-func (a *App) addWakeLines(convID string, lines []string) {
+func (a *App) addWakeLines(convID, ref string, lines []string) {
 	a.wakeMu.Lock()
 	defer a.wakeMu.Unlock()
 	if a.closed {
@@ -1369,6 +1381,9 @@ func (a *App) addWakeLines(convID string, lines []string) {
 	if batch == nil {
 		batch = &wakeBatch{}
 		a.pending[convID] = batch
+	}
+	if !slices.Contains(batch.refs, ref) {
+		batch.refs = append(batch.refs, ref)
 	}
 	batch.lines = append(batch.lines, lines...)
 	if batch.timer == nil {
@@ -1386,8 +1401,23 @@ func (a *App) flushWake(convID string) {
 	if batch == nil || len(batch.lines) == 0 || a.waker == nil {
 		return
 	}
-	text := "Board: tickets you watch changed.\n" + strings.Join(batch.lines, "\n") + "\nRead a ticket with the board get tool before acting on it."
-	if err := a.waker.Wake(context.Background(), convID, text); err != nil {
+	// A burst is capped: the first lines in arrival order, one count of what
+	// did not fit, and the pointer to the board stays last.
+	lines := batch.lines
+	more := 0
+	if len(lines) > wakeLineCap {
+		more = len(lines) - wakeLineCap
+		lines = lines[:wakeLineCap]
+	}
+	var text strings.Builder
+	text.WriteString("Board: tickets you watch changed.\n")
+	text.WriteString(strings.Join(lines, "\n"))
+	if more > 0 {
+		fmt.Fprintf(&text, "\n…and %d more tickets changed.", more)
+	}
+	text.WriteString("\nRead a ticket with the board get tool before acting on it.")
+	outcome, err := a.waker.Wake(context.Background(), convID, text.String())
+	if err != nil {
 		if apperror.As(err).StatusCode() == 404 {
 			if err := a.ForgetThread(context.Background(), convID); err != nil {
 				a.log.Warn("board: could not forget a missing waking thread", "thread", convID, "err", err)
@@ -1395,7 +1425,9 @@ func (a *App) flushWake(convID string) {
 			return
 		}
 		a.log.Warn("board: could not wake a thread", "thread", convID, "err", err)
+		return
 	}
+	a.log.Info("board: wake delivered", "thread", convID, "delivery", outcome.Delivery, "reason", outcome.Reason, "tickets", batch.refs)
 }
 
 func activityLines(t *aggregate.Ticket, acts []entity.TicketActivity, comment *entity.TicketComment) []string {
@@ -1412,6 +1444,16 @@ func activityLines(t *aggregate.Ticket, acts []entity.TicketActivity, comment *e
 		// one board event, not two lines in a wake.
 		if act.Kind == enum.TicketActivityBlocked && act.Field == "blockedReason" && blockedState {
 			continue
+		}
+		// A transition into a closed status ends the ticket's work: the owner
+		// treats "review → done" and "anything → canceled" as finished, so a
+		// watching thread has nothing left to act on and is not woken for it.
+		// A reopen is news again, and any other field the same patch changed
+		// still wakes on its own line.
+		if act.Kind == enum.TicketActivityStatus && act.Field == "status" {
+			if to, ok := enum.ParseTicketStatus(act.To); ok && to.Terminal() {
+				continue
+			}
 		}
 		lines = append(lines, activityLine(t, act, comment))
 	}
