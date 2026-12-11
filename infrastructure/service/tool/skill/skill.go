@@ -36,7 +36,7 @@ func NewSkillsTool(store drepo.Skills) (dservice.Tool, error) {
 	if store == nil {
 		return nil, errors.New("skills repository is required")
 	}
-	schema, err := valueobject.NewToolSchema("skills", "Reports the available skills for the bound workspace. Automatically hydrated before provider calls; callable by the agent to refresh the catalog.", json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Optional workspace context; execution uses the workspace bound by the harness"}}}`), true, enum.ToolPermissionGeneral)
+	schema, err := valueobject.NewToolSchema("skills", "Reports the available skills for the bound workspace. Automatically hydrated before provider calls; callable by the agent to refresh the catalog.", json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Optional workspace context; execution uses the workspace bound by the harness"}}}`), true, enum.ToolPermissionGeneral, valueobject.ReadOnly())
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +47,7 @@ func NewReadSkillTool(store drepo.Skills) (dservice.Tool, error) {
 	if store == nil {
 		return nil, errors.New("skills repository is required")
 	}
-	schema, err := valueobject.NewToolSchema("read_skill", "Read the complete SKILL.md of an available skill by name. The hydrated skills catalog lists names, descriptions and paths. Resolve supporting files relative to the returned skill directory.", json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"Skill name from the hydrated catalog"}},"required":["name"]}`), true, enum.ToolPermissionAgent)
+	schema, err := valueobject.NewToolSchema("read_skill", "Read the complete SKILL.md of an available skill by name. The hydrated skills catalog lists names, descriptions and paths. Resolve supporting files relative to the returned skill directory.", json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"Skill name from the hydrated catalog"}},"required":["name"]}`), true, enum.ToolPermissionAgent, valueobject.ReadOnly())
 	if err != nil {
 		return nil, err
 	}
@@ -87,5 +87,8 @@ func (tool *ReadSkillTool) Execute(ctx context.Context, call entity.ToolCall, _ 
 	if err != nil {
 		return dservice.ToolResult{}, err
 	}
+	// The turn's scratch pad records that this pass saw the skill's text —
+	// the read-before-write rule a managing tool enforces reads it back.
+	dservice.TurnStateFrom(ctx).Mark("read", skill.Path)
 	return dservice.ToolResult{Text: fmt.Sprintf("Skill: %s\nPath: %s\nDirectory: %s\n\n%s", skill.Name, skill.Path, filepath.Dir(skill.Path), text)}, nil
 }

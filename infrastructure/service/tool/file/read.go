@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -42,6 +43,7 @@ func NewFileReadTool(store drepo.Workspace, root string, media MediaDeps) (servi
 		json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the workspace root, an absolute path anywhere on disk, or ~/… for the owner's home"},"offset":{"type":"integer","description":"First line to read, 1-based (default 1)"},"limit":{"type":"integer","description":"Most lines to read (default: as many as fit)"}},"required":["path"]}`),
 		true,
 		enum.ToolPermissionAgent,
+		valueobject.ReadOnly(),
 	)
 	if err != nil {
 		return nil, err
@@ -69,7 +71,13 @@ func (tool *FileReadTool) Execute(ctx context.Context, call entity.ToolCall, _ s
 	if err := json.Unmarshal([]byte(call.Input()), &input); err != nil {
 		return service.ToolResult{}, fmt.Errorf("invalid read_file input: %w", err)
 	}
-	root, rel, err := callRoot(ctx, tool.store, tool.dir, input.Path)
+	// placeOf answers the folder and the relative name; the folder joins
+	// back into the absolute path the turn's read mark records.
+	dir, rel, err := placeOf(ctx, tool.dir, input.Path)
+	if err != nil {
+		return service.ToolResult{}, err
+	}
+	root, err := tool.store.Open(ctx, dir)
 	if err != nil {
 		return service.ToolResult{}, err
 	}
@@ -124,6 +132,9 @@ func (tool *FileReadTool) Execute(ctx context.Context, call entity.ToolCall, _ s
 	if err != nil {
 		return service.ToolResult{}, fmt.Errorf("%q: %w", input.Path, err)
 	}
+	// The turn's scratch pad records the resolved path this pass saw — a
+	// managing tool's read-before-write rule reads it back.
+	service.TurnStateFrom(ctx).Mark("read", filepath.Join(dir, rel))
 	return service.ToolResult{Text: text}, nil
 }
 

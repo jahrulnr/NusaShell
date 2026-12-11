@@ -8,6 +8,12 @@ import { loadProviders, loadAgents, loadAgentModels, loadUsage } from '../lib/ch
 import { Icon, Logo } from './icons.js';
 import { cx, Button, ErrorBlock, Select, Spinner } from './ui.js';
 import { API_STYLES } from '../lib/providers.js';
+import {
+  CATALOG_HEADING, CATALOG_SUB, SEE_ALL, HIDE_ALL, COPY, COPIED,
+  PROBE_FAILED, PROBE_TIMEOUT, LOGIN_HINT, LOGIN_GENERIC, CHECK_AGAIN, STILL_LOOKING, POLL_DONE,
+  PROBE_BUSY, NOT_FOUND, INSTALL_MISSING, POLL,
+  installFor, detectedFor,
+} from '../lib/setup.js';
 
 const inputCls = 'h-9 rounded-lg bg-raised border border-line px-3 text-[13px] outline-none focus:border-accent w-full';
 
@@ -149,54 +155,211 @@ function ApiStep({ onBack, onSaved }) {
   </form>`;
 }
 
-function AcpStep({ onBack, onSaved }) {
+export function AcpStep({ onBack, onSaved }) {
   const [st, setSt] = useState({ status: 'loading', list: [], error: '' });
-  const [busy, setBusy] = useState('');
+  // The catalog's host is the machine running the server — the install
+  // target — so its platform, not the browser's, picks each card's step.
+  const [cat, setCat] = useState({ status: 'loading', list: [], host: '', error: '' });
+  const [seeAll, setSeeAll] = useState(false);
+  const [poll, setPoll] = useState({ active: false, done: false });
+  const [pv, setPv] = useState({});
+  const [copied, setCopied] = useState('');
   const [err, setErr] = useState('');
   const [manual, setManual] = useState(false);
   const [m, setM] = useState({ name: '', command: '', args: '' });
+  const probing = Object.values(pv).some((p) => p.busy);
+
   const load = async () => {
     setSt((x) => ({ ...x, status: 'loading' }));
     try { const r = await api.detectAgents(); setSt({ status: 'ready', list: r.data || [], error: '' }); }
     catch (e) { setSt({ status: 'error', list: [], error: errorText(e) }); }
   };
-  useEffect(() => { load(); }, []);
-  useEffect(() => { if (st.status === 'ready' && !st.list.length) setManual(true); }, [st.status]);
+  useEffect(() => {
+    load();
+    api.agentCatalog()
+      .then((r) => setCat({ status: 'ready', list: r.data || [], host: r.hostPlatform || '', error: '' }))
+      .catch((e) => setCat({ status: 'error', list: [], host: '', error: errorText(e) }));
+  }, []);
 
-  const add = async (key, id, doc) => {
-    setBusy(key); setErr('');
-    try {
-      const saved = await api.saveAgent(id, { env: {}, policy: 'ask', ...doc });
-      await loadAgents();
-      await loadUsage();
-      onSaved({ id: saved.id, name: saved.name || saved.id });
-    } catch (e) { setErr(errorText(e)); setBusy(''); }
+  // The bounded look-again: while nothing was detected and the catalog
+  // cards are the offer, re-ask detect every POLL.everyMs up to POLL.max
+  // times — one timer at a time, and finding anything hands off to load().
+  const pollWanted = cat.status === 'ready' && st.status === 'ready' && !st.list.length;
+  useEffect(() => {
+    if (!pollWanted) return;
+    let dead = false, count = 0, timer = null;
+    setPoll({ active: true, done: false });
+    const tick = async () => {
+      if (dead) return;
+      count += 1;
+      try {
+        const r = await api.detectAgents();
+        if (dead) return;
+        if ((r.data || []).length) {
+          dead = true;
+          setPoll({ active: false, done: false });
+          await load();
+          return;
+        }
+      } catch { /* a missed look is not the end of the window */ }
+      if (dead) return;
+      if (count >= POLL.max) { setPoll({ active: false, done: true }); return; }
+      timer = setTimeout(tick, POLL.everyMs);
+    };
+    timer = setTimeout(tick, POLL.everyMs);
+    return () => { dead = true; clearTimeout(timer); };
+  }, [pollWanted]);
+
+  // verifyAndSave is the one gate every ACP save passes — catalog card,
+  // detected row, or the manual form: probe the candidate first, save only
+  // a clean answer, and leave the sign-in command or the failure on screen.
+  // loginCmd is the vendor-documented sign-in line when the surface knows
+  // one; otherwise the probe's own terminal method answers, and failing
+  // that the generic hint shows. A failed probe never saves.
+  const verifyAndSave = async (key, id, doc, loginCmd) => {
+    if (!doc?.command) return;
+    setPv((x) => ({ ...x, [key]: { busy: true } }));
+    let r;
+    try { r = await api.probeAgent({ command: doc.command, args: doc.args }); }
+    catch (e2) { setPv((x) => ({ ...x, [key]: { failed: true, text: errorText(e2) } })); return; }
+    if (r.ok) {
+      try {
+        const saved = await api.saveAgent(id, { env: {}, policy: 'ask', ...doc });
+        await loadAgents();
+        await loadUsage();
+        onSaved({ id: saved.id, name: saved.name || saved.id });
+      } catch (e2) {
+        setPv((x) => ({ ...x, [key]: {} }));
+        setErr(errorText(e2));
+      }
+      return;
+    }
+    if (r.authNeeded) {
+      const term = (r.authMethods || []).find((m) => m.type === 'terminal' && m.command);
+      const cmd = term ? (Array.isArray(term.command) ? term.command.join(' ') : term.command) : '';
+      setPv((x) => ({ ...x, [key]: { auth: true, login: loginCmd || cmd } }));
+      return;
+    }
+    setPv((x) => ({ ...x, [key]: { failed: true, timedOut: !!r.timedOut, text: r.error || '' } }));
   };
+
+  const copy = (k, text) => {
+    try {
+      const p = globalThis.navigator?.clipboard?.writeText?.(text);
+      p?.then?.(() => { setCopied(k); setTimeout(() => setCopied(''), 2000); }, () => {});
+    } catch { /* no clipboard — the text stays selectable */ }
+  };
+
+  // loginBits and failBits are the answer a probe leaves under a detected
+  // row or the manual form: the terminal command when the agent advertised
+  // one, the generic hint otherwise, and Check again to probe once more.
+  const loginBits = (p, onCheck, ck) => html`<div class="flex flex-col gap-2">
+    <p class="text-xs text-muted">${p.login ? LOGIN_HINT(p.login) : LOGIN_GENERIC}</p>
+    <div class="flex items-center gap-2">
+      ${p.login && html`<code class="font-mono text-xs text-muted break-all min-w-0">${p.login}</code>`}
+      ${p.login && html`<${Button} onClick=${() => copy(ck, p.login)}>${copied === ck ? COPIED : COPY}</${Button}>`}
+      <${Button} onClick=${onCheck}>${CHECK_AGAIN}</${Button}>
+    </div>
+  </div>`;
+  const failBits = (p) => html`<div class="text-xs">
+    <p class="text-bad">${p.timedOut ? PROBE_TIMEOUT : PROBE_FAILED}</p>
+    ${p.text && html`<p class="font-mono text-faint mt-0.5 break-all">${p.text}</p>`}
+  </div>`;
+
+  const card = (e) => {
+    const cand = detectedFor(e, st.list);
+    const p = pv[e.id] || {};
+    const inst = installFor(e, cat.host);
+    const key = (k) => `${e.id}:${k}`;
+    const doc = { name: e.label, command: cand?.command || '', args: e.acpArgs };
+    const use = () => verifyAndSave(e.id, e.id, doc, e.login);
+    const login = p.login || e.login;
+    return html`<div key=${e.id} class="rounded-xl border border-line bg-panel p-4 flex flex-col gap-2.5">
+      <div class="flex items-center gap-2 flex-wrap">
+        <span class="font-medium text-[13px]">${e.label}</span>
+        <span class="rounded px-1 border border-line text-[10px] leading-4 text-faint">${e.freeLabel}</span>
+      </div>
+      <p class="text-xs text-faint">${e.quotaNote}</p>
+      <p class="text-xs text-faint">${e.termsNote}</p>
+      ${inst.text
+        ? inst.kind === 'download'
+          ? html`<a href=${inst.text} target="_blank" rel="noopener noreferrer" class="font-mono text-xs text-accent hover:underline break-all block">${inst.text}</a>`
+          : html`<div class="flex items-center gap-2">
+              <code class="font-mono text-xs text-muted flex-1 min-w-0 break-all">${inst.text}</code>
+              <${Button} disabled=${!!p.busy} onClick=${() => copy(key('install'), inst.text)}>${copied === key('install') ? COPIED : COPY}</${Button}>
+            </div>`
+        : html`<p class="text-xs text-faint">${INSTALL_MISSING}</p>`}
+      <div class="flex items-center gap-3">
+        <a href=${e.docsUrl} target="_blank" rel="noopener noreferrer" class="text-xs text-muted hover:text-fg underline">Documentation</a>
+        <span class="flex-1"></span>
+        ${p.auth
+          ? html`<${Button} onClick=${use}>${CHECK_AGAIN}</${Button}>`
+          : html`<${Button} kind="primary" busy=${!!p.busy} disabled=${!cand || probing} onClick=${use}>${p.busy ? PROBE_BUSY : 'Use'}</${Button}>`}
+      </div>
+      ${!cand && html`<p class="text-xs text-faint">${NOT_FOUND}</p>`}
+      ${p.auth && html`<div class="flex flex-col gap-2">
+        <p class="text-xs text-muted">${LOGIN_HINT(login)}</p>
+        <div class="flex items-center gap-2">
+          <code class="font-mono text-xs text-muted break-all min-w-0">${login}</code>
+          <${Button} onClick=${() => copy(key('login'), login)}>${copied === key('login') ? COPIED : COPY}</${Button}>
+        </div>
+      </div>`}
+      ${p.failed && failBits(p)}
+    </div>`;
+  };
+
   const manualId = slug(m.name || m.command.split('/').pop() || '');
   const manualOk = !!manualId && m.command.trim() !== '';
+  const manualDoc = { name: m.name.trim(), command: m.command.trim(), args: m.args.split(/\s+/).filter(Boolean) };
+  const pm = pv.manual || {};
+  const useManual = () => verifyAndSave('manual', manualId, manualDoc, '');
+  const cardsShown = st.status === 'ready' && (st.list.length === 0 || seeAll);
 
   return html`<div class="flex flex-col gap-4">
-    <${Back} onBack=${onBack} disabled=${!!busy} />
+    <${Back} onBack=${onBack} disabled=${probing} />
     ${st.status === 'loading' && html`<div class="flex flex-col gap-2">${[1, 2].map((i) => html`<div key=${i} class="skeleton h-[60px] rounded-xl"></div>`)}</div>`}
     ${st.status === 'error' && html`<${ErrorBlock} title="Could not look for agent CLIs" message=${st.error} onRetry=${load} />`}
     ${st.status === 'ready' && st.list.length > 0 && html`<div class="rounded-xl border border-line bg-panel divide-y divide-line">
-      ${st.list.map((c) => html`<div key=${c.id} class="flex items-center gap-3 px-4 py-3">
-        <span class="size-8 shrink-0 rounded-lg bg-raised flex items-center justify-center text-muted"><${Icon} name="bot" size=${16} /></span>
-        <div class="flex-1 min-w-0">
-          <div class="font-medium text-[13px]">${c.name}</div>
-          <div class="text-xs text-faint truncate font-mono">${[c.command, ...c.args].join(' ')}</div>
-        </div>
-        <${Button} busy=${busy === c.id} disabled=${!!busy}
-          onClick=${() => add(c.id, c.id, { name: c.name, command: c.command, args: c.args })}>Use</${Button}>
-      </div>`)}
+      ${st.list.map((c) => {
+        const p = pv[c.id] || {};
+        const doc = { name: c.name, command: c.command, args: c.args };
+        const use = () => verifyAndSave(c.id, c.id, doc, '');
+        return html`<div key=${c.id}>
+          <div class="flex items-center gap-3 px-4 py-3">
+            <span class="size-8 shrink-0 rounded-lg bg-raised flex items-center justify-center text-muted"><${Icon} name="bot" size=${16} /></span>
+            <div class="flex-1 min-w-0">
+              <div class="font-medium text-[13px]">${c.name}</div>
+              <div class="text-xs text-faint font-mono break-all">${[c.command, ...c.args].join(' ')}</div>
+            </div>
+            <${Button} busy=${!!p.busy} disabled=${probing} onClick=${use}>${p.busy ? PROBE_BUSY : 'Use'}</${Button}>
+          </div>
+          ${(p.auth || p.failed) && html`<div class="px-4 pb-3 flex flex-col gap-2">
+            ${p.auth && loginBits(p, use, `${c.id}:login`)}
+            ${p.failed && failBits(p)}
+          </div>`}
+        </div>`;
+      })}
     </div>`}
     ${st.status === 'ready' && !st.list.length && html`<div class="rounded-xl border border-dashed border-line p-5 text-center">
       <p class="font-medium">No agent CLI found on this machine</p>
       <p class="text-muted text-[13px] mt-1">Install one that speaks ACP (Claude Agent, Codex, Gemini CLI, …) and log in with it, then look again — or enter its command below.</p>
       <${Button} class="mt-3" onClick=${load}><${Icon} name="refresh" size=${14} /> Look again</${Button}>
     </div>`}
+    ${st.status === 'ready' && st.list.length > 0 && cat.status === 'ready' && html`<button type="button" onClick=${() => setSeeAll(!seeAll)}
+      class="self-start text-[13px] text-muted hover:text-fg underline">${seeAll ? HIDE_ALL : SEE_ALL}</button>`}
+    ${cardsShown && cat.status !== 'loading' && html`<div class="flex flex-col gap-3">
+      <div>
+        <div class="font-medium text-[13px]">${CATALOG_HEADING}</div>
+        <p class="text-xs text-muted mt-0.5">${CATALOG_SUB}</p>
+      </div>
+      ${cat.status === 'error'
+        ? html`<p class="text-xs text-bad">The catalog could not be loaded: ${cat.error}</p>`
+        : html`<div class="flex flex-col gap-3">${cat.list.map(card)}</div>`}
+      ${poll.active && !st.list.length && html`<p class="text-xs text-faint">${STILL_LOOKING}</p>`}
+      ${poll.done && !st.list.length && html`<p class="text-xs text-faint">${POLL_DONE}</p>`}
+    </div>`}
     ${st.status === 'ready' && (manual
-      ? html`<form noValidate class="flex flex-col gap-3 rounded-xl border border-line bg-panel p-4" onSubmit=${(e) => { e.preventDefault(); if (manualOk && !busy) add('manual', manualId, { name: m.name.trim(), command: m.command.trim(), args: m.args.split(/\s+/).filter(Boolean) }); }}>
+      ? html`<form noValidate class="flex flex-col gap-3 rounded-xl border border-line bg-panel p-4" onSubmit=${(e) => { e.preventDefault(); if (manualOk && !probing) useManual(); }}>
           <div class="grid sm:grid-cols-2 gap-3">
             <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Command</span>
               <input class=${inputCls + ' font-mono'} value=${m.command} onInput=${(e) => setM({ ...m, command: e.target.value })} placeholder="claude-agent-acp" />
@@ -208,7 +371,10 @@ function AcpStep({ onBack, onSaved }) {
           <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Name <span class="text-faint">· optional</span></span>
             <input class=${inputCls} value=${m.name} onInput=${(e) => setM({ ...m, name: e.target.value })} placeholder="My agent" />
           </label>
-          <div class="flex justify-end"><${Button} type="submit" kind="primary" busy=${busy === 'manual'} disabled=${!manualOk || !!busy}>Add agent</${Button}></div>
+          ${pm.auth && loginBits(pm, useManual, 'manual:login')}
+          ${pm.failed && failBits(pm)}
+          <div class="flex justify-end"><${Button} type="submit" kind="primary" busy=${!!pm.busy} disabled=${!manualOk || probing}
+            onClick=${(e) => { e.preventDefault(); if (manualOk && !probing) useManual(); }}>${pm.busy ? PROBE_BUSY : 'Add agent'}</${Button}></div>
         </form>`
       : html`<button type="button" onClick=${() => setManual(true)} class="self-start text-[13px] text-muted hover:text-fg underline">Enter a command by hand</button>`)}
     ${err && html`<${ErrorBlock} title="Could not add the agent" message=${err} />`}

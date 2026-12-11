@@ -100,6 +100,11 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
 		}
 	}
+	if meta.WorkerOf != "" {
+		if err := c.SetWorker(meta.WorkerOf, meta.WorkerGroup, enum.WorkerEnvelope(meta.WorkerEnvelope), meta.WorkerNotify); err != nil {
+			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+		}
+	}
 	if meta.FusionID != "" {
 		if err := c.SetFusion(meta.FusionID); err != nil {
 			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)

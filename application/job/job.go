@@ -207,6 +207,17 @@ type Deps struct {
 	// row into (provider calls record through their adapters). Nil records
 	// nothing.
 	Calls drepo.ModelCalls
+	// ToolAllowlist resolves the exact tool names one room's turns may
+	// use — the review room's read-and-manage surface, say. ok=false
+	// leaves the room on the unrestricted catalog; a bound list, even an
+	// empty one, is enforced at every tool choke point, and tools that
+	// exist only inside an allowlist stay unreachable for unlisted rooms.
+	// Nil resolves nothing: every room is unrestricted.
+	ToolAllowlist func(conv *aggregate.Conversation) ([]string, bool)
+	// TurnLimits resolves the resource budgets one room's turns run
+	// under — the review room's bounded pass, say. ok=false leaves the
+	// room on the shared conversation config. Nil resolves nothing.
+	TurnLimits func(conv *aggregate.Conversation) (dservice.TurnLimits, bool)
 }
 
 // Base is the shared machinery for room jobs: the bound conversation id,

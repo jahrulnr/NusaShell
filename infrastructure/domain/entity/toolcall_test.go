@@ -187,6 +187,33 @@ func TestToolCallSpillRefMarkerCarriesHintInsideBudget(t *testing.T) {
 	}
 }
 
+// The spill ref the turn boundary records rides the replay view: an
+// oversized stored result's middle-truncation marker names the complete
+// copy, while a result under budget replays intact even if a ref exists.
+func TestToolCallSpillRefRidesTheTruncationMarker(t *testing.T) {
+	tc := mustCall(t, "i", "n", "{}", enum.TooltypeOrigin)
+	tc.SetOutputBudget(200)
+	tc.SetOutput(strings.Repeat("x", 1000))
+	if got := tc.OutputWithMiddleTruncate(); !strings.Contains(got, "bytes omitted") || strings.Contains(got, "full output:") {
+		t.Fatalf("unspilled oversized output = %q", got)
+	}
+	tc.SetSpillRef(SpillRef("/conv/c1/tool-output/nusashell-exec-abc.log", 0))
+	got := tc.OutputWithMiddleTruncate()
+	for _, want := range []string{"bytes omitted", "full output: /conv/c1/tool-output/nusashell-exec-abc.log",
+		"read it with read_file or grep it with exec"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("marker missing %q: %q", want, got)
+		}
+	}
+	small := mustCall(t, "j", "n", "{}", enum.TooltypeOrigin)
+	small.SetOutputBudget(200)
+	small.SetOutput("short")
+	small.SetSpillRef(SpillRef("/conv/c1/tool-output/x.log", 0))
+	if small.OutputWithMiddleTruncate() != "short" {
+		t.Fatal("a result under budget must replay intact even with a spill ref")
+	}
+}
+
 func TestToolCallOutputViewsRespectUTF8AndExactBudget(t *testing.T) {
 	tc := mustCall(t, "i", "n", "{}", enum.TooltypeOrigin)
 	tc.SetOutputBudget(5)

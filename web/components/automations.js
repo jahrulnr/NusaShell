@@ -184,8 +184,8 @@ export function Automations({ arg }) {
               <div class="text-xs text-faint truncate mt-0.5">
                 ${a.schedule === 'webhook' && a.enabled && !a.expired ? 'Waits for events' : ''}
                 ${a.schedule !== 'webhook' && a.enabled && a.nextRunAt && !a.expired ? `Next ${showTime(a.nextRunAt, a.timezone)}` : ''}
-                ${last && html`${(a.enabled && (a.nextRunAt || a.schedule === 'webhook') && !a.expired) ? ' · ' : ''}Last run <span class=${RUN_STYLE[last.status]}>${last.status}</span> ${relTime(last.startedAt)}`}
-                ${a.notify && ' · reply goes to a chat'}
+                ${last && html`${(a.enabled && (a.nextRunAt || a.schedule === 'webhook') && !a.expired) ? ' · ' : ''}Last run <span class=${RUN_STYLE[last.status]}>${last.status}</span>${last.skipped ? ' (skipped)' : ''}${last.quiet ? ' (quiet)' : ''} ${relTime(last.startedAt)}`}
+                ${a.notify && ' · reply goes to a chat'}${a.next && ' · chains on success'}
               </div>
             </button>
             <div class="flex items-center gap-1.5 shrink-0">
@@ -202,7 +202,7 @@ export function Automations({ arg }) {
       })}
     </div>
     ${arg && list.status === 'ready' && !editing && html`<${ErrorBlock} class="mt-4" title="Automation not found" message=${`No automation with id “${arg}”.`} />`}
-    <${AutomationDialog} key=${(arg || '') + (editing ? ':1' : ':0')} auto=${editing} zone=${list.zone} onClose=${close} onSaved=${(savedId, connect) => { if (connect) setOpen('connect:' + savedId); load(true); }} />
+    <${AutomationDialog} key=${(arg || '') + (editing ? ':1' : ':0')} auto=${editing} automations=${list.items} zone=${list.zone} onClose=${close} onSaved=${(savedId, connect) => { if (connect) setOpen('connect:' + savedId); load(true); }} />
   </div>`;
 }
 
@@ -265,7 +265,9 @@ function History({ auto: a }) {
     ${runs.items.map((r) => html`<div key=${r.id} class="flex items-start gap-3 py-2 text-[13px] border-b border-line last:border-0">
       <span class=${cx('w-20 shrink-0 flex items-center gap-1.5', RUN_STYLE[r.status])}>${r.status === 'running' && html`<${Spinner} size=${11} />`}${r.status}</span>
       <div class="flex-1 min-w-0">
-        <div>${showTime(r.startedAt, a.timezone)}${r.event && html` <span class="text-faint font-mono text-xs">${r.event}</span>`}${r.endedAt ? html` <span class="text-faint">· ${Math.max(1, Math.round((new Date(r.endedAt) - new Date(r.startedAt)) / 1000))}s</span>` : ''}</div>
+        <div>${showTime(r.startedAt, a.timezone)}${r.event && html` <span class="text-faint font-mono text-xs">${r.event}</span>`}${r.endedAt ? html` <span class="text-faint">· ${Math.max(1, Math.round((new Date(r.endedAt) - new Date(r.startedAt)) / 1000))}s</span>` : ''}
+          ${r.skipped && html` <span class="text-warn text-xs">skipped</span>`}${r.quiet && html` <span class="text-faint text-xs">quiet</span>`}
+          ${(r.causeRunId || r.nextRunId) && html` <span class="text-faint text-xs" title=${r.causeRunId ? `chained from ${r.causeRunId}` : `chained into ${r.nextRunId}`}>chained</span>`}</div>
         ${r.note && html`<div class="text-xs text-muted mt-0.5 break-words">${r.note}</div>`}
       </div>
       ${r.conversationId && html`<a class="text-xs text-accent hover:underline shrink-0" href=${'#/c/' + encodeURIComponent(r.conversationId)}>Open thread</a>`}
@@ -275,7 +277,7 @@ function History({ auto: a }) {
 
 // ---- editor ----
 
-function AutomationDialog({ auto: a, zone: serverZone, onClose, onSaved }) {
+function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose, onSaved }) {
   const s = useStore();
   const open = !!a;
   const isNew = !!a?.isNew;
@@ -288,6 +290,7 @@ function AutomationDialog({ auto: a, zone: serverZone, onClose, onSaved }) {
     preset: parsed.preset, every: parsed.every || 15, minute: parsed.minute ?? 0, time: parsed.time || '09:00',
     day: parsed.day ?? 1, date: parsed.date || 1, cron: a?.cron || '0 9 * * *', events: (a?.events || []).join(', '),
     thread: a?.thread || 'new', projectId: a?.projectId || '', notify: chatKey(a?.notify),
+    next: a?.next || '', gate: a?.gate?.when || 'always', quiet: !!a?.quiet,
     expires: a?.expiresAt ? zoned(Date.parse(a.expiresAt), tz) : '', enabled: a ? a.enabled !== false : true,
   }));
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }));
@@ -324,6 +327,7 @@ function AutomationDialog({ auto: a, zone: serverZone, onClose, onSaved }) {
         name: f.name.trim(), prompt: f.prompt.trim(),
         agentId: agent ? f.runtime.agentId : '', providerId, modelId,
         schedule: f.schedule, timezone: f.zone.trim(), thread: f.thread, projectId: f.projectId, notify,
+        next: f.next || '', gate: { when: f.gate }, quiet: f.quiet,
         enabled: f.enabled, expiresAt: f.expires ? fromZoned(f.expires, f.zone.trim()) : null,
         runAt: f.schedule === 'once' ? fromZoned(f.runAt, f.zone.trim()) : null,
         cron: f.schedule === 'cron' ? cron : '',
@@ -352,6 +356,9 @@ function AutomationDialog({ auto: a, zone: serverZone, onClose, onSaved }) {
 
   const field = (label, body, hint) => html`<label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">${label}</span>${body}${hint && html`<span class="text-xs text-faint">${hint}</span>`}</label>`;
   const projectOptions = [{ value: '', text: 'No project' }, ...s.projects.items.map((p) => ({ value: p.id, text: p.name }))];
+  const nextOptions = [{ value: '', text: 'Stop here' },
+    ...automations.filter((x) => x.id !== a?.id).map((x) => ({ value: x.id, text: x.name })),
+    ...(f.next && !automations.some((x) => x.id === f.next) ? [{ value: f.next, text: f.next + ' (missing)' }] : [])];
 
   return html`<${Dialog} open=${open} onClose=${() => !busy && onClose()} title=${isNew ? 'New automation' : `Edit ${a?.name || ''}`}
     footer=${html`
@@ -411,6 +418,13 @@ function AutomationDialog({ auto: a, zone: serverZone, onClose, onSaved }) {
         ${field('Also send the reply to', html`<${Select} label="Result chat" value=${f.notify} onChange=${set('notify')} options=${chatOptions} />`,
           chats.status === 'ready' && !chats.items.length ? 'Chats appear here after they message NusaShell once.' : 'The final reply only; tool work stays on the web.')}
         ${field('Stop after', html`<${DateTimeField} clearable label="Expires at" value=${f.expires} onChange=${set('expires')} />`, 'Optional. No run starts after this.')}
+        ${field('Then run', html`<${Select} label="Next automation" value=${f.next} onChange=${set('next')} options=${nextOptions} />`,
+          'On success, this run’s final reply becomes the next automation’s input.')}
+        ${field('When the reply is unchanged', html`<${Select} label="Gate" value=${f.gate} onChange=${set('gate')} options=${[
+          { value: 'always', text: 'Notify and chain every run' }, { value: 'changed', text: 'Only when the reply changed' }]} />`,
+          'A gate never skips the run — only its chat message and chain.')}
+        ${field('Quiet', html`<${Toggle} checked=${f.quiet} onChange=${set('quiet')} label="Quiet" />`,
+          'A finished run sends no chat message; a failed one still notifies.')}
       </div>
       ${!isNew && html`<div class="flex items-center justify-between text-[13px] border-t border-line pt-4">
         <div><div>Enabled</div><div class="text-xs text-muted">A paused automation keeps its history.</div></div>

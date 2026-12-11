@@ -519,3 +519,93 @@ func TestProvider408DoesNotStopSidekickOnLeadTurnEnd(t *testing.T) {
 		t.Fatalf("provider 408 canceled sidekick %v", got)
 	}
 }
+
+// withWaitWindow shortens the fusion wait window for one test — it is a
+// var precisely so a test need not wait out the real 4m30s.
+func withWaitWindow(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := waitWindow
+	waitWindow = d
+	t.Cleanup(func() { waitWindow = prev })
+}
+
+// One wait call is bounded: when the window ends with the sidekick still
+// working the call releases "wait_window" — status stays "running", the
+// counts say how long it waited, and next sends the lead back to
+// sidekick_wait. The sidekick keeps working; nothing is stopped.
+func TestSidekickWaitReleasesOnWaitWindow(t *testing.T) {
+	withWaitWindow(t, 1200*time.Millisecond)
+	app, _, turns, _ := setupFusionRooms(t, &fakeSteers{})
+	wait := false
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one", Wait: &wait}); err != nil {
+		t.Fatal(err)
+	}
+	first := <-turns.runs
+	turns.setBusy(first.conv)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	out, err := app.SidekickWait(ctx, "c_self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("wait_window release: %v", out)
+	if out["released"] != "wait_window" || out["status"] != "running" {
+		t.Fatalf("out = %v", out)
+	}
+	waited, _ := out["waitedSeconds"].(int)
+	window, _ := out["windowSeconds"].(int)
+	if want := int(waitWindow.Seconds()); window != want || waited < window {
+		t.Fatalf("waitedSeconds = %d windowSeconds = %d, want window = %d and waited >= window", waited, window, want)
+	}
+	next, _ := out["next"].(string)
+	if !strings.Contains(next, "sidekick_wait") || !strings.Contains(next, "continues") {
+		t.Fatalf("next = %q", next)
+	}
+}
+
+// A release that lands inside the window still wins over it — new input
+// arrives while the shortened window is still open, and even when it lands
+// on the same poll tick the window would expire, the release is checked
+// first.
+func TestWaitWindowDoesNotPreemptEarlyRelease(t *testing.T) {
+	withWaitWindow(t, 1200*time.Millisecond)
+	app, _, turns, side := setupFusionRooms(t, &fakeSteers{})
+	wait := false
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one", Wait: &wait}); err != nil {
+		t.Fatal(err)
+	}
+	first := <-turns.runs
+	turns.setBusy(first.conv)
+	time.AfterFunc(900*time.Millisecond, func() { side.arrive("c_self") })
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	out, err := app.SidekickWait(ctx, "c_self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["released"] != "new_input" || out["status"] != "running" {
+		t.Fatalf("out = %v, want new_input not wait_window", out)
+	}
+}
+
+// The window bounds only the busy wait: a sidekick that finishes inside it
+// still answers its full report with no release code.
+func TestSidekickWaitFinishesInsideTheWindow(t *testing.T) {
+	withWaitWindow(t, 10*time.Second)
+	app, _, turns := setupFusion(t, &fakeSteers{})
+	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	if out["released"] != nil || out["status"] != "completed" {
+		t.Fatalf("first wait = %v", out)
+	}
+	out, err = app.SidekickWait(t.Context(), "c_self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["released"] != nil || out["status"] != "completed" || out["report"] == nil {
+		t.Fatalf("wait inside window = %v", out)
+	}
+}

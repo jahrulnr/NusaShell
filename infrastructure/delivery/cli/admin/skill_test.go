@@ -24,6 +24,9 @@ type skillFakeServer struct {
 	path   string
 	query  string
 	body   map[string]string
+	// budget is the raw budget object the skills stub answers; empty means
+	// the stub's default, a set budget.
+	budget string
 }
 
 func (f *skillFakeServer) serve(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +46,11 @@ func (f *skillFakeServer) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/skills":
-		writeJSON(200, `{"data":[{"name":"release-notes","description":"Use when writing release notes","source":"nusashell","path":"/x/SKILL.md","digest":"digest-1","level":"agent","tracked":true},{"name":"coding-workflow","source":"builtin","digest":"digest-2","level":""}],"diagnostics":[]}`)
+		budget := f.budget
+		if budget == "" {
+			budget = `{"limit":4096,"used":120,"remaining":3976}`
+		}
+		writeJSON(200, `{"data":[{"name":"release-notes","description":"Use when writing release notes","source":"nusashell","path":"/x/SKILL.md","digest":"digest-1","level":"agent","tracked":true},{"name":"coding-workflow","source":"builtin","digest":"digest-2","level":""}],"diagnostics":[],"budget":`+budget+`}`)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/skills/release-notes/level":
 		if f.body["digest"] == "stale" {
 			writeJSON(409, `{"detail":"the skill file changed since you read it"}`)
@@ -96,6 +103,21 @@ func TestSkillListShowLevelAndDelete(t *testing.T) {
 	code, out, _ = runSkill(t, srv, "delete", "release-notes", "--digest", "digest-1")
 	if code != 0 || out != "skill release-notes deleted\n" || f.method != http.MethodDelete || f.body["digest"] != "digest-1" {
 		t.Fatalf("delete = %d out %q request %s %v", code, out, f.method, f.body)
+	}
+}
+
+func TestSkillListPrintsTheCatalogBudget(t *testing.T) {
+	srv, f := newSkillFakeServer(t)
+	defer srv.Close()
+
+	code, out, errOut := runSkill(t, srv, "list")
+	if code != 0 || !strings.Contains(out, "catalog: 120 of 4096 bytes used, 3976 left\n") || errOut != "" {
+		t.Fatalf("list = %d out %q err %q, want the catalog budget line", code, out, errOut)
+	}
+	f.budget = `{"limit":0,"used":0,"remaining":0}`
+	code, out, errOut = runSkill(t, srv, "list")
+	if code != 0 || !strings.Contains(out, "catalog budget: none set (skills.catalog_max_bytes), so the loop cannot learn a skill\n") || errOut != "" {
+		t.Fatalf("list = %d out %q err %q, want the none-set sentence", code, out, errOut)
 	}
 }
 

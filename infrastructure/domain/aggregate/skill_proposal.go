@@ -45,12 +45,16 @@ type SkillProposal struct {
 	currentDigest  string
 	acceptedDigest string
 	// previousFile is the exact SKILL.md a patch replaced, kept so a revert can
-	// put it back; empty for a create. revertedAt is when the owner reverted
-	// the applied change; zero while it stands.
-	previousFile string
-	revertedAt   time.Time
-	createdAt    time.Time
-	decidedAt    time.Time
+	// put it back; empty for a create. previousFiles is the supporting-file
+	// pre-image the same patch replaced, empty when the skill had none.
+	// revertedAt is when the owner reverted the applied change; zero while it
+	// stands. files is the manifest's supporting files the change writes.
+	previousFile  string
+	previousFiles map[string]string
+	files         []valueobject.SkillFile
+	revertedAt    time.Time
+	createdAt     time.Time
+	decidedAt     time.Time
 	// evidenceAt is when the cited evidence happened, for the owner to read beside
 	// it; zero when the turn carried no time.
 	evidenceAt time.Time
@@ -76,6 +80,13 @@ type SkillProposalInput struct {
 	TargetName        string
 	TargetDigest      string
 	TargetLevel       enum.SkillLevel
+	// Files is the manifest's supporting files the change writes, empty for a
+	// SKILL.md-only skill.
+	Files []valueobject.SkillFile
+	// Genre is the body contract the draft declares — procedure when unset.
+	// It is admission metadata: the proposal keeps the body, and the genre
+	// is read back from it, never stored beside it.
+	Genre enum.SkillGenre
 }
 
 // NewSkillProposal refuses a draft that breaks a skill rule, with every broken
@@ -107,7 +118,7 @@ func NewSkillProposal(id string, in SkillProposalInput, now time.Time) (*SkillPr
 		}
 		return nil, errors.New(strings.Join(msgs, "; "))
 	}
-	return &SkillProposal{id: vo.String(), op: op, kind: kind, name: in.Name, description: in.Description, body: in.Body, evidence: in.Evidence, evidenceKind: evidenceKind, evidenceAt: in.EvidenceAt, tool: in.Tool, reason: in.Reason, targetName: in.TargetName, targetDigest: in.TargetDigest, targetLevel: in.TargetLevel, status: enum.SkillProposalPending, createdAt: now}, nil
+	return &SkillProposal{id: vo.String(), op: op, kind: kind, name: in.Name, description: in.Description, body: in.Body, evidence: in.Evidence, evidenceKind: evidenceKind, evidenceAt: in.EvidenceAt, tool: in.Tool, reason: in.Reason, targetName: in.TargetName, targetDigest: in.TargetDigest, targetLevel: in.TargetLevel, files: in.Files, status: enum.SkillProposalPending, createdAt: now}, nil
 }
 
 // SetStored restores a proposal from storage. Each status carries only its own
@@ -121,9 +132,9 @@ func (p *SkillProposal) SetStored(status enum.SkillProposalStatus, acceptedPath 
 		return errors.New("a stored proposal carries when it was created")
 	}
 	switch status {
-	case enum.SkillProposalPending:
+	case enum.SkillProposalPending, enum.SkillProposalApplying:
 		if acceptedPath != "" || acceptedLevel != "" || dismissReason != "" || !decidedAt.IsZero() {
-			return errors.New("a pending proposal has no decision to restore")
+			return errors.New("an undecided proposal has no decision to restore")
 		}
 	case enum.SkillProposalAccepted, enum.SkillProposalReverted:
 		if acceptedPath == "" || decidedAt.IsZero() || (status == enum.SkillProposalAccepted && dismissReason != "") {
@@ -143,7 +154,7 @@ func (p *SkillProposal) SetStored(status enum.SkillProposalStatus, acceptedPath 
 			return errors.New("a dismissed proposal says why and when it was decided")
 		}
 	default:
-		return fmt.Errorf("skill proposal status %q is not one of pending, accepted, dismissed, reverted", status)
+		return fmt.Errorf("skill proposal status %q is not one of pending, applying, accepted, dismissed, reverted", status)
 	}
 	p.status, p.acceptedPath, p.acceptedLevel, p.dismissReason = status, acceptedPath, acceptedLevel, dismissReason
 	p.createdAt, p.decidedAt, p.decidedOpen = createdAt, decidedAt, decidedOpen
@@ -211,6 +222,36 @@ func (p *SkillProposal) SetPreviousFile(file string) error {
 	return nil
 }
 
+// SetPreviousFiles records the supporting files a patch is about to replace,
+// keyed by their skill-relative path, so a revert can put them back and drop
+// the files the change introduced. An empty map is a real pre-image — the
+// skill had no supporting files — so it is accepted where SetPreviousFile
+// demands bytes. It is set before the change is applied, like SetPreviousFile.
+func (p *SkillProposal) SetPreviousFiles(files map[string]string) error {
+	if p.status != enum.SkillProposalPending {
+		return ErrSkillProposalDecided
+	}
+	if p.op != enum.SkillProposalPatch {
+		return errors.New("a create replaces no files")
+	}
+	if files == nil {
+		return errors.New("a patch records its supporting-file pre-image, empty when there was none")
+	}
+	p.previousFiles = files
+	return nil
+}
+
+// SetStoredManifest restores the manifest a stored proposal carries: the
+// supporting files the change writes and the pre-image a patch keeps. A
+// pre-image belongs to a patch alone, as previousFile does.
+func (p *SkillProposal) SetStoredManifest(files []valueobject.SkillFile, previousFiles map[string]string) error {
+	if len(previousFiles) > 0 && p.op != enum.SkillProposalPatch {
+		return errors.New("only a patch replaces supporting files")
+	}
+	p.files, p.previousFiles = files, previousFiles
+	return nil
+}
+
 // Revert records that the owner reverted an applied change. The reason is the
 // owner's and may be empty; it is kept where a dismissal keeps its reason and
 // holds the name the same way, so the loop does not apply the change again
@@ -236,12 +277,42 @@ func (p *SkillProposal) SetStoredFileState(originalDigest, currentFile, currentD
 	p.originalDigest, p.currentFile, p.currentDigest, p.acceptedDigest = originalDigest, currentFile, currentDigest, acceptedDigest
 }
 
+// BeginApply marks a pending proposal as applying: its pre-image is recorded
+// and its filesystem write is about to start or was interrupted. A patch must
+// already carry the pre-image it will restore — the write-ahead record is the
+// whole point of the status, so marking without it is refused. The decision
+// itself still lands through Accept.
+func (p *SkillProposal) BeginApply() error {
+	if p.status != enum.SkillProposalPending {
+		return ErrSkillProposalDecided
+	}
+	if p.op == enum.SkillProposalPatch && p.previousFile == "" {
+		return errors.New("a patch records the file it replaces before it applies")
+	}
+	p.status = enum.SkillProposalApplying
+	return nil
+}
+
+// ReleaseApply returns an applying proposal to pending after its write was
+// rolled back or never landed: the apply is open again and a later attempt
+// re-reads the pre-image fresh, so the recorded one is cleared.
+func (p *SkillProposal) ReleaseApply() error {
+	if p.status != enum.SkillProposalApplying {
+		return ErrSkillProposalDecided
+	}
+	p.status = enum.SkillProposalPending
+	p.previousFile, p.previousFiles = "", nil
+	return nil
+}
+
 // Accept records that the owner took the proposal, at the path it was written
 // to and the level the owner chose. A patch keeps the skill's level, so it is
 // accepted only at agent level; accepting it as the owner's would record a
-// decision the write path cannot carry out.
+// decision the write path cannot carry out. An applying proposal accepts too:
+// its write already ran under the recorded pre-image, so the decision is the
+// commit that finishes it.
 func (p *SkillProposal) Accept(path string, level enum.SkillLevel, now time.Time) error {
-	if p.status != enum.SkillProposalPending {
+	if p.status != enum.SkillProposalPending && p.status != enum.SkillProposalApplying {
 		return ErrSkillProposalDecided
 	}
 	path = strings.TrimSpace(path)
@@ -378,4 +449,8 @@ func (p *SkillProposal) CurrentFile() string    { return p.currentFile }
 func (p *SkillProposal) CurrentDigest() string  { return p.currentDigest }
 func (p *SkillProposal) AcceptedDigest() string { return p.acceptedDigest }
 func (p *SkillProposal) PreviousFile() string   { return p.previousFile }
-func (p *SkillProposal) RevertedAt() time.Time  { return p.revertedAt }
+func (p *SkillProposal) PreviousFiles() map[string]string {
+	return p.previousFiles
+}
+func (p *SkillProposal) Files() []valueobject.SkillFile { return p.files }
+func (p *SkillProposal) RevertedAt() time.Time          { return p.revertedAt }

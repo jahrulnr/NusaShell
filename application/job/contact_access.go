@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -83,6 +84,24 @@ func (d Deps) chatRoomDir(conv *aggregate.Conversation) string {
 // is unsandboxed, media generation accepts host paths, and the remaining
 // names can act with ambient owner privileges.
 func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) bool {
+	// The room's tool allowlist is the outer gate and applies to every
+	// turn, scoped or not: a bound list admits only its names, and a tool
+	// that exists only inside an allowlist refuses every unlisted turn.
+	// The contact rules below still apply on top of it.
+	names, listed := dservice.ToolAllowlistFrom(ctx)
+	if listed {
+		if !slices.Contains(names, schema.Name()) {
+			return false
+		}
+	} else if dservice.AllowlistOnlyTool(schema.Name()) {
+		return false
+	}
+	// A worker room's read envelope sits above every other rule: only a
+	// schema that declares itself incapable of mutation survives, so no
+	// contact grant, allowlist, or MCP origin can widen it back.
+	if dservice.ReadEnvelopeFrom(ctx) && !schema.ReadOnly() {
+		return false
+	}
 	rules, scoped := dservice.ContactAccessFrom(ctx)
 	if !scoped || rules.Unrestricted() {
 		return true

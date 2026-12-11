@@ -28,6 +28,9 @@ type ToolEmitter func(chunk string)
 type ToolResult struct {
 	Text        string
 	Attachments []valueobject.Attachment
+	// Spilled reports that the tool already spilled its complete output
+	// itself; the turn boundary must not spill it again.
+	Spilled bool
 }
 
 // Tool is one callable capability: its constructor builds and validates

@@ -758,6 +758,60 @@ paths:
         "500": { $ref: "#/components/responses/Internal" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
+  /api/model-presets:
+    get:
+      operationId: listModelPresets
+      tags: [providers]
+      summary: List the Utility role's connection presets
+      description: |
+        The connections the Utility role offers for a free or local model.
+        Static app knowledge, not owner state — nothing here reads or
+        writes a record. A preset names a provider connection (an endpoint
+        and a wire style), never a model id: which models a provider serves
+        is that provider's catalog's answer. `custom` entries carry no
+        endpoint and open the empty provider form; `local` marks a provider
+        on this machine; `needsKey` says the owner must supply a credential.
+      responses:
+        "200":
+          description: Every preset, in the order the Utility card shows them.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/ModelPreset" }
+              example:
+                data:
+                  - id: "gemini-studio"
+                    title: "Google AI Studio"
+                    why: "A free API key from Google AI Studio. The free tier is rate-limited, not unlimited."
+                    endpoint: "https://generativelanguage.googleapis.com/v1beta"
+                    style: "generatecontent"
+                    needsKey: true
+                    local: false
+                    custom: false
+                  - id: "ollama"
+                    title: "Ollama (this machine)"
+                    why: "Runs on this computer, so nothing leaves it. Start Ollama, then import its models."
+                    endpoint: "http://localhost:11434/v1"
+                    style: "completion"
+                    needsKey: false
+                    local: true
+                    custom: false
+                  - id: "openai-compatible"
+                    title: "Any OpenAI-compatible host"
+                    why: "Any host that speaks /chat/completions. You supply its base URL on the next screen."
+                    endpoint: ""
+                    style: "completion"
+                    needsKey: false
+                    local: false
+                    custom: true
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
   /api/providers:
     get:
       operationId: listProviders
@@ -1616,7 +1670,7 @@ paths:
         `counts` is the whole board's summary, independent of the filter.
       parameters:
         - { name: q, in: query, schema: { type: string }, description: Full-text search over title and body. }
-        - { name: status, in: query, schema: { type: string }, description: "Comma-separated statuses: backlog, todo, in_progress, review, done. Unknown value is a 400." }
+        - { name: status, in: query, schema: { type: string }, description: "Comma-separated statuses: backlog, todo, in_progress, review, done, canceled. Unknown value is a 400." }
         - { name: kind, in: query, schema: { type: string }, description: "Comma-separated kinds: feature, bug, task. Unknown value is a 400." }
         - { name: priority, in: query, schema: { type: string }, description: "Comma-separated priorities: low, medium, high, urgent. Unknown value is a 400." }
         - { name: label, in: query, schema: { type: string }, description: Keep tickets carrying this label. }
@@ -1711,13 +1765,17 @@ paths:
       tags: [board]
       summary: Patch a ticket's fields
       description: >-
-        Every field is optional; only present fields change. `assignee` accepts
-        `owner`, `none`, a thread id, `@label`, or `new` — `new` spawns a project
-        room on the caller's runtime (the owner's models.threads role for the
-        owner) and assigns the ticket to its label; the answer's `assignee` is
-        the room's final label, or `newAgentError` reports a spawn that failed
-        after the ticket changed. Field changes record activity with display
-        labels.
+        Every field is optional; only present fields change. An empty value is
+        refused with `400` — it never clears a field, and the refusal is atomic:
+        no field of the patch changes. `clear` names the fields to erase
+        outright (`body`, `labels`); a field named there must not also carry a
+        value, and a patch that changes nothing answers `400` `board_noop`.
+        `assignee` accepts `owner`, `none`, a thread id, `@label`, or `new` —
+        `new` spawns a project room on the caller's runtime (the owner's
+        models.threads role for the owner) and assigns the ticket to its label;
+        the answer's `assignee` is the room's final label, or `newAgentError`
+        reports a spawn that failed after the ticket changed. Field changes
+        record activity with display labels.
       requestBody:
         required: true
         content:
@@ -2050,6 +2108,75 @@ paths:
                   data: { type: array, items: { $ref: "#/components/schemas/Agent" } }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "500": { $ref: "#/components/responses/Internal" }
+
+  /api/agents/catalog:
+    get:
+      operationId: listAgentCatalog
+      tags: [agents]
+      summary: List the curated harness catalog
+      description: |
+        The harnesses the first-run wizard may offer. App knowledge, not
+        owner state — nothing here reads a record, starts an agent, or
+        installs anything. An entry joins only after its install, sign-in,
+        and ACP invocation are verified against the vendor's own
+        documentation; `verifiedAt` is the date of that check. An empty
+        install string means the vendor publishes no line for that platform,
+        and the wizard shows `docsUrl` instead.
+      responses:
+        "200":
+          description: The catalog entries, in wizard order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [hostPlatform, data]
+                properties:
+                  hostPlatform:
+                    type: string
+                    enum: [darwin, linux, windows]
+                    description: The platform of the machine running the server — the install target. Any other Go OS reports `linux` (the vendor lines are POSIX shell). The wizard renders this platform's install step, not the browser's.
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/AgentHarness" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/agents/probe:
+    post:
+      operationId: probeAgent
+      tags: [agents]
+      summary: Prove an agent definition before registering it
+      description: |
+        Runs one initialize-and-list attempt against a candidate that is not
+        stored — the wizard's proof before `PUT /api/agents/{agentId}`. The
+        agent process starts, answers initialize, opens one session for its
+        model list, and closes; nothing is saved and no process is left
+        behind. `ok` is true only when the harness initialized, needs no
+        sign-in, and reported at least one model. `authNeeded` with
+        `authMethods` is the "installed but not signed in" answer; a launch
+        or session failure and an empty model list all arrive as `error` on
+        a `200` — the verdict is the payload, not the status. The probe is
+        bounded by the server — 90 s, the same budget the ACP client gives
+        one initialize — so the request never outlives it: on expiry the
+        answer is still `200` with `timedOut: true`, the process it started
+        is stopped, and nothing is saved. An empty `command` is `400`; a
+        runtime that is not running is `503`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentProbeInput" }
+            example: { command: "cursor-agent", args: ["--acp"], env: { API_KEY: "…" } }
+      responses:
+        "200":
+          description: The probe verdict.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentProbe" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
 
   /api/agents/{agentId}:
     parameters:
@@ -2545,7 +2672,7 @@ paths:
       operationId: listChannels
       tags: [channels]
       summary: Chat channel status
-      description: WhatsApp and Telegram, with their state, account, and whether a pairing QR is waiting. Senders turned away are `GET /api/contact-requests`.
+      description: WhatsApp and Telegram, with their state, account, and the live pairing attempt (`hasQr`, `pairPhone`, `pairing`). Senders turned away are `GET /api/contact-requests`.
       responses:
         "200":
           description: One entry per channel.
@@ -2652,6 +2779,61 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ChannelStatus" }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/channels/{channel}/pair-phone:
+    parameters:
+      - { $ref: "#/components/parameters/Channel" }
+    post:
+      operationId: pairChannelPhone
+      tags: [channels]
+      summary: Pair by phone number
+      description: |
+        WhatsApp's phone-number pairing, the alternative to the QR. The
+        body is `{"phone": "+62…"}` — international digits; a leading `+`,
+        spaces, and `-()` separators are normalized, anything else, a
+        leading `0`, or a length outside 7–15 digits is `400`. The call
+        brings up the pairing socket when needed and answers the channel
+        status once `pairing {method:"phone", code}` is live — it can take
+        a few seconds. One attempt at a time: the same number again answers
+        the live state, a different one is `409`; an already-paired device
+        is `409`, a channel without the capability `404`. The attempt is
+        transient and server-owned — the status poll carries it across
+        reloads, it clears on success, cancel, disconnect, logout, or
+        timeout, and the number and code are never logged.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              properties:
+                phone: { type: string, example: "+62 812-3456-7890" }
+      responses:
+        "200":
+          description: The channel's status, pairing projection included.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChannelStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
+    delete:
+      operationId: cancelChannelPhonePair
+      tags: [channels]
+      summary: Cancel phone-number pairing
+      description: Abandons the active attempt (`404` when none is) and answers the channel status — `pairing` falls back to `{method:"qr"}` while the socket still offers it.
+      responses:
+        "200":
+          description: The channel's status after the call.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChannelStatus" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
 
@@ -6805,7 +6987,7 @@ components:
             is this sentence. It does not say who edited the file.
     SkillPage:
       type: object
-      required: [data, diagnostics]
+      required: [data, diagnostics, budget, review]
       properties:
         data:
           type: array
@@ -6814,6 +6996,60 @@ components:
           type: array
           items: { type: string }
           description: The catalog's own diagnostics, then one line for each ownership row whose file no longer reads as a skill.
+        budget:
+          type: object
+          required: [limit, used, remaining]
+          properties:
+            limit:
+              type: integer
+              description: The owner's skills.catalog_max_bytes. 0 means none is set.
+            used:
+              type: integer
+              description: The sum of len(name)+len(description) over every row shown.
+            remaining:
+              type: integer
+              description: What is left of the budget; never negative.
+        review:
+          type: array
+          items: { $ref: "#/components/schemas/SkillReviewPass" }
+          description: |
+            One row per review scope (a project whose finished turns feed the
+            review cadence). A scope that never ran still lists — its empty
+            `lastResult` means the loop exists but has not fired. Empty when
+            the review state port is not wired.
+    SkillReviewPass:
+      type: object
+      required: [scope, label, roomId, lastResult, iterations, inFlight]
+      properties:
+        scope:
+          type: string
+          description: The cadence scope key — the project id the pass counts turns for.
+        label:
+          type: string
+          description: The scope's display name, shown on the page.
+        roomId:
+          type: string
+          description: The review room's conversation id; empty until the first pass creates it.
+        lastPassAt:
+          type: [string, "null"]
+          format: date-time
+          description: When the last pass finished. Null when none has run.
+        lastResult:
+          type: string
+          enum: ["", applied, none, rejected, unavailable]
+          description: How the last pass ended; empty before the first pass.
+        lastReason:
+          type: string
+          description: Why a rejected or unavailable pass was refused; omitted otherwise.
+        lastChangeId:
+          type: string
+          description: The skill change the pass applied; links to /api/skill-changes. Omitted when none.
+        iterations:
+          type: integer
+          description: Tool iterations counted in the scope since the last pass — the cadence numerator.
+        inFlight:
+          type: boolean
+          description: A pass is running for this scope right now.
     SkillMoveBody:
       type: object
       required: [level, digest]
@@ -7879,6 +8115,12 @@ components:
         sidekickId:
           type: string
           description: On a lead room, its sidekick room once the first handoff opened it.
+        workerOf:
+          type: string
+          description: Present on an ephemeral worker room — the parent thread that spawned it. The room list badges it `worker` and links to the parent; its settlement returns there exactly once when its turn ends.
+        workerGroup:
+          type: string
+          description: The label the spawning call gave the worker set this room belongs to; absent when unlabeled.
         workspace:
           type: string
           description: Directory the room's tools work in according to its selected environment; empty defers to that driver's default workspace.
@@ -8193,6 +8435,21 @@ components:
           type: array
           items: { $ref: "#/components/schemas/Provider" }
         page: { $ref: "#/components/schemas/Page" }
+      additionalProperties: false
+
+    ModelPreset:
+      type: object
+      required: [id, title, why, endpoint, style, needsKey, local, custom]
+      description: One connection the Utility role can offer — never a model id.
+      properties:
+        id: { type: string, description: "Slug the provider dialog pre-fills from (?preset=<id>)." }
+        title: { type: string }
+        why: { type: string, description: "What the preset is and what it costs the owner." }
+        endpoint: { type: string, description: "Base URL; empty on a custom preset, which opens the empty form." }
+        style: { type: string, enum: [completion, responses, messages, generatecontent] }
+        needsKey: { type: boolean, description: "The owner must supply a credential." }
+        local: { type: boolean, description: "Runs on this machine — nothing leaves it." }
+        custom: { type: boolean, description: "Names no endpoint; opens the empty provider form." }
       additionalProperties: false
 
     Message:
@@ -8969,6 +9226,14 @@ components:
               type: integer
               minimum: 1
               description: Recent messages that survive compaction alongside the checkpoint.
+            workers_max_concurrent:
+              type: integer
+              minimum: 0
+              description: How many of one room's ephemeral workers may be live at once (default 3).
+            workers_max_per_turn:
+              type: integer
+              minimum: 0
+              description: How many workers one of a room's turns may spawn (default 4).
           additionalProperties: false
         service:
           type: object
@@ -9207,7 +9472,7 @@ components:
         title: { type: string }
         body: { type: string }
         kind: { type: string, enum: [feature, bug, task] }
-        status: { type: string, enum: [backlog, todo, in_progress, review, done] }
+        status: { type: string, enum: [backlog, todo, in_progress, review, done, canceled] }
         priority: { type: string, enum: [low, medium, high, urgent] }
         labels: { type: array, items: { type: string } }
         files: { type: array, items: { $ref: "#/components/schemas/BoardFile" }, description: The description's attachments, in attach order. }
@@ -9275,7 +9540,7 @@ components:
         body: { type: string }
         kind: { type: string, enum: [feature, bug, task] }
         priority: { type: string, enum: [low, medium, high, urgent] }
-        status: { type: string, enum: [backlog, todo, in_progress, review, done] }
+        status: { type: string, enum: [backlog, todo, in_progress, review, done, canceled] }
         labels: { type: array, items: { type: string } }
         assignee: { type: string, description: '`owner`, `none`, a thread id, `@label`, or `new` — `new` spawns a project room and assigns the ticket to its label.' }
       additionalProperties: false
@@ -9285,12 +9550,16 @@ components:
         title: { type: string }
         body: { type: string }
         kind: { type: string, enum: [feature, bug, task] }
-        status: { type: string, enum: [backlog, todo, in_progress, review, done] }
+        status: { type: string, enum: [backlog, todo, in_progress, review, done, canceled] }
         priority: { type: string, enum: [low, medium, high, urgent] }
         labels: { type: array, items: { type: string } }
         assignee: { type: string, description: '`owner`, `none`, a thread id, `@label`, or `new` — `new` spawns a project room and assigns the ticket to its label.' }
         blocked: { type: boolean }
         blockedReason: { type: string }
+        clear:
+          type: array
+          items: { type: string, enum: [body, labels] }
+          description: 'Fields to erase outright — an empty value is refused, not a clear. Omit a field to leave it unchanged.'
       additionalProperties: false
 
     PlanUsageWindow:
@@ -9476,6 +9745,91 @@ components:
         authNeeded: { type: boolean }
         canLogout: { type: boolean }
 
+    AgentHarness:
+      type: object
+      required: [id, label, binaries, install, login, acpArgs, freeLabel, quotaNote, termsNote, docsUrl, verifiedAt]
+      description: |
+        One harness the first-run wizard may offer: how to install it, how
+        to sign in, how to launch it as an ACP server (`binaries` is the
+        argv[0] names the wizard looks for on PATH, `acpArgs` the argv after
+        the binary exactly as the vendor documents it), and what the owner
+        should know before choosing it.
+      properties:
+        id: { type: string, description: "The knownCLIs id this entry launches, when one exists." }
+        label: { type: string }
+        binaries: { type: array, items: { type: string } }
+        install: { $ref: "#/components/schemas/AgentHarnessInstall" }
+        login: { type: string, description: The command the owner runs to sign in. }
+        acpArgs: { type: array, items: { type: string } }
+        freeLabel: { type: string, description: "\"Free tier\", \"Open source\", \"Requires a paid plan\", …" }
+        quotaNote: { type: string, description: What usage the plan covers, or that quotas are not published. }
+        termsNote: { type: string, description: Data/terms caveats, factual, no ranking. }
+        docsUrl: { type: string, format: uri }
+        verifiedAt: { type: string, format: date, description: YYYY-MM-DD of the documentation check. }
+
+    AgentHarnessInstall:
+      type: object
+      required: [darwin, linux, windows]
+      description: |
+        The vendor's install step per platform; an empty `text` means the
+        vendor does not publish one for that platform (the wizard then shows
+        docsUrl). `kind` says what `text` is: `command` is a shell line the
+        owner copies into a terminal, `download` is an absolute https URL of
+        a page they open — never a command.
+      properties:
+        darwin: { $ref: "#/components/schemas/AgentHarnessInstallStep" }
+        linux: { $ref: "#/components/schemas/AgentHarnessInstallStep" }
+        windows: { $ref: "#/components/schemas/AgentHarnessInstallStep" }
+
+    AgentHarnessInstallStep:
+      type: object
+      required: [kind, text]
+      description: One platform's way to get the binary.
+      properties:
+        kind:
+          type: string
+          enum: [command, download]
+          description: "`command` — text is a shell line to copy; `download` — text is an absolute https URL to open."
+        text: { type: string }
+
+    AgentProbeInput:
+      type: object
+      required: [command]
+      description: |
+        The candidate definition the wizard wants proven — the same fields
+        `PUT /api/agents/{agentId}` stores. `env` values are launch literals
+        or stored refs, exactly as an upsert would keep them.
+      properties:
+        command: { type: string, minLength: 1 }
+        args: { type: array, items: { type: string } }
+        env: { type: object, additionalProperties: { type: string } }
+
+    AgentProbe:
+      type: object
+      required: [ok, authNeeded, authMethods, models]
+      description: |
+        What one unauthenticated initialize attempt established about a
+        candidate definition. `ok` means the harness initialized, needs no
+        sign-in, and reported at least one model — the only answer that
+        should lead to registration. `authNeeded` with `authMethods` is the
+        "installed but not signed in" state; `error` carries the safe cause
+        when the launch or the session failed, or names the empty model
+        list.
+      properties:
+        ok: { type: boolean }
+        authNeeded: { type: boolean }
+        authMethods:
+          type: array
+          items: { $ref: "#/components/schemas/AgentAuthMethod" }
+        models:
+          type: array
+          items: { type: string }
+          description: Model ids the harness reported; empty when unusable.
+        error: { type: string, description: Why the candidate is not usable; absent when ok. }
+        timedOut:
+          type: boolean
+          description: The server's own deadline expired before a verdict — the harness started but did not answer in time; `error` names the bound. Absent otherwise.
+
     AutomationChat:
       type: object
       required: [channel, chatId]
@@ -9507,6 +9861,13 @@ components:
         conversationId: { type: string, description: "The kept thread of a `same` automation." }
         projectId: { type: string }
         notify: { $ref: "#/components/schemas/AutomationChat" }
+        next: { type: string, description: "The automation a successful run chains its final reply into; absent ends the chain." }
+        gate:
+          type: object
+          description: "Post-run suppression rule; absent means `always`. `changed` suppresses only the chat notification and the chain when the reply matches the previous completed run."
+          properties:
+            when: { type: string, enum: [always, changed] }
+        quiet: { type: boolean, description: "A completed run sends no chat message; a failed one still notifies." }
         expiresAt: { type: string, format: date-time }
         enabled: { type: boolean }
         expired: { type: boolean }
@@ -9535,6 +9896,12 @@ components:
         thread: { type: string, enum: [new, same], default: new }
         projectId: { type: string }
         notify: { $ref: "#/components/schemas/AutomationChat" }
+        next: { type: string, description: "Chain a successful run's final reply into this automation; a cycle or a chain deeper than five is rejected." }
+        gate:
+          type: object
+          properties:
+            when: { type: string, enum: [always, changed], default: always }
+        quiet: { type: boolean, default: false, description: "No chat message on success; failures still notify." }
         expiresAt: { type: string, format: date-time }
         enabled: { type: boolean, default: true }
       additionalProperties: false
@@ -9557,6 +9924,10 @@ components:
         event: { type: string, example: "pull_request.opened", description: The webhook event that fired the run; absent on scheduled and manual runs. }
         status: { type: string, enum: [running, completed, failed, cancelled, interrupted], description: "`interrupted` marks a run the server stopped in the middle of." }
         note: { type: string }
+        quiet: { type: boolean, description: "The automation was quiet when this run ended." }
+        skipped: { type: boolean, description: "A completed run whose effect the `changed` gate suppressed." }
+        causeRunId: { type: string, description: "The run whose output started this chained run." }
+        nextRunId: { type: string, description: "The run this run's output started." }
 
     HookResult:
       type: object
@@ -9578,8 +9949,18 @@ components:
         detail: { type: string }
         account: { type: string }
         hasQr: { type: boolean, description: "A pairing QR is waiting at `GET /api/channels/{channel}/qr`." }
+        pairPhone: { type: boolean, description: "The channel offers phone-number pairing (`POST /api/channels/{channel}/pair-phone`)." }
+        pairing:
+          $ref: "#/components/schemas/ChannelPairing"
         ingestOnly: { type: boolean, description: "WhatsApp keeps every message for search and answers none." }
         updatedAt: { type: string, format: date-time }
+    ChannelPairing:
+      type: object
+      required: [method]
+      description: The live pairing attempt, when one is — transient, server-owned, never persisted.
+      properties:
+        method: { type: string, enum: [qr, phone] }
+        code: { type: string, description: "The 8-character linking code (`XXXX-XXXX`) while method is `phone`; absent while the request is still in flight." }
     ChatMessage:
       type: object
       required: [chat, id, sender, at, fromMe, group, text]

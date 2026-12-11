@@ -456,7 +456,12 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete, chats }) {
       ${watching(x) ? html`<span class="orb live" title="Working"></span>` : failed ? html`<span class="size-2 shrink-0 rounded-full bg-bad" title="Last turn failed"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : compact ? null : html`<span class="size-2 shrink-0"></span>`}
       <span aria-hidden="true" class="flex size-5 shrink-0 items-center justify-center rounded-md bg-raised text-[12px] leading-none text-muted">${roomAvatar(x)}</span>
       <span class="min-w-0 flex-1 flex flex-col">
-        <span class="truncate">${x.title || 'Untitled thread'}</span>
+        <span class="truncate flex items-center gap-1.5">
+          ${x.title || 'Untitled thread'}
+          ${x.workerOf && html`<span role="link" title=${'Worker — opens its parent thread'}
+            onClick=${(e) => { e.preventDefault(); e.stopPropagation(); location.hash = '#/c/' + encodeURIComponent(x.workerOf); }}
+            class="shrink-0 cursor-pointer rounded bg-raised px-1 text-[10px] leading-4 text-faint hover:text-fg">worker</span>`}
+        </span>
         ${status
           ? html`<span class=${cx('truncate text-[11px]', failed ? 'text-bad' : 'text-faint')}>${status}</span>`
           : chatLine ? html`<span class="truncate text-[11px] text-faint">${chatLine}</span>` : null}

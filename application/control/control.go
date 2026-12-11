@@ -47,6 +47,18 @@ type Rooms interface {
 	// sender's relative attachment resolves there when the call carries no
 	// turn workspace of its own. "" means the room has none.
 	Workspace(ctx context.Context, convID string) (string, error)
+	// Workers lists the ephemeral worker rooms a parent spawned, in spawn
+	// order — the indexed lookup the spawn caps count against.
+	Workers(ctx context.Context, parentID string) ([]drepo.ConversationInfo, error)
+	// Continuing reports whether the room has an automatic continuation
+	// outstanding — claimed or waiting on a gate — so a cut worker turn
+	// knows its resume still owns the next move.
+	Continuing(convID string) bool
+	// ContinuationOwed reports whether the room's stored interruption
+	// still owes an automatic continuation, with the room's permission
+	// resolved — the durable half of Continuing, unaffected by claim and
+	// cleanup bookkeeping.
+	ContinuationOwed(info drepo.ConversationInfo) bool
 }
 
 // Turns runs and cancels turns; the hub, so the web sees them live.
@@ -79,6 +91,10 @@ type Steers interface {
 // still runs one turn at a time.
 type Queue interface {
 	Enqueue(ctx context.Context, convID, providerID, modelID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions) (int, error)
+	// QueueInput accepts one durable input under a caller-minted id — the
+	// dedupe a worker settlement relies on to arrive exactly once. It
+	// answers the queue position and whether the acceptance is new.
+	QueueInput(ctx context.Context, convID, providerID, modelID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions, inputID string) (int, bool, error)
 	QueueDepth(convID string) int
 }
 
@@ -96,15 +112,22 @@ const (
 	maxList      = 200
 	maxText      = 4000
 	maxToolInput = 200
-	// A whole-message read still has a ceiling: past it, export is the way.
-	maxWhole     = 60000
-	maxWholeCall = 12000
 	maxSearch    = 100
 	searchScan   = 300 // the most recent threads a search reads
 	snippetSide  = 80
 	reportEvery  = time.Minute
 	maxReport    = 1000
 )
+
+// WorkerCaps are the spawn limits one parent lives under. A zero field
+// means uncapped — tests and minimal wirings may leave them unset.
+type WorkerCaps struct {
+	// MaxConcurrent is how many of one room's workers may be live —
+	// running or queued — at once.
+	MaxConcurrent int
+	// MaxPerTurn is how many workers one of the parent's turns may spawn.
+	MaxPerTurn int
+}
 
 // App is the cross-thread use case.
 type App struct {
@@ -132,6 +155,8 @@ type App struct {
 	// nil answers that fusions are unavailable.
 	fusions   drepo.Fusion
 	sidekicks FusionRooms
+	// workers carries the spawn caps; zero fields are uncapped.
+	workers WorkerCaps
 
 	mu       sync.Mutex
 	reported map[string]time.Time // the last report of each thread
@@ -141,6 +166,13 @@ type App struct {
 	// handoffTurns marks the leads whose running turn handed work to their
 	// sidekick; TurnEnded reads and clears it.
 	handoffTurns map[string]bool
+	// spawnCounts tallies worker spawns per parent turn — the
+	// workers.max_per_turn budget. Entries for a turn that is no longer
+	// the parent's active one are stale and drop on the next spawn.
+	spawnCounts map[string]map[string]int
+	// spawnMu serializes worker spawns so the cap check and the room's
+	// first admission cannot interleave into an over-cap count.
+	spawnMu sync.Mutex
 	// sidekickLocks serializes the first-handoff check-and-open per lead;
 	// without it parallel handoffs can both see no sidekick and open two.
 	sidekickLocks map[string]*sync.Mutex
@@ -161,12 +193,16 @@ type ModelCatalog interface {
 	Catalog(ctx context.Context, agentID string) (drepo.AgentCatalog, error)
 }
 
-func New(ctx context.Context, rooms Rooms, turns Turns, deleter RoomDeleter, queue Queue, steers Steers, uploads drepo.Uploads, projects drepo.Project, projectCreator ProjectCreator, chats Chats, outputs drepo.ToolOutput, log *slog.Logger, models ModelCatalog, personas drepo.Persona) *App {
+func New(ctx context.Context, rooms Rooms, turns Turns, deleter RoomDeleter, queue Queue, steers Steers, uploads drepo.Uploads, projects drepo.Project, projectCreator ProjectCreator, chats Chats, outputs drepo.ToolOutput, log *slog.Logger, models ModelCatalog, personas drepo.Persona, workers ...WorkerCaps) *App {
 	if log == nil {
 		log = slog.Default()
 	}
+	var caps WorkerCaps
+	if len(workers) > 0 {
+		caps = workers[0]
+	}
 	return &App{rooms: rooms, turns: turns, deleter: deleter, queue: queue, steers: steers, uploads: uploads, projects: projects, projectCreator: projectCreator, chats: chats, outputs: outputs,
-		log: log.With("component", "control"), ctx: ctx, reported: map[string]time.Time{}, models: models, personas: personas}
+		log: log.With("component", "control"), ctx: ctx, reported: map[string]time.Time{}, models: models, personas: personas, workers: caps}
 }
 
 // Thread is one thread in a listing.
@@ -203,6 +239,12 @@ type Thread struct {
 	Retry        string `json:"retry,omitempty"`
 	RetryAt      *int64 `json:"retryAt,omitempty"`
 	AgentMessage string `json:"agentMessage,omitempty"`
+	// Worker marks an ephemeral worker room; WorkerOf names its parent and
+	// WorkerGroup the spawn set's label, so a surface can badge the room
+	// and link back to the thread that owns it.
+	Worker      bool   `json:"worker,omitempty"`
+	WorkerOf    string `json:"workerOf,omitempty"`
+	WorkerGroup string `json:"workerGroup,omitempty"`
 }
 
 func (a *App) thread(ctx context.Context, self string, i drepo.ConversationInfo) Thread {
@@ -218,6 +260,7 @@ func (a *App) thread(ctx context.Context, self string, i drepo.ConversationInfo)
 		Messages: i.MessageCount, UpdatedAt: i.UpdatedAt, IsSelf: i.ID == self,
 		BindingStatus: i.BindingStatus.String(), BindingFallback: i.BindingFallback,
 		Lifecycle: appconversation.Lifecycle(live, waitingOnOwner, readable, terminal),
+		Worker:    i.WorkerOf != "", WorkerOf: i.WorkerOf, WorkerGroup: i.WorkerGroup,
 	}
 	if a.queue != nil {
 		t.Waiting = a.queue.QueueDepth(i.ID)
@@ -488,14 +531,18 @@ func (a *App) window(ctx context.Context, id string, start, end int, tools, whol
 		if m.Role() != enum.RoleUser && m.Role() != enum.RoleAssistant {
 			continue
 		}
-		textLimit := maxText
+		// A whole-message read answers the message as stored — no cut:
+		// the turn boundary already spilled every oversized tool result
+		// to a file the marker names, so nothing here needs a second
+		// ceiling of its own.
+		text := cut(m.Content(), maxText)
 		if whole {
-			textLimit = maxWhole
+			text = m.Content()
 		}
-		msg := Message{Seq: start + n, Role: string(m.Role()), By: transcript.AuthorOf(m), Text: cut(m.Content(), textLimit), At: m.CreatedAt().UTC().Format(time.RFC3339)}
+		msg := Message{Seq: start + n, Role: string(m.Role()), By: transcript.AuthorOf(m), Text: text, At: m.CreatedAt().UTC().Format(time.RFC3339)}
 		for _, c := range m.ToolCalls() {
 			if whole {
-				msg.Calls = append(msg.Calls, transcript.Tool{Name: c.Name(), Description: c.Activity(), Input: cut(c.Input(), maxWholeCall), Output: cut(c.Output(), maxWholeCall), Failed: c.Failed()})
+				msg.Calls = append(msg.Calls, transcript.Tool{Name: c.Name(), Description: c.Activity(), Input: c.Input(), Output: c.Output(), Failed: c.Failed()})
 				continue
 			}
 			line := c.Name()
@@ -740,6 +787,17 @@ type SpawnInput struct {
 	// Origin overrides the turn's origin kind; empty stays conversation.
 	// Internal callers only.
 	Origin enum.TurnOriginKind `json:"-"`
+	// Lifecycle picks the room kind: "" or "thread" opens an ordinary
+	// thread; "worker" opens an ephemeral task-scoped worker of the calling
+	// room — read-bounded, settled back exactly once.
+	Lifecycle string `json:"lifecycle"`
+	// Envelope bounds a worker's tools; only "read" exists and it is the
+	// worker default. Meaningless on a thread.
+	Envelope string `json:"envelope"`
+	// Group labels the worker set this spawn joins; "" = unlabeled.
+	Group string `json:"group"`
+	// Notify also sends the settlement to the caller's origin chat.
+	Notify *bool `json:"notify"`
 }
 
 // Spawn opens a new thread and starts its first turn.
@@ -799,14 +857,60 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 		}
 		opts.Project = p.ID()
 	}
+	lifecycle := strings.ToLower(strings.TrimSpace(in.Lifecycle))
+	switch lifecycle {
+	case "", "thread", "worker":
+	default:
+		return nil, apperror.New(400, fmt.Sprintf("lifecycle %q is not a value — thread or worker", in.Lifecycle), nil)
+	}
+	isWorker := lifecycle == "worker"
+	var workerEnvelope enum.WorkerEnvelope
+	if isWorker {
+		// The read envelope filters the harness tool surface; an agent
+		// runtime's tool set is the ACP session's and cannot be bounded
+		// this way, so v1 workers run on provider bindings only.
+		if agent != "" {
+			return nil, apperror.New(400, "a worker runs on a provider runtime — the agent runtime has no read envelope", nil)
+		}
+		env := strings.TrimSpace(in.Envelope)
+		if env == "" {
+			workerEnvelope = enum.WorkerEnvelopeRead
+		} else {
+			e, ok := enum.ParseWorkerEnvelope(env)
+			if !ok {
+				return nil, apperror.New(400, fmt.Sprintf("worker envelope %q is not a value — read", env), nil)
+			}
+			workerEnvelope = e
+		}
+		a.spawnMu.Lock()
+		if err := a.checkWorkerCaps(ctx, self); err != nil {
+			a.spawnMu.Unlock()
+			return nil, err
+		}
+	}
 	conv, err := aggregate.NewConversation("")
 	if err != nil {
+		if isWorker {
+			a.spawnMu.Unlock()
+		}
 		return nil, err
 	}
 	target = conv.ID()
 	opts.Agent = agent
+	if isWorker {
+		opts.WorkerOf = self
+		opts.WorkerGroup = strings.TrimSpace(in.Group)
+		opts.WorkerEnvelope = workerEnvelope
+		opts.WorkerNotify = in.Notify != nil && *in.Notify
+	}
 	done := a.start(conv.ID(), provider, model, text, opts)
 	info, err := a.awaitAdmission(ctx, conv.ID(), done)
+	if isWorker {
+		if err == nil {
+			a.noteWorkerSpawn(self)
+		}
+		a.spawnMu.Unlock()
+	}
 	if err != nil {
 		return nil, err
 	}

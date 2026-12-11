@@ -1676,7 +1676,7 @@ let writes = 0;
 // what a stream of refreshes does all day. A different key is a change, and
 // the record is applied.
 const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'label', 'runtime', 'providerId', 'modelId',
-  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive',
+  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'workerOf', 'workerGroup', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive',
   'lifecycle', 'agentClass', 'retry', 'retryAt', 'agentMessage',
   // Binding health is a fact about the room a pull can change (a provider or
   // agent deleted elsewhere): without these two, sameRecords() would call the

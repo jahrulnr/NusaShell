@@ -31,20 +31,20 @@ func Skill(runtime SkillRuntime) Catalog {
 		Name:    SkillServer,
 		Purpose: "Read this thread's built-in, learned, and plugin skills and their supporting text files",
 		Tools: []mcp.Tool{
-			{Name: "list", Description: oneLine(`List the built-in, learned, and plugin skills this thread can read through
+			{Name: "list", ReadOnly: true, Description: oneLine(`List the built-in, learned, and plugin skills this thread can read through
 				NusaShell. The answer is catalog JSON: skill entries with name, description, path, source, and
 				digest, plus diagnostics when discovery found malformed entries. Workspace and global skills
 				belong to the agent harness's own catalog and are not listed. Use it for discovery before
 				reading one skill.`),
 				InputSchema: schema(map[string]any{})},
-			{Name: "read", Description: oneLine(`Read one named skill exactly as this catalog resolves it. The JSON answer
+			{Name: "read", ReadOnly: true, Description: oneLine(`Read one named skill exactly as this catalog resolves it. The JSON answer
 				carries name, path, directory, source, digest, and file — the full SKILL.md text with plugin
 				variables expanded. A workspace or global name answers as unknown. Read only the skill you
 				mean to apply.`),
 				InputSchema: schema(map[string]any{
 					"name": str("The skill name exactly as list shows it"),
 				}, "name")},
-			{Name: "read_resource", Description: oneLine(`Read one UTF-8 supporting text file inside a named skill's directory.
+			{Name: "read_resource", ReadOnly: true, Description: oneLine(`Read one UTF-8 supporting text file inside a named skill's directory.
 				The skill must be one this server lists; any other name answers as unknown. The path is relative to
 				that directory; traversal, absolute paths, symlink escapes, binary or oversized files are refused.
 				Use the agent's filesystem tools instead for binaries or files the workspace roots already let it

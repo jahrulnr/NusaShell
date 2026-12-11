@@ -78,6 +78,9 @@ func (r *ConversationRepository) Save(ctx context.Context, conv *aggregate.Conve
 	if err := r.claimSidekickLocked(conv.ID(), m.SidekickOf, previousLead); err != nil {
 		return err
 	}
+	if err := r.claimWorkerLocked(conv.ID(), m.WorkerOf); err != nil {
+		return err
+	}
 	return r.writeMeta(conv.ID(), m)
 }
 

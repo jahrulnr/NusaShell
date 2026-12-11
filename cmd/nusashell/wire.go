@@ -24,6 +24,7 @@ import (
 	appprofile "github.com/jahrulnr/nusashell/application/profile"
 	appproject "github.com/jahrulnr/nusashell/application/project"
 	"github.com/jahrulnr/nusashell/application/setting"
+	appskill "github.com/jahrulnr/nusashell/application/skill"
 	apptelemetry "github.com/jahrulnr/nusashell/application/telemetry"
 	appwebsearch "github.com/jahrulnr/nusashell/application/websearch"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
@@ -177,6 +178,11 @@ type engine struct {
 	plugins *appplugin.App
 	// media runs the media roles; the WebUI transcribes voice input on it.
 	media *appmedia.App
+	// configStore and configPath let late-composed readers (the review
+	// pass's model and cadence) load live settings the way serve's
+	// liveConfig does.
+	configStore config.Store
+	configPath  string
 }
 
 // compose wires repositories, provider adapters, the tool catalog, and
@@ -367,6 +373,22 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	if err := reposkill.NewDeletions(db, skillWriter).RecoverDeletes(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("recover interrupted skill deletes: %w", err)
+	}
+	// Heal manifest writes a crash left between the commit point and the
+	// recorded removals. Best-effort like the rest of startup recovery:
+	// diagnostics are logged, traffic still comes up.
+	if diagnostics, err := appskill.RecoverManifests(context.Background(), appskill.RecoverDeps{
+		Proposals: reposkill.NewProposals(db),
+		Decisions: reposkill.NewDecisions(db),
+		Ownership: reposkill.NewOwnership(db),
+		Catalog:   skillStore,
+		Writer:    skillWriter,
+	}); err != nil {
+		slog.Default().Warn("skill manifest recovery failed", "error", err)
+	} else {
+		for _, diagnostic := range diagnostics {
+			slog.Default().Warn("skill manifest recovery", "diagnostic", diagnostic)
+		}
 	}
 	auth, err := appauth.New(repoauth.New(db), password.Bcrypt{}, authMode, cfg.Server.Exposed())
 	if err != nil {
@@ -622,9 +644,76 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithContacts(contacts),
 		appconversation.WithModelCalls(calls))
 	conversations.UseMediaDescriptions(descriptions)
+	// The review room's turns may use exactly the read-and-manage surface;
+	// every other room stays unbound. skill_manage is allowlist-only, so
+	// naming the room here is also what makes the tool reachable at all.
+	conversations.UseToolAllowlist(reviewToolAllowlister(db))
+	// A review room's turns run under the pass budgets — the same rooms the
+	// allowlist names, resolved live so a Settings change lands on the next
+	// pass without a restart.
+	conversations.UseTurnLimits(reviewTurnLimiter(db, func() (config.Config, error) {
+		var c config.Config
+		err := c.Load(repoconfig.NewLocal(), configPath)
+		return c, err
+	}))
 	// Accepts re-check the catalog budget in every mode: pending proposals
 	// stay decidable after the loop is switched off.
-	skillBudget := cfg.Skills.CatalogMaxBytes
+	skillBudget := cfg.Skills.CatalogBudget()
+	// skill_manage is the review pass's only write tool. It is registered
+	// in the shared catalog but exists only inside a bound tool allowlist —
+	// the review room's resolver above is what names it, so no other room's
+	// turns offer or run it. Every call it takes becomes a validated
+	// proposal applied through the same lifecycle an accepted suggestion
+	// uses; the tool itself never writes a file.
+	skillProposals := reposkill.NewProposals(db)
+	skillOwnership := reposkill.NewOwnership(db)
+	skillDecisions := reposkill.NewDecisions(db)
+	skillManage, err := toolskill.NewSkillManageTool(func(ctx context.Context, in toolskill.ManageRequest) (toolskill.ManageResponse, error) {
+		res, err := appskill.Manage(ctx, appskill.ManageDeps{
+			Convs:     convs,
+			Catalog:   skillStore,
+			Proposals: skillProposals,
+			Ownership: skillOwnership,
+			Decisions: skillDecisions,
+			Writer:    skillWriter,
+			Budget:    skillBudget,
+			Folders:   appskill.FolderSources{Conversations: convs, Projects: projectRepo, Fallback: home},
+		}, appskill.ManageInput{
+			Action:      in.Action,
+			Kind:        in.Kind,
+			Name:        in.Name,
+			Description: in.Description,
+			Body:        in.Body,
+			OldString:   in.OldString,
+			NewString:   in.NewString,
+			FilePath:    in.FilePath,
+			FileContent: in.FileContent,
+			Files:       in.Files,
+			Genre:       in.Genre,
+			Evidence: appskill.Citation{
+				Kind: in.Evidence.Kind, Quote: in.Evidence.Quote, Call: in.Evidence.Call,
+				Tool: in.Evidence.Tool, Turns: in.Evidence.Turns,
+			},
+			Reason:    in.Reason,
+			Workspace: dservice.WorkspaceDir(ctx),
+			Now:       time.Now(),
+		})
+		if err != nil {
+			return toolskill.ManageResponse{}, err
+		}
+		out := toolskill.ManageResponse{
+			Applied: res.Applied, ChangeID: res.ChangeID, Digest: res.Digest, Notes: res.Notes,
+		}
+		for _, v := range res.Violations {
+			out.Violations = append(out.Violations, toolskill.ManageViolation{Rule: string(v.Rule), Message: v.Message})
+		}
+		return out, nil
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	tools["skill_manage"] = skillManage
 	// A session the agent opted in to report ends here: its exit becomes a record
 	// the room reads, and — while idle and under the cap — a turn that reads it.
 	terminals.OnExit(conversations.OnCompletion)
@@ -670,6 +759,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		webSearch:      webSearch,
 		plugins:        pluginApp,
 		media:          mediaModels,
+		configStore:    repoconfig.NewLocal(),
+		configPath:     configPath,
 	}, nil
 }
 

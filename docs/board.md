@@ -3,10 +3,12 @@
 Every project carries a ticket board: the work the owner and their threads
 track against the project's folders. Tickets are numbered per project
 (`#3`), have a kind (feature, bug, task), a status lane (backlog, todo,
-in progress, review, done), a priority, free-form labels, and an assignee —
-the owner or a thread. The list filters and searches by all of these, pages
-through long boards, and marks tickets with activity the owner has not
-seen yet; opening a ticket clears that mark.
+in progress, review, done, canceled), a priority, free-form labels, and an
+assignee — the owner or a thread. `canceled` is terminal like `done`:
+`done` means the work finished, `canceled` that it was dropped, and
+archiving stays a separate visibility state. The list filters and searches
+by all of these, pages through long boards, and marks tickets with activity
+the owner has not seen yet; opening a ticket clears that mark.
 
 A ticket's detail is its record: the description, the comment thread, and
 the activity log of what changed, who changed it, and when. The description
@@ -43,12 +45,12 @@ board answers "what happened while I was away" for both.
 ## When a thread is deleted
 
 Deleting a thread drops its watches and clears its assignee claim on every
-ticket that is not done — an in-progress ticket stays in progress, just
+ticket that is not terminal — an in-progress ticket stays in progress, just
 unclaimed. Statuses, the activity log, and reporter snapshots are never
-rewritten, and archived non-done tickets are cleaned too, since archive is a
-visibility state rather than a terminal one; done tickets keep their
-assignment as history. Assignment is by conversation id, so a later thread
-reusing the deleted thread's label inherits nothing.
+rewritten, and archived tickets that are still open are cleaned too, since
+archive is a visibility state rather than a terminal one; done and canceled
+tickets keep their assignment as history. Assignment is by conversation id,
+so a later thread reusing the deleted thread's label inherits nothing.
 
 ## Agent tools
 

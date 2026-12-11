@@ -46,6 +46,19 @@ func (r wakeRooms) Annotate(context.Context, string, appconversation.Annotation)
 func (r wakeRooms) Environment(context.Context, string) (enum.Environment, error) {
 	return enum.EnvironmentLocal, nil
 }
+func (r wakeRooms) Workers(_ context.Context, parentID string) ([]drepo.ConversationInfo, error) {
+	var out []drepo.ConversationInfo
+	for _, info := range r.infos {
+		if info.WorkerOf == parentID {
+			out = append(out, info)
+		}
+	}
+	return out, nil
+}
+func (r wakeRooms) Continuing(string) bool { return false }
+func (r wakeRooms) ContinuationOwed(drepo.ConversationInfo) bool {
+	return false
+}
 
 type wakeQueue struct {
 	calls  int
@@ -68,6 +81,11 @@ func (q *wakeQueue) Enqueue(_ context.Context, convID, _, _, text string, _ []va
 	return 1, nil
 }
 func (q *wakeQueue) QueueDepth(string) int { return q.calls }
+
+func (q *wakeQueue) QueueInput(ctx context.Context, convID, providerID, modelID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions, inputID string) (int, bool, error) {
+	position, err := q.Enqueue(ctx, convID, providerID, modelID, text, attachments, opts)
+	return position, err == nil, err
+}
 
 func wakeStatus(err error) int {
 	if err == nil {

@@ -42,6 +42,15 @@ const (
 	landingWait = 30 * time.Second
 )
 
+// waitWindow bounds one fusion wait call. The lead's own MCP client has an
+// idle timeout of its own — Claude Code aborts a silent tool call at 1800s,
+// and Devin's harness TTLs every model at 5m — and the prompt-cache TTL
+// (29m30s for Claude Code, 5m for Devin) makes a single very long wait pay
+// for its own input again anyway. One call waits at most this long, then
+// releases "wait_window" so the lead calls again while the sidekick keeps
+// working. A var, not a const, so a test can shorten it.
+var waitWindow = 270 * time.Second
+
 // UseFusions lets a fusion's lead hand work to its sidekick. Without it the
 // fusion tools answer that fusions are unavailable.
 func (a *App) UseFusions(fusions drepo.Fusion, sidekicks FusionRooms) {
@@ -377,8 +386,10 @@ func (a *App) SidekickStop(ctx context.Context, self string) (result map[string]
 // report: the final reply after the latest handoff. A brief handed to the
 // queue lands a moment later than the call returns, and the room is idle in
 // between, so settling counts only once the room holds more than before
-// messages. There is no clock (see dservice.Unbounded): the lead spends
-// nothing while it waits, and it cannot poll. The wait ends early, with
+// messages. The lead spends nothing while it waits, and it cannot poll —
+// but one call waits at most waitWindow, then releases "wait_window" so a
+// client with its own idle timeout never hangs the call; the sidekick keeps
+// working and the lead calls again. The wait also ends early, with
 // status "running", for the things the lead must act on itself — new input
 // reached the lead (the owner, a chat, another thread), the sidekick asks
 // the owner for a permission it did not ask before, or the sidekick asks a
@@ -390,6 +401,7 @@ func (a *App) SidekickStop(ctx context.Context, self string) (result map[string]
 // whether the owner stopped it.
 func (a *App) awaitReport(ctx context.Context, self, sideID string, before int) (map[string]any, error) {
 	start := a.sidekicks.LastArrival(self).Seq
+	windowStart := time.Now()
 	asked := map[string]bool{}
 	for _, r := range a.rooms.PendingApprovals(sideID) {
 		asked[r.ID()] = true
@@ -475,6 +487,20 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int) 
 					next += "When the answer is yours to give — implementation, design inside the brief, a direction you set — answer it yourself with sidekick_answer (content must match question.schema). When it needs the owner's decision — scope, a product preference, anything outside your brief — ask the owner, then answer with sidekick_answer in their words, or let them answer it in the sidekick's thread. "
 				}
 				out["next"] = next + "Then call sidekick_wait; it keeps waiting while the question is open."
+			}
+			return out, err
+		}
+		// The window is checked last so a release that lands on the same
+		// tick still wins: the lead acts on it, not on the clock.
+		if elapsed := time.Since(windowStart); elapsed >= waitWindow {
+			out, err := a.report(ctx, self, sideID, false)
+			if out != nil {
+				waited := int(elapsed.Seconds())
+				out["released"] = "wait_window"
+				out["status"] = "running"
+				out["waitedSeconds"] = waited
+				out["windowSeconds"] = int(waitWindow.Seconds())
+				out["next"] = fmt.Sprintf("The sidekick is still working (waited %ds of this call). Call sidekick_wait again to keep waiting — the work continues; do not restart the handoff, do not redo its work.", waited)
 			}
 			return out, err
 		}
@@ -648,6 +674,32 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 		if utf8.RuneCountInString(final) > maxHandoffReport {
 			out["reportCut"] = true
 			out["next"] = fmt.Sprintf("The report was longer than %d characters; read it whole with the conversation read tool: conversationId %s, seq %d.", maxHandoffReport, sideID, reportSeq)
+			// A cut report still owes the lead a complete copy: spill the
+			// whole text beside the sidekick's other tool output and name
+			// it, the way a clipped tool result names its spill file. A
+			// spill failure keeps the seq-only answer.
+			if a.outputs != nil {
+				spill, err := a.outputs.Reserve(ctx, sideID, fmt.Sprintf("sidekick-report-%d", reportSeq))
+				if err == nil {
+					var werr error
+					if w, err := spill.Open(); err != nil {
+						werr = err
+					} else {
+						if _, err := w.Write([]byte(final)); err != nil {
+							werr = err
+						}
+						if err := w.Close(); werr == nil {
+							werr = err
+						}
+					}
+					if werr == nil {
+						path := spill.Reference()
+						out["reportSpill"] = path
+						out["report"] = cut(final, maxHandoffReport) + fmt.Sprintf("\n\n[report cut at %d characters — full report: %s (read it with read_file or grep it with exec)]", maxHandoffReport, path)
+						out["next"] = fmt.Sprintf("The report was longer than %d characters; its full text is at %s — read it with read_file or grep it with exec. The whole reply is also in the sidekick's thread: conversationId %s, seq %d.", maxHandoffReport, path, sideID, reportSeq)
+					}
+				}
+			}
 		}
 		return out, nil
 	}

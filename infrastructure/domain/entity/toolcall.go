@@ -27,9 +27,13 @@ type ToolCall struct {
 	outputLatency     string
 	outputBudget      int // Maximum output bytes sent to provider context
 	outputAttachments []valueobject.Attachment
-	ttype             enum.Tooltype
-	callAt            time.Time
-	optionalContent   map[string]string
+	// spillRef is the marker suffix naming where this result's complete
+	// output lives — set by the turn boundary for any oversized result and
+	// by hydration; the ref form is SpillRef(path, 0).
+	spillRef        string
+	ttype           enum.Tooltype
+	callAt          time.Time
+	optionalContent map[string]string
 }
 
 func (t ToolCall) validateInput() error {
@@ -118,7 +122,7 @@ func (t ToolCall) OutputWithMiddleTruncate() string {
 	if !t.NeedTruncate() {
 		return t.output
 	}
-	return t.OutputWithMiddleTruncateWindow(t.output, t.output, len(t.output), "")
+	return t.OutputWithMiddleTruncateWindow(t.output, t.output, len(t.output), t.spillRef)
 }
 
 // OutputWithMiddleTruncateWindow applies the same context rule to a bounded
@@ -249,7 +253,18 @@ func (t ToolCall) OutputWithUntrustedTagOrInterrupted() string {
 	return t.OutputWithUntrustedTag()
 }
 
-func (t ToolCall) OutputBudget() int                  { return t.outputBudget }
+func (t ToolCall) OutputBudget() int { return t.outputBudget }
+
+// SpillRef is the marker suffix the truncation views append — where the
+// complete output of an oversized result was written. Empty when no spill
+// copy exists.
+func (t ToolCall) SpillRef() string { return t.spillRef }
+
+// SetSpillRef records the spill reference for this call's result. The turn
+// boundary sets it when it writes the complete copy; repository hydration
+// restores it.
+func (t *ToolCall) SetSpillRef(ref string) { t.spillRef = ref }
+
 func (t ToolCall) Type() enum.Tooltype                { return t.ttype }
 func (t ToolCall) CallAt() time.Time                  { return t.callAt }
 func (t ToolCall) OptionalContent() map[string]string { return t.optionalContent }

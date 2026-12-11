@@ -502,6 +502,11 @@ func messagesFromLines(lines [][]byte) ([]entity.Message, error) {
 			if err := msgs[i].SetStoredToolOutput(lr.CallID, lr.Output, lr.OutputLatency); err != nil {
 				return nil, err // index was built from these messages
 			}
+			if lr.SpillRef != "" {
+				if err := msgs[i].SetToolSpillRef(lr.CallID, lr.SpillRef); err != nil {
+					return nil, err
+				}
+			}
 			if err := msgs[i].SetToolFailed(lr.CallID, lr.Failed); err != nil {
 				return nil, err
 			}

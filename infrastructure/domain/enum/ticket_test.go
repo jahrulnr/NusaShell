@@ -29,3 +29,13 @@ func TestTicketEnumRoundtrips(t *testing.T) {
 		}
 	}
 }
+
+func TestTicketStatusCanceledParsesAndListsLast(t *testing.T) {
+	if got, ok := ParseTicketStatus("canceled"); !ok || got != TicketStatusCanceled {
+		t.Fatalf("ParseTicketStatus(canceled) = %q, %v", got, ok)
+	}
+	statuses := TicketStatuses()
+	if len(statuses) != 6 || statuses[len(statuses)-1] != TicketStatusCanceled {
+		t.Fatalf("TicketStatuses() = %v", statuses)
+	}
+}

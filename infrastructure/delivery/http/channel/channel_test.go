@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -43,6 +44,25 @@ type testMediaChannel struct{ testChannel }
 
 func (c *testMediaChannel) MediaFile(context.Context, string, string) (dservice.ChannelFile, error) {
 	return c.file, c.err
+}
+
+// testPairChannel offers the phone-pairing capability and records calls.
+type testPairChannel struct {
+	testChannel
+	pairPhone    string
+	pairErr      error
+	cancelErr    error
+	cancelCalled bool
+}
+
+func (c *testPairChannel) PairPhone(_ context.Context, phone string) error {
+	c.pairPhone = phone
+	return c.pairErr
+}
+
+func (c *testPairChannel) CancelPhonePairing(context.Context) error {
+	c.cancelCalled = true
+	return c.cancelErr
 }
 
 type testService struct{ ch dservice.Channel }
@@ -102,5 +122,63 @@ func TestMediaEndpointErrors(t *testing.T) {
 	plain := &testChannel{name: "telegram"}
 	if rec := testGet(testRouter(plain), "/api/channels/telegram/media?chat=1&id=M1"); rec.Code != 404 {
 		t.Fatalf("capability status = %d", rec.Code)
+	}
+}
+
+func testPost(r *gin.Engine, path, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(rec, req)
+	return rec
+}
+
+func testDelete(r *gin.Engine, path string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest("DELETE", path, nil))
+	return rec
+}
+
+func TestPairPhoneEndpoint(t *testing.T) {
+	ch := &testPairChannel{testChannel: testChannel{name: "whatsapp"}}
+	r := testRouter(ch)
+
+	rec := testPost(r, "/api/channels/whatsapp/pair-phone", `{"phone":"+62 812-3456-7890"}`)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body %s", rec.Code, rec.Body.String())
+	}
+	if ch.pairPhone != "+62 812-3456-7890" {
+		t.Fatalf("adapter got phone %q", ch.pairPhone)
+	}
+	for _, body := range []string{`{}`, `{"phone":""}`, `{"phone":"  "}`, `{"phone":1}`, `{"phone":"+62","extra":1}`, `not json`} {
+		if rec := testPost(r, "/api/channels/whatsapp/pair-phone", body); rec.Code != 400 {
+			t.Fatalf("body %s status = %d", body, rec.Code)
+		}
+	}
+	// The adapter's refusal maps through the error contract.
+	ch.pairErr = apperror.New(409, "a WhatsApp phone pairing attempt is already active", nil)
+	if rec := testPost(r, "/api/channels/whatsapp/pair-phone", `{"phone":"+62812"}`); rec.Code != 409 {
+		t.Fatalf("conflict status = %d", rec.Code)
+	}
+}
+
+func TestPairPhoneCapabilityAndCancel(t *testing.T) {
+	plain := &testChannel{name: "telegram"}
+	r := testRouter(plain)
+	if rec := testPost(r, "/api/channels/telegram/pair-phone", `{"phone":"+62812"}`); rec.Code != 404 {
+		t.Fatalf("unsupported POST status = %d", rec.Code)
+	}
+	if rec := testDelete(r, "/api/channels/telegram/pair-phone"); rec.Code != 404 {
+		t.Fatalf("unsupported DELETE status = %d", rec.Code)
+	}
+
+	ch := &testPairChannel{testChannel: testChannel{name: "whatsapp"}}
+	r = testRouter(ch)
+	if rec := testDelete(r, "/api/channels/whatsapp/pair-phone"); rec.Code != 200 || !ch.cancelCalled {
+		t.Fatalf("cancel status = %d called=%v", rec.Code, ch.cancelCalled)
+	}
+	ch.cancelErr = apperror.New(404, "no phone pairing attempt is active", nil)
+	if rec := testDelete(r, "/api/channels/whatsapp/pair-phone"); rec.Code != 404 {
+		t.Fatalf("empty cancel status = %d", rec.Code)
 	}
 }

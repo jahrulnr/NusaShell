@@ -109,8 +109,21 @@ func TestInvalidPatchAppliesNothing(t *testing.T) {
 		t.Fatalf("invalid patch mutated ticket: %+v", tk)
 	}
 	bogus := enum.TicketStatus("bogus")
-	if _, err := tk.Apply(TicketPatch{Status: &bogus}, valueobject.OwnerActor(), ticketNow); !errors.Is(err, ErrTicketInvalid) {
+	_, err = tk.Apply(TicketPatch{Status: &bogus}, valueobject.OwnerActor(), ticketNow)
+	if !errors.Is(err, ErrTicketInvalid) || !strings.Contains(err.Error(), "backlog, todo, in_progress, review, done, or canceled") {
 		t.Fatalf("bogus status error = %v", err)
+	}
+}
+
+func TestApplyAcceptsCanceledStatus(t *testing.T) {
+	tk := newTestTicket(t, valueobject.OwnerActor())
+	canceled := enum.TicketStatusCanceled
+	acts, err := tk.Apply(TicketPatch{Status: &canceled}, valueobject.OwnerActor(), ticketNow.Add(time.Minute))
+	if err != nil || len(acts) != 1 || acts[0].Kind != enum.TicketActivityStatus || acts[0].From != "backlog" || acts[0].To != "canceled" {
+		t.Fatalf("canceled acts=%+v err=%v", acts, err)
+	}
+	if tk.Status() != enum.TicketStatusCanceled {
+		t.Fatalf("status = %s", tk.Status())
 	}
 }
 
@@ -279,5 +292,55 @@ func TestAttachDetachDescriptionFiles(t *testing.T) {
 	}
 	if _, _, err := tk.Detach("u_2", threadA, ticketNow); !errors.Is(err, ErrTicketArchived) {
 		t.Fatalf("archived detach err = %v", err)
+	}
+}
+
+// An empty value is refused, never read as a clear: erasing the body or the
+// labels takes the explicit flags, each of which conflicts with a supplied
+// value for the same field.
+func TestApplyRejectsEmptyValuesAndHonorsClear(t *testing.T) {
+	tk := newTestTicket(t, valueobject.OwnerActor())
+	body := "desc"
+	labels := []string{"a"}
+	if _, err := tk.Apply(TicketPatch{Body: &body, Labels: &labels}, valueobject.OwnerActor(), ticketNow.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	emptyBody := ""
+	if _, err := tk.Apply(TicketPatch{Body: &emptyBody}, valueobject.OwnerActor(), ticketNow); !errors.Is(err, ErrTicketInvalid) {
+		t.Fatalf("empty body err = %v", err)
+	}
+	emptyLabels := []string{}
+	if _, err := tk.Apply(TicketPatch{Labels: &emptyLabels}, valueobject.OwnerActor(), ticketNow); !errors.Is(err, ErrTicketInvalid) {
+		t.Fatalf("empty labels err = %v", err)
+	}
+	blankLabels := []string{"", "  "}
+	if _, err := tk.Apply(TicketPatch{Labels: &blankLabels}, valueobject.OwnerActor(), ticketNow); !errors.Is(err, ErrTicketInvalid) {
+		t.Fatalf("blank-only labels err = %v", err)
+	}
+	emptyReason := " "
+	if _, err := tk.Apply(TicketPatch{BlockedReason: &emptyReason}, valueobject.OwnerActor(), ticketNow); !errors.Is(err, ErrTicketInvalid) {
+		t.Fatalf("empty blockedReason err = %v", err)
+	}
+	if _, err := tk.Apply(TicketPatch{ClearBody: true, Body: &body}, valueobject.OwnerActor(), ticketNow); !errors.Is(err, ErrTicketInvalid) {
+		t.Fatalf("clear+body err = %v", err)
+	}
+	if _, err := tk.Apply(TicketPatch{ClearLabels: true, Labels: &labels}, valueobject.OwnerActor(), ticketNow); !errors.Is(err, ErrTicketInvalid) {
+		t.Fatalf("clear+labels err = %v", err)
+	}
+	if tk.Body() != "desc" || !reflect.DeepEqual(tk.Labels(), []string{"a"}) {
+		t.Fatalf("refused patches mutated ticket: body=%q labels=%v", tk.Body(), tk.Labels())
+	}
+
+	acts, err := tk.Apply(TicketPatch{ClearBody: true, ClearLabels: true}, valueobject.OwnerActor(), ticketNow.Add(2*time.Minute))
+	if err != nil || len(acts) != 2 {
+		t.Fatalf("clear acts=%+v err=%v", acts, err)
+	}
+	if tk.Body() != "" || len(tk.Labels()) != 0 {
+		t.Fatalf("clear left body=%q labels=%v", tk.Body(), tk.Labels())
+	}
+	// Clearing an already-empty field is a no-op patch, not an error.
+	if _, err := tk.Apply(TicketPatch{ClearBody: true}, valueobject.OwnerActor(), ticketNow); err != nil {
+		t.Fatalf("re-clear body err = %v", err)
 	}
 }

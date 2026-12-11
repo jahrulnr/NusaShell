@@ -80,7 +80,7 @@ func (s *server) list(c *gin.Context, projectID string) {
 	for _, raw := range csv(c, "status") {
 		v, ok := enum.ParseTicketStatus(raw)
 		if !ok {
-			transport.WriteProblem(c, 400, "invalid_argument", "status must be one of backlog, todo, in_progress, review, done")
+			transport.WriteProblem(c, 400, "invalid_argument", "status must be one of backlog, todo, in_progress, review, done, canceled")
 			return
 		}
 		filter.Status = append(filter.Status, v)

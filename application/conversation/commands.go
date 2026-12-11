@@ -10,6 +10,7 @@ import (
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -86,6 +87,25 @@ func nativeCommands() []Command {
 func (app *ConversationApp) UseTurnSurface(s appjob.TurnSurface) {
 	app.mu.Lock()
 	app.deps.TurnSurface = s
+	app.mu.Unlock()
+}
+
+// UseToolAllowlist wires the per-room tool boundary the turn jobs enforce:
+// the resolver names the exact tools one room's turns may use, and a room it
+// does not bind runs the unrestricted catalog. Nil resolves nothing.
+func (app *ConversationApp) UseToolAllowlist(fn func(conv *aggregate.Conversation) ([]string, bool)) {
+	app.mu.Lock()
+	app.deps.ToolAllowlist = fn
+	app.mu.Unlock()
+}
+
+// UseTurnLimits wires the per-room turn budgets the turn jobs enforce:
+// the resolver names the step and compaction limits one room's turns run
+// under, and a room it does not bind runs the shared config. Nil resolves
+// nothing.
+func (app *ConversationApp) UseTurnLimits(fn func(conv *aggregate.Conversation) (dservice.TurnLimits, bool)) {
+	app.mu.Lock()
+	app.deps.TurnLimits = fn
 	app.mu.Unlock()
 }
 

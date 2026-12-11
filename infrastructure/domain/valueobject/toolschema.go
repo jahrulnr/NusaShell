@@ -25,18 +25,36 @@ type ToolSchema struct {
 	// mcpTransport is how an external MCP server is reached; "" marks a
 	// built-in server, whose transport the local relay owns.
 	mcpTransport enum.MCPTransport
+	// readOnly marks a tool that cannot mutate: it reads files, searches,
+	// or reports state and never writes, executes, sends, or spawns. A
+	// worker room's read envelope keeps exactly these; every undeclared
+	// schema fails closed as mutating.
+	readOnly bool
+}
+
+// ToolSchemaOption adjusts a declaration at construction.
+type ToolSchemaOption func(*ToolSchema)
+
+// ReadOnly declares the schema as a tool that cannot mutate state.
+func ReadOnly() ToolSchemaOption {
+	return func(s *ToolSchema) { s.readOnly = true }
 }
 
 // defaultParameters is the schema a declaration with no parameters
 // resolves to — providers require an object shape on the wire.
 var defaultParameters = json.RawMessage(`{"type":"object","properties":{}}`)
 
-func NewToolSchema(name, description string, parameters json.RawMessage, enabled bool, permission enum.ToolPermission) (ToolSchema, error) {
+func NewToolSchema(name, description string, parameters json.RawMessage, enabled bool, permission enum.ToolPermission, opts ...ToolSchemaOption) (ToolSchema, error) {
 	s := ToolSchema{
 		name:        name,
 		description: description,
 		enabled:     enabled,
 		permission:  permission,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&s)
+		}
 	}
 	trimmed := bytes.TrimSpace(parameters)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -99,6 +117,11 @@ func (s ToolSchema) Enabled() bool               { return s.enabled }
 func (s ToolSchema) Permission() enum.ToolPermission {
 	return s.permission
 }
+
+// ReadOnly reports whether the tool is declared incapable of mutation —
+// the fact a worker room's read envelope filters on. Undeclared means
+// mutating: a new tool is excluded from read envelopes until it opts in.
+func (s ToolSchema) ReadOnly() bool { return s.readOnly }
 
 // CallableByAgent reports whether the schema may be offered to or invoked by
 // the model. Disabled or unknown permission fails closed.

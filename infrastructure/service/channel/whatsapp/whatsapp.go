@@ -67,8 +67,14 @@ type Channel struct {
 	qr         string
 	connecting bool
 	stopQR     context.CancelFunc
-	updated    time.Time
-	life       context.Context
+	// pair is the live phone-number pairing attempt — transient, memory
+	// only (pairphone.go). qrReady closes on the first QR offer of the
+	// current connect, the signal the pre-login socket can take PairPhone.
+	pair    *phonePair
+	pairGen uint64
+	qrReady *qrReadySignal
+	updated time.Time
+	life    context.Context
 	// groupNames holds real titles only — a fallback is never stored.
 	// groupMiss is when each title lookup last failed, so a failure does
 	// not turn into a lookup per message. groupsList/groupsAt cache the
@@ -184,6 +190,8 @@ func (c *Channel) Stop() error {
 		c.stopQR()
 		c.stopQR = nil
 	}
+	c.qrReady = nil
+	c.clearPairLocked()
 	if c.client != nil {
 		c.client.Disconnect()
 		c.client = nil
@@ -213,6 +221,8 @@ func (c *Channel) Connect(ctx context.Context) error {
 	}
 	c.connecting = true
 	c.qr = ""
+	c.qrReady = &qrReadySignal{ch: make(chan struct{})}
+	c.clearPairLocked()
 	c.state, c.detail = "connecting", "Connecting to WhatsApp…"
 	c.updated = time.Now()
 	qrCtx, cancel := context.WithCancel(c.life)
@@ -244,7 +254,11 @@ func (c *Channel) connect(ctx context.Context, client *whatsmeow.Client) {
 		case "code":
 			c.mu.Lock()
 			c.qr = item.Code
-			c.state, c.detail = "pairing", "Scan the QR code from WhatsApp → Linked devices → Link a device."
+			// A phone-number attempt keeps its own detail; the QR stays
+			// scannable as the fallback the whole time.
+			if c.pair == nil {
+				c.state, c.detail = "pairing", "Scan the QR code from WhatsApp → Linked devices → Link a device."
+			}
 			c.updated = time.Now()
 			c.mu.Unlock()
 		case "success":
@@ -269,6 +283,8 @@ func (c *Channel) finishConnect() {
 	c.mu.Lock()
 	c.connecting = false
 	c.qr = ""
+	c.qrReady = nil
+	c.clearPairLocked()
 	c.mu.Unlock()
 }
 
@@ -283,6 +299,8 @@ func (c *Channel) Disconnect() error {
 		c.client.Disconnect()
 	}
 	c.connecting, c.qr = false, ""
+	c.qrReady = nil
+	c.clearPairLocked()
 	c.state, c.detail = "disconnected", "Disconnected. Connect to resume."
 	c.updated = time.Now()
 	c.mu.Unlock()
@@ -296,6 +314,8 @@ func (c *Channel) Logout(ctx context.Context) error {
 		c.stopQR()
 		c.stopQR = nil
 	}
+	c.qrReady = nil
+	c.clearPairLocked()
 	client := c.client
 	c.client = nil
 	c.mu.Unlock()
@@ -331,6 +351,7 @@ func (c *Channel) setState(state, detail string) {
 	c.state, c.detail = state, detail
 	if state != "pairing" {
 		c.qr = ""
+		c.clearPairLocked()
 	}
 	c.updated = time.Now()
 	c.mu.Unlock()
@@ -343,9 +364,16 @@ func (c *Channel) setState(state, detail string) {
 func (c *Channel) Status() dservice.ChannelStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	paired := c.client != nil && c.client.Store.ID != nil
 	st := dservice.ChannelStatus{Name: name, Label: "WhatsApp", Enabled: c.cfg.Enabled, IngestOnly: c.cfg.IngestOnly, State: c.state, Detail: c.detail,
-		Connected: c.state == "connected", HasQR: c.qr != "", UpdatedAt: c.updated}
-	if c.client != nil && c.client.Store.ID != nil {
+		Connected: c.state == "connected", HasQR: c.qr != "", PairPhone: true, UpdatedAt: c.updated}
+	switch {
+	case c.pair != nil:
+		st.Pairing = &dservice.ChannelPairing{Method: "phone", Code: c.pair.code}
+	case c.qr != "" || (c.connecting && !paired):
+		st.Pairing = &dservice.ChannelPairing{Method: "qr"}
+	}
+	if paired {
 		st.Account = "+" + c.client.Store.ID.User
 	}
 	return st
@@ -382,6 +410,15 @@ func (c *Channel) handleEvent(evt any) {
 		c.setState("connected", "")
 		c.log.Info("WhatsApp connected")
 		go c.syncGroupNames()
+	case *events.QR:
+		// The first QR offer means the pre-login socket is in pairing
+		// mode and can take a PairPhone request.
+		c.mu.Lock()
+		ready := c.qrReady
+		c.mu.Unlock()
+		if ready != nil {
+			ready.fire()
+		}
 	case *events.GroupInfo:
 		// Membership and metadata changed: the joined listing is stale,
 		// and a new title is learned whether or not it came with a name.

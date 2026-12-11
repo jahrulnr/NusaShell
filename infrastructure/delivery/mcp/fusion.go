@@ -27,12 +27,14 @@ func Fusion(app *appcontrol.App) Catalog {
 			{Name: sidekick, Description: oneLine(`Hand off work to your persistent sidekick and wait for its report. There
 				is exactly one sidekick for this thread: its context persists across handoffs, and it works on the same
 				machine and folders as you (its own shell and context window). The first call opens it; later calls
-				continue the same context. The call waits until the sidekick finishes, with no time limit, and returns
-				status completed, failed, or stopped with its report. While you wait you spend nothing and cannot act —
+				continue the same context. The call waits until the sidekick finishes — one call waits at most 4m30s,
+				then returns status "running" with released "wait_window"; call sidekick_wait again to keep waiting, the
+				work continues — and otherwise returns status completed, failed, or stopped with its report. While you wait you spend nothing and cannot act —
 				that is the point; do not check on the sidekick's work. The wait ends early with status "running" when new
 				input reaches you (answer it, then call sidekick_wait — or sidekick to redirect the work), when the
-				sidekick needs the owner's permission (tell the owner, then call sidekick_wait), or when the sidekick
-				asks a question (answer it with sidekick_answer, or take it to the owner). With wait false the call
+				sidekick needs the owner's permission (tell the owner, then call sidekick_wait), when the sidekick
+				asks a question (answer it with sidekick_answer, or take it to the owner), or when the 4m30s wait
+				window ends (released "wait_window" — the work continues; call sidekick_wait again). With wait false the call
 				returns status "running" as soon as the brief is delivered, so you can do independent work meanwhile; then
 				call sidekick_wait for the report. Calling this while the sidekick is still working folds your
 				message into that work as an update, never a second sidekick. The message is the brief: goal, settled plan
@@ -43,9 +45,10 @@ func Fusion(app *appcontrol.App) Catalog {
 					"wait":    flag("false returns as soon as the brief is delivered, so you can do independent work meanwhile; then call sidekick_wait. Default true."),
 				}, "message")},
 			{Name: wait, Description: oneLine(`Wait again for the report of the sidekick's current handoff, after a wait
-				ended early for new input, a permission, or a question. Waits until the sidekick finishes, with no time
-				limit, and returns completed, failed, or stopped with the report; it ends early only for the same three
-				reasons. When the sidekick is idle it returns its last report.`),
+				ended early for new input, a permission, a question, or the 4m30s wait window. Waits until the sidekick
+				finishes — one call waits at most 4m30s, then answers status "running" with released "wait_window";
+				call again to keep waiting, the work continues — and returns completed, failed, or stopped with the
+				report; it ends early only for the same reasons. When the sidekick is idle it returns its last report.`),
 				InputSchema: schema(map[string]any{})},
 			{Name: stop, Description: oneLine(`Stop the sidekick's running work. Its context stays, so the next sidekick
 				call continues it; files it already touched stay as they are.`),

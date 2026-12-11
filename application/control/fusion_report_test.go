@@ -2,12 +2,15 @@ package appcontrol
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 )
 
 func TestSidekickWaitReleasesAfterTerminalFailure(t *testing.T) {
@@ -146,6 +149,57 @@ func TestLongHandoffReportIsCutAndNamesItsSeq(t *testing.T) {
 	}
 	next, _ := out["next"].(string)
 	if !strings.Contains(next, "read it whole") || !strings.Contains(next, side) {
+		t.Fatalf("next = %q", next)
+	}
+}
+
+// A report over the handoff limit spills its full text beside the
+// sidekick's tool output and names the file — the lead reads the whole
+// report there, with the seq pointer kept as the alternative.
+func TestLongHandoffReportSpillsItsFullText(t *testing.T) {
+	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	side := sidekickRoom(t, rooms)
+	root := t.TempDir()
+	outputs, err := repoconversation.NewToolOutputRepository(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.outputs = outputs
+	if err := os.MkdirAll(filepath.Join(root, side), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("r", maxHandoffReport+500)
+	injectReply(rooms, side, long, entity.MessagePart{Kind: entity.MessagePartText, Text: long})
+	out, err := app.SidekickWait(t.Context(), "c_self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["reportCut"] != true {
+		t.Fatalf("reportCut = %v", out["reportCut"])
+	}
+	spill, _ := out["reportSpill"].(string)
+	if spill == "" {
+		t.Fatalf("reportSpill missing: %v", out)
+	}
+	data, err := os.ReadFile(spill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != long {
+		t.Fatalf("spill file = %d bytes, want the full %d", len(data), len(long))
+	}
+	report, _ := out["report"].(string)
+	for _, want := range []string{"full report: " + spill, "(read it with read_file or grep it with exec)"} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("report missing %q: %q", want, report)
+		}
+	}
+	next, _ := out["next"].(string)
+	if !strings.Contains(next, spill) || !strings.Contains(next, "seq") {
 		t.Fatalf("next = %q", next)
 	}
 }

@@ -261,7 +261,11 @@ and latency on hydration. `OutputWithUntrustedTag()` returns the bounded
 envelope for provider replay; `Output()` returns the exact stored text for
 owner-facing history and exports. For streamed terminal output, the domain's
 windowed middle-truncation method works from bounded head/tail samples while
-the adapter handles process I/O and the spill file. `callAt` stamps `time.Now()` at
+the adapter handles process I/O and the spill file. Every result that exceeds
+its budget is guaranteed a complete copy: the turn boundary writes one under
+the conversation's `tool-output/` directory unless the tool spilled its own,
+and the call's `spillRef` — persisted with the result — is what the
+truncation marker names as `full output: <path>`. `callAt` stamps `time.Now()` at
 construction and is restored by `SetCallAt` on load, which is also what
 makes the latency field meaningful.
 

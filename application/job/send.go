@@ -126,6 +126,15 @@ type SendOptions struct {
 	// SidekickOf opens the new room as the persistent sidekick of that lead
 	// room. An existing room ignores it.
 	SidekickOf string
+	// WorkerOf opens the new room as an ephemeral worker of that parent
+	// room: task-scoped, envelope-bounded, and settled back exactly once.
+	// WorkerGroup labels the spawn set, WorkerEnvelope bounds its tools
+	// ("" resolves to read), and WorkerNotify also reports the settlement
+	// to the parent's origin chat. An existing room ignores them all.
+	WorkerOf       string
+	WorkerGroup    string
+	WorkerEnvelope enum.WorkerEnvelope
+	WorkerNotify   bool
 	// Title names the room this send creates — a cross-thread spawn, for
 	// one — instead of the first-message default. An existing room
 	// ignores it.
@@ -623,6 +632,17 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			if j.Opts.SidekickOf != "" {
 				if err := conv.SetSidekickOf(j.Opts.SidekickOf); err != nil {
 					return apperror.New(400, "invalid sidekick", err)
+				}
+			}
+			if j.Opts.WorkerOf != "" {
+				if err := conv.SetWorker(j.Opts.WorkerOf, j.Opts.WorkerGroup, j.Opts.WorkerEnvelope, j.Opts.WorkerNotify); err != nil {
+					return apperror.New(400, "invalid worker", err)
+				}
+				// A worker is unattended work: its interrupted turn resumes
+				// once after a restart or transient cut, so the settlement
+				// the parent waits for still arrives.
+				if err := conv.SetAutoContinue(enum.AutoContinueOn); err != nil {
+					return apperror.New(400, "invalid worker", err)
 				}
 			}
 			if err := conv.SetFusion(j.Opts.Fusion); err != nil {

@@ -169,6 +169,19 @@ export function deleteFailure(err) {
   return { kind: 'refused', message: errorText(err) || 'The delete did not go through.' };
 }
 
+// The catalog budget line. Every number is the server's: used is what the rows
+// on this page count, remaining what is left. A page whose server sends no
+// budget renders no line — the client never invents catalog policy.
+export const CATALOG_NO_BUDGET = 'No catalog budget is set, so the loop cannot learn a skill. skills.catalog_max_bytes is read at start.';
+export const CATALOG_FULL = 'The catalog is full: no bytes are left for the loop to learn with. Patch or delete a learned skill to free room.';
+
+export function catalogBudgetLine(budget) {
+  if (!budget || typeof budget.limit !== 'number' || typeof budget.used !== 'number' || typeof budget.remaining !== 'number') return '';
+  if (budget.limit <= 0) return CATALOG_NO_BUDGET;
+  if (budget.remaining <= 0) return CATALOG_FULL;
+  return `Catalog: ${budget.used} of ${budget.limit} bytes used, ${budget.remaining} left for the loop to learn with.`;
+}
+
 // Decided history under the catalog. Read-only; reading writes nothing.
 // The changes the loop applied. Each sentence is the page's one version of it.
 export const CHANGES_HEADING = 'Changes the loop made';
@@ -239,6 +252,47 @@ export function skillMoveFailure(err) {
   if (skillMoveUnknown(err)) return MOVE_UNKNOWN;
   if (err instanceof ApiError && err.status === 404) return SKILL_GONE;
   return errorText(err) || 'The move did not go through.';
+}
+
+// The review pass's last outcome on the Skills page. Every word is the
+// server's contract: lastResult is the server's word, lastReason its own
+// sentence for a refusal or a pass that could not run, roomId the review
+// thread to open, lastChangeId the change it applied — the same id the
+// Changes list carries. A scope that never ran a pass has an empty
+// lastResult; the page says so rather than guessing at one.
+export const REVIEW_HEADING = 'Skill review';
+export const REVIEW_SUB = 'The loop reviews your finished turns in its own thread and learns a skill when the work shows a method worth keeping. It runs on a cadence, not every turn.';
+export const REVIEW_NEVER = 'No review pass has run yet.';
+export const REVIEW_RUNNING = 'A review pass is running now.';
+export const REVIEW_SINCE = 'calls since the last pass';
+export const REVIEW_OPEN_THREAD = 'Open review thread';
+export const REVIEW_VIEW_CHANGE = 'View change';
+
+const REVIEW_RESULT = {
+  applied: 'Applied a skill change',
+  none: 'No change — the work did not teach a skill',
+  rejected: 'Refused a change',
+  unavailable: 'The pass could not run',
+};
+
+// reviewResultText is the server's result word as a sentence. A word the
+// page does not know renders as sent — the contract is the server's, and a
+// newer server may add a state before this client learns it.
+export function reviewResultText(result) {
+  return REVIEW_RESULT[result] || (typeof result === 'string' ? result : '');
+}
+
+// reviewLine is one scope's status sentence: the result, the server's reason
+// when it sent one, and the pass's age. inFlight appends the running note.
+export function reviewLine(row) {
+  const parts = [];
+  const result = reviewResultText(row?.lastResult);
+  if (result) parts.push(result);
+  else parts.push(REVIEW_NEVER);
+  const reason = typeof row?.lastReason === 'string' ? row.lastReason.trim() : '';
+  if (reason) parts.push(reason);
+  if (row?.inFlight === true) parts.push(REVIEW_RUNNING);
+  return parts.join(' — ');
 }
 
 // The empty choice is the owner's roots. Each project's primary folder is

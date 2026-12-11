@@ -486,7 +486,7 @@ The config file holds tunables — never credentials — under these sections:
 | `log.max_lines` | int | `2000` | rotate `active.jsonl` past this many records |
 | `log.max_files` | int | `9` | cap on compressed archives (10 files including active); oldest are pruned |
 | `skills.improvement` | `"off"`/`"observe"`/`"suggest"` | `"suggest"` | Mode for the finished-turn loop only (D-37): `off` neither observes nor learns; `observe` logs one `skill_observe` line per eligible finished turn that shows a signal; `suggest` (the default, labelled *Learn* on the Skills page) applies what the loop learns at once, and the owner reverts. Skills admin routes and the Skills page stay up in every mode — choosing `off` does not hide them. Projected and writable through `GET`/`PATCH /api/settings`; an illegal value is `400` naming the key. Read at startup, so a PATCH or `config set` needs a restart before the hooks change. See [Skill improvement](skills.md) |
-| `skills.catalog_max_bytes` | int | `32768` | the skill catalog's byte budget; read at startup and used only in `suggest`. A draft or an apply that would take the catalog over it is refused. Must be positive |
+| `skills.catalog_max_bytes` | int | `32768` | the skill catalog's byte budget; read at startup and used only in `suggest`. A draft or an apply that would take the catalog over it is refused. An absent leaf takes the default; an explicit `0` means no budget — the loop cannot learn a skill, and the Skills page and `skill list` say so. Negative is refused |
 | `websearch.enabled` | `"on"`/`"off"` | `"on"` | offer `web_search` and `web_fetch` to models; read live |
 | `websearch.backend` | string | `"auto"` | who serves searches: `auto` (the thread's provider when it has web search, else the metasearch), `searchwire` (always the metasearch), `provider` (the provider in `websearch.provider`), `acp` (the agent in `websearch.agent`; fetch stays on the metasearch) |
 | `websearch.provider` / `websearch.model` | string | `""` | the provider for `backend: provider`, and the model it searches through (OpenCode needs one) |
@@ -600,7 +600,9 @@ nusashell skill change show <id> [--workspace PATH]
 nusashell skill change revert <id> [--reason TEXT] [--workspace PATH]
 ```
 
-`list` prints one row per catalog skill (name, level). `show` prints one
+`list` prints one row per catalog skill (name, level), then the catalog's
+byte budget — `catalog: <used> of <limit> bytes used, <remaining> left`, or
+that no budget is set. `show` prints one
 skill's detail and digest. `level` and `delete` require `--digest` from
 `show` or the Skills page; `delete` removes only a learned skill. `change
 list` prints the applied changes, newest first, with whether each can be

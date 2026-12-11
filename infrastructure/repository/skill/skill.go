@@ -372,7 +372,19 @@ func scanSkillEntries(ctx context.Context, abs string, rels []string, source, pr
 			continue
 		}
 		seen[name] = true
-		skills = append(skills, drepo.Skill{Name: name, Description: description, Path: skillPath, Source: source, Digest: valueobject.SkillDigest(string(raw)), Vars: vars})
+		digest := valueobject.SkillDigest(string(raw))
+		if source == string(enum.SkillRootNusashell) {
+			// The learned root's identity is the whole manifest: SKILL.md plus
+			// its supporting files, so a change to one reference moves the
+			// digest a patch is read against and a revert verifies. A manifest
+			// that cannot be read keeps the file digest and says why.
+			if files, err := readManifestFiles(filepath.Dir(skillPath)); err == nil {
+				digest = valueobject.SkillManifestDigest(string(raw), manifestSlice(files))
+			} else {
+				diags = append(diags, fmt.Sprintf("%s: %v", skillPath, err))
+			}
+		}
+		skills = append(skills, drepo.Skill{Name: name, Description: description, Path: skillPath, Source: source, Digest: digest, Vars: vars})
 	}
 	return skills, diags, nil
 }
@@ -380,39 +392,54 @@ func scanSkillEntries(ctx context.Context, abs string, rels []string, source, pr
 // frontmatter parses YAML rather than guessing at colon-separated lines, so
 // folded descriptions, quoted names and optional nested metadata work.
 func frontmatter(raw []byte) (string, string, error) {
-	name, description, _, err := frontmatterFile(raw)
+	name, description, _, _, err := frontmatterFile(raw)
 	return name, description, err
 }
 
 // frontmatterFile parses the frontmatter and returns the body byte-for-byte as
-// the file carries it. One blank line after the closing delimiter is layout,
-// not body — it is the blank line renderSkill always writes.
-func frontmatterFile(raw []byte) (string, string, string, error) {
+// the file carries it, plus the keys the frontmatter declares. One blank line
+// after the closing delimiter is layout, not body — it is the blank line
+// renderSkill always writes.
+//
+// The block is decoded twice: once into the name/description struct, whose
+// error text callers already report, and once into a map for the key list —
+// the struct would drop every other key silently, which is exactly what the
+// file-frontmatter rule exists to catch.
+func frontmatterFile(raw []byte) (name, description, body string, keys []string, err error) {
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	lines := strings.Split(text, "\n")
 	if len(lines) == 0 || lines[0] != "---" {
-		return "", "", "", fmt.Errorf("missing YAML frontmatter")
+		return "", "", "", nil, fmt.Errorf("missing YAML frontmatter")
 	}
 	for i := 1; i < len(lines); i++ {
 		if lines[i] != "---" {
 			continue
 		}
+		block := strings.Join(lines[1:i], "\n")
 		var meta struct {
 			Name        string `yaml:"name"`
 			Description string `yaml:"description"`
 		}
-		if err := yaml.Unmarshal([]byte(strings.Join(lines[1:i], "\n")), &meta); err != nil {
-			return "", "", "", fmt.Errorf("invalid frontmatter: %w", err)
+		if err := yaml.Unmarshal([]byte(block), &meta); err != nil {
+			return "", "", "", nil, fmt.Errorf("invalid frontmatter: %w", err)
 		}
-		name, description := strings.TrimSpace(meta.Name), strings.TrimSpace(meta.Description)
+		name, description = strings.TrimSpace(meta.Name), strings.TrimSpace(meta.Description)
 		if name == "" || description == "" {
-			return "", "", "", fmt.Errorf("frontmatter requires name and description")
+			return "", "", "", nil, fmt.Errorf("frontmatter requires name and description")
 		}
-		body := strings.Join(lines[i+1:], "\n")
+		var doc map[string]any
+		if err := yaml.Unmarshal([]byte(block), &doc); err != nil {
+			return "", "", "", nil, fmt.Errorf("invalid frontmatter: %w", err)
+		}
+		for k := range doc {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		body = strings.Join(lines[i+1:], "\n")
 		body = strings.TrimPrefix(body, "\n")
-		return name, description, body, nil
+		return name, description, body, keys, nil
 	}
-	return "", "", "", fmt.Errorf("unclosed YAML frontmatter")
+	return "", "", "", nil, fmt.Errorf("unclosed YAML frontmatter")
 }
 
 func (s *Local) Read(ctx context.Context, workspace, name string) (drepo.Skill, string, error) {

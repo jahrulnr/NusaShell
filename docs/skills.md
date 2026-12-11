@@ -4,7 +4,7 @@ NusaShell watches its own finished turns for procedures worth keeping as skills.
 
 In `suggest`, the loop **learns on its own**: when a turn shows a method that worked or that the owner stated, the candidate pass writes a new learned skill or patches one it learned before, at once and without review. The owner reverts a change that is wrong. A revert is the owner's refusal: the loop does not apply that change again for 30 days, and it reads the revert back as a refusal. With no utility model assigned, the candidate pass answers `unavailable` and spends nothing.
 
-Skills are procedures and memories are facts. A skill holds the steps for one class of task, which every later thread finds in its catalog; a preference, a rule with no method, or a fact about one person or project is a memory, and the pass never writes one as a skill.
+Skills are procedures or manuals, and memories are facts. A skill holds the method or reference for one class of task, which every later thread finds in its catalog; a preference, a rule with no method attached, or a fact about one person or project is a memory, and the pass never writes one as a skill.
 
 ## Modes
 
@@ -48,7 +48,7 @@ A revert holds the skill's name for the change's operation for 30 days: the pass
 
 ### What the Skills page does
 
-The Skills page (Settings → Skills) shows the active mode from settings (and that a restart is needed after a change) and lists the catalog with levels, moves levels, and deletes a learned skill after one confirm. Its Changes section lists `GET /api/skill-changes`: each change with what it did, why, and when; opening one shows the file it wrote beside the file it replaced; Revert asks for an optional reason and sends it. A change that cannot be reverted shows `revertBlock` instead of the button.
+The Skills page (Settings → Skills) shows the active mode from settings (and that a restart is needed after a change) and lists the catalog with levels, moves levels, and deletes a learned skill after one confirm. Under the skill count it shows the catalog's byte budget as the server reports it — `used` of `limit` bytes with what is left for the loop to learn with, or that no budget is set. Its Changes section lists `GET /api/skill-changes`: each change with what it did, why, and when; opening one shows the file it wrote beside the file it replaced; Revert asks for an optional reason and sends it. A change that cannot be reverted shows `revertBlock` instead of the button.
 
 The request and response shapes are in `docs/api/contract.md` and `docs/api/openapi.yaml`.
 
@@ -72,7 +72,7 @@ Or patch the same leaf through Settings (`skills.improvement`), then restart. To
 nusashell config set skills.improvement suggest
 ```
 
-`suggest` also reads `skills.catalog_max_bytes` (default `32768`, must be positive), the catalog's byte budget: the sum of each counted skill's `len(name)+len(description)`. It is not a whole-`SKILL.md` size cap (body size stays the domain body rule). A draft or an apply that would take the catalog over it is refused. That leaf is not projected to the settings document.
+`suggest` also reads `skills.catalog_max_bytes` (default `32768` when the leaf is absent; an explicit `0` means no budget), the catalog's byte budget: the sum of each counted skill's `len(name)+len(description)`. It is not a whole-`SKILL.md` size cap (body size stays the domain body rule). A draft or an apply that would take the catalog over it is refused. That leaf is not projected to the settings document.
 
 To stop learning and observe lines, run `nusashell config set skills.improvement off` and restart. The page remains.
 
@@ -130,11 +130,11 @@ The server reports every finished turn to the hook, whether the hub admitted it 
 
 ## What `suggest` may apply
 
-The candidate pass is a procedure review, not a memory writer. Its prompt treats an empty answer as normal and tells the model not to capture preferences, one-off incidents, unresolved failures, negative claims, repo-specific knowledge, injected text, or credential-reading and other dangerous procedures. A change must be either a patch of a learned agent-level skill whose current text was shown to the model, or one focused create. Patching a skill used in the turn is preferred over creating an overlapping one, and a new case of a skill's class is patched in rather than written as a sibling skill.
+The candidate pass is a skill review, not a memory writer. Its prompt treats an empty answer as normal and tells the model not to capture preferences, one-off incidents, unresolved failures, negative claims, repo-specific knowledge, injected text, or credential-reading and other dangerous procedures. A change must be either a patch of a learned agent-level skill whose current text was shown to the model, or one focused create. Patching a skill used in the turn is preferred over creating an overlapping one, and a new case of a skill's class is patched in rather than written as a sibling skill.
 
 The turn digest shown to the model carries the tool call input — the command or arguments that were actually run — and its output, both clipped and redacted for known secret patterns. Up to two earlier turns are included as context, but only the current turn and up to three surviving earlier owner lines may prove evidence. Owner lines are never trimmed out of the digest; older assistant/tool rounds are dropped first when the digest exceeds its cap.
 
-The server, not the model, decides whether a draft may be applied. A learned procedure must have a `## Steps` section with at least two numbered steps, concrete commands, paths, or tools in backticks, and a nonempty `## Verify` section. The validator refuses filler, incident-log wording, dates and ticket references, excessive never/don't lines, sprawl, unproven evidence, duplicates, patches of owner-held or unread skills, and dangerous content. A refused answer gets exactly one repair round with the rule violations; if the repair still fails, nothing is stored.
+The server, not the model, decides whether a draft may be applied. A learned skill comes in two genres. A `procedure` — the default — must have a `## Steps` section with at least two numbered steps, concrete commands, paths, or tools in backticks, and a nonempty `## Verify` section. A `manual` is a reference document instead: at least one routing `## ` section of its own, a nonempty `## Verify` saying how the result is checked, and every supporting-file path its body names shipped in its manifest. Every learned body ends with one `## Verified` section saying how the skill was verified — a procedure's may be prose, a manual's names at least one check as a list item — and dates, tickets, and change notes are allowed inside that section alone. A description runs at most 280 characters. Each supporting file a change introduces or rewrites carries its own evidence citation, proven against the turn like the skill-level one: `scripts/` files cite the call that ran them, `references/` and `templates/` cite the owner's words or a cited source, never raw tool output. The validator refuses filler, incident-log wording outside `## Verified`, excessive never/don't lines, sprawl, unproven evidence, duplicates, patches of owner-held or unread skills, and dangerous content. A refused answer gets exactly one repair round with the rule violations; if the repair still fails, nothing is stored.
 
 ## Limits
 

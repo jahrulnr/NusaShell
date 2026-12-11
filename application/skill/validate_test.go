@@ -8,6 +8,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 var (
@@ -20,7 +21,7 @@ func validateDraft() Draft {
 	return Draft{
 		Op: "create", Kind: "method", Name: "release-notes",
 		Description: "Use when writing release notes from merged changes",
-		Body:        "## Steps\n1. Read the log with `journalctl -u app`.\n2. Group the lines by area.\n\n## Verify\n`sort | uniq -c` shows it worked.",
+		Body:        "## Steps\n1. Read the log with `journalctl -u app`.\n2. Group the lines by area.\n\n## Verify\n`sort | uniq -c` shows it worked.\n\n## Verified\n- Call #4's `sort | uniq -c` showed the grouping worked on 2026-11-26.",
 		Cite:        Citation{Kind: "quote", Quote: validateQuote},
 	}
 }
@@ -215,8 +216,15 @@ func TestNameTakenNamesTheRootThatHoldsTheName(t *testing.T) {
 	d.Name = "parse-go-modules"
 	live := LiveSkill{Root: enum.SkillRootGlobal, Name: "parse-go-modules", Description: "Parse go module graphs"}
 	m := validateMessage(Validate(validateCheck(d, validateFacts(validateQuote), live)), RuleNameTaken)
-	if !strings.Contains(m, "global") || !strings.Contains(m, "rename the proposal or improve that skill by hand") {
-		t.Errorf("taken name: %q; want the root and the hand-edit offer", m)
+	if !strings.Contains(m, "global/parse-go-modules") || strings.Contains(m, "by hand") {
+		t.Errorf("taken name: %q; want the holding root/name and no hand-edit offer", m)
+	}
+	d = validateDraft()
+	d.Name = "release-notes-old"
+	learned := LiveSkill{Root: enum.SkillRootNusashell, Name: "release-notes-old", Description: "Keep release notes short", Digest: "d1", Level: enum.SkillLevelAgent}
+	m = validateMessage(Validate(validateCheck(d, validateFacts(validateQuote), learned)), RuleNameTaken)
+	if !strings.Contains(m, "nusashell/release-notes-old") || strings.Contains(m, "by hand") {
+		t.Errorf("taken name: %q; want nusashell/release-notes-old and no hand-edit offer", m)
 	}
 }
 
@@ -231,8 +239,15 @@ func TestNameTakenDoesNotApplyToAPatchOfItself(t *testing.T) {
 func TestOverlapNamesTheClosestLiveSkill(t *testing.T) {
 	live := LiveSkill{Root: enum.SkillRootGlobal, Name: "release-log", Description: "Use when writing release notes from merged changes"}
 	r := Validate(validateCheck(validateDraft(), validateFacts(validateQuote), live))
-	if !validateReported(r)[RuleOverlap] || !strings.Contains(validateMessage(r, RuleOverlap), "release-log") {
-		t.Errorf("overlap: %+v; want the closest live name", r.Violations)
+	m := validateMessage(r, RuleOverlap)
+	if !validateReported(r)[RuleOverlap] || !strings.Contains(m, "global/release-log") || strings.Contains(m, "by hand") {
+		t.Errorf("overlap: %+v; want the holding root/name and no hand-edit offer", r.Violations)
+	}
+	learned := LiveSkill{Root: enum.SkillRootNusashell, Name: "release-log", Description: "Use when writing release notes from merged changes", Digest: "d1", Level: enum.SkillLevelAgent}
+	r = Validate(validateCheck(validateDraft(), validateFacts(validateQuote), learned))
+	m = validateMessage(r, RuleOverlap)
+	if !validateReported(r)[RuleOverlap] || !strings.Contains(m, "nusashell/release-log") || strings.Contains(m, "by hand") {
+		t.Errorf("overlap: %+v; want nusashell/release-log and no hand-edit offer", r.Violations)
 	}
 }
 
@@ -526,7 +541,7 @@ func TestValidateReportsEveryRuleADraftBreaks(t *testing.T) {
 	d.Op = "archive"
 	d.Kind = "preference"
 	d.Name = "Release Notes"
-	d.Description = "Write release notes " + strings.Repeat("x", 150)
+	d.Description = "Write release notes " + strings.Repeat("x", 300)
 	d.Body = "## Only one\nplain"
 	d.Cite = Citation{Kind: "quote", Quote: "never said"}
 	want := map[Rule]bool{
@@ -537,6 +552,7 @@ func TestValidateReportsEveryRuleADraftBreaks(t *testing.T) {
 		Rule(aggregate.SkillRuleBodyShape):          true,
 		Rule(aggregate.SkillRuleProcedureSteps):     true,
 		Rule(aggregate.SkillRuleProcedureVerify):    true,
+		Rule(aggregate.SkillRuleVerified):           true,
 	}
 	got := validateReported(Validate(validateCheck(d, validateFacts(validateQuote))))
 	for r := range want {
@@ -564,7 +580,9 @@ func TestASprawlingBodyIsRefused(t *testing.T) {
 func TestABodyDateOrTicketIsRefusedAsAnIncidentLog(t *testing.T) {
 	for _, extra := range []string{"\nShipped 2026-11-26.", "\nFixed in JIRA-12."} {
 		d := validateDraft()
-		d.Body += extra
+		// The fact must land outside "## Verified" — inside it, dates are the
+		// provenance the section exists to hold.
+		d.Body = strings.Replace(d.Body, "\n\n## Verified", extra+"\n\n## Verified", 1)
 		r := Validate(validateCheck(d, validateFacts(validateQuote)))
 		if got := validateReported(r); len(got) != 1 || !got[Rule(aggregate.SkillRuleProcedureLog)] {
 			t.Errorf("%q: violations %+v; want only procedure-log", extra, r.Violations)
@@ -748,5 +766,97 @@ func TestAnOrphanRowRefusesOnlyItsOwnFreeName(t *testing.T) {
 	c.Owned = []string{"deploy-day"}
 	if r := Validate(c); len(r.Violations) != 0 {
 		t.Errorf("a row for another name refused the create: %+v", r.Violations)
+	}
+}
+
+// validateManualDraft is a manual-genre draft: routing sections, a check,
+// provenance as a list, and a manifest file the body names and cites.
+func validateManualDraft() Draft {
+	return Draft{
+		Op: "create", Kind: "method", Name: "release-digest", Genre: "manual",
+		Description: "Use when writing the weekly release digest",
+		Body: "## Coverage\nThe digest covers merged changes grouped by area.\n\n" +
+			"## Layout\nOne line per change under its area heading; the shape lives in `references/layout.md`.\n\n" +
+			"## Verify\nThe digest lists every merged change once.\n\n" +
+			"## Verified\n- The owner approved the grouped layout.\n- `references/layout.md` matches the approved sample.",
+		Cite: Citation{Kind: "quote", Quote: validateQuote},
+	}
+}
+
+func validateManualFiles() []valueobject.SkillFile {
+	return []valueobject.SkillFile{{
+		Path: "references/layout.md", Content: "# Layout\narea heading, one line per change",
+		Evidence: &valueobject.SkillFileEvidence{Kind: "quote", Quote: validateQuote},
+	}}
+}
+
+// A manual is admitted on its own contract: the same body that fails the
+// procedure shape passes when the draft declares the genre, and an unknown
+// genre is refused by name.
+func TestGenrePicksTheContractTheBodyAnswersTo(t *testing.T) {
+	d := validateManualDraft()
+	c := validateCheck(d, validateFacts(validateQuote))
+	c.Files = validateManualFiles()
+	if r := Validate(c); len(r.Violations) != 0 {
+		t.Fatalf("a manual draft was refused: %+v", r.Violations)
+	}
+	// The same body without the genre takes the procedure contract.
+	d.Genre = ""
+	c = validateCheck(d, validateFacts(validateQuote))
+	c.Files = validateManualFiles()
+	r := Validate(c)
+	if !validateReported(r)[Rule(aggregate.SkillRuleProcedureSteps)] {
+		t.Errorf("the manual body as procedure: %+v; want procedure-steps", r.Violations)
+	}
+	// An unknown genre is reported and checked against the stricter default.
+	d.Genre = "reference"
+	c = validateCheck(d, validateFacts(validateQuote))
+	c.Files = validateManualFiles()
+	r = Validate(c)
+	if !validateReported(r)[Rule(aggregate.SkillRuleGenre)] {
+		t.Errorf("genre reference: %+v; want the genre rule", r.Violations)
+	}
+}
+
+// Every supporting file a change writes carries a citation whose kind fits
+// its class — and the citation is proven against the turn's facts like the
+// skill-level evidence is.
+func TestFileEvidenceIsCheckedAndProven(t *testing.T) {
+	// A file with no citation is refused.
+	d := validateDraft()
+	c := validateCheck(d, validateFacts(validateQuote))
+	c.Files = []valueobject.SkillFile{{Path: "references/api.md", Content: "api v1"}}
+	if r := Validate(c); !validateReported(r)[RuleFileEvidence] {
+		t.Errorf("an uncited file: %+v; want file-evidence", r.Violations)
+	}
+	// A script citing words rather than a call is refused.
+	d = validateDraft()
+	c = validateCheck(d, validateFacts(validateQuote))
+	c.Files = []valueobject.SkillFile{{
+		Path: "scripts/run.sh", Content: "echo hi",
+		Evidence: &valueobject.SkillFileEvidence{Kind: "quote", Quote: validateQuote},
+	}}
+	if r := Validate(c); !validateReported(r)[RuleFileEvidence] {
+		t.Errorf("a script on quote evidence: %+v; want file-evidence", r.Violations)
+	}
+	// A script on a real working call is admitted.
+	d = validateDraft()
+	c = validateCheck(d, Facts{OwnerLines: validateFacts(validateQuote).OwnerLines, Calls: []entity.ToolCall{validateCall(t, "c1", "ok", false)}})
+	c.Files = []valueobject.SkillFile{{
+		Path: "scripts/run.sh", Content: "echo hi",
+		Evidence: &valueobject.SkillFileEvidence{Kind: "call", Call: "c1", Tool: "fetch_page"},
+	}}
+	if r := Validate(c); len(r.Violations) != 0 {
+		t.Errorf("a script on a working call: %+v", r.Violations)
+	}
+	// A citation of a call the turn never made is refused as unproven.
+	d = validateDraft()
+	c = validateCheck(d, Facts{OwnerLines: validateFacts(validateQuote).OwnerLines})
+	c.Files = []valueobject.SkillFile{{
+		Path: "scripts/run.sh", Content: "echo hi",
+		Evidence: &valueobject.SkillFileEvidence{Kind: "call", Call: "c9", Tool: "fetch_page"},
+	}}
+	if r := Validate(c); !validateReported(r)[RuleFileEvidence] {
+		t.Errorf("a script citing a call that never ran: %+v; want file-evidence", r.Violations)
 	}
 }

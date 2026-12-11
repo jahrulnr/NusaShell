@@ -58,6 +58,10 @@ type Automation interface {
 	SaveRun(ctx context.Context, run *entity.AutomationRun) error
 	// Runs lists an automation's runs, newest first, at most limit.
 	Runs(ctx context.Context, automationID string, limit int) ([]entity.AutomationRun, error)
+	// LastOutcomeHash returns the final-text fingerprint of the
+	// automation's most recent completed run — the changed gate's
+	// baseline. ok is false when no run has completed yet.
+	LastOutcomeHash(ctx context.Context, automationID string) (hash string, ok bool, err error)
 	// PruneRuns drops all but the keep newest runs of an automation.
 	PruneRuns(ctx context.Context, automationID string, keep int) error
 	// InterruptRuns ends every run still marked running as interrupted at

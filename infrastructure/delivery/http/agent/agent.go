@@ -22,6 +22,12 @@ type Service interface {
 	List(ctx context.Context) ([]appagent.View, error)
 	Get(ctx context.Context, id string) (appagent.View, error)
 	Upsert(ctx context.Context, in appagent.Input) (appagent.View, error)
+	// Catalog is the wizard's offer for this host: the curated harnesses and
+	// the platform whose install step applies.
+	Catalog() appagent.Catalog
+	// Probe proves a candidate definition without storing it — the wizard's
+	// gate before Upsert.
+	Probe(ctx context.Context, in appagent.ProbeInput) (appagent.ProbeResult, error)
 	Delete(ctx context.Context, id string) error
 	Detect(ctx context.Context) ([]appagent.Candidate, error)
 	ImportDetected(ctx context.Context) ([]appagent.View, error)
@@ -45,7 +51,9 @@ func Register(api *gin.RouterGroup, svc Service) {
 	s := &server{svc: svc}
 	api.GET("/agents", s.list)
 	api.GET("/agents/detect", s.detect)
+	api.GET("/agents/catalog", s.catalog)
 	api.POST("/agents/import", s.importDetected)
+	api.POST("/agents/probe", s.probe)
 	api.GET("/agents/:id", s.get)
 	api.GET("/agents/:id/models", s.models)
 	api.GET("/agents/:id/options", s.options)
@@ -140,6 +148,65 @@ func (s *server) delete(c *gin.Context) {
 	c.Status(204)
 }
 
+// catalogInstallStepView is one platform's install step: kind says whether
+// text is a shell command the owner copies ("command") or a page they open
+// ("download"); an empty text means the vendor publishes none for that
+// platform and the wizard shows DocsURL.
+type catalogInstallStepView struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// catalogInstallView is the vendor's install step per platform.
+type catalogInstallView struct {
+	Darwin  catalogInstallStepView `json:"darwin"`
+	Linux   catalogInstallStepView `json:"linux"`
+	Windows catalogInstallStepView `json:"windows"`
+}
+
+// catalogView is the wire shape of one curated harness entry.
+type catalogView struct {
+	ID         string             `json:"id"`
+	Label      string             `json:"label"`
+	Binaries   []string           `json:"binaries"`
+	Install    catalogInstallView `json:"install"`
+	Login      string             `json:"login"`
+	ACPArgs    []string           `json:"acpArgs"`
+	FreeLabel  string             `json:"freeLabel"`
+	QuotaNote  string             `json:"quotaNote"`
+	TermsNote  string             `json:"termsNote"`
+	DocsURL    string             `json:"docsUrl"`
+	VerifiedAt string             `json:"verifiedAt"`
+}
+
+// catalogBody is the catalog with the platform it was answered for. The
+// wizard renders the install step for that platform, not for the browser's.
+type catalogBody struct {
+	HostPlatform string        `json:"hostPlatform"`
+	Data         []catalogView `json:"data"`
+}
+
+// catalog answers the harnesses the first-run wizard may offer. They are
+// app knowledge, not owner state: nothing here reads a record, starts an
+// agent, or installs anything.
+func (s *server) catalog(c *gin.Context) {
+	cat := s.svc.Catalog()
+	data := make([]catalogView, 0, len(cat.Entries))
+	for _, e := range cat.Entries {
+		data = append(data, catalogView{
+			ID: e.ID, Label: e.Label, Binaries: e.Binaries,
+			Install: catalogInstallView{
+				Darwin:  catalogInstallStepView{Kind: e.Install.Darwin.Kind, Text: e.Install.Darwin.Text},
+				Linux:   catalogInstallStepView{Kind: e.Install.Linux.Kind, Text: e.Install.Linux.Text},
+				Windows: catalogInstallStepView{Kind: e.Install.Windows.Kind, Text: e.Install.Windows.Text},
+			},
+			Login: e.Login, ACPArgs: e.ACPArgs, FreeLabel: e.FreeLabel,
+			QuotaNote: e.QuotaNote, TermsNote: e.TermsNote, DocsURL: e.DocsURL, VerifiedAt: e.VerifiedAt,
+		})
+	}
+	c.JSON(200, catalogBody{HostPlatform: cat.HostPlatform, Data: data})
+}
+
 func (s *server) detect(c *gin.Context) {
 	out, err := s.svc.Detect(c.Request.Context())
 	if err != nil {
@@ -147,6 +214,29 @@ func (s *server) detect(c *gin.Context) {
 		return
 	}
 	c.JSON(200, listBody[appagent.Candidate]{Data: out})
+}
+
+// probeBody is the candidate definition the wizard wants proven before it
+// is registered — the same command, args, and environment a PUT would store.
+type probeBody struct {
+	Command string            `json:"command"`
+	Args    []string          `json:"args"`
+	Env     map[string]string `json:"env"`
+}
+
+func (s *server) probe(c *gin.Context) {
+	var body probeBody
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	out, err := s.svc.Probe(c.Request.Context(), appagent.ProbeInput{
+		Command: body.Command, Args: body.Args, Env: body.Env,
+	})
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, out)
 }
 
 func (s *server) importDetected(c *gin.Context) {

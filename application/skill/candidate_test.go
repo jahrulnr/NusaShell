@@ -75,7 +75,7 @@ func candidateCreateReply() string {
 	return `{"ops": [{
 		"op": "create", "kind": "method", "name": "pre-commit-tests",
 		"description": "Use when committing code, to verify the tests first",
-		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.",
+		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.\n\n## Verified\n- verified against the turn's evidence.",
 		"reason": "the owner states this rule explicitly",
 		"evidence": {"kind": "quote", "quote": "run the tests before you commit"}
 	}]}`
@@ -227,12 +227,12 @@ func TestCandidateKeepsTheFirstOpOnly(t *testing.T) {
 	two := `{"ops": [
 		{"op": "create", "kind": "method", "name": "pre-commit-tests",
 		 "description": "Use when committing code, to verify the tests first",
-		 "body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.",
+		 "body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.\n\n## Verified\n- verified against the turn's evidence.",
 		 "reason": "the owner states this rule explicitly",
 		 "evidence": {"kind": "quote", "quote": "run the tests before you commit"}},
 		{"op": "create", "kind": "method", "name": "second-skill",
 		 "description": "Use when doing the second thing",
-		 "body": "## Steps\n1. Run one with \u0060make one\u0060.\n2. Run two.\n\n## Verify\n\u0060make two\u0060 shows it worked.",
+		 "body": "## Steps\n1. Run one with \u0060make one\u0060.\n2. Run two.\n\n## Verify\n\u0060make two\u0060 shows it worked.\n\n## Verified\n- verified against the turn's evidence.",
 		 "reason": "dropped",
 		 "evidence": {"kind": "quote", "quote": "run the tests before you commit"}}
 	]}`
@@ -258,7 +258,7 @@ func TestCandidateCooldownSkipsADecidedName(t *testing.T) {
 	old, err := aggregate.NewSkillProposal("sprop_old", aggregate.SkillProposalInput{
 		Op: enum.SkillProposalCreate, Kind: enum.SkillKindMethod,
 		Name: "pre-commit-tests", Description: "Use when committing code, to verify the tests first",
-		Body:     "## Steps\n1. Run the tests with `go test ./...`.\n2. Commit only when they pass.\n\n## Verify\n`git log -1` shows it worked.",
+		Body:     "## Steps\n1. Run the tests with `go test ./...`.\n2. Commit only when they pass.\n\n## Verify\n`git log -1` shows it worked.\n\n## Verified\n- verified against the turn's evidence.",
 		Evidence: "run the tests", EvidenceKind: enum.SkillEvidenceQuote,
 	}, validateTurnAt.Add(-2*time.Hour))
 	if err != nil {
@@ -305,7 +305,7 @@ func sqlFreeProposal(t *testing.T, id string) *aggregate.SkillProposal {
 	p, err := aggregate.NewSkillProposal(id, aggregate.SkillProposalInput{
 		Op: enum.SkillProposalCreate, Kind: enum.SkillKindMethod,
 		Name: "skill-" + strings.ReplaceAll(id, "_", "-"), Description: "Use when doing " + id,
-		Body:     "## Steps\n1. Run one with `make one`.\n2. Run two.\n\n## Verify\n`make two` shows it worked.",
+		Body:     "## Steps\n1. Run one with `make one`.\n2. Run two.\n\n## Verify\n`make two` shows it worked.\n\n## Verified\n- verified against the turn's evidence.",
 		Evidence: "the owner said so", EvidenceKind: enum.SkillEvidenceQuote,
 	}, validateTurnAt)
 	if err != nil {
@@ -319,7 +319,7 @@ func TestCandidateRejectsWhatValidateRefuses(t *testing.T) {
 	bad := `{"ops": [{
 		"op": "create", "kind": "method", "name": "pre-commit-tests",
 		"description": "Use when committing code, to verify the tests first",
-		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.",
+		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.\n\n## Verified\n- verified against the turn's evidence.",
 		"reason": "invented",
 		"evidence": {"kind": "quote", "quote": "words the owner never wrote at all"}
 	}]}`
@@ -346,7 +346,7 @@ func TestCandidateRepeatEvidenceAcrossTurns(t *testing.T) {
 	reply := `{"ops": [{
 		"op": "create", "kind": "method", "name": "squash-before-merge",
 		"description": "Use when merging, to squash the branch's commits first",
-		"body": "## Steps\n1. Squash the commits with \u0060git rebase\u0060.\n2. Merge the branch.\n\n## Verify\n\u0060git log --oneline\u0060 shows it worked.",
+		"body": "## Steps\n1. Squash the commits with \u0060git rebase\u0060.\n2. Merge the branch.\n\n## Verify\n\u0060git log --oneline\u0060 shows it worked.\n\n## Verified\n- verified against the turn's evidence.",
 		"reason": "the owner asked for this twice",
 		"evidence": {"kind": "repeat", "turns": ["m0", "m1"]}
 	}]}`
@@ -540,7 +540,7 @@ func TestCandidateRefusesACitationOfATrimmedLine(t *testing.T) {
 	reply := `{"ops": [{
 		"op": "create", "kind": "method", "name": "trimmed-cite",
 		"description": "Use when committing code, to verify the tests first",
-		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.",
+		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.\n\n## Verified\n- verified against the turn's evidence.",
 		"reason": "the owner asked twice",
 		"evidence": {"kind": "repeat", "turns": ["e-old", "m1"]}
 	}]}`
@@ -559,7 +559,7 @@ func TestCandidateRefusesACitationOfATrimmedLine(t *testing.T) {
 	reply2 := `{"ops": [{
 		"op": "create", "kind": "method", "name": "trimmed-cite",
 		"description": "Use when committing code, to verify the tests first",
-		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.",
+		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.\n\n## Verified\n- verified against the turn's evidence.",
 		"reason": "the owner asked twice",
 		"evidence": {"kind": "repeat", "turns": ["e-new", "m1"]}
 	}]}`

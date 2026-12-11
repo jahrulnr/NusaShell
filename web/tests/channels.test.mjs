@@ -3,7 +3,7 @@
 // the device reports. The header reads the polled status, never the settings
 // draft, so the second test puts the draft and the status on opposite sides.
 import { calls, mockApi, sleep } from './env.mjs';
-import { doc, installDOM } from './dom.mjs';
+import { doc, installDOM, Ev } from './dom.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -38,6 +38,11 @@ const readOnlySwitch = (root) => [...root.querySelectorAll('[role="switch"]')]
 const whatsappHeader = (root) => [...root.querySelectorAll('section')]
   .map((s) => s.querySelector('header'))
   .find((h) => h?.textContent.includes('WhatsApp'));
+const fire = (el, type, props = {}) => { const e = new Ev(type, { bubbles: true }); Object.assign(e, props); el.dispatchEvent(e); return e; };
+const button = (root, text) => [...root.querySelectorAll('button')].find((b) => b.textContent.includes(text));
+// The DOM shim's selector parser splits on whitespace, so the QR image is
+// found by its alt text, not an attribute selector.
+const qrImg = (root) => [...root.querySelectorAll('img')].find((i) => i.getAttribute('alt') === 'WhatsApp pairing QR code');
 
 test('the read-only switch shows the stored document and writes only its own key', async () => {
   mockApi({
@@ -152,5 +157,128 @@ test('an unreadable intake rule says so inline and retries', async () => {
     assert.ok(retry, 'no retry offered');
     retry.click();
     await settle(() => host.textContent.includes('Steer trades isolation for speed'), 'the retry never loaded steer');
+  } finally { render(null, host); }
+});
+
+// Phone-number pairing (#62): the card offers a method choice beside the
+// QR, the number form keeps its draft on a refusal, and the issued code is
+// rendered from the polled status — server-owned, so a reload resyncs.
+const waIdle = (over = {}) => waStatus({ pairPhone: true, ...over });
+const waPhonePairing = (code, over = {}) => waStatus({ pairPhone: true, state: 'pairing', hasQr: true, pairing: { method: 'phone', ...(code ? { code } : {}) }, ...over });
+const pairSettings = {
+  'PUT /api/channels/whatsapp/settings': (call) => [200, waSettings(call.body)],
+  'GET /api/channels/whatsapp/settings': [200, waSettings()],
+  'GET /api/channels/telegram/settings': [200, tgSettings],
+};
+
+test('phone pairing: method choice, number form, and the server-issued code', async () => {
+  let phase = 'idle';
+  let posted = null;
+  mockApi({
+    ...pairSettings,
+    'POST /api/channels/whatsapp/pair-phone': (call) => {
+      posted = call.body;
+      phase = 'phone';
+      return [200, waPhonePairing('ABCD-EFGH')];
+    },
+    'GET /api/channels': () => ({ data: [phase === 'phone' ? waPhonePairing('ABCD-EFGH') : waIdle(), tgStatus] }),
+  });
+  const host = mount(html`<${Channels} />`);
+  try {
+    await settle(() => button(host, 'Pair with phone number'), 'the method choice never rendered');
+    assert.ok(button(host, 'Pair with QR code'), 'the QR option disappeared');
+    button(host, 'Pair with phone number').click();
+    await settle(() => host.querySelector('input[type="tel"]'), 'the phone form never opened');
+    const input = host.querySelector('input[type="tel"]');
+    input.value = '+62 812-3456-7890';
+    fire(input, 'input');
+    await sleep(10);
+    button(host, 'Get code').click();
+    await settle(() => posted !== null, 'the pair-phone call never fired');
+    assert.deepEqual(posted, { phone: '+62 812-3456-7890' });
+    await settle(() => host.textContent.includes('ABCD-EFGH'), 'the issued code never rendered');
+    assert.equal(qrImg(host), undefined, 'the QR must yield to the code');
+    assert.equal(host.querySelector('input[type="tel"]'), null, 'the form must yield to the code');
+  } finally { render(null, host); }
+});
+
+test('a reload resyncs to the live phone-pairing code from status alone', async () => {
+  mockApi({
+    ...pairSettings,
+    'GET /api/channels': { data: [waPhonePairing('WXYZ-9876'), tgStatus] },
+  });
+  const host = mount(html`<${Channels} />`);
+  try {
+    await settle(() => host.textContent.includes('WXYZ-9876'), 'the code never rendered from status');
+    assert.ok(host.textContent.includes('Link with phone number'), 'the entry instructions are missing');
+    assert.equal(host.querySelector('input[type="tel"]'), null, 'no form while a code is live');
+  } finally { render(null, host); }
+});
+
+test('an in-flight phone request shows progress, not a form or a code', async () => {
+  mockApi({
+    ...pairSettings,
+    'GET /api/channels': { data: [waPhonePairing(null), tgStatus] },
+  });
+  const host = mount(html`<${Channels} />`);
+  try {
+    await settle(() => host.textContent.includes('Contacting WhatsApp'), 'the in-flight state never rendered');
+    assert.equal(host.querySelector('input[type="tel"]'), null);
+  } finally { render(null, host); }
+});
+
+test('cancel abandons the phone attempt and the QR view returns', async () => {
+  let phase = 'phone';
+  let deleted = false;
+  mockApi({
+    ...pairSettings,
+    'DELETE /api/channels/whatsapp/pair-phone': () => {
+      deleted = true;
+      phase = 'qr';
+      return [200, waStatus({ pairPhone: true, state: 'pairing', hasQr: true, pairing: { method: 'qr' } })];
+    },
+    'GET /api/channels': () => ({ data: [phase === 'phone' ? waPhonePairing('ABCD-EFGH') : waStatus({ pairPhone: true, state: 'pairing', hasQr: true, pairing: { method: 'qr' } }), tgStatus] }),
+  });
+  const host = mount(html`<${Channels} />`);
+  try {
+    await settle(() => host.textContent.includes('ABCD-EFGH'), 'the code never rendered');
+    button(host, 'Cancel').click();
+    await settle(() => deleted, 'the cancel call never fired');
+    await settle(() => qrImg(host) !== undefined, 'the QR never came back');
+    assert.equal(host.textContent.includes('ABCD-EFGH'), false, 'the cancelled code must be gone');
+  } finally { render(null, host); }
+});
+
+test('a refused number keeps the draft', async () => {
+  mockApi({
+    ...pairSettings,
+    'POST /api/channels/whatsapp/pair-phone': [400, { code: 'invalid_argument', detail: 'phone must be international digits' }],
+    'GET /api/channels': { data: [waIdle(), tgStatus] },
+  });
+  const host = mount(html`<${Channels} />`);
+  try {
+    await settle(() => button(host, 'Pair with phone number'), 'the method choice never rendered');
+    button(host, 'Pair with phone number').click();
+    await settle(() => host.querySelector('input[type="tel"]'), 'the phone form never opened');
+    const input = host.querySelector('input[type="tel"]');
+    input.value = '081234567890';
+    fire(input, 'input');
+    await sleep(10);
+    button(host, 'Get code').click();
+    await settle(() => calls.some((c) => c.method === 'POST' && c.url.endsWith('/pair-phone')), 'the pair-phone call never fired');
+    await settle(() => host.querySelector('input[type="tel"]')?.value === '081234567890', 'the draft was not kept');
+  } finally { render(null, host); }
+});
+
+test('the phone option appears only when the status offers it, and the QR stays', async () => {
+  mockApi({
+    ...pairSettings,
+    'GET /api/channels': { data: [waStatus({ state: 'pairing', hasQr: true, pairing: { method: 'qr' } }), tgStatus] },
+  });
+  const host = mount(html`<${Channels} />`);
+  try {
+    await settle(() => qrImg(host) !== undefined, 'the QR never rendered');
+    assert.equal(button(host, 'Pair with phone number'), undefined, 'a channel without the capability must not offer it');
+    assert.equal(button(host, 'Link with phone number instead'), undefined);
   } finally { render(null, host); }
 });

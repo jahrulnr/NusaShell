@@ -370,3 +370,39 @@ func TestRegisterNeedsEveryPort(t *testing.T) {
 		}
 	}
 }
+
+// The page carries the catalog's byte budget beside the rows: the owner's
+// limit, what the rows shown count toward it, and what is left — the same
+// numbers the validator and apply enforce.
+func TestSkillsPageReportsTheCatalogBudget(t *testing.T) {
+	home := t.TempDir()
+	nusashell := t.TempDir()
+	writeSkillFile(t, nusashell, "release-notes", "Use when writing release-notes", "## Steps\n1. read the log")
+	writeSkillFile(t, nusashell, "deploy-day", "Use when deploying", "## Steps\n1. check the calendar")
+	used := len("release-notes") + len("Use when writing release-notes") +
+		len("deploy-day") + len("Use when deploying")
+
+	budgetOf := func(t *testing.T, rec *httptest.ResponseRecorder) pageBudget {
+		t.Helper()
+		if rec.Code != 200 {
+			t.Fatalf("the page answered %d: %s", rec.Code, rec.Body)
+		}
+		var doc struct {
+			Budget pageBudget `json:"budget"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatalf("the page is not JSON: %v — %s", err, rec.Body)
+		}
+		return doc.Budget
+	}
+
+	r, _ := skillsRouterBudget(t, home, nusashell, t.TempDir(), 1000)
+	if got := budgetOf(t, get(t, r, "/api/skills")); got.Limit != 1000 || got.Used != used || got.Remaining != 1000-used {
+		t.Errorf("budget = %+v, want limit 1000, used %d, remaining %d", got, used, 1000-used)
+	}
+
+	r, _ = skillsRouterBudget(t, home, nusashell, t.TempDir(), 0)
+	if got := budgetOf(t, get(t, r, "/api/skills")); got.Limit != 0 || got.Remaining != 0 {
+		t.Errorf("an unset budget answered %+v, want limit 0 and remaining 0", got)
+	}
+}

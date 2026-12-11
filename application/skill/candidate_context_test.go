@@ -65,7 +65,7 @@ func TestEarlierTurnsAreContextNotEvidence(t *testing.T) {
 	)
 	gen := &candidateGen{reply: `{"ops": [{"op": "create", "kind": "tool", "name": "deploy-site",
 		"description": "Use when deploying the static site",
-		"body": "## Steps\n1. Build with \u0060make dist\u0060.\n2. Sync with \u0060rsync -a dist/ web:/srv/site\u0060.\n\n## Verify\n\u0060curl -I\u0060 answers 200.",
+		"body": "## Steps\n1. Build with \u0060make dist\u0060.\n2. Sync with \u0060rsync -a dist/ web:/srv/site\u0060.\n\n## Verify\n\u0060curl -I\u0060 answers 200.\n\n## Verified\n- verified against the turn's evidence.",
 		"reason": "it worked", "evidence": {"kind": "call", "call": "m2-call", "tool": "bash"}}]}`}
 	w := emptyWorld()
 	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(turn))

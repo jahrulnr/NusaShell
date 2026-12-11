@@ -202,6 +202,7 @@ function presetCounts(counts) {
   return {
     open: ['backlog', 'todo', 'in_progress', 'review'].reduce((n, s) => n + (by[s] || 0), 0),
     done: by.done || 0,
+    canceled: by.canceled || 0,
     archived: counts.archived || 0,
   };
 }
@@ -241,6 +242,7 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
   const presets = [
     ['open', 'Open', counts.open],
     ['done', 'Done', counts.done],
+    ['canceled', 'Canceled', counts.canceled],
     ['archived', 'Archived', counts.archived],
     ['all', 'All', null],
   ];
@@ -363,6 +365,11 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
           <${Icon} name="search" size=${24} class="text-faint" />
           <p class="text-[13px] text-muted">No tickets match these filters.</p>
           <${Button} class="h-8" onClick=${() => setFilters(defaultFilters())}>Clear filters<//>
+        </div>` : (list.counts?.live || 0) > 0 ? html`
+        <div class="flex flex-col items-center gap-2 py-10 px-4 text-center">
+          <${Icon} name="check" size=${24} class="text-faint" />
+          <p class="text-[13px] text-muted max-w-60">Nothing is open. Every live ticket is done or canceled.</p>
+          <${Button} class="h-8" onClick=${() => set({ preset: 'all', status: [] })}>Show all<//>
         </div>` : html`
         <div class="flex flex-col items-center gap-2 py-10 px-4 text-center">
           <${Icon} name="board" size=${24} class="text-faint" />
@@ -426,7 +433,7 @@ function TicketRow({ t, selected, anySelected, onOpen, onToggle }) {
       class="flex-1 min-w-0 text-left rounded outline-none focus-visible:ring-2 focus-visible:ring-accent/60">
       <span class="flex items-center gap-1.5 min-w-0">
         <span class="text-[11px] text-faint font-mono shrink-0">${t.ref}</span>
-        <span class=${cx('truncate text-[13px] min-w-0 flex-1', t.status === 'done' ? 'text-muted' : 'text-fg')}>${t.title}</span>
+        <span class=${cx('truncate text-[13px] min-w-0 flex-1', t.status === 'done' || t.status === 'canceled' ? 'text-muted' : 'text-fg')}>${t.title}</span>
         <${PriorityMark} priority=${t.priority} />
         ${t.ownerUnread && html`<span class="size-1.5 rounded-full bg-accent shrink-0" title="Unread"></span>`}
       </span>
@@ -522,11 +529,16 @@ function patchTicket(projectId, ref, data, mutateDetail, reloadQuiet, reloadList
 
 // optimisticFields maps a patch to the ticket fields it changes, for the
 // optimistic overlay. Labels/assignee need care: assignee patches resolve
-// server-side, so only plain fields are flipped here.
+// server-side, so only plain fields are flipped here; clear names the fields
+// an empty value cannot carry.
 function optimisticFields(patch) {
   const out = {};
   for (const k of ['title', 'body', 'kind', 'status', 'priority', 'labels', 'blocked', 'blockedReason']) {
     if (patch[k] !== undefined) out[k] = patch[k];
+  }
+  for (const name of patch.clear || []) {
+    if (name === 'body') out.body = '';
+    if (name === 'labels') out.labels = [];
   }
   return out;
 }
@@ -686,23 +698,31 @@ function FieldsGrid({ t, readonly, patch, threads, newAgent }) {
       <div class="flex flex-col gap-1 min-w-0">
         <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Blocked</span>
         <span class="flex items-center h-8"><${Toggle} label="Blocked" disabled=${readonly} checked=${t.blocked}
-          onChange=${(v) => patch(v ? { blocked: true, blockedReason: t.blockedReason || '' } : { blocked: false })} /></span>
+          onChange=${(v) => patch(v ? (t.blockedReason ? { blocked: true, blockedReason: t.blockedReason } : { blocked: true }) : { blocked: false })} /></span>
       </div>
     </div>
     ${t.blocked && html`<${BlockedReason} t=${t} readonly=${readonly} patch=${patch} />`}
-    <${LabelsEditor} labels=${t.labels || []} readonly=${readonly} onSave=${(labels) => patch({ labels })} />
+    <${LabelsEditor} labels=${t.labels || []} readonly=${readonly} onSave=${(next) => patch(next.length ? { labels: next } : { clear: ['labels'] })} />
   </div>`;
 }
 
 // BlockedReason edits the reason locally and PATCHes on blur or Enter —
-// never one request per keystroke.
+// never one request per keystroke. An empty reason is refused by the server
+// (only unblocking clears it), so emptying the draft explains that instead
+// of sending a value that cannot land.
 function BlockedReason({ t, readonly, patch }) {
   const [draft, setDraft] = useState(t.blockedReason || '');
   useEffect(() => setDraft(t.blockedReason || ''), [t.blockedReason]);
-  const save = () => { if (draft !== (t.blockedReason || '')) patch({ blocked: true, blockedReason: draft }); };
-  return html`<input class=${inputCls} disabled=${readonly} value=${draft} placeholder="Why is it blocked?" aria-label="Blocked reason"
-    onInput=${(e) => setDraft(e.target.value)} onBlur=${save}
-    onKeyDown=${(e) => { if (e.key === 'Enter') save(); e.stopPropagation(); }} />`;
+  const saved = t.blockedReason || '';
+  const next = draft.trim();
+  const clearing = next === '' && saved !== '';
+  const save = () => { if (next !== '' && next !== saved) patch({ blocked: true, blockedReason: next }); };
+  return html`<div class="flex flex-col gap-1">
+    <input class=${inputCls} disabled=${readonly} value=${draft} placeholder="Why is it blocked?" aria-label="Blocked reason"
+      onInput=${(e) => setDraft(e.target.value)} onBlur=${save}
+      onKeyDown=${(e) => { if (e.key === 'Enter') save(); e.stopPropagation(); }} />
+    ${clearing && html`<span class="text-[11px] text-faint">An empty reason cannot be saved — turn Blocked off to clear it.</span>`}
+  </div>`;
 }
 
 function LabelsEditor({ labels, readonly, onSave }) {
@@ -750,7 +770,15 @@ function Description({ t, projectId, readonly, patch, reloadQuiet, reloadList })
   const files = t.files || [];
   const save = () => {
     setEditing(false);
-    if (draft !== (t.body || '')) patch({ body: draft });
+    const current = t.body || '';
+    if (draft === current) return;
+    // The server refuses an empty body; erasing the description is a clear,
+    // and a whitespace-only draft reads as empty.
+    if (!draft.trim()) {
+      if (current.trim()) patch({ clear: ['body'] });
+      return;
+    }
+    patch({ body: draft });
   };
   const attach = async (list) => {
     const picked = [...list];

@@ -171,6 +171,16 @@ type AgentModel struct {
 	Current bool
 }
 
+// AgentProbe is what one unauthenticated initialize attempt established about
+// a candidate definition: whether the harness wants a sign-in first, which
+// methods it offers, and the models it reports. Empty Models with AuthNeeded
+// false means the harness answered but offers none — still not usable.
+type AgentProbe struct {
+	AuthNeeded  bool
+	AuthMethods []AgentAuthMethod // reuse the type Status already carries
+	Models      []string
+}
+
 // OptionsState says what an Options answer means for a picker right now.
 type OptionsState string
 
@@ -224,6 +234,10 @@ type AgentRuntime interface {
 	// Models lists the models the agent offers — empty when the agent
 	// does not let clients choose.
 	Models(ctx context.Context, agent *aggregate.Agent) ([]AgentModel, error)
+	// Probe runs one initialize-and-list attempt against a definition that is
+	// not stored — the wizard's proof before it registers an agent. It writes
+	// nothing: no record, no session kept, no process left behind.
+	Probe(ctx context.Context, agent *aggregate.Agent) (AgentProbe, error)
 	// Options lists the agent's session options for a room: its live
 	// session's when one runs, else the best fallback evidence available. State
 	// says what the answer means and source says where it came from.

@@ -39,6 +39,11 @@ type conversationDTO struct {
 	// sidekick room works for. Absent = an ordinary room.
 	FusionID   string `json:"fusionId,omitempty"`
 	SidekickOf string `json:"sidekickOf,omitempty"`
+	// WorkerOf is the parent room an ephemeral worker reports its
+	// settlement to; WorkerGroup is the spawn set's label. Absent = not a
+	// worker.
+	WorkerOf    string `json:"workerOf,omitempty"`
+	WorkerGroup string `json:"workerGroup,omitempty"`
 	// SidekickID is a lead's sidekick room, once its first handoff opened it.
 	SidekickID string `json:"sidekickId,omitempty"`
 	// Runtime is the kind the server decided. Clients read it. They do
@@ -326,6 +331,8 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		FusionID:        i.FusionID,
 		SidekickOf:      i.SidekickOf,
 		SidekickID:      i.SidekickID,
+		WorkerOf:        i.WorkerOf,
+		WorkerGroup:     i.WorkerGroup,
 		Runtime:         i.Kind(),
 		AgentID:         i.AgentID,
 		Studio:          i.Studio.String(),

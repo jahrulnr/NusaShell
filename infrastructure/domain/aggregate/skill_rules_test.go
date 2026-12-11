@@ -71,19 +71,19 @@ func TestSkillRuleNameIncidentRefusesOneSessionsFingerprint(t *testing.T) {
 	}
 }
 
-func TestSkillRuleDescriptionLengthCapsAt160Characters(t *testing.T) {
+func TestSkillRuleDescriptionLengthCapsAt280Characters(t *testing.T) {
 	in := skillDraftOK()
 	in.Description = "Use when " + strings.Repeat("a", SkillDescriptionMax-len("Use when "))
 	if brokenRules(in)[SkillRuleDescriptionLength] {
-		t.Error("a 160-character description was refused")
+		t.Error("a 280-character description was refused")
 	}
 	in.Description += "a"
 	if !brokenRules(in)[SkillRuleDescriptionLength] {
-		t.Error("a 161-character description was accepted")
+		t.Error("a 281-character description was accepted")
 	}
 	in.Description = "Use when " + strings.Repeat("é", SkillDescriptionMax-len("Use when "))
 	if brokenRules(in)[SkillRuleDescriptionLength] {
-		t.Error("160 multibyte characters were refused: the cap counts characters, not bytes")
+		t.Error("280 multibyte characters were refused: the cap counts characters, not bytes")
 	}
 }
 
@@ -228,7 +228,7 @@ func TestSkillRuleToolNameNeedsTheToolAToolSkillIsAbout(t *testing.T) {
 func TestSkillDraftReportsEveryRuleItBreaks(t *testing.T) {
 	in := skillDraftOK()
 	in.Name = "Release Notes"
-	in.Description = "Write release notes " + strings.Repeat("x", 150)
+	in.Description = "Write release notes " + strings.Repeat("x", 300)
 	in.Body = "## Only one\nplain"
 	in.Kind, in.EvidenceKind = enum.SkillKindTool, enum.SkillEvidenceQuote
 	in.Tool = "fetch_page"
@@ -317,7 +317,7 @@ func TestSkillRuleDescriptionIncidentRefusesOneSessionsFingerprint(t *testing.T)
 }
 
 // skillProcedureOK is a body that holds every procedure rule.
-const skillProcedureOK = "## Steps\n1. Rerun the suite with `TZ=UTC go test ./integration/...`.\n2. Only when it still fails, read the first failing case.\n\n## Pitfalls\n- A pass without `TZ=UTC` proves nothing about the flake.\n\n## Verify\nThe rerun prints `PASS` for every package."
+const skillProcedureOK = "## Steps\n1. Rerun the suite with `TZ=UTC go test ./integration/...`.\n2. Only when it still fails, read the first failing case.\n\n## Pitfalls\n- A pass without `TZ=UTC` proves nothing about the flake.\n\n## Verify\nThe rerun prints `PASS` for every package.\n\n## Verified\n- Call #4's rerun printed `PASS` for every package on 2026-11-26."
 
 func TestSkillProcedureAdmitsAMethod(t *testing.T) {
 	if vs := CheckSkillProcedure(skillProcedureOK); len(vs) != 0 {
@@ -331,16 +331,18 @@ func TestSkillProcedureRefusesWhatIsNotAMethod(t *testing.T) {
 		body string
 		rule SkillRule
 	}{
-		{"a remembered rule", "## Rule\nAlways deploy on Fridays.\n## Why\nThe owner said so.", SkillRuleProcedureSteps},
-		{"one step", "## Steps\n1. Run `make release`.\n## Verify\nThe tag exists.", SkillRuleProcedureSteps},
-		{"nothing concrete", "## Steps\n1. Check the thing.\n2. Fix the thing.\n## Verify\nIt works.", SkillRuleProcedureConcrete},
-		{"no check", "## Steps\n1. Run `make release`.\n2. Push the tag with `git push --tags`.", SkillRuleProcedureVerify},
-		{"empty check", "## Steps\n1. Run `make release`.\n2. Push the tag with `git push --tags`.\n## Verify\n", SkillRuleProcedureVerify},
+		{"a remembered rule", "## Rule\nAlways deploy on Fridays.\n## Why\nThe owner said so.\n\n## Verified\n- the owner said so", SkillRuleProcedureSteps},
+		{"one step", "## Steps\n1. Run `make release`.\n## Verify\nThe tag exists.\n\n## Verified\n- `git tag` listed it", SkillRuleProcedureSteps},
+		{"nothing concrete", "## Steps\n1. Check the thing.\n2. Fix the thing.\n## Verify\nIt works.\n\n## Verified\n- it worked", SkillRuleProcedureConcrete},
+		{"no check", "## Steps\n1. Run `make release`.\n2. Push the tag with `git push --tags`.\n\n## Verified\n- the tag pushed", SkillRuleProcedureVerify},
+		{"empty check", "## Steps\n1. Run `make release`.\n2. Push the tag with `git push --tags`.\n## Verify\n\n## Verified\n- the tag pushed", SkillRuleProcedureVerify},
 		{"filler", strings.Replace(skillProcedureOK, "Only when", "Make sure to, only when", 1), SkillRuleProcedureFiller},
 		{"refusals", skillProcedureOK + "\n- Never skip.\n- Don't guess.\n- Do not rush.", SkillRuleProcedureNegative},
 		{"sprawl", skillProcedureOK + strings.Repeat("\nmore", SkillProcedureMaxLines), SkillRuleProcedureSprawl},
-		{"incident date", skillProcedureOK + "\nBroke on 2026-11-26.", SkillRuleProcedureLog},
-		{"change note", skillProcedureOK + "\nUpdate: added the rerun.", SkillRuleProcedureLog},
+		{"incident date", strings.Replace(skillProcedureOK, "\n\n## Verified", "\nBroke on 2026-11-26.\n\n## Verified", 1), SkillRuleProcedureLog},
+		{"change note", strings.Replace(skillProcedureOK, "\n\n## Verified", "\nUpdate: added the rerun.\n\n## Verified", 1), SkillRuleProcedureLog},
+		{"no provenance", strings.Replace(skillProcedureOK, "\n\n## Verified\n- Call #4's rerun printed `PASS` for every package on 2026-11-26.", "", 1), SkillRuleVerified},
+		{"empty provenance", strings.Replace(skillProcedureOK, "- Call #4's rerun printed `PASS` for every package on 2026-11-26.", "", 1), SkillRuleVerified},
 	}
 	for _, c := range cases {
 		found := false
@@ -350,5 +352,128 @@ func TestSkillProcedureRefusesWhatIsNotAMethod(t *testing.T) {
 		if !found {
 			t.Errorf("%s: %s did not fire", c.name, c.rule)
 		}
+	}
+}
+
+// Dates, tickets, and change notes are forbidden everywhere in a learned
+// body except inside its one "## Verified" section — the only place
+// provenance may carry them.
+func TestSkillProcedureLogAllowsFactsInsideVerifiedOnly(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		body string
+		ok   bool
+	}{
+		{"a date inside verified", skillProcedureOK, true},
+		{"a date outside verified", strings.Replace(skillProcedureOK, "\n\n## Verified", "\nBroke on 2026-11-26.\n\n## Verified", 1), false},
+		{"a change note inside verified", strings.Replace(skillProcedureOK, "- Call #4's rerun printed `PASS` for every package on 2026-11-26.", "- Update: the rerun now sets `TZ=UTC`.", 1), true},
+		{"two verified sections", skillProcedureOK + "\n\n## Verified\n- again", false},
+	} {
+		broken := false
+		for _, v := range CheckSkillProcedure(c.body) {
+			broken = broken || v.Rule == SkillRuleProcedureLog || v.Rule == SkillRuleVerified
+		}
+		if broken == c.ok {
+			t.Errorf("%s: log/verified rules fired = %v, want %v", c.name, broken, !c.ok)
+		}
+	}
+}
+
+func TestSkillRuleDescriptionAngleRefusesBracketMarkup(t *testing.T) {
+	in := skillDraftOK()
+	in.Description = "Use when wiring the <reg> module"
+	if !brokenRules(in)[SkillRuleDescriptionAngle] {
+		t.Error("an angle bracket in the description passes")
+	}
+	in = skillDraftOK()
+	if brokenRules(in)[SkillRuleDescriptionAngle] {
+		t.Error("a plain description was refused")
+	}
+}
+
+func TestSkillRuleTodoRefusesUnfinishedPlaceholders(t *testing.T) {
+	in := skillDraftOK()
+	in.Body = "## Steps\n1. read the log\n2. group by area\n[TODO: write the verify step]\n\n## Verify\nit works"
+	if !brokenRules(in)[SkillRuleTodo] {
+		t.Error("a TODO line in the body passes")
+	}
+	in = skillDraftOK()
+	in.Description = "[TODO: write the release notes steps]"
+	if !brokenRules(in)[SkillRuleTodo] {
+		t.Error("a description that is a TODO placeholder passes")
+	}
+	in = skillDraftOK()
+	in.Description = "Use when [TODO: wiring] the module"
+	if brokenRules(in)[SkillRuleTodo] {
+		t.Error("a TODO mid-description was refused: only a description that is the placeholder counts")
+	}
+	in = skillDraftOK()
+	in.Body = "## Steps\n1. read the log\n2. group by area\n\n```\n[TODO: an example inside a fence]\n```\n\n## Verify\nit works"
+	if brokenRules(in)[SkillRuleTodo] {
+		t.Error("a TODO inside a code fence was refused: a fenced placeholder is an example")
+	}
+	in = skillDraftOK()
+	if brokenRules(in)[SkillRuleTodo] {
+		t.Error("a body without TODOs was refused")
+	}
+}
+
+func TestSkillRuleBodyFrontmatterRefusesABlockOfItsOwn(t *testing.T) {
+	in := skillDraftOK()
+	in.Body = "---\nname: other\ndescription: other\n---\n\n## Steps\n1. read the log\n2. group by area\n\n## Verify\nit works"
+	got := ""
+	for _, v := range CheckSkillDraft(in) {
+		if v.Rule == SkillRuleBodyFrontmatter {
+			got = v.Message
+		}
+	}
+	if got == "" {
+		t.Fatal("a body opening its own frontmatter passes")
+	}
+	if !strings.Contains(got, "name, description") {
+		t.Errorf("the refusal %q does not name the keys the block declares", got)
+	}
+	in = skillDraftOK()
+	in.Body = "---\n\na thematic break, then prose without keys\n\n---\n\n## Steps\n1. read the log\n2. group by area\n\n## Verify\nit works"
+	if brokenRules(in)[SkillRuleBodyFrontmatter] {
+		t.Error("a thematic break was read as frontmatter")
+	}
+	in = skillDraftOK()
+	in.Body = "---\nname: other\n\n## Steps\n1. read the log\n2. group by area\n\n## Verify\nit works"
+	if brokenRules(in)[SkillRuleBodyFrontmatter] {
+		t.Error("an unclosed block was read as frontmatter")
+	}
+	in = skillDraftOK()
+	if brokenRules(in)[SkillRuleBodyFrontmatter] {
+		t.Error("a body without a frontmatter block was refused")
+	}
+}
+
+func TestSkillCatalogBytesCountsNameAndDescription(t *testing.T) {
+	if got := SkillCatalogBytes("ab", "cde"); got != 5 {
+		t.Errorf("SkillCatalogBytes = %d, want 5", got)
+	}
+}
+
+func TestCheckSkillFileFrontmatter(t *testing.T) {
+	if vs := CheckSkillFileFrontmatter(nil); len(vs) != 0 {
+		t.Errorf("no keys was refused: %+v", vs)
+	}
+	if vs := CheckSkillFileFrontmatter([]string{"name", "description"}); len(vs) != 0 {
+		t.Errorf("allowed keys were refused: %+v", vs)
+	}
+	vs := CheckSkillFileFrontmatter([]string{"foo"})
+	if len(vs) != 1 || vs[0].Rule != SkillRuleFileFrontmatter {
+		t.Fatalf("a foreign key = %+v, want one file-frontmatter violation", vs)
+	}
+	if !strings.Contains(vs[0].Message, "foo") {
+		t.Errorf("the refusal %q does not name the foreign key", vs[0].Message)
+	}
+	vs = CheckSkillFileFrontmatter([]string{"metadata", "zzz", "aaa"})
+	if len(vs) != 1 {
+		t.Fatalf("two foreign keys = %+v, want one violation naming both", vs)
+	}
+	if !strings.Contains(vs[0].Message, "declares aaa, zzz") {
+		t.Errorf("the refusal %q does not name the foreign keys in order", vs[0].Message)
 	}
 }

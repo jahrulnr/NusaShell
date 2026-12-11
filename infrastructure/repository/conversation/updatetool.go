@@ -35,7 +35,7 @@ func (r *ConversationRepository) UpdateToolCallOutput(ctx context.Context, convI
 	}
 	// Append-only patch — no read-modify-write, so parallel tool results
 	// racing to persist stay safe.
-	line := lineRecord{Type: lineToolOutput, CallID: call.ID(), Output: call.Output(), OutputLatency: call.OutputLatency(), Failed: call.Failed()}
+	line := lineRecord{Type: lineToolOutput, CallID: call.ID(), Output: call.Output(), OutputLatency: call.OutputLatency(), SpillRef: call.SpillRef(), Failed: call.Failed()}
 	for _, a := range call.OutputAttachments() {
 		line.Attachments = append(line.Attachments, attachmentRecord{
 			URI:       a.URI(),

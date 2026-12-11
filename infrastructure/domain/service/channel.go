@@ -166,6 +166,28 @@ type DirectorySource interface {
 	Directory(ctx context.Context) ChannelDirectory
 }
 
+// ChannelPairing is the server-owned projection of a live pairing attempt:
+// method "qr" while a QR code is offered, "phone" while an 8-character
+// code waits to be entered on the phone (Code is empty for the moment the
+// request is still in flight). It is transient — it never survives into
+// channel settings, and it clears on success, cancel, disconnect, logout,
+// or timeout.
+type ChannelPairing struct {
+	Method string `json:"method"`
+	Code   string `json:"code,omitempty"`
+}
+
+// PhonePairer is the optional capability of a channel that pairs by phone
+// number instead of, or besides, a QR code. PairPhone starts one attempt
+// and returns once the channel shows its code in Status; only one attempt
+// is active at a time. CancelPhonePairing abandons it and hands the view
+// back to the channel's other pairing method when one is still live.
+// Neither persists the submitted number: the attempt is transient.
+type PhonePairer interface {
+	PairPhone(ctx context.Context, phone string) error
+	CancelPhonePairing(ctx context.Context) error
+}
+
 // ChannelStatus is what the owner sees about a channel.
 type ChannelStatus struct {
 	Name    string `json:"name"`
@@ -177,11 +199,15 @@ type ChannelStatus struct {
 	Connected  bool `json:"connected"`
 	// State is the channel's own word: unpaired, pairing, connecting,
 	// connected, disconnected, error, …
-	State     string    `json:"state"`
-	Detail    string    `json:"detail,omitempty"`
-	Account   string    `json:"account,omitempty"`
-	HasQR     bool      `json:"hasQr,omitempty"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	State   string `json:"state"`
+	Detail  string `json:"detail,omitempty"`
+	Account string `json:"account,omitempty"`
+	HasQR   bool   `json:"hasQr,omitempty"`
+	// PairPhone reports the channel offers phone-number pairing.
+	PairPhone bool `json:"pairPhone,omitempty"`
+	// Pairing is the live pairing attempt, when one is.
+	Pairing   *ChannelPairing `json:"pairing,omitempty"`
+	UpdatedAt time.Time       `json:"updatedAt"`
 }
 
 // Channel is an external chat surface the owner can reach their rooms from.

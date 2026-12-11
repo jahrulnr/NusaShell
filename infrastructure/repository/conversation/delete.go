@@ -33,5 +33,8 @@ func (r *ConversationRepository) Delete(ctx context.Context, convID string) erro
 	if err := os.RemoveAll(r.convDir(convID)); err != nil {
 		return err
 	}
-	return r.forgetSidekickLocked(convID)
+	if err := r.forgetSidekickLocked(convID); err != nil {
+		return err
+	}
+	return r.forgetWorkerLocked(convID)
 }

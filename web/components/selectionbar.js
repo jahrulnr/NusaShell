@@ -6,18 +6,17 @@
 // the passage instead. Typing while the selection is up starts the reply.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { addQuote, startSideChat } from '../lib/chat.js';
+import { selectionPlacement } from '../lib/selectionbar.js';
 import { canDictate, useDictation } from './composer.js';
 import { Icon } from './icons.js';
 import { Spinner } from './ui.js';
-
-const GAP = 8;
-const EDGE = 8;
 
 export function SelectionBar({ room, scroller }) {
   const [hit, setHit] = useState(null); // { text, range }
   const [pos, setPos] = useState(null);
   const [reply, setReply] = useState('');
   const [, remeasure] = useState(0);
+  const retried = useRef(0);
   const bar = useRef();
   const input = useRef();
   const shown = useRef(null);
@@ -74,6 +73,10 @@ export function SelectionBar({ room, scroller }) {
     // Scrolling moves an answer being written along with its passage;
     // a bar nobody has engaged with just goes.
     const hide = () => (engaged.current ? remeasure((n) => n + 1) : setHit(null));
+    const replace = () => remeasure((n) => n + 1);
+    const viewport = window.visualViewport;
+    viewport?.addEventListener('resize', replace);
+    viewport?.addEventListener('scroll', replace);
     const key = (e) => {
       if (!shown.current) return;
       if (e.key === 'Escape') {
@@ -100,7 +103,7 @@ export function SelectionBar({ room, scroller }) {
     document.addEventListener('pointercancel', up, true);
     document.addEventListener('keydown', key, true);
     root.addEventListener('scroll', hide, { passive: true });
-    addEventListener('resize', hide);
+    addEventListener('resize', replace);
     return () => {
       cancelAnimationFrame(frame);
       document.removeEventListener('selectionchange', onSelection);
@@ -109,7 +112,9 @@ export function SelectionBar({ room, scroller }) {
       document.removeEventListener('pointercancel', up, true);
       document.removeEventListener('keydown', key, true);
       root.removeEventListener('scroll', hide);
-      removeEventListener('resize', hide);
+      removeEventListener('resize', replace);
+      viewport?.removeEventListener('resize', replace);
+      viewport?.removeEventListener('scroll', replace);
     };
   }, [room.key]);
   useEffect(() => setHit(null), [room.key]);
@@ -117,6 +122,7 @@ export function SelectionBar({ room, scroller }) {
   // and the highlight that stood in for the page's selection.
   useEffect(() => {
     setReply('');
+    retried.current = 0;
     if (hit) return;
     engaged.current = false;
     voice.discard();
@@ -133,21 +139,38 @@ export function SelectionBar({ room, scroller }) {
     if (!rects.length) { setHit(null); return; }
     const box = hit.range.getBoundingClientRect();
     const sel = { top: rects[0].top, bottom: rects[rects.length - 1].bottom, left: box.left, right: box.right };
-    const w = el.offsetWidth, h = el.offsetHeight;
-    const vh = window.visualViewport?.height || innerHeight;
-    const area = scroller.current?.getBoundingClientRect() || { top: 0, left: 0, right: innerWidth };
-    const ceiling = Math.max(area.top, 0) + 4;
-    const above = sel.top - h - GAP, below = sel.bottom + GAP;
-    const fitsAbove = above >= ceiling, fitsBelow = below + h <= vh - EDGE;
-    const preferBelow = matchMedia('(pointer: coarse)').matches;
-    let top = preferBelow ? (fitsBelow || !fitsAbove ? below : above) : (fitsAbove || !fitsBelow ? above : below);
-    top = Math.min(Math.max(top, ceiling), vh - h - EDGE);
-    // Within the transcript's column where it is wide enough, else the screen.
-    const lo = Math.max(area.left, 0) + EDGE, hi = Math.min(area.right, innerWidth) - w - EDGE;
-    const [minX, maxX] = hi >= lo ? [lo, hi] : [EDGE, innerWidth - w - EDGE];
-    const left = Math.min(Math.max((sel.left + sel.right) / 2 - w / 2, minX), maxX);
-    setPos((p) => (p && p.top === top && p.left === left ? p : { top, left }));
+    const next = selectionPlacement({
+      sel,
+      area: scroller.current?.getBoundingClientRect() || null,
+      w: el.offsetWidth,
+      h: el.offsetHeight,
+      vw: innerWidth,
+      vh: window.visualViewport?.height || innerHeight,
+      coarse: matchMedia('(pointer: coarse)').matches,
+    });
+    if (!next) {
+      // A measurement that cannot be this card is a pre-layout read, not a
+      // place: stay hidden and let the next frame or the observer re-measure.
+      setPos(null);
+      if (retried.current < 2) {
+        retried.current += 1;
+        requestAnimationFrame(() => remeasure((n) => n + 1));
+      }
+      return;
+    }
+    setPos((p) => (p && p.top === next.top && p.left === next.left ? p : next));
   });
+
+  // The card's own box is the measurement that went wrong: observing it
+  // re-places the bar as soon as the width class lands, so a pre-style read
+  // can never be the last word.
+  useEffect(() => {
+    const el = bar.current;
+    if (!hit || !el || typeof ResizeObserver !== 'function') return;
+    const ro = new ResizeObserver(() => remeasure((n) => n + 1));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hit]);
 
   if (!hit) return null;
   const close = () => {

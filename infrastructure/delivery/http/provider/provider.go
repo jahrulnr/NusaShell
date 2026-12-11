@@ -51,6 +51,9 @@ func Register(api *gin.RouterGroup, d Deps) {
 		jobs = context.Background()
 	}
 	s := &server{reads: d.Reads, writes: d.Writes, media: d.Media, jobs: jobs}
+	// The Utility presets are app knowledge, not owner state: the route is
+	// static and mounts whatever the read/write surfaces are.
+	api.GET("/model-presets", s.presets)
 	if d.Reads != nil {
 		api.GET("/providers", s.list)
 		api.GET("/providers/:id", s.get)

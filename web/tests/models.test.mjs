@@ -1,8 +1,15 @@
 // B-133: composite catalog ids collapse to one short-id row; effort splits out.
-import './env.mjs';
-import { test } from 'node:test';
+import { mockApi, sleep } from './env.mjs';
+import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseCompositeModelId, shortModelName, groupCatalogModels, modelRowId } from '../lib/models.js';
+import { installDOM, doc } from './dom.mjs';
+import { html, render } from '/vendor/preact/htm-preact.mjs';
+import { state } from '../lib/store.js';
+import { Models } from '../components/models.js';
+import { resetModelPresets } from '../lib/modelpresets.js';
+
+installDOM();
 
 test('composite ids split into a short base and bracket params', () => {
   assert.deepEqual(parseCompositeModelId('gpt-6-luna[max]'), {
@@ -69,4 +76,100 @@ test('the guard role offers provider models only, with no agent and no effort', 
   assert.ok(!flat.some((o) => String(o.value).startsWith('a:')), 'an agent was offered to the guard role');
   assert.deepEqual(roleLeaves(guard), ['models.guard.provider', 'models.guard.model']);
   assert.deepEqual(rolePatch(guard, { provider: 'or', model: 'fast' }), { 'models.guard.provider': 'or', 'models.guard.model': 'fast' });
+});
+
+// ---------- the Utility card's connection presets ----------
+
+const PRESETS = [
+  { id: 'gemini-studio', title: 'Google AI Studio', why: 'A free API key from Google AI Studio.',
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta', style: 'generatecontent',
+    needsKey: true, local: false, custom: false },
+  { id: 'ollama', title: 'Ollama (this machine)', why: 'Runs on this computer, so nothing leaves it.',
+    endpoint: 'http://localhost:11434/v1', style: 'completion',
+    needsKey: false, local: true, custom: false },
+  { id: 'openai-compatible', title: 'Any OpenAI-compatible host', why: 'Any host that speaks /chat/completions.',
+    endpoint: '', style: 'completion', needsKey: false, local: false, custom: true },
+];
+
+const until = async (ok, message, ms = 1000) => {
+  const end = Date.now() + ms;
+  while (!ok()) {
+    if (Date.now() > end) assert.fail(message);
+    await sleep(10);
+  }
+};
+
+let host;
+
+beforeEach(() => {
+  state.providers = {
+    items: [{ id: 'or', name: 'OpenRouter', models: [{ id: 'chat', name: 'Chat', modelType: 'text' }] }],
+    status: 'ready', error: null,
+  };
+  state.agents = { items: [], status: 'ready', error: null };
+  state.agentModels = {};
+  resetModelPresets();
+  doc.body.textContent = '';
+});
+
+afterEach(() => {
+  if (host) render(null, host);
+  host = null;
+});
+
+function mountModels() {
+  host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Models} />`, host);
+  return host;
+}
+
+const modelsApi = (presets) => mockApi({
+  'GET /api/settings': {},
+  'GET /api/model-presets': presets,
+});
+
+test('the utility card offers the connection presets, and no other role does', async () => {
+  modelsApi({ data: PRESETS });
+  mountModels();
+  await until(() => doc.body.textContent.includes('Google AI Studio'), 'the presets never rendered');
+
+  assert.equal((doc.body.textContent.match(/A free or local model for utility work/g) || []).length, 1, 'the preset block renders once — inside the utility card only');
+
+  const utility = [...doc.querySelectorAll('section')].find((s) => s.textContent.includes('Small jobs for the app'));
+  assert.ok(utility, 'the utility card is missing');
+  for (const title of ['Google AI Studio', 'Ollama (this machine)', 'Any OpenAI-compatible host']) {
+    assert.ok(utility.textContent.includes(title), `the preset ${title} sits inside the utility card`);
+  }
+  const others = [...doc.querySelectorAll('section')].filter((s) => s !== utility);
+  assert.ok(!others.some((s) => s.textContent.includes('Google AI Studio')), 'no other role card shows the presets');
+
+  const links = [...utility.querySelectorAll('a')].filter((a) => a.textContent.trim() === 'Connect');
+  assert.deepEqual(links.map((a) => a.getAttribute('href')).sort(), [
+    '#/settings/providers/new',
+    '#/settings/providers/new?preset=gemini-studio',
+    '#/settings/providers/new?preset=ollama',
+  ].sort());
+});
+
+test('a failed preset read shows one line and leaves the picker alone', async () => {
+  modelsApi([500, { code: 'internal', detail: 'preset store down' }]);
+  mountModels();
+  await until(() => doc.body.textContent.includes('Utility'), 'the models page never rendered');
+  await until(() => doc.body.textContent.includes('preset store down'), 'the preset error never rendered');
+
+  assert.equal((doc.body.textContent.match(/Retry/g) || []).length, 1, 'one retry, on the preset line');
+  assert.ok(doc.querySelector('select[aria-label="Utility"]'), 'the utility picker must survive a preset failure');
+  assert.ok(!doc.body.textContent.includes('Google AI Studio'), 'no presets after a failed read');
+});
+
+test('an empty preset list renders no block at all', async () => {
+  modelsApi({ data: [] });
+  mountModels();
+  await until(() => doc.body.textContent.includes('Utility'), 'the models page never rendered');
+  await sleep(50); // let the preset fetch settle before asserting absence
+
+  assert.ok(!doc.body.textContent.includes('A free or local model'), 'no intro without presets');
+  assert.ok(!doc.body.textContent.includes('Google AI Studio'));
+  assert.ok(doc.querySelector('select[aria-label="Utility"]'), 'the picker is untouched');
 });

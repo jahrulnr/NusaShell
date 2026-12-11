@@ -5,7 +5,8 @@ import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, state, emit } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { readingConsent, rolePatch, setReadingConsent, setRoleEffort, useSettingsDoc } from '../lib/settings.js';
-import { loadAgentModels, setProviderModelOptions } from '../lib/chat.js';
+import { loadAgentModels, setProviderModelOptions, navigate } from '../lib/chat.js';
+import { modelPresets, presetHref } from '../lib/modelpresets.js';
 import { Icon } from './icons.js';
 import { cx, ErrorBlock, Select, Spinner, TabIntro, Tabs, Toggle } from './ui.js';
 import { MediaOptions } from './media-options.js';
@@ -193,6 +194,36 @@ function ReadingConsent({ d, onSaved }) {
   </section>`;
 }
 
+// UtilityPresets offers the free-or-local connections the Utility role can
+// run on. Connecting one adds its provider through the normal new-provider
+// dialog; which model serves the role is still picked in the select above.
+function UtilityPresets() {
+  const [st, setSt] = useState({ status: 'loading', presets: [], error: null });
+  const load = () => {
+    setSt((s) => ({ ...s, status: 'loading', error: null }));
+    modelPresets().then(
+      (presets) => setSt({ status: 'ready', presets, error: null }),
+      (e) => setSt({ status: 'error', presets: [], error: errorText(e) }),
+    );
+  };
+  useEffect(() => { load(); }, []);
+  if (st.status === 'ready' && !st.presets.length) return null;
+  return html`<div class="sm:pl-11 flex flex-col gap-2">
+    <p class="text-xs text-faint">A free or local model for utility work. Connecting one adds its provider; you still pick its model here.</p>
+    ${st.status === 'loading' && html`<div class="skeleton h-9 rounded-lg"></div>`}
+    ${st.status === 'error' && html`<p class="text-xs text-bad flex items-center gap-2">${st.error}
+      <button type="button" class="underline" onClick=${load}>Retry</button></p>`}
+    ${st.status === 'ready' && st.presets.map((p) => html`<div key=${p.id} class="flex items-start gap-3 rounded-lg border border-line bg-raised/40 px-3 py-2.5">
+      <div class="flex-1 min-w-0">
+        <div class="text-[13px] font-medium">${p.title}</div>
+        <p class="text-xs text-muted mt-0.5">${p.why}</p>
+      </div>
+      <a href=${presetHref(p)} class="shrink-0 text-xs text-accent underline pt-0.5"
+        onClick=${(e) => { e.preventDefault(); navigate(presetHref(p)); }}>Connect</a>
+    </div>`)}
+  </div>`;
+}
+
 function RoleCard({ role, value, onSaved }) {
   const s = useStore();
   const [busy, setBusy] = useState(false);
@@ -288,6 +319,7 @@ function RoleCard({ role, value, onSaved }) {
           ...(am?.list || []).map((m) => ({ value: m.id, text: m.name || m.id }))]}
         onChange=${(m) => save({ agent: agentId, provider: '', model: m }, (am?.list || []).find((x) => x.id === m)?.name || m || 'Agent’s default model')} />`}
     </div>
+    ${role.id === 'utility' && html`<${UtilityPresets} />`}
     ${role.unassigned && !cur && html`<p class="text-xs text-warn sm:pl-11">${role.unassigned}</p>`}
     ${role.id === 'chat' && agentId && html`<p class="text-xs text-warn sm:pl-11">
       <strong>ACP permissions:</strong> For contacts other than the owner, NusaShell requires always-ask mode and answers reported requests using the contact's access policy. This can be slower. ACP agents run their own tools and can act without asking; NusaShell cannot control what they do not report.

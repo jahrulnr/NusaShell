@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // The settable leaves come from the marshaled defaults (application/setting
@@ -14,38 +16,149 @@ func TestSkillsImprovementDefaultsSuggestAndIsSettable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"skills":{"improvement":"suggest","catalog_max_bytes":32768}`) {
+	if !strings.Contains(string(raw), `"skills":{"improvement":"suggest","catalog_max_bytes":32768,"review":{"model":{"agent":"","provider":"","model":""},"cadence":15,"max_iterations":12,"budget_percent":60}}`) {
 		t.Fatalf("defaults do not carry the documented skills defaults: %s", raw)
 	}
 }
 
-// The catalog budget is the owner's. An omitted value takes the design
-// default. A zero is unset, the same way every other integer leaf is, so it
-// takes that default too. A negative is a value, and it is refused.
-func TestSkillsCatalogBudgetIsPositiveAndSettable(t *testing.T) {
+// The catalog budget is the owner's. An omitted leaf takes the design
+// default; an explicit 0 is a real choice — "no budget", so the loop cannot
+// learn a skill — and a pointer is what tells the two apart, because the
+// defaults pass fills every zero int leaf. A negative is a value, and it is
+// refused.
+func TestSkillsCatalogBudgetIsSettable(t *testing.T) {
 	cfg, err := Validate([]byte(`{"skills":{"improvement":"off"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Skills.CatalogMaxBytes != 32768 {
-		t.Fatalf("omitted budget = %d, want 32768", cfg.Skills.CatalogMaxBytes)
+	if cfg.Skills.CatalogBudget() != 32768 || cfg.Skills.CatalogMaxBytes == nil || *cfg.Skills.CatalogMaxBytes != 32768 {
+		t.Fatalf("omitted budget = %v (%v), want 32768", cfg.Skills.CatalogBudget(), cfg.Skills.CatalogMaxBytes)
 	}
 	cfg, err = Validate([]byte(`{"skills":{"catalog_max_bytes":0}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Skills.CatalogMaxBytes != 32768 {
-		t.Fatalf("zero budget = %d, want the default: zero is unset", cfg.Skills.CatalogMaxBytes)
+	if cfg.Skills.CatalogBudget() != 0 || cfg.Skills.CatalogMaxBytes == nil || *cfg.Skills.CatalogMaxBytes != 0 {
+		t.Fatalf("explicit zero = %v (%v), want 0 kept: zero is the owner's no-budget", cfg.Skills.CatalogBudget(), cfg.Skills.CatalogMaxBytes)
 	}
 	cfg, err = Validate([]byte(`{"skills":{"catalog_max_bytes":4096}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Skills.CatalogMaxBytes != 4096 {
-		t.Fatalf("budget = %d, want 4096", cfg.Skills.CatalogMaxBytes)
+	if cfg.Skills.CatalogBudget() != 4096 {
+		t.Fatalf("budget = %d, want 4096", cfg.Skills.CatalogBudget())
 	}
-	if _, err := Validate([]byte(`{"skills":{"catalog_max_bytes":-1}}`)); err == nil {
-		t.Fatal("a negative catalog budget was accepted")
+	if _, err := Validate([]byte(`{"skills":{"catalog_max_bytes":-1}}`)); err == nil || !strings.Contains(apperror.As(err).Caused(), "must not be negative") {
+		t.Fatalf("a negative catalog budget: %v; want a refusal naming it", err)
+	}
+}
+
+// The leaf round-trips what the owner wrote: an explicit 0 stays 0 on the
+// wire — not null, not the default — and an absent leaf marshals the default
+// Normalize filled.
+func TestSkillsCatalogBudgetRoundTrips(t *testing.T) {
+	zero, err := Validate([]byte(`{"skills":{"catalog_max_bytes":0}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(zero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"catalog_max_bytes":0`) {
+		t.Fatalf("explicit zero did not round-trip as 0: %s", raw)
+	}
+	absent, err := Validate([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = json.Marshal(absent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"catalog_max_bytes":32768`) {
+		t.Fatalf("an absent leaf did not marshal the default: %s", raw)
+	}
+}
+
+// CatalogBudget answers the number the surfaces consume: the default while
+// the leaf was never set — a zero SkillsConfig included — and the owner's
+// value, including an explicit 0, once it was.
+func TestSkillsCatalogBudgetMethod(t *testing.T) {
+	if got := (SkillsConfig{}).CatalogBudget(); got != 32768 {
+		t.Fatalf("zero SkillsConfig budget = %d, want 32768", got)
+	}
+	zero := 0
+	if got := (SkillsConfig{CatalogMaxBytes: &zero}).CatalogBudget(); got != 0 {
+		t.Fatalf("explicit zero budget = %d, want 0", got)
+	}
+}
+
+// The review leaves are the pass's surface: an empty model falls back to
+// the utility role, and cadence, iterations, and budget window carry their
+// documented defaults until the owner sets them.
+func TestSkillsReviewDefaultsAndModelShapes(t *testing.T) {
+	cfg, err := Validate([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.Skills.Review
+	if r.Cadence == nil || *r.Cadence != 15 || r.MaxIterations != 12 || r.BudgetPercent != 60 {
+		t.Fatalf("review defaults = %+v, want cadence 15, iterations 12, budget 60", r)
+	}
+	// An explicit 0 is the owner's off switch — it must survive normalization
+	// rather than collapse into the default like an absent leaf would.
+	off, err := Validate([]byte(`{"skills":{"review":{"cadence":0}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.Skills.Review.Cadence == nil || *off.Skills.Review.Cadence != 0 {
+		t.Fatalf("explicit cadence 0 normalized to %v, want 0 (off)", off.Skills.Review.Cadence)
+	}
+	if r.Model.Assigned() {
+		t.Fatalf("review model default is assigned: %+v", r.Model)
+	}
+	for _, tc := range []struct {
+		name string
+		json string
+		ok   bool
+	}{
+		{"agent", `{"skills":{"review":{"model":{"agent":"claude"}}}}`, true},
+		{"provider model", `{"skills":{"review":{"model":{"provider":"openrouter","model":"qwen"}}}}`, true},
+		{"both", `{"skills":{"review":{"model":{"agent":"claude","provider":"openrouter","model":"qwen"}}}}`, false},
+		{"provider alone", `{"skills":{"review":{"model":{"provider":"openrouter"}}}}`, false},
+		{"model alone", `{"skills":{"review":{"model":{"model":"qwen"}}}}`, false},
+	} {
+		if _, err := Validate([]byte(tc.json)); (err == nil) != tc.ok {
+			t.Fatalf("%s: accepted = %v, want %v (err %v)", tc.name, err == nil, tc.ok, err)
+		}
+	}
+}
+
+// The cadence knobs are non-negative counts and the budget a share of the
+// window: zero is unset and takes the default — except cadence, where an
+// explicit 0 is the owner's off switch — a negative or an over-100 share is
+// a value and refused.
+func TestSkillsReviewKnobsValidate(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		json string
+		ok   bool
+	}{
+		{"cadence zero", `{"skills":{"review":{"cadence":0}}}`, true},
+		{"cadence set", `{"skills":{"review":{"cadence":30}}}`, true},
+		{"cadence negative", `{"skills":{"review":{"cadence":-1}}}`, false},
+		{"iterations zero", `{"skills":{"review":{"max_iterations":0}}}`, true},
+		{"iterations set", `{"skills":{"review":{"max_iterations":20}}}`, true},
+		{"iterations negative", `{"skills":{"review":{"max_iterations":-2}}}`, false},
+		{"budget zero", `{"skills":{"review":{"budget_percent":0}}}`, true},
+		{"budget full", `{"skills":{"review":{"budget_percent":100}}}`, true},
+		{"budget over", `{"skills":{"review":{"budget_percent":101}}}`, false},
+		{"budget negative", `{"skills":{"review":{"budget_percent":-5}}}`, false},
+	} {
+		if _, err := Validate([]byte(tc.json)); (err == nil) != tc.ok {
+			t.Fatalf("%s: accepted = %v, want %v (err %v)", tc.name, err == nil, tc.ok, err)
+		}
 	}
 }
 

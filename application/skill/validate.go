@@ -11,6 +11,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 const (
@@ -46,6 +47,7 @@ const (
 	RuleEvidenceCited Rule = "evidence-cited"
 	RuleEvidenceScope Rule = "evidence-scope"
 	RulePatchUnread   Rule = "patch-unread"
+	RuleFileEvidence  Rule = "file-evidence"
 )
 
 // Violation is one rule a draft breaks, with the reason the owner reads.
@@ -54,9 +56,10 @@ type Violation struct {
 	Message string
 }
 
-// Draft is what the candidate proposes, as untrusted text. Op and Kind are parsed here.
-// Reason is why the candidate thinks the skill is worth the owner's review; it
-// persists in the row the owner reads, so the content scan covers it too.
+// Draft is what the candidate proposes, as untrusted text. Op, Kind, and
+// Genre are parsed here. Reason is why the candidate thinks the skill is
+// worth the owner's review; it persists in the row the owner reads, so the
+// content scan covers it too.
 type Draft struct {
 	Op          string
 	Kind        string
@@ -65,6 +68,7 @@ type Draft struct {
 	Body        string
 	Reason      string
 	Target      string
+	Genre       string
 	Cite        Citation
 }
 
@@ -110,12 +114,16 @@ type LiveSkill struct {
 }
 
 // Check is one draft read against its turn and the live library. Budget is the
-// catalog's byte budget, set by the owner; a zero budget is reported.
+// catalog's byte budget, set by the owner; a zero budget is reported. Files is
+// the manifest the draft writes and PreviousFiles the pre-image a patch-shaped
+// draft rewrites — together they decide which supporting files owe evidence.
 type Check struct {
-	Draft Draft
-	Facts Facts
-	Live  []LiveSkill
-	Owned []string // learned names the loop holds an ownership row for, file or not
+	Draft         Draft
+	Facts         Facts
+	Live          []LiveSkill
+	Owned         []string // learned names the loop holds an ownership row for, file or not
+	Files         []valueobject.SkillFile
+	PreviousFiles map[string]string
 	// Read names the skills whose current text the model was shown. A patch
 	// replaces the whole body, so it may only rewrite a text it has read.
 	Read   []string
@@ -189,7 +197,7 @@ func Validate(c Check) Result {
 		taken := false
 		for _, s := range c.Live {
 			if s.Name == d.Name {
-				report(RuleNameTaken, "the name %q is already live in the %s root; rename the proposal or improve that skill by hand", d.Name, s.Root)
+				report(RuleNameTaken, "the name %q is already held by %s/%s, and the learning loop does not overwrite a skill from a create: rename the proposal, or patch that skill when it is a learned skill at agent level", d.Name, s.Root, s.Name)
 				taken = true
 				break
 			}
@@ -201,7 +209,8 @@ func Validate(c Check) Result {
 	}
 	mine := contentWords(d.Description)
 	closest, best := "", 0.0
-	total := len(d.Name) + len(d.Description)
+	var closestRoot enum.SkillRoot
+	total := aggregate.SkillCatalogBytes(d.Name, d.Description)
 	for i := range c.Live {
 		// A patch target overlaps itself by construction, so it does not count;
 		// identity, not the name — a same-named skill in another root still counts.
@@ -209,14 +218,14 @@ func Validate(c Check) Result {
 			continue
 		}
 		s := c.Live[i]
-		total += len(s.Name) + len(s.Description)
+		total += aggregate.SkillCatalogBytes(s.Name, s.Description)
 		if sim := jaccard(mine, contentWords(s.Description)); sim >= overlapNote && sim > best {
-			closest, best = s.Name, sim
+			closest, best, closestRoot = s.Name, sim, s.Root
 		}
 	}
 	switch {
 	case best >= overlapReject:
-		report(RuleOverlap, "the description is the same class as the live skill %q; improve that skill by hand instead", closest)
+		report(RuleOverlap, "the description is the same class as the live skill %s/%s, and the learning loop does not overwrite it: give the proposal its own class, or patch that skill when it is a learned skill at agent level", closestRoot, closest)
 	case closest != "":
 		r.Notes = append(r.Notes, fmt.Sprintf("the description partly overlaps the live skill %q (%.0f%%); the reviewer decides whether it covers the same class", closest, best*100))
 	}
@@ -226,7 +235,13 @@ func Validate(c Check) Result {
 	case total > c.Budget:
 		report(RuleBudget, "the catalog would hold %d bytes; the budget is %d", total, c.Budget)
 	}
-	shape := aggregate.SkillProposalInput{Kind: kind, Tool: d.Cite.Tool, Name: d.Name, Description: d.Description, Body: d.Body, Reason: d.Reason, EvidenceKind: proven, EvidenceAt: citedAt(d.Cite, proven, c.Facts), TargetName: d.Target}
+	// The declared genre picks the body contract; an unparsed value is
+	// reported by the draft rules and checked against the stricter default.
+	contractGenre := aggregate.SkillGenreOrDefault(enum.SkillGenre(d.Genre))
+	if _, ok := enum.ParseSkillGenre(string(contractGenre)); !ok {
+		contractGenre = enum.SkillGenreProcedure
+	}
+	shape := aggregate.SkillProposalInput{Kind: kind, Tool: d.Cite.Tool, Name: d.Name, Description: d.Description, Body: d.Body, Reason: d.Reason, EvidenceKind: proven, EvidenceAt: citedAt(d.Cite, proven, c.Facts), TargetName: d.Target, Genre: enum.SkillGenre(d.Genre)}
 	if opOK {
 		shape.Op = op
 	}
@@ -251,8 +266,23 @@ func Validate(c Check) Result {
 		}
 		report(Rule(v.Rule), "%s", v.Message)
 	}
-	for _, v := range aggregate.CheckSkillProcedure(d.Body) {
+	for _, v := range aggregate.CheckSkillBodyContract(d.Body, c.Files, contractGenre) {
 		report(Rule(v.Rule), "%s", v.Message)
+	}
+	for _, v := range aggregate.CheckSkillFileEvidence(c.Files, c.PreviousFiles) {
+		report(Rule(v.Rule), "%s", v.Message)
+	}
+	// A file's citation is proven against the same facts the skill-level
+	// evidence is: the shape check above says a citation exists and fits its
+	// class, this says it is real.
+	for _, f := range aggregate.SkillFilesRequiringEvidence(c.Files, c.PreviousFiles) {
+		if f.Evidence == nil {
+			continue
+		}
+		cite := Citation{Kind: f.Evidence.Kind, Quote: f.Evidence.Quote, Call: f.Evidence.Call, Tool: f.Evidence.Tool, Turns: f.Evidence.Turns}
+		if _, problem := AdmissionProveEvidence(cite, c.Facts); problem != "" {
+			report(RuleFileEvidence, "%s: %s", f.Path, problem)
+		}
 	}
 	for _, v := range AdmissionScan(d.Name, d.Description, d.Body, d.Reason) {
 		r.Violations = append(r.Violations, v)

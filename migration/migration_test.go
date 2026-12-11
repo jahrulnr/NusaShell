@@ -8,6 +8,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
 )
@@ -622,5 +623,70 @@ func TestMigration0041AddsModelCallEstimates(t *testing.T) {
 	}
 	if version != 41 {
 		t.Fatalf("user_version = %d, want 41", version)
+	}
+}
+
+// Migration 0042 applies on a database at 0041: skill_proposals gains the
+// manifest columns, and a single-file proposal written by the released
+// version still reads — and still reverts — in the new model. The pre-image
+// the old row carries is its previous_file; files and previous_files stay
+// empty, which the new code reads as the SKILL.md-only skill it was.
+func TestMigration0042KeepsReleasedSkillProposalsRevertable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 41))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The shape a released build wrote: an accepted patch whose revert
+	// pre-image is the exact SKILL.md it replaced.
+	previous := "---\nname: release-notes\ndescription: Use when writing release notes\n---\n\n## Steps\n1. read the log\n2. group by area\n"
+	if _, err := db.ExecContext(ctx, `INSERT INTO skill_proposals
+		(id, op, kind, name, description, body, reason, evidence, evidence_kind,
+		 target_name, target_digest, target_level, status, accepted_path, accepted_level,
+		 previous_file, created_at, decided_at, decided_open)
+		VALUES('sprop_released','patch','method','release-notes','Use when writing release notes',
+		 '## Steps
+1. read the log
+2. group by area and week','revert test',
+		 'write release notes like the last one','quote',
+		 'release-notes','abc123','agent','accepted','nusashell/release-notes/SKILL.md','agent',
+		 ?, 1700000000, 1700000001, 1)`, previous); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, fsUpTo(t, 42))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	cols := columnNames(t, fsUpTo(t, 42), path, "skill_proposals")
+	var hasFiles, hasPrevious bool
+	for _, c := range cols {
+		hasFiles = hasFiles || c == "files"
+		hasPrevious = hasPrevious || c == "previous_files"
+	}
+	if !hasFiles || !hasPrevious {
+		t.Fatalf("skill_proposals columns = %v, want files and previous_files", cols)
+	}
+
+	// The released row hydrates through the real proposal store: empty
+	// manifests, the pre-image intact, still an accepted patch — everything
+	// Revert reads before it writes the pre-image back.
+	p, err := reposkill.NewProposals(db2).Get(ctx, "sprop_released")
+	if err != nil {
+		t.Fatalf("hydrating the released row: %v", err)
+	}
+	if len(p.Files()) != 0 || len(p.PreviousFiles()) != 0 {
+		t.Fatalf("released row manifests = %v / %v, want empty", p.Files(), p.PreviousFiles())
+	}
+	if p.PreviousFile() != previous {
+		t.Fatalf("previous_file = %q, want the stored pre-image", p.PreviousFile())
+	}
+	if p.Status().String() != "accepted" || p.Op().String() != "patch" {
+		t.Fatalf("row = %s/%s, want the accepted patch it was", p.Status(), p.Op())
 	}
 }

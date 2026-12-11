@@ -91,7 +91,7 @@ func TestMoveLevelHandsBackTheBytesAFailedPatchLeft(t *testing.T) {
 	if apperror.As(applyStored(context.Background(), deps, "sprop_test")).StatusCode() != 500 {
 		t.Fatal("the first patch apply must fail at the commit")
 	}
-	disk := skillDigestString(w.files["nusashell/release-notes"])
+	disk := decideManifestDigest(w.files["nusashell/release-notes"], w.support["nusashell/release-notes"])
 	moveDeps := MoveDeps{Catalog: deps.Catalog, Ownership: deps.Ownership}
 	if err := MoveLevel(context.Background(), moveDeps, moveIn("release-notes", "agent", disk)); err != nil {
 		t.Fatalf("hand back: %v", err)

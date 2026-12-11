@@ -11,6 +11,7 @@ export const STATUS = {
   in_progress: { label: 'In progress', cls: 'text-accent', pill: 'bg-accent/10 text-accent border-accent/30' },
   review: { label: 'Review', cls: 'text-warn', pill: 'bg-warn/10 text-warn border-warn/30' },
   done: { label: 'Done', cls: 'text-ok', pill: 'bg-ok/10 text-ok border-ok/30' },
+  canceled: { label: 'Canceled', cls: 'text-faint', pill: 'border-line text-faint' },
 };
 export const KIND = {
   bug: { label: 'Bug', icon: 'bug', cls: 'text-bad' },
@@ -24,16 +25,18 @@ export const PRIORITY = {
   urgent: { label: 'Urgent', cls: 'text-bad' },
 };
 
-export const STATUS_ORDER = ['backlog', 'todo', 'in_progress', 'review', 'done'];
+export const STATUS_ORDER = ['backlog', 'todo', 'in_progress', 'review', 'done', 'canceled'];
 export const KIND_ORDER = ['bug', 'feature', 'task'];
 export const PRIORITY_ORDER = ['low', 'medium', 'high', 'urgent'];
 
 // statusGroups maps a preset to the status set it means. `open` is the
-// working board; `all` is every live ticket whatever its status. Archived
-// is not a status — it flips the archived flag instead — so it has no entry.
+// working board — every status that is not terminal; `all` is every live
+// ticket whatever its status. Archived is not a status — it flips the
+// archived flag instead — so it has no entry.
 export const statusGroups = {
   open: ['backlog', 'todo', 'in_progress', 'review'],
   done: ['done'],
+  canceled: ['canceled'],
   all: [],
 };
 

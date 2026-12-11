@@ -21,8 +21,9 @@ import (
 // writer, or folders leaves every route unregistered, so a surface missing a
 // port never answers half-wired. Folders is the other workspace folders a name must be
 // free in: the page must see them, and a test that means one workspace passes
-// an explicit empty source (oneWorkspace), never nil. Budget is the catalog
-// byte budget. Log receives the revert failures that leave the file and the
+// an explicit empty source (oneWorkspace), never nil. Budget is the catalog's
+// byte budget — validation, apply, and the page's remaining-bytes line all
+// read it. Log receives the revert failures that leave the file and the
 // database apart.
 type Deps struct {
 	Catalog   drepo.Skills
@@ -37,6 +38,10 @@ type Deps struct {
 	// required: a page that cannot see them would take a name that another
 	// workspace already holds.
 	Folders appskill.SkillFolders
+	// Review is the review pass's cadence state for the page's last-pass
+	// line. Optional: nil answers an empty list, which reads the same as a
+	// loop that never ran a pass.
+	Review drepo.SkillReviewStates
 }
 
 // Register mounts the routes under /api. The workspace query parameter
@@ -47,7 +52,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 		return
 	}
 	s := &server{
-		listDeps: appskill.ListDeps{Catalog: d.Catalog, Ownership: d.Ownership, Proposals: d.Proposals, Folders: d.Folders, Writer: d.Writer},
+		listDeps: appskill.ListDeps{Catalog: d.Catalog, Ownership: d.Ownership, Proposals: d.Proposals, Folders: d.Folders, Writer: d.Writer, Budget: d.Budget},
 		moveDeps: appskill.MoveDeps{Catalog: d.Catalog, Ownership: d.Ownership},
 		applyDeps: appskill.ApplyDeps{
 			Proposals: d.Proposals, Decisions: d.Decisions, Ownership: d.Ownership,
@@ -56,6 +61,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 		deleteDeps: appskill.DeleteDeps{
 			Catalog: d.Catalog, Ownership: d.Ownership, Deletions: d.Deletions, Log: d.Log,
 		},
+		review: d.Review,
 	}
 	// The changes are not under /skills. A literal "changes" segment there
 	// would win over :name in gin, so a learned skill named changes could not
@@ -74,6 +80,7 @@ type server struct {
 	moveDeps   appskill.MoveDeps
 	applyDeps  appskill.ApplyDeps
 	deleteDeps appskill.DeleteDeps
+	review     drepo.SkillReviewStates
 }
 
 // row is the wire shape of one Skills-page line: the catalog entry the
@@ -99,6 +106,40 @@ type row struct {
 	// the one the row describes. When Changed is true it is one of the two
 	// contract sentences.
 	ChangedCause string `json:"changedCause"`
+}
+
+// pageBudget is the wire shape of the catalog's byte budget: the owner's
+// limit, what the rows on the page count toward it, and what is left. A zero
+// limit means the owner set none.
+type pageBudget struct {
+	Limit     int `json:"limit"`
+	Used      int `json:"used"`
+	Remaining int `json:"remaining"`
+}
+
+// skillsPage is the GET /api/skills answer: every row, the diagnostics, the
+// catalog's byte budget as the rows shown leave it, and each review scope's
+// last pass.
+type skillsPage struct {
+	Data        []row        `json:"data"`
+	Diagnostics []string     `json:"diagnostics"`
+	Budget      pageBudget   `json:"budget"`
+	Review      []reviewPass `json:"review"`
+}
+
+// reviewPass is one scope's review cadence row on the wire: when the last
+// pass ran, how it ended, the change it applied when there is one, why a
+// rejected pass was refused, and whether a pass is in flight right now.
+type reviewPass struct {
+	Scope      string     `json:"scope"`
+	Label      string     `json:"label"`
+	RoomID     string     `json:"roomId"`
+	LastPassAt *time.Time `json:"lastPassAt"`
+	LastResult string     `json:"lastResult"`
+	LastReason string     `json:"lastReason,omitempty"`
+	LastChange string     `json:"lastChangeId,omitempty"`
+	Iterations int        `json:"iterations"`
+	InFlight   bool       `json:"inFlight"`
 }
 
 // list answers the page: every live catalog row joined with its effective
@@ -131,7 +172,50 @@ func (s *server) list(c *gin.Context) {
 	if diagnostics == nil {
 		diagnostics = []string{}
 	}
-	c.JSON(200, gin.H{"data": rows, "diagnostics": diagnostics})
+	review := s.reviewRows(c)
+	c.JSON(200, skillsPage{
+		Data:        rows,
+		Diagnostics: diagnostics,
+		Budget: pageBudget{
+			Limit:     page.Catalog.Limit,
+			Used:      page.Catalog.Used,
+			Remaining: page.Catalog.Remaining,
+		},
+		Review: review,
+	})
+}
+
+// reviewRows projects the cadence state for the page. A scope that never
+// ran a pass still lists — its empty lastResult is how the page knows the
+// loop exists but has not fired yet.
+func (s *server) reviewRows(c *gin.Context) []reviewPass {
+	out := []reviewPass{}
+	if s.review == nil {
+		return out
+	}
+	states, err := s.review.List(c.Request.Context())
+	if err != nil {
+		return out
+	}
+	now := time.Now()
+	for _, st := range states {
+		row := reviewPass{
+			Scope:      st.Scope,
+			Label:      st.Label,
+			RoomID:     st.RoomID,
+			LastResult: st.LastResult,
+			LastReason: st.LastReason,
+			LastChange: st.LastChangeID,
+			Iterations: st.Iterations,
+			InFlight:   st.InFlightUntil.After(now),
+		}
+		if !st.LastPassAt.IsZero() {
+			at := st.LastPassAt
+			row.LastPassAt = &at
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 // readSkill returns one catalog entry's expanded body for CLI inspection.

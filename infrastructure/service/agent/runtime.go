@@ -147,6 +147,9 @@ type proc struct {
 	// early holds session updates that arrived before their session was
 	// registered (agents announce commands while answering session/new).
 	early map[string][]earlyUpdate
+	// probe marks a throwaway process a Probe launched: it is never in
+	// r.procs, so its stderr has no status page to land on.
+	probe bool
 }
 
 // earlyUpdate keeps the wire position of a pre-registration update so
@@ -275,28 +278,10 @@ func fingerprint(a *aggregate.Agent) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// ensureProc returns a live process for the agent, starting one when none
-// runs or the running one was launched from an older configuration.
-func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, error) {
-	fp := fingerprint(a)
-	r.mu.Lock()
-	if r.closed {
-		r.mu.Unlock()
-		return nil, apperror.New(503, "agent runtime is shut down", nil)
-	}
-	if p := r.procs[a.ID()]; p != nil {
-		if !p.isDead() && p.fingerprint == fp {
-			r.mu.Unlock()
-			return p, nil
-		}
-		delete(r.procs, a.ID())
-		r.dropSessionsLocked(p)
-		go func() { _ = p.client.Close() }()
-	}
-	r.mu.Unlock()
-
-	p := &proc{agentID: a.ID(), fingerprint: fp, autoStart: a.AutoStart(), lastUse: time.Now(),
-		sessions: map[string]*session{}, early: map[string][]earlyUpdate{}}
+// clientCapabilities is the surface every launch advertises — a stored
+// agent's process and a probe's must answer initialize identically, or the
+// probe proves a different agent than the one registration would run.
+func clientCapabilities() *acp.ClientCapabilities {
 	caps := acp.ClientCapabilities{}
 	// The advertised surface: boolean config options (codex fast-mode
 	// gates on it) and form elicitation — the owner-answer contract now
@@ -329,6 +314,31 @@ func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, er
 	// advertise a terminal method at all, so the surface we do serve was
 	// invisible to it.
 	caps.Auth.Terminal = true
+	return &caps
+}
+
+// ensureProc returns a live process for the agent, starting one when none
+// runs or the running one was launched from an older configuration.
+func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, error) {
+	fp := fingerprint(a)
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return nil, apperror.New(503, "agent runtime is shut down", nil)
+	}
+	if p := r.procs[a.ID()]; p != nil {
+		if !p.isDead() && p.fingerprint == fp {
+			r.mu.Unlock()
+			return p, nil
+		}
+		delete(r.procs, a.ID())
+		r.dropSessionsLocked(p)
+		go func() { _ = p.client.Close() }()
+	}
+	r.mu.Unlock()
+
+	p := &proc{agentID: a.ID(), fingerprint: fp, autoStart: a.AutoStart(), lastUse: time.Now(),
+		sessions: map[string]*session{}, early: map[string][]earlyUpdate{}}
 	env := r.launchEnv(a)
 	command, err := agentExecutable(a, env)
 	if err != nil {
@@ -341,7 +351,7 @@ func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, er
 		Env:          env,
 		Log:          r.log.With("agent", a.ID()),
 		ClientInfo:   acp.Implementation{Name: r.opts.ClientName, Title: r.opts.ClientTitle, Version: r.opts.ClientVersion},
-		Capabilities: &caps,
+		Capabilities: clientCapabilities(),
 	}, &handler{runtime: r, proc: p})
 	if err != nil {
 		r.noteFailure(a.ID(), err)
@@ -1137,6 +1147,86 @@ func (r *Runtime) Models(ctx context.Context, a *aggregate.Agent) ([]dservice.Ag
 	return slices.Clone(models), nil
 }
 
+// Probe runs one initialize-and-list attempt against a definition that is
+// not stored — the wizard's proof before it registers an agent. It writes
+// nothing: no record, no session kept, no process left behind.
+func (r *Runtime) Probe(ctx context.Context, a *aggregate.Agent) (dservice.AgentProbe, error) {
+	r.mu.Lock()
+	closed := r.closed
+	r.mu.Unlock()
+	if closed {
+		return dservice.AgentProbe{}, apperror.New(503, "agent runtime is shut down", nil)
+	}
+	// The proc is real — the same handler answers its requests — but it is
+	// never registered: nothing can find it, warm it, or reap it, its exit
+	// drops only its own empty session table, and Close below is the only
+	// thing that ends it.
+	p := &proc{agentID: a.ID(), lastUse: time.Now(), probe: true,
+		sessions: map[string]*session{}, early: map[string][]earlyUpdate{}}
+	env := r.launchEnv(a)
+	command, err := agentExecutable(a, env)
+	if err != nil {
+		r.log.Warn("the agent probe could not resolve the command", "agent", a.ID(), "error", err)
+		return dservice.AgentProbe{}, apperror.New(502, "agent failed to start", err)
+	}
+	client, err := acp.Start(ctx, acp.ClientConfig{
+		Command:      command,
+		Args:         a.Args(),
+		Env:          env,
+		Log:          r.log.With("agent", a.ID(), "probe", true),
+		ClientInfo:   acp.Implementation{Name: r.opts.ClientName, Title: r.opts.ClientTitle, Version: r.opts.ClientVersion},
+		Capabilities: clientCapabilities(),
+	}, &handler{runtime: r, proc: p})
+	if err != nil {
+		if acp.IsAuthRequired(err) {
+			return dservice.AgentProbe{AuthNeeded: true}, nil
+		}
+		r.log.Warn("the agent probe could not start the process", "agent", a.ID(), "error", err)
+		return dservice.AgentProbe{}, apperror.New(502, "agent failed to start", err)
+	}
+	defer func() { _ = client.Close() }()
+	probe := dservice.AgentProbe{
+		AuthMethods: agentAuthMethods(client.AuthMethods(), append([]string{a.Command()}, a.Args()...)),
+	}
+	state, err := client.NewSession(ctx, acp.NewSessionRequest{Cwd: os.TempDir()})
+	if err != nil {
+		if acp.IsAuthRequired(err) {
+			probe.AuthNeeded = true
+			return probe, nil
+		}
+		r.log.Warn("the agent probe could not open a session", "agent", a.ID(), "error", err)
+		return dservice.AgentProbe{}, apperror.New(502, "agent could not open a session", err)
+	}
+	discardCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	_ = client.DiscardSession(discardCtx, state.SessionID)
+	cancel()
+	_, _, models := modelOption(state.ConfigOptions)
+	for _, m := range models {
+		probe.Models = append(probe.Models, m.ID)
+	}
+	return probe, nil
+}
+
+// agentAuthMethods renders wire auth methods as the status surface carries
+// them: a terminal method gains the launch argv and the redacted env a
+// client may show for approval. launch is the agent's own command line —
+// never a resolved path.
+func agentAuthMethods(methods []acp.AuthMethod, launch []string) []dservice.AgentAuthMethod {
+	if len(methods) == 0 {
+		return nil
+	}
+	out := make([]dservice.AgentAuthMethod, 0, len(methods))
+	for _, m := range methods {
+		am := dservice.AgentAuthMethod{ID: m.ID, Name: m.Name, Description: m.Description, Type: m.Type}
+		if m.Type == "terminal" {
+			am.Command = append(slices.Clone(launch), m.Args...)
+			am.Env = redactedAuthEnv(m.Env)
+		}
+		out = append(out, am)
+	}
+	return out
+}
+
 // processError adds the agent's last stderr lines to a process failure.
 func processError(p *proc, err error) error {
 	lines := p.client.Stderr()
@@ -1423,15 +1513,7 @@ func (r *Runtime) Status(agentID string) dservice.AgentStatus {
 	p := r.procs[agentID]
 	st := r.statusLocked(agentID)
 	out := dservice.AgentStatus{State: dservice.AgentStopped, LastError: st.lastErr, Logs: st.logs.Lines(),
-		CanLogout: st.logout, AuthNeeded: st.authNeeded}
-	for _, m := range st.methods {
-		am := dservice.AgentAuthMethod{ID: m.ID, Name: m.Name, Description: m.Description, Type: m.Type}
-		if m.Type == "terminal" {
-			am.Command = append(slices.Clone(st.launch), m.Args...)
-			am.Env = redactedAuthEnv(m.Env)
-		}
-		out.AuthMethods = append(out.AuthMethods, am)
-	}
+		CanLogout: st.logout, AuthNeeded: st.authNeeded, AuthMethods: agentAuthMethods(st.methods, st.launch)}
 	r.mu.Unlock()
 	switch {
 	case p != nil && !p.isDead() && p.client.Alive():
@@ -1967,7 +2049,9 @@ func (h *handler) OnRequest(ctx context.Context, method string, params json.RawM
 
 func (h *handler) OnStderr(line string) {
 	h.runtime.mu.Lock()
-	h.runtime.statusLocked(h.proc.agentID).logs.Add(line)
+	if !h.proc.probe {
+		h.runtime.statusLocked(h.proc.agentID).logs.Add(line)
+	}
 	h.runtime.mu.Unlock()
 }
 

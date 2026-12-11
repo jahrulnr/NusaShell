@@ -127,6 +127,11 @@ func (s stubRooms) Environment(context.Context, string) (enum.Environment, error
 	return enum.EnvironmentLocal, nil
 }
 func (s stubRooms) Workspace(context.Context, string) (string, error) { return "", nil }
+func (s stubRooms) Workers(context.Context, string) ([]drepo.ConversationInfo, error) {
+	return nil, nil
+}
+func (s stubRooms) Continuing(string) bool                       { return false }
+func (s stubRooms) ContinuationOwed(drepo.ConversationInfo) bool { return false }
 
 type stubDeleter struct {
 	mu     sync.Mutex

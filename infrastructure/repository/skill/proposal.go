@@ -3,13 +3,16 @@ package reposkill
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -24,19 +27,75 @@ var _ drepo.SkillProposals = (*Proposals)(nil)
 const proposalCols = `id, op, kind, name, description, body, reason, evidence, evidence_kind, tool,
 	target_name, target_digest, target_level, status, accepted_path, accepted_level, dismiss_reason,
 	original_digest, current_file, current_digest, accepted_digest, created_at, decided_at, decided_open, evidence_at,
-	previous_file, reverted_at`
+	previous_file, reverted_at, files, previous_files`
+
+// skillFilesJSON encodes a manifest's supporting files for storage; an empty
+// manifest stores the column default, not an empty JSON document.
+func skillFilesJSON(files []valueobject.SkillFile) string {
+	if len(files) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(files)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// parseSkillFilesJSON decodes a stored manifest; "" and "[]" both mean none.
+func parseSkillFilesJSON(raw string) ([]valueobject.SkillFile, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var files []valueobject.SkillFile
+	if err := json.Unmarshal([]byte(raw), &files); err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+// skillFilesMapJSON encodes the supporting-file pre-image map the same way,
+// keyed entries sorted by path so the stored text is deterministic.
+func skillFilesMapJSON(files map[string]string) string {
+	if len(files) == 0 {
+		return ""
+	}
+	list := make([]valueobject.SkillFile, 0, len(files))
+	for p, c := range files {
+		list = append(list, valueobject.SkillFile{Path: p, Content: c})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Path < list[j].Path })
+	return skillFilesJSON(list)
+}
+
+// parseSkillFilesMapJSON decodes a stored pre-image into its path map.
+func parseSkillFilesMapJSON(raw string) (map[string]string, error) {
+	files, err := parseSkillFilesJSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(files))
+	for _, f := range files {
+		out[f.Path] = f.Content
+	}
+	return out, nil
+}
 
 func (r *Proposals) Add(ctx context.Context, p *aggregate.SkillProposal) error {
 	if p.Status() != enum.SkillProposalPending {
 		return apperror.New(400, "only a pending proposal is added; a decided one is a commit", nil)
 	}
 	_, err := r.db.ExecContext(ctx, `INSERT INTO skill_proposals (`+proposalCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.ID(), string(p.Op()), string(p.Kind()), p.Name(), p.Description(), p.Body(), p.Reason(), p.Evidence(),
 		string(p.EvidenceKind()), p.Tool(), p.TargetName(), p.TargetDigest(), string(p.TargetLevel()),
 		string(p.Status()), p.AcceptedPath(), string(p.AcceptedLevel()), p.DismissReason(),
 		p.OriginalDigest(), p.CurrentFile(), p.CurrentDigest(), p.AcceptedDigest(), ms(p.CreatedAt()), ms(p.DecidedAt()),
-		boolInt(p.DecidedOpen()), ms(p.EvidenceAt()), p.PreviousFile(), ms(p.RevertedAt()))
+		boolInt(p.DecidedOpen()), ms(p.EvidenceAt()), p.PreviousFile(), ms(p.RevertedAt()),
+		skillFilesJSON(p.Files()), skillFilesMapJSON(p.PreviousFiles()))
 	if err != nil && isUniqueViolation(err) {
 		// The one-pending index and the primary key both surface as unique
 		// violations; the column in the message says which one fired.
@@ -74,9 +133,29 @@ func (r *Proposals) Pending(ctx context.Context) ([]*aggregate.SkillProposal, er
 	return out, rows.Err()
 }
 
+// Applying lists the proposals whose write-ahead record is stored but whose
+// decision never committed, oldest first — the rows startup recovery settles.
+func (r *Proposals) Applying(ctx context.Context, limit int) ([]*aggregate.SkillProposal, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+proposalCols+` FROM skill_proposals
+		WHERE status = 'applying' ORDER BY created_at, id LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*aggregate.SkillProposal
+	for rows.Next() {
+		p, err := scanProposal(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // Seen is the candidate's cooldown: a name the owner refused is not applied
-// again inside the window. A pending proposal holds its name whatever its op,
-// as the one-pending index does. The owner's revert holds the name for its op
+// again inside the window. A pending or applying proposal holds its name
+// whatever its op, as the one-open index does. The owner's revert holds the name for its op
 // from when it was reverted, and so does an owner dismissal of a proposal that
 // was still open. An applied change holds nothing — the loop keeps patching
 // the skills it learned — and neither does a stale close or a retirement by
@@ -84,7 +163,7 @@ func (r *Proposals) Pending(ctx context.Context) ([]*aggregate.SkillProposal, er
 func (r *Proposals) Seen(ctx context.Context, name string, op enum.SkillProposalOp, since time.Time) (bool, error) {
 	var n int
 	err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM skill_proposals
-		WHERE name = ? AND (status = 'pending'
+		WHERE name = ? AND (status IN ('pending', 'applying')
 			OR (op = ? AND status = 'reverted' AND reverted_at >= ?)
 			OR (op = ? AND status = 'dismissed' AND decided_open = 1 AND decided_at >= ? AND dismiss_reason NOT GLOB ?))`,
 		name, string(op), ms(since), string(op), ms(since), aggregate.SupersededReasonPrefix+"*").Scan(&n)
@@ -151,13 +230,13 @@ func scanProposal(s interface{ Scan(...any) error }) (*aggregate.SkillProposal, 
 	var id, op, kind, name, desc, body, reason, evidence, evidenceKind, tool string
 	var targetName, targetDigest, targetLevel, status, acceptedPath, acceptedLevel, dismissReason string
 	var originalDigest, currentFile, currentDigest, acceptedDigest string
-	var previousFile string
+	var previousFile, filesJSON, previousFilesJSON string
 	var created, decided, evidenceAt, reverted int64
 	var decidedOpen int
 	if err := s.Scan(&id, &op, &kind, &name, &desc, &body, &reason, &evidence, &evidenceKind, &tool,
 		&targetName, &targetDigest, &targetLevel, &status, &acceptedPath, &acceptedLevel, &dismissReason,
 		&originalDigest, &currentFile, &currentDigest, &acceptedDigest, &created, &decided, &decidedOpen, &evidenceAt,
-		&previousFile, &reverted); err != nil {
+		&previousFile, &reverted, &filesJSON, &previousFilesJSON); err != nil {
 		return nil, err
 	}
 	p, err := aggregate.NewSkillProposal(id, aggregate.SkillProposalInput{
@@ -174,6 +253,17 @@ func scanProposal(s interface{ Scan(...any) error }) (*aggregate.SkillProposal, 
 	}
 	p.SetStoredFileState(originalDigest, currentFile, currentDigest, acceptedDigest)
 	if err := p.SetStoredHistory(previousFile, at(reverted)); err != nil {
+		return nil, err
+	}
+	files, err := parseSkillFilesJSON(filesJSON)
+	if err != nil {
+		return nil, err
+	}
+	previousFiles, err := parseSkillFilesMapJSON(previousFilesJSON)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.SetStoredManifest(files, previousFiles); err != nil {
 		return nil, err
 	}
 	return p, nil

@@ -21,7 +21,7 @@ Learned and authored skills, through the running server. Every command takes
 --addr HOST:PORT (default $` + EnvAddr + `, else the configured port) and
 --workspace PATH to select the workspace skill root.
 
-  list                                  every catalog skill: name, level
+  list                                  every catalog skill: name, level, and the catalog's byte budget
   show <name>                           one skill's detail and digest (JSON)
   read <name>                           the expanded skill or plugin command body
   level <name> <user|agent> --digest D  move who may change the skill
@@ -44,6 +44,12 @@ type skillRowWire struct {
 	Tracked      bool   `json:"tracked"`
 	Changed      bool   `json:"changed"`
 	ChangedCause string `json:"changedCause"`
+}
+
+type skillBudgetWire struct {
+	Limit     int `json:"limit"`
+	Used      int `json:"used"`
+	Remaining int `json:"remaining"`
 }
 
 type changeRowWire struct {
@@ -127,7 +133,8 @@ func Skill(args []string, stdout, stderr io.Writer) int {
 	switch op {
 	case "list":
 		var list struct {
-			Data []skillRowWire `json:"data"`
+			Data   []skillRowWire  `json:"data"`
+			Budget skillBudgetWire `json:"budget"`
 		}
 		if err := srv.call(ctx, http.MethodGet, "/api/skills", q, nil, &list); err != nil {
 			printErr(stderr, err)
@@ -143,6 +150,11 @@ func Skill(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(tw, "%s\t%s\n", row.Name, level)
 		}
 		_ = tw.Flush()
+		if list.Budget.Limit <= 0 {
+			fmt.Fprintln(stdout, "catalog budget: none set (skills.catalog_max_bytes), so the loop cannot learn a skill")
+		} else {
+			fmt.Fprintf(stdout, "catalog: %d of %d bytes used, %d left\n", list.Budget.Used, list.Budget.Limit, list.Budget.Remaining)
+		}
 		return 0
 	case "show":
 		var list struct {

@@ -48,7 +48,7 @@ For large requests, decompose first. Ticket the units that can be handed off or 
 {"ref": "#42", "status": "review"}
 ```
 
-Omitted fields stay unchanged. Empty strings and other zero values are explicit values, not placeholders: `"body": ""` clears the description. Send an empty value only when that change is intentional. Don't resend the body or any other unchanged field to move a ticket; a stale copy can overwrite another thread's edit.
+Omitted fields stay unchanged. An empty value is refused with `400` — it does not clear anything, and because the update is atomic the whole patch fails and no field changes. Erase the description or the labels only by naming them in `clear`: `{"ref": "#42", "clear": ["body"]}` empties the body and `clear: ["labels"]` removes every label; a field named in `clear` must not also carry a value. A patch that changes nothing is refused with `board_noop`. Don't resend the body or any other unchanged field to move a ticket; a stale copy can overwrite another thread's edit.
 
 If a call fails validation, read the error against the payload you sent. If it rejects `"kind": ""` and you didn't mean to change the kind, remove `kind` before retrying. Fix a value only if you meant to change that field. A rejected value does not make the other optional fields required.
 
@@ -60,4 +60,4 @@ Pass `assignee: "new"` on create or update to open a fresh project room for the 
 
 In a project thread starting with a recap, or whenever outstanding work is unclear, list `in_progress` tickets and separately list tickets assigned to `me` before asking the owner what remains. The filters combine, so use two queries to see either set. Read the relevant tickets and their latest comments, reconcile them with the session plan, the owner's latest message, and the current artifact state. Don't pick up another thread's work just because it is in progress. Ask only about gaps the records and owner instructions cannot resolve.
 
-Before calling a large task done, re-check the items you captured. Close or move only work actually verified, and tell the owner what remains open and where to find it.
+Before calling a large task done, re-check the items you captured. Close or move only work actually verified, and tell the owner what remains open and where to find it. Work that will not be done moves to `canceled` with a comment saying why, never to `done`.

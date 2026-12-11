@@ -50,6 +50,18 @@ func continueInputTail(t *testing.T, c *Conversation) {
 	c.Append(user)
 }
 
+// continueSystemTail appends the provenance record a turn leaves when it is
+// cut before the provider answers — the turn-origin note lives on a
+// system-role message after the prompt it informed.
+func continueSystemTail(t *testing.T, c *Conversation) {
+	t.Helper()
+	note, err := entity.NewMessage(enum.RoleSystem, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Append(note)
+}
+
 // Every refusal reports its stable reason; the two continuable tails are
 // the interrupted reply (nudge) and the unanswered input (plain resume).
 func TestContinueEligibility(t *testing.T) {
@@ -82,6 +94,16 @@ func TestContinueEligibility(t *testing.T) {
 			user.SetUserType(enum.LLMUserTypeRelay)
 			c.Append(user)
 		}, globalOn: true, ok: true},
+		{name: "provenance note over unanswered input resumes", setup: func(t *testing.T, c *Conversation) {
+			continueInterrupted(t, c, enum.InterruptCauseRestart, at)
+			continueInputTail(t, c)
+			continueSystemTail(t, c)
+		}, globalOn: true, ok: true},
+		{name: "provenance note over interrupted reply nudges", setup: func(t *testing.T, c *Conversation) {
+			continueInterrupted(t, c, enum.InterruptCauseRestart, at)
+			continueReplyTail(t, c)
+			continueSystemTail(t, c)
+		}, globalOn: true, ok: true, nudge: true},
 		{name: "harness tail does not", setup: func(t *testing.T, c *Conversation) {
 			continueInterrupted(t, c, enum.InterruptCauseRestart, at)
 			user, _ := entity.NewMessage(enum.RoleUser, "note")

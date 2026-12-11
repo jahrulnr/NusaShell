@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -28,14 +30,16 @@ type ApplyDeps struct {
 	Folders SkillFolders
 }
 
-// Apply writes one admitted change to the library at agent level: the skill
-// file, then the change and the skill's ownership row in one transaction. A
-// patch keeps the exact bytes it replaces, so the owner can revert it. A change
-// that no longer matches the world — its target gone or changed, its name
-// taken, the catalog full — is refused with a 409 naming the state it found,
-// and nothing is written. The write happens before the commit and cannot be
-// undone by it: when the commit fails the file stays, the failure is logged,
-// and the 500 says the change was not recorded.
+// Apply writes one admitted change to the library at agent level in three
+// phases: the pre-image and the applying marker are stored first, the skill
+// file and its manifest second, and the decision plus the skill's ownership
+// row last. A patch keeps the exact bytes it replaces, so the owner can
+// revert it. A change that no longer matches the world — its target gone or
+// changed, its name taken, the catalog full — is refused with a 409 naming
+// the state it found, and nothing is written. The commit cannot be undone by
+// the write: when it fails the file stays, the row remains applying, startup
+// recovery finishes or rolls it back, and the 500 says the change was not
+// recorded.
 func Apply(ctx context.Context, deps ApplyDeps, p *aggregate.SkillProposal, workspace string, now time.Time) error {
 	if p.Status() != enum.SkillProposalPending {
 		return apperror.New(409, "this change was already applied or retired", nil)
@@ -86,12 +90,12 @@ func Apply(ctx context.Context, deps ApplyDeps, p *aggregate.SkillProposal, work
 	// incoming skill's. A patch's target leaves with its old bytes, and so does
 	// the loop's own leftover: the write replaces that file, so its bytes are
 	// counted once, as the incoming skill's.
-	total := len(p.Name()) + len(p.Description())
+	total := aggregate.SkillCatalogBytes(p.Name(), p.Description())
 	for _, s := range catalog.Skills {
 		if s.Source == string(enum.SkillRootNusashell) && s.Name == rowName && (p.Op() == enum.SkillProposalPatch || st.own[p.ID()]) {
 			continue
 		}
-		total += len(s.Name) + len(s.Description)
+		total += aggregate.SkillCatalogBytes(s.Name, s.Description)
 	}
 	switch {
 	case deps.Budget <= 0:
@@ -102,25 +106,89 @@ func Apply(ctx context.Context, deps ApplyDeps, p *aggregate.SkillProposal, work
 	}
 
 	expectDigest := ""
+	var previousFiles map[string]string
 	if p.Op() == enum.SkillProposalPatch {
 		expectDigest = p.TargetDigest()
 		// The bytes a revert puts back are the ones the patch was read
-		// against, proven by their digest; anything else is a moved target.
+		// against, proven by their manifest digest; anything else is a moved
+		// target. The pre-image is the whole manifest — SKILL.md plus the
+		// supporting files — because the revert restores all of it.
 		_, previous, err := deps.Catalog.Read(ctx, workspace, targetName)
 		if err != nil {
 			return err
 		}
-		if deps.Writer.DigestFile(previous) != p.TargetDigest() {
+		previousFiles, err = deps.Writer.ReadFiles(ctx, enum.SkillRootNusashell, targetName)
+		if err != nil {
+			return err
+		}
+		if valueobject.SkillManifestDigest(previous, manifestFilesOf(previousFiles)) != p.TargetDigest() {
 			return apperror.New(409, "the target changed since the change was read", nil)
 		}
 		if err := p.SetPreviousFile(previous); err != nil {
 			return apperror.New(409, err.Error(), nil)
 		}
+		if err := p.SetPreviousFiles(previousFiles); err != nil {
+			return apperror.New(409, err.Error(), nil)
+		}
 	}
-	written, err := deps.Writer.WriteFile(ctx, enum.SkillRootNusashell, file, expectDigest)
+	// The manifest's own rules are checked before anything touches disk; the
+	// writer checks them again at the boundary. So is the evidence shape:
+	// every file the change introduces or rewrites carries a citation of a
+	// kind its class allows — proof already happened at admission.
+	if vs := aggregate.CheckSkillFiles(p.Files()); len(vs) > 0 {
+		msgs := make([]string, len(vs))
+		for i, v := range vs {
+			msgs[i] = v.Message
+		}
+		return apperror.New(400, "the skill manifest is invalid: "+strings.Join(msgs, "; "), nil)
+	}
+	if vs := aggregate.CheckSkillFileEvidence(p.Files(), previousFiles); len(vs) > 0 {
+		msgs := make([]string, len(vs))
+		for i, v := range vs {
+			msgs[i] = v.Message
+		}
+		return apperror.New(400, "the skill manifest is invalid: "+strings.Join(msgs, "; "), nil)
+	}
+	// The content scan is the unattended path's guardrail: a skill carrying a
+	// standing instruction, a credential read, or a download-and-run shape is
+	// refused outright — there is no reviewer to ask. It runs here, before the
+	// write, for every producer of a change.
+	if vs := aggregate.CheckSkillContentRisk(contentRiskFields(p)); len(vs) > 0 {
+		msgs := make([]string, len(vs))
+		for i, v := range vs {
+			msgs[i] = v.Message
+		}
+		return apperror.New(400, "the skill content is refused: "+strings.Join(msgs, "; "), nil)
+	}
+	// The sweep set comes from recorded manifests and recorded bytes only: of
+	// the pre-image's supporting files, the ones some accepted change of this
+	// skill recorded — and whose disk bytes still equal what it recorded —
+	// that the new manifest does not name. A file the owner keeps in a class
+	// directory is in no change's manifest, and a file whose content moved is
+	// no longer the recorded bytes, so neither is ever removed.
+	var remove map[string]string
+	if p.Op() == enum.SkillProposalPatch {
+		recorded, err := recordedSkillFiles(ctx, deps.Proposals, targetName)
+		if err != nil {
+			return err
+		}
+		remove = recordedSweep(recorded, previousFiles, manifestFilesMap(p.Files()))
+	}
+	// Phase 1 of the write-ahead protocol: the pre-image and the applying
+	// marker are durable before the first filesystem write, so a crash in the
+	// write leaves a row recovery can settle — never a pending row with no
+	// pre-image and debris no pass ever saw.
+	if err := deps.Decisions.BeginApply(ctx, p); err != nil {
+		return err
+	}
+	if err := p.BeginApply(); err != nil {
+		return apperror.New(500, "the apply marker could not be set on the proposal", err)
+	}
+	written, err := deps.Writer.WriteManifestFile(ctx, enum.SkillRootNusashell, file, manifestFilesMap(p.Files()), remove, expectDigest)
 	if err != nil {
 		// The writer's own refusal names what moved: the name taken on disk
-		// for a create, the file changed or gone since a patch was read.
+		// for a create, the manifest changed or gone since a patch was read.
+		// The row stays applying; startup recovery settles it.
 		return err
 	}
 
@@ -196,7 +264,15 @@ func Revert(ctx context.Context, deps ApplyDeps, in RevertInput) error {
 	if row == nil {
 		return apperror.New(409, "the skill has no ownership row to restore", nil)
 	}
-	written, err := deps.Writer.WriteFile(ctx, enum.SkillRootNusashell, p.PreviousFile(), p.AcceptedDigest())
+	// The pre-image is the whole manifest the patch replaced: SKILL.md bytes
+	// and the supporting files map, restored verbatim. The sweep set is the
+	// change's own recorded manifest minus the pre-image — the files the
+	// change introduced, each removed only while disk still holds the bytes
+	// the change wrote — so an owner file the pre-image carries, or one that
+	// landed on an introduced path since, is never removed, and a change
+	// whose recorded manifest is empty removes nothing.
+	remove := introducedSweep(p.Files(), p.PreviousFiles())
+	written, err := deps.Writer.WriteManifestFile(ctx, enum.SkillRootNusashell, p.PreviousFile(), p.PreviousFiles(), remove, p.AcceptedDigest())
 	if err != nil {
 		return err
 	}
@@ -243,15 +319,15 @@ func revertBlock(st learnedState, p *aggregate.SkillProposal) string {
 	return ""
 }
 
-// commitFailedText says what a failed commit left. A create's leftover is the
-// loop's own: the next pass archives it when it retires the change. A patch's
-// new bytes sit under the old row, which no longer describes them, so the
-// skill reads as the owner's until its level is set again on the Skills page.
+// commitFailedText says what a failed commit left. The row stays applying —
+// the write-ahead record is durable — so startup recovery finishes the
+// decision when the committed bytes are on disk, or rolls the write back when
+// they are not. A create's leftover is the loop's own until then.
 func commitFailedText(p *aggregate.SkillProposal) string {
 	if p.Op() == enum.SkillProposalPatch {
-		return "the loop wrote the skill file, but the change was not recorded; the skill reads as changed by hand until its level is set on the Skills page"
+		return "the loop wrote the skill file, but recording the change failed; the next start finishes or rolls it back, and the skill reads as changed by hand until its level is set on the Skills page"
 	}
-	return "the skill file is written but the change was not recorded"
+	return "the skill file is written but the change was not recorded; the next start finishes or rolls it back"
 }
 
 // ownFileRelease is what closing a proposal did to the file on disk.

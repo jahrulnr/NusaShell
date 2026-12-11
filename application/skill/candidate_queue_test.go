@@ -20,7 +20,7 @@ func patchProposal(t *testing.T, id, target, digest string) *aggregate.SkillProp
 	p, err := aggregate.NewSkillProposal(id, aggregate.SkillProposalInput{
 		Op: enum.SkillProposalPatch, Kind: enum.SkillKindMethod,
 		Name: target, Description: "Use when " + target,
-		Body:         "## Steps\n1. Read the log with `journalctl -u app`.\n2. Group the lines by area.\n\n## Verify\n`sort | uniq -c` shows it worked.",
+		Body:         "## Steps\n1. Read the log with `journalctl -u app`.\n2. Group the lines by area.\n\n## Verify\n`sort | uniq -c` shows it worked.\n\n## Verified\n- verified against the turn's evidence.",
 		Reason:       "the owner states this rule explicitly",
 		Evidence:     "write release notes like the last one",
 		EvidenceKind: enum.SkillEvidenceQuote,
@@ -137,18 +137,6 @@ func logged(deps *CandidateDeps) *bytes.Buffer {
 	return &buf
 }
 
-// answeringEdit wraps the model call so the owner's edit lands while the model
-// answers. The edit works on a new slice: the pass's snapshot keeps the bytes it
-// read, as the real catalog does.
-func answeringEdit(w *decideWorld, generate Generator, edit func([]repository.Skill)) Generator {
-	return func(ctx context.Context, convID, system, user string) (string, error) {
-		edited := append([]repository.Skill(nil), w.catalog...)
-		edit(edited)
-		w.catalog = edited
-		return generate(ctx, convID, system, user)
-	}
-}
-
 // accept refuses a create over a row that is still there, file or not. The pass
 // refuses such a draft itself, and the log names the rule.
 func TestACreateOverAnOrphanRowIsRejectedByTheValidator(t *testing.T) {
@@ -180,7 +168,13 @@ func TestATargetMovedWhileTheModelAnswersIsNotStored(t *testing.T) {
 	w, gen := candidatePatchWorld(t, "rd1", "rd1")
 	deps := candidateDeps(w, gen)
 	buf := logged(&deps)
-	deps.Generate = answeringEdit(w, gen.generate, func(skills []repository.Skill) { skills[0].Digest = "rd2" })
+	generate := deps.Generate
+	deps.Generate = func(ctx context.Context, convID, system, user string) (string, error) {
+		// The owner's edit is the file's bytes: the catalog reads the digest
+		// from them, so rewriting the file moves the target.
+		w.files["nusashell/pre-commit-tests"] = "pre-commit-tests\nUse when committing code, to verify the tests first\n## Steps\n2. The owner rewrote it."
+		return generate(ctx, convID, system, user)
+	}
 	outcome := Candidate(context.Background(), deps, candidateInput(candidateRoom(t, candidateOwnerLine)))
 	if outcome != CandidateTargetChanged || gen.calls != 1 {
 		t.Fatalf("outcome %s after %d model calls, want target-changed after one", outcome, gen.calls)

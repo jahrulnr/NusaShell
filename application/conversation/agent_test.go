@@ -178,6 +178,12 @@ func (a *scriptedAgent) Models(context.Context, *aggregate.Agent) ([]dservice.Ag
 	return nil, nil
 }
 
+// Probe is the port's unauthenticated proof for the wizard; no conversation
+// test asks for one, so it answers the zero verdict.
+func (a *scriptedAgent) Probe(context.Context, *aggregate.Agent) (dservice.AgentProbe, error) {
+	return dservice.AgentProbe{}, nil
+}
+
 func (a *scriptedAgent) Release(_ context.Context, convID string) {
 	a.mu.Lock()
 	a.released = append(a.released, convID)

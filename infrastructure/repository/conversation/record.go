@@ -28,6 +28,10 @@ type metaRecord struct {
 	FusionID       string                       `json:"fusionId,omitempty"`
 	SidekickOf     string                       `json:"sidekickOf,omitempty"`
 	WatchOf        string                       `json:"watchOf,omitempty"`
+	WorkerOf       string                       `json:"workerOf,omitempty"`
+	WorkerGroup    string                       `json:"workerGroup,omitempty"`
+	WorkerEnvelope string                       `json:"workerEnvelope,omitempty"`
+	WorkerNotify   bool                         `json:"workerNotify,omitempty"`
 	Workspace      string                       `json:"workspace,omitempty"`
 	Environment    string                       `json:"environment"`
 	AgentID        string                       `json:"agentId,omitempty"`
@@ -116,29 +120,33 @@ type routingRecord struct {
 // source's.
 func metaFor(conv *aggregate.Conversation) metaRecord {
 	m := metaRecord{
-		ID:           conv.ID(),
-		Title:        conv.Title(),
-		ProviderID:   conv.ProviderID(),
-		ModelID:      conv.ModelID(),
-		Effort:       conv.Effort().String(),
-		Upstream:     conv.Upstream(),
-		PersonaID:    personaRecord(conv.PersonaID()),
-		FusionID:     conv.FusionID(),
-		SidekickOf:   conv.SidekickOf(),
-		WatchOf:      conv.WatchOf(),
-		Workspace:    conv.Workspace(),
-		Environment:  conv.Environment().String(),
-		AgentID:      conv.AgentID(),
-		Studio:       conv.Studio().String(),
-		ProjectID:    conv.ProjectID(),
-		Pinned:       conv.Pinned(),
-		Resident:     conv.Resident(),
-		MemoryOff:    conv.MemoryOff(),
-		Label:        conv.Label(),
-		AgentSession: conv.AgentSession(),
-		AgentOptions: conv.AgentOptions(),
-		AgentTitle:   conv.AgentTitle(),
-		Usage:        encodeUsage(conv.Usage()),
+		ID:             conv.ID(),
+		Title:          conv.Title(),
+		ProviderID:     conv.ProviderID(),
+		ModelID:        conv.ModelID(),
+		Effort:         conv.Effort().String(),
+		Upstream:       conv.Upstream(),
+		PersonaID:      personaRecord(conv.PersonaID()),
+		FusionID:       conv.FusionID(),
+		SidekickOf:     conv.SidekickOf(),
+		WatchOf:        conv.WatchOf(),
+		WorkerOf:       conv.WorkerOf(),
+		WorkerGroup:    conv.WorkerGroup(),
+		WorkerEnvelope: conv.WorkerEnvelope().String(),
+		WorkerNotify:   conv.WorkerNotify(),
+		Workspace:      conv.Workspace(),
+		Environment:    conv.Environment().String(),
+		AgentID:        conv.AgentID(),
+		Studio:         conv.Studio().String(),
+		ProjectID:      conv.ProjectID(),
+		Pinned:         conv.Pinned(),
+		Resident:       conv.Resident(),
+		MemoryOff:      conv.MemoryOff(),
+		Label:          conv.Label(),
+		AgentSession:   conv.AgentSession(),
+		AgentOptions:   conv.AgentOptions(),
+		AgentTitle:     conv.AgentTitle(),
+		Usage:          encodeUsage(conv.Usage()),
 		// The symbol-map verdict is room state, not history: one root (or
 		// "" for none), dropped by the aggregate's own transitions.
 		SymbolMapRefusedAt: conv.SymbolMapRefusedAt(),
@@ -216,8 +224,11 @@ type lineRecord struct {
 	Receipt       string             `json:"receipt,omitempty"`
 	Output        string             `json:"output,omitempty"`
 	OutputLatency string             `json:"outputLatency,omitempty"`
-	Failed        bool               `json:"failed,omitempty"`
-	Attachments   []attachmentRecord `json:"attachments,omitempty"`
+	// SpillRef rides the patch so a result the turn boundary spilled keeps
+	// naming its complete copy after a reload.
+	SpillRef    string             `json:"spillRef,omitempty"`
+	Failed      bool               `json:"failed,omitempty"`
+	Attachments []attachmentRecord `json:"attachments,omitempty"`
 }
 
 type messageRecord struct {
@@ -352,13 +363,16 @@ type toolCallRecord struct {
 	Title string `json:"title,omitempty"`
 	// Kind is the ACP kind that call reported (read, edit, execute, …) — the
 	// same kind of additive, display-only field.
-	Kind              string             `json:"kind,omitempty"`
-	Input             string             `json:"input"`
-	Output            string             `json:"output,omitempty"`
-	OutputSet         bool               `json:"outputSet,omitempty"`
-	Failed            bool               `json:"failed,omitempty"`
-	OutputLatency     string             `json:"outputLatency,omitempty"`
-	OutputBudget      int                `json:"outputBudget,omitempty"`
+	Kind          string `json:"kind,omitempty"`
+	Input         string `json:"input"`
+	Output        string `json:"output,omitempty"`
+	OutputSet     bool   `json:"outputSet,omitempty"`
+	Failed        bool   `json:"failed,omitempty"`
+	OutputLatency string `json:"outputLatency,omitempty"`
+	OutputBudget  int    `json:"outputBudget,omitempty"`
+	// SpillRef is the marker suffix naming where an oversized result's
+	// complete output was written — absent on calls that never spilled.
+	SpillRef          string             `json:"spillRef,omitempty"`
 	OutputAttachments []attachmentRecord `json:"outputAttachments,omitempty"`
 	Type              string             `json:"type,omitempty"`
 	CallAt            time.Time          `json:"callAt"`
@@ -424,6 +438,7 @@ func encodeMessage(m entity.Message) messageRecord {
 			Failed:          tc.Failed(),
 			OutputLatency:   tc.OutputLatency(),
 			OutputBudget:    tc.OutputBudget(),
+			SpillRef:        tc.SpillRef(),
 			Type:            tc.Type().String(),
 			CallAt:          tc.CallAt(),
 			OptionalContent: tc.OptionalContent(),
@@ -670,6 +685,9 @@ func decodeToolCall(r toolCallRecord) (entity.ToolCall, error) {
 	tc.SetFailed(r.Failed)
 	if r.OutputBudget > 0 {
 		tc.SetOutputBudget(r.OutputBudget)
+	}
+	if r.SpillRef != "" {
+		tc.SetSpillRef(r.SpillRef)
 	}
 	if r.OutputSet {
 		tc.SetStoredOutput(r.Output, r.OutputLatency)

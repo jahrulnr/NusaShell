@@ -251,6 +251,8 @@ func (app *ConversationApp) acceptOwnerInputAs(ctx context.Context, convID strin
 		Annotations: j.Opts.Annotations,
 		Recording:   j.Opts.Recording,
 		Relay:       j.Opts.Relay,
+		Event:       j.Opts.Event,
+		Handoff:     j.Opts.Handoff,
 		Chat:        j.Opts.Chat,
 		InputID:     inputID,
 	}

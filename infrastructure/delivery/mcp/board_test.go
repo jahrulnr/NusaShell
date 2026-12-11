@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -133,5 +134,87 @@ func TestBoardNewAgentAssigneePassthrough(t *testing.T) {
 	}
 	if len(spawner.calls) != 2 {
 		t.Fatalf("update did not spawn: %+v", spawner.calls)
+	}
+}
+
+// The list filter accepts canceled and reports it; an unknown status names
+// the whole accepted set.
+func TestBoardListCanceledStatusAndInvalidStatus(t *testing.T) {
+	cat, _ := boardCatalogFixture(t)
+	if _, err := callBoard(t, cat, "c_a", "create", `{"title":"Dropped","status":"canceled"}`); err != nil {
+		t.Fatal(err)
+	}
+	out, err := callBoard(t, cat, "c_a", "list", `{"status":["canceled"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "1 of 1 tickets") || !strings.Contains(out, "#1 [task · canceled · medium] Dropped") {
+		t.Fatalf("list canceled: %s", out)
+	}
+	if _, err := callBoard(t, cat, "c_a", "list", `{"status":["bogus"]}`); err == nil || !strings.Contains(err.Error(), "backlog, todo, in_progress, review, done, canceled") {
+		t.Fatalf("invalid status err = %v", err)
+	}
+}
+
+// The update tool's schema offers clear with the body/labels enum, clear
+// reaches the app, and the incident payload — every field present, most of
+// them empty — is refused without moving the ticket.
+func TestBoardUpdateClearSchemaAndIncidentPayload(t *testing.T) {
+	cat, _ := boardCatalogFixture(t)
+
+	var updateSchema json.RawMessage
+	for _, tool := range cat.Tools {
+		if tool.Name == "update" {
+			updateSchema = tool.InputSchema
+		}
+	}
+	if updateSchema == nil {
+		t.Fatal("no update tool")
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Items struct {
+				Enum []string `json:"enum"`
+			} `json:"items"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(updateSchema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	clearProp, ok := schema.Properties["clear"]
+	if !ok || !slices.Equal(clearProp.Items.Enum, []string{"body", "labels"}) {
+		t.Fatalf("clear schema = %+v", clearProp)
+	}
+
+	if _, err := callBoard(t, cat, "c_a", "create", `{"title":"Clear via MCP","body":"the description","labels":["backend","auth"]}`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := callBoard(t, cat, "c_a", "update", `{"ref":"#1","assignee":"me","blocked":false,"blockedReason":"","body":"","kind":"","labels":[],"priority":"","status":"in_progress","title":""}`)
+	if err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Fatalf("incident payload err = %v", err)
+	}
+	out, err := callBoard(t, cat, "c_a", "get", `{"ref":"#1"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"body": "the description"`, `"labels": [`, `"backend"`, `"auth"`, `"status": "backlog"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("ticket changed by refused update, missing %q in:\n%s", want, out)
+		}
+	}
+
+	out, err = callBoard(t, cat, "c_a", "update", `{"ref":"#1","clear":["body"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"body": ""`) || !strings.Contains(out, `"backend"`) {
+		t.Fatalf("clear body: %s", out)
+	}
+	out, err = callBoard(t, cat, "c_a", "update", `{"ref":"#1","clear":["labels"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"labels": null`) {
+		t.Fatalf("clear labels: %s", out)
 	}
 }

@@ -125,11 +125,11 @@ func newTool(def searchwire.ToolDef, outputs drepo.ToolOutput) (*Tool, error) {
 	if !strings.HasPrefix(name, "web_") {
 		name = "web_" + name
 	}
-	schema, err := valueobject.NewToolSchema(name, def.Description, def.InputSchema, true, enum.ToolPermissionAgent)
+	schema, err := valueobject.NewToolSchema(name, def.Description, def.InputSchema, true, enum.ToolPermissionAgent, valueobject.ReadOnly())
 	if err != nil {
 		return nil, err
 	}
-	off, err := valueobject.NewToolSchema(name, def.Description, def.InputSchema, false, enum.ToolPermissionAgent)
+	off, err := valueobject.NewToolSchema(name, def.Description, def.InputSchema, false, enum.ToolPermissionAgent, valueobject.ReadOnly())
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +371,7 @@ func (t *Tool) result(ctx context.Context, call entity.ToolCall, out json.RawMes
 	}
 	if len(buf) > call.OutputBudget() {
 		if ref := t.spillBytes(ctx, call, buf); ref != "" {
-			return service.ToolResult{Text: call.OutputWithMiddleTruncateWindow(string(buf), string(buf), len(buf), entity.SpillRef(ref, 0))}, nil
+			return service.ToolResult{Text: call.OutputWithMiddleTruncateWindow(string(buf), string(buf), len(buf), entity.SpillRef(ref, 0)), Spilled: true}, nil
 		}
 	}
 	return service.ToolResult{Text: string(buf)}, nil

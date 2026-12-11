@@ -36,6 +36,15 @@ type ConversationInfo struct {
 	// WatchOf is the resident room this room is the heartbeat watch room
 	// of; empty = not a watch room.
 	WatchOf string
+	// WorkerOf is the parent room this ephemeral worker reports its
+	// settlement to; empty = not a worker. WorkerGroup is the spawner's
+	// label for the worker set, WorkerEnvelope the capability boundary its
+	// turns run under, and WorkerNotify whether the settlement also
+	// reaches the parent's origin chat.
+	WorkerOf       string
+	WorkerGroup    string
+	WorkerEnvelope enum.WorkerEnvelope
+	WorkerNotify   bool
 	// SidekickID is the sidekick room of a lead, once its first handoff
 	// opened one. The application decorates it; storage never holds it.
 	SidekickID  string
@@ -400,6 +409,11 @@ type Conversation interface {
 	// not scan every room, and a stale index entry is dropped when its room
 	// no longer exists or no longer works for this lead.
 	Sidekick(ctx context.Context, leadID string) (ConversationInfo, bool, error)
+
+	// Workers returns the ephemeral worker rooms parentID spawned, in
+	// spawn order. The lookup is indexed like Sidekick's; a stale entry —
+	// a room that is gone or no longer names this parent — drops out.
+	Workers(ctx context.Context, parentID string) ([]ConversationInfo, error)
 
 	// List returns infos for all stored conversations, newest activity
 	// first — backs the conversation list UI.

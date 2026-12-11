@@ -96,11 +96,11 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cfg.Storage.Dir, "skills")); !os.IsNotExist(err) {
 		t.Fatalf("off created the learned skill root: %v", err)
 	}
-	if eng.skillBudget != cfg.Skills.CatalogMaxBytes {
+	if eng.skillBudget != cfg.Skills.CatalogBudget() {
 		t.Fatalf("off lost the accept budget: %d", eng.skillBudget)
 	}
 	off := eng.skillSurface("off", "/srv/root")
-	if off.Hook != nil || off.Edits != nil || off.Page.Catalog == nil || off.Page.Ownership == nil || off.Page.Proposals == nil || off.Page.Decisions == nil || off.Page.Deletions == nil || off.Page.Writer == nil || off.Page.Budget != cfg.Skills.CatalogMaxBytes {
+	if off.Hook != nil || off.Edits != nil || off.Page.Catalog == nil || off.Page.Ownership == nil || off.Page.Proposals == nil || off.Page.Decisions == nil || off.Page.Deletions == nil || off.Page.Writer == nil || off.Page.Budget != cfg.Skills.CatalogBudget() {
 		t.Fatalf("off surface = %+v, want the admin page without the loop", off)
 	}
 	observed := eng.skillSurface("observe", "/srv/root")
@@ -113,6 +113,35 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cfg.Storage.Dir, "runtimes", "bin", launcher)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func intPtr(n int) *int { return &n }
+
+// An explicit catalog_max_bytes of 0 is the owner's "no budget": the
+// normalizer must not rewrite it to the absent-leaf default, and the zero
+// must reach both the engine and the admin surface unchanged.
+func TestExplicitZeroBudgetReachesTheSurface(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, err := config.Validate([]byte(`{"skills":{"catalog_max_bytes":0}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Skills.CatalogBudget() != 0 {
+		t.Fatalf("explicit zero normalized to %d, want 0 (no budget)", cfg.Skills.CatalogBudget())
+	}
+	cfg.Storage.Dir = t.TempDir()
+	eng, err := compose(cfg, nil, "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { eng.conversations.Shutdown(t.Context()); eng.logger.Close() })
+	if eng.skillBudget != 0 {
+		t.Fatalf("engine budget = %d, want the explicit 0", eng.skillBudget)
+	}
+	surface := eng.skillSurface("off", "/srv/root")
+	if surface.Page.Budget != 0 {
+		t.Fatalf("admin page budget = %d, want the explicit 0, not the default", surface.Page.Budget)
 	}
 }
 

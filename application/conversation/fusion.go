@@ -15,6 +15,12 @@ func (app *ConversationApp) Sidekick(ctx context.Context, leadID string) (drepo.
 	return app.depsSnapshot().Convs.Sidekick(ctx, leadID)
 }
 
+// Workers answers the ephemeral worker rooms parentID spawned, in spawn
+// order — the indexed lookup, never a scan of every room.
+func (app *ConversationApp) Workers(ctx context.Context, parentID string) ([]drepo.ConversationInfo, error) {
+	return app.depsSnapshot().Convs.Workers(ctx, parentID)
+}
+
 // ResetSidekick ends the lead's persistent sidekick. A missing one is already
 // reset; a deletion racing this call is the same end state.
 func (app *ConversationApp) ResetSidekick(ctx context.Context, leadID string) error {

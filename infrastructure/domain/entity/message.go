@@ -626,6 +626,19 @@ func (m *Message) SetToolOutputAttachments(id string, atts []valueobject.Attachm
 	return errors.New("tool call not found: " + id)
 }
 
+// SetToolSpillRef records where a spilled tool result's complete output
+// lives, matching it by the provider-issued call id. The turn boundary sets
+// it when it writes the copy; repository hydration restores it.
+func (m *Message) SetToolSpillRef(id, ref string) error {
+	for i := range m.toolCalls {
+		if m.toolCalls[i].ID() == id {
+			m.toolCalls[i].SetSpillRef(ref)
+			return nil
+		}
+	}
+	return errors.New("tool call not found: " + id)
+}
+
 // SetStoredToolOutput restores a persisted raw tool output and latency.
 // Repository hydration and patch application only.
 func (m *Message) SetStoredToolOutput(id, output, latency string) error {

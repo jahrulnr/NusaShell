@@ -76,6 +76,24 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// behaviour.
 	ctx = dservice.WithModelModalities(ctx, model.InputModalities())
 	ctx = dservice.WithConversationID(ctx, convID)
+	// The turn's scratch pad and the room's tool allowlist bind here, once,
+	// before the offered list is cut: every choke point — the wire list,
+	// pending-call admission, hydration, the executor recheck — reads the
+	// same ctx, and the tools a call runs under carry it too. A room with
+	// no allowlist runs unrestricted, bar the tools that exist only inside
+	// one.
+	ctx = dservice.WithTurnState(ctx)
+	if d.ToolAllowlist != nil {
+		if names, ok := d.ToolAllowlist(conv); ok {
+			ctx = dservice.WithToolAllowlist(ctx, names)
+		}
+	}
+	// A worker room's envelope binds the same way: every choke point —
+	// the wire list, pending-call admission, hydration, the executor
+	// recheck — reads the flag and keeps only read-only schemas.
+	if conv.WorkerEnvelope() == enum.WorkerEnvelopeRead {
+		ctx = dservice.WithReadEnvelope(ctx)
+	}
 	// Provider-capable tools resolve their backend per turn from the bound
 	// provider — the provider id is the provider identity users name. A nil
 	// provider (hand-built deps) binds nothing and tools run provider-free.
@@ -83,6 +101,18 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		ctx = dservice.WithWebProvider(ctx, dservice.WebProviderOf(prov, model.ID()))
 	}
 	ccfg.Normalize()
+	// A room-bound limit set — the review room's step and compaction
+	// budgets — overrides the shared config for this turn only.
+	if d.TurnLimits != nil {
+		if limits, ok := d.TurnLimits(conv); ok {
+			if limits.MaxSteps > 0 {
+				ccfg.MaxTurnStep = limits.MaxSteps
+			}
+			if limits.CompactBudgetPct > 0 {
+				ccfg.CompactBudgetPct = limits.CompactBudgetPct
+			}
+		}
+	}
 	wireModel := model.ApplyUnknownContextDefaults()
 	// The call surface is live config: a stored conversation can predate
 	// the catalog, so apply the current set every turn — never trust what
@@ -815,6 +845,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 		err := func() error {
 			var out string
 			failed := false
+			spilled := false
 			var outAtts []valueobject.Attachment
 			permitted := false
 			for _, s := range conv.Tools() {
@@ -926,6 +957,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 					return tool.Execute(deadlineCtx, call, emit)
 				}()
 				deadlineStop()
+				spilled = res.Spilled
 				switch {
 				case err == nil:
 					out, outAtts = res.Text, res.Attachments
@@ -988,6 +1020,47 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			// stopped run does not read as a clean success until reload.
 			if emitted && !streamedOver && len(out) > streamed.Len() && strings.HasPrefix(out, streamed.String()) {
 				emit(out[streamed.Len():])
+			}
+			// Every result the model will see clipped owes a complete
+			// copy: a tool that spilled its own output says so in
+			// res.Spilled and is left alone; anything else over the
+			// call's budget gets its spill file written here, at the
+			// boundary, so the truncation marker can always name one.
+			// The turn's ctx values — not the tool's deadline ctx —
+			// drive the I/O, detached from cancellation like the patch
+			// write below: a ctx that died between the result and this
+			// copy must not leave the recorded result naming nothing.
+			// A spill failure logs and moves on: the result is still
+			// recorded, just without a ref.
+			if d.ToolOutputs != nil && !spilled && len(out) > max(0, call.OutputBudget()) {
+				spill, spillErr := d.ToolOutputs.Reserve(context.WithoutCancel(ctx), convID, call.ID())
+				if spillErr == nil {
+					var werr error
+					if w, err := spill.Open(); err != nil {
+						werr = err
+					} else {
+						if _, err := w.Write([]byte(out)); err != nil {
+							werr = err
+						}
+						if err := w.Close(); werr == nil {
+							werr = err
+						}
+					}
+					if werr == nil {
+						ref := entity.SpillRef(spill.Reference(), 0)
+						call.SetSpillRef(ref)
+						_ = last.SetToolSpillRef(call.ID(), ref)
+					} else {
+						spillErr = werr
+					}
+				}
+				if spillErr != nil {
+					log := d.Log
+					if log == nil {
+						log = slog.Default()
+					}
+					log.Warn("tool output spill failed", "conversation", convID, "tool", call.Name(), "error", spillErr)
+				}
 			}
 			if err := last.SetToolOutput(call.ID(), out); err != nil {
 				return apperror.New(500, "tool output lost", err)

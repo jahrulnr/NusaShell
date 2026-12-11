@@ -490,7 +490,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	eng.conversations.UseRecordings(recordings)
 	browsers.UseInstaller(browserMgr)
 	browsers.UseHistory(repobrowserhistory.New(eng.db))
-	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo)
+	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo,
+		appcontrol.WorkerCaps{MaxConcurrent: b.Config().Conversation.WorkersMaxConcurrent, MaxPerTurn: b.Config().Conversation.WorkersMaxPerTurn})
 	control.UseFusions(eng.fusionRepo, eng.conversations)
 	// The board needs the control app as its waker, so it is built here, and
 	// everything that calls it is registered only once it exists: a hook or
@@ -544,8 +545,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			}
 		}
 	}()
-	hub.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, err error, _ valueobject.TurnFact) {
+	hub.OnFinished(func(convID, _ string, origin valueobject.TurnOrigin, _ bool, err error, _ valueobject.TurnFact) {
 		control.TurnEnded(convID, err)
+		control.WorkerSettled(convID, err, origin.Kind == enum.TurnOriginContinue)
 	})
 	// A tool that quotes a time writes it in this machine's zone: the owner
 	// reads the report where the server runs, not in UTC.

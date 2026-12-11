@@ -24,6 +24,10 @@ type ListDeps struct {
 	// Writer renders a pending create's document, so a leftover of the loop's
 	// own write reads as open. Nil means no file is read that way.
 	Writer repository.SkillWriter
+	// Budget is the catalog's byte budget — the owner's skills.catalog_max_bytes,
+	// the value validation and apply enforce. The page reports what the rows it
+	// shows leave of it.
+	Budget int
 }
 
 // SkillRow is one line of the Skills page.
@@ -54,12 +58,25 @@ type SkillRow struct {
 	ChangedCause string
 }
 
+// SkillCatalogBudget is what the page says about the catalog's byte budget.
+// Limit is the owner's, Used what the rows on the page count toward it, and
+// Remaining what is left. A zero Limit means the owner set none: the validator
+// then refuses every draft, and the page says so instead of showing a
+// remainder against a budget that does not exist.
+type SkillCatalogBudget struct {
+	Limit     int
+	Used      int
+	Remaining int
+}
+
 // SkillPage is the whole page: every live catalog row joined with its level,
-// sorted by name, plus the catalog's own diagnostics and one for each
-// ownership row whose file no longer reads as a skill.
+// sorted by name, plus the catalog's own diagnostics, one for each ownership
+// row whose file no longer reads as a skill, and the catalog's byte budget as
+// the rows shown leave it.
 type SkillPage struct {
 	Rows        []SkillRow
 	Diagnostics []string
+	Catalog     SkillCatalogBudget
 }
 
 // List joins the page. A failed read fails the page: a half-joined list would
@@ -77,7 +94,14 @@ func List(ctx context.Context, deps ListDeps, workspace string) (SkillPage, erro
 	if err != nil {
 		return SkillPage{}, err
 	}
-	state, err := newLearnedState(catalog.Skills, rows, taken).withOwnDocs(deps.Writer, pending)
+	// An applying row's file is the loop's write too — the page names it the
+	// same way a pending leftover is named while recovery settles it.
+	applying, err := deps.Proposals.Applying(ctx, recordedChangesScan)
+	if err != nil {
+		return SkillPage{}, err
+	}
+	open := append(pending, applying...)
+	state, err := newLearnedState(catalog.Skills, rows, taken).withOwnDocs(deps.Writer, open)
 	if err != nil {
 		return SkillPage{}, err
 	}
@@ -97,7 +121,7 @@ func List(ctx context.Context, deps ListDeps, workspace string) (SkillPage, erro
 			Level:        string(standing.Level),
 			Tracked:      standing.Tracked,
 			Changed:      standing.Changed,
-			ChangedCause: skillChangedCause(standing, s.Name, pending, state.own),
+			ChangedCause: skillChangedCause(standing, s.Name, open, state.own),
 		})
 	}
 	// A row whose file no longer reads as a skill is listed nowhere else, and
@@ -118,6 +142,14 @@ func List(ctx context.Context, deps ListDeps, workspace string) (SkillPage, erro
 	// The catalog port does not promise an order; the page and its tests get
 	// one anyway.
 	sort.Slice(page.Rows, func(i, j int) bool { return page.Rows[i].Name < page.Rows[j].Name })
+	// Every row counts toward the budget — a plugin command included, because
+	// that is what the validator counts — so the remainder the page shows is
+	// the one the next draft is judged against.
+	used := 0
+	for _, r := range page.Rows {
+		used += aggregate.SkillCatalogBytes(r.Name, r.Description)
+	}
+	page.Catalog = SkillCatalogBudget{Limit: deps.Budget, Used: used, Remaining: max(0, deps.Budget-used)}
 	return page, nil
 }
 

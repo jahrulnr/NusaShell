@@ -307,7 +307,7 @@ func parseStatus(v string) (enum.TicketStatus, error) {
 	}
 	s, ok := enum.ParseTicketStatus(v)
 	if !ok {
-		return "", apperror.New(400, "status must be one of backlog, todo, in_progress, review, done", nil)
+		return "", apperror.New(400, "status must be one of backlog, todo, in_progress, review, done, canceled", nil)
 	}
 	return s, nil
 }
@@ -542,7 +542,9 @@ func (a *App) Create(ctx context.Context, projectID string, by valueobject.Board
 	if status != "" {
 		patch.Status = &status
 	}
-	if in.Labels != nil {
+	// An empty label list is not a patch value — creation starts with no
+	// labels either way, so only a non-empty list is forwarded.
+	if len(in.Labels) > 0 {
 		patch.Labels = &in.Labels
 	}
 	// "new" is a sentinel, never a stored assignee: the route is resolved
@@ -744,8 +746,14 @@ func newAgentFailed(t *aggregate.Ticket, err error) TicketView {
 	return view
 }
 
+// updateRule is the patch contract every refused update repeats, so the
+// error itself teaches it: omission leaves a field alone, an empty value is
+// refused, and only clear erases.
+const updateRule = "omit fields you are not changing: an empty value is refused, and a field is erased only by naming it in clear (body, labels)"
+
 // UpdateInput mirrors TicketPatch with delivery-level strings. Nil means no
-// change; Assignee "" also means no change, while "none" unassigns.
+// change; an empty string is refused rather than read as a clear — "none"
+// unassigns, and Clear names the fields to erase (body, labels).
 type UpdateInput struct {
 	Title         *string   `json:"title"`
 	Body          *string   `json:"body"`
@@ -756,14 +764,37 @@ type UpdateInput struct {
 	Assignee      *string   `json:"assignee"`
 	Blocked       *bool     `json:"blocked"`
 	BlockedReason *string   `json:"blockedReason"`
+	Clear         []string  `json:"clear"`
 }
 
 // Update edits a ticket's fields through the domain patch rule.
 func (a *App) Update(ctx context.Context, projectID string, by valueobject.BoardActor, ref string, in UpdateInput) (TicketView, error) {
 	patch := aggregate.TicketPatch{Title: in.Title, Body: in.Body, Labels: in.Labels, Blocked: in.Blocked, BlockedReason: in.BlockedReason}
+	for _, name := range in.Clear {
+		switch strings.TrimSpace(name) {
+		case "body":
+			patch.ClearBody = true
+		case "labels":
+			patch.ClearLabels = true
+		default:
+			return TicketView{}, apperror.New(400, "clear must name fields to erase: \"body\" or \"labels\" — "+updateRule, nil)
+		}
+	}
+	if in.Title != nil && strings.TrimSpace(*in.Title) == "" {
+		return TicketView{}, apperror.New(400, "title cannot be empty — "+updateRule, nil)
+	}
+	if in.Body != nil && *in.Body == "" {
+		return TicketView{}, apperror.New(400, "body cannot be empty — "+updateRule, nil)
+	}
+	if in.Labels != nil && len(*in.Labels) == 0 {
+		return TicketView{}, apperror.New(400, "labels cannot be empty — "+updateRule, nil)
+	}
+	if in.BlockedReason != nil && strings.TrimSpace(*in.BlockedReason) == "" {
+		return TicketView{}, apperror.New(400, "blockedReason cannot be empty — "+updateRule, nil)
+	}
 	if in.Kind != nil {
 		if *in.Kind == "" {
-			return TicketView{}, apperror.New(400, "kind must be one of feature, bug, task", nil)
+			return TicketView{}, apperror.New(400, "kind must be one of feature, bug, task — "+updateRule, nil)
 		}
 		kind, err := parseKind(*in.Kind)
 		if err != nil {
@@ -773,7 +804,7 @@ func (a *App) Update(ctx context.Context, projectID string, by valueobject.Board
 	}
 	if in.Status != nil {
 		if *in.Status == "" {
-			return TicketView{}, apperror.New(400, "status must be one of backlog, todo, in_progress, review, done", nil)
+			return TicketView{}, apperror.New(400, "status must be one of backlog, todo, in_progress, review, done, canceled — "+updateRule, nil)
 		}
 		status, err := parseStatus(*in.Status)
 		if err != nil {
@@ -783,13 +814,16 @@ func (a *App) Update(ctx context.Context, projectID string, by valueobject.Board
 	}
 	if in.Priority != nil {
 		if *in.Priority == "" {
-			return TicketView{}, apperror.New(400, "priority must be one of low, medium, high, urgent", nil)
+			return TicketView{}, apperror.New(400, "priority must be one of low, medium, high, urgent — "+updateRule, nil)
 		}
 		priority, err := parsePriority(*in.Priority)
 		if err != nil {
 			return TicketView{}, err
 		}
 		patch.Priority = &priority
+	}
+	if in.Assignee != nil && strings.TrimSpace(*in.Assignee) == "" {
+		return TicketView{}, apperror.New(400, "assignee cannot be empty: use \"none\" to unassign — "+updateRule, nil)
 	}
 	// "new" is a sentinel, never a stored assignee: resolved before the
 	// mutation, applied to the ticket's other fields as usual, then the
@@ -832,6 +866,12 @@ func (a *App) Update(ctx context.Context, projectID string, by valueobject.Board
 		acts, err = t.Apply(patch, by, a.now())
 		if err != nil {
 			return ruleError(err)
+		}
+		// A patch that changes nothing is refused before any write or watch:
+		// it is almost always a caller that meant to send a field and did
+		// not. assignee "new" is exempt — the spawn it triggers is the change.
+		if len(acts) == 0 && !newAgent {
+			return apperror.NewCoded(400, "board_noop", "the update changes nothing — "+updateRule, nil)
 		}
 		if len(acts) > 0 {
 			if err := a.repo.SaveTicket(ctx, t, acts); err != nil {
@@ -1240,9 +1280,9 @@ func (a *App) PurgeDeletedProjects(ctx context.Context, olderThan time.Duration)
 }
 
 // ForgetThread drops every watch of a deleted thread and clears its assignee
-// claim on tickets that are not done. Statuses, activity, and reporter
-// snapshots are never rewritten: an in-progress ticket stays in progress,
-// just unclaimed.
+// claim on tickets that are not terminal. done and canceled keep their
+// assignment as history. Statuses, activity, and reporter snapshots are
+// never rewritten: an in-progress ticket stays in progress, just unclaimed.
 func (a *App) ForgetThread(ctx context.Context, convID string) error {
 	type hit struct{ projectID, ticketID string }
 	var hits []hit
@@ -1260,7 +1300,7 @@ func (a *App) ForgetThread(ctx context.Context, convID string) error {
 		}
 		statuses := make([]enum.TicketStatus, 0, len(enum.TicketStatuses()))
 		for _, status := range enum.TicketStatuses() {
-			if status != enum.TicketStatusDone {
+			if status != enum.TicketStatusDone && status != enum.TicketStatusCanceled {
 				statuses = append(statuses, status)
 			}
 		}

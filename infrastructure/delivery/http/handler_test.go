@@ -834,6 +834,9 @@ func (noSkillProposals) Get(context.Context, string) (*aggregate.SkillProposal, 
 	return nil, apperror.New(404, "no such skill proposal", nil)
 }
 func (noSkillProposals) Pending(context.Context) ([]*aggregate.SkillProposal, error) { return nil, nil }
+func (noSkillProposals) Applying(context.Context, int) ([]*aggregate.SkillProposal, error) {
+	return nil, nil
+}
 func (noSkillProposals) Seen(context.Context, string, enum.SkillProposalOp, time.Time) (bool, error) {
 	return false, nil
 }
@@ -848,6 +851,10 @@ func (noSkillProposals) Changes(context.Context, int) ([]*aggregate.SkillProposa
 // accept writes through them, so without either the feature registers nothing.
 type noSkillDecisions struct{}
 
+func (noSkillDecisions) BeginApply(context.Context, *aggregate.SkillProposal) error { return nil }
+func (noSkillDecisions) ReleaseApply(context.Context, *aggregate.SkillProposal) error {
+	return nil
+}
 func (noSkillDecisions) Commit(context.Context, *aggregate.SkillProposal, *aggregate.SkillOwnership) error {
 	return nil
 }
@@ -868,6 +875,19 @@ func (noSkillWriter) Write(context.Context, enum.SkillRoot, drepo.SkillDocument,
 }
 func (noSkillWriter) Render(drepo.SkillDocument) (string, string, error) { return "", "", nil }
 func (noSkillWriter) Digest(drepo.SkillDocument) (string, error)         { return "", nil }
+func (noSkillWriter) DigestManifest(drepo.SkillDocument) (string, error) { return "", nil }
+func (noSkillWriter) WriteManifest(context.Context, enum.SkillRoot, drepo.SkillDocument, map[string]string, string) (drepo.SkillWritten, error) {
+	return drepo.SkillWritten{}, nil
+}
+func (noSkillWriter) WriteManifestFile(context.Context, enum.SkillRoot, string, map[string]string, map[string]string, string) (drepo.SkillWritten, error) {
+	return drepo.SkillWritten{}, nil
+}
+func (noSkillWriter) RemoveManifestFiles(context.Context, enum.SkillRoot, string, map[string]string) error {
+	return nil
+}
+func (noSkillWriter) ReadFiles(context.Context, enum.SkillRoot, string) (map[string]string, error) {
+	return nil, nil
+}
 func (noSkillWriter) ValidateFile(string) (drepo.SkillDocument, string, error) {
 	return drepo.SkillDocument{}, "", nil
 }

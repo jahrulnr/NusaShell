@@ -274,7 +274,7 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 			// PUT is a full edit guarded by updatedAt; carry every field
 			// the wire body knows so unset flags keep their value.
 			for _, k := range []string{"name", "prompt", "agentId", "providerId", "modelId", "schedule",
-				"runAt", "cron", "timezone", "events", "thread", "projectId", "notify", "expiresAt", "enabled", "updatedAt"} {
+				"runAt", "cron", "timezone", "events", "thread", "projectId", "notify", "next", "gate", "quiet", "expiresAt", "enabled", "updatedAt"} {
 				if v, ok := current[k]; ok {
 					doc[k] = v
 				}

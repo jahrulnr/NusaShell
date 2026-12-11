@@ -98,7 +98,7 @@ func Chat(app *appchannel.App, notifyOwner func(context.Context, string, string,
 		Name:    "chat",
 		Purpose: "Search the chat channels' kept messages",
 		Tools: []mcp.Tool{
-			{Name: "search", Description: oneLine(`Search the chat channels' archive — the WhatsApp and Telegram messages the
+			{Name: "search", ReadOnly: true, Description: oneLine(`Search the chat channels' archive — the WhatsApp and Telegram messages the
 				owner kept for search, not this thread's history and not a room's messages. To brief the owner, list first
 				to see which chats are active and how far the archive reaches, then read one chat's window with chat and
 				since (or days), page with cursor, repeating the same arguments, and only then summarize. query is one phrase
@@ -125,7 +125,7 @@ func Chat(app *appchannel.App, notifyOwner func(context.Context, string, string,
 					"text":   str("The phone-length message for the owner, at most 2000 characters"),
 					"urgent": flag("Mark the message urgent"),
 				}, "text")},
-			{Name: "list", Description: oneLine(`List the chats the chat channels' accounts have messages from, newest activity first, with
+			{Name: "list", ReadOnly: true, Description: oneLine(`List the chats the chat channels' accounts have messages from, newest activity first, with
 				each chat's channel, id, name, group flag, message count, last message time, and whether the last message is
 				the owner's (lastFromMe false on a recent chat means it is still unreplied), plus coverage: per channel how
 				many messages the archive holds and its oldest and newest time. Start here for "what chats do I have today"

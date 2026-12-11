@@ -82,6 +82,10 @@ type SkillProposals interface {
 	Add(ctx context.Context, p *aggregate.SkillProposal) error
 	Get(ctx context.Context, id string) (*aggregate.SkillProposal, error)
 	Pending(ctx context.Context) ([]*aggregate.SkillProposal, error)
+	// Applying lists the proposals whose write-ahead record is stored but
+	// whose decision never committed — the rows startup recovery settles.
+	// Newest first is not promised; the order is storage order.
+	Applying(ctx context.Context, limit int) ([]*aggregate.SkillProposal, error)
 	// Seen answers the candidate's cooldown: a pending proposal of this name holds
 	// it whatever its op, a proposal of this op the owner accepted since the cutoff
 	// holds it too, and so does one the owner dismissed while it was still open, so
@@ -98,14 +102,28 @@ type SkillProposals interface {
 	Changes(ctx context.Context, limit int) ([]*aggregate.SkillProposal, error)
 }
 
-// SkillDecisions is the one write that decides a proposal. Commit stores the
-// proposal's decision and the ownership row it leaves behind in one transaction,
-// or neither. row is nil for a dismissal and must be present for an accept.
-// A proposal decided meanwhile is a conflict, and so is a row whose precondition no
-// longer holds: the name taken on a create, or the digest or level moved on a
-// patch. The file write happens before the commit, and a failed commit is what
-// the caller compensates, so a refused commit must not leave either write behind.
+// SkillDecisions is the one write that decides a proposal. BeginApply stores
+// the write-ahead record — the applying status and the pre-image — before the
+// first filesystem write, so a crash mid-write leaves enough to recover.
+// ReleaseApply returns such a row to pending when recovery rolled its write
+// back. Commit stores the proposal's decision and the ownership row it leaves
+// behind in one transaction, or neither: an accept commits only a row still
+// marked applying — proof the pre-image was recorded before the write — and a
+// dismissal only a pending one. row is nil for a dismissal and must be present
+// for an accept. A proposal decided meanwhile is a conflict, and so is a row
+// whose precondition no longer holds: the name taken on a create, or the
+// digest or level moved on a patch. The file write happens before the commit,
+// and a failed commit is what the caller compensates, so a refused commit
+// must not leave either write behind.
 type SkillDecisions interface {
+	// BeginApply marks a pending proposal applying and stores its pre-image,
+	// compare-and-swapped on the pending status and the digest the caller
+	// read. A patch's pre-image must already be on the proposal.
+	BeginApply(ctx context.Context, p *aggregate.SkillProposal) error
+	// ReleaseApply returns an applying proposal to pending with its pre-image
+	// cleared, compare-and-swapped on the applying status. Recovery calls it
+	// after rolling the interrupted write back.
+	ReleaseApply(ctx context.Context, p *aggregate.SkillProposal) error
 	Commit(ctx context.Context, p *aggregate.SkillProposal, row *aggregate.SkillOwnership) error
 	// CommitRevert records the owner's revert of an applied change together
 	// with the ownership row it leaves: row is the restored skill's row for a
@@ -136,16 +154,20 @@ type SkillOwnership interface {
 // SkillDocument is the learned skill a writer renders: the domain values, never
 // the file bytes. The adapter owns the SKILL.md format — frontmatter, escaping,
 // layout — because the format written and the format read must live in one
-// place, and the application must not know that YAML exists.
+// place, and the application must not know that YAML exists. Files is the
+// manifest's supporting files beside SKILL.md, empty for a SKILL.md-only skill.
 type SkillDocument struct {
 	Name        string
 	Description string
 	Body        string
+	Files       []valueobject.SkillFile
 }
 
 // SkillWritten is what a write left on disk: the path it was written to, which
-// the proposal records, and the digest of the rendered bytes, which the
-// ownership row records — the digest a later read compares against.
+// the proposal records, and the manifest digest of what is now there — the
+// rendered SKILL.md plus its supporting files — which the ownership row
+// records and a later read compares against. For a skill with no supporting
+// files the manifest digest is the SKILL.md digest.
 type SkillWritten struct {
 	Path   string
 	Digest string
@@ -167,46 +189,91 @@ type SkillFileDelete interface {
 }
 
 // SkillWriter writes learned skills into the nusashell root, the only root they
-// live in. It renders the document itself and every digest covers the rendered
-// whole file, frontmatter included. An empty expectDigest is create-only: the
-// write is refused when the file already exists with other content. A non-empty
-// expectDigest replaces the file only while its digest on disk still equals it.
-// Either way, a file that already holds exactly the rendered bytes is a
-// successful no-op rather than a conflict: it is what a retry of an accept whose
-// commit failed finds, and the retry is how that row gets finished. A refused
-// write is a conflict; archiving a missing skill is not found, and archiving
-// one that no longer holds the digest the caller read is a conflict that
-// moves nothing.
+// live in. It renders the document itself and every digest covers the whole
+// manifest — the rendered SKILL.md plus the supporting files under
+// references/, templates/, and scripts/ — so a change to one supporting file
+// moves the identity a change and an ownership row record. expectDigest is the
+// manifest digest the caller read: empty is create-only, refused when the skill
+// already exists with other content; non-empty replaces only while the manifest
+// on disk still digests to it. Either way, a manifest already holding exactly
+// the written state is a successful no-op rather than a conflict: it is what a
+// retry of an accept whose commit failed finds, and the retry is how that row
+// gets finished. A refused write is a conflict; archiving a missing skill is
+// not found, and archiving one that no longer holds the digest the caller read
+// is a conflict that moves nothing.
 type SkillWriter interface {
 	Write(ctx context.Context, root enum.SkillRoot, doc SkillDocument, expectDigest string) (SkillWritten, error)
 	// Render is the exact SKILL.md Write would publish for doc, and the digest
 	// Write records for those bytes. It writes nothing. The error is why the
 	// file cannot be produced. An empty file is not a document.
 	Render(doc SkillDocument) (file, digest string, err error)
-	// Digest is the digest the document renders to: the value Write records for
-	// it, and the one a catalog read of the same file reports. It writes nothing,
-	// so the application can tell whether a file on disk is this document.
+	// Digest is the digest the document's SKILL.md renders to: the value a
+	// catalog read of the same file reports for a skill with no supporting
+	// files. It writes nothing, so the application can tell whether a file on
+	// disk is this document.
 	Digest(doc SkillDocument) (string, error)
+	// DigestManifest is the manifest digest Write records for doc: the
+	// rendered SKILL.md plus doc.Files, canonically ordered. It writes
+	// nothing. With no Files it equals Digest.
+	DigestManifest(doc SkillDocument) (string, error)
+	// WriteManifest publishes doc's whole manifest: the supporting files
+	// first, SKILL.md last, then the paths in remove — and only those whose
+	// bytes on disk still equal the content remove records — are deleted, so
+	// a file the owner keeps in a class directory, or one whose content moved
+	// since it was recorded, is never touched. remove is the recorded sweep
+	// set keyed by path with the bytes each path must still hold for the
+	// sweep to take it (see valueobject.ManifestRemovals for the set itself):
+	// paths the previous manifest recorded that this one does not. Paths are
+	// validated like manifest paths, missing ones are ignored, and a path the
+	// new manifest names is never removed. The compare-and-swap contract is
+	// Write's, on the manifest digest — which covers the manifest the write
+	// leaves on disk, owner files included.
+	WriteManifest(ctx context.Context, root enum.SkillRoot, doc SkillDocument, remove map[string]string, expectDigest string) (SkillWritten, error)
+	// WriteManifestFile publishes exact SKILL.md bytes plus the supporting
+	// files map under the same contract and the same remove set. The revert
+	// and recovery paths use it to restore a stored pre-image byte for byte;
+	// the supporting files' text is the caller's responsibility — path, size,
+	// and count limits still apply.
+	WriteManifestFile(ctx context.Context, root enum.SkillRoot, file string, files map[string]string, remove map[string]string, expectDigest string) (SkillWritten, error)
+	// RemoveManifestFiles deletes exactly the paths in remove — each removed
+	// only while its bytes on disk still equal the content the map records —
+	// inside the named skill's directory, then drops the directory when
+	// nothing remains. It never touches SKILL.md: the caller has already
+	// proven the commit point does not hold the change's bytes. It is the
+	// rollback half of an interrupted create, whose pre-image is "no skill".
+	RemoveManifestFiles(ctx context.Context, root enum.SkillRoot, name string, remove map[string]string) error
+	// ReadFiles reads the supporting files of the named skill — every regular
+	// file under references/, templates/, and scripts/ that is not a dotfile —
+	// keyed by slash-separated path relative to the skill directory. It
+	// applies the manifest's size limits and refuses symlinks and paths that
+	// would leave the skill directory. A skill with none reads as an empty
+	// map, not an error.
+	ReadFiles(ctx context.Context, root enum.SkillRoot, name string) (map[string]string, error)
 	// ValidateFile parses one exact SKILL.md and applies the domain's skill-file
 	// rules. It returns the document the file carries and the digest of those
 	// exact bytes; it writes nothing.
 	ValidateFile(file string) (SkillDocument, string, error)
 	// DigestFile is the digest of exact file bytes. It writes nothing.
 	DigestFile(file string) string
-	// WriteFile publishes exact validated bytes under the parsed skill's name with
-	// the same compare-and-swap contract as Write. The application never re-renders
+	// WriteFile publishes exact validated SKILL.md bytes under the parsed
+	// skill's name with the same compare-and-swap contract as Write, on the
+	// manifest digest: the supporting files already on disk stay untouched and
+	// count toward the identity. The application never re-renders
 	// owner-edited bytes.
 	WriteFile(ctx context.Context, root enum.SkillRoot, file string, expectDigest string) (SkillWritten, error)
-	// Archive moves the skill out of the root only while its file still holds
+	// Archive moves the skill's whole directory — SKILL.md and supporting
+	// files — out of the root only while its manifest still holds
 	// expectDigest.
 	Archive(ctx context.Context, root enum.SkillRoot, name, expectDigest string) error
-	// PrepareDelete hides the skill's SKILL.md behind a restorable handle only
-	// while the file still holds expectDigest. The digest is checked again after
-	// the hiding rename, and a live file reappearing during the prepare is a
-	// conflict. An editor can still publish a replacement after that check; no
-	// local rename protocol can close that final window without a lock every
-	// editor honors. Finish also removes the directory when empty;
-	// supporting files keep it, since they are the owner's bytes.
+	// PrepareDelete hides the skill's SKILL.md and its manifest-class
+	// directories behind a restorable handle only while the manifest still
+	// holds expectDigest. The digest is checked again after the hiding
+	// renames, and a live file reappearing during the prepare is a conflict.
+	// An editor can still publish a replacement after that check; no local
+	// rename protocol can close that final window without a lock every editor
+	// honors. Finish removes the quarantined bytes and then the directory when
+	// nothing else remains; files outside the manifest classes are the
+	// owner's bytes and keep it.
 	PrepareDelete(ctx context.Context, root enum.SkillRoot, name, expectDigest string) (SkillFileDelete, error)
 	// PendingDeletes lists interrupted prepared deletions still restorable or
 	// finishable. Recovery decides each one from whether its ownership row

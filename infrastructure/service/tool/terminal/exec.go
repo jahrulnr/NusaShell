@@ -259,7 +259,7 @@ func (tool *ExecTool) Execute(ctx context.Context, call entity.ToolCall, emit se
 		if err != nil {
 			ref = fmt.Sprintf("spill to %s failed: %v", spillPath, err)
 		}
-		return service.ToolResult{Text: call.OutputWithMiddleTruncateWindow(full, full, len(full), ref)}, nil
+		return service.ToolResult{Text: call.OutputWithMiddleTruncateWindow(full, full, len(full), ref), Spilled: true}, nil
 	}
 
 	// Spilled mid-run: the file holds the stream up to the spill cap, and
@@ -273,7 +273,7 @@ func (tool *ExecTool) Execute(ctx context.Context, call entity.ToolCall, emit se
 		// The cap dropped stream bytes — "full" would be a lie.
 		ref = entity.SpillRef(spillPath, maxExecSpillBytes>>20)
 	}
-	return service.ToolResult{Text: call.OutputWithMiddleTruncateWindow(head, tail, total+len(suffix), ref)}, nil
+	return service.ToolResult{Text: call.OutputWithMiddleTruncateWindow(head, tail, total+len(suffix), ref), Spilled: true}, nil
 }
 
 // outputSink is the single writer behind cmd.Stdout+Stderr: one pipe

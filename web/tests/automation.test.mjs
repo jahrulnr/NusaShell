@@ -71,3 +71,63 @@ test('an automation saves the ACP model picked from the composer picker', async 
     host.remove();
   }
 });
+
+test('a quiet chained automation shows its markers in the list and history', async () => {
+  mockApi({
+    // Route order matters: paths match by prefix, so the runs route must
+    // precede the list route that would swallow it.
+    'GET /api/automations/au_1/runs': { data: [
+      { id: 'run_2', scheduledAt: '2026-11-30T09:00:00Z', startedAt: '2026-11-30T09:00:06Z', endedAt: '2026-11-30T09:00:09Z', status: 'completed', quiet: true, causeRunId: 'run_1' },
+      { id: 'run_1', scheduledAt: '2026-11-30T09:00:00Z', startedAt: '2026-11-30T09:00:00Z', endedAt: '2026-11-30T09:00:05Z', status: 'completed', skipped: true, quiet: true, nextRunId: 'run_2' },
+    ] },
+    'GET /api/automations': { data: [{
+      id: 'au_1', name: 'Watch', prompt: 'Watch.', agentId: 'devin', schedule: 'cron', cron: '0 9 * * *',
+      timezone: 'UTC', thread: 'new', next: 'au_2', gate: { when: 'changed' }, quiet: true,
+      enabled: true, expired: false, createdAt: '2026-11-29T00:00:00Z', updatedAt: '2026-11-29T00:00:00Z',
+      lastRun: { id: 'run_1', scheduledAt: '2026-11-30T09:00:00Z', startedAt: '2026-11-30T09:00:00Z', endedAt: '2026-11-30T09:00:05Z', status: 'completed', skipped: true, quiet: true },
+    }], timezone: 'UTC' },
+    'GET /api/chats': { data: [] },
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} />`, host);
+  try {
+    await sleep(30);
+    const text = host.textContent;
+    assert.ok(text.includes('chains on success'), 'the row names the chain');
+    assert.ok(text.includes('(skipped)'), 'the last run shows the gate marker');
+    assert.ok(text.includes('(quiet)'), 'the last run shows the quiet marker');
+    const history = byText(host, 'button', 'History');
+    assert.ok(history, 'the row offers its history');
+    fire(history, 'click', { detail: 0 });
+    await sleep(30);
+    const markers = [...host.querySelectorAll('span')].map((el) => el.textContent).filter((t) => ['skipped', 'quiet', 'chained'].includes(t));
+    assert.deepEqual(markers.sort(), ['chained', 'chained', 'quiet', 'quiet', 'skipped']);
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('the editor sends quiet and the default gate with the save body', async () => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} arg="new" />`, host);
+  try {
+    await sleep(30);
+    const quiet = host.querySelector('button[role="switch"][aria-label="Quiet"]');
+    assert.ok(quiet, 'the editor has a Quiet switch');
+    fire(quiet, 'click', { detail: 0 });
+    await sleep(10);
+    fire(byText(host, 'button', 'Create'), 'click', { detail: 0 });
+    await sleep(30);
+    const write = calls.find((c) => c.method === 'POST' && c.url === '/api/automations');
+    assert.ok(write, 'the dialog saved');
+    assert.equal(write.body.quiet, true);
+    assert.equal(write.body.gate.when, 'always');
+    assert.equal(write.body.next, '');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});

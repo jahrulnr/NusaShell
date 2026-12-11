@@ -25,7 +25,8 @@ func TicketKinds() []TicketKind {
 }
 
 // TicketStatus is a ticket's workflow state. It is a filterable field,
-// not a board column with rules of its own.
+// not a board column with rules of its own. done and canceled are terminal
+// — no work is owed — and archiving stays a separate visibility state.
 type TicketStatus string
 
 const (
@@ -34,13 +35,14 @@ const (
 	TicketStatusInProgress TicketStatus = "in_progress"
 	TicketStatusReview     TicketStatus = "review"
 	TicketStatusDone       TicketStatus = "done"
+	TicketStatusCanceled   TicketStatus = "canceled"
 )
 
 func (s TicketStatus) String() string { return string(s) }
 
 func ParseTicketStatus(v string) (TicketStatus, bool) {
 	switch s := TicketStatus(v); s {
-	case TicketStatusBacklog, TicketStatusTodo, TicketStatusInProgress, TicketStatusReview, TicketStatusDone:
+	case TicketStatusBacklog, TicketStatusTodo, TicketStatusInProgress, TicketStatusReview, TicketStatusDone, TicketStatusCanceled:
 		return s, true
 	}
 	return "", false
@@ -48,7 +50,7 @@ func ParseTicketStatus(v string) (TicketStatus, bool) {
 
 // TicketStatuses lists statuses in workflow order.
 func TicketStatuses() []TicketStatus {
-	return []TicketStatus{TicketStatusBacklog, TicketStatusTodo, TicketStatusInProgress, TicketStatusReview, TicketStatusDone}
+	return []TicketStatus{TicketStatusBacklog, TicketStatusTodo, TicketStatusInProgress, TicketStatusReview, TicketStatusDone, TicketStatusCanceled}
 }
 
 // TicketPriority is how soon a ticket asks for attention.

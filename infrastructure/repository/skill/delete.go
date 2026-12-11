@@ -81,12 +81,17 @@ func (r *Deletions) DeleteLearned(ctx context.Context, ownership *aggregate.Skil
 	}
 
 	// Rows the owner already decided are history and are not overwritten. Rows
-	// still pending at this point in the transaction are exactly the rows the
-	// delete must retire, whether or not the caller's earlier read saw them.
+	// still pending or applying at this point in the transaction are exactly
+	// the rows the delete must retire, whether or not the caller's earlier
+	// read saw them: an applying row's write can never commit — its skill is
+	// gone — so it is dismissed with its pre-image cleared, never left for
+	// boot recovery to resurrect.
 	if _, err := tx.ExecContext(ctx, `UPDATE skill_proposals
-		SET status = ?, dismiss_reason = ?, decided_at = ?, decided_open = 0
-		WHERE name = ? AND status = ?`,
-		string(enum.SkillProposalDismissed), retirement.Reason(), ms(retirement.DecidedAt()), ownership.Name(), string(enum.SkillProposalPending)); err != nil {
+		SET status = ?, dismiss_reason = ?, decided_at = ?, decided_open = 0,
+			previous_file = '', previous_files = ''
+		WHERE name = ? AND status IN (?, ?)`,
+		string(enum.SkillProposalDismissed), retirement.Reason(), ms(retirement.DecidedAt()), ownership.Name(),
+		string(enum.SkillProposalPending), string(enum.SkillProposalApplying)); err != nil {
 		return err
 	}
 

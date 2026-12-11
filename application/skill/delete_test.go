@@ -9,6 +9,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -39,7 +40,17 @@ func (d decideDeletions) DeleteLearned(ctx context.Context, row *aggregate.Skill
 	d.w.writeOrder("delete-commit")
 	delete(d.w.rows, key)
 	for id, p := range d.w.proposals {
-		if p.Name() == row.Name() && p.Status() == enum.SkillProposalPending {
+		if p.Name() != row.Name() {
+			continue
+		}
+		// Mirrors the store: pending and applying rows alike retire, an
+		// applying one's pre-image cleared by the release first.
+		if p.Status() == enum.SkillProposalApplying {
+			if err := p.ReleaseApply(); err != nil {
+				return err
+			}
+		}
+		if p.Status() == enum.SkillProposalPending {
 			if err := p.Supersede(strings.TrimPrefix(retirement.Reason(), aggregate.SupersededReasonPrefix), retirement.DecidedAt()); err != nil {
 				return err
 			}
@@ -78,7 +89,7 @@ func TestDeleteLearnedRemovesTheFileRowAndPendingProposals(t *testing.T) {
 	w, deps := deleteSetup()
 	content := "release-notes\nUse when writing release notes\n## Steps"
 	w.files["nusashell/release-notes"] = content
-	digest := skillDigestString(content)
+	digest := decideManifestDigest(content, nil)
 	// The row still carries the digest the loop was authorized over; the owner
 	// edited the file afterwards, so it does not equal the page's file digest.
 	moveRow(t, w, "release-notes", enum.SkillLevelAgent, "loop-written-digest")
@@ -107,11 +118,67 @@ func TestDeleteLearnedRemovesTheFileRowAndPendingProposals(t *testing.T) {
 	}
 }
 
+// A proposal caught mid-apply when its skill is deleted retires with the
+// rest: its write can never commit — the skill is gone — so the row is
+// dismissed with its pre-image cleared rather than left for boot recovery
+// to resurrect.
+func TestDeleteLearnedAlsoRetiresAnApplyingProposal(t *testing.T) {
+	w, deps := deleteSetup()
+	content := "release-notes\nUse when writing release notes\n## Steps\n1. new way"
+	previous := "release-notes\nUse when writing release notes\n## Steps\n1. old way"
+	preimage := map[string]string{"references/old.md": "the pre-image"}
+	w.files["nusashell/release-notes"] = content
+	w.supportMap()["nusashell/release-notes"] = map[string]string{"references/old.md": "the pre-image"}
+	digest := decideManifestDigest(content, preimage)
+	moveRow(t, w, "release-notes", enum.SkillLevelAgent, digest)
+
+	p, err := aggregate.NewSkillProposal("sprop_applying", aggregate.SkillProposalInput{
+		Op: enum.SkillProposalPatch, Kind: enum.SkillKindMethod,
+		Name: "release-notes", Description: "Use when writing release notes",
+		Body:         "## Steps\n1. new way\n2. then check",
+		Evidence:     "write release notes like the last one",
+		EvidenceKind: enum.SkillEvidenceQuote,
+		TargetName:   "release-notes", TargetDigest: digest, TargetLevel: enum.SkillLevelAgent,
+		Files: evidencedFiles([]valueobject.SkillFile{{Path: "references/new.md", Content: "added"}}),
+	}, time.Unix(100, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetPreviousFile(previous); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetPreviousFiles(preimage); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.BeginApply(); err != nil {
+		t.Fatal(err)
+	}
+	w.proposals[p.ID()] = p
+
+	if err := DeleteLearned(context.Background(), deps, DeleteInput{Name: "release-notes", Digest: digest}); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	got := w.proposals[p.ID()]
+	if got.Status() != enum.SkillProposalDismissed {
+		t.Fatalf("the applying proposal = %s, want dismissed", got.Status())
+	}
+	if got.PreviousFile() != "" || got.PreviousFiles() != nil {
+		t.Error("the retired applying row kept its pre-image")
+	}
+	stored, err := decideProposals{w}.Get(context.Background(), p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status() != enum.SkillProposalDismissed {
+		t.Fatalf("the stored row = %s, want dismissed", stored.Status())
+	}
+}
+
 func TestDeleteLearnedPreconditionsRunBeforeAnyWrite(t *testing.T) {
 	w, deps := deleteSetup()
 	content := "release-notes\nUse when writing release notes\n## Steps"
 	w.files["nusashell/release-notes"] = content
-	digest := skillDigestString(content)
+	digest := decideManifestDigest(content, nil)
 	moveRow(t, w, "release-notes", enum.SkillLevelAgent, digest)
 	deleteProposal(t, w, "sprop_same", "release-notes")
 

@@ -169,21 +169,76 @@ function useSettings(name, refresh) {
 function WhatsAppCard({ status, refresh }) {
   const s = useSettings('whatsapp', refresh);
   const [qrTick, setQrTick] = useState(0);
+  // pairMode 'phone' opens the number form; the pairing code itself is
+  // never local state — status.pairing carries it, so a reload resyncs.
+  const [pairMode, setPairMode] = useState('');
+  const [phone, setPhone] = useState('');
+  const [pairBusy, setPairBusy] = useState(false);
   const doc = s.doc;
-  useEffect(() => { if (!status?.hasQr) return; const t = setInterval(() => setQrTick((n) => n + 1), 3000); return () => clearInterval(t); }, [status?.hasQr]);
+  const pairing = status?.pairing || null;
+  const phonePairing = pairing?.method === 'phone';
+  useEffect(() => { if (!status?.hasQr || phonePairing) return; const t = setInterval(() => setQrTick((n) => n + 1), 3000); return () => clearInterval(t); }, [status?.hasQr, phonePairing]);
   const paired = !!status?.account;
   const working = ['pairing', 'connecting', 'reconnecting'].includes(status?.state);
+  const submitPhone = async () => {
+    setPairBusy(true);
+    try {
+      await api.pairPhone('whatsapp', phone.trim());
+      setPairMode('');
+      setPhone('');
+      refresh();
+    } catch (e) {
+      // A refused number keeps the draft, like a refused send.
+      toast(errorText(e), 'error');
+    }
+    setPairBusy(false);
+  };
+  const cancelPhonePair = async () => {
+    setPairBusy(true);
+    try {
+      await api.cancelPhonePair('whatsapp');
+      setPairMode('');
+      refresh();
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+    setPairBusy(false);
+  };
   const actions = html`
-    ${!status?.connected && !working && doc?.enabled && html`<${Button} kind="primary" busy=${s.busy === 'connect'} onClick=${() => s.act('connect')}>${paired ? 'Connect' : 'Pair device'}</${Button}>`}
-    ${working && html`<${Button} kind="ghost" busy=${s.busy === 'disconnect'} onClick=${() => s.act('disconnect')}>Cancel</${Button}>`}
+    ${paired && !status?.connected && !working && doc?.enabled && html`<${Button} kind="primary" busy=${s.busy === 'connect'} onClick=${() => s.act('connect')}>Connect</${Button}>`}
+    ${working && html`<${Button} kind="ghost" busy=${pairBusy} onClick=${phonePairing ? cancelPhonePair : () => s.act('disconnect')}>Cancel</${Button}>`}
     ${status?.connected && html`<${Button} kind="ghost" busy=${s.busy === 'disconnect'} onClick=${() => s.act('disconnect')}>Disconnect</${Button}>`}
     ${paired && html`<${Button} kind="danger" busy=${s.busy === 'logout'} onClick=${async () => { if (await askConfirm({ title: 'Unlink WhatsApp?', body: 'This device stops answering until you pair it again with a QR code.', confirm: 'Unlink', danger: true })) s.act('logout'); }}>Unlink</${Button}>`}`;
   return html`<${Card} title="WhatsApp" icon="message" status=${status} actions=${actions}>
     ${s.error && html`<${ErrorBlock} title="Could not load WhatsApp settings" message=${s.error} onRetry=${s.load} />`}
     ${!doc && !s.error && html`<div class="flex items-center gap-2 text-muted"><${Spinner} /> Loading…</div>`}
-    ${status?.hasQr && html`<div class="flex flex-col items-center gap-2 py-2">
+    ${phonePairing && html`<div class="flex flex-col items-center gap-2 py-2">
+      ${pairing.code
+        ? html`<div class="font-mono text-2xl tracking-[0.2em] rounded-lg border border-line bg-raised px-4 py-2">${pairing.code}</div>`
+        : html`<div class="flex items-center gap-2 text-muted"><${Spinner} /> Contacting WhatsApp…</div>`}
+      <p class="text-xs text-muted text-center">WhatsApp → Linked devices → Link with phone number, then enter this code.</p>
+      <p class="text-xs text-faint text-center">The code lives only while this pairing connection does — about two and a half minutes. If it lapses, start again.</p>
+    </div>`}
+    ${status?.hasQr && !phonePairing && html`<div class="flex flex-col items-center gap-2 py-2">
       <img src=${api.channelQR('whatsapp') + '?t=' + qrTick} alt="WhatsApp pairing QR code" class="size-56 rounded-lg bg-white p-2" />
       <p class="text-xs text-muted text-center">WhatsApp → Settings → Linked devices → Link a device, then scan.</p>
+      ${!paired && doc?.enabled && status?.pairPhone && html`<${Button} kind="ghost" onClick=${() => setPairMode('phone')}>Link with phone number instead</${Button}>`}
+    </div>`}
+    ${!paired && !phonePairing && doc?.enabled && status?.pairPhone && pairMode === 'phone' && html`<div class="flex flex-col gap-2 text-[13px]">
+      <label class="flex flex-col gap-1">
+        <span>Phone number <span class="text-faint">· the number WhatsApp is registered to, with country code</span></span>
+        <input class=${inputCls} type="tel" inputmode="tel" autocomplete="off" placeholder="+62 812-3456-7890"
+          value=${phone} onInput=${(e) => setPhone(e.target.value)} />
+      </label>
+      <p class="text-xs text-muted">NusaShell shows an 8-character code; enter it in WhatsApp → Linked devices → Link with phone number.</p>
+      <div class="flex gap-2">
+        <${Button} kind="primary" busy=${pairBusy} disabled=${!phone.trim()} onClick=${submitPhone}>Get code</${Button}>
+        <${Button} kind="ghost" onClick=${() => setPairMode('')}>Back</${Button}>
+      </div>
+    </div>`}
+    ${!paired && !phonePairing && !working && doc?.enabled && pairMode === '' && html`<div class="flex items-center gap-2">
+      <${Button} kind="primary" busy=${s.busy === 'connect'} onClick=${() => s.act('connect')}>Pair with QR code</${Button}>
+      ${status?.pairPhone && html`<${Button} kind="ghost" onClick=${() => setPairMode('phone')}>Pair with phone number</${Button}>`}
     </div>`}
     ${doc && html`
       <div class="flex items-center justify-between text-[13px]">

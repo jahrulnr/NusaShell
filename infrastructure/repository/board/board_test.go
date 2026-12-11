@@ -192,6 +192,24 @@ func TestListFiltersSortsAndCounts(t *testing.T) {
 	}
 }
 
+// Counts groups live tickets by whatever status they carry, canceled
+// included.
+func TestCountsReportsCanceledStatus(t *testing.T) {
+	r, ctx := open(t), context.Background()
+	owner := valueobject.OwnerActor()
+	tk := ticket(t, "p_1", "dropped", "", owner)
+	create(t, r, tk)
+	canceled := enum.TicketStatusCanceled
+	applyAndSave(t, r, tk, aggregate.TicketPatch{Status: &canceled}, owner)
+	counts, err := r.Counts(ctx, "p_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.Live != 1 || counts.ByStatus[enum.TicketStatusCanceled] != 1 {
+		t.Fatalf("counts = %+v", counts)
+	}
+}
+
 func TestCommentsActivityAndDeleteTicket(t *testing.T) {
 	r, ctx := open(t), context.Background()
 	owner := valueobject.OwnerActor()

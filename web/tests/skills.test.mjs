@@ -10,11 +10,12 @@ import { dismissToast, state } from '../lib/store.js';
 import { ConfirmHost } from '../components/ui.js';
 import { Skills } from '../components/skills.js';
 import {
-  CHANGES_EMPTY, CHANGES_HEADING, CHANGE_AFTER, CHANGE_BEFORE, CHANGE_REVERTED,
+  CATALOG_FULL, CATALOG_NO_BUDGET, CHANGES_EMPTY, CHANGES_HEADING, CHANGE_AFTER, CHANGE_BEFORE, CHANGE_REVERTED,
   DELETE_GONE, DELETE_UNKNOWN, MODE_NO_MODEL, MODE_READ_FAILED, MODE_SAVED, MODE_SENTENCE, MOVE_UNKNOWN,
-  REVERT_UNKNOWN, SKILL_GONE, UNTRACKED_REASON,
-  changeTitle, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deletedNotice, modeSentence,
-  resetSkillsRoute, revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement,
+  REVERT_UNKNOWN, REVIEW_HEADING, REVIEW_NEVER, REVIEW_OPEN_THREAD, REVIEW_RUNNING, REVIEW_SINCE,
+  REVIEW_VIEW_CHANGE, SKILL_GONE, UNTRACKED_REASON,
+  catalogBudgetLine, changeTitle, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deletedNotice, modeSentence,
+  resetSkillsRoute, reviewLine, reviewResultText, revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement,
   skillDeletable, skillLabel, skillMovable, skillMoveFailure, skillsRouteState, utilityAssigned, workspaceChoices,
 } from '../lib/skills.js';
 
@@ -36,6 +37,8 @@ const skill = (over = {}) => ({
 const page = (items, extra = {}) => ({
   data: items,
   diagnostics: extra.diagnostics ?? [],
+  ...(extra.budget !== undefined ? { budget: extra.budget } : {}),
+  ...(extra.review !== undefined ? { review: extra.review } : {}),
 });
 
 const until = async (ok, message, ms = 1000) => {
@@ -319,6 +322,33 @@ test('a slow list must not replace the workspace the owner picked', async () => 
   await sleep(30);
   assert.equal(doc.body.textContent.includes('late-skill'), false);
   assert.match(doc.body.textContent, /ws-skill/);
+});
+
+test('the catalog budget line is the server\'s numbers, and absent without a budget', async () => {
+  assert.equal(catalogBudgetLine(null), '');
+  assert.equal(catalogBudgetLine({ limit: 'x', used: 1, remaining: 1 }), '');
+  assert.equal(catalogBudgetLine({ limit: 0, used: 0, remaining: 0 }), CATALOG_NO_BUDGET);
+  assert.equal(catalogBudgetLine({ limit: 10, used: 10, remaining: 0 }), CATALOG_FULL);
+  assert.equal(catalogBudgetLine({ limit: 10, used: 4, remaining: 6 }), 'Catalog: 4 of 10 bytes used, 6 left for the loop to learn with.');
+
+  const show = async (extra, want) => {
+    if (host) render(null, host);
+    skillsApi({ 'GET /api/skills': page([skill()], extra) });
+    mount();
+    await until(() => doc.body.textContent.includes('release-notes'), 'the list did not render');
+    if (want) {
+      await until(() => [...doc.querySelectorAll('p')].some((p) => p.textContent === want), `the budget line did not render: ${want}`);
+    } else {
+      await sleep(30);
+      assert.equal(doc.body.textContent.includes('Catalog:'), false);
+      assert.equal(doc.body.textContent.includes(CATALOG_NO_BUDGET), false);
+      assert.equal(doc.body.textContent.includes(CATALOG_FULL), false);
+    }
+  };
+  await show({ budget: { limit: 4096, used: 120, remaining: 3976 } }, 'Catalog: 120 of 4096 bytes used, 3976 left for the loop to learn with.');
+  await show({ budget: { limit: 4096, used: 4096, remaining: 0 } }, CATALOG_FULL);
+  await show({ budget: { limit: 0, used: 0, remaining: 0 } }, CATALOG_NO_BUDGET);
+  await show({}, null);
 });
 
 test('an empty catalog and a failed read stay different', async () => {
@@ -793,4 +823,98 @@ test('a refused revert keeps the sheet with the server\'s reason', async () => {
   doc.querySelector('[id="skill-revert"]').dispatchEvent(new Ev('submit', { bubbles: true }));
   await until(() => [...doc.querySelectorAll('[role="alert"]')].some((el) => el.textContent === 'the skill changed since this change was applied'), 'the server reason did not show');
   assert.equal([...doc.querySelectorAll('dialog')].some((d) => d.open), true, 'a refused revert closed the sheet');
+});
+
+// The review pass's last outcome, one row per scope, straight from the
+// contract's review array.
+const reviewPass = (over = {}) => ({
+  scope: 'conv:c_src1',
+  label: 'release work',
+  roomId: 'c_review1',
+  lastPassAt: '2026-12-10T10:00:00Z',
+  lastResult: 'none',
+  lastReason: '',
+  lastChangeId: '',
+  iterations: 0,
+  inFlight: false,
+  ...over,
+});
+const reviewOf = () => [...doc.querySelectorAll('section')].find((el) => el.getAttribute('aria-label') === REVIEW_HEADING);
+const reviewRowEl = (label) => [...(reviewOf()?.querySelectorAll('li') || [])].find((el) => el.textContent.includes(label));
+
+test('the review result words render as the page\'s sentences', () => {
+  assert.equal(reviewResultText('applied'), 'Applied a skill change');
+  assert.equal(reviewResultText('none'), 'No change — the work did not teach a skill');
+  assert.equal(reviewResultText('rejected'), 'Refused a change');
+  assert.equal(reviewResultText('unavailable'), 'The pass could not run');
+  // A state a newer server added renders as sent, not dropped.
+  assert.equal(reviewResultText('deferred'), 'deferred');
+  assert.equal(reviewResultText(''), '');
+  assert.equal(reviewLine({ lastResult: '' }), REVIEW_NEVER);
+  assert.equal(reviewLine({ lastResult: 'rejected', lastReason: 'evidence-cited: nothing cited' }), 'Refused a change — evidence-cited: nothing cited');
+  assert.equal(reviewLine({ lastResult: 'none', inFlight: true }), 'No change — the work did not teach a skill — A review pass is running now.');
+  assert.equal(reviewLine({}), REVIEW_NEVER);
+});
+
+test('the review section renders every pass state from the contract, with the budget line', async () => {
+  skillsApi({
+    'GET /api/skills': page([skill()], {
+      budget: { limit: 0, used: 0, remaining: 0 },
+      review: [
+        reviewPass({ scope: 'p1', label: 'NusaShell', lastResult: 'applied', lastChangeId: 'sprop_patch', iterations: 3 }),
+        reviewPass({ scope: 'conv:c_b', label: 'deploy room', lastResult: 'none' }),
+        reviewPass({ scope: 'conv:c_c', label: 'docs room', lastResult: 'rejected', lastReason: 'evidence-cited: the call cites nothing the pass ran' }),
+        reviewPass({ scope: 'conv:c_d', label: 'broken room', lastResult: 'unavailable', lastReason: 'no provider bound', roomId: '' }),
+        reviewPass({ scope: 'conv:c_e', label: 'fresh room', lastResult: '', lastPassAt: null, roomId: '', inFlight: true }),
+      ],
+    }),
+    'GET /api/skill-changes': { data: [change()] },
+  });
+  mount();
+  await until(() => reviewOf(), 'the review section did not render');
+
+  const applied = reviewRowEl('NusaShell');
+  assert.match(applied.textContent, /Applied a skill change/);
+  assert.match(applied.textContent, new RegExp(REVIEW_SINCE.replace(' ', '\\s')));
+  assert.ok(button(applied, REVIEW_VIEW_CHANGE), 'an applied pass offers the change');
+  const link = [...applied.querySelectorAll('a')].find((a) => a.textContent === REVIEW_OPEN_THREAD);
+  assert.equal(link?.getAttribute('href'), '#/c/' + encodeURIComponent('c_review1'));
+
+  assert.match(reviewRowEl('deploy room').textContent, /No change — the work did not teach a skill/);
+  const rejected = reviewRowEl('docs room');
+  assert.match(rejected.textContent, /Refused a change/);
+  assert.match(rejected.textContent, /evidence-cited: the call cites nothing the pass ran/);
+  const unavailable = reviewRowEl('broken room');
+  assert.match(unavailable.textContent, /The pass could not run/);
+  assert.match(unavailable.textContent, /no provider bound/);
+  assert.equal([...unavailable.querySelectorAll('a')].length, 0, 'no room link without a roomId');
+
+  const fresh = reviewRowEl('fresh room');
+  assert.match(fresh.textContent, new RegExp(REVIEW_NEVER));
+  assert.match(fresh.textContent, new RegExp(REVIEW_RUNNING));
+
+  // Budget 0 rides the same contract answer — the catalog line still renders.
+  await until(() => [...doc.querySelectorAll('p')].some((p) => p.textContent === CATALOG_NO_BUDGET), 'the zero budget line did not render');
+});
+
+test('an empty review list renders no section', async () => {
+  skillsApi({ 'GET /api/skills': page([skill()], { review: [] }) });
+  mount();
+  await until(() => doc.body.textContent.includes('release-notes'), 'the list did not render');
+  await sleep(30);
+  assert.equal(reviewOf(), undefined);
+});
+
+test('View change on a review row opens that change in the changes list', async () => {
+  mockApi({
+    'GET /api/settings': {},
+    'GET /api/skills': page([skill()], { review: [reviewPass({ lastResult: 'applied', lastChangeId: 'sprop_patch' })] }),
+    'GET /api/skill-changes/sprop_patch': { ...change(), file: 'the reviewed steps', unreadable: false },
+    'GET /api/skill-changes': { data: [change()] },
+  });
+  mount();
+  await until(() => reviewRowEl('release work') && changeRow('Updated release-notes'), 'the page did not finish loading');
+  button(reviewRowEl('release work'), REVIEW_VIEW_CHANGE).click();
+  await until(() => changesOf().textContent.includes('the reviewed steps'), 'the change files did not open');
+  assert.equal(calls.some((c) => c.url === '/api/skill-changes/sprop_patch'), true);
 });

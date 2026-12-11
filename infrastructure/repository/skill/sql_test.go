@@ -12,6 +12,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
@@ -68,6 +69,19 @@ func sqlStatus(err error) int {
 		return 0
 	}
 	return apperror.As(err).StatusCode()
+}
+
+// sqlBeginApply runs the write-ahead half of an apply against the real
+// adapter: the stored row is marked applying with its pre-image before the
+// proposal accepts, the same sequence apply.go runs.
+func sqlBeginApply(t *testing.T, decisions *Decisions, p *aggregate.SkillProposal) {
+	t.Helper()
+	if err := decisions.BeginApply(context.Background(), p); err != nil {
+		t.Fatalf("begin apply: %v", err)
+	}
+	if err := p.BeginApply(); err != nil {
+		t.Fatalf("apply marker: %v", err)
+	}
 }
 
 func TestSQLProposalsRoundTrip(t *testing.T) {
@@ -457,6 +471,7 @@ func TestSQLCommitTransactional(t *testing.T) {
 	if err := props.Add(ctx, p); err != nil {
 		t.Fatal(err)
 	}
+	sqlBeginApply(t, decisions, p)
 	if err := p.Accept("/skills/release-notes/SKILL.md", enum.SkillLevelAgent, sqlNow.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -500,6 +515,7 @@ func TestSQLCommitCreateConflictLeavesNoDecision(t *testing.T) {
 	if err := props.Add(ctx, p); err != nil {
 		t.Fatal(err)
 	}
+	sqlBeginApply(t, decisions, p)
 	if err := p.Accept("/x/SKILL.md", enum.SkillLevelAgent, sqlNow); err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +526,7 @@ func TestSQLCommitCreateConflictLeavesNoDecision(t *testing.T) {
 	}
 	// the atomic promise: the decision did not stay behind
 	got, _ := props.Get(ctx, p.ID())
-	if got.Status() != enum.SkillProposalPending {
+	if got.Status() != enum.SkillProposalApplying {
 		t.Errorf("a refused commit left the decision behind: %s", got.Status())
 	}
 }
@@ -531,6 +547,10 @@ func TestSQLCommitPatchPreconditions(t *testing.T) {
 		if err := props.Add(context.Background(), p); err != nil {
 			t.Fatal(err)
 		}
+		if err := p.SetPreviousFile("the file the patch replaces"); err != nil {
+			t.Fatal(err)
+		}
+		sqlBeginApply(t, decisions, p)
 		if err := p.Accept("/x/SKILL.md", enum.SkillLevelAgent, sqlNow); err != nil {
 			t.Fatal(err)
 		}
@@ -543,7 +563,7 @@ func TestSQLCommitPatchPreconditions(t *testing.T) {
 			t.Errorf("patch against a moved row: %v; want 409", err)
 		}
 		got, _ := props.Get(context.Background(), "sprop_p1")
-		if got.Status() != enum.SkillProposalPending {
+		if got.Status() != enum.SkillProposalApplying {
 			t.Errorf("a refused patch commit left the decision behind: %s", got.Status())
 		}
 	})
@@ -647,6 +667,7 @@ func TestSQLChangesListsAppliedChangesNewestFirstAndWritesNothing(t *testing.T) 
 	if err := old.Dismiss("old refusal", sqlNow.Add(time.Minute), true); err != nil {
 		t.Fatal(err)
 	}
+	sqlBeginApply(t, decisions, newer)
 	if err := newer.Accept("/x/SKILL.md", enum.SkillLevelAgent, sqlNow.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -743,6 +764,69 @@ func TestSQLDeleteLearnedCommitsFileRowAndRetirementsTogether(t *testing.T) {
 	}
 	if got.Status() != enum.SkillProposalDismissed || !strings.HasPrefix(got.DismissReason(), aggregate.SupersededReasonPrefix) {
 		t.Fatalf("retired proposal = %s %q", got.Status(), got.DismissReason())
+	}
+}
+
+// A proposal caught mid-apply when its skill is deleted retires with the
+// rest: the applying row is dismissed inside the same transaction and its
+// durable pre-image is cleared, so boot recovery can never resurrect a write
+// whose skill the owner removed.
+func TestSQLDeleteLearnedAlsoRetiresAnApplyingProposal(t *testing.T) {
+	db := openSQL(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	catalog := NewLocal("", root, "", nil)
+	written, err := catalog.Write(ctx, enum.SkillRootNusashell, drepo.SkillDocument{
+		Name: "mid-apply", Description: "Use when testing mid-apply delete", Body: "## Steps\n1. read\n2. write",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownership := NewOwnership(db)
+	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "mid-apply", enum.SkillLevelAgent, written.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ownership.Save(ctx, row, ""); err != nil {
+		t.Fatal(err)
+	}
+	props, decisions := NewProposals(db), NewDecisions(db)
+	p := sqlPatchProposal(t, "sprop_mid_apply", "mid-apply", written.Digest)
+	if err := p.SetPreviousFile("the pre-image bytes"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetPreviousFiles(map[string]string{"references/old.md": "old"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := props.Add(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := decisions.BeginApply(ctx, p); err != nil {
+		t.Fatalf("begin apply: %v", err)
+	}
+	retirement, err := aggregate.NewSkillProposalRetirement("the skill was deleted", sqlNow.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewDeletions(db, catalog).DeleteLearned(ctx, row, retirement, written.Digest); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	got, err := props.Get(ctx, p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status() != enum.SkillProposalDismissed {
+		t.Fatalf("the applying proposal = %s, want dismissed", got.Status())
+	}
+	if got.PreviousFile() != "" || len(got.PreviousFiles()) != 0 {
+		t.Errorf("the retired applying row kept its pre-image: %q %v", got.PreviousFile(), got.PreviousFiles())
+	}
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM skill_proposals WHERE status = 'applying'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("%d applying rows survived the delete", n)
 	}
 }
 
@@ -888,6 +972,7 @@ func applySQL(t *testing.T, db *sql.DB, p *aggregate.SkillProposal, digest strin
 	if err := NewProposals(db).Add(ctx, p); err != nil {
 		t.Fatal(err)
 	}
+	sqlBeginApply(t, NewDecisions(db), p)
 	if err := p.AcceptWithDigest("/learned/"+p.Name()+"/SKILL.md", enum.SkillLevelAgent, at, digest); err != nil {
 		t.Fatal(err)
 	}
@@ -962,6 +1047,7 @@ func TestSQLRevertOfAPatchRestoresTheRowAndKeepsThePreviousFile(t *testing.T) {
 	if err := props.Add(ctx, p); err != nil {
 		t.Fatal(err)
 	}
+	sqlBeginApply(t, decisions, p)
 	if err := p.AcceptWithDigest("/learned/release-notes/SKILL.md", enum.SkillLevelAgent, sqlNow, "d-applied"); err != nil {
 		t.Fatal(err)
 	}
@@ -1085,5 +1171,94 @@ func TestSQLMigrationClosesPendingProposalsAsRetirements(t *testing.T) {
 	}
 	if seen, _ := NewProposals(db).Seen(ctx, "release-notes", enum.SkillProposalCreate, sqlNow); seen {
 		t.Fatal("a migrated pending row still holds its name")
+	}
+}
+
+// The manifest columns round-trip: a proposal's supporting files survive the
+// store, and a committed patch's pre-image — SKILL.md plus the files it
+// replaced — comes back exactly, which is what a revert restores from.
+func TestSQLProposalManifestRoundTrip(t *testing.T) {
+	db := openSQL(t)
+	props, decisions := NewProposals(db), NewDecisions(db)
+	ctx := context.Background()
+	files := []valueobject.SkillFile{
+		{Path: "references/api.md", Content: "api notes"},
+		{Path: "scripts/run.sh", Content: "echo run"},
+	}
+	p, err := aggregate.NewSkillProposal("sprop_manifest", aggregate.SkillProposalInput{
+		Op: enum.SkillProposalCreate, Kind: enum.SkillKindMethod,
+		Name: "release-notes", Description: "Use when writing release notes",
+		Body:         "## Steps\n1. read the log\n2. group by area",
+		Evidence:     "write release notes like the last one",
+		EvidenceKind: enum.SkillEvidenceQuote,
+		Files:        files,
+	}, sqlNow)
+	if err != nil {
+		t.Fatalf("proposal: %v", err)
+	}
+	if err := props.Add(ctx, p); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	got, err := props.Get(ctx, p.ID())
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if len(got.Files()) != len(files) {
+		t.Fatalf("files = %v, want %v", got.Files(), files)
+	}
+	for i, f := range files {
+		if got.Files()[i] != f {
+			t.Errorf("file %d = %+v, want %+v", i, got.Files()[i], f)
+		}
+	}
+	// The commit path stores the manifest and its pre-image together.
+	if _, err := db.ExecContext(ctx, `INSERT INTO skill_ownership (root, name, level, digest) VALUES ('nusashell', 'manifest-skill', 'agent', 'd1')`); err != nil {
+		t.Fatal(err)
+	}
+	patch, err := aggregate.NewSkillProposal("sprop_manifest_patch", aggregate.SkillProposalInput{
+		Op: enum.SkillProposalPatch, Kind: enum.SkillKindMethod,
+		Name: "manifest-skill", Description: "Use when writing manifest-skill",
+		Body:         "## Steps\n1. read the log\n2. group by area and week",
+		Evidence:     "write release notes like the last one",
+		EvidenceKind: enum.SkillEvidenceQuote,
+		TargetName:   "manifest-skill", TargetDigest: "d1", TargetLevel: enum.SkillLevelAgent,
+		Files: files,
+	}, sqlNow)
+	if err != nil {
+		t.Fatalf("patch proposal: %v", err)
+	}
+	if err := patch.SetPreviousFile("---\nname: manifest-skill\n---\nold bytes\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := patch.SetPreviousFiles(map[string]string{"references/old.md": "old pre-image"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := props.Add(ctx, patch); err != nil {
+		t.Fatalf("add patch: %v", err)
+	}
+	sqlBeginApply(t, decisions, patch)
+	if err := patch.AcceptWithDigest("nusashell/manifest-skill/SKILL.md", enum.SkillLevelAgent, sqlNow, "dw"); err != nil {
+		t.Fatal(err)
+	}
+	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "manifest-skill", enum.SkillLevelAgent, "dw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := decisions.Commit(ctx, patch, row); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	stored, err := props.Get(ctx, patch.ID())
+	if err != nil {
+		t.Fatalf("get patch: %v", err)
+	}
+	if len(stored.Files()) != len(files) {
+		t.Fatalf("stored files = %v", stored.Files())
+	}
+	prev := stored.PreviousFiles()
+	if len(prev) != 1 || prev["references/old.md"] != "old pre-image" {
+		t.Fatalf("previous files = %v", prev)
+	}
+	if stored.PreviousFile() != "---\nname: manifest-skill\n---\nold bytes\n" {
+		t.Fatalf("previous file = %q", stored.PreviousFile())
 	}
 }

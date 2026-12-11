@@ -3,6 +3,7 @@ package aggregate
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -19,8 +20,11 @@ const (
 	SkillRuleDescriptionLength   SkillRule = "description-length"
 	SkillRuleDescriptionTrigger  SkillRule = "description-trigger"
 	SkillRuleDescriptionIncident SkillRule = "description-incident"
+	SkillRuleDescriptionAngle    SkillRule = "description-angle"
+	SkillRuleTodo                SkillRule = "todo"
 	SkillRuleBodySize            SkillRule = "body-size"
 	SkillRuleBodyShape           SkillRule = "body-shape"
+	SkillRuleBodyFrontmatter     SkillRule = "body-frontmatter"
 	SkillRuleEvidenceKind        SkillRule = "evidence-kind"
 	SkillRuleQuoteWords          SkillRule = "quote-words"
 	SkillRuleOpShape             SkillRule = "op-shape"
@@ -32,6 +36,7 @@ const (
 	SkillRuleProcedureNegative   SkillRule = "procedure-negative"
 	SkillRuleProcedureSprawl     SkillRule = "procedure-sprawl"
 	SkillRuleProcedureLog        SkillRule = "procedure-log"
+	SkillRuleFileFrontmatter     SkillRule = "file-frontmatter"
 )
 
 // SkillRuleViolation is one rule a draft breaks, with the reason an owner reads.
@@ -43,7 +48,7 @@ type SkillRuleViolation struct {
 // Limits of a learned skill.
 const (
 	SkillNameMax        = 64
-	SkillDescriptionMax = 160
+	SkillDescriptionMax = 280
 	SkillBodyMax        = 100 << 10
 )
 
@@ -78,6 +83,101 @@ const (
 // SkillQuoteMinWords is how many words a quoted owner line must carry to count as evidence.
 const SkillQuoteMinWords = 3
 
+// SkillFileFrontmatterKeys are the keys a skill file's frontmatter may
+// declare. The set is skill-creator's quick_validate.py's, so a hand-written
+// skill and a learned one answer to one rule; a key outside it is one this
+// build drops on read, which makes it a key nobody honours.
+var SkillFileFrontmatterKeys = []string{"allowed-tools", "description", "license", "metadata", "name"}
+
+// CheckSkillFileFrontmatter returns the rule a file's frontmatter keys break: a
+// key outside SkillFileFrontmatterKeys. It reads the key list, not the
+// document, so the repository's parser stays the only place YAML is decoded.
+func CheckSkillFileFrontmatter(keys []string) []SkillRuleViolation {
+	allowed := make(map[string]bool, len(SkillFileFrontmatterKeys))
+	for _, k := range SkillFileFrontmatterKeys {
+		allowed[k] = true
+	}
+	var foreign []string
+	for _, k := range keys {
+		if !allowed[k] {
+			foreign = append(foreign, k)
+		}
+	}
+	if len(foreign) == 0 {
+		return nil
+	}
+	sort.Strings(foreign)
+	return []SkillRuleViolation{{
+		Rule:    SkillRuleFileFrontmatter,
+		Message: fmt.Sprintf("the skill file's frontmatter declares %s; a skill file may declare only %s", strings.Join(foreign, ", "), strings.Join(SkillFileFrontmatterKeys, ", ")),
+	}}
+}
+
+// SkillCatalogBytes is what one skill adds to the catalog's byte budget: its
+// name and its description, the two fields every catalog entry carries.
+// Validation, apply, and the Skills page count with it, so the remaining bytes
+// the page shows are the ones the validator enforces.
+func SkillCatalogBytes(name, description string) int { return len(name) + len(description) }
+
+var (
+	todoLine           = regexp.MustCompile(`^[ ]{0,3}\[TODO:[^\n]*\][ \t]*$`)
+	fenceLine          = regexp.MustCompile("^[ \t]*(?:(?:[-+*]|[0-9]+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$")
+	frontmatterKeyLine = regexp.MustCompile(`^([A-Za-z0-9_-]+)[ \t]*:`)
+)
+
+// skillTodoLine returns the first unfinished placeholder line outside a code
+// fence, trimmed, or "" when the body leaves none. A placeholder shown inside a
+// fence is an example, not the skill's own text; skill-creator's quick_validate
+// excludes fenced lines the same way, so a learned skill and a hand-written one
+// answer to one rule.
+func skillTodoLine(body string) string {
+	fence := ""
+	for _, line := range strings.Split(body, "\n") {
+		if m := fenceLine.FindStringSubmatch(line); m != nil {
+			switch {
+			case fence == "":
+				fence = m[1]
+			case strings.HasPrefix(m[1], fence[:1]) && len(m[1]) >= len(fence) && strings.TrimSpace(m[2]) == "":
+				fence = ""
+			}
+			continue
+		}
+		if fence == "" && todoLine.MatchString(line) {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
+}
+
+// bodyFrontmatterKeys returns the keys a body declares in its own frontmatter
+// block, or nil. The writer renders the file's frontmatter from the name and
+// the description, so a block in the body carries keys nothing writes and no
+// reader reads. A thematic break (`---`) with no key line under it is Markdown,
+// not frontmatter, and passes; an unclosed block is not frontmatter either.
+func bodyFrontmatterKeys(body string) []string {
+	lines := strings.Split(body, "\n")
+	i := 0
+	for ; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) != "" {
+			break
+		}
+	}
+	if i >= len(lines) || strings.TrimRight(lines[i], " \t\r") != "---" {
+		return nil
+	}
+	var keys []string
+	for j := i + 1; j < len(lines); j++ {
+		line := strings.TrimRight(lines[j], " \t\r")
+		if line == "---" {
+			return keys
+		}
+		if m := frontmatterKeyLine.FindStringSubmatch(line); m != nil {
+			keys = append(keys, m[1])
+		}
+	}
+	return nil
+}
+
 // SkillWords splits text into lowercase words: runs of letters, digits, and their
 // combining marks. It is the one definition of a word for quotes and descriptions.
 func SkillWords(text string) []string {
@@ -94,9 +194,11 @@ func HasDateOrTicket(text string) bool {
 }
 
 // CheckSkillDraft returns every rule the draft breaks, so the owner sees all of
-// them at once. A rule that needs a value the draft does not supply, such as the
-// kind, op, or evidence kind when it does not parse, is skipped; the caller
-// reports that value itself.
+// them at once. The description is plain text — no angle brackets and no
+// unfinished TODO placeholder — and the body opens no frontmatter block of its
+// own and leaves no TODO line outside a code fence. A rule that needs a value
+// the draft does not supply, such as the kind, op, or evidence kind when it
+// does not parse, is skipped; the caller reports that value itself.
 func CheckSkillDraft(in SkillProposalInput) []SkillRuleViolation {
 	var out []SkillRuleViolation
 	add := func(rule SkillRule, format string, args ...any) {
@@ -117,11 +219,33 @@ func CheckSkillDraft(in SkillProposalInput) []SkillRuleViolation {
 	if HasDateOrTicket(in.Description) {
 		add(SkillRuleDescriptionIncident, "the description carries a date or a ticket number: a skill is a class, not one incident")
 	}
+	if strings.ContainsAny(in.Description, "<>") {
+		add(SkillRuleDescriptionAngle, "the description carries an angle bracket: write it as plain text, with no < or >")
+	}
+	if strings.HasPrefix(strings.TrimSpace(in.Description), "[TODO:") {
+		add(SkillRuleTodo, "the description is an unfinished TODO placeholder: write what the skill does, or drop the draft")
+	}
 	if len(in.Body) > SkillBodyMax {
 		add(SkillRuleBodySize, "the body is %d bytes; at most %d", len(in.Body), SkillBodyMax)
 	}
-	if len(headingLine.FindAllString(in.Body, -1)) < 2 && len(numberedStep.FindAllString(in.Body, -1)) < 2 {
-		add(SkillRuleBodyShape, "the body needs two sections or two numbered steps")
+	if genre := SkillGenreOrDefault(in.Genre); genre != enum.SkillGenreProcedure && genre != enum.SkillGenreManual {
+		add(SkillRuleGenre, "the genre is not procedure or manual")
+	}
+	switch SkillGenreOrDefault(in.Genre) {
+	case enum.SkillGenreManual:
+		if len(anyH2.FindAllString(in.Body, -1)) < 1 {
+			add(SkillRuleBodyShape, "the body needs at least one ## section")
+		}
+	default:
+		if len(headingLine.FindAllString(in.Body, -1)) < 2 && len(numberedStep.FindAllString(in.Body, -1)) < 2 {
+			add(SkillRuleBodyShape, "the body needs two sections or two numbered steps")
+		}
+	}
+	if line := skillTodoLine(in.Body); line != "" {
+		add(SkillRuleTodo, "the body leaves an unfinished placeholder %q: a procedure that ships a TODO teaches nothing", line)
+	}
+	if keys := bodyFrontmatterKeys(in.Body); len(keys) > 0 {
+		add(SkillRuleBodyFrontmatter, "the body opens its own frontmatter (%s): the writer renders the file's frontmatter from the name and description, so a body-level key is read by nobody", strings.Join(keys, ", "))
 	}
 	if op, ok := enum.ParseSkillProposalOp(string(in.Op)); ok {
 		switch op {
@@ -169,9 +293,11 @@ func CheckSkillDraft(in SkillProposalInput) []SkillRuleViolation {
 // starts from what worked. It needs a "## Steps" section of at least two
 // numbered steps that name something concrete in backticks — a command, a
 // path, a tool — and a "## Verify" section saying how the result is checked.
-// It refuses filler words, a list of refusals, sprawl, and change notes or
-// dates that make the body read as an incident log. A rule with no method
-// attached is a memory, and these rules are what tell the two apart.
+// It refuses filler words, a list of refusals, sprawl, and — outside the one
+// "## Verified" provenance section — dates, tickets, and change notes that
+// make the body read as an incident log. A rule with no method attached is a
+// memory, and these rules are what tell the two apart. The manual genre's
+// contract is CheckSkillManual; both share checkSkillShared.
 //
 // It is the learned proposal's admission bar, not a rule of every skill
 // file: the owner's own edits answer to CheckSkillDraft only, and a stored
@@ -198,18 +324,9 @@ func CheckSkillProcedure(body string) []SkillRuleViolation {
 	if loc != nil && !concreteSpan.MatchString(steps) {
 		add(SkillRuleProcedureConcrete, "the steps name nothing concrete: put the exact command, path, or tool in backticks")
 	}
-	verify := ""
-	if loc := verifyHeading.FindStringIndex(body); loc != nil {
-		verify = body[loc[1]:]
-		if next := anyH2.FindStringIndex(verify); next != nil {
-			verify = verify[:next[0]]
-		}
-	}
+	verify := skillSectionContent(body, verifyHeading)
 	if strings.TrimSpace(verify) == "" {
 		add(SkillRuleProcedureVerify, `the body has no "## Verify" section saying how the result is checked`)
-	}
-	if m := fillerWords.FindString(body); m != "" {
-		add(SkillRuleProcedureFiller, "the body uses %q: every sentence should change what the reader does", m)
 	}
 	if n := len(negativeLine.FindAllString(body, -1)); n > SkillProcedureMaxNegatives {
 		add(SkillRuleProcedureNegative, "the body has %d never/don't lines: state the behavior to produce instead", n)
@@ -217,8 +334,5 @@ func CheckSkillProcedure(body string) []SkillRuleViolation {
 	if lines := strings.Count(body, "\n") + 1; len(body) > SkillProcedureMaxBytes || lines > SkillProcedureMaxLines {
 		add(SkillRuleProcedureSprawl, "the body is %d bytes over %d lines; a procedure stays under %d bytes and %d lines", len(body), lines, SkillProcedureMaxBytes, SkillProcedureMaxLines)
 	}
-	if HasDateOrTicket(body) || changeNoteLine.MatchString(body) {
-		add(SkillRuleProcedureLog, "the body carries a date, a ticket, or a change note: fold the lesson into the step it changes so the skill reads as current truth")
-	}
-	return out
+	return append(out, checkSkillShared(body, false)...)
 }

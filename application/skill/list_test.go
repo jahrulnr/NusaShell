@@ -79,6 +79,9 @@ func (c *countedProposals) Pending(ctx context.Context) ([]*aggregate.SkillPropo
 	c.calls++
 	return decideProposals{c.w}.Pending(ctx)
 }
+func (c *countedProposals) Applying(ctx context.Context, limit int) ([]*aggregate.SkillProposal, error) {
+	return decideProposals{c.w}.Applying(ctx, limit)
+}
 func (c *countedProposals) Changes(ctx context.Context, limit int) ([]*aggregate.SkillProposal, error) {
 	return decideProposals{c.w}.Changes(ctx, limit)
 }
@@ -244,5 +247,35 @@ func TestANameLiveInAnotherWorkspaceIsNotAnOrphan(t *testing.T) {
 	}
 	if len(page.Diagnostics) != 0 {
 		t.Fatalf("diagnostics = %q, want none", page.Diagnostics)
+	}
+}
+
+// The page counts every row toward the catalog budget — a plugin command
+// included, because that is what the validator counts — and reports what the
+// owner's limit leaves. An unset budget reports a zero limit and a zero
+// remainder, never a negative one.
+func TestListReportsTheCatalogBudget(t *testing.T) {
+	_, catalog, _, _, deps := listSetup()
+	catalog.skills = []repository.Skill{
+		{Name: "release-notes", Description: "Use when writing release notes", Source: "nusashell"},
+		{Name: "deploy-day", Description: "Use when deploying", Source: "nusashell"},
+	}
+	used := len("release-notes") + len("Use when writing release notes") +
+		len("deploy-day") + len("Use when deploying")
+	deps.Budget = used + 100
+	page, err := List(context.Background(), deps, "/ws")
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if page.Catalog.Limit != used+100 || page.Catalog.Used != used || page.Catalog.Remaining != 100 {
+		t.Errorf("catalog = %+v, want limit %d, used %d, remaining 100", page.Catalog, used+100, used)
+	}
+	deps.Budget = 0
+	page, err = List(context.Background(), deps, "/ws")
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if page.Catalog.Limit != 0 || page.Catalog.Remaining != 0 {
+		t.Errorf("an unset budget reported %+v, want limit 0 and remaining 0", page.Catalog)
 	}
 }

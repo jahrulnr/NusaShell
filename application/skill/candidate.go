@@ -39,9 +39,9 @@ const (
 	// admissible evidence, so paying for all of it would be waste, not cost.
 	digestCapBytes = 32_000
 	// catalogDescClip defensively bounds one catalog description in the
-	// prompt. Loop-written skills validate to 160; skills of other roots
+	// prompt. Loop-written skills validate to 280; skills of other roots
 	// never passed that gate, and the prompt's cost is the owner's.
-	catalogDescClip = 160
+	catalogDescClip = 280
 	// callClip bounds one call's input and one call's output in the digest,
 	// and textClip one assistant message. The input is the method itself —
 	// the exact command, path, or arguments — so the model writes steps from
@@ -181,7 +181,7 @@ func Candidate(ctx context.Context, deps CandidateDeps, in CandidateInput) Candi
 	if err != nil {
 		return outcome(CandidateUnavailable, "err", err.Error())
 	}
-	liveRows, err := candidateLive(ctx, deps, catalog.Skills)
+	liveRows, err := candidateLive(ctx, deps.Ownership, catalog.Skills)
 	if err != nil {
 		return outcome(CandidateUnavailable, "err", err.Error())
 	}
@@ -269,7 +269,7 @@ func Candidate(ctx context.Context, deps CandidateDeps, in CandidateInput) Candi
 		return outcome(CandidateTargetChanged, "why", why, "retired", leftovers)
 	}
 	if deps.Writer != nil {
-		if _, digest, err := deps.Writer.Render(proposalDocument(p)); err == nil {
+		if digest, err := deps.Writer.DigestManifest(proposalDocument(p)); err == nil {
 			if err := p.SetFileState(digest); err != nil {
 				return outcome(CandidateUnavailable, "err", err.Error(), "retired", leftovers)
 			}
@@ -399,6 +399,7 @@ func parseCandidateReply(raw string) (Draft, bool, bool) {
 			Body        string `json:"body"`
 			Reason      string `json:"reason"`
 			Target      string `json:"target"`
+			Genre       string `json:"genre"`
 			Evidence    struct {
 				Kind  string   `json:"kind"`
 				Quote string   `json:"quote"`
@@ -424,7 +425,7 @@ func parseCandidateReply(raw string) (Draft, bool, bool) {
 	o := reply.Ops[0]
 	return Draft{
 		Op: o.Op, Kind: o.Kind, Name: o.Name, Description: o.Description, Body: o.Body,
-		Reason: o.Reason, Target: o.Target,
+		Reason: o.Reason, Target: o.Target, Genre: o.Genre,
 		Cite: Citation{Kind: o.Evidence.Kind, Quote: o.Evidence.Quote, Call: o.Evidence.Call, Tool: o.Evidence.Tool, Turns: o.Evidence.Turns},
 	}, true, false
 }
@@ -634,7 +635,7 @@ func candidateFacts(w Window, earlier []entity.Message, calls []entity.ToolCall,
 // validator refuses a patch of it before a proposal exists. Only a missing row
 // takes the owner default; a store that cannot answer fails the pass instead of
 // misclassifying an agent-level target as the owner's.
-func candidateLive(ctx context.Context, deps CandidateDeps, catalog []drepo.Skill) ([]LiveSkill, error) {
+func candidateLive(ctx context.Context, owners drepo.SkillOwnership, catalog []drepo.Skill) ([]LiveSkill, error) {
 	live := make([]LiveSkill, 0, len(catalog))
 	for _, s := range catalog {
 		l := LiveSkill{
@@ -643,7 +644,7 @@ func candidateLive(ctx context.Context, deps CandidateDeps, catalog []drepo.Skil
 		}
 		var row *aggregate.SkillOwnership
 		if l.Root == enum.SkillRootNusashell {
-			found, err := ownershipRow(ctx, deps, s.Name)
+			found, err := ownershipRow(ctx, owners, s.Name)
 			if err != nil {
 				return nil, err
 			}
@@ -766,7 +767,7 @@ func (st learnedState) withOwnDocs(writer drepo.SkillWriter, pending []*aggregat
 		} else if row := st.rows[name]; row == nil || row.Digest() != p.TargetDigest() || onDisk == p.TargetDigest() {
 			continue
 		}
-		digest, err := writer.Digest(drepo.SkillDocument{Name: p.Name(), Description: p.Description(), Body: p.Body()})
+		digest, err := writer.DigestManifest(drepo.SkillDocument{Name: p.Name(), Description: p.Description(), Body: p.Body(), Files: p.Files()})
 		if err != nil {
 			return st, err
 		}
@@ -816,8 +817,8 @@ func (st learnedState) supersedeCause(p *aggregate.SkillProposal) string {
 }
 
 // ownershipRow reads a learned skill's ownership row, nil when it has none.
-func ownershipRow(ctx context.Context, deps CandidateDeps, name string) (*aggregate.SkillOwnership, error) {
-	row, err := deps.Ownership.Get(ctx, enum.SkillRootNusashell, name)
+func ownershipRow(ctx context.Context, owners drepo.SkillOwnership, name string) (*aggregate.SkillOwnership, error) {
+	row, err := owners.Get(ctx, enum.SkillRootNusashell, name)
 	switch {
 	case err == nil:
 		return row, nil

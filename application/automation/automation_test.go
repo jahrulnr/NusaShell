@@ -3,6 +3,7 @@ package appautomation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -31,16 +33,31 @@ type fakeRunner struct {
 	mu      sync.Mutex
 	calls   []call
 	err     error
+	replies [][]string    // per-call delta segments; a call past the end emits none
 	block   chan struct{} // when set, a run waits on it or on ctx
 	started chan struct{} // a blocking run signals it began
 	died    chan error    // reports the cause a canceled run saw
 }
 
-func (r *fakeRunner) Run(ctx context.Context, convID, providerID, modelID, content string, _ []valueobject.Attachment, opts appjob.SendOptions, _ event.TurnEventHandler) (string, appconversation.SendResult, error) {
+func (r *fakeRunner) Run(ctx context.Context, convID, providerID, modelID, content string, _ []valueobject.Attachment, opts appjob.SendOptions, observe event.TurnEventHandler) (string, appconversation.SendResult, error) {
 	r.mu.Lock()
 	r.calls = append(r.calls, call{convID, providerID, modelID, content, opts})
+	idx := len(r.calls) - 1
 	block, started, err := r.block, r.started, r.err
+	var segments []string
+	if idx < len(r.replies) {
+		segments = r.replies[idx]
+	}
 	r.mu.Unlock()
+	if observe != nil {
+		for i, seg := range segments {
+			if i > 0 {
+				tc, _ := entity.NewToolCall(fmt.Sprintf("tc%d", i), "read", "{}", enum.TooltypeOrigin)
+				observe(event.NewToolCallEvent(tc))
+			}
+			observe(event.NewDeltaEvent(seg))
+		}
+	}
 	if block != nil {
 		select {
 		case started <- struct{}{}:
@@ -727,4 +744,196 @@ func TestWebhookFourthConcurrentDeliveryIsDropped(t *testing.T) {
 	}
 	close(runner.block)
 	app.wg.Wait()
+}
+
+func cronInput(name, prompt string) Input {
+	return Input{Name: name, Prompt: prompt, AgentID: "fake", Schedule: "cron", Cron: "0 9 * * *",
+		Thread: "new", Enabled: new(true)}
+}
+
+func mustCreate(t *testing.T, app *App, in Input) View {
+	t.Helper()
+	v, err := app.Create(context.Background(), in)
+	if err != nil {
+		t.Fatalf("create %q: %v", in.Name, err)
+	}
+	return v
+}
+
+func setNext(t *testing.T, app *App, v View, next string) View {
+	t.Helper()
+	in := cronInput(v.Name, v.Prompt)
+	in.Next = next
+	got, err := app.Update(context.Background(), v.ID, in, v.UpdatedAt)
+	if err != nil {
+		t.Fatalf("set next of %q: %v", v.Name, err)
+	}
+	return got
+}
+
+func TestChainPassesTheReplyToTheNextAutomation(t *testing.T) {
+	app, runner, _, _, now := setup(t)
+	ctx := context.Background()
+	b := mustCreate(t, app, cronInput("Summarize", "Summarize the report."))
+	a := mustCreate(t, app, cronInput("Collect", "Collect the numbers."))
+	a = setNext(t, app, a, b.ID)
+	if a.Next != b.ID {
+		t.Fatalf("next = %q", a.Next)
+	}
+	runner.replies = [][]string{{"the collected report"}, {"ack"}}
+	*now = now.Add(time.Minute)
+	if _, err := app.RunNow(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	calls := runner.snapshot()
+	if len(calls) != 2 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].prompt != "Collect the numbers." {
+		t.Fatalf("the first run must carry its own prompt, got %q", calls[0].prompt)
+	}
+	chained := calls[1].prompt
+	for _, want := range []string{"Summarize the report.", "the collected report", "final reply of automation", "Collect"} {
+		if !strings.Contains(chained, want) {
+			t.Fatalf("the chained run's content misses %q:\n%s", want, chained)
+		}
+	}
+	aRuns, err := app.Runs(ctx, a.ID)
+	if err != nil || len(aRuns) != 1 {
+		t.Fatalf("a runs = %+v, %v", aRuns, err)
+	}
+	bRuns, err := app.Runs(ctx, b.ID)
+	if err != nil || len(bRuns) != 1 {
+		t.Fatalf("b runs = %+v, %v", bRuns, err)
+	}
+	if aRuns[0].Status != "completed" || aRuns[0].NextRunID != bRuns[0].ID || bRuns[0].CauseRunID != aRuns[0].ID {
+		t.Fatalf("the run rows must link both ways: a=%+v b=%+v", aRuns[0], bRuns[0])
+	}
+}
+
+func TestChangedGateSkipsIdenticalReplies(t *testing.T) {
+	app, runner, _, chats, now := setup(t)
+	ctx := context.Background()
+	b := mustCreate(t, app, cronInput("Sink", "Sink the report."))
+	in := cronInput("Watch", "Watch the report.")
+	in.Next, in.GateWhen = b.ID, "changed"
+	in.Notify = &Chat{Channel: "telegram", ChatID: "42"}
+	a := mustCreate(t, app, in)
+	// Runs: A, then the chained B; the suppressed legs start no B run, so
+	// reply slots line up as A,B,A,A,A,B — B's own text is irrelevant.
+	runner.replies = [][]string{
+		{"steady   report"}, {"ack"},
+		{"steady report"}, {"steady report"},
+		{"fresh report"}, {"ack"},
+	}
+	for i, wantSkipped := range []bool{false, true, true, false} {
+		*now = now.Add(time.Minute)
+		if _, err := app.RunNow(ctx, a.ID); err != nil {
+			t.Fatalf("run %d: %v", i+1, err)
+		}
+		app.wg.Wait()
+		aRuns, _ := app.Runs(ctx, a.ID)
+		bRuns, _ := app.Runs(ctx, b.ID)
+		if aRuns[0].Skipped != wantSkipped {
+			t.Fatalf("run %d skipped = %v, want %v (all: %+v)", i+1, aRuns[0].Skipped, wantSkipped, aRuns)
+		}
+		if aRuns[0].Status != "completed" {
+			t.Fatalf("run %d status = %q — the gate suppresses effect, never the run", i+1, aRuns[0].Status)
+		}
+		wantB := 1
+		if i == 3 {
+			wantB = 2 // only the changed reply chains again
+		}
+		if len(bRuns) != wantB {
+			t.Fatalf("after run %d the chain started %d next runs, want %d", i+1, len(bRuns), wantB)
+		}
+	}
+	if got := len(chats.sent); got != 2 {
+		t.Fatalf("chat messages = %d, want 2 — the two unchanged runs must send none", got)
+	}
+	if got := len(runner.snapshot()); got != 6 {
+		t.Fatalf("model calls = %d, want 6 — suppression never skips the run itself", got)
+	}
+	aRuns, _ := app.Runs(ctx, a.ID)
+	for _, r := range aRuns[1:3] {
+		if !strings.Contains(r.Note, "notification and chain suppressed") {
+			t.Fatalf("skipped run note = %q", r.Note)
+		}
+	}
+}
+
+func TestQuietRunMarkersAndFailureAlert(t *testing.T) {
+	app, runner, _, chats, now := setup(t)
+	ctx := context.Background()
+	in := cronInput("Silent", "Report quietly.")
+	in.Quiet = true
+	in.Notify = &Chat{Channel: "telegram", ChatID: "42"}
+	a := mustCreate(t, app, in)
+	alerts := app.alerts.(*fakeAlerts)
+	runner.replies = [][]string{{"done"}}
+	if _, err := app.RunNow(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	if len(chats.sent) != 0 {
+		t.Fatalf("a quiet run sent chat: %v", chats.sent)
+	}
+	runs, _ := app.Runs(ctx, a.ID)
+	if len(runs) != 1 || !runs[0].Quiet || runs[0].Status != "completed" || runs[0].Skipped {
+		t.Fatalf("quiet run view = %+v", runs)
+	}
+	if len(alerts.got) != 1 || alerts.got[0] != enum.RunCompleted {
+		t.Fatalf("alerts = %v", alerts.got)
+	}
+	runner.err = errors.New("boom")
+	*now = now.Add(time.Minute)
+	if _, err := app.RunNow(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	runs, _ = app.Runs(ctx, a.ID)
+	if len(runs) != 2 || runs[0].Status != "failed" || !runs[0].Quiet {
+		t.Fatalf("failed quiet run view = %+v", runs)
+	}
+	if len(alerts.got) != 2 || alerts.got[1] != enum.RunFailed {
+		t.Fatalf("a failed quiet run must still notify: %v", alerts.got)
+	}
+}
+
+func TestChainCycleAndDepthRejected(t *testing.T) {
+	app, _, _, _, _ := setup(t)
+	ctx := context.Background()
+	a := mustCreate(t, app, cronInput("Alpha", "a"))
+	b := mustCreate(t, app, cronInput("Beta", "b"))
+	setNext(t, app, b, a.ID) // B → A is fine
+	_, err := app.Update(ctx, a.ID, func() Input { in := cronInput("Alpha", "a"); in.Next = b.ID; return in }(), a.UpdatedAt)
+	if apperror.As(err).StatusCode() != 400 || !strings.Contains(err.Error(), "cycl") {
+		t.Fatalf("cycle save = %v", err)
+	}
+	// A five-link chain is the deepest allowed; closing it into a cycle or
+	// growing it one more hop must both be refused.
+	names := []string{"N1", "N2", "N3", "N4", "N5", "N6", "N7", "X"}
+	vs := map[string]View{}
+	for _, n := range names {
+		vs[n] = mustCreate(t, app, cronInput(n, "p"))
+	}
+	setNext(t, app, vs["N5"], vs["N6"].ID)
+	setNext(t, app, vs["N4"], vs["N5"].ID)
+	setNext(t, app, vs["N3"], vs["N4"].ID)
+	setNext(t, app, vs["N2"], vs["N3"].ID)
+	setNext(t, app, vs["N1"], vs["N2"].ID) // N1→…→N6: five links, allowed
+	_, err = app.Update(ctx, vs["N6"].ID, func() Input { in := cronInput("N6", "p"); in.Next = vs["N7"].ID; return in }(), vs["N6"].UpdatedAt)
+	if apperror.As(err).StatusCode() != 400 || !strings.Contains(err.Error(), "deeper than 5") {
+		t.Fatalf("tail-depth save = %v", err)
+	}
+	_, err = app.Update(ctx, vs["X"].ID, func() Input { in := cronInput("X", "p"); in.Next = vs["N1"].ID; return in }(), vs["X"].UpdatedAt)
+	if apperror.As(err).StatusCode() != 400 || !strings.Contains(err.Error(), "deeper than 5") {
+		t.Fatalf("head-depth save = %v", err)
+	}
+	// The refused saves changed nothing: the chain still ends at N6.
+	got, err := app.Get(ctx, vs["N6"].ID)
+	if err != nil || got.Next != "" {
+		t.Fatalf("N6 after refused save = %+v, %v", got, err)
+	}
 }

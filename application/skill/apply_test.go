@@ -3,6 +3,7 @@ package skill
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -18,9 +20,13 @@ import (
 // contract: preconditions before the write, the write before the commit, no
 // commit when any check refuses.
 type decideWorld struct {
-	proposals  map[string]*aggregate.SkillProposal
-	rows       map[string]*aggregate.SkillOwnership
-	files      map[string]string
+	proposals map[string]*aggregate.SkillProposal
+	rows      map[string]*aggregate.SkillOwnership
+	files     map[string]string
+	// support holds each fake skill's manifest files by skill-relative path,
+	// keyed like files. Worlds built before manifests leave it nil; the
+	// writer seeds it on first use.
+	support    map[string]map[string]string
 	catalog    []repository.Skill
 	calls      []string
 	commitFail bool
@@ -57,23 +63,16 @@ func (w *decideWorld) writeOrder(mark string) { w.calls = append(w.calls, mark) 
 
 type decideProposals struct{ w *decideWorld }
 
-func (d decideProposals) Add(ctx context.Context, p *aggregate.SkillProposal) error {
-	d.w.proposals[p.ID()] = p
-	return nil
-}
-func (d decideProposals) Get(ctx context.Context, id string) (*aggregate.SkillProposal, error) {
-	p, err := d.w.Get(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	// a copy, because the database knows nothing of in-memory mutations: a
-	// failed commit must leave the stored proposal exactly as it was
+// snapshot rebuilds a proposal the way a fresh read would hand it out: the
+// stored state, never the caller's in-memory mutations.
+func (d decideProposals) snapshot(p *aggregate.SkillProposal) (*aggregate.SkillProposal, error) {
 	in := aggregate.SkillProposalInput{
 		Op: p.Op(), Kind: p.Kind(), Tool: p.Tool(),
 		Name: p.Name(), Description: p.Description(), Body: p.Body(),
 		Evidence: p.Evidence(), EvidenceKind: p.EvidenceKind(), Reason: p.Reason(),
 		EvidenceAt: p.EvidenceAt(),
 		TargetName: p.TargetName(), TargetDigest: p.TargetDigest(), TargetLevel: p.TargetLevel(),
+		Files: p.Files(),
 	}
 	q, err := aggregate.NewSkillProposal(p.ID(), in, p.CreatedAt())
 	if err != nil {
@@ -86,7 +85,28 @@ func (d decideProposals) Get(ctx context.Context, id string) (*aggregate.SkillPr
 	if err := q.SetStoredHistory(p.PreviousFile(), p.RevertedAt()); err != nil {
 		return nil, err
 	}
+	if err := q.SetStoredManifest(p.Files(), p.PreviousFiles()); err != nil {
+		return nil, err
+	}
 	return q, nil
+}
+
+func (d decideProposals) Add(ctx context.Context, p *aggregate.SkillProposal) error {
+	// The store keeps the state Add saw: later in-memory decisions on the
+	// caller's copy are not the database's until a commit writes them.
+	snap, err := d.snapshot(p)
+	if err != nil {
+		return err
+	}
+	d.w.proposals[p.ID()] = snap
+	return nil
+}
+func (d decideProposals) Get(ctx context.Context, id string) (*aggregate.SkillProposal, error) {
+	p, err := d.w.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return d.snapshot(p)
 }
 
 // Declined mirrors the store's read: the owner's reverts, and dismissals of
@@ -160,15 +180,32 @@ func (d decideProposals) Pending(ctx context.Context) ([]*aggregate.SkillProposa
 	return out, nil
 }
 
+// Applying mirrors the store's write-ahead read: every row marked applying,
+// as the copies a fresh read would hand out.
+func (d decideProposals) Applying(ctx context.Context, limit int) ([]*aggregate.SkillProposal, error) {
+	var out []*aggregate.SkillProposal
+	for _, p := range d.w.proposals {
+		if p.Status() != enum.SkillProposalApplying {
+			continue
+		}
+		q, err := d.Get(ctx, p.ID())
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, q)
+	}
+	return out, nil
+}
+
 func (d decideProposals) Seen(ctx context.Context, name string, op enum.SkillProposalOp, since time.Time) (bool, error) {
 	for _, p := range d.w.proposals {
 		if p.Name() != name {
 			continue
 		}
-		// Mirrors the store: a pending proposal holds the name whatever its op;
-		// an owner revert, or an owner dismissal while open, holds it for its
-		// op. An applied change and a retirement hold nothing.
-		if p.Status() == enum.SkillProposalPending {
+		// Mirrors the store: a pending or applying proposal holds the name
+		// whatever its op; an owner revert, or an owner dismissal while open,
+		// holds it for its op. An applied change and a retirement hold nothing.
+		if p.Status() == enum.SkillProposalPending || p.Status() == enum.SkillProposalApplying {
 			return true, nil
 		}
 		if p.Op() != op {
@@ -237,6 +274,65 @@ func (d decideOwnership) Save(ctx context.Context, o *aggregate.SkillOwnership, 
 
 type decideDecisions struct{ w *decideWorld }
 
+// BeginApply mirrors the store's write-ahead: the stored row becomes an
+// applying copy carrying the pre-image the working proposal holds — the
+// in-memory mutations on the caller's copy never reach the store.
+func (d decideDecisions) BeginApply(ctx context.Context, p *aggregate.SkillProposal) error {
+	d.w.writeOrder("begin-apply")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cur := d.w.proposals[p.ID()]
+	if cur == nil {
+		return apperror.NewNotFoundError("proposal", nil)
+	}
+	if cur.Status() != enum.SkillProposalPending {
+		return apperror.New(409, "the proposal changed since it was read", nil)
+	}
+	stored, err := decideProposals{d.w}.Get(ctx, p.ID())
+	if err != nil {
+		return err
+	}
+	if p.Op() == enum.SkillProposalPatch {
+		if err := stored.SetPreviousFile(p.PreviousFile()); err != nil {
+			return err
+		}
+		if err := stored.SetPreviousFiles(p.PreviousFiles()); err != nil {
+			return err
+		}
+	}
+	if err := stored.BeginApply(); err != nil {
+		return err
+	}
+	d.w.proposals[p.ID()] = stored
+	return nil
+}
+
+// ReleaseApply mirrors the store's release: the applying row returns to
+// pending with its pre-image cleared.
+func (d decideDecisions) ReleaseApply(ctx context.Context, p *aggregate.SkillProposal) error {
+	d.w.writeOrder("release-apply")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cur := d.w.proposals[p.ID()]
+	if cur == nil {
+		return apperror.NewNotFoundError("proposal", nil)
+	}
+	if cur.Status() != enum.SkillProposalApplying {
+		return apperror.New(409, "the proposal changed since it was read", nil)
+	}
+	stored, err := decideProposals{d.w}.Get(ctx, p.ID())
+	if err != nil {
+		return err
+	}
+	if err := stored.ReleaseApply(); err != nil {
+		return err
+	}
+	d.w.proposals[p.ID()] = stored
+	return nil
+}
+
 func (d decideDecisions) Commit(ctx context.Context, p *aggregate.SkillProposal, row *aggregate.SkillOwnership) error {
 	d.w.writeOrder("commit")
 	if err := ctx.Err(); err != nil {
@@ -245,6 +341,22 @@ func (d decideDecisions) Commit(ctx context.Context, p *aggregate.SkillProposal,
 	if d.w.commitFail {
 		d.w.commitFail = false
 		return fmt.Errorf("a simulated commit failure")
+	}
+	// The same precondition the SQL store keeps: an accept commits only a row
+	// still marked applying, a dismissal only a pending one. A fixture that
+	// stored the working pointer itself has no separate stored state — its
+	// status is whatever the caller mutated it to — so the check applies only
+	// when the store holds a different object, as a real row always does.
+	cur := d.w.proposals[p.ID()]
+	if cur == nil {
+		return apperror.NewNotFoundError("proposal", nil)
+	}
+	want := enum.SkillProposalPending
+	if p.Status() == enum.SkillProposalAccepted {
+		want = enum.SkillProposalApplying
+	}
+	if cur != p && cur.Status() != want {
+		return apperror.New(409, "the proposal's recorded state does not allow this decision", nil)
 	}
 	if row != nil {
 		key := string(row.Root()) + "/" + row.Name()
@@ -300,14 +412,78 @@ func (d decideDecisions) CommitRevert(ctx context.Context, p *aggregate.SkillPro
 
 type decideWriter struct{ w *decideWorld }
 
+func (w *decideWorld) supportMap() map[string]map[string]string {
+	if w.support == nil {
+		w.support = map[string]map[string]string{}
+	}
+	return w.support
+}
+
+// decideManifestDigest is the double's manifest identity, the same function
+// the real digest uses: SKILL.md bytes plus the support files, so a
+// supporting-file-only change moves it exactly as production's does.
+func decideManifestDigest(content string, files map[string]string) string {
+	list := make([]valueobject.SkillFile, 0, len(files))
+	for p, c := range files {
+		list = append(list, valueobject.SkillFile{Path: p, Content: c})
+	}
+	return valueobject.SkillManifestDigest(content, list)
+}
+
+// evidencedFiles attaches the class-appropriate citation shape to every
+// file that lacks one — the shape the write boundary checks. Fixtures that
+// bypass admission (a seeded row, a stored proposal) still answer to it.
+func evidencedFiles(files []valueobject.SkillFile) []valueobject.SkillFile {
+	out := slices.Clone(files)
+	for i := range out {
+		if out[i].Evidence == nil {
+			out[i].Evidence = fileEvidenceFor(out[i].Path)
+		}
+	}
+	return out
+}
+
+// fileEvidenceFor is the citation shape one manifest path's class allows:
+// scripts cite a call, references and templates the owner's words.
+func fileEvidenceFor(path string) *valueobject.SkillFileEvidence {
+	if strings.HasPrefix(path, "scripts/") {
+		return &valueobject.SkillFileEvidence{Kind: "call", Call: "call_1", Tool: "run_command"}
+	}
+	return &valueobject.SkillFileEvidence{Kind: "quote", Quote: "write release notes like the last one"}
+}
+
 func (d decideWriter) Write(ctx context.Context, root enum.SkillRoot, doc repository.SkillDocument, expectDigest string) (repository.SkillWritten, error) {
-	d.w.writeOrder("write")
-	key := string(root) + "/" + doc.Name
-	rendered := decideRender(doc)
-	digest := skillDigestString(rendered)
+	return d.WriteManifest(ctx, root, doc, nil, expectDigest)
+}
+
+// writeManifestCore is the double's manifest compare-and-swap. Like the real
+// writer it leaves the manifest the write produces — the named files plus
+// the support files already held that neither the manifest nor the recorded
+// remove list touches — and reports the digest of that post-write state. A
+// removal lands only while the support file still holds the bytes the map
+// records, the same content check the real sweep makes.
+func (d decideWriter) writeManifestCore(root enum.SkillRoot, name, content string, files map[string]string, remove map[string]string, expectDigest string) (repository.SkillWritten, error) {
+	key := string(root) + "/" + name
+	result := map[string]string{}
+	for p, c := range d.w.support[key] {
+		result[p] = c
+	}
+	for p, c := range files {
+		result[p] = c
+	}
+	for rel, want := range remove {
+		if _, keep := files[rel]; !keep && d.w.support[key][rel] == want {
+			delete(result, rel)
+		}
+	}
+	digest := decideManifestDigest(content, result)
 	written := repository.SkillWritten{Path: key + "/SKILL.md", Digest: digest}
 	cur, exists := d.w.files[key]
-	if exists && skillDigestString(cur) == digest {
+	currentDigest := ""
+	if exists {
+		currentDigest = decideManifestDigest(cur, d.w.support[key])
+	}
+	if exists && currentDigest == digest {
 		if d.w.afterWrite != nil {
 			d.w.afterWrite()
 		}
@@ -317,14 +493,72 @@ func (d decideWriter) Write(ctx context.Context, root enum.SkillRoot, doc reposi
 		if exists {
 			return written, apperror.New(409, "exists", nil)
 		}
-	} else if !exists || skillDigestString(cur) != expectDigest {
+	} else if !exists || currentDigest != expectDigest {
 		return written, apperror.New(409, "changed", nil)
 	}
-	d.w.files[key] = rendered
+	d.w.writeOrder("write")
+	d.w.files[key] = content
+	d.w.supportMap()[key] = result
 	if d.w.afterWrite != nil {
 		d.w.afterWrite()
 	}
 	return written, nil
+}
+
+func (d decideWriter) WriteManifest(ctx context.Context, root enum.SkillRoot, doc repository.SkillDocument, remove map[string]string, expectDigest string) (repository.SkillWritten, error) {
+	rendered := decideRender(doc)
+	files := make(map[string]string, len(doc.Files))
+	for _, f := range doc.Files {
+		files[f.Path] = f.Content
+	}
+	return d.writeManifestCore(root, doc.Name, rendered, files, remove, expectDigest)
+}
+
+func (d decideWriter) WriteManifestFile(ctx context.Context, root enum.SkillRoot, file string, files map[string]string, remove map[string]string, expectDigest string) (repository.SkillWritten, error) {
+	doc, _, err := d.ValidateFile(file)
+	if err != nil {
+		return repository.SkillWritten{}, err
+	}
+	return d.writeManifestCore(root, doc.Name, file, files, remove, expectDigest)
+}
+
+// RemoveManifestFiles mirrors the real content-checked removal: a recorded
+// path goes only while its support bytes still match, and an emptied support
+// map leaves nothing behind.
+func (d decideWriter) RemoveManifestFiles(ctx context.Context, root enum.SkillRoot, name string, remove map[string]string) error {
+	key := string(root) + "/" + name
+	support := d.w.supportMap()[key]
+	for rel, want := range remove {
+		if support[rel] == want {
+			delete(support, rel)
+		}
+	}
+	if len(support) == 0 {
+		delete(d.w.support, key)
+	}
+	return nil
+}
+
+func (d decideWriter) ReadFiles(ctx context.Context, root enum.SkillRoot, name string) (map[string]string, error) {
+	out := map[string]string{}
+	for p, c := range d.w.support[string(root)+"/"+name] {
+		out[p] = c
+	}
+	return out, nil
+}
+
+func (d decideWriter) DigestManifest(doc repository.SkillDocument) (string, error) {
+	return decideManifestDigest(decideRender(doc), manifestFilesToMap(doc.Files)), nil
+}
+
+// manifestFilesToMap converts the document's file slice to the path map the
+// double's digests consume.
+func manifestFilesToMap(files []valueobject.SkillFile) map[string]string {
+	out := make(map[string]string, len(files))
+	for _, f := range files {
+		out[f.Path] = f.Content
+	}
+	return out
 }
 func (d decideWriter) Render(doc repository.SkillDocument) (string, string, error) {
 	if d.w.renderErr != nil {
@@ -356,48 +590,30 @@ func (d decideWriter) WriteFile(ctx context.Context, root enum.SkillRoot, file s
 		return repository.SkillWritten{}, err
 	}
 	key := string(root) + "/" + doc.Name
-	written := repository.SkillWritten{Path: key + "/SKILL.md", Digest: skillDigestString(file)}
-	cur, exists := d.w.files[key]
-	if !exists {
-		// A nusashell entry of the fake catalog with no fake file stands on
-		// disk with its catalog digest, as Read reports it.
-		for _, s := range d.w.catalog {
-			if s.Source == string(root) && s.Name == doc.Name {
-				cur, exists = "digest:"+s.Digest, true
-			}
-		}
+	// Like the real writer: the manifest is the new SKILL.md plus the
+	// supporting files the directory already holds.
+	files := map[string]string{}
+	for p, c := range d.w.support[key] {
+		files[p] = c
 	}
-	if exists && skillDigestString(cur) == written.Digest {
-		return written, nil
-	}
-	if expectDigest == "" {
-		if exists {
-			return written, apperror.New(409, "the skill "+key+" already exists", nil)
-		}
-	} else if !exists || skillDigestString(cur) != expectDigest {
-		return written, apperror.New(409, "the skill "+key+" changed since it was read", nil)
-	}
-	d.w.writeOrder("write")
-	d.w.files[key] = file
-	if d.w.afterWrite != nil {
-		d.w.afterWrite()
-	}
-	return written, nil
+	return d.writeManifestCore(root, doc.Name, file, files, nil, expectDigest)
 }
 
-// Archive moves the file out only while it still holds the digest the caller
-// read, as the real writer does, and it records the move in the call order.
+// Archive moves the file out only while its manifest still holds the digest
+// the caller read, as the real writer does, and it records the move in the
+// call order.
 func (d decideWriter) Archive(ctx context.Context, root enum.SkillRoot, name, expectDigest string) error {
 	key := string(root) + "/" + name
 	cur, ok := d.w.files[key]
 	if !ok {
 		return apperror.NewNotFoundError("the skill "+name, nil)
 	}
-	if skillDigestString(cur) != expectDigest {
+	if decideManifestDigest(cur, d.w.support[key]) != expectDigest {
 		return apperror.New(409, "the skill "+name+" changed since it was read", nil)
 	}
 	d.w.writeOrder("archive")
 	delete(d.w.files, key)
+	delete(d.w.support, key)
 	if d.w.afterArchive != nil {
 		d.w.afterArchive()
 	}
@@ -409,6 +625,7 @@ type decideFileDelete struct {
 	key     string
 	name    string
 	content string
+	support map[string]string
 }
 
 func (d decideFileDelete) Name() string { return d.name }
@@ -421,23 +638,32 @@ func (d decideFileDelete) Finish(context.Context) error {
 }
 func (d decideFileDelete) Restore(context.Context) error {
 	d.w.files[d.key] = d.content
+	d.w.supportMap()[d.key] = d.support
 	return nil
 }
 
-// PrepareDelete hides the file only while it still holds the digest the
-// caller read, as the real writer does.
+// PrepareDelete hides the file only while its manifest still holds the
+// digest the caller read, as the real writer does.
 func (d decideWriter) PrepareDelete(ctx context.Context, root enum.SkillRoot, name, expectDigest string) (repository.SkillFileDelete, error) {
 	key := string(root) + "/" + name
 	cur, ok := d.w.files[key]
 	if !ok {
 		return nil, apperror.NewNotFoundError("the skill "+name, nil)
 	}
-	if skillDigestString(cur) != expectDigest {
+	if decideManifestDigest(cur, d.w.support[key]) != expectDigest {
 		return nil, apperror.New(409, "the skill "+name+" changed since it was read", nil)
 	}
 	d.w.writeOrder("delete")
+	var support map[string]string
+	if s, ok := d.w.support[key]; ok {
+		support = map[string]string{}
+		for p, c := range s {
+			support[p] = c
+		}
+	}
 	delete(d.w.files, key)
-	return decideFileDelete{w: d.w, key: key, name: name, content: cur}, nil
+	delete(d.w.support, key)
+	return decideFileDelete{w: d.w, key: key, name: name, content: cur, support: support}, nil
 }
 
 func (d decideWriter) PendingDeletes(context.Context, enum.SkillRoot) ([]repository.SkillFileDelete, error) {
@@ -480,7 +706,7 @@ func (d decideCatalog) List(ctx context.Context, workspace string) (repository.S
 		content := d.w.files["nusashell/"+name]
 		skills = append(skills, repository.Skill{
 			Name: name, Description: decideDescription(content), Source: "nusashell",
-			Path: "nusashell/" + name + "/SKILL.md", Digest: skillDigestString(content),
+			Path: "nusashell/" + name + "/SKILL.md", Digest: decideManifestDigest(content, d.w.support["nusashell/"+name]),
 		})
 	}
 	return repository.SkillCatalog{Skills: skills}, nil
@@ -551,6 +777,7 @@ func decideSetup() (*decideWorld, ApplyDeps) {
 		proposals: map[string]*aggregate.SkillProposal{},
 		rows:      map[string]*aggregate.SkillOwnership{},
 		files:     map[string]string{},
+		support:   map[string]map[string]string{},
 	}
 	deps := ApplyDeps{
 		Proposals: decideProposals{w},
@@ -642,8 +869,8 @@ func TestApplyAcceptsACreate(t *testing.T) {
 	if row == nil || row.Level() != enum.SkillLevelAgent {
 		t.Errorf("the ownership row is missing or wrong: %+v", row)
 	}
-	if len(w.calls) != 2 || w.calls[0] != "write" || w.calls[1] != "commit" {
-		t.Errorf("the write must come before the commit: %v", w.calls)
+	if len(w.calls) != 3 || w.calls[0] != "begin-apply" || w.calls[1] != "write" || w.calls[2] != "commit" {
+		t.Errorf("the write-ahead mark, the write, and the commit must come in order: %v", w.calls)
 	}
 	if stored.AcceptedLevel() != enum.SkillLevelAgent {
 		t.Errorf("the default level is not agent: %s", stored.AcceptedLevel())
@@ -751,10 +978,20 @@ func TestApplyPatchChangedTarget(t *testing.T) {
 
 func decidePatchWorld(t *testing.T, w *decideWorld) (string, string) {
 	t.Helper()
+	digest := decidePatchWorldSupport(t, w, map[string]string{})
+	return digest, digest
+}
+
+// decidePatchWorldSupport is decidePatchWorld with a supporting-file
+// pre-image already on disk: the target's manifest digest covers SKILL.md
+// and the files alike, exactly as a real read computes it.
+func decidePatchWorldSupport(t *testing.T, w *decideWorld, support map[string]string) string {
+	t.Helper()
 	original := decideDoc()
 	rendered := decideRender(original)
-	digest := skillDigestString(rendered)
+	digest := decideManifestDigest(rendered, support)
 	w.files["nusashell/release-notes"] = rendered
+	w.support["nusashell/release-notes"] = support
 	w.catalog = []repository.Skill{{Name: "release-notes", Description: "Use when writing release notes", Source: "nusashell"}}
 	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "release-notes", enum.SkillLevelAgent, digest)
 	if err != nil {
@@ -774,7 +1011,7 @@ func decidePatchWorld(t *testing.T, w *decideWorld) (string, string) {
 		t.Fatalf("patch proposal: %v", err)
 	}
 	w.proposals[p.ID()] = p
-	return digest, digest
+	return digest
 }
 
 func TestApplyAcceptsAPatch(t *testing.T) {
@@ -796,12 +1033,12 @@ func TestApplyAcceptsAPatch(t *testing.T) {
 	}
 }
 
-func TestApplyCommitFailureAndSecondAcceptFinishes(t *testing.T) {
+func TestApplyCommitFailureAndRecoveryFinishes(t *testing.T) {
 	w, deps := decideSetup()
 	p := decideProposal(t, enum.SkillProposalCreate)
 	w.proposals[p.ID()] = p
 	// The first commit fails after the file is written: the file stays, the
-	// store is untouched, and the error tells the owner a retry finishes it.
+	// row keeps its write-ahead mark, and the error says recovery settles it.
 	decisions := deps.Decisions.(decideDecisions)
 	decisions.w.commitFail = true
 	err := applyStored(context.Background(), deps, p.ID())
@@ -814,19 +1051,29 @@ func TestApplyCommitFailureAndSecondAcceptFinishes(t *testing.T) {
 	if len(w.rows) != 0 {
 		t.Error("a failed commit left a row behind")
 	}
-	// The store still holds the pending proposal; the owner accepts again.
-	pending := w.proposals[p.ID()]
-	if pending.Status() != enum.SkillProposalPending {
-		t.Fatalf("the stored proposal must still be pending, got %s", pending.Status())
+	// The store holds the applying proposal with its pre-image recorded; a
+	// second apply refuses it — the row is mid-write, not open.
+	stored := w.proposals[p.ID()]
+	if stored.Status() != enum.SkillProposalApplying {
+		t.Fatalf("the stored proposal must be applying, got %s", stored.Status())
 	}
-	if err := applyStored(context.Background(), deps, p.ID()); err != nil {
-		t.Fatalf("the second accept: %v", err)
+	if err := applyStored(context.Background(), deps, p.ID()); apperror.As(err).StatusCode() != 409 {
+		t.Errorf("a second apply of an applying row: %v; want a 409", err)
+	}
+	// Startup recovery finds the committed bytes on disk, finishes the
+	// decision, and writes the ownership row.
+	diagnostics, err := RecoverManifests(context.Background(), recoverDeps(w))
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if len(diagnostics) != 0 {
+		t.Fatalf("diagnostics = %v, want none", diagnostics)
 	}
 	if w.rows["nusashell/release-notes"] == nil {
-		t.Error("the second accept did not finish the row")
+		t.Error("the recovery did not finish the row")
 	}
 	if got := w.proposals[p.ID()].Status(); got != enum.SkillProposalAccepted {
-		t.Errorf("the second accept did not decide the proposal: %s", got)
+		t.Errorf("the recovery did not decide the proposal: %s", got)
 	}
 }
 
@@ -927,20 +1174,17 @@ func TestApplyCreateWhoseNameIsLiveOnlyInAnotherWorkspaceIsRefused(t *testing.T)
 	}
 }
 
-// decideLeftover makes the state a failed accept leaves: the file is written,
-// no ownership row claims it, and the proposal is still pending.
+// decideLeftover makes the state a failed accept left before the write-ahead
+// protocol — the only pending leftover the new one can still produce: the
+// file the change would write sits on disk with no row and no decision
+// recorded. New failures leave an applying row instead, which recovery
+// settles; this fixture stands in for rows written by older builds.
 func decideLeftover(t *testing.T) (*decideWorld, ApplyDeps, *aggregate.SkillProposal) {
 	t.Helper()
 	w, deps := decideSetup()
 	p := decideProposal(t, enum.SkillProposalCreate)
 	w.proposals[p.ID()] = p
-	deps.Decisions.(decideDecisions).w.commitFail = true
-	if apperror.As(applyStored(context.Background(), deps, p.ID())).StatusCode() != 500 {
-		t.Fatal("the first accept must fail at the commit")
-	}
-	if _, ok := w.files["nusashell/release-notes"]; !ok || w.rows["nusashell/release-notes"] != nil {
-		t.Fatalf("a failed accept must leave the file and no row: files %v, rows %v", w.files, w.rows)
-	}
+	w.files["nusashell/"+p.Name()] = decideRender(proposalDocument(p))
 	return w, deps, p
 }
 
@@ -969,21 +1213,21 @@ func TestApplyCountsTheLoopsOwnLeftoverOnce(t *testing.T) {
 	}
 }
 
-// A patch whose commit failed has its new bytes on disk under the old row. Those
-// bytes are not the file the patch read, so the change no longer applies: a
-// second apply is refused before the writer runs, and the row stays pending for
-// the pass to retire.
-func TestApplyPatchCommitFailureLeavesAStaleProposal(t *testing.T) {
+// A patch whose commit failed has its new bytes on disk under the old row.
+// The row keeps its applying mark — the pre-image is durable — so a second
+// apply refuses it and startup recovery commits the decision the write
+// already landed.
+func TestApplyPatchCommitFailureLeavesAnApplyingProposal(t *testing.T) {
 	w, deps := decideSetup()
 	decidePatchWorld(t, w)
 	p := w.proposals["sprop_test"]
 	w.commitFail = true
-	const failed = "the loop wrote the skill file, but the change was not recorded; the skill reads as changed by hand until its level is set on the Skills page"
+	const failed = "the loop wrote the skill file, but recording the change failed; the next start finishes or rolls it back, and the skill reads as changed by hand until its level is set on the Skills page"
 	if err := applyStored(context.Background(), deps, p.ID()); err == nil || err.Error() != failed || apperror.As(err).StatusCode() != 500 {
 		t.Fatalf("the first patch accept: %v; want a 500 saying %q", err, failed)
 	}
 	calls := len(w.calls)
-	const refused = "the loop wrote this skill's file, but the change was not recorded"
+	const refused = "this change was already applied or retired"
 	err := applyStored(context.Background(), deps, p.ID())
 	if apperror.As(err).StatusCode() != 409 || err.Error() != refused {
 		t.Errorf("the second accept: %v; want a 409 saying %q", err, refused)
@@ -991,8 +1235,35 @@ func TestApplyPatchCommitFailureLeavesAStaleProposal(t *testing.T) {
 	if len(w.calls) != calls {
 		t.Errorf("the refused accept reached the writer: %v", w.calls)
 	}
-	if got := w.proposals[p.ID()].Status(); got != enum.SkillProposalPending {
+	if got := w.proposals[p.ID()].Status(); got != enum.SkillProposalApplying {
 		t.Errorf("the refused accept changed the proposal: %s", got)
+	}
+	// The write-ahead record is what makes the row settleable: the applying
+	// row carries the SKILL.md and manifest pre-image durably, and the mark,
+	// the write, and the commit ran in that order — never write-then-mark.
+	stored := w.proposals[p.ID()]
+	if want := decideRender(decideDoc()); stored.PreviousFile() != want {
+		t.Errorf("the applying row's SKILL.md pre-image = %q, want %q", stored.PreviousFile(), want)
+	}
+	if stored.PreviousFiles() == nil {
+		t.Error("the applying row carries no manifest pre-image")
+	}
+	if len(w.calls) < 3 || w.calls[0] != "begin-apply" || w.calls[1] != "write" || w.calls[2] != "commit" {
+		t.Errorf("the write-ahead mark must precede the write and the commit: %v", w.calls)
+	}
+	// Recovery sees the committed bytes and finishes the decision.
+	diagnostics, err := RecoverManifests(context.Background(), recoverDeps(w))
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if len(diagnostics) != 0 {
+		t.Fatalf("diagnostics = %v, want none", diagnostics)
+	}
+	if got := w.proposals[p.ID()].Status(); got != enum.SkillProposalAccepted {
+		t.Errorf("the recovery did not decide the proposal: %s", got)
+	}
+	if row := w.rows["nusashell/release-notes"]; row == nil {
+		t.Error("the recovery did not finish the ownership row")
 	}
 }
 
@@ -1091,7 +1362,7 @@ func TestPatchChangedCauseNamesTheLoopOnlyForItsOwnFailedCommit(t *testing.T) {
 		t.Errorf("the skill row's changedCause = %q (changed %v), want the loop sentence", got, changed)
 	}
 
-	recorded, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "release-notes", enum.SkillLevelAgent, skillDigestString(leftover))
+	recorded, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "release-notes", enum.SkillLevelAgent, decideManifestDigest(leftover, w.support["nusashell/release-notes"]))
 	if err != nil {
 		t.Fatalf("row: %v", err)
 	}
@@ -1168,7 +1439,7 @@ func TestRevertPatchWritesThePreviousFileBack(t *testing.T) {
 		t.Fatalf("the revert did not write the previous file back: %q", w.files["nusashell/release-notes"])
 	}
 	row := w.rows["nusashell/release-notes"]
-	if row == nil || row.Digest() != skillDigestString(before) || row.Level() != enum.SkillLevelAgent {
+	if row == nil || row.Digest() != decideManifestDigest(before, w.support["nusashell/release-notes"]) || row.Level() != enum.SkillLevelAgent {
 		t.Fatalf("the row does not follow the restored file: %+v", row)
 	}
 	stored := w.proposals["sprop_test"]

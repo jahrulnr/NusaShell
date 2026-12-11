@@ -14,8 +14,10 @@ test('filterQuery omits every default', () => {
 
 test('the open preset expands to its working statuses; all sends no constraint', () => {
   assert.equal(statusGroups.open.join(','), 'backlog,todo,in_progress,review');
+  assert.deepEqual(statusGroups.canceled, ['canceled']);
   assert.deepEqual(filterQuery({ ...defaultFilters(), preset: 'all' }), {});
   assert.deepEqual(filterQuery({ ...defaultFilters(), preset: 'done' }), { status: 'done' });
+  assert.deepEqual(filterQuery({ ...defaultFilters(), preset: 'canceled' }), { status: 'canceled' });
 });
 
 test('the archived preset flips the archived flag, not a status', () => {
@@ -104,6 +106,22 @@ test('the list renders rows with kind, ref, title, priority, and the second line
   host.remove();
 });
 
+test('a canceled ticket renders its preset count and pill', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets': { tickets: [ticket({ status: 'canceled', title: 'Dropped idea' })], total: 1, counts: { live: 1, archived: 0, unread: 0, byStatus: { canceled: 1 } } },
+    'GET /api/projects/p1/conversations': [],
+  });
+  state.projectThreads = { p1: [] };
+  const host = mount();
+  await sleep(20);
+  const preset = [...host.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Canceled'));
+  assert.ok(preset, 'the Canceled preset renders');
+  assert.ok(preset.textContent.includes('1'), 'the preset count renders');
+  const row = host.querySelector('[data-ticket-row]');
+  assert.ok(row.textContent.includes('Canceled'), 'the row shows the Canceled pill');
+  host.remove();
+});
+
 test('an empty board invites the first ticket', async () => {
   mockApi({
     'GET /api/projects/p1/tickets': { tickets: [], total: 0, counts: { live: 0, archived: 0, unread: 0, byStatus: {} } },
@@ -130,6 +148,23 @@ test('a filtered empty result offers to clear the filters', async () => {
   done.click();
   await sleep(20);
   assert.ok(host.textContent.includes('No tickets match these filters'), 'no-match copy renders');
+  host.remove();
+});
+
+test('an open preset whose work is all closed says so, not "no tickets yet"', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets': { tickets: [], total: 0, counts: { live: 2, archived: 0, unread: 0, byStatus: { done: 1, canceled: 1 } } },
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mount();
+  await sleep(20);
+  assert.ok(host.textContent.includes('Nothing is open'), 'the closed-board copy renders');
+  assert.equal(host.textContent.includes('No tickets yet'), false, 'a closed board is not an empty one');
+  const showAll = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Show all');
+  assert.ok(showAll, 'Show all is offered');
+  showAll.click();
+  await sleep(20);
+  assert.equal(host.textContent.includes('Nothing is open'), false, 'switching to All leaves the closed-board copy');
   host.remove();
 });
 

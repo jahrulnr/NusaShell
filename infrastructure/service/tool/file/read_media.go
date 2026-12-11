@@ -45,6 +45,7 @@ func NewReadMediaTool(store drepo.Workspace, root string, media MediaDeps) (serv
 		json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the workspace root, an absolute host path, or ~/… for the owner's home"}},"required":["path"]}`),
 		true,
 		enum.ToolPermissionAgent,
+		valueobject.ReadOnly(),
 	)
 	if err != nil {
 		return nil, err

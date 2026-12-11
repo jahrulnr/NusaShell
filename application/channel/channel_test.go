@@ -1904,7 +1904,7 @@ func TestChatIntakeResidentRoomRule(t *testing.T) {
 // transientSendErr is a channel refusal a retry may fix.
 type transientSendErr struct{ msg string }
 
-func (e transientSendErr) Error() string  { return e.msg }
+func (e transientSendErr) Error() string   { return e.msg }
 func (e transientSendErr) Transient() bool { return true }
 
 // A chat that refuses the reply leaves the loss on the reply itself: one

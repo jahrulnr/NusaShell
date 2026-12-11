@@ -55,6 +55,7 @@ func New(store drepo.Workspace, root string, maps *symbol.Manager) (dservice.Too
 		json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"absolute folder to map — the workspace dir or a bound extra folder"},"folders":{"type":"array","items":{"type":"string"},"description":"bound folders the record lists (harness input; agents should pass only path)"}},"required":["path"]}`),
 		true,
 		enum.ToolPermissionGeneral,
+		valueobject.ReadOnly(),
 	)
 	if err != nil {
 		return nil, err

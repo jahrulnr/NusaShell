@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -25,29 +26,33 @@ var (
 // Slice and map getters share internal storage by design — this is an
 // internal domain, not a defensive boundary.
 type Conversation struct {
-	id            string
-	providerID    string      // bound provider/account id for resume — strict DDD: aggregate roots reference by id, resolved via Provider repository
-	modelID       string      // bound model id on that providerID — Send may still override per request
-	effort        enum.Effort // reasoning effort the owner picked for the room; unset = the model's configured effort
-	upstream      string      // aggregator backend the owner pinned for the room; "" = the provider decides
-	personaID     string      // the persona the owner picked for the room; "" = DefaultPersonaID
-	fusionID      string      // the fusion the room leads; "" = the room runs alone
-	sidekickOf    string      // the lead room this room is the sidekick of; "" = an owner's room
-	watchOf       string      // the resident room this room is the heartbeat watch room of; "" = not a watch room
-	systemPrompt  string
-	title         string // optional display title for conversation lists
-	workspace     string // absolute directory the room's tools work in; empty = the delivery's default
-	environment   enum.Environment
-	agentID       string                       // bound external agent; empty = the model runtime
-	studio        enum.ModelType               // media kind a studio room generates; empty = a chat room
-	studioOptions valueobject.MediaOptions     // the studio room's generation options
-	studioParams  valueobject.StudioParams     // call-owned generation fields for a studio room
-	agentSession  string                       // the agent's own session handle, opaque to the domain
-	agentOptions  valueobject.ConfigSelections // the owner's picks of the agent's session options (mode, …), in apply order
-	agentContext  valueobject.AgentContext     // what the agent last reported about its session's context; belongs to agentSession
-	agentTitle    string                       // the title an agent last gave the room; a title that differs is the owner's
-	projectID     string                       // owning project; empty = none
-	pinned        bool                         // kept at the top of the owner's list
+	id             string
+	providerID     string              // bound provider/account id for resume — strict DDD: aggregate roots reference by id, resolved via Provider repository
+	modelID        string              // bound model id on that providerID — Send may still override per request
+	effort         enum.Effort         // reasoning effort the owner picked for the room; unset = the model's configured effort
+	upstream       string              // aggregator backend the owner pinned for the room; "" = the provider decides
+	personaID      string              // the persona the owner picked for the room; "" = DefaultPersonaID
+	fusionID       string              // the fusion the room leads; "" = the room runs alone
+	sidekickOf     string              // the lead room this room is the sidekick of; "" = an owner's room
+	watchOf        string              // the resident room this room is the heartbeat watch room of; "" = not a watch room
+	workerOf       string              // the parent room this ephemeral worker reports its settlement to; "" = not a worker
+	workerGroup    string              // the optional label the spawner gave this worker set
+	workerEnvelope enum.WorkerEnvelope // the capability boundary the worker's turns run under; "" = unrestricted
+	workerNotify   bool                // the settlement also reaches the parent's origin chat
+	systemPrompt   string
+	title          string // optional display title for conversation lists
+	workspace      string // absolute directory the room's tools work in; empty = the delivery's default
+	environment    enum.Environment
+	agentID        string                       // bound external agent; empty = the model runtime
+	studio         enum.ModelType               // media kind a studio room generates; empty = a chat room
+	studioOptions  valueobject.MediaOptions     // the studio room's generation options
+	studioParams   valueobject.StudioParams     // call-owned generation fields for a studio room
+	agentSession   string                       // the agent's own session handle, opaque to the domain
+	agentOptions   valueobject.ConfigSelections // the owner's picks of the agent's session options (mode, …), in apply order
+	agentContext   valueobject.AgentContext     // what the agent last reported about its session's context; belongs to agentSession
+	agentTitle     string                       // the title an agent last gave the room; a title that differs is the owner's
+	projectID      string                       // owning project; empty = none
+	pinned         bool                         // kept at the top of the owner's list
 	// resident marks the one permanent owner-facing assistant room
 	// (NusaBoss). It is never deleted, never joins a project, and a fork of
 	// it is an ordinary room.
@@ -595,8 +600,10 @@ type ContinueVerdict struct {
 }
 
 // continueWindow bounds how long after the cut an automatic continuation
-// may still run — measured from the interruption's own stamp.
-const continueWindow = 60 * time.Minute
+// may still run — measured from the interruption's own stamp. The window
+// itself is the interruption record's, shared with every layer that asks
+// whether a cut turn is still owed a resume.
+const continueWindow = valueobject.ContinueWindow
 
 // ContinueEligibility is the aggregate's half of the auto-continue
 // predicate (ADR-0005 decision 6): the room kind, the stored interruption,
@@ -625,22 +632,30 @@ func (c *Conversation) ContinueEligibility(now time.Time, globalOn bool) Continu
 		return no(ContinueReasonPermission)
 	}
 	msgs := c.Messages()
-	if len(msgs) == 0 {
+	// System-role records are provenance chrome — turn-origin notes and
+	// injection records appended before the provider call — not
+	// conversation. A turn cut before its first reply leaves one as the
+	// literal tail, so the tail's shape is read beneath them.
+	tail := len(msgs) - 1
+	for tail >= 0 && msgs[tail].Role() == enum.RoleSystem {
+		tail--
+	}
+	if tail < 0 {
 		return no(ContinueReasonTail)
 	}
-	tail := msgs[len(msgs)-1]
+	m := msgs[tail]
 	switch {
-	case tail.Role() == enum.RoleAssistant && tail.FinishReason() == enum.FinishReasonInterrupted:
+	case m.Role() == enum.RoleAssistant && m.FinishReason() == enum.FinishReasonInterrupted:
 		// An interrupted reply the model could read as finished needs the
 		// nudge — unless a tool call it made still waits for its result,
 		// which Resume would run again (decision 8 forbids that).
-		for _, call := range tail.ToolCalls() {
+		for _, call := range m.ToolCalls() {
 			if call.Type() == enum.TooltypeOrigin && !call.HasOutput() {
 				return no(ContinueReasonTail)
 			}
 		}
 		return ContinueVerdict{OK: true, Nudge: true}
-	case tail.Role() == enum.RoleUser && continueTailInput(tail.UserType()):
+	case m.Role() == enum.RoleUser && continueTailInput(m.UserType()):
 		// A prompt with no reply: the model has nothing to conclude from,
 		// so a plain resume is correct.
 		return ContinueVerdict{OK: true}
@@ -699,6 +714,9 @@ func (c *Conversation) SetFusion(id string) error {
 		if c.sidekickOf != "" {
 			return ErrSidekickLeads
 		}
+		if c.workerOf != "" {
+			return errors.New("a worker thread cannot lead a fusion")
+		}
 		if err := valueobject.ValidID(id); err != nil {
 			return err
 		}
@@ -720,6 +738,9 @@ func (c *Conversation) SetSidekickOf(leadID string) error {
 	if c.studio != "" {
 		return ErrStudioRoom
 	}
+	if c.workerOf != "" {
+		return errors.New("a worker thread cannot be a sidekick")
+	}
 	leadID = strings.TrimSpace(leadID)
 	if leadID == "" || leadID == c.id {
 		return errors.New("a sidekick needs a lead thread other than itself")
@@ -734,6 +755,57 @@ func (c *Conversation) SetSidekickOf(leadID string) error {
 // SidekickOf is the lead room this room is the sidekick of; "" = an
 // ordinary room.
 func (c Conversation) SidekickOf() string { return c.sidekickOf }
+
+// workerGroupMax bounds the label a spawner gives a worker set.
+const workerGroupMax = 80
+
+// SetWorker marks the room as an ephemeral worker of the parent room
+// parentID: task-scoped, read-bounded in v1, and settled back to that
+// parent exactly once when its turn ends. It is set once, when the spawn
+// opens the room, and never changes — a worker belongs to exactly one
+// parent for its whole life.
+func (c *Conversation) SetWorker(parentID, group string, envelope enum.WorkerEnvelope, notify bool) error {
+	if c.studio != "" {
+		return ErrStudioRoom
+	}
+	if c.sidekickOf != "" || c.fusionID != "" {
+		return errors.New("a worker thread cannot be a sidekick or lead a fusion")
+	}
+	parentID = strings.TrimSpace(parentID)
+	if parentID == "" || parentID == c.id {
+		return errors.New("a worker needs a parent thread other than itself")
+	}
+	if err := valueobject.ValidID(parentID); err != nil {
+		return err
+	}
+	if envelope == "" {
+		envelope = enum.WorkerEnvelopeRead
+	}
+	if _, ok := enum.ParseWorkerEnvelope(envelope.String()); !ok {
+		return fmt.Errorf("worker envelope %q is not a value", envelope)
+	}
+	group = strings.Join(strings.Fields(group), " ")
+	if utf8.RuneCountInString(group) > workerGroupMax {
+		return fmt.Errorf("worker group is longer than %d characters", workerGroupMax)
+	}
+	c.workerOf, c.workerGroup, c.workerEnvelope, c.workerNotify = parentID, group, envelope, notify
+	return nil
+}
+
+// WorkerOf is the parent room this worker reports its settlement to; ""
+// = the room is not a worker.
+func (c Conversation) WorkerOf() string { return c.workerOf }
+
+// WorkerGroup is the label the spawner gave this worker set; "" = none.
+func (c Conversation) WorkerGroup() string { return c.workerGroup }
+
+// WorkerEnvelope is the capability boundary the worker's turns run under;
+// "" = unrestricted (only reachable on a non-worker room).
+func (c Conversation) WorkerEnvelope() enum.WorkerEnvelope { return c.workerEnvelope }
+
+// WorkerNotify reports whether the settlement also reaches the parent's
+// origin chat.
+func (c Conversation) WorkerNotify() bool { return c.workerNotify }
 
 // ErrWatchRoomMutation refuses owner-level changes to a watch room: it is
 // owned by the resident assistant, the way a sidekick is owned by its lead.
@@ -1122,7 +1194,7 @@ func (c *Conversation) SetStudio(kind enum.ModelType) error {
 	if len(c.messages) > 0 {
 		return errors.New("a studio can only be chosen before the room's first message")
 	}
-	if c.agentID != "" || c.fusionID != "" || c.sidekickOf != "" || c.personaID != "" {
+	if c.agentID != "" || c.fusionID != "" || c.sidekickOf != "" || c.personaID != "" || c.workerOf != "" {
 		return ErrStudioRoom
 	}
 	c.studio = kind

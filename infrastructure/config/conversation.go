@@ -25,6 +25,12 @@ type ConversationConfig struct {
 	// AutoContinue is the server default for resuming a turn the harness
 	// cut: a room on inherit follows it, on/off override it per room.
 	AutoContinue bool `json:"auto_continue"`
+	// WorkersMaxConcurrent caps how many of one room's ephemeral workers
+	// may be live — running or queued — at once.
+	WorkersMaxConcurrent int `json:"workers_max_concurrent" default:"3"`
+	// WorkersMaxPerTurn caps how many workers one of a room's turns may
+	// spawn before it must wait for settlements.
+	WorkersMaxPerTurn int `json:"workers_max_per_turn" default:"4"`
 }
 
 // Normalize clamps invalid values back to unconfigured, then fills zeros
@@ -42,6 +48,12 @@ func (c *ConversationConfig) Normalize() {
 	}
 	if c.CompactKeepTail < 1 {
 		c.CompactKeepTail = 0
+	}
+	if c.WorkersMaxConcurrent < 0 {
+		c.WorkersMaxConcurrent = 0
+	}
+	if c.WorkersMaxPerTurn < 0 {
+		c.WorkersMaxPerTurn = 0
 	}
 	c.PromptCacheTTL = strings.TrimSpace(c.PromptCacheTTL)
 	ApplyDefaults(c)

@@ -106,6 +106,13 @@ type Chat struct {
 	Thread  string `json:"thread,omitempty"`
 }
 
+// Gate is the automation's post-run suppression rule on the wire: when the
+// reply matched the previous completed run, only its effect — the chat
+// notification and the chain — is suppressed. The run itself always happens.
+type Gate struct {
+	When string `json:"when"`
+}
+
 // Input is a full automation document from the owner.
 type Input struct {
 	Name       string
@@ -121,7 +128,13 @@ type Input struct {
 	Thread     string // "new" or "same"; empty is "new"
 	ProjectID  string
 	Notify     *Chat
-	ExpiresAt  time.Time
+	// Next chains a successful run's final reply into that automation;
+	// "" ends the chain. GateWhen is "always" or "changed"; Quiet sends no
+	// chat message on success (failures still notify).
+	Next      string
+	GateWhen  string
+	Quiet     bool
+	ExpiresAt time.Time
 	// Enabled is nil when the document says nothing: a new automation is
 	// enabled, an edited one keeps its current state.
 	Enabled *bool
@@ -161,6 +174,9 @@ type View struct {
 	ConversationID string     `json:"conversationId,omitempty"`
 	ProjectID      string     `json:"projectId,omitempty"`
 	Notify         *Chat      `json:"notify,omitempty"`
+	Next           string     `json:"next,omitempty"`
+	Gate           *Gate      `json:"gate,omitempty"`
+	Quiet          bool       `json:"quiet,omitempty"`
 	ExpiresAt      *time.Time `json:"expiresAt,omitempty"`
 	Enabled        bool       `json:"enabled"`
 	Expired        bool       `json:"expired"`
@@ -180,6 +196,13 @@ type RunView struct {
 	Event          string     `json:"event,omitempty"`
 	Status         string     `json:"status"`
 	Note           string     `json:"note,omitempty"`
+	// Quiet marks a run of a quiet automation; Skipped marks a completed
+	// run whose effect the changed gate suppressed. The chain links name
+	// the run this one answered and the run it started.
+	Quiet      bool   `json:"quiet,omitempty"`
+	Skipped    bool   `json:"skipped,omitempty"`
+	CauseRunID string `json:"causeRunId,omitempty"`
+	NextRunID  string `json:"nextRunId,omitempty"`
 }
 
 func timePtr(t time.Time) *time.Time {
@@ -201,6 +224,13 @@ func (a *App) view(au aggregate.Automation, last *entity.AutomationRun) View {
 	if n := au.Notify(); n != nil {
 		v.Notify = &Chat{Channel: n.Channel(), ChatID: n.ChatID(), Thread: n.Thread()}
 	}
+	if au.Next() != "" {
+		v.Next = au.Next()
+	}
+	if au.Gate().When() == valueobject.GateChanged {
+		v.Gate = &Gate{When: string(valueobject.GateChanged)}
+	}
+	v.Quiet = au.Quiet()
 	if last != nil {
 		rv := runView(*last)
 		v.LastRun = &rv
@@ -210,7 +240,8 @@ func (a *App) view(au aggregate.Automation, last *entity.AutomationRun) View {
 
 func runView(r entity.AutomationRun) RunView {
 	return RunView{ID: r.ID(), ScheduledAt: r.ScheduledAt(), StartedAt: r.StartedAt(), EndedAt: timePtr(r.EndedAt()),
-		ConversationID: r.ConversationID(), Event: r.Event(), Status: r.Status().String(), Note: r.Note()}
+		ConversationID: r.ConversationID(), Event: r.Event(), Status: r.Status().String(), Note: r.Note(),
+		Quiet: r.Quiet(), Skipped: r.Skipped(), CauseRunID: r.CauseRunID(), NextRunID: r.NextRunID()}
 }
 
 func invalid(err error) error { return apperror.New(400, err.Error(), err) }
@@ -276,6 +307,16 @@ func (a *App) apply(ctx context.Context, au *aggregate.Automation, in Input, now
 	} else {
 		au.SetNotify(nil)
 	}
+	au.SetNext(in.Next)
+	gate, err := valueobject.NewAutomationGate(in.GateWhen)
+	if err != nil {
+		return invalid(err)
+	}
+	au.SetGate(gate)
+	au.SetQuiet(in.Quiet)
+	if err := a.checkChain(ctx, au); err != nil {
+		return err
+	}
 	if err := au.SetExpiry(in.ExpiresAt, now); err != nil {
 		return invalid(err)
 	}
@@ -284,6 +325,76 @@ func (a *App) apply(ctx context.Context, au *aggregate.Automation, in Input, now
 		enabled = *in.Enabled
 	}
 	au.SetEnabled(enabled, now)
+	return nil
+}
+
+// checkChain refuses a save whose `next` link would close a cycle or grow
+// the chain past MaxChainDepth. The walk follows stored links from the
+// target onward — including links saved before this automation existed —
+// and a reverse walk counts the chain already ending at this automation,
+// so a link added at the tail of a long chain is measured by the whole
+// chain it completes, not just the hops ahead of it.
+func (a *App) checkChain(ctx context.Context, au *aggregate.Automation) error {
+	next := au.Next()
+	if next == "" {
+		return nil
+	}
+	list, err := a.repo.List(ctx)
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]aggregate.Automation, len(list))
+	rev := map[string][]string{} // stored next → the automations pointing at it
+	for _, x := range list {
+		byID[x.ID()] = x
+		if x.Next() != "" {
+			rev[x.Next()] = append(rev[x.Next()], x.ID())
+		}
+	}
+	if _, ok := byID[next]; !ok {
+		return invalid(fmt.Errorf("unknown automation %q", next))
+	}
+	// The stored graph is acyclic — every save checks — so a revisit on the
+	// forward walk can only be this automation, which the new edge closes
+	// into a cycle.
+	seen := map[string]bool{au.ID(): true}
+	path := []string{au.Name()}
+	depth := 0
+	for cur := next; cur != ""; {
+		x, ok := byID[cur]
+		if !ok {
+			break // a stored link to a deleted automation ends the walk
+		}
+		if seen[cur] {
+			return invalid(fmt.Errorf("automation chain cycles: %s", strings.Join(append(path, x.Name()), " → ")))
+		}
+		seen[cur] = true
+		path = append(path, x.Name())
+		depth++
+		cur = x.Next()
+	}
+	// inbound is the longest stored chain ending at this automation; the
+	// new edge adds its own hop plus every hop the forward walk counted.
+	inbound := 0
+	visited := map[string]bool{au.ID(): true}
+	var inboundWalk func(id string, links int)
+	inboundWalk = func(id string, links int) {
+		for _, from := range rev[id] {
+			if visited[from] {
+				continue
+			}
+			visited[from] = true
+			if links+1 > inbound {
+				inbound = links + 1
+			}
+			inboundWalk(from, links+1)
+			delete(visited, from)
+		}
+	}
+	inboundWalk(au.ID(), 0)
+	if total := inbound + depth; total > aggregate.MaxChainDepth {
+		return invalid(fmt.Errorf("automation chain is deeper than %d (%d links)", aggregate.MaxChainDepth, total))
+	}
 	return nil
 }
 
@@ -615,20 +726,9 @@ func (a *App) Deliver(ctx context.Context, id string, ev Event, verify func(secr
 		}
 	}
 	total := len(payload)
-	truncated := total > maxEventPayload
-	if truncated {
-		end := 0
-		for end < len(payload) {
-			_, size := utf8.DecodeRune(payload[end:])
-			if end+size > maxEventPayload {
-				break
-			}
-			end += size
-			if end == maxEventPayload {
-				break
-			}
-		}
-		payload = payload[:end]
+	var truncated bool
+	if text, cut := capText(string(payload), maxEventPayload); cut {
+		payload, truncated = []byte(text), true
 	}
 	fenceLen := 3
 	longest, current := 0, 0
@@ -791,6 +891,7 @@ func (a *App) launch(ctx context.Context, au aggregate.Automation, run *entity.A
 		if _, err := a.repo.Get(context.Background(), au.ID()); apperror.As(err).StatusCode() == apperror.StatusNotFound {
 			return
 		}
+		run.SetQuiet(au.Quiet())
 		run.Finish(status, note, a.now())
 		if err := a.repo.SaveRun(context.Background(), run); err != nil {
 			a.log.Warn("could not record a run", "automation", au.ID(), "error", err)
@@ -843,7 +944,19 @@ func (a *App) launch(ctx context.Context, au aggregate.Automation, run *entity.A
 	}
 	opts := appjob.SendOptions{Agent: au.AgentID(), Project: au.ProjectID(),
 		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: au.Name()}}
-	_, _, err := a.runner.Run(ctx, convID, au.ProviderID(), au.ModelID(), content, nil, opts, nil)
+	// The reply's final text feeds the changed gate and the chain: deltas
+	// accumulate per assistant message, and a tool boundary means the text
+	// before it was mid-turn narration, not the reply's end.
+	var reply strings.Builder
+	observe := func(ev event.TurnEvent) {
+		switch ev.Kind() {
+		case enum.TurnEventDelta:
+			reply.WriteString(ev.Delta())
+		case enum.TurnEventToolCall, enum.TurnEventToolResult:
+			reply.Reset()
+		}
+	}
+	_, _, err := a.runner.Run(ctx, convID, au.ProviderID(), au.ModelID(), content, nil, opts, observe)
 	if err != nil {
 		// If the room is gone afterwards — deleted while the turn ran —
 		// history must not link to a thread that does not exist.
@@ -868,7 +981,65 @@ func (a *App) launch(ctx context.Context, au aggregate.Automation, run *entity.A
 		finish(enum.RunFailed, apperror.As(err).Error())
 		return
 	}
-	if chat := au.Notify(); chat != nil {
+	// The gate is post-run: the model call already happened and is recorded.
+	// "changed" compares this reply's fingerprint with the previous
+	// completed run's and, on a match, suppresses exactly the chat
+	// notification and the chain — the run still completes.
+	run.SetFinalHash(valueobject.AutomationOutcomeHash(reply.String()))
+	skipped := false
+	if au.Gate().When() == valueobject.GateChanged {
+		prev, ok, herr := a.repo.LastOutcomeHash(ctx, au.ID())
+		switch {
+		case herr != nil:
+			a.log.Warn("could not read the previous run's outcome", "automation", au.ID(), "error", herr)
+		case ok && prev == run.FinalHash():
+			skipped = true
+		}
+	}
+	if skipped {
+		run.MarkSkipped()
+		run.AddNote("the reply matched the previous run — notification and chain suppressed")
+	}
+	// The chain fires before the finish write so the parent's row carries
+	// the link in the same save; the child's row is already durable, so a
+	// failed parent write degrades to an unlinked run, never a lost one.
+	var chained *entity.AutomationRun
+	var chainedAu *aggregate.Automation
+	var chainedContent string
+	if !skipped && au.Next() != "" {
+		switch nextAu, err := a.repo.Get(ctx, au.Next()); {
+		case err != nil && apperror.As(err).StatusCode() == apperror.StatusNotFound:
+			run.AddNote("the chained automation no longer exists")
+		case err != nil:
+			a.log.Warn("could not read the chained automation", "automation", au.Next(), "error", err)
+			run.AddNote("the chained automation could not be read")
+		case !nextAu.Enabled():
+			run.AddNote("the chained automation is paused")
+		case nextAu.Expired(a.now()):
+			run.AddNote("the chained automation has expired")
+		default:
+			child, cerr := entity.NewAutomationRun(nextAu.ID(), a.now(), a.now())
+			switch {
+			case cerr != nil:
+				a.log.Warn("could not open the chained run", "automation", nextAu.ID(), "error", cerr)
+			default:
+				child.SetCauseRun(run.ID())
+				ok, serr := a.repo.StartRun(ctx, child, nextAu.MaxRunsGoing())
+				switch {
+				case serr != nil:
+					a.log.Warn("could not start the chained run", "automation", nextAu.ID(), "error", serr)
+					run.AddNote("the chained automation could not start")
+				case !ok:
+					run.AddNote("the chained automation already has a run going")
+				default:
+					run.SetNextRun(child.ID())
+					chained, chainedAu = child, nextAu
+					chainedContent = chainContent(au, *nextAu, reply.String())
+				}
+			}
+		}
+	}
+	if chat := au.Notify(); chat != nil && !skipped && !au.Quiet() {
 		if a.chats == nil {
 			run.AddNote("the reply was not sent: chat channels are not available")
 		} else if err := a.chats.SendFinal(context.Background(), convID, *chat); err != nil {
@@ -876,4 +1047,44 @@ func (a *App) launch(ctx context.Context, au aggregate.Automation, run *entity.A
 		}
 	}
 	finish(enum.RunCompleted, run.Note())
+	if chained != nil {
+		a.start(*chainedAu, chained, chainedContent)
+	}
+}
+
+// chainContent frames the finished run's reply as the chained automation's
+// input: its own prompt stays the instruction, the reply rides as the
+// payload under the same bound a webhook payload gets.
+func chainContent(from aggregate.Automation, to aggregate.Automation, reply string) string {
+	text, truncated := capText(reply, maxEventPayload)
+	var b strings.Builder
+	b.WriteString(to.Prompt())
+	b.WriteString("\n\n---\nThe final reply of automation “")
+	b.WriteString(from.Name())
+	b.WriteString("” is the input for this run")
+	if truncated {
+		b.WriteString(" (truncated)")
+	}
+	b.WriteString(":\n\n")
+	b.WriteString(text)
+	return b.String()
+}
+
+// capText bounds s to max bytes on a rune boundary and reports the cut.
+func capText(s string, max int) (string, bool) {
+	if len(s) <= max {
+		return s, false
+	}
+	end := 0
+	for end < len(s) {
+		_, size := utf8.DecodeRuneInString(s[end:])
+		if end+size > max {
+			break
+		}
+		end += size
+		if end == max {
+			break
+		}
+	}
+	return s[:end], true
 }

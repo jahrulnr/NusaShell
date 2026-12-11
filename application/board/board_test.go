@@ -378,8 +378,25 @@ func TestInputValidationNamesValidSets(t *testing.T) {
 	}
 	v := createFixtureTicket(t, fx.app, "validate")
 	bad := "bogus"
-	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &bad}); status(err) != 400 || !strings.Contains(err.Error(), "backlog, todo, in_progress, review, done") {
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &bad}); status(err) != 400 || !strings.Contains(err.Error(), "backlog, todo, in_progress, review, done, canceled") {
 		t.Fatalf("invalid status error = %v", err)
+	}
+}
+
+// canceled is a first-class status end to end: create and update accept it
+// and the view reports it.
+func TestCanceledStatusCreateAndUpdate(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Dropped work")
+	canceled := "canceled"
+	updated, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &canceled})
+	if err != nil || updated.Status != "canceled" {
+		t.Fatalf("update canceled = %+v err %v", updated, err)
+	}
+	created, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{Title: "Born canceled", Status: "canceled"})
+	if err != nil || created.Status != "canceled" {
+		t.Fatalf("create canceled = %+v err %v", created, err)
 	}
 }
 
@@ -564,8 +581,8 @@ func TestRefusedCreateLeavesNoFiles(t *testing.T) {
 }
 
 // ForgetThread drops a deleted thread's watches and clears its assignee
-// claim on non-done tickets. Statuses stay as they were, the activity log
-// and reporter snapshots are never rewritten, done tickets are untouched
+// claim on non-terminal tickets. Statuses stay as they were, the activity log
+// and reporter snapshots are never rewritten, terminal tickets are untouched
 // bit-for-bit, and cleanup keys on the conversation id — never the label.
 func TestForgetThreadClearsDeadAssignee(t *testing.T) {
 	fx := setupBoard(t)
@@ -579,6 +596,12 @@ func TestForgetThreadClearsDeadAssignee(t *testing.T) {
 	}
 	doneTicket, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{
 		Title: "fox done", Status: "done", Assignee: "@fox",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceledTicket, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{
+		Title: "fox canceled", Status: "canceled", Assignee: "@fox",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -614,7 +637,7 @@ func TestForgetThreadClearsDeadAssignee(t *testing.T) {
 		return d
 	}
 	before := map[string]TicketDetail{}
-	for _, v := range []TicketView{inProgress, doneTicket, archivedTicket, other, reported} {
+	for _, v := range []TicketView{inProgress, doneTicket, canceledTicket, archivedTicket, other, reported} {
 		before[v.Ref] = snapshot(v.Ref)
 	}
 
@@ -676,6 +699,20 @@ func TestForgetThreadClearsDeadAssignee(t *testing.T) {
 		t.Fatalf("done ticket watchers after forget = %v", afterDone.Watchers)
 	}
 
+	afterCanceled := snapshot(canceledTicket.Ref)
+	if !reflect.DeepEqual(afterCanceled.Ticket, before[canceledTicket.Ref].Ticket) {
+		t.Fatalf("canceled ticket changed bit-for-bit:\nbefore=%+v\nafter=%+v", before[canceledTicket.Ref].Ticket, afterCanceled.Ticket)
+	}
+	if afterCanceled.Ticket.Assignee == nil || afterCanceled.Ticket.Assignee.ID != "c_a" {
+		t.Fatalf("canceled ticket lost its assignee: %+v", afterCanceled.Ticket.Assignee)
+	}
+	if !reflect.DeepEqual(afterCanceled.Activity, before[canceledTicket.Ref].Activity) {
+		t.Fatalf("canceled ticket activity changed")
+	}
+	if len(afterCanceled.Watchers) != 0 {
+		t.Fatalf("canceled ticket watchers after forget = %v", afterCanceled.Watchers)
+	}
+
 	afterOther := snapshot(other.Ref)
 	if !reflect.DeepEqual(afterOther.Ticket, before[other.Ref].Ticket) {
 		t.Fatalf("other thread's ticket changed:\nbefore=%+v\nafter=%+v", before[other.Ref].Ticket, afterOther.Ticket)
@@ -694,7 +731,7 @@ func TestForgetThreadClearsDeadAssignee(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	wantNotify := map[string]int{inProgress.ID: 1, archivedTicket.ID: 1, doneTicket.ID: 1}
+	wantNotify := map[string]int{inProgress.ID: 1, archivedTicket.ID: 1, doneTicket.ID: 1, canceledTicket.ID: 1}
 	if !reflect.DeepEqual(notify, wantNotify) {
 		t.Fatalf("change notifications = %+v, want each affected ticket once: %+v", notify, wantNotify)
 	}
@@ -855,3 +892,175 @@ func TestNewAgentSpawnFailureKeepsTicketChange(t *testing.T) {
 		t.Fatalf("update after spawn failure = %+v", updated)
 	}
 }
+
+// The 8 Dec incident payload sent every field at once, most of them empty.
+// It must be refused atomically: nothing on the ticket may move — not even
+// the valid-looking status or the assignee.
+func TestUpdateRejectsIncidentPayloadAtomically(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{
+		Title: "Guard the board", Body: "the description", Kind: "bug", Priority: "high",
+		Labels: []string{"backend"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inProgress := "in_progress"
+	reason := "waiting on the owner"
+	blocked := true
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &inProgress, Blocked: &blocked, BlockedReason: &reason}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	empty := ""
+	noLabels := []string{}
+	unblocked := false
+	// assignee "me" is what the incident sent; the empty title refuses the
+	// patch before assignee resolution, exactly as on the wire.
+	me := "me"
+	payload := UpdateInput{
+		Title: &empty, Body: &empty, Kind: &empty, Status: &inProgress, Priority: &empty,
+		Labels: &noLabels, Assignee: &me, Blocked: &unblocked, BlockedReason: &empty,
+	}
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, payload); status(err) != 400 {
+		t.Fatalf("incident payload status = %d err = %v", status(err), err)
+	}
+	after, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before.Ticket, after.Ticket) {
+		t.Fatalf("refused update mutated the ticket:\nbefore %+v\nafter  %+v", before.Ticket, after.Ticket)
+	}
+}
+
+// clear names the only fields an update may erase; each works alone and
+// leaves every other field byte-identical.
+func TestUpdateClearErasesBodyAndLabels(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{
+		Title: "Clear me", Body: "the description", Kind: "bug", Labels: []string{"backend", "auth"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	updated, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Clear: []string{"body"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Body != "" || updated.Labels == nil || len(updated.Labels) != 2 || updated.Title != before.Ticket.Title || updated.Status != before.Ticket.Status {
+		t.Fatalf("clear body view = %+v", updated)
+	}
+	updated, err = fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Clear: []string{"labels"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Labels) != 0 || updated.Body != "" || updated.Title != before.Ticket.Title {
+		t.Fatalf("clear labels view = %+v", updated)
+	}
+	// Duplicates and an empty clear list are both accepted shapes.
+	todo := "todo"
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Clear: []string{"body", "body"}, Status: &todo}); err != nil {
+		t.Fatalf("duplicate clear + real change: %v", err)
+	}
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Clear: []string{}}); status(err) != 400 || apperror.As(err).Code() != "board_noop" {
+		t.Fatalf("empty clear alone = status %d code %q err %v", status(err), apperror.As(err).Code(), err)
+	}
+}
+
+// Empty values are refused with the rule that teaches the fix, and nothing
+// mutates — not even when the same patch also carries a valid field.
+func TestUpdateRejectsEmptyValues(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Empty values")
+	review := "review"
+
+	cases := []struct {
+		name string
+		in   UpdateInput
+	}{
+		{"empty title", UpdateInput{Title: ptrStr("")}},
+		{"blank title", UpdateInput{Title: ptrStr("   ")}},
+		{"empty body", UpdateInput{Body: ptrStr("")}},
+		{"empty labels", UpdateInput{Labels: &[]string{}}},
+		{"blank-only labels", UpdateInput{Labels: &[]string{"", "  "}}},
+		{"empty blockedReason", UpdateInput{BlockedReason: ptrStr("")}},
+		{"empty assignee", UpdateInput{Assignee: ptrStr("")}},
+		{"empty kind", UpdateInput{Kind: ptrStr("")}},
+		{"empty status", UpdateInput{Status: ptrStr("")}},
+		{"empty priority", UpdateInput{Priority: ptrStr("")}},
+		{"bogus clear", UpdateInput{Clear: []string{"bogus"}}},
+		{"clear plus body", UpdateInput{Clear: []string{"body"}, Body: ptrStr("x")}},
+		{"clear plus labels", UpdateInput{Clear: []string{"labels"}, Labels: &[]string{"x"}}},
+		{"empty title beside a real change", UpdateInput{Title: ptrStr(""), Status: &review}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, tc.in); status(err) != 400 {
+				t.Fatalf("status = %d err = %v", status(err), err)
+			}
+		})
+	}
+	after, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Ticket.Status != "backlog" || after.Ticket.Title != "Empty values" {
+		t.Fatalf("refused updates mutated the ticket: %+v", after.Ticket)
+	}
+}
+
+// A patch that changes nothing is refused with the board_noop code before
+// any write or watch; a real change next to the same value still lands.
+func TestUpdateNoopIsRefused(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Noop")
+	backlog := "backlog"
+
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &backlog}); status(err) != 400 || apperror.As(err).Code() != "board_noop" {
+		t.Fatalf("same-status update = status %d code %q err %v", status(err), apperror.As(err).Code(), err)
+	}
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{}); status(err) != 400 || apperror.As(err).Code() != "board_noop" {
+		t.Fatalf("empty patch = status %d code %q err %v", status(err), apperror.As(err).Code(), err)
+	}
+	if calls := fx.waker.snapshot(); len(calls) != 0 {
+		t.Fatalf("refused no-op woke watchers: %+v", calls)
+	}
+
+	todo := "todo"
+	updated, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &todo})
+	if err != nil || updated.Status != "todo" {
+		t.Fatalf("real change = %+v err %v", updated, err)
+	}
+	// blocked:false alone on a live ticket is a no-op too — there is no
+	// reason to clear — while on a blocked ticket it stays the way to
+	// unblock and drop the reason.
+	unblocked := false
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Blocked: &unblocked}); apperror.As(err).Code() != "board_noop" {
+		t.Fatalf("unblock of live ticket = %v", err)
+	}
+	reason := "held"
+	blocked := true
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Blocked: &blocked, BlockedReason: &reason}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err = fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Blocked: &unblocked})
+	if err != nil || updated.Blocked || updated.BlockedReason != "" {
+		t.Fatalf("unblock = %+v err %v", updated, err)
+	}
+}
+
+func ptrStr(s string) *string { return &s }

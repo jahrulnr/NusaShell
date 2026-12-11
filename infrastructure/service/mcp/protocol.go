@@ -28,6 +28,11 @@ type Tool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	InputSchema json.RawMessage `json:"inputSchema"`
+	// ReadOnly declares the tool incapable of mutation — the fact a
+	// worker room's read envelope filters on. Built-in catalogs set it
+	// per tool; an external server's tools/list carries no such field in
+	// this protocol revision, so external tools stay mutating.
+	ReadOnly bool `json:"readOnly,omitempty"`
 }
 
 // Content is one block of a tool result: text, or an image as base64.

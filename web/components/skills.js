@@ -12,16 +12,21 @@ import {
   CHANGES_EMPTY, CHANGES_FAILED, CHANGES_HEADING, CHANGES_READING, CHANGES_SUB,
   DELETE_ACTION, DELETE_BUSY, DELETE_KEEP,
   MODE_LABEL, MODE_NO_MODEL, MODE_READ_FAILED, MODE_SAVED, MODE_VALUES,
-  REVERT_ACTION, REVERT_KEEP, REVERT_REASON, REVERT_REASON_HINT, SKILL_GONE, UNTRACKED_REASON,
+  REVERT_ACTION, REVERT_KEEP, REVERT_REASON, REVERT_REASON_HINT, REVIEW_HEADING, REVIEW_OPEN_THREAD,
+  REVIEW_SUB, REVIEW_SINCE, REVIEW_VIEW_CHANGE, SKILL_GONE, UNTRACKED_REASON,
   changeTitle, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deleteWaitNote, deletedNotice,
-  modeSaveNote, modeSentence, noteSkillsRoute, revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement,
+  catalogBudgetLine, modeSaveNote, modeSentence, noteSkillsRoute, reviewLine, revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement,
   skillDeletable, skillLabel, skillMovable, skillMoveFailure, skillMoveUnknown, skillRouteMissing, sourceLabel, utilityAssigned, workspaceChoices,
 } from '../lib/skills.js';
 
 export function Skills() {
   const s = useStore();
   const [workspace, setWorkspace] = useState('');
-  const [list, setList] = useState({ status: 'loading', items: [], diagnostics: [], error: '' });
+  const [list, setList] = useState({ status: 'loading', items: [], diagnostics: [], budget: null, review: [], error: '' });
+  // focusChange is the change id a review row asked the Changes section to
+  // open; it clears once the section has answered so a second click on the
+  // same change re-opens it.
+  const [focusChange, setFocusChange] = useState('');
   const [session, setSession] = useState(null);
   const [fault, setFault] = useState('');
   // The move's outcome is unknown (no answer): the fault says so, and the
@@ -52,6 +57,8 @@ export function Skills() {
         status: 'ready',
         items: r.data,
         diagnostics: Array.isArray(r.diagnostics) ? r.diagnostics : [],
+        budget: r?.budget ?? null,
+        review: Array.isArray(r.review) ? r.review : [],
         error: '',
       });
       return true;
@@ -128,6 +135,7 @@ export function Skills() {
   if (workspace && !choices.some((opt) => opt.value === workspace)) choices.push({ value: workspace, text: workspace });
   const live = session ? list.items.find((row) => row.name === session.name) : null;
   const shown = list.status === 'ready' || list.status === 'refreshing';
+  const budgetLine = catalogBudgetLine(list.budget);
   if (list.status === 'absent') return null;
 
   const hidePage = (err) => {
@@ -154,7 +162,10 @@ export function Skills() {
       <ul class="mt-1 text-muted list-disc ps-4">${list.diagnostics.map((line, i) => html`<li key=${i} class="break-words">${line}</li>`)}</ul>
     </div>`}
 
-    <${ChangesSection} workspace=${workspace} revision=${changesRev} onReverted=${() => load(true)} onRouteMissing=${hidePage} />
+    ${list.review.length > 0 && html`<${ReviewSection} rows=${list.review} onViewChange=${setFocusChange} />`}
+
+    <${ChangesSection} workspace=${workspace} revision=${changesRev} focus=${focusChange}
+      onFocusHandled=${() => setFocusChange('')} onReverted=${() => load(true)} onRouteMissing=${hidePage} />
 
     ${list.status === 'loading' && html`<div aria-busy="true" class="flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
     ${list.status === 'error' && html`<${ErrorBlock} title="Could not load skills" message=${list.error} onRetry=${() => load()} />`}
@@ -164,6 +175,7 @@ export function Skills() {
         ${list.status === 'refreshing' && html`<${Spinner} size=${11} />`}
         ${list.items.length} ${list.items.length === 1 ? 'skill' : 'skills'}
       </p>
+      ${budgetLine && html`<p class="text-xs text-faint">${budgetLine}</p>`}
       ${list.items.length === 0
         ? html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
             <${Icon} name="file" size=${22} class="text-faint mx-auto" />
@@ -374,12 +386,43 @@ function MoveDialog({ session, live, fault, unknown, busy, onClose, onSave, onRe
   </${Dialog}>`;
 }
 
+// ReviewSection shows each scope's last review pass from the contract: the
+// result sentence, the server's reason, the pass's age, the iteration count
+// toward the next one, and links to the review thread and the change it
+// applied. It renders only when the server sent rows — an empty review list
+// is a server with no cadence state, not an empty pass.
+function ReviewSection({ rows, onViewChange }) {
+  return html`<section aria-label=${REVIEW_HEADING} class="mb-6">
+    <h3 class="text-[15px] font-semibold">${REVIEW_HEADING}</h3>
+    <p class="text-xs text-faint mt-0.5">${REVIEW_SUB}</p>
+    <ul class="mt-3 rounded-xl border border-line bg-panel divide-y divide-line">
+      ${rows.map((row) => html`<li key=${row.scope} class="px-4 py-3.5">
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div class="min-w-0 flex flex-col gap-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-[13px] font-medium break-words">${row.label || row.scope}</span>
+              ${row.lastPassAt && html`<span class="text-xs text-faint">${relTime(row.lastPassAt)}</span>`}
+            </div>
+            <p class="text-[13px] text-muted break-words">${reviewLine(row)}</p>
+            ${row.iterations > 0 && html`<p class="text-xs text-faint">${row.iterations} ${REVIEW_SINCE}</p>`}
+          </div>
+          <div class="flex w-full sm:w-auto flex-col sm:flex-row gap-2 shrink-0">
+            ${row.roomId && html`<a class="text-xs text-accent hover:underline self-center sm:self-auto" href=${'#/c/' + encodeURIComponent(row.roomId)}>${REVIEW_OPEN_THREAD}</a>`}
+            ${row.lastChangeId && html`<${Button} class="w-full sm:w-auto" onClick=${() => onViewChange?.(row.lastChangeId)}>${REVIEW_VIEW_CHANGE}</${Button}>`}
+          </div>
+        </div>
+      </li>`)}
+    </ul>
+  </section>`;
+}
+
 // ChangesSection lists the changes the loop applied, newest first. It loads on
 // its own, so a slow read never blocks the catalog. A row opens into the file
 // the change wrote beside the one it replaced; Revert asks for an optional
 // reason and sends it. A change the server says cannot be reverted shows why
-// instead of the button.
-function ChangesSection({ workspace, revision = 0, onReverted, onRouteMissing }) {
+// instead of the button. focus names a change id another section asked to
+// open — the review row's View change — and opens it once the list holds it.
+function ChangesSection({ workspace, revision = 0, focus = '', onFocusHandled, onReverted, onRouteMissing }) {
   const [state, setState] = useState({ status: 'loading', items: [], error: '' });
   const [elapsed, setElapsed] = useState(0);
   const [openID, setOpenID] = useState('');
@@ -416,6 +459,11 @@ function ChangesSection({ workspace, revision = 0, onReverted, onRouteMissing })
     const timer = setInterval(() => setElapsed(Date.now() - start), 200);
     return () => clearInterval(timer);
   }, [state.status]);
+  useEffect(() => {
+    if (!focus || state.status !== 'ready') return;
+    if (state.items.some((row) => row.id === focus)) setOpenID(focus);
+    onFocusHandled?.();
+  }, [focus, state.status, state.items, onFocusHandled]);
 
   const retry = () => load();
   const done = async (row) => {

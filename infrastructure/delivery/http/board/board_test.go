@@ -263,6 +263,25 @@ func TestBoardHTTPTicketDescriptionFiles(t *testing.T) {
 	}
 }
 
+// The status filter accepts canceled and returns the canceled ticket; an
+// unknown status is a 400 naming the accepted set.
+func TestBoardHTTPCanceledStatusFilter(t *testing.T) {
+	fx := setupBoardHTTP(t)
+	base := "/api/projects/" + fx.projectID + "/tickets"
+	rec := doBoardRequest(t, fx.handler, "POST", base, "application/json", bytes.NewReader([]byte(`{"title":"Dropped","status":"canceled"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("create %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "GET", base+"?status=canceled", "", nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"total":1`) || !strings.Contains(rec.Body.String(), `"status":"canceled"`) {
+		t.Fatalf("canceled filter %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "GET", base+"?status=bogus", "", nil)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "backlog, todo, in_progress, review, done, canceled") {
+		t.Fatalf("invalid status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 // The owner-facing routes accept assignee "new": create and update spawn a
 // project room on the configured thread route and answer the spawned
 // label as the final assignee — never the sentinel itself.

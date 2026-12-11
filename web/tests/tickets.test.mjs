@@ -146,3 +146,109 @@ test('BoardPane opens the ticket a message link named', async () => {
     assert.match(host.textContent, /the ticket|Ticket|Loading/i);
   } finally { unmount(host); }
 });
+
+// ---------- update payloads: omission, empty refusal, clear ----------
+
+const updTicket = (over = {}) => ({
+  id: 'tk_1', number: 1, ref: '#1', title: 'Crash on save', body: 'see the trace', kind: 'bug', status: 'todo', priority: 'high',
+  labels: ['auth'], files: [], blocked: false, blockedReason: '', archived: false, ownerUnread: false, assignee: null,
+  reporter: { kind: 'owner', name: 'owner' },
+  createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  ...over,
+});
+const updDetail = (t) => ({ ticket: t, comments: [], activity: [], watchers: [] });
+const updMount = (at) => {
+  state.projectThreads = { p1: [] };
+  return mount(html`<${BoardPane} projectId=${'p1'} open=${{ ref: '1', at }} room=${{ id: 'c1', info: { projectId: 'p1' } }} />`);
+};
+const patches = () => calls.filter((c) => c.method === 'PATCH');
+// The shim's selector engine cannot match a quoted attribute value that
+// contains a space, so aria-label lookups walk the elements instead.
+const byAria = (host, tag, label) => [...host.querySelectorAll(tag)].find((el) => el.getAttribute('aria-label') === label);
+
+test('removing the last label sends clear, and the chip leaves before the answer', async () => {
+  let answer;
+  mockApi({
+    'GET /api/projects/p1/tickets/1': updDetail(updTicket()),
+    'GET /api/projects/p1/tickets': { tickets: [], total: 0, counts: null },
+    'GET /api/projects/p1/conversations': [],
+    'PATCH /api/projects/p1/tickets/1': () => new Promise((resolve) => {
+      answer = () => resolve([200, updTicket({ labels: [] })]);
+    }),
+  });
+  const host = updMount(11);
+  try {
+    await sleep(90);
+    const chip = byAria(host, 'button', 'Remove label auth');
+    assert.ok(chip, 'the label chip renders');
+    chip.click();
+    await sleep(10);
+    assert.deepEqual(patches().at(-1)?.body, { clear: ['labels'] }, 'the last label leaves through clear, not an empty list');
+    assert.ok(!byAria(host, 'button', 'Remove label auth'), 'the optimistic overlay drops the chip before the answer');
+    answer();
+    await sleep(40);
+  } finally { unmount(host); }
+});
+
+test('blocking a ticket that has no reason sends only the flag', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets/1': updDetail(updTicket()),
+    'GET /api/projects/p1/tickets': { tickets: [], total: 0, counts: null },
+    'GET /api/projects/p1/conversations': [],
+    'PATCH /api/projects/p1/tickets/1': updTicket({ blocked: true }),
+  });
+  const host = updMount(12);
+  try {
+    await sleep(90);
+    host.querySelector('button[role="switch"][aria-label="Blocked"]').click();
+    await sleep(30);
+    assert.deepEqual(patches().at(-1)?.body, { blocked: true }, 'no empty blockedReason rides along');
+  } finally { unmount(host); }
+});
+
+test('emptying the blocked reason explains instead of sending', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets/1': updDetail(updTicket({ blocked: true, blockedReason: 'waiting on owner' })),
+    'GET /api/projects/p1/tickets': { tickets: [], total: 0, counts: null },
+    'GET /api/projects/p1/conversations': [],
+    'PATCH /api/projects/p1/tickets/1': updTicket({ blocked: true, blockedReason: 'waiting on owner' }),
+  });
+  const host = updMount(13);
+  try {
+    await sleep(90);
+    const input = byAria(host, 'input', 'Blocked reason');
+    assert.ok(input, 'the reason editor renders on a blocked ticket');
+    input.value = '';
+    input.dispatchEvent(new Ev('input', { bubbles: true }));
+    await sleep(10);
+    assert.ok(host.textContent.includes('empty reason cannot be saved'), 'the hint explains why nothing saves');
+    const enter = new Ev('keydown', { bubbles: true });
+    enter.key = 'Enter';
+    input.dispatchEvent(enter);
+    await sleep(10);
+    assert.equal(patches().length, 0, 'an empty reason is never sent');
+  } finally { unmount(host); }
+});
+
+test('emptying the description sends clear body, not an empty string', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets/1': updDetail(updTicket()),
+    'GET /api/projects/p1/tickets': { tickets: [], total: 0, counts: null },
+    'GET /api/projects/p1/conversations': [],
+    'PATCH /api/projects/p1/tickets/1': updTicket({ body: '' }),
+  });
+  const host = updMount(14);
+  try {
+    await sleep(90);
+    [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Edit').click();
+    await sleep(10);
+    const area = host.querySelector('textarea[aria-label="Description"]');
+    assert.ok(area, 'the editor opens');
+    area.value = '';
+    area.dispatchEvent(new Ev('input', { bubbles: true }));
+    await sleep(10);
+    [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Save').click();
+    await sleep(30);
+    assert.deepEqual(patches().at(-1)?.body, { clear: ['body'] }, 'the emptied description leaves through clear');
+  } finally { unmount(host); }
+});

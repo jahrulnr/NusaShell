@@ -28,6 +28,7 @@ import { Personas } from './personas.js';
 import { optionCount } from './media-options.js';
 import { Markdown } from './transcript.js';
 import { settleInstall } from '../lib/install.js';
+import { modelPresets, presetProvider } from '../lib/modelpresets.js';
 
 // SECTIONS are the settings pages, grouped as the settings sidebar shows
 // them. The sidebar replaces the thread list while Settings is open. `also`
@@ -203,7 +204,30 @@ function ProvidersPage({ tab, arg }) {
 function Providers({ arg }) {
   const s = useStore();
   const g = s.providers;
-  const editing = arg === 'new' ? { isNew: true } : g.items.find((x) => x.id === arg);
+  // arg may carry a query — #/settings/providers/new?preset=<id> opens the
+  // new-provider form already filled from one of the Utility presets. The
+  // list is fetched once per page load; an unknown id falls back to the
+  // empty form, and a failed read does the same rather than block the page.
+  const [head, query] = (arg || '').split('?');
+  const presetID = new URLSearchParams(query || '').get('preset');
+  // `for` names the preset the resolved provider belongs to: navigating
+  // between two presets must not show the first one's values while the
+  // second resolves — the dialog stays closed until they match.
+  const [preset, setPreset] = useState({ status: presetID ? 'loading' : 'ready', provider: null, for: presetID });
+  useEffect(() => {
+    if (!presetID) { setPreset({ status: 'ready', provider: null, for: null }); return undefined; }
+    let live = true;
+    modelPresets().then((list) => {
+      if (!live) return;
+      const found = list.find((p) => p.id === presetID);
+      setPreset({ status: 'ready', provider: found ? presetProvider(found) : { isNew: true }, for: presetID });
+    }, () => { if (live) setPreset({ status: 'ready', provider: { isNew: true }, for: presetID }); });
+    return () => { live = false; };
+  }, [presetID]);
+  const presetReady = presetID && preset.for === presetID && preset.status === 'ready' ? preset.provider : null;
+  const editing = head === 'new'
+    ? (presetID ? presetReady : { isNew: true })
+    : g.items.find((x) => x.id === head);
   const close = () => navigate('#/settings/providers');
   return html`<div>
     <${TabIntro} desc="Models reached over an API, such as OpenRouter, OpenAI, or a local server. Keys are write-only — they never come back to the browser."
@@ -234,7 +258,7 @@ function Providers({ arg }) {
         </button>`;
       })}
     </div>
-    ${arg && g.status === 'ready' && !editing && html`<${ErrorBlock} class="mt-4" title="Provider not found" message=${`No provider named “${arg}”.`} />`}
+    ${head && head !== 'new' && g.status === 'ready' && !editing && html`<${ErrorBlock} class="mt-4" title="Provider not found" message=${`No provider named “${head}”.`} />`}
     <${ProviderDialog} key=${(arg || '') + (editing ? ':1' : ':0')} provider=${editing} onClose=${close} />
   </div>`;
 }

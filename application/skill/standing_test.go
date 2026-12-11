@@ -58,20 +58,25 @@ func TestListReportsTheEffectiveLevelAndWritesNothing(t *testing.T) {
 	}
 }
 
-// candidatePatchWorld is a learned skill at agent level, written at rowDigest,
-// that sits on disk at diskDigest.
+// candidatePatchWorld is a learned skill at agent level, sitting on disk as a
+// real file so its digest is the manifest digest of those bytes. rowDigest and
+// diskDigest keep their meaning: equal means the row still describes the file,
+// different means the owner edited it — the disk side is always the file's
+// own digest.
 func candidatePatchWorld(t *testing.T, rowDigest, diskDigest string) (*decideWorld, *candidateGen) {
 	t.Helper()
 	w := &decideWorld{proposals: map[string]*aggregate.SkillProposal{}, rows: map[string]*aggregate.SkillOwnership{}, files: map[string]string{}}
+	content := "pre-commit-tests\nUse when committing code, to verify the tests first\n## Steps\n1. Run the tests first."
+	w.files["nusashell/pre-commit-tests"] = content
+	disk := decideManifestDigest(content, nil)
+	if rowDigest == diskDigest {
+		rowDigest = disk
+	}
 	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "pre-commit-tests", enum.SkillLevelAgent, rowDigest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w.rows["nusashell/pre-commit-tests"] = row
-	w.catalog = []repository.Skill{{
-		Name: "pre-commit-tests", Description: "Use when committing code, to verify the tests first",
-		Source: "nusashell", Path: "/n/pre-commit-tests/SKILL.md", Digest: diskDigest,
-	}}
 	return w, &candidateGen{reply: candidatePatchReply()}
 }
 
@@ -79,7 +84,7 @@ func candidatePatchReply() string {
 	return `{"ops": [{
 		"op": "patch", "kind": "method", "name": "pre-commit-tests", "target": "pre-commit-tests",
 		"description": "Use when committing code, to verify the tests first",
-		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.",
+		"body": "## Steps\n1. Run the tests with \u0060go test ./...\u0060.\n2. Commit only when they pass.\n\n## Verify\n\u0060git log -1\u0060 shows it worked.\n\n## Verified\n- verified against the turn's evidence.",
 		"reason": "the owner states this rule explicitly",
 		"evidence": {"kind": "quote", "quote": "run the tests before you commit"}
 	}]}`
@@ -105,6 +110,9 @@ func TestCandidateNeverProposesAPatchForAHandEditedSkill(t *testing.T) {
 // draft.
 func TestCandidateProposesAPatchForAnUnchangedAgentSkill(t *testing.T) {
 	w, gen := candidatePatchWorld(t, "rd1", "rd1")
+	// The pass applies the patch, so the file's bytes move; the target digest
+	// is the manifest digest of the bytes the patch was read against.
+	want := decideManifestDigest(w.files["nusashell/pre-commit-tests"], nil)
 	outcome := Candidate(context.Background(), candidateDeps(w, gen), candidateInput(candidateRoom(t, candidateOwnerLine)))
 	if outcome != CandidateApplied {
 		t.Fatalf("outcome %s, want stored — the row still describes these bytes", outcome)
@@ -113,8 +121,8 @@ func TestCandidateProposesAPatchForAnUnchangedAgentSkill(t *testing.T) {
 		t.Fatalf("proposals = %d, want the one patch", len(w.proposals))
 	}
 	for _, p := range w.proposals {
-		if p.Op() != enum.SkillProposalPatch || p.TargetName() != "pre-commit-tests" || p.TargetDigest() != "rd1" {
-			t.Errorf("stored %s of %q at %q, want a patch of pre-commit-tests at rd1", p.Op(), p.TargetName(), p.TargetDigest())
+		if p.Op() != enum.SkillProposalPatch || p.TargetName() != "pre-commit-tests" || p.TargetDigest() != want {
+			t.Errorf("stored %s of %q at %q, want a patch of pre-commit-tests at the file's manifest digest", p.Op(), p.TargetName(), p.TargetDigest())
 		}
 	}
 }

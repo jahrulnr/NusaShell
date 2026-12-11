@@ -104,7 +104,7 @@ func NewTicket(id, projectID, title, body string, kind enum.TicketKind, priority
 func ticketTitle(title string) (string, error) {
 	title = strings.TrimSpace(title)
 	if title == "" {
-		return "", fmt.Errorf("%w: title is required", ErrTicketInvalid)
+		return "", fmt.Errorf("%w: title is required and cannot be cleared — omit title to leave it unchanged", ErrTicketInvalid)
 	}
 	if utf8.RuneCountInString(title) > MaxTicketTitle {
 		return "", fmt.Errorf("%w: title is at most %d characters", ErrTicketInvalid, MaxTicketTitle)
@@ -142,7 +142,10 @@ func ticketLabels(labels []string) ([]string, error) {
 }
 
 // TicketPatch is the one mutation entry point for a ticket's fields. Nil
-// leaves a field alone; a pointer to the zero assignee unassigns it.
+// leaves a field alone; a pointer to the zero assignee unassigns it. An
+// empty value is not a clear — it is refused — so erasing the body or the
+// labels takes the explicit ClearBody/ClearLabels flags, each of which
+// conflicts with a supplied value for the same field.
 type TicketPatch struct {
 	Title         *string
 	Body          *string
@@ -153,6 +156,8 @@ type TicketPatch struct {
 	Assignee      *valueobject.BoardActor
 	Blocked       *bool
 	BlockedReason *string
+	ClearBody     bool
+	ClearLabels   bool
 }
 
 // Apply validates the whole patch first, applies the fields that actually
@@ -162,6 +167,18 @@ type TicketPatch struct {
 func (t *Ticket) Apply(p TicketPatch, by valueobject.BoardActor, now time.Time) ([]entity.TicketActivity, error) {
 	if t.Archived() {
 		return nil, fmt.Errorf("%w: restore the ticket before changing it", ErrTicketArchived)
+	}
+	if p.ClearBody && p.Body != nil {
+		return nil, fmt.Errorf("%w: body cannot be both supplied and cleared", ErrTicketInvalid)
+	}
+	if p.ClearLabels && p.Labels != nil {
+		return nil, fmt.Errorf("%w: labels cannot be both supplied and cleared", ErrTicketInvalid)
+	}
+	if p.Body != nil && *p.Body == "" {
+		return nil, fmt.Errorf("%w: body is empty: omit body to leave it unchanged, or clear it explicitly", ErrTicketInvalid)
+	}
+	if p.BlockedReason != nil && strings.TrimSpace(*p.BlockedReason) == "" {
+		return nil, fmt.Errorf("%w: blockedReason is empty: omit it to leave it unchanged, and unblocking clears it", ErrTicketInvalid)
 	}
 
 	title, body := t.title, t.body
@@ -190,7 +207,7 @@ func (t *Ticket) Apply(p TicketPatch, by valueobject.BoardActor, now time.Time) 
 	}
 	if p.Status != nil {
 		if _, ok := enum.ParseTicketStatus(p.Status.String()); !ok {
-			return nil, fmt.Errorf("%w: status must be backlog, todo, in_progress, review, or done", ErrTicketInvalid)
+			return nil, fmt.Errorf("%w: status must be backlog, todo, in_progress, review, done, or canceled", ErrTicketInvalid)
 		}
 		status = *p.Status
 	}
@@ -205,6 +222,11 @@ func (t *Ticket) Apply(p TicketPatch, by valueobject.BoardActor, now time.Time) 
 		if err != nil {
 			return nil, err
 		}
+		// Blanks normalize away, so a list of only blanks is the same empty
+		// value as [] — refused here rather than read as a clear.
+		if len(v) == 0 {
+			return nil, fmt.Errorf("%w: labels is empty: omit labels to leave them unchanged, or clear them explicitly", ErrTicketInvalid)
+		}
 		labels = v
 	}
 	if p.Assignee != nil {
@@ -215,6 +237,12 @@ func (t *Ticket) Apply(p TicketPatch, by valueobject.BoardActor, now time.Time) 
 	}
 	if p.BlockedReason != nil {
 		blockedReason = strings.TrimSpace(*p.BlockedReason)
+	}
+	if p.ClearBody {
+		body = ""
+	}
+	if p.ClearLabels {
+		labels = nil
 	}
 	if !blocked {
 		blockedReason = ""

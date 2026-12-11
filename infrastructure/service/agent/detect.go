@@ -34,6 +34,7 @@ var knownCLIs = []knownCLI{
 		{"kiro-cli", "acp", "--agent-engine=v3"},
 		{"kiro-cli-chat", "acp", "--agent-engine=v3"},
 	}},
+	{"agy", "Antigravity CLI", "Google Antigravity CLI in ACP mode", [][]string{{"agy", "acp"}}},
 }
 
 // Detector looks up known agent CLIs on PATH.

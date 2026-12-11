@@ -42,6 +42,10 @@ type fakeRooms struct {
 	// ws is each room's resolved workspace, as the real implementation reads
 	// it from the room's binding or its driver's fallback root.
 	ws map[string]string
+	// continuing and owed stand in for the live continuation mark and the
+	// durable owed verdict, so settlement tests can hold either one.
+	continuing bool
+	owed       bool
 }
 
 func (f *fakeRooms) List(context.Context) ([]drepo.ConversationInfo, error) {
@@ -74,6 +78,22 @@ func storedCount(stored, loaded int) int {
 	}
 	return loaded
 }
+
+func (f *fakeRooms) Workers(_ context.Context, parentID string) ([]drepo.ConversationInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []drepo.ConversationInfo
+	for _, i := range f.infos {
+		if i.WorkerOf == parentID {
+			out = append(out, i)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRooms) Continuing(string) bool { return f.continuing }
+
+func (f *fakeRooms) ContinuationOwed(drepo.ConversationInfo) bool { return f.owed }
 
 func (f *fakeRooms) Environment(context.Context, string) (enum.Environment, error) {
 	f.mu.Lock()
@@ -211,7 +231,8 @@ func (f *fakeTurns) Run(_ context.Context, convID, provider, model, text string,
 	if !known {
 		// A creation title names the fresh room from its first save —
 		// the send job's Title option mirrors that ordering here.
-		f.rooms.infos = append(f.rooms.infos, drepo.ConversationInfo{ID: convID, AgentID: opts.Agent, ProviderID: provider, ModelID: model, ProjectID: opts.Project, Title: opts.Title, SidekickOf: opts.SidekickOf, Label: f.spawnLabel})
+		f.rooms.infos = append(f.rooms.infos, drepo.ConversationInfo{ID: convID, AgentID: opts.Agent, ProviderID: provider, ModelID: model, ProjectID: opts.Project, Title: opts.Title, SidekickOf: opts.SidekickOf, Label: f.spawnLabel,
+			WorkerOf: opts.WorkerOf, WorkerGroup: opts.WorkerGroup, WorkerEnvelope: opts.WorkerEnvelope, WorkerNotify: opts.WorkerNotify})
 	}
 	f.rooms.mu.Unlock()
 	f.rooms.add(convID, enum.RoleUser, text)
@@ -307,11 +328,19 @@ type fakeQueue struct {
 	// was posted, not that it is sitting in a queue.
 	onIdle   func(convID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions)
 	canStart func(convID string) bool
+	// seenInputs is the durable-input dedupe QueueInput honors; enqueued
+	// still records every accepted text for assertions.
+	seenInputs map[string]bool
 }
 
-func (q *fakeQueue) Enqueue(_ context.Context, convID, _, _, text string, attachments []valueobject.Attachment, opts appjob.SendOptions) (int, error) {
+func (q *fakeQueue) Enqueue(ctx context.Context, convID, provider, model, text string, attachments []valueobject.Attachment, opts appjob.SendOptions) (int, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.enqueueLocked(convID, text, attachments, opts)
+}
+
+// enqueueLocked is Enqueue's body for callers already holding q.mu.
+func (q *fakeQueue) enqueueLocked(convID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions) (int, error) {
 	if q.stopping {
 		return 0, apperror.New(503, "conversation application is shutting down", nil)
 	}
@@ -330,6 +359,20 @@ func (q *fakeQueue) Enqueue(_ context.Context, convID, _, _, text string, attach
 	}
 	q.depth++
 	return q.depth, nil
+}
+
+func (q *fakeQueue) QueueInput(_ context.Context, convID, _, _, text string, attachments []valueobject.Attachment, opts appjob.SendOptions, inputID string) (int, bool, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.seenInputs == nil {
+		q.seenInputs = map[string]bool{}
+	}
+	if q.seenInputs[inputID] {
+		return 0, false, nil
+	}
+	q.seenInputs[inputID] = true
+	position, err := q.enqueueLocked(convID, text, attachments, opts)
+	return position, true, err
 }
 
 func (q *fakeQueue) QueueDepth(string) int {
@@ -1155,5 +1198,49 @@ func TestReadOneMessageWhole(t *testing.T) {
 	missing := 5
 	if _, err := app.Read(context.Background(), "c_self", ReadInput{Thread: "c_other", Seq: &missing}); apperror.As(err).StatusCode() != 404 {
 		t.Fatalf("err = %v, want 404", err)
+	}
+}
+
+// A whole-message read answers even an oversized message and oversized
+// tool payloads uncut — the turn boundary's spill file is what bounds the
+// model's view, not this read.
+func TestReadSeqReturnsOversizedMessageWhole(t *testing.T) {
+	app, rooms, _ := setup(t)
+	long := strings.Repeat("b", 100*1024) + "TAIL"
+	bigIn := strings.Repeat("i", 50*1024)
+	bigOut := strings.Repeat("o", 90*1024)
+	reply, err := entity.NewMessage(enum.RoleAssistant, long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := entity.NewToolCall("t1", "exec", bigIn, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.SetOutput(bigOut)
+	if err := reply.AddToolCall(call); err != nil {
+		t.Fatal(err)
+	}
+	rooms.msgs["c_other"] = []entity.Message{reply}
+	for i := range rooms.infos {
+		if rooms.infos[i].ID == "c_other" {
+			rooms.infos[i].MessageCount = 1
+		}
+	}
+	seq := 0
+	out, err := app.Read(context.Background(), "c_self", ReadInput{Thread: "c_other", Seq: &seq})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := out["messages"].([]Message)
+	if len(msgs) != 1 {
+		t.Fatalf("messages = %d, want 1", len(msgs))
+	}
+	got := msgs[0]
+	if got.Text != long {
+		t.Fatalf("text = %d bytes ending %q, want the whole %d-byte message", len(got.Text), got.Text[max(0, len(got.Text)-8):], len(long))
+	}
+	if len(got.Calls) != 1 || got.Calls[0].Input != bigIn || got.Calls[0].Output != bigOut {
+		t.Fatalf("calls = %+v, want input and output whole", got.Calls)
 	}
 }

@@ -5,9 +5,10 @@ Link a chat channel to send prompts to NusaShell and receive replies from the sa
 ## Connect WhatsApp
 
 1. Open **Settings → Channels**.
-2. In the WhatsApp section, choose **Connect** to display a pairing QR code.
-3. On your phone, open WhatsApp → **Linked devices → Link a device**, then scan the code.
-4. Configure the allowed senders before using the channel.
+2. In the WhatsApp section, pair the device — either way:
+   - **Pair with QR code**, then on your phone open WhatsApp → **Linked devices → Link a device** and scan the code; or
+   - **Pair with phone number**: enter the number WhatsApp is registered to (with its country code). NusaShell shows an 8-character code — enter it on your phone under WhatsApp → **Linked devices → Link with phone number**. The code lives only while the pairing connection does (about two and a half minutes); if it lapses, start again. **Cancel** abandons the code attempt and returns the QR, which keeps working as a fallback the whole time.
+3. Configure the allowed senders before using the channel.
 
 ## Connect Telegram
 

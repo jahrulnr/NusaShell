@@ -312,6 +312,46 @@ func TestToolCallRoundtripAndPatch(t *testing.T) {
 	}
 }
 
+// A spilled result's ref survives both storage paths: the message
+// envelope a rewrite re-encodes, and the tool_output patch line the turn
+// actually writes when the result lands.
+func TestToolCallSpillRefRoundtrip(t *testing.T) {
+	repo := newRepo(t)
+	if err := repo.Save(t.Context(), newConv(t, "c1")); err != nil {
+		t.Fatal(err)
+	}
+	envRef := entity.SpillRef("/c1/tool-output/nusashell-exec-env.log", 0)
+	m, _ := entity.NewMessage(enum.RoleAssistant, "")
+	tc, _ := entity.NewToolCall("call-env", "exec", "{}", enum.TooltypeOrigin)
+	tc.SetSpillRef(envRef)
+	m.AddToolCall(tc)
+	if _, err := repo.AppendMessage(t.Context(), "c1", m); err != nil {
+		t.Fatal(err)
+	}
+	m2, _ := entity.NewMessage(enum.RoleAssistant, "")
+	tc2, _ := entity.NewToolCall("call-patch", "exec", "{}", enum.TooltypeOrigin)
+	m2.AddToolCall(tc2)
+	if _, err := repo.AppendMessage(t.Context(), "c1", m2); err != nil {
+		t.Fatal(err)
+	}
+	patchRef := entity.SpillRef("/c1/tool-output/nusashell-exec-patch.log", 0)
+	patch := patchCall(t, "call-patch", "out")
+	patch.SetSpillRef(patchRef)
+	if err := repo.UpdateToolCallOutput(t.Context(), "c1", patch); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Load(t.Context(), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored := got.Messages()[0].ToolCalls()[0]; stored.SpillRef() != envRef {
+		t.Fatalf("envelope spillRef = %q, want %q", stored.SpillRef(), envRef)
+	}
+	if stored := got.Messages()[1].ToolCalls()[0]; stored.SpillRef() != patchRef {
+		t.Fatalf("patch spillRef = %q, want %q", stored.SpillRef(), patchRef)
+	}
+}
+
 func TestToolOutputPersistsRawAndRebuildsProviderEnvelope(t *testing.T) {
 	root := t.TempDir()
 	repo := NewConversationRepository(root)

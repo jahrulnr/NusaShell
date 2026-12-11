@@ -21,11 +21,12 @@ import (
 // forever.
 const compactAttempts = 3
 
-// compactInputShare is the part of the model's input allowance the
+// compactInputShare is the part of the model's input allowance a refit
 // handoff request may fill (percent); the rest absorbs the estimate's
-// error. The fold runs when the history nears the window — and after the
-// provider refused it as too large — so the full history may not fit the
-// very call that summarizes it.
+// error. The first attempt is not sized by it — that request sends the
+// turn's prefix whole so the provider can reuse its cache — this share
+// sizes the ladder a provider refusal (or an estimate beyond the real
+// allowance) falls back to.
 const compactInputShare = 85
 
 // compactOutputClips are the per-call output budgets (bytes) the handoff
@@ -115,7 +116,8 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 	// summary tool), sized to the model: a budget of zero (no known
 	// window) sends the history whole.
 	wire := model.ApplyUnknownContextDefaults()
-	budget := wire.CompactionInputAllowance() * compactInputShare / 100
+	allowance := wire.CompactionInputAllowance()
+	budget := allowance * compactInputShare / 100
 	scratchOf := func(history []entity.Message) (*aggregate.Conversation, error) {
 		s, err := aggregate.NewConversation(convID)
 		if err != nil {
@@ -143,9 +145,22 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 		}
 		return scratchOf(history)
 	}
-	scratch, err := fitted()
+	// The first attempt sends the prefix exactly as the turn sends it —
+	// the same system prompt, the same messages whole, the compaction
+	// instruction appended — so a provider that cached the turn's prefix
+	// can reuse it instead of paying for the whole history again. Only a
+	// prefix whose estimate exceeds the model's real input allowance at
+	// all goes straight to the refit ladder: a request the provider must
+	// refuse has no prefix worth caching, and compactInputShare stays the
+	// refit/413 target rather than a reason to rewrite this request.
+	scratch, err := scratchOf(prefix)
 	if err != nil {
 		return err
+	}
+	if allowance > 0 && scratch.EstimatedTokens() > allowance {
+		if scratch, err = fitted(); err != nil {
+			return err
+		}
 	}
 
 	// The scratch dialogue should answer with a single summary tool call,

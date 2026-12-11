@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -47,6 +48,8 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.POST("/channels/:name/connect", s.action(func(ctx context.Context, ch dservice.Channel) error { return ch.Connect(ctx) }))
 	api.POST("/channels/:name/disconnect", s.action(func(_ context.Context, ch dservice.Channel) error { return ch.Disconnect() }))
 	api.POST("/channels/:name/logout", s.action(func(ctx context.Context, ch dservice.Channel) error { return ch.Logout(ctx) }))
+	api.POST("/channels/:name/pair-phone", s.pairPhone)
+	api.DELETE("/channels/:name/pair-phone", s.cancelPhonePair)
 	api.GET("/channels/:name/qr", s.qr)
 	api.GET("/channels/:name/groups", s.groups)
 	api.POST("/channels/:name/send", s.send)
@@ -120,6 +123,55 @@ func (s *server) action(do func(context.Context, dservice.Channel) error) gin.Ha
 		}
 		c.JSON(200, ch.Status())
 	}
+}
+
+// pairPhone starts a phone-number pairing attempt on a channel that
+// offers one; both answers are the channel status, pairing projection
+// included.
+func (s *server) pairPhone(c *gin.Context) {
+	ch, ok := s.channel(c)
+	if !ok {
+		return
+	}
+	pp, ok := ch.(dservice.PhonePairer)
+	if !ok {
+		transport.WriteProblem(c, 404, "not_found", "this channel cannot pair by phone number")
+		return
+	}
+	var req struct {
+		Phone string `json:"phone"`
+	}
+	if !transport.DecodeJSON(c, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Phone) == "" {
+		transport.WriteProblem(c, 400, "invalid_argument", "phone is required")
+		return
+	}
+	if err := pp.PairPhone(c.Request.Context(), req.Phone); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, ch.Status())
+}
+
+// cancelPhonePair abandons the channel's active phone-number pairing
+// attempt.
+func (s *server) cancelPhonePair(c *gin.Context) {
+	ch, ok := s.channel(c)
+	if !ok {
+		return
+	}
+	pp, ok := ch.(dservice.PhonePairer)
+	if !ok {
+		transport.WriteProblem(c, 404, "not_found", "this channel cannot pair by phone number")
+		return
+	}
+	if err := pp.CancelPhonePairing(c.Request.Context()); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, ch.Status())
 }
 
 func (s *server) qr(c *gin.Context) {

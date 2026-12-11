@@ -15,7 +15,7 @@ func TestAutomationRunEvent(t *testing.T) {
 	if run.Event() != "pull_request.opened" {
 		t.Fatalf("event = %q", run.Event())
 	}
-	restored := RestoreAutomationRun("run_1", "au_1", now, now, time.Time{}, "", "push", run.Status(), "")
+	restored := RestoreAutomationRun("run_1", "au_1", now, now, time.Time{}, "", "push", run.Status(), "", false, false, "", "", "")
 	if restored.Event() != "push" {
 		t.Fatalf("restored event = %q", restored.Event())
 	}

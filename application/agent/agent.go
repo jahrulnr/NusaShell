@@ -10,7 +10,11 @@ package appagent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"log/slog"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -27,21 +31,38 @@ import (
 // AgentApp fronts the agent store, the runtime that must forget a changed
 // agent's process, and the host detector. mu serializes read-modify-write.
 type AgentApp struct {
-	agents   drepo.Agent
-	runtime  dservice.AgentRuntime
-	detector dservice.AgentDetector
-	shells   dservice.Shells
-	log      *slog.Logger
-	mu       sync.Mutex
+	agents        drepo.Agent
+	runtime       dservice.AgentRuntime
+	detector      dservice.AgentDetector
+	shells        dservice.Shells
+	hostOS        string
+	probeDeadline time.Duration
+	log           *slog.Logger
+	mu            sync.Mutex
 }
+
+// Option carries an optional host fact into the management plane.
+type Option func(*AgentApp)
+
+// WithHostOS names the operating system the server runs on, so a test can
+// answer the wizard as another platform; production takes the process's own.
+func WithHostOS(goos string) Option { return func(a *AgentApp) { a.hostOS = goos } }
+
+// WithProbeDeadline replaces the probe's own deadline; tests use it so a
+// hanging harness is proven in milliseconds instead of a minute and a half.
+func WithProbeDeadline(d time.Duration) Option { return func(a *AgentApp) { a.probeDeadline = d } }
 
 // New wires the management plane. runtime and detector may be nil: a CLI
 // process has no running agents to reload, and a test may skip discovery.
-func New(agents drepo.Agent, runtime dservice.AgentRuntime, detector dservice.AgentDetector, log *slog.Logger) *AgentApp {
+func New(agents drepo.Agent, rt dservice.AgentRuntime, detector dservice.AgentDetector, log *slog.Logger, opts ...Option) *AgentApp {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &AgentApp{agents: agents, runtime: runtime, detector: detector, log: log.With("component", "agents")}
+	app := &AgentApp{agents: agents, runtime: rt, detector: detector, hostOS: runtime.GOOS, probeDeadline: ProbeDeadline, log: log.With("component", "agents")}
+	for _, opt := range opts {
+		opt(app)
+	}
+	return app
 }
 
 // EnvVar is one launch variable in a view: its name and how its value is
@@ -280,6 +301,84 @@ func (app *AgentApp) WarmResident(ctx context.Context) {
 	}
 }
 
+// ProbeDeadline bounds one probe end to end: process start, initialize, and
+// the session that reports the model list. It is the ACP client's own
+// initialize budget (acp.Start allows 90s for that step alone), so a harness
+// that a normal cold start would already have given up on cannot hold the
+// wizard any longer, and the session that follows inherits the same bound.
+const ProbeDeadline = 90 * time.Second
+
+// ProbeInput is a candidate the wizard wants proven before it is registered:
+// the same command, args, and environment an Upsert would store.
+type ProbeInput struct {
+	Command string
+	Args    []string
+	Env     map[string]string
+}
+
+// ProbeResult is the answer the wizard acts on. OK is true only when the
+// harness initialized, needs no sign-in, and reported at least one model.
+type ProbeResult struct {
+	OK          bool         `json:"ok"`
+	AuthNeeded  bool         `json:"authNeeded"`
+	AuthMethods []AuthMethod `json:"authMethods"`
+	Models      []string     `json:"models"`
+	Error       string       `json:"error,omitempty"`
+	// TimedOut marks the server's own deadline as the reason there is no
+	// verdict: the harness started but did not answer in time.
+	TimedOut bool `json:"timedOut,omitempty"`
+}
+
+// Probe proves a candidate definition against the runtime without storing
+// it. The runtime's verdict arrives even when it is "not usable" — a failed
+// probe is ProbeResult.Error, not a Go error, so the wizard can show why;
+// only malformed input (or a missing runtime) is an error here. Nothing is
+// saved, reloaded, or warmed.
+func (app *AgentApp) Probe(ctx context.Context, in ProbeInput) (ProbeResult, error) {
+	if app.runtime == nil {
+		return ProbeResult{}, apperror.New(503, "agent runtime unavailable", nil)
+	}
+	// The probe id names nothing stored: it gives the launch a handle for
+	// logs and keeps two candidates with the same command from colliding
+	// with a real record's id.
+	sum := sha256.Sum256([]byte(in.Command + "\x00" + strings.Join(in.Args, "\x00")))
+	a, err := aggregate.NewAgent("probe-"+hex.EncodeToString(sum[:4]), "", in.Command, in.Args, enum.ApprovalPolicyAsk)
+	if err != nil {
+		return ProbeResult{}, apperror.New(400, "invalid agent", err)
+	}
+	if err := a.SetEnv(in.Env); err != nil {
+		return ProbeResult{}, apperror.New(400, "invalid agent environment", err)
+	}
+	// The probe owns its deadline: the request context only ends when the
+	// client goes away, and a harness that hangs must not park the handler.
+	pctx, cancel := context.WithTimeout(ctx, app.probeDeadline)
+	defer cancel()
+	res, err := app.runtime.Probe(pctx, &a)
+	out := ProbeResult{AuthNeeded: res.AuthNeeded, AuthMethods: []AuthMethod{}, Models: []string{}}
+	for _, m := range res.AuthMethods {
+		out.AuthMethods = append(out.AuthMethods, authMethodView(m))
+	}
+	out.Models = append(out.Models, res.Models...)
+	if err != nil {
+		// The deadline is our own verdict, not the harness's: say so plainly
+		// instead of reporting a raw context error as the agent's failure.
+		if errors.Is(pctx.Err(), context.DeadlineExceeded) {
+			out.TimedOut = true
+			out.Error = "the agent did not answer within " + app.probeDeadline.String()
+			return out, nil
+		}
+		// Chain renders and redacts the whole cause — the same detail
+		// Status.LastError already shows the owner, minus secret values.
+		out.Error = apperror.Chain(err)
+		return out, nil
+	}
+	out.OK = !res.AuthNeeded && len(res.Models) > 0
+	if !res.AuthNeeded && len(res.Models) == 0 {
+		out.Error = "the agent answered but offers no models"
+	}
+	return out, nil
+}
+
 // Delete removes an agent and stops its process. Conversations bound to
 // it keep the reference and fail their next turn until it is restored.
 func (app *AgentApp) Delete(ctx context.Context, id string) error {
@@ -341,6 +440,12 @@ func (app *AgentApp) ImportDetected(ctx context.Context) ([]View, error) {
 		added = append(added, v)
 	}
 	return added, nil
+}
+
+// Catalog answers the first-run wizard: the curated harnesses plus the
+// platform whose install step applies to this machine.
+func (app *AgentApp) Catalog() Catalog {
+	return Catalog{HostPlatform: PlatformOf(app.hostOS), Entries: List()}
 }
 
 // Model is one model an agent offers, for the picker.
@@ -477,17 +582,23 @@ func (app *AgentApp) Status(ctx context.Context, id string) (Status, error) {
 		out.Logs = []string{}
 	}
 	for _, m := range st.AuthMethods {
-		am := AuthMethod{ID: m.ID, Name: m.Name, Description: m.Description, Type: m.Type, Command: m.Command}
-		if m.Type == "terminal" {
-			env := m.Env
-			if env == nil {
-				env = map[string]string{}
-			}
-			am.Env = &env
-		}
-		out.AuthMethods = append(out.AuthMethods, am)
+		out.AuthMethods = append(out.AuthMethods, authMethodView(m))
 	}
 	return out, nil
+}
+
+// authMethodView is the wire method as the API carries it: a terminal
+// method's env rides along for the owner's approval screen.
+func authMethodView(m dservice.AgentAuthMethod) AuthMethod {
+	am := AuthMethod{ID: m.ID, Name: m.Name, Description: m.Description, Type: m.Type, Command: m.Command}
+	if m.Type == "terminal" {
+		env := m.Env
+		if env == nil {
+			env = map[string]string{}
+		}
+		am.Env = &env
+	}
+	return am
 }
 
 // Authenticate signs the agent in with one of its methods. Starting the

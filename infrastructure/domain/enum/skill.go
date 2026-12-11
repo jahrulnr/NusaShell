@@ -39,6 +39,27 @@ func ParseSkillEvidenceKind(v string) (SkillEvidenceKind, bool) {
 	return "", false
 }
 
+// SkillGenre is the contract a learned skill's body answers to: ordered
+// steps with a check for a procedure, routed reference sections for a
+// manual. It is declared on the draft and inferred from the body for a
+// file read back from disk; the body itself decides which rules hold.
+type SkillGenre string
+
+const (
+	SkillGenreProcedure SkillGenre = "procedure"
+	SkillGenreManual    SkillGenre = "manual"
+)
+
+func (g SkillGenre) String() string { return string(g) }
+
+func ParseSkillGenre(v string) (SkillGenre, bool) {
+	switch g := SkillGenre(v); g {
+	case SkillGenreProcedure, SkillGenreManual:
+		return g, true
+	}
+	return "", false
+}
+
 // SkillProposalOp is what a skill proposal would do to the library.
 type SkillProposalOp string
 
@@ -58,13 +79,16 @@ func ParseSkillProposalOp(v string) (SkillProposalOp, bool) {
 }
 
 // SkillProposalStatus is where a learned-skill change stands. pending is a
-// change the pass admitted and is about to apply; accepted is applied;
+// change the pass admitted and is about to apply; applying is one whose
+// pre-image is recorded and whose filesystem write is in flight or was
+// interrupted — startup recovery settles it; accepted is applied;
 // dismissed is retired by the pass without being applied; reverted is applied
 // and then reverted by the owner.
 type SkillProposalStatus string
 
 const (
 	SkillProposalPending   SkillProposalStatus = "pending"
+	SkillProposalApplying  SkillProposalStatus = "applying"
 	SkillProposalAccepted  SkillProposalStatus = "accepted"
 	SkillProposalDismissed SkillProposalStatus = "dismissed"
 	SkillProposalReverted  SkillProposalStatus = "reverted"
@@ -74,7 +98,7 @@ func (s SkillProposalStatus) String() string { return string(s) }
 
 func ParseSkillProposalStatus(v string) (SkillProposalStatus, bool) {
 	switch s := SkillProposalStatus(v); s {
-	case SkillProposalPending, SkillProposalAccepted, SkillProposalDismissed, SkillProposalReverted:
+	case SkillProposalPending, SkillProposalApplying, SkillProposalAccepted, SkillProposalDismissed, SkillProposalReverted:
 		return s, true
 	}
 	return "", false

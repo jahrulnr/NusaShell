@@ -121,6 +121,8 @@ export const api = {
 
   providers: () => request('GET', '/api/providers?limit=100'),
   provider: (pid) => request('GET', `/api/providers/${id(pid)}`),
+  // The Utility role's connection presets — app knowledge, not owner state.
+  modelPresets: () => request('GET', '/api/model-presets'),
   saveProvider: (pid, doc) => request('PUT', `/api/providers/${id(pid)}`, { body: doc, timeout: LONG_TIMEOUT_MS }),
   importModels: (pid) => request('POST', `/api/providers/${id(pid)}/import-models`, { timeout: LONG_TIMEOUT_MS }),
   deleteProvider: (pid) => request('DELETE', `/api/providers/${id(pid)}`),
@@ -157,6 +159,10 @@ export const api = {
   channelSettings: (name) => request('GET', `/api/channels/${id(name)}/settings`),
   saveChannelSettings: (name, doc) => request('PUT', `/api/channels/${id(name)}/settings`, { body: doc }),
   channelAction: (name, action) => request('POST', `/api/channels/${id(name)}/${action}`, { timeout: 60_000 }),
+  // pairPhone asks the channel for a phone-number pairing code; the answer
+  // is the channel status, code included once WhatsApp has issued it.
+  pairPhone: (name, phone) => request('POST', `/api/channels/${id(name)}/pair-phone`, { body: { phone }, timeout: 60_000 }),
+  cancelPhonePair: (name) => request('DELETE', `/api/channels/${id(name)}/pair-phone`),
   channelGroups: (name) => request('GET', `/api/channels/${id(name)}/groups`),
   channelQR: (name) => `/api/channels/${id(name)}/qr`,
   // contactsDirectory is one page of the unified directory: kind, q,
@@ -330,6 +336,10 @@ export const api = {
   saveAgent: (aid, doc) => request('PUT', `/api/agents/${id(aid)}`, { body: doc }),
   deleteAgent: (aid) => request('DELETE', `/api/agents/${id(aid)}`),
   detectAgents: () => request('GET', '/api/agents/detect'),
+  agentCatalog: () => request('GET', '/api/agents/catalog'),
+  // A cold agent launch (initialize + session/new) can take minutes — the
+  // same budget agentModels gets, so a slow start is not read as a failure.
+  probeAgent: (doc) => request('POST', '/api/agents/probe', { body: doc, timeout: LONG_TIMEOUT_MS }),
   importAgents: () => request('POST', '/api/agents/import'),
   // Listing models starts the agent on first use, which can be slow.
   agentStatus: (aid) => request('GET', `/api/agents/${id(aid)}/status`),

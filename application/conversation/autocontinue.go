@@ -33,7 +33,7 @@ func continueInfoEligible(info drepo.ConversationInfo, globalOn bool, now time.T
 	if i.Cause != enum.InterruptCauseRestart && i.Cause != enum.InterruptCauseTransient {
 		return false
 	}
-	if now.Sub(i.At) > 60*time.Minute {
+	if now.Sub(i.At) > valueobject.ContinueWindow {
 		return false
 	}
 	switch info.AutoContinue {
@@ -59,6 +59,16 @@ func (app *ConversationApp) Continuing(convID string) bool {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	return app.continuePending[convID]
+}
+
+// ContinuationOwed reports whether the room's stored state still owes an
+// automatic continuation — the same cheap verdict continueIfEligible
+// starts from, with the room's permission resolved. Unlike Continuing it
+// reads only the durable record, so it stays true while a resume is
+// genuinely due and goes false the moment the attempt is spent, however
+// long claim and cleanup bookkeeping takes to settle.
+func (app *ConversationApp) ContinuationOwed(info drepo.ConversationInfo) bool {
+	return continueInfoEligible(info, app.globalAutoContinue(), time.Now())
 }
 
 // dropContinuePending cancels a room's pending mark — an owner input or an

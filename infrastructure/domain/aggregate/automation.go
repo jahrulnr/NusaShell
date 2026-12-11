@@ -24,6 +24,12 @@ const MaxWebhookEvents = 20
 // MaxWebhookRunsGoing bounds concurrent runs one webhook automation takes.
 const MaxWebhookRunsGoing = 3
 
+// MaxChainDepth bounds how many `next` hops a chain may hold: an automation
+// may hand its result to at most five successors before the chain must end.
+// The limit is enforced when the link is saved, where the whole chain is
+// visible — a cycle or an over-deep chain is refused with a coded error.
+const MaxChainDepth = 5
+
 var webhookEventPattern = regexp.MustCompile(`^[A-Za-z0-9_:/-]+(\.[A-Za-z0-9_:/-]+)*$`)
 
 // Automation sends a prompt to a runtime on a schedule. Each firing is one
@@ -47,8 +53,15 @@ type Automation struct {
 	conversationID string
 	projectID      string
 	notify         *valueobject.ChatRef
-	expiresAt      time.Time
-	enabled        bool
+	// next is the automation a successful run hands its final reply to;
+	// empty ends the chain. gate decides post-run whether the reply's
+	// effect — chat notification and the chain — is suppressed; quiet
+	// silences only the chat notification.
+	next      string
+	gate      valueobject.AutomationGate
+	quiet     bool
+	expiresAt time.Time
+	enabled   bool
 	// nextRunAt is the next firing; zero when nothing is left to fire.
 	nextRunAt time.Time
 	createdAt time.Time
@@ -211,6 +224,18 @@ func (a *Automation) SetProject(projectID string) { a.projectID = strings.TrimSp
 // in the thread only.
 func (a *Automation) SetNotify(chat *valueobject.ChatRef) { a.notify = chat }
 
+// SetNext chains a successful run's final reply into another automation;
+// "" ends the chain. Whether the target exists and the chain stays acyclic
+// and shallow is the save path's check — it needs the stored automations.
+func (a *Automation) SetNext(id string) { a.next = strings.TrimSpace(id) }
+
+// SetGate replaces the post-run suppression rule.
+func (a *Automation) SetGate(g valueobject.AutomationGate) { a.gate = g }
+
+// SetQuiet marks completed runs to skip the chat notification; failures
+// still notify.
+func (a *Automation) SetQuiet(quiet bool) { a.quiet = quiet }
+
 // SetExpiry stops the automation from firing after at; zero never expires.
 // A new non-zero expiry already passed is refused; an unchanged one is
 // kept, so an expired automation can still be edited. When an automation expired
@@ -277,27 +302,30 @@ func (a *Automation) BumpVersion() { a.version++ }
 
 // Restore hydrates stored state without re-planning or re-validating it.
 func (a *Automation) Restore(s valueobject.Schedule, enabled bool, nextRunAt time.Time, conversationID string,
-	events []string, expiresAt, createdAt, updatedAt time.Time, version int64) {
+	events []string, next string, gate valueobject.AutomationGate, quiet bool, expiresAt, createdAt, updatedAt time.Time, version int64) {
 	a.schedule, a.enabled, a.nextRunAt, a.conversationID = s, enabled, nextRunAt, conversationID
-	a.events = events
+	a.events, a.next, a.gate, a.quiet = events, next, gate, quiet
 	a.expiresAt, a.createdAt, a.updatedAt, a.version = expiresAt, createdAt, updatedAt, version
 }
 
-func (a Automation) ID() string                     { return a.id }
-func (a Automation) Name() string                   { return a.name }
-func (a Automation) Prompt() string                 { return a.prompt }
-func (a Automation) AgentID() string                { return a.agentID }
-func (a Automation) ProviderID() string             { return a.providerID }
-func (a Automation) ModelID() string                { return a.modelID }
-func (a Automation) Schedule() valueobject.Schedule { return a.schedule }
-func (a Automation) Events() []string               { return append([]string(nil), a.events...) }
-func (a Automation) Thread() enum.AutomationThread  { return a.thread }
-func (a Automation) ConversationID() string         { return a.conversationID }
-func (a Automation) ProjectID() string              { return a.projectID }
-func (a Automation) Notify() *valueobject.ChatRef   { return a.notify }
-func (a Automation) ExpiresAt() time.Time           { return a.expiresAt }
-func (a Automation) Enabled() bool                  { return a.enabled }
-func (a Automation) NextRunAt() time.Time           { return a.nextRunAt }
-func (a Automation) CreatedAt() time.Time           { return a.createdAt }
-func (a Automation) UpdatedAt() time.Time           { return a.updatedAt }
-func (a Automation) Version() int64                 { return a.version }
+func (a Automation) ID() string                       { return a.id }
+func (a Automation) Name() string                     { return a.name }
+func (a Automation) Prompt() string                   { return a.prompt }
+func (a Automation) AgentID() string                  { return a.agentID }
+func (a Automation) ProviderID() string               { return a.providerID }
+func (a Automation) ModelID() string                  { return a.modelID }
+func (a Automation) Schedule() valueobject.Schedule   { return a.schedule }
+func (a Automation) Events() []string                 { return append([]string(nil), a.events...) }
+func (a Automation) Thread() enum.AutomationThread    { return a.thread }
+func (a Automation) ConversationID() string           { return a.conversationID }
+func (a Automation) ProjectID() string                { return a.projectID }
+func (a Automation) Notify() *valueobject.ChatRef     { return a.notify }
+func (a Automation) Next() string                     { return a.next }
+func (a Automation) Gate() valueobject.AutomationGate { return a.gate }
+func (a Automation) Quiet() bool                      { return a.quiet }
+func (a Automation) ExpiresAt() time.Time             { return a.expiresAt }
+func (a Automation) Enabled() bool                    { return a.enabled }
+func (a Automation) NextRunAt() time.Time             { return a.nextRunAt }
+func (a Automation) CreatedAt() time.Time             { return a.createdAt }
+func (a Automation) UpdatedAt() time.Time             { return a.updatedAt }
+func (a Automation) Version() int64                   { return a.version }
