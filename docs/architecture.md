@@ -356,10 +356,18 @@ is reused. Each iteration:
   publication belong to `repository/runtime` through the `PythonRuntime`
   repository port.
 - **Call the provider.** `svc.Send(ctx, conv, gw, wireModel, onEvent)` —
-  one attempt. Before the loop, `conv.SetTools(driver.ToolSchemas())` reapplies
-  the live tool catalog every turn because a stored conversation can
-  predate the catalog; without it "the model invents names it was never
-  offered."
+  one attempt. Before the loop, `conv.SetTools` reapplies the room's
+  declaration view every turn because a stored conversation can predate
+  the catalog; without it "the model invents names it was never offered."
+  The view is `roomToolSchemas`: the driver's fixed tools plus the
+  harness-owned `ask_owner`, `mcp_search`, and `mcp_call`, the compaction
+  `summary` schema last — the same list the fold's scratch request
+  carries. The owner's external MCP tools (`EnvironmentBundle.Extra`)
+  never ride `tools[]`: they stay byte-stable as servers change, reachable
+  only through `mcp_search` (discovery, `select:<ref>` for full schemas)
+  and `mcp_call` (the sole execution path, arguments validated against
+  the live target schema), with an `mcp_inventory` record snapshotting
+  the reachable refs when the name set changes.
 - **413 means believe the provider.** If the estimate said fine but the
   provider returned `StatusPayloadTooLarge` and no compaction ran yet,
   `runTurn` compacts once and retries — the one place the error

@@ -8,6 +8,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // The doubles count their reads: the join is a constant number of queries
@@ -20,6 +21,9 @@ type fixedCatalog struct {
 	calls       int
 	// elsewhere names a skill live only in some other workspace folder.
 	elsewhere map[string]string
+	// readSkill/readBody are what Read answers for the preview tests.
+	readSkill repository.Skill
+	readBody  string
 }
 
 func (f *fixedCatalog) List(ctx context.Context, workspace string) (repository.SkillCatalog, error) {
@@ -45,7 +49,31 @@ func (f *fixedCatalog) ListAcross(ctx context.Context, focus string, others []st
 	return cat, taken, nil
 }
 func (f *fixedCatalog) Read(ctx context.Context, workspace, name string) (repository.Skill, string, error) {
+	for _, s := range f.skills {
+		if s.Name == name {
+			return f.readSkill, f.readBody, nil
+		}
+	}
 	return repository.Skill{}, "", nil
+}
+
+// fixedResources answers the tree and one file read the preview tests
+// script; calls and lastPath prove which path the use case asked for.
+type fixedResources struct {
+	list     repository.SkillResourceList
+	text     string
+	err      error
+	calls    int
+	lastPath string
+}
+
+func (f *fixedResources) ReadResource(_ context.Context, _, _, path string) (string, error) {
+	f.calls++
+	f.lastPath = path
+	return f.text, f.err
+}
+func (f *fixedResources) ListResources(context.Context, string, string) (repository.SkillResourceList, error) {
+	return f.list, nil
 }
 
 type countedOwnership struct {
@@ -277,5 +305,125 @@ func TestListReportsTheCatalogBudget(t *testing.T) {
 	}
 	if page.Catalog.Limit != 0 || page.Catalog.Remaining != 0 {
 		t.Errorf("an unset budget reported %+v, want limit 0 and remaining 0", page.Catalog)
+	}
+}
+
+// The preview read joins the same page projection List runs, so the row's
+// level is the list's answer, and adds the catalog's expanded body, the
+// parsed extra frontmatter keys, and the resolved tree.
+func TestReadSkillAssemblesThePreview(t *testing.T) {
+	w, catalog, _, _, listDeps := listSetup()
+	catalog.skills = []repository.Skill{
+		{Name: "release-notes", Description: "Use when writing release notes", Source: "nusashell", Path: "/n/release-notes/SKILL.md", Digest: "rd1"},
+	}
+	catalog.readSkill = repository.Skill{
+		Name: "release-notes", Frontmatter: []repository.SkillField{{Key: "metadata", Value: `{"a":1}`}},
+	}
+	catalog.readBody = "---\nname: release-notes\n---\nbody"
+	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, "release-notes", enum.SkillLevelAgent, "rd1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.rows["nusashell/release-notes"] = row
+	resources := &fixedResources{list: repository.SkillResourceList{Resources: []repository.SkillResource{
+		{Path: "SKILL.md", Kind: repository.SkillResourceFile, Preview: repository.SkillPreviewMarkdown},
+		{Path: "references", Kind: repository.SkillResourceDir},
+	}}}
+	detail, err := ReadSkill(context.Background(), ReadDeps{ListDeps: listDeps, Resources: resources}, "", "release-notes")
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if detail.Row.Level != "agent" || detail.Row.Name != "release-notes" {
+		t.Errorf("the row is not the list's: %+v", detail.Row)
+	}
+	if detail.Body != catalog.readBody || len(detail.Frontmatter) != 1 || detail.Frontmatter[0].Key != "metadata" {
+		t.Errorf("detail = %+v", detail)
+	}
+	if len(detail.Tree.Resources) != 2 {
+		t.Errorf("tree = %+v", detail.Tree.Resources)
+	}
+	// A name the catalog does not carry is not found.
+	if _, err := ReadSkill(context.Background(), ReadDeps{ListDeps: listDeps, Resources: resources}, "", "ghost"); apperror.As(err).StatusCode() != 404 {
+		t.Errorf("an unknown skill answered %v, want 404", err)
+	}
+}
+
+// The tree is the authority on what a file read may serve: only a listed
+// text or markdown file reads through the resource port; a path the tree
+// does not list — traversal included — is not found, and a directory or a
+// binary/oversize node is an invalid argument.
+func TestReadSkillFileReadsOnlyListedText(t *testing.T) {
+	_, catalog, _, _, listDeps := listSetup()
+	catalog.skills = []repository.Skill{
+		{Name: "demo", Description: "d", Source: "nusashell", Path: "/n/demo/SKILL.md", Digest: "d1"},
+	}
+	catalog.readSkill = repository.Skill{Name: "demo"}
+	catalog.readBody = "body"
+	resources := &fixedResources{
+		list: repository.SkillResourceList{Resources: []repository.SkillResource{
+			{Path: "SKILL.md", Kind: repository.SkillResourceFile, Preview: repository.SkillPreviewMarkdown},
+			{Path: "references", Kind: repository.SkillResourceDir},
+			{Path: "references/guide.md", Kind: repository.SkillResourceFile, Preview: repository.SkillPreviewMarkdown},
+			{Path: "references/blob.bin", Kind: repository.SkillResourceFile, Preview: repository.SkillPreviewBinary},
+			{Path: "references/big.txt", Kind: repository.SkillResourceFile, Preview: repository.SkillPreviewOversize},
+		}},
+		text: "guide text",
+	}
+	deps := ReadDeps{ListDeps: listDeps, Resources: resources}
+
+	got, err := ReadSkillFile(context.Background(), deps, "", "demo", "references/guide.md")
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if got.Content != "guide text" || got.Path != "references/guide.md" || got.Truncated {
+		t.Errorf("file read = %+v", got)
+	}
+	if resources.lastPath != "references/guide.md" {
+		t.Errorf("the resource port was asked for %q", resources.lastPath)
+	}
+	for _, c := range []struct {
+		path string
+		code int
+	}{
+		{"references/blob.bin", 400},
+		{"references/big.txt", 400},
+		{"references", 400},
+		{"references/missing.md", 404},
+		{"references/../../SKILL.md", 404},
+		{"../SKILL.md", 404},
+	} {
+		if _, err := ReadSkillFile(context.Background(), deps, "", "demo", c.path); apperror.As(err).StatusCode() != c.code {
+			t.Errorf("path %q answered %v, want %d", c.path, err, c.code)
+		}
+	}
+	// A refused read never reaches the resource port.
+	if resources.calls != 1 {
+		t.Errorf("the resource port ran %d times, want only the one allowed read", resources.calls)
+	}
+}
+
+// A plugin command row's one tree file is the command itself: there is no
+// directory for the resource port, so the read answers the same expanded
+// source the preview's body carries.
+func TestReadSkillFileOfACommandRowAnswersItsBody(t *testing.T) {
+	_, catalog, _, _, listDeps := listSetup()
+	catalog.skills = []repository.Skill{
+		{Name: "demo:deploy", Description: "d", Source: "plugin", Command: true, Path: "/p/deploy.md", Digest: "d1"},
+	}
+	catalog.readSkill = repository.Skill{Name: "demo:deploy"}
+	catalog.readBody = "the command body"
+	resources := &fixedResources{list: repository.SkillResourceList{Resources: []repository.SkillResource{
+		{Path: "deploy.md", Kind: repository.SkillResourceFile, Preview: repository.SkillPreviewMarkdown},
+	}}}
+	deps := ReadDeps{ListDeps: listDeps, Resources: resources}
+	got, err := ReadSkillFile(context.Background(), deps, "", "demo:deploy", "deploy.md")
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if got.Content != "the command body" {
+		t.Errorf("command file content = %q", got.Content)
+	}
+	if resources.calls != 0 {
+		t.Error("a command row reached the resource port, which has no directory to confine to")
 	}
 }

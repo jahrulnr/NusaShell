@@ -618,6 +618,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	contacts := appcontact.New(contactRepo, contactRepo, slog.Default())
 	conversations := appconversation.New(convs, providers, environments, cfg, repoconfig.NewLocal(), configPath, terminals, summaryTool,
 		appconversation.WithAgents(agentRepo, agentRepo, agentRuntime),
+		appconversation.WithUtilityWorkspace(wsDir),
 		appconversation.WithNetworkProbe(servicenetwork.NewProbe()),
 		appconversation.WithProjects(projectRepo),
 		appconversation.WithPersonas(personaRepo),
@@ -730,10 +731,18 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			FilePath:    in.FilePath,
 			FileContent: in.FileContent,
 			Files:       in.Files,
-			Genre:       in.Genre,
+			Sources: func() []appskill.ManageSource {
+				out := make([]appskill.ManageSource, 0, len(in.Sources))
+				for _, s := range in.Sources {
+					out = append(out, appskill.ManageSource{Name: s.Name, Digest: s.Digest})
+				}
+				return out
+			}(),
+			Genre: in.Genre,
 			Evidence: appskill.Citation{
 				Kind: in.Evidence.Kind, Quote: in.Evidence.Quote, Call: in.Evidence.Call,
 				Tool: in.Evidence.Tool, Turns: in.Evidence.Turns,
+				Skill: in.Evidence.Skill, Digest: in.Evidence.Digest,
 			},
 			Reason:    in.Reason,
 			Workspace: dservice.WorkspaceDir(ctx),

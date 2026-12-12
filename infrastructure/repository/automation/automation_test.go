@@ -34,7 +34,7 @@ func auto(t *testing.T, name string, at time.Time) *aggregate.Automation {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetRuntime("", "prov", "model"); err != nil {
+	if err := a.SetRuntime("", "prov", "model", ""); err != nil {
 		t.Fatal(err)
 	}
 	s, err := valueobject.NewCronSchedule("* * * * *", "UTC")
@@ -413,7 +413,7 @@ func TestWebhookEventsAndRunEventRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetRuntime("agent", "", ""); err != nil {
+	if err := a.SetRuntime("agent", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	s, err := valueobject.NewWebhookSchedule("Asia/Jakarta")
@@ -473,5 +473,87 @@ func TestStartRunHonorsTheGivenLimit(t *testing.T) {
 	runs, _ := repo.Runs(ctx, a.ID(), 10)
 	if len(runs) != 3 {
 		t.Fatalf("runs = %d", len(runs))
+	}
+}
+
+func TestFusionRuntimeRoundTrip(t *testing.T) {
+	repo, ctx := setup(t)
+	a := auto(t, "Pair", t0)
+	if err := a.SetRuntime("", "", "", "fus_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Get(ctx, a.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.FusionID() != "fus_1" || got.AgentID() != "" || got.ProviderID() != "" || got.ModelID() != "" {
+		t.Fatalf("got fusion=%q agent=%q provider=%q model=%q", got.FusionID(), got.AgentID(), got.ProviderID(), got.ModelID())
+	}
+	// Update carries fusion_id like every other column.
+	if err := a.Describe("Pair renamed", "prompt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Update(ctx, a, t0); err != nil {
+		t.Fatal(err)
+	}
+	got, err = repo.Get(ctx, a.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.FusionID() != "fus_1" || got.Name() != "Pair renamed" {
+		t.Fatalf("after update fusion=%q name=%q", got.FusionID(), got.Name())
+	}
+}
+
+func TestImportDigestSeparatesFusionRows(t *testing.T) {
+	repo, ctx := setup(t)
+	s, err := valueobject.NewCronSchedule("* * * * *", "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := aggregate.NewAutomation("", "Pair", "prompt", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetRuntime("", "", "", "fus_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetSchedule(s, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Import(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	// Same id and fields but no fusion: the digests differ, so the import
+	// conflicts instead of no-oping over the stored row.
+	twinSame, err := aggregate.NewAutomation(a.ID(), "Pair", "prompt", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := twinSame.SetRuntime("", "prov", "model", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := twinSame.SetSchedule(s, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Import(ctx, twinSame); err == nil {
+		t.Fatal("a non-fusion twin of a fusion row must conflict, not no-op")
+	}
+	// Re-importing the same fusion row is the no-op the ledger expects.
+	again, err := aggregate.NewAutomation(a.ID(), "Pair", "prompt", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := again.SetRuntime("", "", "", "fus_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := again.SetSchedule(s, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Import(ctx, again); err != nil {
+		t.Fatalf("identical fusion re-import must no-op: %v", err)
 	}
 }

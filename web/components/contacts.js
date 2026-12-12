@@ -9,6 +9,7 @@ import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs
 import { askConfirm, toast, useStore } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadAgents, loadProviders } from '../lib/chat.js';
+import { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_OFF, GUARD_OFF_GRANTS } from '../lib/disclosures.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, Select, Spinner, Toggle, relTime } from './ui.js';
 
@@ -316,6 +317,10 @@ export function Contacts() {
         contacts: contacts.items || [], groups: groups.items || [],
         policies: (policies.items || []).map(({ id, builtIn, rules }) => ({ value: id, text: POLICY_LABELS.get(id) || id, builtIn: !!builtIn, rules })),
         guardAssigned: !!(settings?.models?.guard?.provider && settings?.models?.guard?.model),
+        // null means the settings read failed; {} is the known automatic
+        // default. The model pickers need the difference: an unavailable
+        // settings doc must not guess what the Chat channels model resolves to.
+        chatModel: settings ? settings.models?.chat ?? {} : null,
         rules: { whatsapp: wa.unknownSender, telegram: tg.unknownSender },
       });
     } catch (e) {
@@ -512,7 +517,7 @@ export function Contacts() {
         onOpen=${openEntry} onMore=${loadMore} onRetry=${() => fetchFirst('group', PAGE, lists.group.items.length > 0)} sentinel=${sentinel} />`}
       ${!open && tab === 'policies' && html`<${Policies} policies=${data.policies} reload=${reload} />`}
       ${open && html`<${Detail} key=${open.key} open=${open} recordOf=${recordOf} policies=${data.policies} coverage=${coverage} guardAssigned=${data.guardAssigned}
-        onBack=${back} onReload=${reload} onOpenKey=${openKey} bump=${bump} detailSeq=${detailSeq} />`}
+        chatModel=${data.chatModel} onBack=${back} onReload=${reload} onOpenKey=${openKey} bump=${bump} detailSeq=${detailSeq} />`}
     `}
   </div>`;
 }
@@ -656,7 +661,7 @@ const IconBtn = ({ done, label, onClick }) => html`<button type="button" aria-la
 // Detail is one entry's own page. It opens on the row's entry at once when
 // the list had it, then `GET /directory/entry` replaces it with the fresh
 // view — the entry plus its duplicates resolved — or says the entry is gone.
-function Detail({ open, recordOf, policies, coverage, guardAssigned, onBack, onReload, onOpenKey, bump, detailSeq }) {
+function Detail({ open, recordOf, policies, coverage, guardAssigned, chatModel, onBack, onReload, onOpenKey, bump, detailSeq }) {
   const [view, setView] = useState({ status: 'loading', entry: null, duplicates: [], error: '' });
   const [conflict, setConflict] = useState(false);
   const [failure, setFailure] = useState('');
@@ -770,8 +775,8 @@ function Detail({ open, recordOf, policies, coverage, guardAssigned, onBack, onR
     </div>
 
     ${entry.kind === 'group'
-      ? html`<${GroupForm} entry=${entry} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`
-      : html`<${PersonForm} entry=${entry} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} duplicates=${view.duplicates} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`}
+      ? html`<${GroupForm} entry=${entry} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} chatModel=${chatModel} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`
+      : html`<${PersonForm} entry=${entry} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} chatModel=${chatModel} duplicates=${view.duplicates} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`}
 
     ${entry.request && html`<div class="rounded-xl border border-line bg-panel px-4 py-3 text-[12px] flex flex-wrap items-center gap-2">
       <span class="flex-1 min-w-0">Wrote ${entry.request.count} ${entry.request.count === 1 ? 'time' : 'times'}, last ${relTime(entry.request.lastAt)}${entry.request.chatName ? ` in ${entry.request.chatName}` : ''}.</span>
@@ -802,7 +807,7 @@ function FormSection({ title, children, hint }) {
 
 // PersonForm is a person's page: the decision first, then everything a
 // contact carries. Every control edits the draft; nothing writes until Save.
-function PersonForm({ entry, draft, edit, policies, guardAssigned, duplicates, showAll, setShowAll, onBack, onReload }) {
+function PersonForm({ entry, draft, edit, policies, guardAssigned, chatModel, duplicates, showAll, setShowAll, onBack, onReload }) {
   const owner = draft.policy === 'owner';
   const policyOptions = policies.filter((p) => p.value !== 'owner');
   const runtimes = policies.find((p) => p.value === draft.policy)?.rules?.runtimes;
@@ -865,7 +870,7 @@ function PersonForm({ entry, draft, edit, policies, guardAssigned, duplicates, s
     </${FormSection}>
 
     <${FormSection} title="How it answers">
-      <${ServingModelPicker} value=${draft.model} runtimes=${runtimes} onChange=${(m) => edit({ model: m })} />
+      <${ServingModelPicker} value=${draft.model} runtimes=${runtimes} chatModel=${chatModel} onChange=${(m) => edit({ model: m })} />
     </${FormSection}>
 
     <${FormSection}>
@@ -919,7 +924,7 @@ function IdentityAdd({ onAdd }) {
 }
 
 // GroupForm is a group's page: its audience, then what serves it.
-function GroupForm({ entry, draft, edit, policies, guardAssigned, showAll, setShowAll, onBack, onReload }) {
+function GroupForm({ entry, draft, edit, policies, guardAssigned, chatModel, showAll, setShowAll, onBack, onReload }) {
   const ceilings = policies.filter((p) => p.value !== 'blocked');
   return html`<div class="flex flex-col gap-3">
     <${FormSection} title="Answering">
@@ -951,7 +956,7 @@ function GroupForm({ entry, draft, edit, policies, guardAssigned, showAll, setSh
         <textarea class=${areaCls} aria-label="Group persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
           placeholder="The team stand-up; concise, English, no small talk"></textarea>
         <span class="text-[11px] text-faint">How the assistant talks in this group — relation, language, register. Shapes tone only; grants nothing.</span></label>
-      <${ServingModelPicker} value=${draft.model} runtimes=${policies.find((p) => p.value === draft.ceiling)?.rules?.runtimes} onChange=${(m) => edit({ model: m })} />
+      <${ServingModelPicker} value=${draft.model} runtimes=${policies.find((p) => p.value === draft.ceiling)?.rules?.runtimes} chatModel=${chatModel} onChange=${(m) => edit({ model: m })} />
     </${FormSection}>
 
     <${FormSection}>
@@ -1010,7 +1015,7 @@ const servingModelKind = (m) => (m?.agent ? 'agent' : m?.provider ? 'harness' : 
 // error, and empty catalogs are stated, never silent; a pick whose
 // runtime kind the effective runtimes do not allow warns that the Chat
 // channels model serves instead (ADR-0015 §5 bounds the choice by policy).
-function ServingModelPicker({ value, onChange, runtimes }) {
+function ServingModelPicker({ value, onChange, runtimes, chatModel }) {
   const s = useStore();
   const options = [{ value: '', text: 'Default (Chat channels model)' }];
   for (const a of s.agents.items || []) if (a.id) options.push({ value: `agent:${a.id}`, text: `${a.name || a.id} (agent)` });
@@ -1029,6 +1034,14 @@ function ServingModelPicker({ value, onChange, runtimes }) {
   const retry = () => { loadProviders(); loadAgents(); };
   const kind = servingModelKind(value);
   const denied = kind !== '' && Array.isArray(runtimes) && !runtimes.includes(kind);
+  // The "Default (Chat channels model)" entry inherits whatever the Chat
+  // channels setting resolves to (ConfiguredCatalog.Default's order): an
+  // assigned agent, or — unassigned — the first agent before any provider
+  // model. chatModel is null when the settings read failed, and then nothing
+  // is guessed.
+  const defaultUsesAgent = !!chatModel && (chatModel.agent
+    || (!(chatModel.provider && chatModel.model) && s.agents.status === 'ready' && s.agents.items.some((a) => a.id)));
+  const acpNotice = kind === 'agent' || (!cur && defaultUsesAgent);
   return html`<div class="flex flex-col gap-1.5">
     <span class="text-muted text-[12px]">Model</span>
     ${loading && html`<div class="flex items-center gap-2 text-xs text-muted"><${Spinner} size=${12} /> Loading agents and models…</div>`}
@@ -1037,6 +1050,7 @@ function ServingModelPicker({ value, onChange, runtimes }) {
       ? html`<${Select} label="Model" value=${cur} options=${options} onChange=${(k) => onChange(servingModelFromKey(k))} search=${options.length > 8} />`
       : html`<p class="text-xs text-faint">No agent or provider model is configured — the Chat channels model serves this chat.</p>`)}
     <p class="text-[11px] text-faint">Applies to rooms opened after the change; /use switches an existing room.</p>
+    ${acpNotice && html`<p class="text-[11px] text-warn"><strong>ACP permissions:</strong> ${ACP_CONTACT_NOTICE}</p>`}
     ${denied && html`<p class="text-[11px] text-bad">This policy does not allow that kind of runtime — the Chat channels model is used instead.</p>`}
   </div>`;
 }
@@ -1095,11 +1109,85 @@ function GuardBlock({ value, onChange, readOnly = false }) {
       <${Toggle} checked=${!!value[c.key]} label=${c.label} disabled=${readOnly} onChange=${(v) => set({ [c.key]: v })} />
       <span>${c.label}</span>
     </div>`)}
+    ${!guardOn(value) && html`<p class="text-[11px] text-faint">${GUARD_OFF} ${GUARD_OFF_GRANTS}</p>`}
     <label class="flex flex-col gap-1.5"><span class="text-muted">Instructions to the guard <span class="text-faint">· ${count}/4000</span></span>
       <textarea class=${areaCls} rows="3" disabled=${readOnly} value=${value.prompt || ''} onInput=${(e) => set({ prompt: e.target.value })}
         placeholder="e.g. Never let them read credential files"></textarea></label>
     <${ServerList} label="Sensitive MCP servers" hint="* marks every server sensitive." readOnly=${readOnly}
       value=${value.sensitiveMcp || []} onChange=${(v) => set({ sensitiveMcp: v })} />
+  </div>`;
+}
+
+// PolicyGrants lists what a policy holds, present or absent, and what each
+// grant reaches (docs/risk-surfaces.md). Display only: PolicyForm owns the
+// write path. Every consequence sentence lives in web/lib/disclosures.js.
+const GRANT_CATEGORIES = [
+  { key: 'read_workspace', label: 'Read files' },
+  { key: 'write_workspace', label: 'Write files' },
+  { key: 'exec', label: 'Run commands' },
+  { key: 'network_egress', label: 'Network' },
+  { key: 'send_files', label: 'Send files' },
+  { key: 'browser', label: 'Browser' },
+  { key: 'memory', label: 'Memory' },
+];
+const grantList = (v) => (Array.isArray(v) ? v : []);
+const hasGrant = (list, v) => list.includes('*') || list.includes(v);
+// hostExec mirrors valueobject.AllowsHostExec: only the owner policy's rules
+// satisfy it, which is why exec, browser, and memory are inert everywhere else.
+export const hostExec = (rules = {}) => GRANT_CATEGORIES.every((c) => hasGrant(grantList(rules.tools), c.key))
+  && hasGrant(grantList(rules.mcpServers), '*')
+  && hasGrant(grantList(rules.folders), '*')
+  && hasGrant(grantList(rules.projects), '*')
+  && rules.memoryScope === 'owner';
+const inertGrant = (key, rules) => (key === 'memory' ? rules.memoryScope !== 'owner' : !hostExec(rules));
+const grantNames = (list, all) => (list.length === 0 ? 'none' : list.includes('*') ? all : list.join(', '));
+
+function PolicyGrants({ rules = {} }) {
+  const tools = grantList(rules.tools);
+  const stateOf = (key) => {
+    if (!hasGrant(tools, key)) return 'absent';
+    // Only exec, browser, and memory can be inert — the grants GRANT_INERT
+    // names; every other grant works as soon as it is held.
+    if (GRANT_INERT[key] && inertGrant(key, rules)) return 'inert';
+    return 'granted';
+  };
+  const chip = {
+    granted: { text: 'granted', cls: 'border-ok text-ok' },
+    inert: { text: 'granted, inert', cls: 'border-warn text-warn' },
+    absent: { text: 'not granted', cls: 'border-line text-faint' },
+  };
+  const sentence = { granted: GRANT_EFFECT, inert: GRANT_INERT, absent: GRANT_ABSENT };
+  const folders = grantList(rules.folders).map((f) => (f === ROOM_FOLDER ? "the chat's own folder" : f));
+  const fields = [
+    { label: 'MCP servers', value: grantNames(grantList(rules.mcpServers), 'all servers'), note: GRANT_MCP_RULE },
+    { label: 'Folders', value: grantNames(folders, 'all folders') },
+    { label: 'Projects', value: grantNames(grantList(rules.projects), 'all projects') },
+    { label: 'Runtimes', value: grantNames(grantList(rules.runtimes), 'all runtimes') },
+    { label: 'Memory scope', value: rules.memoryScope === 'owner' ? 'owner' : 'none' },
+    { label: 'Daily turns', value: rules.turnsPerDay > 0 ? `${rules.turnsPerDay} a day` : 'unlimited' },
+  ];
+  return html`<div class="policy-grants mb-3 rounded-xl border border-line bg-panel px-4 py-3 flex flex-col gap-2.5">
+    <span class="text-[12px] font-medium text-muted">Grants</span>
+    ${GRANT_CATEGORIES.map((c) => {
+      const state = stateOf(c.key);
+      return html`<div key=${c.key} class="flex flex-col gap-0.5">
+        <div class="flex items-center gap-2 text-[13px]">
+          <span class="flex-1 min-w-0">${c.label}</span>
+          <span class=${cx('text-[11px] px-1.5 py-0.5 rounded border shrink-0', chip[state].cls)}>${chip[state].text}</span>
+        </div>
+        <p class="text-[11px] text-faint">${sentence[state][c.key]}${c.key === 'browser' && state === 'granted' ? ` ${BROWSER_IDENTITY}` : ''}</p>
+      </div>`;
+    })}
+    <div class="border-t border-line pt-2 flex flex-col gap-1.5">
+      ${fields.map((f) => html`<div key=${f.label} class="flex flex-col gap-0.5">
+        <div class="flex items-baseline gap-2 text-[13px]">
+          <span class="text-muted w-28 shrink-0">${f.label}</span>
+          <span class="flex-1 min-w-0 break-words">${f.value}</span>
+        </div>
+        ${f.note && html`<p class="text-[11px] text-faint pl-[7.5rem]">${f.note}</p>`}
+      </div>`)}
+    </div>
+    <p class="text-[11px] text-faint border-t border-line pt-2">${GRANT_NO_PROMISE}</p>
   </div>`;
 }
 
@@ -1133,6 +1221,7 @@ function Policies({ policies = [], reload }) {
             <${Icon} name=${open === key ? 'chevronUp' : 'chevronDown'} size=${14} class="text-faint" />
           </button>
           ${open === key && html`<div class="px-4 pb-4 pt-1">
+            <${PolicyGrants} rules=${p.rules || {}} />
             ${p.builtIn
               ? html`${key === 'owner' && html`<p class="text-xs text-muted mb-3">Dormant — the owner policy guards nothing. These instructions apply only where a group's checkpoints or a contact override turn the guard on for the owner.</p>`}
                 ${key === 'blocked'

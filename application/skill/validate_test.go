@@ -860,3 +860,196 @@ func TestFileEvidenceIsCheckedAndProven(t *testing.T) {
 		t.Errorf("a script citing a call that never ran: %+v; want file-evidence", r.Violations)
 	}
 }
+
+// triageSkills is the learned set a merge or delete judges: the survivor or
+// target plus the skills it touches, all nusashell agent-level, each at the
+// manifest digest the pass's read log recorded.
+func triageSkills() []LiveSkill {
+	return []LiveSkill{
+		{Root: enum.SkillRootNusashell, Name: "release-notes", Description: "Use when writing release notes from merged changes", Digest: "d-surv", Level: enum.SkillLevelAgent},
+		{Root: enum.SkillRootNusashell, Name: "release-digest", Description: "Use when writing the weekly release digest", Digest: "d-a", Level: enum.SkillLevelAgent},
+		{Root: enum.SkillRootNusashell, Name: "release-log", Description: "Use when keeping a running release log", Digest: "d-b", Level: enum.SkillLevelAgent},
+	}
+}
+
+func triageReads() map[string]string {
+	return map[string]string{"release-notes": "d-surv", "release-digest": "d-a", "release-log": "d-b"}
+}
+
+// mergeDraft is an admitted-shape merge: the survivor keeps its name, two
+// sources go, the citation is the pass's own read of the survivor.
+func mergeDraft() Draft {
+	return Draft{
+		Op: "merge", Kind: "method", Name: "release-notes", Target: "release-notes",
+		Description: "Use when writing release notes from merged changes",
+		Body:        "## Steps\n1. Read the log with `journalctl -u app`.\n2. Group the lines by area.\n\n## Verify\n`sort | uniq -c` shows it worked.\n\n## Verified\n- `sort | uniq -c` grouped the lines on 2026-11-26.",
+		Genre:       "procedure",
+		Reason:      "the sources are the same class as a live skill",
+		Cite:        Citation{Kind: "read", Skill: "release-notes", Digest: "d-surv"},
+		Sources: []DraftSource{
+			{Name: "release-digest", Digest: "d-a"},
+			{Name: "release-log", Digest: "d-b"},
+		},
+	}
+}
+
+// triageCheck reads d with the pass's read log filled for every learned
+// skill the merge or delete names.
+func triageCheck(d Draft, live []LiveSkill) Check {
+	c := validateCheck(d, validateFacts(validateQuote), live...)
+	c.Reads = triageReads()
+	return c
+}
+
+// A merge whose every touched skill the pass read in full, at the digests it
+// cites, on a reason that names a quality ground, is admitted — and the
+// proposal carries the source record the apply and the audit list read.
+func TestValidateMergeAdmitted(t *testing.T) {
+	r := Validate(triageCheck(mergeDraft(), triageSkills()))
+	if len(r.Violations) != 0 {
+		t.Fatalf("a proven merge was refused: %+v", r.Violations)
+	}
+	p, err := r.Proposal("", validateTurnAt)
+	if err != nil {
+		t.Fatalf("proposal: %v", err)
+	}
+	if p.Op() != enum.SkillProposalMerge || len(p.Sources()) != 2 {
+		t.Fatalf("proposal = %s with %d sources, want merge with 2", p.Op(), len(p.Sources()))
+	}
+	if p.Sources()[0].Name != "release-digest" || p.Sources()[1].Name != "release-log" {
+		t.Fatalf("sources = %+v", p.Sources())
+	}
+}
+
+// A merge source the pass never read in full cannot be proven: the citation
+// is refused even though the draft names a real digest.
+func TestValidateMergeUnreadSourceIsRefused(t *testing.T) {
+	d := mergeDraft()
+	c := triageCheck(d, triageSkills())
+	delete(c.Reads, "release-log")
+	r := Validate(c)
+	if !validateReported(r)[RuleEvidenceCited] || !strings.Contains(validateMessage(r, RuleEvidenceCited), "release-log") {
+		t.Fatalf("an unread source: %+v; want evidence-cited naming release-log", r.Violations)
+	}
+}
+
+// A source outside the learned agent-level set — here a builtin — is not a
+// skill the pass may remove, whatever the citation claims.
+func TestValidateMergeNonLearnedSourceIsRefused(t *testing.T) {
+	live := triageSkills()
+	live[2] = LiveSkill{Root: enum.SkillRootBuiltin, Name: "release-log", Description: "Use when keeping a running release log", Digest: "d-b"}
+	r := Validate(triageCheck(mergeDraft(), live))
+	if !validateReported(r)[RuleOpTarget] || !strings.Contains(validateMessage(r, RuleOpTarget), "release-log") {
+		t.Fatalf("a builtin source: %+v; want op-target naming release-log", r.Violations)
+	}
+}
+
+// The survivor is never its own source, and a merge with no source to remove
+// is a patch wearing the wrong op.
+func TestValidateMergeShapeRules(t *testing.T) {
+	d := mergeDraft()
+	d.Sources = append(d.Sources, DraftSource{Name: "release-notes", Digest: "d-surv"})
+	if r := Validate(triageCheck(d, triageSkills())); !validateReported(r)[RuleOpTarget] {
+		t.Errorf("the survivor named as a source: %+v; want op-target", r.Violations)
+	}
+	d = mergeDraft()
+	d.Sources = nil
+	if r := Validate(triageCheck(d, triageSkills())); !validateReported(r)[Rule("op-shape")] {
+		t.Errorf("a merge with no sources: %+v; want op-shape", r.Violations)
+	}
+}
+
+// The overlap exemption covers exactly the named sources: a merge whose
+// description is the same class as a live skill it does not remove is still
+// refused, while the same description against a named source is exempt.
+func TestValidateMergeOverlapExemptsOnlyNamedSources(t *testing.T) {
+	d := mergeDraft()
+	d.Description = "Use when writing the weekly release digest"
+	// The overlapping skill is a named source: exempt, admitted.
+	if r := Validate(triageCheck(d, triageSkills())); validateReported(r)[RuleOverlap] {
+		t.Errorf("a merge overlapping its own source was refused: %+v", r.Violations)
+	}
+	// The same description against a learned skill the merge keeps is refused.
+	live := append(triageSkills(), LiveSkill{Root: enum.SkillRootNusashell, Name: "digest-keeper", Description: "Use when writing the weekly release digest notes", Digest: "d-c", Level: enum.SkillLevelAgent})
+	c := triageCheck(d, live)
+	c.Reads["digest-keeper"] = "d-c"
+	if r := Validate(c); !validateReported(r)[RuleOverlap] {
+		t.Errorf("a merge overlapping a kept skill was admitted: %+v", r.Violations)
+	}
+}
+
+// The budget counts what the merge leaves: the survivor's new bytes plus
+// every live skill except the survivor and the removed sources.
+func TestValidateMergeBudgetIsNetOfRemovedSources(t *testing.T) {
+	d := mergeDraft()
+	live := triageSkills()
+	// Bytes after the merge: the survivor's new name+description plus nothing
+	// else learned — both sources leave. Were a source counted, the exact
+	// budget below would be over by its length.
+	total := len(d.Name) + len(d.Description)
+	c := triageCheck(d, live)
+	c.Budget = total
+	if r := Validate(c); validateReported(r)[RuleBudget] {
+		t.Errorf("a merge exactly at budget was refused: %+v", r.Violations)
+	}
+	c.Budget = total - 1
+	if r := Validate(c); !validateReported(r)[RuleBudget] {
+		t.Error("a merge one byte over budget was admitted")
+	}
+}
+
+// A delete carries the target's own description for the audit list and no
+// body contract; its proof is the read citation and a reason naming a
+// quality ground.
+func TestValidateDeleteAdmitted(t *testing.T) {
+	d := Draft{
+		Op: "delete", Kind: "method", Name: "release-log", Target: "release-log",
+		Description: "Use when keeping a running release log",
+		Reason:      "stale procedure — the steps were falsified",
+		Cite:        Citation{Kind: "read", Skill: "release-log", Digest: "d-b"},
+		Sources:     []DraftSource{{Name: "release-log", Digest: "d-b"}},
+	}
+	live := []LiveSkill{
+		triageSkills()[0], triageSkills()[1],
+		{Root: enum.SkillRootNusashell, Name: "release-log", Description: "Use when keeping a running release log", Digest: "d-b", Level: enum.SkillLevelAgent},
+	}
+	r := Validate(triageCheck(d, live))
+	if len(r.Violations) != 0 {
+		t.Fatalf("a proven delete was refused: %+v", r.Violations)
+	}
+	p, err := r.Proposal("", validateTurnAt)
+	if err != nil {
+		t.Fatalf("proposal: %v", err)
+	}
+	if p.Op() != enum.SkillProposalDelete || len(p.Sources()) != 1 || p.Sources()[0].Name != "release-log" {
+		t.Fatalf("proposal = %s sources %+v", p.Op(), p.Sources())
+	}
+}
+
+// A delete whose reason names no quality ground is refused: the audit trail
+// is the point of the action.
+func TestValidateDeleteNeedsAQualityGround(t *testing.T) {
+	d := Draft{
+		Op: "delete", Kind: "method", Name: "release-log", Target: "release-log",
+		Description: "Use when keeping a running release log",
+		Reason:      "it seems unnecessary",
+		Cite:        Citation{Kind: "read", Skill: "release-log", Digest: "d-b"},
+		Sources:     []DraftSource{{Name: "release-log", Digest: "d-b"}},
+	}
+	live := triageSkills()
+	r := Validate(triageCheck(d, live))
+	if !validateReported(r)[RuleReason] {
+		t.Errorf("a groundless delete: %+v; want reason", r.Violations)
+	}
+}
+
+// Owner-window evidence kinds do not prove a merge or delete: the pass's own
+// read log is the only citation these ops accept.
+func TestValidateMergeRefusesWindowEvidence(t *testing.T) {
+	d := mergeDraft()
+	d.Cite = Citation{Kind: "quote", Quote: validateQuote}
+	r := Validate(triageCheck(d, triageSkills()))
+	if !validateReported(r)[RuleEvidenceCited] {
+		t.Errorf("a quote citation on a merge: %+v; want evidence-cited", r.Violations)
+	}
+}

@@ -1,13 +1,13 @@
-// Package modelpreset declares the connections the Utility role offers for a
-// free or local model. A preset names a provider connection — an endpoint and
-// a wire style — and never a model id: which models a provider serves is that
-// provider's catalog's answer, and naming one here would be a claim about
-// somebody else's catalog that this build cannot check.
+// Package modelpreset declares the connections the Models role cards offer
+// for a free or local model. A preset names a provider connection — an
+// endpoint and a wire style — and never a model id: which models a provider
+// serves is that provider's catalog's answer, and naming one here would be a
+// claim about somebody else's catalog that this build cannot check.
 package modelpreset
 
 import "github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 
-// Preset is one connection the Utility role can offer.
+// Preset is one connection a role card can offer.
 type Preset struct {
 	ID       string
 	Title    string
@@ -22,7 +22,7 @@ type Preset struct {
 	Custom bool
 }
 
-// List answers every preset, in the order the Utility card shows them.
+// List answers every preset, in the order the role cards show them.
 func List() []Preset {
 	return []Preset{
 		{

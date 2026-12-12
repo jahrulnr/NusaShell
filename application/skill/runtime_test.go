@@ -75,6 +75,10 @@ func (r *runtimeResources) ReadResource(_ context.Context, workspace, name, path
 	return r.text, nil
 }
 
+func (r *runtimeResources) ListResources(context.Context, string, string) (repository.SkillResourceList, error) {
+	return repository.SkillResourceList{}, nil
+}
+
 // runtimeFixture is one canonical catalog spanning every source: the
 // roots the surface serves — builtin, learned, and plugin — and the two
 // harness-owned roots it hides.

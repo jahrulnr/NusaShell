@@ -11,7 +11,7 @@ import (
 
 var presetIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
-// The presets are app knowledge the Utility card and the provider dialog
+// The presets are app knowledge the role cards and the provider dialog
 // share; these tests lock the invariants both sides rely on, not the list's
 // length.
 func TestPresetIDsAreSlugUniqueAndDescribed(t *testing.T) {

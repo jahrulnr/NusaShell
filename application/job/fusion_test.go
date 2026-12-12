@@ -29,14 +29,14 @@ func TestFusionToolsAreOfferedToALeadOnly(t *testing.T) {
 		return out
 	}
 	plain, _ := aggregate.NewConversation("")
-	if got := names(plain); !slices.Equal(got, []string{"read_file", dservice.ToolAskOwner}) {
+	if got := names(plain); !slices.Equal(got, []string{"read_file", dservice.ToolAskOwner, dservice.ToolMCPSearch, dservice.ToolMCPCall}) {
 		t.Fatalf("a room running alone is offered %v", got)
 	}
 	lead, _ := aggregate.NewConversation("")
 	if err := lead.SetFusion("fusion_x"); err != nil {
 		t.Fatal(err)
 	}
-	if got := names(lead); !slices.Equal(got, []string{"read_file", "sidekick", "sidekick_answer", "sidekick_stop", "sidekick_wait", dservice.ToolAskOwner}) {
+	if got := names(lead); !slices.Equal(got, []string{"read_file", "sidekick", "sidekick_answer", "sidekick_stop", "sidekick_wait", dservice.ToolAskOwner, dservice.ToolMCPSearch, dservice.ToolMCPCall}) {
 		t.Fatalf("a lead is offered %v", got)
 	}
 }

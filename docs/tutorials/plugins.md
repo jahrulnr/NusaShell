@@ -6,7 +6,7 @@ A plugin is a package that brings skills, slash commands, and MCP servers into N
 
 - **Skills** join the skill catalog under `<plugin>:<skill>`, the same namespacing Claude Code uses.
 - **Commands** (`commands/*.md`) join the `/` menu as `<plugin>:<command>`. When a command is used, its text is read with a line explaining what `$ARGUMENTS` means, so the model substitutes your arguments instead of printing the placeholder.
-- **MCP servers** start for harness threads and are handed to every agent session, with `${CLAUDE_PLUGIN_ROOT}`, `${PLUGIN_ROOT}`, `${CURSOR_PLUGIN_ROOT}`, the data directory, and `${user_config.KEY}` expanded.
+- **MCP servers** start for harness threads — a provider room reaches their tools through `mcp_search` and `mcp_call`, never by tool name — and are handed to every agent session directly, with `${CLAUDE_PLUGIN_ROOT}`, `${PLUGIN_ROOT}`, `${CURSOR_PLUGIN_ROOT}`, the data directory, and `${user_config.KEY}` expanded.
 - **Hooks and agents** are read and listed, but nothing runs them yet — the page marks them *Not used yet*, together with any component the package uses that NusaShell does not support.
 
 ## Install one

@@ -38,6 +38,7 @@ type TicketComment struct {
 	body      string
 	files     []TicketFile
 	createdAt time.Time
+	seq       int64
 }
 
 // NewTicketComment builds a comment. An empty id mints one. The body is
@@ -89,3 +90,10 @@ func (c TicketComment) Author() valueobject.BoardActor { return c.author }
 func (c TicketComment) Body() string                   { return c.body }
 func (c TicketComment) Files() []TicketFile            { return c.files }
 func (c TicketComment) CreatedAt() time.Time           { return c.createdAt }
+
+// Seq is the storage row's sequence — the paging cursor comment pages hand
+// back. Repository hydration only; zero on a comment the domain just made.
+func (c TicketComment) Seq() int64 { return c.seq }
+
+// SetSeq restores the persisted row sequence. Repository hydration only.
+func (c *TicketComment) SetSeq(v int64) { c.seq = v }

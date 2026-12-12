@@ -37,6 +37,28 @@ const (
 	MaxTicketFiles = 20
 )
 
+// BlockerRef is one resolved blocked-by link as a reader sees it: the
+// blocker's durable id plus the display fields resolved at read time —
+// numbers are never stored on the link.
+type BlockerRef struct {
+	ID        string
+	Number    int
+	Title     string
+	Status    enum.TicketStatus
+	ProjectID string
+}
+
+// Ref is the display reference of a resolved link, "#12".
+func (b BlockerRef) Ref() string { return "#" + strconv.Itoa(b.Number) }
+
+// Label is the one-line form activity records carry: ref plus title.
+func (b BlockerRef) Label() string { return b.Ref() + " " + b.Title }
+
+// BlockerActive reports whether a resolved blocker still blocks: every
+// status but done does — canceled included, because cancel is not
+// completion. Done links stay stored; they simply stop blocking.
+func BlockerActive(b BlockerRef) bool { return b.Status != enum.TicketStatusDone }
+
 // Ticket is one board ticket in a project. The number is the human reference
 // inside that project; the id is the durable global one.
 type Ticket struct {
@@ -325,6 +347,32 @@ func (t *Ticket) Restore(by valueobject.BoardActor, now time.Time) (entity.Ticke
 
 // NoteComment records a comment on the ticket: it is activity and a change
 // the owner has not seen when another thread wrote it.
+// NoteLinkChange records one blocked-by edge change on the timeline:
+// added draws the edge to blocker b, removed lifts it. The edge itself
+// lives in the link table; this is only its narration.
+func (t *Ticket) NoteLinkChange(by valueobject.BoardActor, b BlockerRef, added bool, now time.Time) entity.TicketActivity {
+	act := entity.TicketActivity{TicketID: t.id, Actor: by, Kind: enum.TicketActivityBlocked, At: now}
+	if added {
+		act.Field, act.To = "blockedBy", b.Label()
+	} else {
+		act.Field, act.From = "unblockedBy", b.Label()
+	}
+	return act
+}
+
+// NoteAutoUnblock records the moment this ticket's effective block lifted
+// because blocker b reached done while no other blocker or the manual flag
+// still held it.
+func (t *Ticket) NoteAutoUnblock(by valueobject.BoardActor, b BlockerRef, now time.Time) entity.TicketActivity {
+	return entity.TicketActivity{TicketID: t.id, Actor: by, Kind: enum.TicketActivityBlocked, Field: "autoUnblocked", From: b.Label(), At: now}
+}
+
+// NoteAutoBlock records the moment this ticket became effectively blocked
+// again because blocker b left done — a reopen or a cancel.
+func (t *Ticket) NoteAutoBlock(by valueobject.BoardActor, b BlockerRef, now time.Time) entity.TicketActivity {
+	return entity.TicketActivity{TicketID: t.id, Actor: by, Kind: enum.TicketActivityBlocked, Field: "autoBlocked", To: b.Label(), At: now}
+}
+
 func (t *Ticket) NoteComment(by valueobject.BoardActor, now time.Time) entity.TicketActivity {
 	t.updatedAt = now
 	if !by.IsOwner() {
@@ -384,6 +432,40 @@ func (t *Ticket) Detach(fileID string, by valueobject.BoardActor, now time.Time)
 // MarkSeenByOwner clears the owner-unread mark. It is not a ticket edit and
 // does not touch updatedAt.
 func (t *Ticket) MarkSeenByOwner() { t.ownerUnread = false }
+
+// ValidateBlocker enforces what a NEW blocked-by link may point at: never
+// the ticket itself, never another project, never a ticket already done or
+// canceled — a finished ticket cannot start blocking. A link that already
+// exists follows the completion rules instead (see IsBlocked), so keeping
+// a done or canceled blocker in a replacement set is not re-validated here.
+func (t *Ticket) ValidateBlocker(b BlockerRef) error {
+	if b.ID == t.id {
+		return fmt.Errorf("%w: a ticket cannot block itself", ErrTicketInvalid)
+	}
+	if b.ProjectID != t.projectID {
+		return fmt.Errorf("%w: blocker %s belongs to another project", ErrTicketInvalid, b.Ref())
+	}
+	if b.Status == enum.TicketStatusDone || b.Status == enum.TicketStatusCanceled {
+		return fmt.Errorf("%w: %s is %s — a finished ticket cannot block", ErrTicketInvalid, b.Ref(), b.Status)
+	}
+	return nil
+}
+
+// IsBlocked reports the effective blocked state: the manual flag or any
+// blocker whose status is not done. The manual flag and the link set are
+// independent — clearing links never clears a manual block, and unblocking
+// manually never touches the links.
+func (t Ticket) IsBlocked(blockers []BlockerRef) bool {
+	if t.blocked {
+		return true
+	}
+	for _, b := range blockers {
+		if BlockerActive(b) {
+			return true
+		}
+	}
+	return false
+}
 
 // SetNumber hydrates the number the repository assigned at creation.
 func (t *Ticket) SetNumber(number int) { t.number = number }

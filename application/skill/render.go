@@ -108,6 +108,26 @@ func recordedSweep(recorded map[string]string, previousFiles, nextFiles map[stri
 	return out
 }
 
+// carriedEvidencePrevious is the file-evidence pre-image a merge answers
+// to: of the manifest the change writes, only a file whose bytes one of the
+// touched skills already held at that same path is carried rather than
+// authored, so it keeps the evidence its own change recorded and owes no new
+// citation. manifests are the survivor's and every removed source's
+// pre-images; a file matching none of them is simply absent from the map,
+// which the evidence rules read as introduced — it must cite.
+func carriedEvidencePrevious(files []valueobject.SkillFile, manifests ...map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, f := range files {
+		for _, m := range manifests {
+			if old, ok := m[f.Path]; ok && old == f.Content {
+				out[f.Path] = f.Content
+				break
+			}
+		}
+	}
+	return out
+}
+
 // introducedSweep is the removal set for restoring a pre-image: the paths the
 // change's own manifest names that the pre-image does not, each carrying the
 // bytes the change recorded — removed only while disk still holds them, so an

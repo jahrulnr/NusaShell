@@ -6,7 +6,7 @@ import (
 	"github.com/jahrulnr/nusashell/application/modelpreset"
 )
 
-// presetView is the wire shape of one Utility connection preset.
+// presetView is the wire shape of one role's free-or-local connection preset.
 type presetView struct {
 	ID       string `json:"id"`
 	Title    string `json:"title"`
@@ -18,8 +18,9 @@ type presetView struct {
 	Custom   bool   `json:"custom"`
 }
 
-// presets answers the Utility role's connection presets. They are app
-// knowledge, not owner state: nothing here reads a record or writes one.
+// presets answers the free-or-local connection presets the Models role
+// cards offer. They are app knowledge, not owner state: nothing here reads
+// a record or writes one.
 func (s *server) presets(c *gin.Context) {
 	data := make([]presetView, 0, len(modelpreset.List()))
 	for _, p := range modelpreset.List() {

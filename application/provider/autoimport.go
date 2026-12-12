@@ -8,6 +8,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -320,6 +321,26 @@ func applyCatalogModel(m *entity.Model, cm dservice.CatalogModel, provStyle enum
 	if !m.Pricing().Declared() && cm.Pricing != nil {
 		m.SetPricing(*cm.Pricing)
 		changed = true
+	} else if cm.Pricing == nil && m.Pricing().IsFree() && mediaCatalogKind(cm.ModelType) {
+		// A media-kind entry whose catalog now declares no card had its
+		// stored zero card written by the placeholder-pricing bug — media
+		// endpoints report zero rates that mean "unknown", not "free".
+		// IsFree already excludes nonzero and undeclared cards; the kind
+		// check keeps chat models' genuine :free cards untouched.
+		m.SetPricing(valueobject.Pricing{})
+		changed = true
 	}
 	return changed
+}
+
+// mediaCatalogKind reports whether a catalog entry's declared kind is one
+// of the media surfaces whose zero rate cards mean "unknown" rather than
+// "free". Text/chat, embedding, and undeclared kinds are excluded.
+func mediaCatalogKind(t enum.ModelType) bool {
+	switch t {
+	case enum.ModelTypeVideo, enum.ModelTypeImage, enum.ModelTypeSpeech,
+		enum.ModelTypeTranscription, enum.ModelTypeAudio:
+		return true
+	}
+	return false
 }

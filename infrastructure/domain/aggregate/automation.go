@@ -42,8 +42,11 @@ type Automation struct {
 	agentID string
 	// providerID/modelID name the model for a provider run; for an agent
 	// run modelID is the agent's model, empty for the agent's default.
+	// fusionID names the fusion a run leads instead; the three explicit
+	// picks stay empty on it.
 	providerID string
 	modelID    string
+	fusionID   string
 	schedule   valueobject.Schedule
 	// events is a webhook automation's event filter; empty takes every event.
 	events []string
@@ -101,23 +104,30 @@ func (a *Automation) Describe(name, prompt string) error {
 	return nil
 }
 
-// SetRuntime picks what runs: an agent (with an optional model), or a
-// provider and one of its models. Changing it starts a new kept thread,
-// since a thread's history belongs to how it was run.
-func (a *Automation) SetRuntime(agentID, providerID, modelID string) error {
-	agentID, providerID, modelID = strings.TrimSpace(agentID), strings.TrimSpace(providerID), strings.TrimSpace(modelID)
+// SetRuntime picks what runs: an agent (with an optional model), a
+// provider and one of its models, or a fusion whose lead is the runtime.
+// A fusion excludes the explicit picks. Changing it starts a new kept
+// thread, since a thread's history belongs to how it was run.
+func (a *Automation) SetRuntime(agentID, providerID, modelID, fusionID string) error {
+	agentID, providerID, modelID, fusionID = strings.TrimSpace(agentID), strings.TrimSpace(providerID), strings.TrimSpace(modelID), strings.TrimSpace(fusionID)
 	switch {
+	case fusionID != "" && agentID != "":
+		return errors.New("fusion cannot be combined with agent")
+	case fusionID != "" && providerID != "":
+		return errors.New("fusion cannot be combined with provider")
+	case fusionID != "" && modelID != "":
+		return errors.New("fusion cannot be combined with model")
 	case agentID != "" && providerID != "":
 		return errors.New("an automation runs on an agent or a provider, not both")
-	case agentID == "" && providerID == "":
-		return errors.New("an automation needs an agent or a provider and model")
+	case agentID == "" && providerID == "" && fusionID == "":
+		return errors.New("an automation needs an agent, a provider and model, or a fusion")
 	case providerID != "" && modelID == "":
 		return errors.New("a provider run needs a model")
 	}
-	if agentID != a.agentID || providerID != a.providerID || modelID != a.modelID {
+	if agentID != a.agentID || providerID != a.providerID || modelID != a.modelID || fusionID != a.fusionID {
 		a.conversationID = ""
 	}
-	a.agentID, a.providerID, a.modelID = agentID, providerID, modelID
+	a.agentID, a.providerID, a.modelID, a.fusionID = agentID, providerID, modelID, fusionID
 	return nil
 }
 
@@ -314,6 +324,7 @@ func (a Automation) Prompt() string                   { return a.prompt }
 func (a Automation) AgentID() string                  { return a.agentID }
 func (a Automation) ProviderID() string               { return a.providerID }
 func (a Automation) ModelID() string                  { return a.modelID }
+func (a Automation) FusionID() string                 { return a.fusionID }
 func (a Automation) Schedule() valueobject.Schedule   { return a.schedule }
 func (a Automation) Events() []string                 { return append([]string(nil), a.events...) }
 func (a Automation) Thread() enum.AutomationThread    { return a.thread }

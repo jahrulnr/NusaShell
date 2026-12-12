@@ -52,7 +52,7 @@ func TestWriteRendersAReadableSkill(t *testing.T) {
 		t.Errorf("digest %q does not cover the written bytes", written.Digest)
 	}
 	// and the file parses back through the same frontmatter reader
-	name, description, err := frontmatter(raw)
+	name, description, _, _, err := frontmatterFile(raw)
 	if err != nil {
 		t.Fatalf("the written file does not parse back: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestWriteDescriptionWithSpecialCharactersRoundTrips(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 	raw, _ := os.ReadFile(written.Path)
-	_, description, err := frontmatter(raw)
+	_, description, _, _, err := frontmatterFile(raw)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

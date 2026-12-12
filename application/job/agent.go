@@ -91,7 +91,7 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	// The replay view is per-turn state: refresh it every agent run so a
 	// scoped turn's filter never leaks into the owner's next turn and an
 	// owner-memory grant restores full replay.
-	conv.SetToolReplayFilter(contactReplayFilter(ctx))
+	conv.SetToolReplayFilter(contactReplayFilter(ctx, driver))
 	var extra []string
 	if scoped {
 		// Admission already resolved and authorized the project's folders;

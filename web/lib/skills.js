@@ -66,6 +66,7 @@ const SOURCE_LABEL = {
   nusashell: 'Learned',
   global: 'Global',
   workspace: 'This workspace',
+  plugin: 'Plugin',
 };
 
 export function sourceLabel(source) {
@@ -203,7 +204,10 @@ export const REVERT_UNKNOWN = 'The result is not known: the server did not answe
 // changeTitle names what one change did to which skill.
 export function changeTitle(row) {
   const skill = row?.skill || '';
-  return row?.op === 'patch' ? `Updated ${skill}` : `Learned ${skill}`;
+  if (row?.op === 'patch') return `Updated ${skill}`;
+  if (row?.op === 'merge') return `Merged ${skill}`;
+  if (row?.op === 'delete') return `Deleted ${skill}`;
+  return `Learned ${skill}`;
 }
 
 // The revert sheet says what the revert does to the file before it does it.
@@ -213,13 +217,17 @@ export function revertTitle(row) {
 
 export function revertBody(row) {
   const skill = row?.skill || 'this skill';
-  return row?.op === 'patch'
-    ? `${skill} goes back to the version from before this change.`
-    : `${skill} leaves the library. Its file moves to the archive.`;
+  if (row?.op === 'patch') return `${skill} goes back to the version from before this change.`;
+  if (row?.op === 'merge') return `${skill} goes back to its earlier version, and the skills it absorbed come back.`;
+  if (row?.op === 'delete') return `${skill} comes back to the library.`;
+  return `${skill} leaves the library. Its file moves to the archive.`;
 }
 
 export function revertedNotice(row) {
-  return row?.op === 'patch' ? `${row.skill} is back to its earlier version.` : `${row?.skill || 'The skill'} was removed.`;
+  if (row?.op === 'patch') return `${row.skill} is back to its earlier version.`;
+  if (row?.op === 'merge') return `${row.skill} is back to its earlier version; the skills it absorbed are restored.`;
+  if (row?.op === 'delete') return `${row?.skill || 'The skill'} is back in the library.`;
+  return `${row?.skill || 'The skill'} was removed.`;
 }
 
 // A revert that got no answer has an unknown outcome, like a level move. A
@@ -294,6 +302,172 @@ export function reviewLine(row) {
   if (row?.inFlight === true) parts.push(REVIEW_RUNNING);
   return parts.join(' — ');
 }
+
+// ---- browsing: search, groups, the file tree, and the preview ----
+
+// skillGroupKey files a row under the list's collapsible roots: the loop's
+// learned skills, the owner's own files (the global and workspace roots),
+// the shipped builtins, and plugin contributions. An unknown source groups
+// under itself so a newer server's root still lists.
+export function skillGroupKey(source) {
+  if (source === 'nusashell') return 'learned';
+  if (source === 'global' || source === 'workspace') return 'owner';
+  return source || 'other';
+}
+
+const SKILL_GROUPS = [
+  ['learned', 'Learned'],
+  ['owner', 'Owner'],
+  ['builtin', 'Built in'],
+  ['plugin', 'Plugin'],
+];
+
+export function skillGroupLabel(key) {
+  const hit = SKILL_GROUPS.find(([k]) => k === key);
+  return hit ? hit[1] : sourceLabel(key);
+}
+
+// skillGroups sections rows into the ordered groups; a group with no rows
+// does not render. Rows keep the server's order inside their group.
+export function skillGroups(items) {
+  const map = new Map();
+  for (const row of items || []) {
+    const key = skillGroupKey(row?.source);
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(row);
+  }
+  const keys = SKILL_GROUPS.map(([key]) => key).filter((key) => map.has(key));
+  for (const key of map.keys()) if (!keys.includes(key)) keys.push(key);
+  return keys.map((key) => ({ key, label: skillGroupLabel(key), rows: map.get(key) }));
+}
+
+// skillMatches is the search field's one rule: a case-insensitive substring
+// over the name, the description, and the path the server sent.
+export function skillMatches(row, query) {
+  const q = (query || '').trim().toLowerCase();
+  if (!q) return true;
+  return [row?.name, row?.description, row?.path].some((v) => typeof v === 'string' && v.toLowerCase().includes(q));
+}
+
+// filterSkills is the whole client-side filter: the search text and the
+// source chip (a group key, '' for all). It reads only the loaded list.
+export function filterSkills(items, { query = '', group = '' } = {}) {
+  return (items || []).filter((row) => (!group || skillGroupKey(row?.source) === group) && skillMatches(row, query));
+}
+
+// buildSkillTree turns the server's flat path-sorted rows into the nested
+// list the pane draws. A row lands under its nearest listed ancestor dir —
+// the tree never invents a folder the server did not send, so a truncated
+// listing still renders what it has. Order is the server's.
+export function buildSkillTree(rows) {
+  const byPath = new Map();
+  for (const row of rows || []) {
+    if (!row || typeof row.path !== 'string' || row.path === '') continue;
+    const isDir = row.kind === 'dir';
+    byPath.set(row.path, {
+      path: row.path,
+      name: row.path.split('/').pop(),
+      kind: isDir ? 'dir' : 'file',
+      size: typeof row.size === 'number' ? row.size : 0,
+      preview: typeof row.preview === 'string' ? row.preview : '',
+      children: isDir ? [] : undefined,
+    });
+  }
+  const roots = [];
+  for (const node of byPath.values()) {
+    let parent = null;
+    let rest = node.path;
+    while (true) {
+      const i = rest.lastIndexOf('/');
+      if (i <= 0) break;
+      rest = rest.slice(0, i);
+      const cand = byPath.get(rest);
+      if (cand?.kind === 'dir') { parent = cand; break; }
+    }
+    (parent ? parent.children : roots).push(node);
+  }
+  return roots;
+}
+
+// findSkillNode locates one path in a built tree, dirs included.
+export function findSkillNode(nodes, path) {
+  for (const n of nodes || []) {
+    if (n.path === path) return n;
+    const hit = findSkillNode(n.children, path);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// frontmatterRows is the info block's data: the server's ordered {key,value}
+// pairs minus anything malformed. The client lays them out; it never parses
+// YAML — the server already did.
+export function frontmatterRows(detail) {
+  const fm = detail?.frontmatter;
+  if (!Array.isArray(fm)) return [];
+  return fm.filter((r) => r && typeof r.key === 'string' && r.key !== '');
+}
+
+// previewKind is what the pane does with a tree node, from the server's
+// preview class: binary and oversize are metadata rows and are never
+// fetched; markdown renders; other text shows plain. A directory or an
+// absent node has nothing to preview.
+export function previewKind(node) {
+  if (!node || node.kind === 'dir') return 'none';
+  if (node.preview === 'binary' || node.preview === 'oversize') return node.preview;
+  if (node.preview === 'markdown') return 'markdown';
+  return 'text';
+}
+
+// defaultSkillFile is the file a freshly read detail opens on: SKILL.md at
+// the root, else the first file the tree lists (a plugin command row's one
+// file). '' when the tree lists no file.
+export function defaultSkillFile(detail) {
+  const files = [];
+  const walk = (nodes) => {
+    for (const n of nodes || []) {
+      if (n.kind === 'dir') walk(n.children);
+      else files.push(n);
+    }
+  };
+  walk(buildSkillTree(detail?.tree));
+  return files.find((n) => n.path === 'SKILL.md')?.path || files[0]?.path || '';
+}
+
+// skillBodyText is the formatted view's source: the expanded body minus its
+// leading frontmatter fence, which the info block already shows. A body
+// with no fence comes back whole; the raw toggle always shows `body`.
+export function skillBodyText(body) {
+  const text = typeof body === 'string' ? body : '';
+  if (!text.startsWith('---')) return text;
+  const lines = text.split('\n');
+  if (lines[0].trim() !== '---') return text;
+  for (let i = 1; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (t === '---' || t === '...') return lines.slice(i + 1).join('\n').replace(/^\n+/, '');
+  }
+  return text;
+}
+
+// The preview pane's words. Every string the owner reads lives here.
+export const SKILLS_SEARCH = 'Search skills';
+export const SKILLS_SEARCH_PLACEHOLDER = 'Name, description, or path';
+export const SKILLS_NO_MATCH = 'No skills match';
+export const SKILLS_CLEAR_FILTER = 'Clear filters';
+export const SKILL_SELECT_HINT = 'Select a skill to see its files and preview.';
+export const SKILL_FILES = 'Files';
+export const SKILL_TREE_EMPTY = 'No files were listed.';
+export const SKILL_COMMAND = 'Command';
+export const SKILL_TREE_TRUNCATED = 'The file list was cut at the server limit.';
+export const SKILL_NOT_PREVIEWABLE_BINARY = 'Binary file — not previewable';
+export const SKILL_NOT_PREVIEWABLE_OVERSIZE = 'Too large to preview';
+export const SKILL_FILE_FAILED = 'Could not read this file.';
+export const SKILL_DETAIL_FAILED = 'Could not read this skill.';
+export const SKILL_DETAIL_GONE = 'This skill is no longer in the list.';
+export const SKILL_RAW = 'Raw source';
+export const SKILL_FORMATTED = 'Formatted';
+export const SKILL_FILE_TRUNCATED = 'The file was cut at the read limit.';
+export const SKILL_GROUPS_LABEL = 'Skill groups';
 
 // The empty choice is the owner's roots. Each project's primary folder is
 // one workspace root; two projects on the same folder share one choice.

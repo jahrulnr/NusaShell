@@ -124,12 +124,18 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// a turn's summary call is refused in dispatch. A scoped contact sees
 	// only the slice its rules allow; the driver's own slice is never
 	// mutated.
-	conv.SetTools(roomToolSchemas(ctx, conv, driver, d.SummaryTool))
+	toolSet := roomToolSchemas(ctx, conv, driver, d.SummaryTool)
+	conv.SetTools(toolSet.wire)
+	// The deferred catalog binds once per turn beside the wire list, so
+	// the inventory record, mcp_search/mcp_call dispatch, and the replay
+	// filter all read the same policy-filtered view the catalog was cut
+	// under. External MCP reloads land on the next turn, like tools[].
+	ctx = withDeferredTools(ctx, toolSet.deferred)
 	// Owner memory stays out of a confined turn's replay when the grant
 	// does not carry it — the live history keeps every record. The view is
 	// per-turn state: refresh it every run so a scoped turn's filter never
 	// leaks into the owner's next turn.
-	conv.SetToolReplayFilter(contactReplayFilter(ctx))
+	conv.SetToolReplayFilter(contactReplayFilter(ctx, driver))
 	// A group turn's replay carries each briefed member's brief beside
 	// their first line in the window: refresh it every run, like the
 	// replay filter above, so one turn's notes never leak into the next.
@@ -388,6 +394,13 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		// edited per request loses its cache prefix. The same origin in
 		// the live tail is not repeated; a fold that sealed it restores it.
 		if err := d.appendOriginContext(ctx, convID, conv, origin); err != nil {
+			return err
+		}
+		// The deferred MCP catalog's accessible refs ride as a message
+		// record — a snapshot lands only when the name set changes, so
+		// add/disable/remove moves history once instead of rewriting
+		// tools[] and burning the provider's prefix cache.
+		if err := d.appendMCPInventoryContext(ctx, convID, conv); err != nil {
 			return err
 		}
 		// The environment renders its system tool snapshots each step;
@@ -931,6 +944,23 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				// executor, never the tool-call ceiling.
 				var aerr error
 				out, failed, aerr = d.askOwner(ctx, convID, last, call, onEvent, origin)
+				if aerr != nil {
+					return aerr
+				}
+			case call.Name() == dservice.ToolMCPSearch:
+				// Harness-owned discovery over the turn's deferred
+				// catalog — never an executor.
+				var aerr error
+				out, failed, aerr = d.mcpSearch(ctx, call)
+				if aerr != nil {
+					return aerr
+				}
+			case call.Name() == dservice.ToolMCPCall:
+				// The single execution route for deferred external MCP
+				// tools: ref resolution, argument validation, the same
+				// guard/deadline/result path a declared call gets.
+				var aerr error
+				out, outAtts, failed, aerr = d.mcpCall(ctx, driver, call, emit)
 				if aerr != nil {
 					return aerr
 				}

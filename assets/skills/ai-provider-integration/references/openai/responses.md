@@ -98,6 +98,8 @@ maintaining legacy code.
 3. Parse `output[]` by `type` — dispatch per item type, never assume order.
 4. Record returned `usage` when available.
 5. Add `stream: true` last (see `stream.md`), tools after that (see `tools.md`).
+   Set `strict` on every function tool: an omitted value is normalized to
+   strict mode, which makes the model fill every optional argument.
 
 For a dependency-free Go web-chat and one-shot request example, see
 [`scripts/samples/README.md`](../../scripts/samples/README.md).

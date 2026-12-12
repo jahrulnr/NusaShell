@@ -72,7 +72,7 @@ func (d decideProposals) snapshot(p *aggregate.SkillProposal) (*aggregate.SkillP
 		Evidence: p.Evidence(), EvidenceKind: p.EvidenceKind(), Reason: p.Reason(),
 		EvidenceAt: p.EvidenceAt(),
 		TargetName: p.TargetName(), TargetDigest: p.TargetDigest(), TargetLevel: p.TargetLevel(),
-		Files: p.Files(),
+		Files: p.Files(), Sources: p.Sources(),
 	}
 	q, err := aggregate.NewSkillProposal(p.ID(), in, p.CreatedAt())
 	if err != nil {
@@ -293,11 +293,22 @@ func (d decideDecisions) BeginApply(ctx context.Context, p *aggregate.SkillPropo
 	if err != nil {
 		return err
 	}
-	if p.Op() == enum.SkillProposalPatch {
+	// The write-ahead record carries the pre-images the working proposal
+	// just read: the survivor's or patch target's whole manifest, and every
+	// merge source's or delete target's file and manifest.
+	if p.Op() == enum.SkillProposalPatch || p.Op() == enum.SkillProposalMerge {
 		if err := stored.SetPreviousFile(p.PreviousFile()); err != nil {
 			return err
 		}
 		if err := stored.SetPreviousFiles(p.PreviousFiles()); err != nil {
+			return err
+		}
+	}
+	for _, s := range p.Sources() {
+		if s.File == "" {
+			continue
+		}
+		if err := stored.RecordSourcePreimage(s.Name, s.File, s.Files); err != nil {
 			return err
 		}
 	}
@@ -359,6 +370,10 @@ func (d decideDecisions) Commit(ctx context.Context, p *aggregate.SkillProposal,
 		return apperror.New(409, "the proposal's recorded state does not allow this decision", nil)
 	}
 	if row != nil {
+		name := p.Name()
+		if p.Op() == enum.SkillProposalPatch || p.Op() == enum.SkillProposalMerge {
+			name = p.TargetName()
+		}
 		key := string(row.Root()) + "/" + row.Name()
 		cur, exists := d.w.rows[key]
 		if p.Op() == enum.SkillProposalCreate {
@@ -368,6 +383,9 @@ func (d decideDecisions) Commit(ctx context.Context, p *aggregate.SkillProposal,
 		} else if !exists || cur.Digest() != p.TargetDigest() || cur.Level() != p.TargetLevel() {
 			return apperror.New(409, "the ownership row moved while the decision was written", nil)
 		}
+		if row.Name() != name {
+			return apperror.New(400, "the ownership row is not for the skill this proposal names", nil)
+		}
 	}
 	d.w.proposals[p.ID()] = p
 	if row != nil {
@@ -376,6 +394,30 @@ func (d decideDecisions) Commit(ctx context.Context, p *aggregate.SkillProposal,
 			return err
 		}
 		d.w.rows[string(row.Root())+"/"+row.Name()] = copied
+	}
+	// The removals the decision carries commit with it: a merge drops each
+	// source's row at the digest it was read, a delete drops its target's —
+	// a row that moved since is the same conflict the SQL store answers.
+	remove := func(name, digest string) error {
+		key := "nusashell/" + name
+		cur, ok := d.w.rows[key]
+		if !ok || cur.Digest() != digest || cur.Level() != enum.SkillLevelAgent {
+			return apperror.New(409, "the skill's ownership row moved while the decision was written", nil)
+		}
+		delete(d.w.rows, key)
+		return nil
+	}
+	switch p.Op() {
+	case enum.SkillProposalMerge:
+		for _, s := range p.Sources() {
+			if err := remove(s.Name, s.Digest); err != nil {
+				return err
+			}
+		}
+	case enum.SkillProposalDelete:
+		if err := remove(p.TargetName(), p.TargetDigest()); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -390,11 +432,17 @@ func (d decideDecisions) CommitRevert(ctx context.Context, p *aggregate.SkillPro
 		return apperror.New(409, "this change is no longer applied", nil)
 	}
 	name := p.Name()
-	if p.Op() == enum.SkillProposalPatch {
+	if p.Op() != enum.SkillProposalCreate {
 		name = p.TargetName()
 	}
 	key := "nusashell/" + name
-	if cur, ok := d.w.rows[key]; !ok || cur.Digest() != p.AcceptedDigest() {
+	// A delete removed the row its revert puts back; every other rewrite
+	// updates the row the change left, guarded by the digest it applied.
+	if p.Op() == enum.SkillProposalDelete {
+		if _, ok := d.w.rows[key]; ok {
+			return apperror.New(409, "the skill's name was taken while the revert was written", nil)
+		}
+	} else if cur, ok := d.w.rows[key]; !ok || cur.Digest() != p.AcceptedDigest() {
 		return apperror.New(409, "the skill's ownership row moved since this change was applied", nil)
 	}
 	d.w.proposals[p.ID()] = p
@@ -407,6 +455,21 @@ func (d decideDecisions) CommitRevert(ctx context.Context, p *aggregate.SkillPro
 		return err
 	}
 	d.w.rows[key] = copied
+	// A merge's revert restores every removed source's row at the digest
+	// its pre-image reads back to.
+	if p.Op() == enum.SkillProposalMerge {
+		for _, s := range p.Sources() {
+			skey := "nusashell/" + s.Name
+			if _, ok := d.w.rows[skey]; ok {
+				return apperror.New(409, "a merged-away skill's name was taken while the revert was written", nil)
+			}
+			srow, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, s.Name, enum.SkillLevelAgent, s.Digest)
+			if err != nil {
+				return err
+			}
+			d.w.rows[skey] = srow
+		}
+	}
 	return nil
 }
 
@@ -1530,5 +1593,205 @@ func TestRevertUnknownOrRetiredChangeIsNotFound(t *testing.T) {
 	w.proposals[p.ID()] = p
 	if err := Revert(context.Background(), deps, revertInput(p.ID())); apperror.As(err).StatusCode() != 404 {
 		t.Fatalf("a retired change: %v; want 404", err)
+	}
+}
+
+// decideLearnedSkill seeds one learned agent-level skill — file, support
+// map, catalog entry, ownership row — and returns its manifest digest, the
+// identity a merge or delete proposal reads it at.
+func decideLearnedSkill(w *decideWorld, name, desc, body string, support map[string]string) string {
+	rendered := decideRender(repository.SkillDocument{Name: name, Description: desc, Body: body})
+	key := "nusashell/" + name
+	w.files[key] = rendered
+	w.support[key] = support
+	// No authored catalog entry: the fake catalog generates the nusashell
+	// entry from the file itself, so it disappears with the file exactly as
+	// a disk scan would drop an archived skill.
+	digest := decideManifestDigest(rendered, support)
+	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, name, enum.SkillLevelAgent, digest)
+	if err != nil {
+		panic(err)
+	}
+	w.rows[key] = row
+	return digest
+}
+
+// decideMergeWorld seeds a survivor and two sources, then stores an admitted
+// merge proposal naming them — the shape Validate hands Apply.
+func decideMergeWorld(t *testing.T, w *decideWorld) (survivorDigest, sourceDigest string) {
+	t.Helper()
+	survivorDigest = decideLearnedSkill(w, "release-notes", "Use when writing release notes",
+		"## Steps\n1. read the log\n2. group by area", map[string]string{"references/old.md": "survivor notes"})
+	sourceDigest = decideLearnedSkill(w, "release-digest", "Use when writing the weekly release digest",
+		"## Coverage\nDigests cover merged changes.\n\n## Layout\nOne line per change.\n\n## Verify\nEvery change listed once.\n\n## Verified\n- the owner approved the layout.",
+		map[string]string{"references/digest.md": "digest notes"})
+	in := aggregate.SkillProposalInput{
+		Op: enum.SkillProposalMerge, Kind: enum.SkillKindMethod,
+		Name: "release-notes", Description: "Use when writing release notes and the weekly digest",
+		Body:         "## Steps\n1. read the log\n2. group by area and week",
+		Evidence:     "release-notes",
+		EvidenceKind: enum.SkillEvidenceRead,
+		Reason:       "the sources are the same class as a live skill",
+		TargetName:   "release-notes", TargetDigest: survivorDigest, TargetLevel: enum.SkillLevelAgent,
+		Sources: []aggregate.SkillProposalSource{
+			{Name: "release-digest", Digest: sourceDigest, Path: "nusashell/release-digest/SKILL.md"},
+		},
+	}
+	p, err := aggregate.NewSkillProposal("sprop_merge", in, validateTurnAt)
+	if err != nil {
+		t.Fatalf("merge proposal: %v", err)
+	}
+	w.proposals[p.ID()] = p
+	return survivorDigest, sourceDigest
+}
+
+// A merge apply writes the survivor, removes every source, and records each
+// removed skill's pre-image on the proposal — the revert's whole material.
+func TestApplyMergeRemovesEverySource(t *testing.T) {
+	w, deps := decideSetup()
+	decideMergeWorld(t, w)
+	if err := applyStored(context.Background(), deps, "sprop_merge"); err != nil {
+		t.Fatalf("apply merge: %v", err)
+	}
+	if _, ok := w.files["nusashell/release-digest"]; ok {
+		t.Fatal("the merged-away source is still on disk")
+	}
+	if _, ok := w.support["nusashell/release-digest"]; ok {
+		t.Fatal("the merged-away source's manifest survived")
+	}
+	if w.rows["nusashell/release-digest"] != nil {
+		t.Fatal("the merged-away source's ownership row survived")
+	}
+	if !strings.Contains(w.files["nusashell/release-notes"], "group by area and week") {
+		t.Fatal("the survivor does not carry the merged body")
+	}
+	p := w.proposals["sprop_merge"]
+	if p.Status() != enum.SkillProposalAccepted {
+		t.Fatalf("status = %s, want accepted", p.Status())
+	}
+	src := p.Sources()[0]
+	if src.File == "" || src.Files["references/digest.md"] != "digest notes" {
+		t.Fatalf("the source pre-image was not recorded: %+v", src)
+	}
+	if p.PreviousFile() == "" || p.PreviousFiles()["references/old.md"] != "survivor notes" {
+		t.Fatalf("the survivor pre-image was not recorded: %q %v", p.PreviousFile(), p.PreviousFiles())
+	}
+}
+
+// Reverting a merge puts every removed source back byte-identical — SKILL.md
+// and manifest — restores the survivor's pre-image, and re-inserts the
+// source ownership rows at their recorded digests.
+func TestRevertMergeRestoresEverySource(t *testing.T) {
+	w, deps := decideSetup()
+	decideMergeWorld(t, w)
+	survBefore := w.files["nusashell/release-notes"]
+	survSupport := map[string]string{}
+	for k, v := range w.support["nusashell/release-notes"] {
+		survSupport[k] = v
+	}
+	srcBefore := w.files["nusashell/release-digest"]
+	srcSupport := map[string]string{}
+	for k, v := range w.support["nusashell/release-digest"] {
+		srcSupport[k] = v
+	}
+	srcDigest := w.rows["nusashell/release-digest"].Digest()
+	if err := applyStored(context.Background(), deps, "sprop_merge"); err != nil {
+		t.Fatalf("apply merge: %v", err)
+	}
+	if err := Revert(context.Background(), deps, revertInput("sprop_merge")); err != nil {
+		t.Fatalf("revert merge: %v", err)
+	}
+	if w.files["nusashell/release-digest"] != srcBefore {
+		t.Fatal("the reverted merge did not restore the source's SKILL.md byte-identical")
+	}
+	if fmt.Sprint(w.support["nusashell/release-digest"]) != fmt.Sprint(srcSupport) {
+		t.Fatalf("the reverted merge did not restore the source's manifest: %v", w.support["nusashell/release-digest"])
+	}
+	if w.files["nusashell/release-notes"] != survBefore {
+		t.Fatal("the reverted merge did not restore the survivor's pre-image")
+	}
+	for k, v := range survSupport {
+		if w.support["nusashell/release-notes"][k] != v {
+			t.Fatalf("the survivor's manifest lost %s: %v", k, w.support["nusashell/release-notes"])
+		}
+	}
+	row := w.rows["nusashell/release-digest"]
+	if row == nil || row.Digest() != srcDigest || row.Level() != enum.SkillLevelAgent {
+		t.Fatalf("the source's row was not restored: %+v", row)
+	}
+	if got := w.proposals["sprop_merge"].Status(); got != enum.SkillProposalReverted {
+		t.Fatalf("status = %s, want reverted", got)
+	}
+}
+
+// A delete apply quarantines the skill and commits its row gone; the revert
+// writes the recorded pre-image back create-only and re-inserts the row.
+func TestApplyDeleteThenRevertRecreatesTheSkill(t *testing.T) {
+	w, deps := decideSetup()
+	staleDigest := decideLearnedSkill(w, "stale-log", "Use when keeping a running release log",
+		"## Steps\n1. append a line.\n2. never verify it.\n\n## Verify\ntrust it.\n\n## Verified\n- written once.",
+		map[string]string{"references/old.md": "stale notes"})
+	in := aggregate.SkillProposalInput{
+		Op: enum.SkillProposalDelete, Kind: enum.SkillKindMethod,
+		Name: "stale-log", Description: "Use when keeping a running release log",
+		Evidence:     "stale-log",
+		EvidenceKind: enum.SkillEvidenceRead,
+		Reason:       "stale procedure — the steps were falsified",
+		TargetName:   "stale-log", TargetDigest: staleDigest, TargetLevel: enum.SkillLevelAgent,
+		Sources: []aggregate.SkillProposalSource{
+			{Name: "stale-log", Digest: staleDigest, Path: "nusashell/stale-log/SKILL.md"},
+		},
+	}
+	p, err := aggregate.NewSkillProposal("sprop_delete", in, validateTurnAt)
+	if err != nil {
+		t.Fatalf("delete proposal: %v", err)
+	}
+	w.proposals[p.ID()] = p
+	before := w.files["nusashell/stale-log"]
+	supportBefore := map[string]string{}
+	for k, v := range w.support["nusashell/stale-log"] {
+		supportBefore[k] = v
+	}
+	if err := applyStored(context.Background(), deps, p.ID()); err != nil {
+		t.Fatalf("apply delete: %v", err)
+	}
+	if _, ok := w.files["nusashell/stale-log"]; ok {
+		t.Fatal("the deleted skill is still on disk")
+	}
+	if w.rows["nusashell/stale-log"] != nil {
+		t.Fatal("the deleted skill's row survived the commit")
+	}
+	if err := Revert(context.Background(), deps, revertInput(p.ID())); err != nil {
+		t.Fatalf("revert delete: %v", err)
+	}
+	if w.files["nusashell/stale-log"] != before {
+		t.Fatal("the reverted delete did not restore SKILL.md byte-identical")
+	}
+	if fmt.Sprint(w.support["nusashell/stale-log"]) != fmt.Sprint(supportBefore) {
+		t.Fatalf("the reverted delete did not restore the manifest: %v", w.support["nusashell/stale-log"])
+	}
+	row := w.rows["nusashell/stale-log"]
+	if row == nil || row.Level() != enum.SkillLevelAgent {
+		t.Fatalf("the restored row is missing: %+v", row)
+	}
+}
+
+// A merge whose source moved between admission and apply is refused before
+// any write: the survivor's file and every source stay exactly as found.
+func TestApplyMergeWithAMovedSourceWritesNothing(t *testing.T) {
+	w, deps := decideSetup()
+	decideMergeWorld(t, w)
+	survivorBefore := w.files["nusashell/release-notes"]
+	sourceBefore := w.files["nusashell/release-digest"]
+	w.files["nusashell/release-digest"] += "\nedited after the read"
+	err := applyStored(context.Background(), deps, "sprop_merge")
+	if apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("moved source: %v; want 409", err)
+	}
+	if w.files["nusashell/release-notes"] != survivorBefore {
+		t.Fatal("the survivor was written despite the moved source")
+	}
+	if w.files["nusashell/release-digest"] != sourceBefore+"\nedited after the read" {
+		t.Fatal("the moved source was removed despite the refusal")
 	}
 }

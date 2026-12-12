@@ -137,7 +137,12 @@ export const api = {
   // createTicket sends JSON, or FormData whose `ticket` field is that JSON
   // and whose repeatable `files` are the description's attachments.
   createTicket: (pid, doc) => request('POST', `/api/projects/${id(pid)}/tickets`, { body: doc }),
-  ticket: (pid, ref, opts = {}) => request('GET', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}` + q({ seen: opts.seen ? 1 : undefined })),
+  // opts carries one page's cursors; callers follow commentsPage/activityPage
+  // hasMore/nextCursor themselves until each list is complete.
+  ticket: (pid, ref, opts = {}) => request('GET', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}` + q({
+    seen: opts.seen ? 1 : undefined,
+    commentsAfter: opts.commentsAfter, activityBefore: opts.activityBefore, limit: opts.limit,
+  })),
   updateTicket: (pid, ref, patch) => request('PATCH', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}`, { body: patch }),
   watchTicket: (pid, ref, threadId) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/watch`, { body: { threadId } }),
   unwatchTicket: (pid, ref, threadId) => request('DELETE', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/watch` + q({ thread: threadId })),
@@ -206,6 +211,13 @@ export const api = {
   // skills reads the Skills page for one workspace root (none: the owner's
   // roots only). Not paged: the server bounds the catalog by its byte budget.
   skills: (workspace = '') => request('GET', '/api/skills' + q({ workspace })),
+  // skill is the Skills page's preview read: the row's identity fields, the
+  // expanded body, the declared frontmatter pairs, and the resolved
+  // directory's tree. skillFile reads one tree-listed text or markdown file;
+  // the path is encoded per segment so a nested path keeps its slashes.
+  skill: (name, workspace = '') => request('GET', `/api/skills/${id(name)}` + q({ workspace })),
+  skillFile: (name, path, workspace = '') =>
+    request('GET', `/api/skills/${id(name)}/files/${String(path || '').split('/').map(encodeURIComponent).join('/')}` + q({ workspace })),
   // moveSkillLevel records one owner decision: the level the skill moves to and
   // the digest the page read. A file that changed since answers 409 (an ApiError
   // with status 409); the caller must read the row's digest again before it

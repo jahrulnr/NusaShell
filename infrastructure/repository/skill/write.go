@@ -87,11 +87,11 @@ func (s *Local) ValidateFile(file string) (drepo.SkillDocument, string, error) {
 	if len(file) > aggregate.SkillBodyMax {
 		return drepo.SkillDocument{}, "", apperror.New(400, fmt.Sprintf("the skill file is %d bytes; at most %d", len(file), aggregate.SkillBodyMax), nil)
 	}
-	name, description, body, keys, err := frontmatterFile([]byte(file))
+	name, description, body, fm, err := frontmatterFile([]byte(file))
 	if err != nil {
 		return drepo.SkillDocument{}, "", apperror.New(400, "the skill file cannot be parsed: "+err.Error(), nil)
 	}
-	if vs := aggregate.CheckSkillFileFrontmatter(keys); len(vs) > 0 {
+	if vs := aggregate.CheckSkillFileFrontmatter(frontmatterKeys(fm)); len(vs) > 0 {
 		return drepo.SkillDocument{}, "", apperror.New(400, "the skill file is invalid: "+vs[0].Message, nil)
 	}
 	doc := drepo.SkillDocument{Name: name, Description: description, Body: body}

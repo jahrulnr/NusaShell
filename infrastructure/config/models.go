@@ -19,7 +19,8 @@ type ModelsConfig struct {
 	// Chat answers threads a chat channel (WhatsApp, Telegram) starts: an
 	// agent, or a provider and model.
 	Chat ModelRole `json:"chat"`
-	// Utility does small tasks for the app, such as naming threads.
+	// Utility does small text tasks for the app, such as naming threads:
+	// an agent (with an optional model pick) or a provider and model.
 	Utility ModelRole `json:"utility"`
 	// Embedding turns text into vectors for memory.
 	Embedding ModelRole `json:"embedding"`
@@ -43,8 +44,8 @@ type ModelsConfig struct {
 	Guard ModelRole `json:"guard"`
 }
 
-// ModelRole is one assignment: an agent (Threads and Chat only), a fusion
-// (Threads only), or a provider and one of its models. The three are
+// ModelRole is one assignment: an agent (Threads, Chat, and Utility), a
+// fusion (Threads only), or a provider and one of its models. The three are
 // exclusive — a fusion carries its own sides' runtimes and efforts.
 type ModelRole struct {
 	Agent    string `json:"agent"`
@@ -143,10 +144,26 @@ func (c ModelsConfig) validate() error {
 			}
 		}
 	}
-	// Only a thread can run on an agent; the other roles call a model
-	// directly. None of them takes a reasoning effort.
+	// Utility is the one app job that may run on an agent: its work is a
+	// plain answer with no dialect, media, embedding, or vision adapter
+	// behind it. An agent's optional model pick rides the same model leaf
+	// a provider pair uses, so agent and provider stay exclusive.
+	u := c.Utility
+	if u.Fusion != "" {
+		return fmt.Errorf("models.utility.fusion is only valid for models.threads")
+	}
+	if u.Agent != "" && u.Provider != "" {
+		return fmt.Errorf("models.utility names both agent %q and provider %q; keep one", u.Agent, u.Provider)
+	}
+	if u.Effort != "" && !u.Effort.IsUnset() {
+		return fmt.Errorf("models.utility does not take a reasoning effort")
+	}
+	// The remaining roles call a model directly through a dialect-specific
+	// API — decisions for the guard, media adapters for image/video/audio,
+	// embeddings and reranking, and the vision text adapter — and none of
+	// them takes a reasoning effort.
 	for name, r := range map[string]ModelRole{
-		"utility": c.Utility, "embedding": c.Embedding, "rerank": c.Rerank, "transcription": c.Transcription,
+		"embedding": c.Embedding, "rerank": c.Rerank, "transcription": c.Transcription,
 		"image": c.Image, "video": c.Video, "speech": c.Speech, "vision": c.Vision, "guard": c.Guard,
 	} {
 		if r.Fusion != "" {

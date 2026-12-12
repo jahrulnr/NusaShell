@@ -80,6 +80,7 @@ type body struct {
 	AgentID    string              `json:"agentId"`
 	ProviderID string              `json:"providerId"`
 	ModelID    string              `json:"modelId"`
+	FusionID   string              `json:"fusionId"`
 	Schedule   string              `json:"schedule"`
 	RunAt      *time.Time          `json:"runAt"`
 	Cron       string              `json:"cron"`
@@ -97,7 +98,7 @@ type body struct {
 }
 
 func (b body) input() appautomation.Input {
-	in := appautomation.Input{Name: b.Name, Prompt: b.Prompt, AgentID: b.AgentID, ProviderID: b.ProviderID, ModelID: b.ModelID,
+	in := appautomation.Input{Name: b.Name, Prompt: b.Prompt, AgentID: b.AgentID, ProviderID: b.ProviderID, ModelID: b.ModelID, FusionID: b.FusionID,
 		Schedule: b.Schedule, Cron: b.Cron, Timezone: b.Timezone, Events: b.Events, Thread: b.Thread, ProjectID: b.ProjectID, Notify: b.Notify,
 		Next: b.Next, Quiet: b.Quiet, Enabled: b.Enabled}
 	if b.Gate != nil {

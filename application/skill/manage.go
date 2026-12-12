@@ -34,14 +34,18 @@ type ManageDeps struct {
 	Folders   SkillFolders
 }
 
-// Manage actions. Create writes a new learned skill; the other three are
-// patches of one — patch rewrites SKILL.md through old/new text, write_file
-// upserts one manifest supporting file, remove_file drops one.
+// Manage actions. Create writes a new learned skill; patch rewrites
+// SKILL.md through old/new text, write_file upserts one manifest supporting
+// file, remove_file drops one. Merge rewrites one of its sources — the
+// survivor the call names — with the merged content and removes every other
+// source; delete removes the named learned skill outright.
 const (
 	ManageCreate     = "create"
 	ManagePatch      = "patch"
 	ManageWriteFile  = "write_file"
 	ManageRemoveFile = "remove_file"
+	ManageMerge      = "merge"
+	ManageDelete     = "delete"
 )
 
 // RuleReadBeforeWrite refuses a mutation of text the pass never showed the
@@ -64,6 +68,10 @@ type ManageInput struct {
 	FilePath    string // write_file/remove_file: path inside references/, templates/, scripts/
 	FileContent string // write_file
 	Files       []valueobject.SkillFile
+	// Sources is the merge's removal list — every learned skill the merged
+	// content absorbs, each with the manifest digest the pass read it at.
+	// Delete names its target in Name and carries no sources.
+	Sources []ManageSource
 	// Genre declares the body contract a create writes — procedure when
 	// empty. The patch-shaped actions infer it from the resulting body.
 	Genre     string
@@ -71,6 +79,14 @@ type ManageInput struct {
 	Reason    string
 	Workspace string
 	Now       time.Time
+}
+
+// ManageSource is one learned skill a merge removes, as the call cites it:
+// the name and the manifest digest the pass's read showed. The path is
+// resolved from the catalog, never taken on the call's word.
+type ManageSource struct {
+	Name   string
+	Digest string
 }
 
 // ManageResult is what the tool shows the model: either the applied change,
@@ -122,6 +138,7 @@ func Manage(ctx context.Context, deps ManageDeps, in ManageInput) (ManageResult,
 		owned = append(owned, name)
 	}
 	read := readSkillNames(ctx, catalog.Skills)
+	reads := readSkillDigests(ctx, deps.Writer, catalog.Skills)
 
 	draft, files, previous, vs, err := manageDraft(ctx, deps, in, catalog.Skills, live)
 	if err != nil {
@@ -138,6 +155,7 @@ func Manage(ctx context.Context, deps ManageDeps, in ManageInput) (ManageResult,
 		Files:         files,
 		PreviousFiles: previous,
 		Read:          read,
+		Reads:         reads,
 		Budget:        deps.Budget,
 	})
 	if len(res.Violations) > 0 {
@@ -224,6 +242,43 @@ func readSkillNames(ctx context.Context, skills []drepo.Skill) []string {
 	return read
 }
 
+// readSkillDigests is the pass's full-read log as the merge/delete evidence
+// rule reads it: for each learned skill whose SKILL.md read_skill returned
+// this pass and whose every manifest file the file read also showed, the
+// manifest digest those reads saw. A skill read only in part — or whose
+// bytes moved since — is absent, so a citation against it cannot prove.
+func readSkillDigests(ctx context.Context, writer drepo.SkillWriter, skills []drepo.Skill) map[string]string {
+	state := dservice.TurnStateFrom(ctx)
+	out := map[string]string{}
+	if writer == nil {
+		return out
+	}
+	for _, s := range skills {
+		if enum.SkillRoot(s.Source) != enum.SkillRootNusashell {
+			continue
+		}
+		digest, ok := state.Digest("read", s.Path)
+		if !ok {
+			continue
+		}
+		files, err := writer.ReadFiles(ctx, enum.SkillRootNusashell, s.Name)
+		if err != nil {
+			continue
+		}
+		full := true
+		for rel := range files {
+			if !state.Seen("read", manifestReadPath(s.Path, rel)) {
+				full = false
+				break
+			}
+		}
+		if full {
+			out[s.Name] = digest
+		}
+	}
+	return out
+}
+
 // manageDraft resolves one manage call into the validator's draft plus the
 // manifest the change writes and the pre-image it rewrites — the pair the
 // per-file evidence rule reads. Read-before-write refusals come back as
@@ -239,20 +294,20 @@ func manageDraft(ctx context.Context, deps ManageDeps, in ManageInput, skills []
 		}, in.Files, nil, nil, nil
 	case ManagePatch, ManageWriteFile, ManageRemoveFile:
 		return managePatchDraft(ctx, deps, in, skills, live)
+	case ManageMerge, ManageDelete:
+		return manageTriageDraft(ctx, deps, in, skills, live)
 	default:
 		return Draft{}, nil, nil, []Violation{{
 			Rule:    RuleOp,
-			Message: fmt.Sprintf("the action %q is not create, patch, write_file, or remove_file", in.Action),
+			Message: fmt.Sprintf("the action %q is not create, patch, write_file, remove_file, merge, or delete", in.Action),
 		}}, nil
 	}
 }
 
-// managePatchDraft builds the patch-shaped draft the three target actions
-// share: the proposal always carries the target's current description,
-// kind, and — except for patch — its current body, because only the manifest
-// or the body's replaced span changes. The genre is inferred from the
-// resulting body and manifest, the same rules a disk read answers to.
-func managePatchDraft(ctx context.Context, deps ManageDeps, in ManageInput, skills []drepo.Skill, live []LiveSkill) (Draft, []valueobject.SkillFile, map[string]string, []Violation, error) {
+// learnedTarget resolves the learned skill a manage call names: a
+// nusashell-root skill at agent level, or the violation that says which
+// rule the name broke. level is the live level the caller checked.
+func learnedTarget(in ManageInput, skills []drepo.Skill, live []LiveSkill) (*drepo.Skill, []Violation) {
 	var target *drepo.Skill
 	for i := range skills {
 		if enum.SkillRoot(skills[i].Source) == enum.SkillRootNusashell && skills[i].Name == in.Name {
@@ -262,12 +317,12 @@ func managePatchDraft(ctx context.Context, deps ManageDeps, in ManageInput, skil
 		}
 	}
 	if target == nil {
-		return Draft{}, nil, nil, []Violation{{
+		return nil, []Violation{{
 			Rule:    RuleOpTarget,
 			Message: fmt.Sprintf("%q is not a learned skill this room may rewrite", in.Name),
-		}}, nil
+		}}
 	}
-	var level enum.SkillLevel
+	level := enum.SkillLevel("")
 	for _, l := range live {
 		if l.Root == enum.SkillRootNusashell && l.Name == in.Name {
 			level = l.Level
@@ -275,10 +330,23 @@ func managePatchDraft(ctx context.Context, deps ManageDeps, in ManageInput, skil
 		}
 	}
 	if level != enum.SkillLevelAgent {
-		return Draft{}, nil, nil, []Violation{{
+		return nil, []Violation{{
 			Rule:    RuleOpTarget,
 			Message: fmt.Sprintf("%q is not at agent level; the review pass rewrites only what the loop itself wrote", in.Name),
-		}}, nil
+		}}
+	}
+	return target, nil
+}
+
+// managePatchDraft builds the patch-shaped draft the three target actions
+// share: the proposal always carries the target's current description,
+// kind, and — except for patch — its current body, because only the manifest
+// or the body's replaced span changes. The genre is inferred from the
+// resulting body and manifest, the same rules a disk read answers to.
+func managePatchDraft(ctx context.Context, deps ManageDeps, in ManageInput, skills []drepo.Skill, live []LiveSkill) (Draft, []valueobject.SkillFile, map[string]string, []Violation, error) {
+	target, vs := learnedTarget(in, skills, live)
+	if len(vs) > 0 {
+		return Draft{}, nil, nil, vs, nil
 	}
 	// The catalog read returns the whole SKILL.md; the proposal carries its
 	// parts, so the file is parsed back before anything is compared or
@@ -381,6 +449,82 @@ func fileEvidenceOf(c Citation) *valueobject.SkillFileEvidence {
 // under: the skill's directory plus the manifest-relative path.
 func manifestReadPath(skillMD, rel string) string {
 	return filepath.Join(filepath.Dir(skillMD), filepath.FromSlash(rel))
+}
+
+// manageTriageDraft builds the merge or delete draft. Both rest on the
+// pass's own read citations — the validator proves them against the read
+// log, not the owner's window — so this side resolves only what the catalog
+// can answer: the survivor or target must be a learned agent-level skill,
+// and every merge source resolves to its catalog path. The read proof
+// itself is Validate's, through Check.Reads.
+func manageTriageDraft(ctx context.Context, deps ManageDeps, in ManageInput, skills []drepo.Skill, live []LiveSkill) (Draft, []valueobject.SkillFile, map[string]string, []Violation, error) {
+	target, vs := learnedTarget(in, skills, live)
+	if len(vs) > 0 {
+		return Draft{}, nil, nil, vs, nil
+	}
+	kind, err := manageKind(ctx, deps, in.Name)
+	if err != nil {
+		return Draft{}, nil, nil, nil, err
+	}
+	if in.Action == ManageDelete {
+		// The delete writes no content: the draft carries the target's own
+		// description for the audit list, the target as its one source
+		// record at the digest the catalog reads, and no body — the domain's
+		// shape rules judge the rest.
+		_, file, err := deps.Catalog.Read(ctx, in.Workspace, in.Name)
+		if err != nil {
+			return Draft{}, nil, nil, nil, err
+		}
+		doc, _, err := deps.Writer.ValidateFile(file)
+		if err != nil {
+			return Draft{}, nil, nil, nil, err
+		}
+		return Draft{
+			Op: "delete", Kind: kind, Name: in.Name, Target: in.Name,
+			Description: doc.Description,
+			Reason:      in.Reason, Cite: in.Evidence,
+			Sources: []DraftSource{{Name: in.Name, Digest: target.Digest, Path: target.Path}},
+		}, nil, nil, nil, nil
+	}
+
+	// The merge's survivor is the target the call names; every source it
+	// removes resolves its path from the catalog — the call's word is never
+	// taken for where a skill lives. A source the catalog does not hold
+	// still reaches the validator, which reports it alongside every other
+	// broken rule.
+	byName := map[string]*drepo.Skill{}
+	for i := range skills {
+		if enum.SkillRoot(skills[i].Source) == enum.SkillRootNusashell {
+			s := skills[i]
+			byName[s.Name] = &s
+		}
+	}
+	sources := make([]DraftSource, 0, len(in.Sources))
+	manifests := make([]map[string]string, 0, len(in.Sources)+1)
+	if m, err := deps.Writer.ReadFiles(ctx, enum.SkillRootNusashell, in.Name); err == nil {
+		manifests = append(manifests, m)
+	}
+	for _, s := range in.Sources {
+		ds := DraftSource{Name: s.Name, Digest: s.Digest}
+		if cat, ok := byName[s.Name]; ok {
+			ds.Path = cat.Path
+			if m, err := deps.Writer.ReadFiles(ctx, enum.SkillRootNusashell, s.Name); err == nil {
+				manifests = append(manifests, m)
+			}
+		}
+		sources = append(sources, ds)
+	}
+	// The carried-file rule reads the merged manifest against every touched
+	// skill's: a file whose bytes a source already held at that path keeps
+	// its own evidence and owes no new citation.
+	previous := carriedEvidencePrevious(in.Files, manifests...)
+	return Draft{
+		Op: "merge", Kind: kind, Name: in.Name, Target: in.Name,
+		Description: in.Description, Body: in.Body,
+		Genre:  in.Genre,
+		Reason: in.Reason, Cite: in.Evidence,
+		Sources: sources,
+	}, in.Files, previous, nil, nil
 }
 
 // manageKind resolves the proposal kind for a patch-shaped action: the

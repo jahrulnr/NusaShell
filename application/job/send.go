@@ -448,6 +448,18 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if !firstBinding && j.Opts.FusionFirstBinding {
 			firstBinding = conv.Unbound()
 		}
+		// An automation's send must run on its configured fusion: a fresh
+		// room leads it, and a kept room already leading another one is
+		// refused rather than silently rebound — its history belongs to
+		// that runtime. The context key fails the turn's later fusion
+		// reads closed if the fusion is deleted before they run.
+		requiredFusion := j.Opts.Origin.Kind == enum.TurnOriginAutomation && j.Opts.Fusion != ""
+		if requiredFusion {
+			ctx = context.WithValue(ctx, requiredFusionKey{}, j.Opts.Fusion)
+			if !firstBinding && conv.FusionID() != j.Opts.Fusion {
+				return apperror.New(409, "the room does not lead fusion "+j.Opts.Fusion, nil)
+			}
+		}
 		if firstBinding && j.Opts.Fusion != "" {
 			if d.Fusions == nil {
 				return apperror.New(503, "fusions unavailable", nil)
@@ -469,8 +481,14 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				j.ProviderID = ""
 				j.ModelID = ""
 			case apperror.As(err).StatusCode() == apperror.StatusNotFound:
-				// A deleted fusion is no fusion. Keep the explicit runtime pick as the
-				// room's fallback and do not persist a dangling fusion id.
+				// A deleted fusion is no fusion — except for a send that
+				// must run on it: the automation's run fails naming the
+				// id rather than silently falling back.
+				if requiredFusion {
+					return err
+				}
+				// Keep the explicit runtime pick as the room's fallback
+				// and do not persist a dangling fusion id.
 				j.Opts.Fusion = ""
 			default:
 				return err

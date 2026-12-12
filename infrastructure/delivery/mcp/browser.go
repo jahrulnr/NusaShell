@@ -60,7 +60,7 @@ func Browser(app *appbrowser.App) Catalog {
 					"required":   []string{"ref", "value"}}}}, "fields")},
 			{Name: "browser_wait_for", ReadOnly: true, Description: "Wait for exactly one of: time (seconds, up to 30), text to appear, or textGone to disappear (up to 10 seconds).",
 				InputSchema: schema(map[string]any{"time": num("Seconds"), "text": str("Text to wait for"), "textGone": str("Text to wait to disappear")})},
-			{Name: "browser_evaluate", Description: "Run JavaScript in the page: an expression, or a function called with no arguments. Promises are awaited; the JSON result comes back.",
+			{Name: "browser_evaluate", Description: "Run JavaScript in the page's session: the script sees the page's cookies and storage and can read or change them. An expression, or a function called with no arguments; promises are awaited and the JSON result comes back.",
 				InputSchema: schema(map[string]any{"expression": str("JavaScript expression"), "function": str("JavaScript function source")})},
 			{Name: "browser_console_messages", ReadOnly: true, Description: "Read the page's console messages and errors since it loaded, newest last.", InputSchema: schema(map[string]any{})},
 			{Name: "browser_resize", Description: "Resize the viewport to width x height CSS pixels.",

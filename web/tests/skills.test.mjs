@@ -14,8 +14,9 @@ import {
   DELETE_GONE, DELETE_UNKNOWN, MODE_NO_MODEL, MODE_READ_FAILED, MODE_UPDATED, MODE_SENTENCE, MOVE_UNKNOWN,
   REVERT_UNKNOWN, REVIEW_HEADING, REVIEW_NEVER, REVIEW_OPEN_THREAD, REVIEW_RUNNING, REVIEW_SINCE,
   REVIEW_VIEW_CHANGE, SKILL_GONE, UNTRACKED_REASON,
-  catalogBudgetLine, changeTitle, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deletedNotice, modeSentence,
-  resetSkillsRoute, reviewLine, reviewResultText, revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement,
+  buildSkillTree, catalogBudgetLine, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deletedNotice,
+  filterSkills, findSkillNode, frontmatterRows, modeSentence, previewKind, resetSkillsRoute, reviewLine, reviewResultText,
+  revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement, skillBodyText, skillGroups, skillMatches,
   skillDeletable, skillLabel, skillMovable, skillMoveFailure, skillsRouteState, utilityAssigned, workspaceChoices,
 } from '../lib/skills.js';
 
@@ -929,4 +930,231 @@ test('View change on a review row opens that change in the changes list', async 
   button(reviewRowEl('release work'), REVIEW_VIEW_CHANGE).click();
   await until(() => changesOf().textContent.includes('the reviewed steps'), 'the change files did not open');
   assert.equal(calls.some((c) => c.url === '/api/skill-changes/sprop_patch'), true);
+});
+
+// ---- the browse surface: search, groups, the file tree, and the preview ----
+
+const detail = (over = {}) => ({
+  name: 'release-notes',
+  description: 'Use when writing release notes',
+  source: 'nusashell',
+  level: 'agent',
+  command: false,
+  body: '---\nname: release-notes\ndescription: Use when writing release notes\nlicense: MIT\n---\n\n# Steps\n\nDo the thing.\n',
+  frontmatter: [{ key: 'license', value: 'MIT' }],
+  tree: [
+    { path: 'SKILL.md', kind: 'file', size: 140, preview: 'markdown' },
+    { path: 'references', kind: 'dir', size: 0, preview: '' },
+    { path: 'references/guide.md', kind: 'file', size: 80, preview: 'markdown' },
+    { path: 'scripts', kind: 'dir', size: 0, preview: '' },
+    { path: 'scripts/blob.bin', kind: 'file', size: 999, preview: 'binary' },
+  ],
+  truncated: false,
+  ...over,
+});
+
+// The detail and file routes must precede the bare list prefix — mockApi
+// matches by prefix in order.
+const skillsBrowseApi = (table = {}) => mockApi({
+  'GET /api/settings': {},
+  'GET /api/skill-changes': { data: [] },
+  ...table,
+  'GET /api/skills': page(table.__items || [skill()]),
+});
+
+test('groups, search, and the tree are pure functions of the rows', () => {
+  const rows = [
+    skill({ name: 'learned-a', source: 'nusashell' }),
+    skill({ name: 'learned-b', source: 'nusashell' }),
+    skill({ name: 'own-a', source: 'global' }),
+    skill({ name: 'own-b', source: 'workspace' }),
+    skill({ name: 'built', source: 'builtin' }),
+    skill({ name: 'plug', source: 'plugin' }),
+    skill({ name: 'odd', source: 'future-root' }),
+  ];
+  const groups = skillGroups(rows);
+  assert.deepEqual(groups.map((g) => g.key), ['learned', 'owner', 'builtin', 'plugin', 'future-root']);
+  assert.deepEqual(groups.map((g) => g.rows.length), [2, 2, 1, 1, 1]);
+  assert.equal(groups[1].label, 'Owner');
+
+  assert.equal(skillMatches(rows[0], 'LEARNED'), true);
+  assert.equal(skillMatches(rows[0], 'release'), true, 'the description matches');
+  assert.equal(skillMatches(rows[0], '/data/skills'), true, 'the path matches');
+  assert.equal(skillMatches(rows[0], 'nothing'), false);
+  assert.equal(filterSkills(rows, { query: 'learned' }).length, 2);
+  assert.equal(filterSkills(rows, { group: 'owner' }).length, 2);
+  assert.equal(filterSkills(rows, { query: 'a', group: 'learned' }).length, 2);
+
+  const tree = buildSkillTree(detail().tree);
+  assert.equal(tree.length, 3);
+  const refs = tree.find((n) => n.path === 'references');
+  assert.equal(refs.kind, 'dir');
+  assert.deepEqual(refs.children.map((c) => c.path), ['references/guide.md']);
+  const scripts = tree.find((n) => n.path === 'scripts');
+  assert.equal(scripts.children[0].preview, 'binary');
+  assert.equal(findSkillNode(tree, 'scripts/blob.bin').size, 999);
+  assert.equal(findSkillNode(tree, 'missing'), null);
+
+  // An orphan under a cut parent lands under its nearest listed ancestor.
+  const orphan = buildSkillTree([
+    { path: 'a', kind: 'dir', size: 0, preview: '' },
+    { path: 'a/b/c.txt', kind: 'file', size: 1, preview: 'text' },
+  ]);
+  assert.equal(orphan[0].children[0].path, 'a/b/c.txt');
+
+  assert.deepEqual(frontmatterRows(detail()), [{ key: 'license', value: 'MIT' }]);
+  assert.deepEqual(frontmatterRows({ frontmatter: 'nope' }), []);
+  assert.deepEqual(frontmatterRows({ frontmatter: [{ key: '' }, { key: 'k' }] }), [{ key: 'k' }]);
+
+  assert.equal(previewKind({ kind: 'dir' }), 'none');
+  assert.equal(previewKind({ kind: 'file', preview: 'binary' }), 'binary');
+  assert.equal(previewKind({ kind: 'file', preview: 'oversize' }), 'oversize');
+  assert.equal(previewKind({ kind: 'file', preview: 'markdown' }), 'markdown');
+  assert.equal(previewKind({ kind: 'file', preview: 'text' }), 'text');
+
+  assert.equal(defaultSkillFile(detail()), 'SKILL.md');
+  assert.equal(defaultSkillFile(detail({ tree: [{ path: 'x.txt', kind: 'file', size: 1, preview: 'text' }] })), 'x.txt');
+  assert.equal(defaultSkillFile({ tree: [] }), '');
+
+  assert.equal(skillBodyText(detail().body), '# Steps\n\nDo the thing.\n');
+  assert.equal(skillBodyText('no fence\nhere'), 'no fence\nhere');
+  assert.equal(skillBodyText('---\nunterminated'), '---\nunterminated');
+});
+
+test('the search field narrows the list and Clear filters restores it', async () => {
+  skillsApi({
+    'GET /api/skills': page([
+      skill(),
+      skill({ name: 'deploy-day', description: 'Ship the thing', source: 'builtin', path: '/data/builtin/deploy-day/SKILL.md', level: 'user', tracked: false }),
+    ]),
+  });
+  mount();
+  await until(() => rowOf('release-notes') && rowOf('deploy-day'), 'the list did not render');
+
+  const search = [...doc.querySelectorAll('input')].find((el) => el.getAttribute('aria-label') === 'Search skills');
+  search.value = 'deploy';
+  search.dispatchEvent(new Ev('input', { bubbles: true }));
+  await until(() => !rowOf('release-notes') && rowOf('deploy-day'), 'the search did not narrow');
+
+  search.value = 'zzz-nothing';
+  search.dispatchEvent(new Ev('input', { bubbles: true }));
+  await until(() => doc.body.textContent.includes('No skills match'), 'the zero-results state did not render');
+  button(doc.body, 'Clear filters').click();
+  await until(() => rowOf('release-notes') && rowOf('deploy-day'), 'Clear filters did not restore the list');
+});
+
+test('source chips filter the groups and counts show on the headers', async () => {
+  skillsApi({
+    'GET /api/skills': page([
+      skill(),
+      skill({ name: 'built-in-one', description: 'Shipped', source: 'builtin', path: '/b/built-in-one/SKILL.md', level: 'user', tracked: false }),
+      skill({ name: 'own-note', description: 'Mine', source: 'global', path: '/g/own-note/SKILL.md', level: 'user', tracked: false }),
+    ]),
+  });
+  mount();
+  await until(() => rowOf('release-notes') && rowOf('built-in-one') && rowOf('own-note'), 'the list did not render');
+
+  const chip = (label) => [...doc.querySelectorAll('button')].find((el) => el.textContent.trim().startsWith(label));
+  assert.ok(chip('Learned · 1'), 'the Learned chip did not carry its count');
+  assert.ok(chip('Owner · 1'), 'the Owner chip did not carry its count');
+  assert.ok(chip('Built in · 1'), 'the Built in chip did not carry its count');
+
+  chip('Built in · 1').click();
+  await until(() => !rowOf('release-notes') && !rowOf('own-note') && rowOf('built-in-one'), 'the chip did not filter');
+  chip('Built in · 1').click();
+  await until(() => rowOf('release-notes') && rowOf('own-note'), 'the chip did not clear');
+});
+
+test('a row click reads the detail once and renders the tree, info block, and formatted body', async () => {
+  skillsBrowseApi({
+    __items: [skill()],
+    'GET /api/skills/release-notes/files/references/guide.md': { data: { path: 'references/guide.md', content: '# Guide\n\nFollow it.\n', truncated: false } },
+    'GET /api/skills/release-notes': { data: detail() },
+  });
+  mount();
+  await until(() => rowOf('release-notes'), 'the list did not render');
+  const reads = () => calls.filter((c) => c.method === 'GET' && c.url === '/api/skills/release-notes').length;
+  assert.equal(reads(), 0, 'the detail was read before a selection');
+
+  rowOf('release-notes').querySelector('button').click();
+  await until(() => doc.body.textContent.includes('Do the thing.'), 'the formatted body did not render');
+  assert.equal(reads(), 1, 'the detail was read more than once');
+  assert.equal(doc.body.textContent.includes('license'), true, 'the frontmatter key did not render');
+  assert.equal(doc.body.textContent.includes('MIT'), true);
+  assert.equal(doc.body.textContent.includes('name: release-notes'), false, 'the fence stayed in the formatted view');
+  assert.ok(doc.body.textContent.includes('references'), 'the folder did not render');
+  assert.ok(doc.body.textContent.includes('guide.md'), 'the file did not render');
+
+  // Raw source shows the untouched body, fence and all.
+  button(doc.body, 'Raw source').click();
+  await until(() => doc.body.textContent.includes('name: release-notes'), 'the raw source did not render');
+  button(doc.body, 'Formatted').click();
+  await until(() => doc.body.textContent.includes('Do the thing.') && !doc.body.textContent.includes('name: release-notes'), 'the formatted view did not come back');
+
+  // The supporting markdown file reads on click, through the sub-read route.
+  const fileBtn = [...doc.querySelectorAll('button')].find((el) => el.textContent.includes('guide.md'));
+  fileBtn.click();
+  await until(() => doc.body.textContent.includes('Follow it.'), 'the supporting file did not render');
+  assert.ok(calls.some((c) => c.url === '/api/skills/release-notes/files/references/guide.md'), 'the file sub-read was not sent');
+});
+
+test('a binary file shows its metadata and is never fetched', async () => {
+  skillsBrowseApi({
+    __items: [skill()],
+    'GET /api/skills/release-notes': { data: detail() },
+  });
+  mount();
+  await until(() => rowOf('release-notes'), 'the list did not render');
+  rowOf('release-notes').querySelector('button').click();
+  await until(() => doc.body.textContent.includes('Do the thing.'), 'the detail did not render');
+
+  const binBtn = [...doc.querySelectorAll('button')].find((el) => el.textContent.includes('blob.bin'));
+  binBtn.click();
+  await until(() => doc.body.textContent.includes('Binary file — not previewable'), 'the binary note did not render');
+  await sleep(30);
+  assert.equal(calls.some((c) => c.url.includes('/files/scripts/blob.bin')), false, 'a binary file was fetched');
+});
+
+test('a plugin command row previews its one file from the body, with no sub-read', async () => {
+  skillsBrowseApi({
+    __items: [skill({ name: 'cmd-row', command: true, source: 'plugin', path: '/plugins/x/commands/review.md' })],
+    'GET /api/skills/cmd-row': { data: detail({
+      name: 'cmd-row', command: true, source: 'plugin',
+      body: '# Review\n\nCheck the diff.\n',
+      tree: [{ path: 'review.md', kind: 'file', size: 30, preview: 'markdown' }],
+      frontmatter: [],
+    }) },
+  });
+  mount();
+  await until(() => rowOf('cmd-row'), 'the list did not render');
+  rowOf('cmd-row').querySelector('button').click();
+  await until(() => doc.body.textContent.includes('Check the diff.'), 'the command body did not render');
+  assert.equal(doc.body.textContent.includes('Command'), true, 'the command chip did not render');
+  await sleep(30);
+  assert.equal(calls.some((c) => c.url.includes('/files/')), false, 'a command file was sub-read');
+});
+
+test('a detail 404 says the skill is gone and falls back to the next row', async () => {
+  skillsBrowseApi({
+    __items: [skill({ name: 'gone-skill' }), skill({ name: 'stays-here' })],
+    'GET /api/skills/gone-skill': [404, { code: 'not_found', detail: 'no such skill' }],
+    'GET /api/skills/stays-here': { data: detail({ name: 'stays-here' }) },
+  });
+  mount();
+  await until(() => rowOf('gone-skill') && rowOf('stays-here'), 'the list did not render');
+  rowOf('gone-skill').querySelector('button').click();
+  await until(() => doc.body.textContent.includes('This skill is no longer in the list.'), 'the gone notice did not render');
+  await until(() => doc.body.textContent.includes('Do the thing.'), 'the fallback detail did not render');
+});
+
+test('a detail read that fails for another reason offers Retry in the pane', async () => {
+  skillsBrowseApi({
+    __items: [skill()],
+    'GET /api/skills/release-notes': [500, { code: 'internal', detail: 'the catalog could not be read' }],
+  });
+  mount();
+  await until(() => rowOf('release-notes'), 'the list did not render');
+  rowOf('release-notes').querySelector('button').click();
+  await until(() => doc.body.textContent.includes('Could not read this skill.') && doc.body.textContent.includes('the catalog could not be read'), 'the detail error did not render');
+  assert.ok(button(doc.body, 'Retry'), 'the detail error offered no retry');
 });

@@ -302,8 +302,12 @@ tool.
 
 7. **Register it — or inject it.** Agent-facing tools go in the `tools`
    map in `cmd/nusashell/wire.go`, keyed by `tool.Schema().Name()` in the
-   existing loop. The selected `EnvironmentDriver.ToolSchemas()` catalog
-   is sorted by name every turn. A tool owned by one use case's private
+   existing loop. `EnvironmentDriver.ToolSchemas()` is the registered
+   catalog — sorted by name, and what `GET /api/tools` reports — while a
+   room's wire surface is the narrower `roomToolSchemas` view: the fixed
+   tools plus the harness-owned declarations, with the `Extra` MCP catalog
+   deferred behind `mcp_search`/`mcp_call` instead of declared. A tool
+   owned by one use case's private
    dialogue instead skips the map: `infrastructure/service/tool/summary`
    is constructed at the composition root and injected through
    `Deps.SummaryTool` (the same seam as `Deps.Terminals`): its schema
@@ -337,6 +341,23 @@ the model hears where it is working. A remote driver should return its
 own default root, not leak the delivery's cwd — the composition root
 wires the local driver's fallback: `serve` passes the owner's home (a
 service's launch dir is the storage dir, not a workspace).
+
+## Building an MCP server
+
+Register an MCP server instead of writing a tool: `nusashell mcp add`
+stores the definition (`migration/0005_mcp_servers.sql`, aggregate
+`infrastructure/domain/aggregate/mcpserver.go`) and the running server
+launches it over stdio, HTTP, or SSE within ~30 s. Secrets go through
+`--env`/`--header`, which vault the values; the command itself is never
+launched at `add` time.
+
+The owner-facing build procedure is the builtin `mcp-creator` skill
+(`assets/skills/mcp-creator/`): probe the machine's runtimes, pick a
+language, ask before any install, prove the `initialize` →
+`notifications/initialized` → `tools/list` → `tools/call` handshake with
+its dependency-free smoke client, then register. Its
+`references/languages.md` carries runnable Python/Node/Go skeletons. See
+[./cli-guide.md](./cli-guide.md) for the `nusashell mcp` command surface.
 
 ## Conventions to match
 

@@ -216,8 +216,10 @@ query answers the index, and their session prompt tells them to start there.
   nothing is consolidated. One thread is kept out with its opt-out.
 - **Egress.** Consolidation sends the sealed part of a thread — the
   owner's words, and clipped assistant text and tool output — to the
-  utility model's provider, redacted first. With no utility model assigned
-  nothing is sent; `memory.consolidation = off` stops it.
+  utility role, redacted first: its provider when `models.utility` names
+  a provider+model, or its agent when it names an ACP agent. With no
+  utility model assigned nothing is sent; `memory.consolidation = off`
+  stops it.
 - **Egress (rerank).** With the switch on and a rerank model assigned, a
   recall sends the query and the text of its shortlisted matches to that
   model's provider. Saved memories already passed the credential check, and

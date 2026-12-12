@@ -151,7 +151,7 @@ func TestUtilityWithoutAssignmentNeverReachesAProvider(t *testing.T) {
 func TestUtilityReachesOnlyTheAssignedProvider(t *testing.T) {
 	var roomHits, utilHits atomic.Int32
 	app, calls := guaranteeFixture(t, &roomHits, &utilHits)
-	app.UseUtility(func() (string, string) { return "gw2", "m2" })
+	app.UseUtility(func() UtilityRole { return UtilityRole{Provider: "gw2", Model: "m2"} })
 
 	got, err := app.Utility(t.Context(), "room", "system", "user")
 	if err != nil {

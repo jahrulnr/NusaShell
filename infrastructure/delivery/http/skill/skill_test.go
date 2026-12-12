@@ -73,6 +73,7 @@ func skillsRouterBudgetReader(t *testing.T, home, nusashell, builtin string, bud
 		Decisions: reposkill.NewDecisions(db),
 		Deletions: reposkill.NewDeletions(db, catalog),
 		Writer:    catalog,
+		Resources: catalog,
 		Budget:    budget,
 		Folders:   oneWorkspace{},
 	})
@@ -358,12 +359,14 @@ func TestRegisterNeedsEveryPort(t *testing.T) {
 		Decisions: reposkill.NewDecisions(db),
 		Deletions: reposkill.NewDeletions(db, catalog),
 		Writer:    catalog,
+		Resources: catalog,
 		Folders:   oneWorkspace{},
 	}
-	noDecisions, noWriter := whole, whole
+	noDecisions, noWriter, noResources := whole, whole, whole
 	noDecisions.Decisions = nil
 	noWriter.Writer = nil
-	for name, d := range map[string]Deps{"decisions": noDecisions, "writer": noWriter} {
+	noResources.Resources = nil
+	for name, d := range map[string]Deps{"decisions": noDecisions, "writer": noWriter, "resources": noResources} {
 		r := gin.New()
 		Register(r.Group("/api"), d)
 		for _, path := range []string{"/api/skills", "/api/skill-changes"} {

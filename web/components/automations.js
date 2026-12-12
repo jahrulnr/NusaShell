@@ -5,7 +5,7 @@
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, askConfirm, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { navigate } from '../lib/chat.js';
+import { navigate, loadFusions } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { cx, Button, Dialog, ErrorBlock, Select, Spinner, Toggle, relTime } from './ui.js';
 import { DateTimeField, NumberField, TimeField } from './fields.js';
@@ -98,13 +98,20 @@ function describe(a) {
 
 // ---- runtimes ----
 
-const runtimeState = (a) => (a?.agentId
-  ? { runtime: 'agent', agentId: a.agentId, providerId: '', modelId: a.modelId || '', effort: 'default', upstream: '' }
-  : a?.providerId
-    ? { runtime: 'harness', agentId: '', providerId: a.providerId, modelId: a.modelId || '', effort: 'default', upstream: '' }
-    : null);
+const runtimeState = (a) => (a?.fusionId
+  ? { runtime: 'fusion', fusionId: a.fusionId, agentId: '', providerId: '', modelId: '', effort: 'default', upstream: '' }
+  : a?.agentId
+    ? { runtime: 'agent', agentId: a.agentId, providerId: '', modelId: a.modelId || '', effort: 'default', upstream: '' }
+    : a?.providerId
+      ? { runtime: 'harness', agentId: '', providerId: a.providerId, modelId: a.modelId || '', effort: 'default', upstream: '' }
+      : null);
 
 function runtimeName(s, a) {
+  if (a.fusionId) {
+    const f = s.fusions.items.find((x) => x.id === a.fusionId);
+    if (s.fusions.status === 'ready') return f ? `${f.name} (Fusion)` : `${a.fusionId} (no longer offered)`;
+    return `${a.fusionId} (Fusion)`;
+  }
   if (a.agentId) {
     const ag = s.agents.items.find((x) => x.id === a.agentId);
     return `${ag?.name || a.agentId}${a.modelId ? ' · ' + a.modelId : ''} (ACP)`;
@@ -314,9 +321,10 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
     setErr('');
     let doc;
     try {
-      const agent = f.runtime?.runtime === 'agent';
-      const providerId = !agent ? f.runtime?.providerId || '' : '';
-      const modelId = f.runtime?.modelId || '';
+      const fusion = f.runtime?.runtime === 'fusion';
+      const agent = !fusion && f.runtime?.runtime === 'agent';
+      const providerId = !agent && !fusion ? f.runtime?.providerId || '' : '';
+      const modelId = fusion ? '' : f.runtime?.modelId || '';
       const notify = f.notify ? (() => {
         const c = chats.items.find((x) => x.key === f.notify);
         if (c) return { channel: c.channel, chatId: c.chatId, thread: c.thread || '' };
@@ -326,6 +334,7 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
       doc = {
         name: f.name.trim(), prompt: f.prompt.trim(),
         agentId: agent ? f.runtime.agentId : '', providerId, modelId,
+        fusionId: fusion ? f.runtime.fusionId || '' : '',
         schedule: f.schedule, timezone: f.zone.trim(), thread: f.thread, projectId: f.projectId, notify,
         next: f.next || '', gate: { when: f.gate }, quiet: f.quiet,
         enabled: f.enabled, expiresAt: f.expires ? fromZoned(f.expires, f.zone.trim()) : null,
@@ -368,16 +377,21 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
             <${Button} kind="ghost" onClick=${() => setConfirmDelete(false)}>Keep</${Button}></span>`
         : html`<${Button} kind="danger" class="mr-auto" disabled=${!!busy} onClick=${() => setConfirmDelete(true)}>Delete</${Button}>`)}
       <${Button} kind="ghost" disabled=${!!busy} onClick=${onClose}>Cancel</${Button}>
-      <${Button} kind="primary" busy=${busy === 'save'} disabled=${!!busy || !(f.runtime?.runtime === 'agent' ? f.runtime.agentId : f.runtime?.providerId && f.runtime?.modelId)} onClick=${save}>${isNew ? 'Create' : 'Save'}</${Button}>`}>
+      <${Button} kind="primary" busy=${busy === 'save'} disabled=${!!busy || !(f.runtime?.runtime === 'agent' ? f.runtime.agentId : f.runtime?.runtime === 'fusion' ? f.runtime.fusionId : f.runtime?.providerId && f.runtime?.modelId)} onClick=${save}>${isNew ? 'Create' : 'Save'}</${Button}>`}>
     <form noValidate class="flex flex-col gap-4" onSubmit=${(e) => { e.preventDefault(); save(); }}>
       ${err && html`<${ErrorBlock} title="Could not save" message=${err} />`}
       ${field('Name', html`<input class=${inputCls} value=${f.name} onInput=${(e) => set('name')(e.target.value)} placeholder="Morning summary" />`)}
       ${field('Prompt', html`<textarea class=${cx(inputCls, 'h-28 py-2 resize-y')} value=${f.prompt} onInput=${(e) => set('prompt')(e.target.value)}
         placeholder="Summarize what changed in the repo since yesterday and list anything that needs me."></textarea>`)}
-      ${field('Runs on', s.agents.items.length || s.providers.items.some((g) => g.models.length)
-        ? html`<${ModelPicker} simple placement="bottom-start" value=${f.runtime} onPick=${set('runtime')} />`
-        : html`<p class="text-warn text-xs">Add a provider or an agent first.</p>`,
-        'The same provider and ACP model list as the composer; nothing is picked for you.')}
+      ${field('Runs on', html`<div class="flex flex-col gap-1.5">
+        ${(!!f.runtime || s.agents.items.length || s.providers.items.some((g) => g.models.length) || (s.fusions.status === 'ready' && s.fusions.items.length > 0))
+          ? html`<${ModelPicker} simple allowFusion placement="bottom-start" value=${f.runtime} onPick=${set('runtime')} />`
+          : html`<p class="text-warn text-xs">Add a provider, an agent, or a fusion first.</p>`}
+        ${s.fusions.status === 'loading' && html`<div class="flex items-center gap-2 text-faint text-xs"><${Spinner} size=${12} /> Loading fusions…</div>`}
+        ${s.fusions.status === 'error' && html`<div class="flex items-center gap-2 text-xs text-bad">${s.fusions.error}
+          <button type="button" class="underline" onClick=${() => loadFusions()}>Retry</button></div>`}
+      </div>`,
+        'The same provider, agent, and fusion list as the composer; a fusion’s sidekick joins on the first handoff — nothing is picked for you.')}
 
       <div class="flex flex-col gap-2 text-[13px]">
         <span class="text-muted">When</span>

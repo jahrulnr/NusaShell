@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -812,5 +814,98 @@ func TestImportModelsReportsRemoved(t *testing.T) {
 	}
 	if len(info.Models) != 1 || info.Models[0].ID() != "a" {
 		t.Fatalf("models = %+v, want only a", info.Models)
+	}
+}
+
+// A buggy catalog sync stored media-kind entries (video endpoints whose
+// placeholder pricing read as zero) with a declared all-zero card, so they
+// surfaced as Free. When the corrected catalog declares no pricing for the
+// entry, the merge must clear that placeholder card back to unknown — but
+// only for media kinds: a chat model's zero card and an owner-set nonzero
+// card stay authoritative.
+func TestRefreshModelsClearsPlaceholderFreeCardOnMediaKind(t *testing.T) {
+	zero, err := valueobject.NewPricing(0, 0, 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paid, err := valueobject.NewPricing(3, 15, 0.3, 3.75, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name        string
+		stored      *valueobject.Pricing
+		storedType  enum.ModelType
+		catalog     dservice.CatalogModel
+		wantFree    bool // stored card must stay declared-zero
+		wantUnknown bool // stored card must end undeclared
+	}{
+		{
+			name:        "buggy-sync video card clears",
+			stored:      &zero,
+			storedType:  enum.ModelTypeVideo,
+			catalog:     dservice.CatalogModel{ID: "vid", ModelType: enum.ModelTypeVideo},
+			wantUnknown: true,
+		},
+		{
+			name:       "owner-set nonzero card stays",
+			stored:     &paid,
+			storedType: enum.ModelTypeVideo,
+			catalog:    dservice.CatalogModel{ID: "vid", ModelType: enum.ModelTypeVideo},
+		},
+		{
+			name:       "chat :free keeps its zero card",
+			stored:     &zero,
+			storedType: enum.ModelTypeText,
+			catalog:    dservice.CatalogModel{ID: "chat", ModelType: enum.ModelTypeText, Pricing: &zero},
+			wantFree:   true,
+		},
+		{
+			name:       "chat model with silent catalog keeps zero card",
+			stored:     &zero,
+			storedType: enum.ModelTypeText,
+			catalog:    dservice.CatalogModel{ID: "chat", ModelType: enum.ModelTypeText},
+			wantFree:   true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app, _, _ := newApp(t)
+			in := ProviderInput{
+				ID: "g", Name: "n", Style: enum.StyleCompletion, Endpoint: "https://x",
+				Models: []ModelInput{{
+					ID:        tc.catalog.ID,
+					ModelType: tc.storedType,
+					Pricing:   tc.stored,
+				}},
+			}
+			if _, err := app.Upsert(t.Context(), in); err != nil {
+				t.Fatal(err)
+			}
+			app.catalog = fakeCatalog{list: []dservice.CatalogModel{tc.catalog}}
+			app.RefreshModels(t.Context())
+			info, err := app.Get(t.Context(), "g")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var m *entity.Model
+			for i := range info.Models {
+				if info.Models[i].ID() == tc.catalog.ID {
+					m = &info.Models[i]
+				}
+			}
+			if m == nil {
+				t.Fatalf("model %q missing after refresh", tc.catalog.ID)
+			}
+			p := m.Pricing()
+			switch {
+			case tc.wantUnknown && p.Declared():
+				t.Fatalf("placeholder card survived: %+v", p)
+			case tc.wantFree && !p.IsFree():
+				t.Fatalf("zero card disturbed: %+v", p)
+			case !tc.wantUnknown && !tc.wantFree && p.InputPerM() != 3:
+				t.Fatalf("owner-set card disturbed: %+v", p)
+			}
+		})
 	}
 }

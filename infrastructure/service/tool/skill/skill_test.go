@@ -44,6 +44,10 @@ func TestBuiltinSupportFilesEmbedAndInstall(t *testing.T) {
 		"playrole/references/engineering/README.md",
 		"playrole/references/engineering/backend.md",
 		"playrole/references/content/README.md",
+		"mcp-creator/SKILL.md",
+		"mcp-creator/references/languages.md",
+		"mcp-creator/scripts/detect_runtimes.sh",
+		"mcp-creator/scripts/smoke_mcp_stdio.py",
 	}
 	builtin := Builtins()
 	installed := t.TempDir()
@@ -101,7 +105,7 @@ func TestBuiltinCatalogAndReadThroughTools(t *testing.T) {
 	if err := json.Unmarshal([]byte(result.Text), &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Skills) != 9 || len(catalog.Diagnostics) != 0 {
+	if len(catalog.Skills) != 10 || len(catalog.Diagnostics) != 0 {
 		t.Fatalf("builtins = %+v", catalog)
 	}
 	readTool, err := NewReadSkillTool(store)

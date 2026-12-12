@@ -376,6 +376,24 @@ func movedSince(ctx context.Context, deps CandidateDeps, workspace string, p *ag
 	case p.Changes(st.rows[p.TargetName()]):
 		return "the target's ownership row changed while the model answered", nil
 	}
+	if p.Op() == enum.SkillProposalMerge {
+		// Changes answers for a patch or a delete alone; the merge's survivor
+		// row is checked here directly, then every removed source.
+		row := st.rows[p.TargetName()]
+		if row == nil || row.Digest() != p.TargetDigest() || row.Level() != enum.SkillLevelAgent {
+			return "the target's ownership row changed while the model answered", nil
+		}
+		for _, s := range p.Sources() {
+			d, ok := st.onDisk[s.Name]
+			if !ok || d != s.Digest {
+				return "a merge source changed while the model answered", nil
+			}
+			row := st.rows[s.Name]
+			if row == nil || row.Digest() != s.Digest || row.Level() != enum.SkillLevelAgent {
+				return "a merge source's ownership row changed while the model answered", nil
+			}
+		}
+	}
 	return "", nil
 }
 
@@ -732,9 +750,29 @@ func newLearnedState(skills []drepo.Skill, rows []*aggregate.SkillOwnership, als
 // proposal that is not open is not deleted or hidden. It stays pending and
 // labelled stale on its skill's row, and only stops holding the queue.
 func (st learnedState) open(p *aggregate.SkillProposal) bool {
-	if p.Op() == enum.SkillProposalPatch {
+	switch p.Op() {
+	case enum.SkillProposalPatch, enum.SkillProposalDelete:
 		digest, live := st.onDisk[p.TargetName()]
 		return live && digest == p.TargetDigest() && !p.Changes(st.rows[p.TargetName()])
+	case enum.SkillProposalMerge:
+		// The survivor answers to the patch rule; every removed source must
+		// still read as the agent-level learned skill the merge was admitted
+		// against, or the consolidation would land on moved bytes.
+		if st.rewriteCause(p) != "" {
+			return false
+		}
+		for _, s := range p.Sources() {
+			digest, live := st.onDisk[s.Name]
+			if !live || digest != s.Digest {
+				return false
+			}
+			row := st.rows[s.Name]
+			if row == nil || row.Root() != enum.SkillRootNusashell || row.Name() != s.Name ||
+				row.Digest() != s.Digest || row.Level() != enum.SkillLevelAgent {
+				return false
+			}
+		}
+		return true
 	}
 	if _, held := st.elsewhere[p.Name()]; held || st.rows[p.Name()] != nil {
 		return false
@@ -757,8 +795,12 @@ func (st learnedState) withOwnDocs(writer drepo.SkillWriter, pending []*aggregat
 	}
 	for _, p := range pending {
 		name := p.Name()
-		if p.Op() == enum.SkillProposalPatch {
+		switch p.Op() {
+		case enum.SkillProposalPatch, enum.SkillProposalMerge:
 			name = p.TargetName()
+		case enum.SkillProposalDelete:
+			// A delete leaves no file to attribute a leftover to.
+			continue
 		}
 		onDisk, ok := st.onDisk[name]
 		if !ok {
@@ -797,6 +839,30 @@ func (st learnedState) supersedeCause(p *aggregate.SkillProposal) string {
 		}
 		return "the name is still owned by the loop, but its file no longer reads as a skill since it was proposed"
 	}
+	if cause := st.rewriteCause(p); cause != "" || p.Op() != enum.SkillProposalMerge {
+		return cause
+	}
+	// A merge's survivor answered clean; a removed source that moved is the
+	// cause the owner reads.
+	for _, s := range p.Sources() {
+		digest, live := st.onDisk[s.Name]
+		switch {
+		case !live:
+			return fmt.Sprintf("the merged-away skill %s is gone since it was proposed", s.Name)
+		case digest != s.Digest:
+			return fmt.Sprintf("the merged-away skill %s changed since it was proposed", s.Name)
+		}
+		if row := st.rows[s.Name]; row == nil || row.Digest() != s.Digest || row.Level() != enum.SkillLevelAgent {
+			return fmt.Sprintf("the merged-away skill %s's ownership row no longer describes it since it was proposed", s.Name)
+		}
+	}
+	return "the merge's sources no longer match the state it was proposed against"
+}
+
+// rewriteCause is the target-side half of supersedeCause: the file and row
+// rules a patch, a delete, or a merge's survivor answers to, "" when they
+// all hold. A merge asks it of its survivor before its sources.
+func (st learnedState) rewriteCause(p *aggregate.SkillProposal) string {
 	digest, live := st.onDisk[p.TargetName()]
 	switch {
 	case !live:
@@ -810,14 +876,18 @@ func (st learnedState) supersedeCause(p *aggregate.SkillProposal) string {
 		}
 		return "the skill's file changed since this proposal read it"
 	}
-	// The file is still the one the patch was read against. A row that holds
+	// The file is still the one the change was read against. A row that holds
 	// that digest and sits at user level is the owner's own move to Only you:
 	// the row describes the file correctly, only the level changed. A row whose
 	// digest differs describes an older file, and that is the text below.
-	if row := st.rows[p.TargetName()]; row != nil && row.Digest() == p.TargetDigest() && row.Level() != enum.SkillLevelAgent {
+	row := st.rows[p.TargetName()]
+	switch {
+	case row == nil || row.Root() != enum.SkillRootNusashell || row.Name() != p.TargetName() || row.Digest() != p.TargetDigest():
+		return "the target's ownership row no longer describes it since it was proposed"
+	case row.Level() != enum.SkillLevelAgent:
 		return "the owner moved it to Only you since it was proposed"
 	}
-	return "the target's ownership row no longer describes it since it was proposed"
+	return ""
 }
 
 // ownershipRow reads a learned skill's ownership row, nil when it has none.

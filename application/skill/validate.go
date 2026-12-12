@@ -48,6 +48,7 @@ const (
 	RuleEvidenceScope Rule = "evidence-scope"
 	RulePatchUnread   Rule = "patch-unread"
 	RuleFileEvidence  Rule = "file-evidence"
+	RuleReason        Rule = "reason"
 )
 
 // Violation is one rule a draft breaks, with the reason the owner reads.
@@ -59,7 +60,9 @@ type Violation struct {
 // Draft is what the candidate proposes, as untrusted text. Op, Kind, and
 // Genre are parsed here. Reason is why the candidate thinks the skill is
 // worth the owner's review; it persists in the row the owner reads, so the
-// content scan covers it too.
+// content scan covers it too. Sources is the merge/delete record: the
+// skills a merge removes — never its survivor — or the one skill a delete
+// removes, each with the manifest digest its read citation names.
 type Draft struct {
 	Op          string
 	Kind        string
@@ -70,16 +73,31 @@ type Draft struct {
 	Target      string
 	Genre       string
 	Cite        Citation
+	Sources     []DraftSource
+}
+
+// DraftSource is one learned skill a merge removes or a delete targets, as
+// the draft cites it: the name and the manifest digest the pass read. The
+// validator proves the read against the pass's own read log, never against
+// the draft's word.
+type DraftSource struct {
+	Name   string
+	Digest string
+	Path   string
 }
 
 // Citation is the evidence the candidate claims, checked against Facts. Tool
-// names the tool a call citation is about.
+// names the tool a call citation is about. Skill and Digest are the read
+// citation's target: the learned skill and the manifest digest a merge or
+// delete was read at.
 type Citation struct {
-	Kind  string
-	Quote string
-	Call  string
-	Tool  string
-	Turns []string
+	Kind   string
+	Quote  string
+	Call   string
+	Tool   string
+	Turns  []string
+	Skill  string
+	Digest string
 }
 
 // Facts is everything this turn and thread show. Only these texts can be cited,
@@ -128,6 +146,12 @@ type Check struct {
 	// replaces the whole body, so it may only rewrite a text it has read.
 	Read   []string
 	Budget int
+	// Reads is the pass's read log as the caller resolved it: for each
+	// learned skill the pass read in full this pass — SKILL.md through
+	// read_skill and every manifest file through the file read — the manifest
+	// digest those bytes carried. A merge or delete citation names a skill
+	// and a digest; the proof is that this map holds exactly that pair.
+	Reads map[string]string
 }
 
 // Result is the answer. A draft is admitted when Violations is empty. Notes go
@@ -163,7 +187,7 @@ func Validate(c Check) Result {
 	d := c.Draft
 	op, opOK := enum.ParseSkillProposalOp(d.Op)
 	if !opOK {
-		report(RuleOp, "the op is not create or patch")
+		report(RuleOp, "the op is not create, patch, merge, or delete")
 	}
 	kind, kindOK := enum.ParseSkillKind(d.Kind)
 	switch {
@@ -172,9 +196,18 @@ func Validate(c Check) Result {
 	case !kindOK:
 		report(RuleKind, "the kind is not tool or method")
 	}
-	proven, problem := AdmissionProveEvidence(d.Cite, c.Facts)
-	if problem != "" {
-		report(RuleEvidenceCited, "%s", problem)
+	// A merge or delete writes no owner-evidenced content: its proof is the
+	// pass's own read of every skill it touches, cited as read citations and
+	// judged against the read log below — never against the owner's window.
+	// Create and patch keep the evidence pipe unchanged.
+	triage := opOK && (op == enum.SkillProposalMerge || op == enum.SkillProposalDelete)
+	proven := enum.SkillEvidenceRead
+	if !triage {
+		var problem string
+		proven, problem = AdmissionProveEvidence(d.Cite, c.Facts)
+		if problem != "" {
+			report(RuleEvidenceCited, "%s", problem)
+		}
 	}
 	if line, ok := quoteLine(d.Cite.Quote, c.Facts.OwnerLines); ok && repoScope.MatchString(line.Text) {
 		report(RuleEvidenceScope, "the owner scoped that instruction to this repository; write it in the repository's own docs, never as a reusable skill")
@@ -186,12 +219,16 @@ func Validate(c Check) Result {
 		}
 	}
 	isPatch := opOK && op == enum.SkillProposalPatch
-	if isPatch && target == nil {
-		report(RuleOpTarget, "a patch must name the learned skill it rewrites, and its target is not one")
+	rewrites := opOK && (op == enum.SkillProposalPatch || op == enum.SkillProposalMerge || op == enum.SkillProposalDelete)
+	if rewrites && target == nil {
+		report(RuleOpTarget, "a %s must name the learned skill it rewrites or removes, and its target is not one", op)
 	}
 	// A target that is not agent level is never shown; op-shape reports it.
 	if isPatch && target != nil && target.Level == enum.SkillLevelAgent && !slices.Contains(c.Read, target.Name) {
 		report(RulePatchUnread, "a patch rewrites the whole body, and the current text of %q was not shown; it can be patched only from its text", target.Name)
+	}
+	if triage {
+		validateTriage(c, d, op, target, report)
 	}
 	if opOK && op == enum.SkillProposalCreate {
 		taken := false
@@ -207,14 +244,43 @@ func Validate(c Check) Result {
 			report(RuleOrphanRow, "the name %q is still owned by the loop, but its file no longer reads as a skill; accept refuses a create over a row that is still there", d.Name)
 		}
 	}
+	// The catalog accounting exempts exactly the skills the change removes:
+	// a patch's or a merge's survivor, every merge source, a delete's target.
+	// Their old bytes leave with the change, so they count neither toward the
+	// overlap judgment nor the budget — and nothing else is exempt. A delete
+	// adds no bytes at all; every other op adds its own name and description.
+	exempt := map[int]bool{}
+	for i := range c.Live {
+		s := c.Live[i]
+		if s.Root != enum.SkillRootNusashell {
+			continue
+		}
+		switch {
+		case isPatch && target != nil && &c.Live[i] == target:
+			exempt[i] = true
+		case opOK && op == enum.SkillProposalMerge:
+			if target != nil && &c.Live[i] == target {
+				exempt[i] = true
+				continue
+			}
+			for _, src := range d.Sources {
+				if s.Name == src.Name {
+					exempt[i] = true
+				}
+			}
+		case opOK && op == enum.SkillProposalDelete && target != nil && s.Name == target.Name:
+			exempt[i] = true
+		}
+	}
+	total := 0
+	if !triage || op == enum.SkillProposalMerge {
+		total = aggregate.SkillCatalogBytes(d.Name, d.Description)
+	}
 	mine := contentWords(d.Description)
 	closest, best := "", 0.0
 	var closestRoot enum.SkillRoot
-	total := aggregate.SkillCatalogBytes(d.Name, d.Description)
 	for i := range c.Live {
-		// A patch target overlaps itself by construction, so it does not count;
-		// identity, not the name — a same-named skill in another root still counts.
-		if isPatch && target != nil && &c.Live[i] == target {
+		if exempt[i] {
 			continue
 		}
 		s := c.Live[i]
@@ -223,11 +289,15 @@ func Validate(c Check) Result {
 			closest, best, closestRoot = s.Name, sim, s.Root
 		}
 	}
-	switch {
-	case best >= overlapReject:
-		report(RuleOverlap, "the description is the same class as the live skill %s/%s, and the learning loop does not overwrite it: give the proposal its own class, or patch that skill when it is a learned skill at agent level", closestRoot, closest)
-	case closest != "":
-		r.Notes = append(r.Notes, fmt.Sprintf("the description partly overlaps the live skill %q (%.0f%%); the reviewer decides whether it covers the same class", closest, best*100))
+	// A delete proposes no new description, so the overlap judgment does not
+	// apply to it; a merge's does, against what survives the merge.
+	if op != enum.SkillProposalDelete {
+		switch {
+		case best >= overlapReject:
+			report(RuleOverlap, "the description is the same class as the live skill %s/%s, and the learning loop does not overwrite it: give the proposal its own class, or patch that skill when it is a learned skill at agent level", closestRoot, closest)
+		case closest != "":
+			r.Notes = append(r.Notes, fmt.Sprintf("the description partly overlaps the live skill %q (%.0f%%); the reviewer decides whether it covers the same class", closest, best*100))
+		}
 	}
 	switch {
 	case c.Budget <= 0:
@@ -248,26 +318,38 @@ func Validate(c Check) Result {
 	if target != nil {
 		shape.TargetDigest, shape.TargetLevel = target.Digest, target.Level
 	}
-	switch proven {
-	case enum.SkillEvidenceQuote:
-		shape.Evidence = d.Cite.Quote
-	case enum.SkillEvidenceCall:
-		shape.Evidence = strings.TrimPrefix(d.Cite.Call, "#")
-	case enum.SkillEvidenceRepeat:
-		shape.Evidence = strings.Join(d.Cite.Turns, ", ")
-	case enum.SkillEvidenceRewrite:
-		shape.Evidence = "the owner's rewrite of this turn"
+	if triage {
+		shape.Evidence = d.Cite.Skill
+		for _, s := range d.Sources {
+			shape.Sources = append(shape.Sources, aggregate.SkillProposalSource{Name: s.Name, Digest: s.Digest, Path: s.Path})
+		}
+	} else {
+		switch proven {
+		case enum.SkillEvidenceQuote:
+			shape.Evidence = d.Cite.Quote
+		case enum.SkillEvidenceCall:
+			shape.Evidence = strings.TrimPrefix(d.Cite.Call, "#")
+		case enum.SkillEvidenceRepeat:
+			shape.Evidence = strings.Join(d.Cite.Turns, ", ")
+		case enum.SkillEvidenceRewrite:
+			shape.Evidence = "the owner's rewrite of this turn"
+		}
 	}
 	for _, v := range aggregate.CheckSkillDraft(shape) {
-		// A patch whose target never resolved reports only the missing target:
+		// A rewrite whose target never resolved reports only the missing target:
 		// the shape violation it would add has the same cause.
-		if isPatch && target == nil && v.Rule == aggregate.SkillRuleOpShape {
+		if rewrites && target == nil && v.Rule == aggregate.SkillRuleOpShape {
 			continue
 		}
 		report(Rule(v.Rule), "%s", v.Message)
 	}
-	for _, v := range aggregate.CheckSkillBodyContract(d.Body, c.Files, contractGenre) {
-		report(Rule(v.Rule), "%s", v.Message)
+	// A delete carries its target's description for the audit list but writes
+	// no body, so the body contract does not judge it — a skill deleted for a
+	// genre-contract failure must not be refused for having one.
+	if op != enum.SkillProposalDelete {
+		for _, v := range aggregate.CheckSkillBodyContract(d.Body, c.Files, contractGenre) {
+			report(Rule(v.Rule), "%s", v.Message)
+		}
 	}
 	for _, v := range aggregate.CheckSkillFileEvidence(c.Files, c.PreviousFiles) {
 		report(Rule(v.Rule), "%s", v.Message)
@@ -425,8 +507,98 @@ func citedAt(cite Citation, kind enum.SkillEvidenceKind, f Facts) time.Time {
 				return tc.CallAt()
 			}
 		}
+	case enum.SkillEvidenceRead:
+		// A read citation is proven against this pass's own read log, which
+		// carries no timestamp the facts could name.
 	}
 	return time.Time{}
+}
+
+// validateTriage judges a merge or delete draft: the read citation must name
+// the survivor or target at the digest the pass read, every source must be a
+// learned agent-level skill read the same way, and the reason must name the
+// quality ground the change rests on. report collects violations; nothing
+// here trusts the draft's own word for what was read.
+func validateTriage(c Check, d Draft, op enum.SkillProposalOp, target *LiveSkill, report func(Rule, string, ...any)) {
+	if d.Cite.Kind != string(enum.SkillEvidenceRead) {
+		report(RuleEvidenceCited, "a merge or delete rests on read citations, and the evidence kind is %q, not read", d.Cite.Kind)
+	} else if target == nil || d.Cite.Skill != target.Name {
+		report(RuleEvidenceCited, "the read citation names %q; it must name the skill the change rewrites or removes", d.Cite.Skill)
+	} else if problem := readProof(c, target.Name, d.Cite.Digest); problem != "" {
+		report(RuleEvidenceCited, "%s", problem)
+	}
+	seen := map[string]bool{}
+	for _, s := range d.Sources {
+		switch {
+		case s.Name == "" || s.Digest == "":
+			report(RuleOpTarget, "a merge or delete source names the skill and the digest it was read at")
+		case op == enum.SkillProposalMerge && s.Name == d.Name:
+			report(RuleOpTarget, "the merge's survivor is its target, never one of the sources it removes")
+		case seen[s.Name]:
+			report(RuleOpTarget, "source %q is named twice", s.Name)
+		}
+		seen[s.Name] = true
+		var live *LiveSkill
+		for i := range c.Live {
+			if c.Live[i].Root == enum.SkillRootNusashell && c.Live[i].Name == s.Name {
+				live = &c.Live[i]
+			}
+		}
+		switch {
+		case live == nil:
+			report(RuleOpTarget, "source %q is not a learned skill this pass may remove", s.Name)
+		case live.Level != enum.SkillLevelAgent:
+			report(RuleOpTarget, "source %q is not at agent level; the review pass removes only what the loop itself wrote", s.Name)
+		default:
+			if problem := readProof(c, s.Name, s.Digest); problem != "" {
+				report(RuleEvidenceCited, "%s: %s", s.Name, problem)
+			}
+		}
+	}
+	if !namesQualityGround(d.Reason) {
+		report(RuleReason, "the reason must name the quality ground: same class as a live skill, a stale or falsified procedure, an unverifiable body, a genre-contract failure, or sprawl")
+	}
+}
+
+// readProof answers why a read citation does not prove what it claims, or ""
+// when it does: the skill must be live in the learned root, still at the
+// digest the citation names, and fully read this pass at that same digest —
+// the read log's record, not the draft's word.
+func readProof(c Check, name, digest string) string {
+	var live *LiveSkill
+	for i := range c.Live {
+		if c.Live[i].Root == enum.SkillRootNusashell && c.Live[i].Name == name {
+			live = &c.Live[i]
+		}
+	}
+	if live == nil {
+		return fmt.Sprintf("%q is not a learned skill", name)
+	}
+	if live.Digest != digest {
+		return fmt.Sprintf("%q changed since it was read; read it again and cite the digest it holds now", name)
+	}
+	if c.Reads[name] != digest {
+		return fmt.Sprintf("%q was not read in full this pass at that digest; read_skill it and every manifest file it carries, then cite again", name)
+	}
+	return ""
+}
+
+// skillReasonGrounds are the quality grounds a merge or delete reason may
+// name, as substrings of the owner's audit text.
+var skillReasonGrounds = []string{
+	"same class", "same-class", "duplicate",
+	"stale", "falsified", "unverifiable",
+	"genre-contract", "genre contract", "sprawl",
+}
+
+func namesQualityGround(reason string) bool {
+	r := strings.ToLower(reason)
+	for _, g := range skillReasonGrounds {
+		if strings.Contains(r, g) {
+			return true
+		}
+	}
+	return false
 }
 
 // contentWords are the words that tell two descriptions apart.

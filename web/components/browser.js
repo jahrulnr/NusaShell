@@ -12,6 +12,11 @@ import { tabLabel, tabsForStrip } from '../lib/browsertabs.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, IconButton, Marker, Select } from './ui.js';
 import { openPreview } from './preview.js';
+import { BROWSER_IDENTITY } from '../lib/disclosures.js';
+
+// The profile identity notice dismisses for the rest of the browser session
+// only — sessionStorage, never the server or localStorage (#140).
+const BROWSER_IDENTITY_SEEN = 'nusashell.browserIdentitySeen';
 
 // useBrowser follows the thread's browser session: often while a turn
 // runs or its tab shows, rarely otherwise. pane/setPane is the thread's
@@ -341,6 +346,15 @@ export function BrowserPanel({ room: r, browser: b }) {
   const [logins, setLogins] = useState([]);
   // A pick resets its list to its prompt, which a new key remounts.
   const [fillKey, setFillKey] = useState(0);
+  // The identity notice is dismissed per browser session; a storage that is
+  // missing or throws leaves it visible and the dismissal still applies.
+  const [identitySeen, setIdentitySeen] = useState(() => {
+    try { return sessionStorage.getItem(BROWSER_IDENTITY_SEEN) === '1'; } catch { return false; }
+  });
+  const dismissIdentity = () => {
+    setIdentitySeen(true);
+    try { sessionStorage.setItem(BROWSER_IDENTITY_SEEN, '1'); } catch { /* session-only dismissal still holds */ }
+  };
   useEffect(() => {
     if (!b.open || !b.panel || !page.url) return;
     api.pageLogins(b.id).then((res) => setLogins(res.data || []), () => setLogins([]));
@@ -491,6 +505,10 @@ export function BrowserPanel({ room: r, browser: b }) {
         <${Icon} name="terminal" size=${12} /><span class="hidden sm:inline">Console</span></button>
       <button type="button" onClick=${end} class="h-6 px-2 rounded-md text-[12px] text-muted hover:text-bad hover:bg-hover shrink-0">End session</button>
     </div>
+    ${st?.profile && !identitySeen && html`<div class="flex items-center gap-2 px-3 py-1.5 border-b border-line bg-raised/40 text-[12px] shrink-0">
+      <span class="flex-1 min-w-0 text-muted">${BROWSER_IDENTITY}</span>
+      <button type="button" class="h-6 px-2 rounded-md text-muted hover:bg-hover shrink-0" onClick=${dismissIdentity}>Dismiss</button>
+    </div>`}
     <div role="tablist" aria-label="Browser tabs" onKeyDown=${tabKeys}
       class="browser-tabs flex items-end gap-1 px-2 pt-1.5 border-b border-line shrink-0 overflow-x-auto min-w-0">
       ${tabs.map((t) => {
@@ -524,6 +542,7 @@ export function BrowserPanel({ room: r, browser: b }) {
         ${driving && logins.length > 0 && html`<${Select} dense key=${'login' + fillKey} label="Fill a saved login" class="min-w-0! w-24" value=""
           onChange=${(id) => { if (id) { live.send({ type: 'autofill', id }); setFillKey((k) => k + 1); } }}
           options=${[{ value: '', text: 'Fill login…' }, ...logins.map((l) => ({ value: l.id, text: l.username || '(no username)' }))]} />`}
+        ${driving && logins.length > 0 && html`<span class="text-[11px] text-faint shrink-0">The saved credential is typed into the page this thread is driving</span>`}
         <div title=${mode === 'responsive' ? 'The page is sized to the live view pane' : ''}>
           <${Select} dense label="Device" class="min-w-0! w-32" deferSelection disabled=${!driving || live.conn !== 'open' || !mode} value=${mode} onChange=${chooseDevice}
             options=${[...(mode === 'custom' ? [{ value: 'custom', text: 'Custom' }] : []), ...(mode === '' ? [{ value: '', text: 'Loading device…' }] : []), ...DEVICES.map((d) => ({ value: d.value, text: d.text }))]} />
@@ -549,7 +568,7 @@ export function BrowserPanel({ room: r, browser: b }) {
     ${!!r.id && html`<${RecordingBar} room=${r} rec=${st?.recording} send=${live.send} disabled=${mark.on} />`}
     ${st?.loginOffer && html`<div class="flex items-center gap-2 px-3 py-2 border-b border-line bg-accent/10 text-[12px] shrink-0" role="alert">
       <${Icon} name="key" size=${14} class="text-accent shrink-0" />
-      <span class="flex-1 min-w-0">Save the login${st.loginOffer.username ? html` for <b>${st.loginOffer.username}</b>` : ''} at <span class="font-mono">${st.loginOffer.origin}</span> in the ${st.profile} profile?</span>
+      <span class="flex-1 min-w-0">Save the login${st.loginOffer.username ? html` for <b>${st.loginOffer.username}</b>` : ''} at <span class="font-mono">${st.loginOffer.origin}</span> in the ${st.profile} profile? The credential is typed into the page this thread is driving.</span>
       <button type="button" class="h-6 px-2 rounded-md text-muted hover:bg-hover" onClick=${() => live.send({ type: 'login', id: st.loginOffer.id, save: false })}>Not now</button>
       <button type="button" class="h-6 px-2 rounded-md bg-accent text-accent-fg" onClick=${() => live.send({ type: 'login', id: st.loginOffer.id, save: true })}>Save</button>
     </div>`}

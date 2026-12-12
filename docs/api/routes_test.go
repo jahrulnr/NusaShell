@@ -161,7 +161,9 @@ func documentedOperations(t *testing.T) map[string]bool {
 func routeKey(method, path string) string {
 	parts := strings.Split(path, "/")
 	for i, part := range parts {
-		if strings.HasPrefix(part, ":") || (strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}")) {
+		// gin's :param, *wildcard, and OpenAPI's {param} are all one
+		// variable segment to the contract.
+		if strings.HasPrefix(part, ":") || strings.HasPrefix(part, "*") || (strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}")) {
 			parts[i] = "{}"
 		}
 	}

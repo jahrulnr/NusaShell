@@ -120,6 +120,19 @@ export function BoardPane({ projectId, open, room }) {
     if (!quiet) setDetail((d) => ({ status: 'loading', ref, data: d.ref === ref ? d.data : null, error: null }));
     try {
       const res = await api.ticket(projectId, ref, { seen: true });
+      // The detail pages comments and activity by seq cursor; follow each
+      // list's hasMore/nextCursor so the pane holds the whole timeline, the
+      // same rows the server would have sent unpaged.
+      for (const [list, param] of [['comments', 'commentsAfter'], ['activity', 'activityBefore']]) {
+        let page = res[list + 'Page'];
+        while (page?.hasMore && page.nextCursor) {
+          if (n !== dgen.current) return;
+          const next = await api.ticket(projectId, ref, { [param]: page.nextCursor });
+          res[list] = [...(res[list] || []), ...(next[list] || [])];
+          page = next[list + 'Page'];
+          res[list + 'Page'] = page;
+        }
+      }
       if (n === dgen.current) setDetail({ status: 'ready', ref, data: res, error: null });
     } catch (e) {
       if (n !== dgen.current) return;
@@ -204,7 +217,7 @@ export function BoardPane({ projectId, open, room }) {
       reload=${loadList} onOpen=${openTicket} onNew=${() => setView({ name: 'new' })}
       threads=${threads} projectId=${projectId} onDeleted=${forgetTicket} />`}
     ${view.name === 'ticket' && html`<${TicketPane} key=${view.ref}
-      detail=${detail} projectId=${projectId} threads=${threads}
+      detail=${detail} projectId=${projectId} threads=${threads} onOpenTicket=${openTicket}
       reload=${() => loadDetail(view.ref)} reloadQuiet=${() => loadDetail(view.ref, { quiet: true })}
       mutateTicket=${mutateTicket} changeWatch=${changeWatch} reloadList=${() => loadList({ quiet: true })}
       onBack=${back} onDeleted=${(ref) => { forgetTicket(ref); loadList({ quiet: true }); }} />`}
@@ -491,7 +504,7 @@ function TicketRow({ t, selected, anySelected, onOpen, onToggle }) {
       <span class="flex items-center gap-1.5 min-w-0 text-[11px] text-muted mt-0.5">
         <${StatusPill} status=${t.status} />
         <span class="shrink-0">${actorName(t.assignee)}</span>
-        ${t.blocked && html`<span class="shrink-0 inline-flex items-center gap-0.5 text-warn" title=${t.blockedReason || 'Blocked'}><${Icon} name="alert" size=${10} />blocked</span>`}
+        ${t.blocked && html`<span class="shrink-0 inline-flex items-center gap-0.5 text-warn" title=${blockedTip(t)}><${Icon} name="alert" size=${10} />blocked</span>`}
         ${labels.slice(0, 2).map((l) => html`<span key=${l} class="shrink-0 px-1 rounded border border-line text-muted">${l}</span>`)}
         ${labels.length > 2 && html`<span class="shrink-0 text-faint">+${labels.length - 2}</span>`}
         <span class="flex-1"></span>
@@ -499,6 +512,15 @@ function TicketRow({ t, selected, anySelected, onOpen, onToggle }) {
       </span>
     </button>
   </div>`;
+}
+
+// blockedTip is the list badge's hover text: the active blockers by ref,
+// then the manual reason when there is one.
+function blockedTip(t) {
+  const by = (t.blockedBy || []).map((b) => b.ref || ('#' + b.number));
+  let tip = by.length ? 'Blocked by ' + by.join(', ') : 'Blocked';
+  if (t.blockedReason) tip += ' — ' + t.blockedReason;
+  return tip;
 }
 
 // FilterPopover holds the narrowing controls. Status is a multi checkbox
@@ -583,9 +605,13 @@ function patchTicket(projectId, ref, t, mutateTicket, reloadQuiet, reloadList, p
 // an empty value cannot carry.
 function optimisticFields(patch) {
   const out = {};
-  for (const k of ['title', 'body', 'kind', 'status', 'priority', 'labels', 'blocked', 'blockedReason']) {
+  // blocked patches the manual flag only; the effective state is the
+  // server's to compute from the links, so the overlay moves blockedManual
+  // and leaves blocked for the confirming read.
+  for (const k of ['title', 'body', 'kind', 'status', 'priority', 'labels', 'blockedReason']) {
     if (patch[k] !== undefined) out[k] = patch[k];
   }
+  if (patch.blocked !== undefined) out.blockedManual = patch.blocked;
   for (const name of patch.clear || []) {
     if (name === 'body') out.body = '';
     if (name === 'labels') out.labels = [];
@@ -593,7 +619,7 @@ function optimisticFields(patch) {
   return out;
 }
 
-function TicketPane({ detail, projectId, threads, reload, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted }) {
+function TicketPane({ detail, projectId, threads, onOpenTicket, reload, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted }) {
   const scrollRef = useRef();
   if (detail.status === 'loading' && !detail.data) {
     return html`<div class="flex-1 flex items-center justify-center gap-2 text-muted text-[13px]"><${Spinner} size=${14} /> Loading the ticket…</div>`;
@@ -606,11 +632,12 @@ function TicketPane({ detail, projectId, threads, reload, reloadQuiet, mutateTic
   }
   if (!detail.data) return null;
   return html`<${TicketBody} key=${detail.data.ticket.id} detail=${detail.data} projectId=${projectId} threads=${threads}
+    onOpenTicket=${onOpenTicket}
     reloadQuiet=${reloadQuiet} mutateTicket=${mutateTicket} changeWatch=${changeWatch} reloadList=${reloadList}
     onBack=${onBack} onDeleted=${onDeleted} scrollRef=${scrollRef} />`;
 }
 
-function TicketBody({ detail, projectId, threads, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted }) {
+function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted }) {
   const t = detail.ticket;
   const archived = t.archived;
   const [menuOpen, setMenuOpen] = useState(false);
@@ -691,6 +718,7 @@ function TicketBody({ detail, projectId, threads, reloadQuiet, mutateTicket, cha
         <${FieldsGrid} t=${t} readonly=${readonly} patch=${patch} threads=${threads} newAgent=${newAgent} />
         <${MetaLine} t=${t} watchers=${detail.watchers} threads=${threads} projectId=${projectId} readonly=${readonly} changeWatch=${changeWatch} />
         <${Description} t=${t} projectId=${projectId} readonly=${readonly} patch=${patch} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />
+        <${LinksSection} t=${t} readonly=${readonly} patch=${patch} onOpenTicket=${onOpenTicket} />
         <${Timeline} detail=${detail} projectId=${projectId} t=${t} threads=${threads} />
       </div>
     </div>
@@ -747,11 +775,11 @@ function FieldsGrid({ t, readonly, patch, threads, newAgent }) {
       </div>`)}
       <div class="flex flex-col gap-1 min-w-0">
         <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Blocked</span>
-        <span class="flex items-center h-8"><${Toggle} label="Blocked" disabled=${readonly} checked=${t.blocked}
+        <span class="flex items-center h-8"><${Toggle} label="Blocked (manual)" disabled=${readonly} checked=${!!t.blockedManual}
           onChange=${(v) => patch(v ? (t.blockedReason ? { blocked: true, blockedReason: t.blockedReason } : { blocked: true }) : { blocked: false })} /></span>
       </div>
     </div>
-    ${t.blocked && html`<${BlockedReason} t=${t} readonly=${readonly} patch=${patch} />`}
+    ${t.blockedManual && html`<${BlockedReason} t=${t} readonly=${readonly} patch=${patch} />`}
     <${LabelsEditor} labels=${t.labels || []} readonly=${readonly} onSave=${(next) => patch(next.length ? { labels: next } : { clear: ['labels'] })} />
   </div>`;
 }
@@ -772,6 +800,50 @@ function BlockedReason({ t, readonly, patch }) {
       onInput=${(e) => setDraft(e.target.value)} onBlur=${save}
       onKeyDown=${(e) => { if (e.key === 'Enter') save(); e.stopPropagation(); }} />
     ${clearing && html`<span class="text-[11px] text-faint">An empty reason cannot be saved — turn Blocked off to clear it.</span>`}
+  </div>`;
+}
+
+// LinksSection edits the blocked-by set and shows the reverse Blocks row.
+// Chips carry the server's resolved number, status, and title; add and
+// remove send the whole replacement set of refs and the server's refusal
+// (cycle, finished blocker, unknown ref) comes back through patchTicket's
+// toast verbatim. Rendering is only what the detail sent — effective
+// blocked is never inferred here.
+function LinksSection({ t, readonly, patch, onOpenTicket }) {
+  const [draft, setDraft] = useState('');
+  const blockers = t.blockedBy || [];
+  const blocks = t.blocks || [];
+  if (readonly && blockers.length === 0 && blocks.length === 0) return null;
+  const refOf = (b) => b.ref || ('#' + b.number);
+  const refs = () => blockers.map(refOf);
+  const save = (next) => patch({ blockedBy: next });
+  const add = () => {
+    const ref = draft.trim();
+    if (!ref) return;
+    save([...refs(), ref]).then((saved) => { if (saved) setDraft(''); });
+  };
+  const chip = (b, removable) => html`<span key=${b.id} class="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-full border border-line bg-raised text-[11.5px] max-w-full">
+    <button type="button" class="shrink-0 text-accent hover:underline" aria-label=${'Open ticket ' + refOf(b)} onClick=${() => onOpenTicket?.(refOf(b))}>${refOf(b)}</button>
+    <span class="shrink-0 text-faint">${STATUS[b.status]?.label || b.status}</span>
+    ${b.title && html`<span class="min-w-0 truncate text-muted" title=${b.title}>${b.title}</span>`}
+    ${removable && html`<button type="button" class="shrink-0 hover:text-fg p-0.5" aria-label=${'Remove blocker ' + refOf(b)}
+      onClick=${() => save(refs().filter((r) => r !== refOf(b)))}><${Icon} name="x" size=${11} /></button>`}
+  </span>`;
+  return html`<div class="flex flex-col gap-1.5">
+    <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Blocked by</span>
+    <div class="flex flex-wrap items-center gap-1">
+      ${blockers.length === 0 && html`<span class="text-[11.5px] text-faint">None</span>`}
+      ${blockers.map((b) => chip(b, !readonly))}
+      ${!readonly && html`<input class="h-6 min-w-20 flex-1 bg-transparent outline-none text-[12px] px-1" value=${draft}
+        placeholder="Add #12…" aria-label="Add a blocker"
+        onInput=${(e) => setDraft(e.target.value)}
+        onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } e.stopPropagation(); }}
+        onBlur=${add} />`}
+    </div>
+    ${blocks.length > 0 && html`<div class="flex flex-col gap-1">
+      <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Blocks</span>
+      <div class="flex flex-wrap items-center gap-1">${blocks.map((b) => chip(b, false))}</div>
+    </div>`}
   </div>`;
 }
 
@@ -1032,7 +1104,13 @@ const ACTIVITY_TEXT = {
   title: () => 'renamed the ticket',
   labels: (a) => ((a.to || '').trim() ? `changed labels to ${a.to}` : 'cleared the labels'),
   assignee: (a) => `reassigned: ${a.from || 'Unassigned'} → ${a.to || 'Unassigned'}`,
-  blocked: (a) => (a.field === 'blockedReason' && a.to ? `edited the blocked reason` : (a.to === 'true' || a.to === true ? 'marked it blocked' : 'cleared the block')),
+  blocked: (a) => {
+    if (a.field === 'blockedBy') return `added blocker ${a.to}`;
+    if (a.field === 'unblockedBy') return `removed blocker ${a.from}`;
+    if (a.field === 'autoUnblocked') return `unblocked it — ${a.from} is done`;
+    if (a.field === 'autoBlocked') return `blocked it again — ${a.to} reopened`;
+    return a.field === 'blockedReason' && a.to ? `edited the blocked reason` : (a.to === 'true' || a.to === true ? 'marked it blocked' : 'cleared the block');
+  },
   archived: (a) => (a.to === 'true' || a.to === true ? 'archived the ticket' : 'restored the ticket'),
   edited: (a) => (a.field === 'body' ? 'edited the description' : 'edited the ticket'),
   attached: (a) => `attached ${a.to}`,

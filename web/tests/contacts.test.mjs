@@ -12,8 +12,9 @@ import assert from 'node:assert/strict';
 
 installDOM();
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
-const { Contacts, effectSentence, statusOf, fallbackName, entryName, healthChips, primaryID, personBody, groupBody, resetDrafts } = await import('../components/contacts.js');
+const { Contacts, effectSentence, statusOf, fallbackName, entryName, healthChips, primaryID, personBody, groupBody, resetDrafts, hostExec } = await import('../components/contacts.js');
 const { loadAgents, loadProviders } = await import('../lib/chat.js');
+const { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_OFF, GUARD_OFF_GRANTS } = await import('../lib/disclosures.js');
 
 const fire = (el, type, props = {}) => { const e = new Ev(type, { bubbles: true }); Object.assign(e, props); el.dispatchEvent(e); return e; };
 const byText = (root, tag, text) => [...root.querySelectorAll(tag)].find((el) => el.textContent.trim() === text);
@@ -682,5 +683,317 @@ test('the group guard editor warns when the guard is on with no model assigned, 
     await openGroup(host);
     assert.ok(!contains(host, warning), 'no editor warning when a guard model is assigned');
     assert.ok(!contains(host, 'No guard model is assigned'), 'no missing-model warning at all');
+  } finally { unmount(host); }
+});
+
+// ── the ACP notice on the serving-model pickers (#125) ─────────────────
+// The same sentence the chat role card carries warns wherever an agent can
+// be bound to a contact or a group — a saved binding on open, a fresh pick
+// before save, and the default when it resolves to an agent.
+
+const acpNotice = (root) => [...root.querySelectorAll('p')].find((p) => p.textContent.includes('ACP permissions:'));
+const acpText = (root) => {
+  const n = acpNotice(root);
+  return n && n.textContent.trim().replace(/^ACP permissions:\s*/, '');
+};
+
+test('a saved agent binding warns on the person and group pickers, word for word the shared sentence', async () => {
+  const dir = { people: [person()], groups: [group()], coverage: coverage() };
+  const routes = pageRoutes(dir,
+    [record({ model: { agent: 'devin' } })],
+    [groupRecord({ model: { agent: 'devin' } })]);
+  routes['GET /api/agents'] = { data: [{ id: 'devin', name: 'Devin' }] };
+  const host = await mount(routes);
+  try {
+    await Promise.all([loadProviders(), loadAgents()]);
+    await openPerson(host);
+    let notice = acpNotice(host);
+    assert.ok(notice, 'the person picker warns on a saved agent binding');
+    assert.equal(acpText(host), ACP_CONTACT_NOTICE, 'the person picker renders the shared sentence word for word');
+    assert.equal(notice.querySelector('strong')?.textContent.trim(), 'ACP permissions:', 'the warning keeps its label');
+
+    fire(byText(host, 'button', 'People'), 'click');
+    await sleep(10);
+    fire(byText(host, 'button', 'Groups (1)'), 'click');
+    await sleep(30);
+    await openPerson(host, 'Kopi Pagi');
+    notice = acpNotice(host);
+    assert.ok(notice, 'the group picker warns on a saved agent binding');
+    assert.equal(acpText(host), ACP_CONTACT_NOTICE, 'the group picker renders the shared sentence word for word');
+  } finally { unmount(host); }
+});
+
+test('the picker warns on a fresh agent pick before save, and a provider-bound default does not', async () => {
+  const dir = { people: [person()], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir, [record()]);
+  routes['GET /api/settings'] = { models: { guard: { provider: 'or', model: 'guard' }, chat: { provider: 'or', model: 'chat-model' } } };
+  routes['GET /api/agents'] = { data: [{ id: 'devin', name: 'Devin' }] };
+  routes['GET /api/providers'] = { data: [{ id: 'or', name: 'OpenRouter', broken: false, models: [{ id: 'chat-model', name: 'Chat Model' }] }] };
+  const host = await mount(routes);
+  try {
+    await Promise.all([loadProviders(), loadAgents()]);
+    await openPerson(host);
+    assert.ok(!acpNotice(host), 'a provider-bound Chat channels default inherits no agent warning');
+    const picker = host.querySelector('select[aria-label="Model"]');
+    assert.ok(picker?._slim, 'the model picker mounted');
+    picker._slim.events.afterChange([{ value: 'agent:devin' }]);
+    await sleep(10);
+    assert.equal(acpText(host), ACP_CONTACT_NOTICE, 'the fresh pick warns before anything is saved');
+    picker._slim.events.afterChange([{ value: '' }]);
+    await sleep(10);
+    assert.ok(!acpNotice(host), 'back on the provider default the warning goes');
+  } finally { unmount(host); }
+});
+
+test('the untouched picker warns when the Chat channels model is or resolves to an agent — and guesses nothing when settings are unavailable', async () => {
+  const dir = { people: [person()], groups: [], coverage: coverage() };
+  const agents = { data: [{ id: 'devin', name: 'Devin' }] };
+  const guard = { provider: 'or', model: 'guard' };
+
+  // Explicit: the Chat channels setting names the agent.
+  let routes = pageRoutes(dir, [record()]);
+  routes['GET /api/settings'] = { models: { guard, chat: { agent: 'devin' } } };
+  routes['GET /api/agents'] = agents;
+  let host = await mount(routes);
+  try {
+    await Promise.all([loadProviders(), loadAgents()]);
+    await openPerson(host);
+    assert.equal(acpText(host), ACP_CONTACT_NOTICE, 'an agent-bound Chat channels default warns on the untouched picker');
+  } finally { unmount(host); }
+
+  // Automatic: chat is unassigned and an agent exists, so the default is the
+  // first agent (ConfiguredCatalog.Default's order).
+  routes = pageRoutes(dir, [record()]);
+  routes['GET /api/settings'] = { models: { guard, chat: {} } };
+  routes['GET /api/agents'] = agents;
+  host = await mount(routes);
+  try {
+    await openPerson(host);
+    assert.equal(acpText(host), ACP_CONTACT_NOTICE, 'the automatic default warns when it resolves to an agent');
+  } finally { unmount(host); }
+
+  // Automatic with no agent: the default is a provider model — no warning.
+  routes = pageRoutes(dir, [record()]);
+  routes['GET /api/settings'] = { models: { guard, chat: {} } };
+  routes['GET /api/agents'] = { data: [] };
+  host = await mount(routes);
+  try {
+    await Promise.all([loadProviders(), loadAgents()]);
+    await openPerson(host);
+    assert.ok(!acpNotice(host), 'no agent configured, no guessed warning');
+  } finally { unmount(host); }
+
+  // The settings read failed: null must not be read as the automatic default.
+  routes = pageRoutes(dir, [record()]);
+  routes['GET /api/settings'] = [500, { code: 'internal', detail: 'settings down' }];
+  routes['GET /api/agents'] = agents;
+  host = await mount(routes);
+  try {
+    await Promise.all([loadProviders(), loadAgents()]);
+    await openPerson(host);
+    assert.ok(!acpNotice(host), 'unavailable settings show no guessed warning');
+  } finally { unmount(host); }
+});
+
+test('the ACP sentence lives only in the shared disclosures module', async () => {
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const { join, dirname } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const components = join(dirname(fileURLToPath(import.meta.url)), '../components');
+  const needle = ACP_CONTACT_NOTICE.match(/NusaShell cannot control[^.]+/)?.[0];
+  assert.ok(needle, 'the shared sentence lost the clause a component must not copy');
+  const hits = readdirSync(components).filter((f) => f.endsWith('.js'))
+    .filter((f) => readFileSync(join(components, f), 'utf8').includes(needle));
+  assert.deepEqual(hits, [], `the sentence is duplicated in ${hits.join(', ')} — it belongs to web/lib/disclosures.js`);
+});
+
+// ── the policy grants block (#137) ─────────────────────────────────────
+// Expanding a policy shows what its rules hold, present or absent, with the
+// consequence of each state — read-only; PolicyForm below it owns the write.
+
+// ownerRules is a rule set that satisfies valueobject.AllowsHostExec: every
+// tool category, wildcard MCP/folder/project reach, and owner memory.
+const ownerRules = () => ({
+  tools: ['read_workspace', 'write_workspace', 'exec', 'network_egress', 'send_files', 'browser', 'memory'],
+  mcpServers: ['*'], folders: ['*'], projects: ['*'],
+  runtimes: ['harness', 'agent', 'studio'], memoryScope: 'owner', turnsPerDay: 0,
+});
+
+const openPolicy = async (host, name) => {
+  fire(byText(host, 'button', 'Policies'), 'click');
+  await sleep(30);
+  const row = [...host.querySelectorAll('button')].find((b) => b.textContent.includes(name) && b.getAttribute('aria-expanded') !== null);
+  assert.ok(row, `the ${name} policy row exists`);
+  fire(row, 'click');
+  await sleep(30);
+  return host.querySelector('.policy-grants');
+};
+
+test('hostExec mirrors AllowsHostExec: the whole host plus owner memory, nothing less', () => {
+  assert.equal(hostExec(ownerRules()), true, 'every category, wildcards, and owner memory');
+  assert.equal(hostExec({ ...ownerRules(), memoryScope: 'none' }), false, 'owner memory is required');
+  assert.equal(hostExec({ ...ownerRules(), projects: ['proj_1'] }), false, 'a narrowed project list is not the whole host');
+  assert.equal(hostExec({ ...ownerRules(), tools: ownerRules().tools.slice(0, 6) }), false, 'every category is required');
+  // The fixture's built-in owner rules carry folders and runtimes only.
+  assert.equal(hostExec(policies().items.find((p) => p.id === 'owner').rules), false);
+  assert.equal(hostExec({}), false, 'empty rules grant nothing');
+});
+
+test('expanding Guest lists every grant absent, with its consequence and the empty fields', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir));
+  try {
+    const block = await openPolicy(host, 'Guest');
+    assert.ok(block, 'the grants block rendered');
+    for (const key of Object.keys(GRANT_ABSENT)) {
+      assert.ok(contains(block, GRANT_ABSENT[key]), `${key} shows its absent sentence`);
+    }
+    assert.equal([...block.querySelectorAll('span')].filter((s) => s.textContent.trim() === 'not granted').length, 7,
+      'all seven categories read not granted');
+    assert.ok(contains(block, 'Memory scope'), 'the field rows render');
+    assert.ok(contains(block, 'unlimited'), 'no daily cap reads unlimited');
+    assert.ok(contains(block, GRANT_MCP_RULE), 'the MCP row carries the attach rule');
+    assert.ok(contains(block, GRANT_NO_PROMISE), 'the footer states the grant is not a sandbox');
+  } finally { unmount(host); }
+});
+
+test('a custom policy granting exec, browser, and memory without owner scope shows them granted but inert', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  const pols = policies();
+  pols.items.push({ id: 'inert', builtIn: false, rules: {
+    tools: ['exec', 'browser', 'memory'], mcpServers: [], folders: [], projects: [],
+    runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 0,
+  } });
+  routes['GET /api/access-policies'] = pols;
+  const host = await mount(routes);
+  try {
+    const block = await openPolicy(host, 'inert');
+    assert.ok(block, 'the grants block rendered');
+    for (const key of ['exec', 'browser', 'memory']) {
+      assert.ok(contains(block, GRANT_INERT[key]), `${key} shows its inert sentence`);
+      assert.ok(!contains(block, GRANT_EFFECT[key]), `${key} does not claim its effect`);
+    }
+    assert.equal([...block.querySelectorAll('span')].filter((s) => s.textContent.trim() === 'granted, inert').length, 3);
+    assert.ok(contains(block, GRANT_ABSENT.read_workspace), 'the ungranted categories still read absent');
+  } finally { unmount(host); }
+});
+
+test('the owner policy shows every grant live, with the whole-host values', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  const pols = policies();
+  pols.items.find((p) => p.id === 'owner').rules = ownerRules();
+  routes['GET /api/access-policies'] = pols;
+  const host = await mount(routes);
+  try {
+    const block = await openPolicy(host, 'Owner');
+    assert.ok(block, 'the grants block rendered');
+    for (const key of Object.keys(GRANT_EFFECT)) {
+      assert.ok(contains(block, GRANT_EFFECT[key]), `${key} shows its effect sentence`);
+    }
+    assert.ok(contains(block, BROWSER_IDENTITY), 'the live browser grant carries the identity sentence');
+    assert.equal([...block.querySelectorAll('span')].filter((s) => s.textContent.trim() === 'granted').length, 7);
+    assert.ok(contains(block, 'all folders') && contains(block, 'all servers') && contains(block, 'all projects'));
+    assert.ok(contains(block, 'owner'), 'Memory scope reads owner');
+    assert.ok(!contains(block, 'granted, inert'), 'nothing is inert for the owner');
+  } finally { unmount(host); }
+});
+
+test('the grants block is display only — no form controls inside it', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir));
+  try {
+    const block = await openPolicy(host, 'Guest');
+    for (const tag of ['input', 'textarea', 'select']) {
+      assert.equal(block.querySelectorAll(tag).length, 0, `no ${tag} inside .policy-grants`);
+    }
+  } finally { unmount(host); }
+});
+
+test('the grant sentences live only in the shared disclosures module', async () => {
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const { join, dirname } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const components = join(dirname(fileURLToPath(import.meta.url)), '../components');
+  const sentences = [
+    ...Object.values(GRANT_EFFECT), ...Object.values(GRANT_ABSENT), ...Object.values(GRANT_INERT),
+    GRANT_MCP_RULE, GRANT_NO_PROMISE, BROWSER_IDENTITY, GUARD_OFF, GUARD_OFF_GRANTS,
+  ];
+  for (const sentence of sentences) {
+    const hits = readdirSync(components).filter((f) => f.endsWith('.js'))
+      .filter((f) => readFileSync(join(components, f), 'utf8').includes(sentence));
+    assert.deepEqual(hits, [], `"${sentence.slice(0, 40)}…" is duplicated in ${hits.join(', ')} — it belongs to web/lib/disclosures.js`);
+  }
+});
+
+// ── the off-guard sentence (#160) ───────────────────────────────────────
+// GuardBlock states what an all-off guard costs, under the three
+// checkpoints, wherever the block renders — built-in read-only, custom
+// PolicyForm, contact override, group. The sentences live in disclosures.js.
+
+const guardPanel = (block) => block.parentNode; // .policy-grants is the panel's first child
+const occurrences = (text, needle) => text.split(needle).length - 1;
+const checkpointSwitch = (panel, label) => [...panel.querySelectorAll('button')]
+  .find((b) => b.getAttribute('role') === 'switch' && b.getAttribute('aria-label') === label);
+
+test('the owner policy, whose rules carry no checkpoints, states the off-guard cost once', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir));
+  try {
+    const block = await openPolicy(host, 'Owner');
+    const panel = guardPanel(block);
+    assert.equal(occurrences(panel.textContent, GUARD_OFF), 1, 'GUARD_OFF renders exactly once');
+    assert.ok(panel.textContent.includes(GUARD_OFF_GRANTS), 'GUARD_OFF_GRANTS renders beside it');
+  } finally { unmount(host); }
+});
+
+test('a policy with every checkpoint on states neither off-guard sentence', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir));
+  try {
+    // trusted's rules turn all three checkpoints on.
+    await openPolicy(host, 'Trusted');
+    assert.ok(!host.textContent.includes(GUARD_OFF), 'no off-guard sentence while a checkpoint is on');
+    assert.ok(!host.textContent.includes(GUARD_OFF_GRANTS));
+  } finally { unmount(host); }
+});
+
+test('a live draft shows the off-guard sentence only while every checkpoint is off', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir));
+  try {
+    const block = await openPolicy(host, 'family'); // custom policy → editable PolicyForm
+    const panel = guardPanel(block);
+    const CHECKPOINTS = ['Check messages', 'Check sensitive tool calls', 'Check replies'];
+    // Re-query before every click: each toggle's onChange closes over its
+    // render's value, so a stale node could drop a sibling's update.
+    const flip = async (label) => { fire(checkpointSwitch(panel, label), 'click'); await sleep(10); };
+    assert.ok(CHECKPOINTS.every((l) => checkpointSwitch(panel, l)), 'the three checkpoint toggles render');
+    // family starts with no guard: the sentence is already up. Turn all on.
+    for (const label of CHECKPOINTS) await flip(label);
+    assert.ok(!panel.textContent.includes(GUARD_OFF), 'all checkpoints on: no off-guard sentence');
+    // Turn all back off — the draft, unsaved, carries the warning.
+    for (const label of CHECKPOINTS) await flip(label);
+    assert.ok(panel.textContent.includes(GUARD_OFF), 'all checkpoints off: the sentence is up before any save');
+    assert.ok(panel.textContent.includes(GUARD_OFF_GRANTS));
+    // One checkpoint back on and both sentences go.
+    await flip('Check messages');
+    assert.ok(!panel.textContent.includes(GUARD_OFF), 'one checkpoint on: the sentence is gone');
+    assert.ok(!panel.textContent.includes(GUARD_OFF_GRANTS));
+  } finally { unmount(host); }
+});
+
+test('the no-guard-model warning and the off-guard sentence never claim the same state', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  routes['GET /api/settings'] = { models: { guard: {} } }; // no guard model assigned
+  const host = await mount(routes);
+  try {
+    // trusted has every checkpoint on: the #70 warning renders, GUARD_OFF does not.
+    await openPolicy(host, 'Trusted');
+    assert.ok(host.textContent.includes('No guard model is assigned'), 'the missing-model warning still renders');
+    assert.ok(!host.textContent.includes(GUARD_OFF), 'a guarded state carries no off-guard sentence');
+    assert.ok(!host.textContent.includes(GUARD_OFF_GRANTS));
   } finally { unmount(host); }
 });

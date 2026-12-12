@@ -18,4 +18,7 @@ type TicketActivity struct {
 	From     string
 	To       string
 	At       time.Time
+	// Seq is the storage row's sequence — the paging cursor activity pages
+	// hand back. Repository hydration only; zero on activity the domain made.
+	Seq int64
 }

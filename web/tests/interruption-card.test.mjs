@@ -12,6 +12,7 @@ const { state } = await import('../lib/store.js');
 const chat = await import('../lib/chat.js');
 const { Transcript } = await import('../components/transcript.js');
 const { FIELDS } = await import('../components/settings.js');
+const { AUTO_CONTINUE_LIMIT } = await import('../lib/disclosures.js');
 
 let ws;
 const mount = (node) => {
@@ -117,6 +118,67 @@ test('an agent room gets no checkbox and no Continue now', () => {
   } finally { unmount(host); }
 });
 
+test('a restart or network cut with its try unspent states the shared limit', () => {
+  for (const cause of ['restart', 'transient']) {
+    const r = chat.room('c_' + cause);
+    Object.assign(r, interruptedRoom({
+      id: 'c_' + cause,
+      info: { ...interruptedRoom().info, interruption: { cause, at: '2026-12-08T02:00:00Z' } },
+    }));
+    const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+    try {
+      assert.ok(host.textContent.includes(AUTO_CONTINUE_LIMIT), cause + ' did not state the limit');
+      assert.match(host.textContent, /cancels a pending attempt/, cause);
+    } finally { unmount(host); }
+  }
+});
+
+test('a user or caller-gone stop says auto continue does not apply', () => {
+  for (const cause of ['user', 'caller-gone']) {
+    const r = chat.room('c_' + cause);
+    Object.assign(r, interruptedRoom({
+      id: 'c_' + cause,
+      info: { ...interruptedRoom().info, interruption: { cause, at: '2026-12-08T02:00:00Z' } },
+    }));
+    const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+    try {
+      assert.equal(host.textContent.includes(AUTO_CONTINUE_LIMIT), false, cause + ' showed the auto-continue limit');
+      assert.match(host.textContent, /does not apply to this kind of stop/, cause);
+    } finally { unmount(host); }
+  }
+});
+
+test('a spent automatic try says so instead of the limit', () => {
+  const r = chat.room('c_spent');
+  Object.assign(r, interruptedRoom({
+    id: 'c_spent',
+    info: { ...interruptedRoom().info, interruption: { cause: 'restart', at: '2026-12-08T02:00:00Z', attempted: true } },
+  }));
+  const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+  try {
+    assert.equal(host.textContent.includes(AUTO_CONTINUE_LIMIT), false, 'spent try still showed the limit');
+    assert.match(host.textContent, /automatic try was already used/);
+    assert.match(host.textContent, /Continue now resumes it/);
+  } finally { unmount(host); }
+});
+
+test('agent and studio rooms say why no automatic resume runs', () => {
+  for (const runtime of ['agent', 'studio']) {
+    const r = chat.room('c_' + runtime);
+    Object.assign(r, interruptedRoom({
+      id: 'c_' + runtime,
+      info: { runtime, lifecycle: 'interrupted', autoContinue: 'inherit', interruption: { cause: 'restart', at: '2026-12-08T02:00:00Z' } },
+    }));
+    const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+    try {
+      assert.match(host.textContent, /cannot resume this runtime's turn/, runtime);
+      assert.match(host.textContent, /repeat its side effects/, runtime);
+      assert.equal(host.querySelector('[role="checkbox"]'), null, runtime + ' drew the checkbox');
+      assert.equal(button(host, 'Continue now'), undefined, runtime + ' drew Continue now');
+    } finally { unmount(host); }
+  }
+});
+
 test('continuing says the harness is on it', () => {
   const r = chat.room('c_cont');
   Object.assign(r, interruptedRoom({
@@ -135,4 +197,6 @@ test('the settings page carries the global auto-continue toggle', () => {
   assert.ok(leaf, 'conversation.auto_continue missing from settings');
   assert.equal(leaf.type, 'bool');
   assert.match(leaf.desc, /Off by default/);
+  assert.ok(leaf.desc.includes(AUTO_CONTINUE_LIMIT), 'setting lost the shared limit sentence');
+  assert.match(leaf.desc, /Each room can override it from its interruption card/);
 });

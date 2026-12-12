@@ -69,7 +69,7 @@ func (s *server) project(fn handler) gin.HandlerFunc {
 }
 
 func (s *server) list(c *gin.Context, projectID string) {
-	filter := drepo.TicketFilter{Query: c.Query("q"), Label: c.Query("label"), Assignee: c.Query("assignee"), Archived: c.Query("archived") == "1" || c.Query("archived") == "true", Unread: c.Query("unread") == "1" || c.Query("unread") == "true", Sort: c.Query("sort")}
+	filter := drepo.TicketFilter{Query: c.Query("q"), Label: c.Query("label"), Assignee: c.Query("assignee"), Archived: c.Query("archived") == "1" || c.Query("archived") == "true", Unread: c.Query("unread") == "1" || c.Query("unread") == "true", Blocked: c.Query("blocked") == "1" || c.Query("blocked") == "true", Sort: c.Query("sort")}
 	var err error
 	if filter.Limit, err = atoiQuery(c, "limit", 0); err != nil || filter.Limit < 0 {
 		transport.WriteProblem(c, 400, "invalid_argument", "limit must be a non-negative integer")
@@ -116,6 +116,13 @@ func atoiQuery(c *gin.Context, key string, def int) (int, error) {
 		return strconv.Atoi(raw)
 	}
 	return def, nil
+}
+
+func int64Query(c *gin.Context, key string) (int64, error) {
+	if raw := c.Query(key); raw != "" {
+		return strconv.ParseInt(raw, 10, 64)
+	}
+	return 0, nil
 }
 
 func csv(c *gin.Context, key string) []string {
@@ -211,7 +218,21 @@ func (s *server) get(c *gin.Context, projectID string) {
 }
 
 func (s *server) writeDetail(c *gin.Context, projectID string, seen bool) {
-	out, err := s.board.Get(c.Request.Context(), projectID, c.Param("ref"), seen)
+	var q appboard.DetailQuery
+	var err error
+	if q.CommentsAfter, err = int64Query(c, "commentsAfter"); err != nil {
+		transport.WriteProblem(c, 400, "invalid_argument", "commentsAfter must be an integer")
+		return
+	}
+	if q.ActivityBefore, err = int64Query(c, "activityBefore"); err != nil {
+		transport.WriteProblem(c, 400, "invalid_argument", "activityBefore must be an integer")
+		return
+	}
+	if q.Limit, err = atoiQuery(c, "limit", 0); err != nil {
+		transport.WriteProblem(c, 400, "invalid_argument", "limit must be an integer")
+		return
+	}
+	out, err := s.board.Get(c.Request.Context(), projectID, c.Param("ref"), seen, q)
 	if err != nil {
 		transport.RespondError(c, err)
 		return

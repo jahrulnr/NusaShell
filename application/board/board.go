@@ -192,7 +192,18 @@ type FileView struct {
 	Path      string `json:"path,omitempty"`
 }
 
-// TicketView is one ticket as callers read it.
+// LinkView is one resolved blocked-by or blocks endpoint as callers read it.
+type LinkView struct {
+	ID     string `json:"id"`
+	Number int    `json:"number"`
+	Ref    string `json:"ref"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+}
+
+// TicketView is one ticket as callers read it. Blocked is the effective
+// state — the manual flag or an active blocker — while BlockedManual names
+// the manual flag alone; the two never merge.
 type TicketView struct {
 	ID            string     `json:"id"`
 	Number        int        `json:"number"`
@@ -208,7 +219,10 @@ type TicketView struct {
 	Assignee      *ActorView `json:"assignee"`
 	Reporter      ActorView  `json:"reporter"`
 	Blocked       bool       `json:"blocked"`
+	BlockedManual bool       `json:"blockedManual"`
 	BlockedReason string     `json:"blockedReason,omitempty"`
+	BlockedBy     []LinkView `json:"blockedBy"`
+	Blocks        []LinkView `json:"blocks"`
 	OwnerUnread   bool       `json:"ownerUnread"`
 	Archived      bool       `json:"archived"`
 	ArchivedAt    time.Time  `json:"archivedAt,omitzero"`
@@ -240,12 +254,34 @@ type ActivityView struct {
 	At    time.Time `json:"at"`
 }
 
+// DetailQuery pages one ticket detail read. Comments walk forward from
+// CommentsAfter (seq greater), activity walks backward from ActivityBefore
+// (seq smaller, 0 starts at the newest). Limit 0 takes the default page
+// size; values above the maximum clamp to it and negatives are refused.
+type DetailQuery struct {
+	CommentsAfter  int64 `json:"commentsAfter"`
+	ActivityBefore int64 `json:"activityBefore"`
+	Limit          int   `json:"limit"`
+}
+
+// PageInfo describes one paged list inside TicketDetail. NextCursor is the
+// seq to feed back as the next page's cursor and is set only when HasMore.
+type PageInfo struct {
+	Total      int   `json:"total"`
+	Returned   int   `json:"returned"`
+	Remaining  int   `json:"remaining"`
+	HasMore    bool  `json:"hasMore"`
+	NextCursor int64 `json:"nextCursor,omitempty"`
+}
+
 // TicketDetail is one ticket with its timeline.
 type TicketDetail struct {
-	Ticket   TicketView     `json:"ticket"`
-	Comments []CommentView  `json:"comments"`
-	Activity []ActivityView `json:"activity"`
-	Watchers []string       `json:"watchers"`
+	Ticket       TicketView     `json:"ticket"`
+	Comments     []CommentView  `json:"comments"`
+	Activity     []ActivityView `json:"activity"`
+	CommentsPage PageInfo       `json:"commentsPage"`
+	ActivityPage PageInfo       `json:"activityPage"`
+	Watchers     []string       `json:"watchers"`
 }
 
 // ListView is one board page plus its project counts.
@@ -259,12 +295,39 @@ func actorView(actor valueobject.BoardActor) ActorView {
 	return ActorView{Kind: actor.Kind, ID: actor.ID, Name: actor.Name}
 }
 
-func ticketView(t *aggregate.Ticket) TicketView {
+// ticketLinks is the resolved link set one view is built from: blockers are
+// the tickets this one waits on, blocking the tickets waiting on it.
+type ticketLinks struct {
+	blockers []aggregate.BlockerRef
+	blocking []aggregate.BlockerRef
+}
+
+func linkView(b aggregate.BlockerRef) LinkView {
+	return LinkView{ID: b.ID, Number: b.Number, Ref: b.Ref(), Title: b.Title, Status: b.Status.String()}
+}
+
+// ticketView is the one place the effective blocked state is computed:
+// IsBlocked over the manual flag and the active blockers, blockedBy listing
+// only blockers that still block, and blocks listing waiting tickets only
+// while this ticket still blocks them.
+func ticketView(t *aggregate.Ticket, links ticketLinks) TicketView {
 	v := TicketView{
 		ID: t.ID(), Number: t.Number(), Ref: t.Ref(), ProjectID: t.ProjectID(),
 		Title: t.Title(), Body: t.Body(), Kind: t.Kind().String(), Status: t.Status().String(), Priority: t.Priority().String(),
-		Labels: t.Labels(), Reporter: actorView(t.Reporter()), Blocked: t.Blocked(), BlockedReason: t.BlockedReason(),
+		Labels: t.Labels(), Reporter: actorView(t.Reporter()),
+		Blocked: t.IsBlocked(links.blockers), BlockedManual: t.Blocked(), BlockedReason: t.BlockedReason(),
+		BlockedBy: []LinkView{}, Blocks: []LinkView{},
 		OwnerUnread: t.OwnerUnread(), Archived: t.Archived(), ArchivedAt: t.ArchivedAt(), CreatedAt: t.CreatedAt(), UpdatedAt: t.UpdatedAt(),
+	}
+	for _, b := range links.blockers {
+		if aggregate.BlockerActive(b) {
+			v.BlockedBy = append(v.BlockedBy, linkView(b))
+		}
+	}
+	if t.Status() != enum.TicketStatusDone {
+		for _, b := range links.blocking {
+			v.Blocks = append(v.Blocks, linkView(b))
+		}
 	}
 	if !t.Assignee().IsZero() {
 		assignee := actorView(t.Assignee())
@@ -272,6 +335,29 @@ func ticketView(t *aggregate.Ticket) TicketView {
 	}
 	v.Files = fileViews(t.Files())
 	return v
+}
+
+// linksFor reads one ticket's resolved link set.
+func (a *App) linksFor(ctx context.Context, ticketID string) (ticketLinks, error) {
+	blockers, err := a.repo.Blockers(ctx, ticketID)
+	if err != nil {
+		return ticketLinks{}, err
+	}
+	blocking, err := a.repo.Blocking(ctx, ticketID)
+	if err != nil {
+		return ticketLinks{}, err
+	}
+	return ticketLinks{blockers: blockers, blocking: blocking}, nil
+}
+
+// view builds the caller-facing ticket with its links resolved — the same
+// builder every single-ticket response goes through.
+func (a *App) view(ctx context.Context, t *aggregate.Ticket) (TicketView, error) {
+	links, err := a.linksFor(ctx, t.ID())
+	if err != nil {
+		return TicketView{}, err
+	}
+	return ticketView(t, links), nil
 }
 
 func commentView(c entity.TicketComment) CommentView {
@@ -290,6 +376,25 @@ func fileViews(files []entity.TicketFile) []FileView {
 
 func activityView(a entity.TicketActivity) ActivityView {
 	return ActivityView{Actor: actorView(a.Actor), Kind: a.Kind.String(), Field: a.Field, From: a.From, To: a.To, At: a.At}
+}
+
+// commentPageInfo and activityPageInfo turn a repository page into the
+// PageInfo callers read. The cursor is the last row's seq — the boundary the
+// next page resumes from — and only exists while rows remain.
+func commentPageInfo(rows []entity.TicketComment, page drepo.BoardPage) PageInfo {
+	out := PageInfo{Total: page.Total, Returned: len(rows), Remaining: page.Remaining, HasMore: page.Remaining > 0}
+	if out.HasMore && len(rows) > 0 {
+		out.NextCursor = rows[len(rows)-1].Seq()
+	}
+	return out
+}
+
+func activityPageInfo(rows []entity.TicketActivity, page drepo.BoardPage) PageInfo {
+	out := PageInfo{Total: page.Total, Returned: len(rows), Remaining: page.Remaining, HasMore: page.Remaining > 0}
+	if out.HasMore && len(rows) > 0 {
+		out.NextCursor = rows[len(rows)-1].Seq
+	}
+	return out
 }
 
 func (a *App) requireProject(ctx context.Context, projectID string) error {
@@ -454,16 +559,32 @@ func (a *App) List(ctx context.Context, projectID string, f drepo.TicketFilter) 
 	if err != nil {
 		return ListView{}, err
 	}
+	waiting, blocking, err := a.repo.TicketLinks(ctx, projectID)
+	if err != nil {
+		return ListView{}, err
+	}
 	out := ListView{Total: total, Counts: counts, Tickets: make([]TicketView, len(tickets))}
 	for i := range tickets {
-		out.Tickets[i] = ticketView(&tickets[i])
+		out.Tickets[i] = ticketView(&tickets[i], ticketLinks{blockers: waiting[tickets[i].ID()], blocking: blocking[tickets[i].ID()]})
 	}
 	return out, nil
 }
 
 // Get answers one ticket. ownerSeen marks the owner's unread flag seen only
 // when it was set; that write is not ticket activity and does not wake anyone.
-func (a *App) Get(ctx context.Context, projectID, ref string, ownerSeen bool) (TicketDetail, error) {
+// Comments and activity arrive one page at a time per q; a zero Limit takes
+// the default page size and the maximum clamps.
+func (a *App) Get(ctx context.Context, projectID, ref string, ownerSeen bool, q DetailQuery) (TicketDetail, error) {
+	if q.Limit < 0 || q.CommentsAfter < 0 || q.ActivityBefore < 0 {
+		return TicketDetail{}, apperror.New(400, "paging cursors and limit must be non-negative", nil)
+	}
+	limit := q.Limit
+	if limit == 0 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
+	}
 	a.mu.Lock()
 	seen := false
 	ticketID := ""
@@ -485,11 +606,11 @@ func (a *App) Get(ctx context.Context, projectID, ref string, ownerSeen bool) (T
 		seen = true
 		ticketID = t.ID()
 	}
-	comments, err := a.repo.Comments(ctx, t.ID())
+	comments, commentsPage, err := a.repo.Comments(ctx, t.ID(), q.CommentsAfter, limit)
 	if err != nil {
 		return TicketDetail{}, err
 	}
-	activity, err := a.repo.Activity(ctx, t.ID(), 100)
+	activity, activityPage, err := a.repo.Activity(ctx, t.ID(), q.ActivityBefore, limit)
 	if err != nil {
 		return TicketDetail{}, err
 	}
@@ -497,7 +618,16 @@ func (a *App) Get(ctx context.Context, projectID, ref string, ownerSeen bool) (T
 	if err != nil {
 		return TicketDetail{}, err
 	}
-	out := TicketDetail{Ticket: ticketView(t), Comments: make([]CommentView, len(comments)), Activity: make([]ActivityView, len(activity)), Watchers: watchers}
+	view, err := a.view(ctx, t)
+	if err != nil {
+		return TicketDetail{}, err
+	}
+	out := TicketDetail{
+		Ticket:   view,
+		Comments: make([]CommentView, len(comments)), Activity: make([]ActivityView, len(activity)),
+		CommentsPage: commentPageInfo(comments, commentsPage), ActivityPage: activityPageInfo(activity, activityPage),
+		Watchers: watchers,
+	}
 	located := func(files []FileView) {
 		for j := range files {
 			if attachment, err := a.files.Get(ctx, files[j].ID); err == nil {
@@ -526,6 +656,9 @@ type CreateInput struct {
 	Status   string   `json:"status"`
 	Labels   []string `json:"labels"`
 	Assignee string   `json:"assignee"`
+	// BlockedBy is the replacement blocked-by set: refs (#12, 12, or a ticket
+	// id) of tickets in the same project this ticket waits on.
+	BlockedBy []string `json:"blockedBy"`
 	// Files are the description's attachments. Each delivery reads them its
 	// own way (multipart parts, workspace paths), so they never decode from
 	// the JSON body.
@@ -582,6 +715,10 @@ func (a *App) Create(ctx context.Context, projectID string, by valueobject.Board
 		patch.Assignee = &assignee
 		watchAssignee = assignee.Kind == valueobject.BoardActorKindThread && assignee.ID != ""
 	}
+	blockers, err := a.resolveBlockers(ctx, projectID, in.BlockedBy)
+	if err != nil {
+		return TicketView{}, err
+	}
 
 	var t *aggregate.Ticket
 	var acts []entity.TicketActivity
@@ -627,7 +764,20 @@ func (a *App) Create(ctx context.Context, projectID string, by valueobject.Board
 				acts = append(acts, act)
 			}
 		}
-		if err := a.repo.CreateTicket(ctx, t, acts); err != nil {
+		// Creation-time links are validated like any new edge — never self,
+		// never finished — and each gets its own timeline line.
+		var blockerIDs []string
+		if blockers != nil {
+			blockerIDs = make([]string, 0, len(blockers))
+			for _, b := range blockers {
+				if err := t.ValidateBlocker(b); err != nil {
+					return fail(ruleError(err))
+				}
+				blockerIDs = append(blockerIDs, b.ID)
+				acts = append(acts, t.NoteLinkChange(by, b, true, a.now()))
+			}
+		}
+		if err := a.repo.CreateTicket(ctx, t, acts, blockerIDs, by, a.now()); err != nil {
 			return fail(err)
 		}
 		if watchAssignee {
@@ -644,9 +794,146 @@ func (a *App) Create(ctx context.Context, projectID string, by valueobject.Board
 		return TicketView{}, err
 	}
 	if !newAgent {
-		return ticketView(t), nil
+		return a.view(ctx, t)
 	}
 	return a.assignNewAgent(ctx, projectID, by, t, route)
+}
+
+// resolveBlockers resolves a blockedBy replacement list — refs "#12", "12",
+// or a ticket id — to tickets of the project, refusing duplicates. An empty
+// or absent list resolves to nil: no links.
+func (a *App) resolveBlockers(ctx context.Context, projectID string, refs []string) ([]aggregate.BlockerRef, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	out := make([]aggregate.BlockerRef, 0, len(refs))
+	seen := map[string]bool{}
+	for _, ref := range refs {
+		t, err := a.resolveTicket(ctx, projectID, ref)
+		if err != nil {
+			return nil, err
+		}
+		if seen[t.ID()] {
+			return nil, apperror.New(400, "blockedBy lists "+t.Ref()+" twice", nil)
+		}
+		seen[t.ID()] = true
+		out = append(out, aggregate.BlockerRef{ID: t.ID(), Number: t.Number(), Title: t.Title(), Status: t.Status(), ProjectID: t.ProjectID()})
+	}
+	return out, nil
+}
+
+// checkBlockerCycle refuses a new edge t → b when b already waits on t,
+// directly or through other tickets. The walk follows stored links only;
+// the message names the chain it found.
+func (a *App) checkBlockerCycle(ctx context.Context, t *aggregate.Ticket, b aggregate.BlockerRef) error {
+	var path []aggregate.BlockerRef
+	found, err := a.blockerPath(ctx, b, t.ID(), map[string]bool{}, &path)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return nil
+	}
+	// path ends at the target itself, so the chain reads t → b → … → t.
+	chain := make([]string, 0, len(path)+2)
+	chain = append(chain, t.Ref(), b.Ref())
+	for _, p := range path {
+		chain = append(chain, p.Ref())
+	}
+	return apperror.New(400, "blockedBy creates a cycle: "+strings.Join(chain, " -> "), nil)
+}
+
+// blockerPath depth-first walks the blocked-by graph from ref toward
+// targetID, accumulating the refs it passes through. visited keeps a shared
+// subgraph from being walked twice.
+func (a *App) blockerPath(ctx context.Context, ref aggregate.BlockerRef, targetID string, visited map[string]bool, path *[]aggregate.BlockerRef) (bool, error) {
+	if ref.ID == targetID {
+		return true, nil
+	}
+	if visited[ref.ID] {
+		return false, nil
+	}
+	visited[ref.ID] = true
+	blockers, err := a.repo.Blockers(ctx, ref.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, next := range blockers {
+		*path = append(*path, next)
+		found, err := a.blockerPath(ctx, next, targetID, visited, path)
+		if err != nil || found {
+			return found, err
+		}
+		*path = (*path)[:len(*path)-1]
+	}
+	return false, nil
+}
+
+// refreshWaiting recomputes the effective block of every ticket waiting on
+// t after t's status moved from→to. A ticket whose block lifted gets one
+// "autoUnblocked" line; one that became blocked again gets "autoBlocked".
+// It answers the ids whose stored state changed, for the change broadcast.
+func (a *App) refreshWaiting(ctx context.Context, t *aggregate.Ticket, from, to string, by valueobject.BoardActor) []string {
+	fromStatus, fromOK := enum.ParseTicketStatus(from)
+	toStatus, toOK := enum.ParseTicketStatus(to)
+	if !fromOK || !toOK {
+		return nil
+	}
+	wasActive := fromStatus != enum.TicketStatusDone
+	nowActive := toStatus != enum.TicketStatusDone
+	if wasActive == nowActive {
+		return nil // done→done or active→active cannot flip a link's edge
+	}
+	waiting, err := a.repo.Blocking(ctx, t.ID())
+	if err != nil {
+		a.log.Warn("board: could not read waiting tickets for a status change", "ticket", t.ID(), "err", err)
+		return nil
+	}
+	var changed []string
+	for _, ref := range waiting {
+		w, err := a.repo.GetTicket(ctx, ref.ID)
+		if err != nil {
+			continue // the waiting ticket was deleted mid-flight
+		}
+		blockers, err := a.repo.Blockers(ctx, w.ID())
+		if err != nil {
+			a.log.Warn("board: could not read blockers for a status change", "ticket", w.ID(), "err", err)
+			continue
+		}
+		// Recompute both sides of the flip: t's edge counted as active before
+		// iff its old status was not done, and counts now iff the new one is
+		// not done. Every other blocker keeps its live status on both sides.
+		was, now := w.Blocked(), w.Blocked()
+		for _, b := range blockers {
+			if b.ID == t.ID() {
+				was = was || wasActive
+				now = now || nowActive
+			} else if aggregate.BlockerActive(b) {
+				was, now = true, true
+			}
+		}
+		if was == now {
+			continue
+		}
+		var act entity.TicketActivity
+		if now {
+			act = w.NoteAutoBlock(by, blockerRefOf(t), a.now())
+		} else {
+			act = w.NoteAutoUnblock(by, blockerRefOf(t), a.now())
+		}
+		if err := a.repo.SaveTicket(ctx, w, []entity.TicketActivity{act}); err != nil {
+			a.log.Warn("board: could not record a block flip", "ticket", w.ID(), "err", err)
+			continue
+		}
+		a.queueWake(ctx, w, by, activityLines(w, []entity.TicketActivity{act}, nil))
+		changed = append(changed, w.ID())
+	}
+	return changed
+}
+
+// blockerRefOf renders a stored ticket as a resolved link endpoint.
+func blockerRefOf(t *aggregate.Ticket) aggregate.BlockerRef {
+	return aggregate.BlockerRef{ID: t.ID(), Number: t.Number(), Title: t.Title(), Status: t.Status(), ProjectID: t.ProjectID()}
 }
 
 // newAgentRoute resolves the runtime a "new" assignee spawns on, before the
@@ -716,7 +1003,7 @@ func (a *App) assignNewAgent(ctx context.Context, projectID string, by valueobje
 		Fusion: route.Fusion,
 	})
 	if err != nil {
-		return newAgentFailed(t, err), nil
+		return a.newAgentFailed(ctx, t, err), nil
 	}
 	// The assignment is its own committed mutation under a fresh lock: the
 	// ticket is re-read — another room may have changed it while the spawn
@@ -733,35 +1020,40 @@ func (a *App) assignNewAgent(ctx context.Context, projectID string, by valueobje
 	}()
 	current, err := a.resolveTicket(ctx, projectID, t.Ref())
 	if err != nil {
-		return newAgentFailed(t, err), nil
+		return a.newAgentFailed(ctx, t, err), nil
 	}
 	assignee := valueobject.ThreadActor(spawned.ID, spawned.Label, spawned.Title)
 	acts, err := current.Apply(aggregate.TicketPatch{Assignee: &assignee}, by, a.now())
 	if err != nil {
-		return newAgentFailed(t, err), nil
+		return a.newAgentFailed(ctx, t, err), nil
 	}
 	if len(acts) > 0 {
 		if err := a.repo.SaveTicket(ctx, current, acts); err != nil {
-			return newAgentFailed(t, storedTicketError(err)), nil
+			return a.newAgentFailed(ctx, t, storedTicketError(err)), nil
 		}
 		committed = true
 	}
 	if err := a.repo.Watch(ctx, current.ID(), spawned.ID, a.now()); err != nil {
-		return newAgentFailed(t, err), nil
+		return a.newAgentFailed(ctx, t, err), nil
 	}
 	committed = true
 	ticketID = current.ID()
 	if len(acts) > 0 {
 		a.queueWake(ctx, current, by, activityLines(current, acts, nil))
 	}
-	return ticketView(current), nil
+	return a.view(ctx, current)
 }
 
 // newAgentFailed renders the ticket as it stands with the assignment
 // failure attached: the public message only — internal causes stay in the
-// log contract, never on the wire.
-func newAgentFailed(t *aggregate.Ticket, err error) TicketView {
-	view := ticketView(t)
+// log contract, never on the wire. Links are best-effort here: the failure
+// view must render even when they cannot be read.
+func (a *App) newAgentFailed(ctx context.Context, t *aggregate.Ticket, err error) TicketView {
+	view, viewErr := a.view(ctx, t)
+	if viewErr != nil {
+		a.log.Warn("board: could not resolve links for a failed assignment", "ticket", t.ID(), "err", viewErr)
+		view = ticketView(t, ticketLinks{})
+	}
 	view.NewAgentError = "the ticket changed, but the new agent could not be assigned: " + apperror.As(err).Error()
 	return view
 }
@@ -784,7 +1076,10 @@ type UpdateInput struct {
 	Assignee      *string   `json:"assignee"`
 	Blocked       *bool     `json:"blocked"`
 	BlockedReason *string   `json:"blockedReason"`
-	Clear         []string  `json:"clear"`
+	// BlockedBy, when present, replaces the whole blocked-by set — refs
+	// (#12, 12, or a ticket id); an empty array clears every link.
+	BlockedBy *[]string `json:"blockedBy"`
+	Clear     []string  `json:"clear"`
 }
 
 // Update edits a ticket's fields through the domain patch rule.
@@ -865,9 +1160,20 @@ func (a *App) Update(ctx context.Context, projectID string, by valueobject.Board
 		patch.Assignee = &assignee
 		watchAssignee = assignee.Kind == valueobject.BoardActorKindThread && assignee.ID != ""
 	}
+	// blockedBy resolves before the lock like assignee does; the diff,
+	// validation, and cycle check run inside it against the stored links.
+	var blockers []aggregate.BlockerRef
+	if in.BlockedBy != nil {
+		var err error
+		blockers, err = a.resolveBlockers(ctx, projectID, *in.BlockedBy)
+		if err != nil {
+			return TicketView{}, err
+		}
+	}
 
 	var t *aggregate.Ticket
 	var acts []entity.TicketActivity
+	var extraChanged []string
 	err := func() error {
 		a.mu.Lock()
 		committed := false
@@ -876,6 +1182,9 @@ func (a *App) Update(ctx context.Context, projectID string, by valueobject.Board
 			a.mu.Unlock()
 			if committed {
 				a.changed(projectID, ticketID)
+				for _, id := range extraChanged {
+					a.changed(projectID, id)
+				}
 			}
 		}()
 		var err error
@@ -887,14 +1196,55 @@ func (a *App) Update(ctx context.Context, projectID string, by valueobject.Board
 		if err != nil {
 			return ruleError(err)
 		}
+		// A blockedBy patch is a replacement set: only NEW edges are
+		// validated (an existing link to a finished ticket may be kept),
+		// each added edge must not close a cycle, and every added or
+		// removed edge gets one timeline line.
+		var linkIDs []string
+		var linkActs []entity.TicketActivity
+		if in.BlockedBy != nil {
+			current, err := a.repo.Blockers(ctx, t.ID())
+			if err != nil {
+				return err
+			}
+			desired := make(map[string]bool, len(blockers))
+			for _, b := range blockers {
+				desired[b.ID] = true
+			}
+			stored := make(map[string]bool, len(current))
+			for _, b := range current {
+				stored[b.ID] = true
+			}
+			for _, b := range blockers {
+				if stored[b.ID] {
+					continue
+				}
+				if err := t.ValidateBlocker(b); err != nil {
+					return ruleError(err)
+				}
+				if err := a.checkBlockerCycle(ctx, t, b); err != nil {
+					return err
+				}
+				linkActs = append(linkActs, t.NoteLinkChange(by, b, true, a.now()))
+			}
+			for _, b := range current {
+				if !desired[b.ID] {
+					linkActs = append(linkActs, t.NoteLinkChange(by, b, false, a.now()))
+				}
+			}
+			linkIDs = make([]string, 0, len(blockers))
+			for _, b := range blockers {
+				linkIDs = append(linkIDs, b.ID)
+			}
+		}
 		// A patch that changes nothing is refused before any write or watch:
 		// it is almost always a caller that meant to send a field and did
 		// not. assignee "new" is exempt — the spawn it triggers is the change.
-		if len(acts) == 0 && !newAgent {
+		if len(acts) == 0 && len(linkActs) == 0 && !newAgent {
 			return apperror.NewCoded(400, "board_noop", "the update changes nothing — "+updateRule, nil)
 		}
-		if len(acts) > 0 {
-			if err := a.repo.SaveTicket(ctx, t, acts); err != nil {
+		if len(acts) > 0 || len(linkActs) > 0 {
+			if err := a.repo.SaveTicketBlockers(ctx, t, append(acts, linkActs...), linkIDs, by, a.now()); err != nil {
 				return storedTicketError(err)
 			}
 			committed = true
@@ -906,8 +1256,17 @@ func (a *App) Update(ctx context.Context, projectID string, by valueobject.Board
 			committed = true
 		}
 		ticketID = t.ID()
-		if len(acts) > 0 {
-			a.queueWake(ctx, t, by, activityLines(t, acts, nil))
+		allActs := append(acts, linkActs...)
+		if len(allActs) > 0 {
+			a.queueWake(ctx, t, by, activityLines(t, allActs, nil))
+		}
+		// A status move re-activates or completes this ticket's edges:
+		// every ticket waiting on it recomputes its effective block.
+		for _, act := range acts {
+			if act.Kind == enum.TicketActivityStatus && act.Field == "status" {
+				extraChanged = append(extraChanged, a.refreshWaiting(ctx, t, act.From, act.To, by)...)
+				break
+			}
 		}
 		return nil
 	}()
@@ -915,7 +1274,7 @@ func (a *App) Update(ctx context.Context, projectID string, by valueobject.Board
 		return TicketView{}, err
 	}
 	if !newAgent {
-		return ticketView(t), nil
+		return a.view(ctx, t)
 	}
 	return a.assignNewAgent(ctx, projectID, by, t, route)
 }
@@ -1055,7 +1414,7 @@ func (a *App) Attach(ctx context.Context, projectID string, by valueobject.Board
 	committed = true
 	ticketID = t.ID()
 	a.queueWake(ctx, t, by, activityLines(t, []entity.TicketActivity{act}, nil))
-	return ticketView(t), nil
+	return a.view(ctx, t)
 }
 
 // Detach removes one file from a ticket's description; its bytes go only
@@ -1088,7 +1447,7 @@ func (a *App) Detach(ctx context.Context, projectID string, by valueobject.Board
 	committed = true
 	ticketID = t.ID()
 	a.queueWake(ctx, t, by, activityLines(t, []entity.TicketActivity{act}, nil))
-	return ticketView(t), nil
+	return a.view(ctx, t)
 }
 
 // Archive archives one live ticket. Archiving an archived ticket is a no-op.
@@ -1123,7 +1482,7 @@ func (a *App) archive(ctx context.Context, projectID string, by valueobject.Boar
 		act, changed = t.Restore(by, a.now())
 	}
 	if !changed {
-		return ticketView(t), nil
+		return a.view(ctx, t)
 	}
 	if err := a.repo.SaveTicket(ctx, t, []entity.TicketActivity{act}); err != nil {
 		return TicketView{}, storedTicketError(err)
@@ -1131,7 +1490,7 @@ func (a *App) archive(ctx context.Context, projectID string, by valueobject.Boar
 	committed = true
 	ticketID = t.ID()
 	a.queueWake(ctx, t, by, activityLines(t, []entity.TicketActivity{act}, nil))
-	return ticketView(t), nil
+	return a.view(ctx, t)
 }
 
 // Delete removes a ticket, its timeline and watches, and every stored file
@@ -1224,7 +1583,7 @@ func (a *App) File(ctx context.Context, projectID, ref, fileID string) ([]byte, 
 		file := t.Files()[i]
 		found = &file
 	} else {
-		comments, err := a.repo.Comments(ctx, t.ID())
+		comments, _, err := a.repo.Comments(ctx, t.ID(), 0, 0)
 		if err != nil {
 			return nil, "", "", err
 		}
@@ -1510,6 +1869,16 @@ func activityLine(t *aggregate.Ticket, act entity.TicketActivity, comment *entit
 		}
 		return base + "assigned it to " + to
 	case enum.TicketActivityBlocked:
+		switch act.Field {
+		case "blockedBy":
+			return base + "added blocker " + act.To
+		case "unblockedBy":
+			return base + "removed blocker " + act.From
+		case "autoUnblocked":
+			return base + "unblocked it — " + act.From + " is done"
+		case "autoBlocked":
+			return base + "blocked it again — " + act.To + " reopened"
+		}
 		if act.Field == "blockedReason" {
 			if act.To != "" {
 				return base + "marked it blocked: " + act.To

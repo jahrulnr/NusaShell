@@ -15,7 +15,7 @@ func TestAutomationCronClaimSkipsMissedRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetRuntime("claude", "", ""); err != nil {
+	if err := a.SetRuntime("claude", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	s, err := valueobject.NewCronSchedule("0 9 * * *", "Asia/Jakarta")
@@ -45,7 +45,7 @@ func TestAutomationCronClaimSkipsMissedRuns(t *testing.T) {
 func TestAutomationOnceAndEdits(t *testing.T) {
 	now := time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC)
 	a, _ := NewAutomation("", "Remind", "Ping", now)
-	_ = a.SetRuntime("", "openrouter", "openrouter/auto")
+	_ = a.SetRuntime("", "openrouter", "openrouter/auto", "")
 	past, _ := valueobject.NewOnceSchedule(now.Add(-time.Hour), "UTC")
 	if err := a.SetSchedule(past, now); err == nil {
 		t.Fatal("a one-time run in the past must be refused")
@@ -65,10 +65,10 @@ func TestAutomationOnceAndEdits(t *testing.T) {
 	}
 	a.SetThread(enum.AutomationThreadSame)
 	a.KeepConversation("c_1")
-	if err := a.SetRuntime("claude", "", ""); err != nil || a.ConversationID() != "" {
+	if err := a.SetRuntime("claude", "", "", ""); err != nil || a.ConversationID() != "" {
 		t.Fatalf("a new runtime starts a new kept thread: %v %q", err, a.ConversationID())
 	}
-	if err := a.SetRuntime("claude", "openrouter", "x"); err == nil {
+	if err := a.SetRuntime("claude", "openrouter", "x", ""); err == nil {
 		t.Fatal("agent and provider together must be refused")
 	}
 	if err := a.SetExpiry(now.Add(30*time.Minute), now); err != nil {
@@ -134,7 +134,7 @@ func TestAutomationSetExpiry(t *testing.T) {
 func TestAutomationResumePlansFromNow(t *testing.T) {
 	now := time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC)
 	a, _ := NewAutomation("", "Hourly", "Check", now)
-	_ = a.SetRuntime("claude", "", "")
+	_ = a.SetRuntime("claude", "", "", "")
 	s, _ := valueobject.NewCronSchedule("0 * * * *", "UTC")
 	_ = a.SetSchedule(s, now)
 	a.SetEnabled(false, now)
@@ -258,5 +258,44 @@ func TestWebhookAutomationMaxRunsGoingAndNeverDue(t *testing.T) {
 	}
 	if got := clock.MaxRunsGoing(); got != 1 {
 		t.Fatalf("clock MaxRunsGoing = %d", got)
+	}
+}
+
+func TestAutomationFusionRuntime(t *testing.T) {
+	now := time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC)
+	a, err := NewAutomation("", "Pair", "Summarize", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A fusion excludes each explicit runtime field by name.
+	for _, tc := range []struct {
+		agent, provider, model string
+		want                   string
+	}{
+		{"claude", "", "", "fusion cannot be combined with agent"},
+		{"", "openrouter", "", "fusion cannot be combined with provider"},
+		{"", "", "openrouter/auto", "fusion cannot be combined with model"},
+	} {
+		if err := a.SetRuntime(tc.agent, tc.provider, tc.model, "fus_1"); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("SetRuntime(%q,%q,%q,fusion) = %v, want %q", tc.agent, tc.provider, tc.model, err, tc.want)
+		}
+	}
+	if err := a.SetRuntime("", "", "", "fus_1"); err != nil {
+		t.Fatalf("a fusion alone is a valid runtime: %v", err)
+	}
+	if a.FusionID() != "fus_1" || a.AgentID() != "" || a.ProviderID() != "" || a.ModelID() != "" {
+		t.Fatalf("fusion runtime = %q %q %q %q", a.AgentID(), a.ProviderID(), a.ModelID(), a.FusionID())
+	}
+	a.SetThread(enum.AutomationThreadSame)
+	a.KeepConversation("c_1")
+	// The same fusion keeps the kept thread; leaving or changing it resets.
+	if err := a.SetRuntime("", "", "", "fus_1"); err != nil || a.ConversationID() != "c_1" {
+		t.Fatalf("an unchanged fusion keeps the thread: %v %q", err, a.ConversationID())
+	}
+	if err := a.SetRuntime("", "", "", "fus_2"); err != nil || a.ConversationID() != "" {
+		t.Fatalf("a new fusion starts a new kept thread: %v %q", err, a.ConversationID())
+	}
+	if err := a.SetRuntime("claude", "", "", ""); err != nil || a.ConversationID() != "" {
+		t.Fatalf("leaving the fusion starts a new kept thread: %v %q", err, a.ConversationID())
 	}
 }

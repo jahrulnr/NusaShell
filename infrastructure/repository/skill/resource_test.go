@@ -82,6 +82,97 @@ func TestReadResourceRejectsBinaryAndOversize(t *testing.T) {
 	}
 }
 
+func TestListResourcesListsTheResolvedTreeAsMetadata(t *testing.T) {
+	workspace := t.TempDir()
+	root := filepath.Join(workspace, ".agents", "skills")
+	writeSkill(t, root, "demo", "---\nname: demo\ndescription: Demo\n---\nbody")
+	dir := filepath.Join(root, "demo")
+	for rel, content := range map[string]string{
+		"references/guide.md":       "# Guide\n",
+		"references/deep/notes.txt": "notes\n",
+		"scripts/run.sh":            "#!/bin/sh\n",
+	} {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "blob.bin"), []byte{'a', 0}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	// A sparse truncate would read as NUL bytes — binary, not oversize —
+	// so the oversize fixture is real text past the bound.
+	if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(strings.Repeat("a", skillResourceCap+1)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "escape.txt")); err != nil {
+		t.Logf("symlink unsupported: %v", err)
+	}
+
+	list, err := NewLocal("", "", "", nil).ListResources(t.Context(), workspace, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.Truncated {
+		t.Error("a small tree must not report truncated")
+	}
+	nodes := map[string]drepo.SkillResource{}
+	for _, n := range list.Resources {
+		nodes[n.Path] = n
+	}
+	for _, p := range []string{"SKILL.md", "references", "references/guide.md", "references/deep", "references/deep/notes.txt", "scripts", "scripts/run.sh", "blob.bin", "big.txt"} {
+		if _, ok := nodes[p]; !ok {
+			t.Errorf("the tree lacks %q: %v", p, list.Resources)
+		}
+	}
+	if _, ok := nodes["escape.txt"]; ok {
+		t.Error("a symlink escaping the skill directory was listed")
+	}
+	if nodes["SKILL.md"].Kind != drepo.SkillResourceFile || nodes["SKILL.md"].Preview != drepo.SkillPreviewMarkdown {
+		t.Errorf("SKILL.md node = %+v", nodes["SKILL.md"])
+	}
+	if nodes["references"].Kind != drepo.SkillResourceDir || nodes["references"].Preview != "" {
+		t.Errorf("a directory node = %+v", nodes["references"])
+	}
+	if nodes["blob.bin"].Preview != drepo.SkillPreviewBinary {
+		t.Errorf("blob.bin preview = %q", nodes["blob.bin"].Preview)
+	}
+	if nodes["big.txt"].Preview != drepo.SkillPreviewOversize {
+		t.Errorf("big.txt preview = %q", nodes["big.txt"].Preview)
+	}
+	if nodes["references/deep/notes.txt"].Preview != drepo.SkillPreviewText {
+		t.Errorf("notes.txt preview = %q", nodes["references/deep/notes.txt"].Preview)
+	}
+	if _, err := NewLocal("", "", "", nil).ListResources(t.Context(), workspace, "ghost"); err == nil {
+		t.Error("an unknown skill listed a tree")
+	}
+}
+
+func TestListResourcesOfPluginCommandIsOneFile(t *testing.T) {
+	pluginRoot := t.TempDir()
+	commandPath := filepath.Join(pluginRoot, "review.md")
+	if err := os.WriteFile(commandPath, []byte("review the diff"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	store := NewLocal("", "", "", func(context.Context) ([]drepo.PluginSkillDir, error) {
+		return []drepo.PluginSkillDir{{Plugin: "plug", Dir: pluginRoot, Single: true, Commands: []string{commandPath}, Vars: valueobject.PluginVars{}}}, nil
+	})
+	list, err := store.ListResources(t.Context(), "", "plug:review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Resources) != 1 || list.Resources[0].Path != "review.md" || list.Resources[0].Kind != drepo.SkillResourceFile {
+		t.Fatalf("command tree = %+v", list.Resources)
+	}
+}
+
 func TestReadResourceRejectsPluginCommandEntries(t *testing.T) {
 	pluginRoot := t.TempDir()
 	commandPath := filepath.Join(pluginRoot, "review.md")

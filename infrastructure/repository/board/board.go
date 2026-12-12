@@ -36,7 +36,9 @@ const ticketCols = `t.id, t.project_id, t.number, t.title, t.body, t.kind, t.sta
 // CreateTicket assigns the project's next number and commits ticket plus
 // activity in one transaction. The description's files ride on the ticket
 // row as a JSON array of stored-file records, the same shape comments use.
-func (r *Repository) CreateTicket(ctx context.Context, t *aggregate.Ticket, acts []entity.TicketActivity) error {
+// A non-nil blockerIDs also writes the whole blocked-by set in that
+// transaction.
+func (r *Repository) CreateTicket(ctx context.Context, t *aggregate.Ticket, acts []entity.TicketActivity, blockerIDs []string, by valueobject.BoardActor, now time.Time) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -56,6 +58,11 @@ func (r *Repository) CreateTicket(ctx context.Context, t *aggregate.Ticket, acts
 	}
 	if err := insertActivities(ctx, tx, t.ID(), acts); err != nil {
 		return err
+	}
+	if blockerIDs != nil {
+		if err := replaceBlockersTx(ctx, tx, t.ID(), blockerIDs, by, now); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -219,6 +226,14 @@ func (r *Repository) ListTickets(ctx context.Context, f drepo.TicketFilter) ([]a
 	if f.Unread {
 		where = append(where, "t.owner_unread <> 0")
 	}
+	if f.Blocked {
+		// Effective blocked: the manual flag or a blocker link whose ticket is
+		// still not done. Completed blockers keep their rows but stop matching.
+		where = append(where, `(t.blocked <> 0 OR EXISTS (
+			SELECT 1 FROM board_ticket_blockers bb
+			JOIN board_tickets bt ON bt.id = bb.blocker_ticket_id
+			WHERE bb.blocked_ticket_id = t.id AND bt.status <> 'done'))`)
+	}
 	if len(f.Status) > 0 {
 		where = append(where, "t.status IN ("+marks(len(f.Status))+")")
 		for _, v := range f.Status {
@@ -375,28 +390,46 @@ func (r *Repository) AddComment(ctx context.Context, t *aggregate.Ticket, c *ent
 	return tx.Commit()
 }
 
-func (r *Repository) Comments(ctx context.Context, ticketID string) ([]entity.TicketComment, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, ticket_id, author_kind, author_id, author_name, body, files, created_at
-		FROM board_comments WHERE ticket_id = ? ORDER BY seq ASC`, ticketID)
+func (r *Repository) Comments(ctx context.Context, ticketID string, after int64, limit int) ([]entity.TicketComment, drepo.BoardPage, error) {
+	var page drepo.BoardPage
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM board_comments WHERE ticket_id = ?`, ticketID).Scan(&page.Total); err != nil {
+		return nil, page, err
+	}
+	query := `SELECT seq, id, ticket_id, author_kind, author_id, author_name, body, files, created_at
+		FROM board_comments WHERE ticket_id = ? AND seq > ? ORDER BY seq ASC`
+	args := []any{ticketID, after}
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, page, err
 	}
 	defer rows.Close()
 	var out []entity.TicketComment
 	for rows.Next() {
 		c, err := scanComment(rows)
 		if err != nil {
-			return nil, err
+			return nil, page, err
 		}
 		out = append(out, *c)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, page, err
+	}
+	if n := len(out); n > 0 {
+		if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM board_comments WHERE ticket_id = ? AND seq > ?`, ticketID, out[n-1].Seq()).Scan(&page.Remaining); err != nil {
+			return nil, page, err
+		}
+	}
+	return out, page, nil
 }
 
 func scanComment(s interface{ Scan(...any) error }) (*entity.TicketComment, error) {
+	var seq, created int64
 	var id, ticketID, authorKind, authorID, authorName, body, filesJSON string
-	var created int64
-	if err := s.Scan(&id, &ticketID, &authorKind, &authorID, &authorName, &body, &filesJSON, &created); err != nil {
+	if err := s.Scan(&seq, &id, &ticketID, &authorKind, &authorID, &authorName, &body, &filesJSON, &created); err != nil {
 		return nil, err
 	}
 	files, err := decodeFiles(filesJSON)
@@ -408,20 +441,30 @@ func scanComment(s interface{ Scan(...any) error }) (*entity.TicketComment, erro
 	if err != nil {
 		return nil, fmt.Errorf("comment %q corrupt: %w", id, err)
 	}
+	c.SetSeq(seq)
 	return c, nil
 }
 
-func (r *Repository) Activity(ctx context.Context, ticketID string, limit int) ([]entity.TicketActivity, error) {
-	query := `SELECT ticket_id, actor_kind, actor_id, actor_name, kind, field, from_value, to_value, at
-		FROM board_activity WHERE ticket_id = ? ORDER BY seq DESC`
+func (r *Repository) Activity(ctx context.Context, ticketID string, before int64, limit int) ([]entity.TicketActivity, drepo.BoardPage, error) {
+	var page drepo.BoardPage
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM board_activity WHERE ticket_id = ?`, ticketID).Scan(&page.Total); err != nil {
+		return nil, page, err
+	}
+	query := `SELECT seq, ticket_id, actor_kind, actor_id, actor_name, kind, field, from_value, to_value, at
+		FROM board_activity WHERE ticket_id = ?`
 	args := []any{ticketID}
+	if before > 0 {
+		query += ` AND seq < ?`
+		args = append(args, before)
+	}
+	query += ` ORDER BY seq DESC`
 	if limit > 0 {
 		query += ` LIMIT ?`
 		args = append(args, limit)
 	}
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, page, err
 	}
 	defer rows.Close()
 	var out []entity.TicketActivity
@@ -429,17 +472,25 @@ func (r *Repository) Activity(ctx context.Context, ticketID string, limit int) (
 		var a entity.TicketActivity
 		var kind string
 		var atMS int64
-		if err := rows.Scan(&a.TicketID, &a.Actor.Kind, &a.Actor.ID, &a.Actor.Name, &kind, &a.Field, &a.From, &a.To, &atMS); err != nil {
-			return nil, err
+		if err := rows.Scan(&a.Seq, &a.TicketID, &a.Actor.Kind, &a.Actor.ID, &a.Actor.Name, &kind, &a.Field, &a.From, &a.To, &atMS); err != nil {
+			return nil, page, err
 		}
 		kindValue, ok := enum.ParseTicketActivityKind(kind)
 		if !ok {
-			return nil, fmt.Errorf("ticket %q corrupt activity kind %q", ticketID, kind)
+			return nil, page, fmt.Errorf("ticket %q corrupt activity kind %q", ticketID, kind)
 		}
 		a.Kind, a.At = kindValue, at(atMS)
 		out = append(out, a)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, page, err
+	}
+	if n := len(out); n > 0 {
+		if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM board_activity WHERE ticket_id = ? AND seq < ?`, ticketID, out[n-1].Seq).Scan(&page.Remaining); err != nil {
+			return nil, page, err
+		}
+	}
+	return out, page, nil
 }
 
 // DeleteTicket removes every row of one ticket and returns the stored files
@@ -454,6 +505,9 @@ func (r *Repository) DeleteTicket(ctx context.Context, id string) ([]string, err
 	fileIDs, err := storedFileIDs(ctx, tx, `SELECT files FROM board_tickets WHERE id = ?
 		UNION ALL SELECT files FROM board_comments WHERE ticket_id = ?`, id, id)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM board_ticket_blockers WHERE blocked_ticket_id = ? OR blocker_ticket_id = ?`, id, id); err != nil {
 		return nil, err
 	}
 	for _, stmt := range []string{
@@ -554,6 +608,11 @@ func deleteProjectTx(ctx context.Context, tx *sql.Tx, projectID string) ([]strin
 	fileIDs, err := storedFileIDs(ctx, tx, `SELECT files FROM board_tickets WHERE project_id = ?
 		UNION ALL SELECT files FROM board_comments WHERE `+ticketMatch, projectID, projectID)
 	if err != nil {
+		return nil, err
+	}
+	linkMatch := `blocked_ticket_id IN (SELECT id FROM board_tickets WHERE project_id = ?)
+		OR blocker_ticket_id IN (SELECT id FROM board_tickets WHERE project_id = ?)`
+	if _, err := tx.ExecContext(ctx, `DELETE FROM board_ticket_blockers WHERE `+linkMatch, projectID, projectID); err != nil {
 		return nil, err
 	}
 	for _, stmt := range []string{
@@ -674,6 +733,170 @@ func (r *Repository) ForgetConversation(ctx context.Context, convID string, unas
 		return nil, err
 	}
 	return cleared, nil
+}
+
+// linkCols resolves one link row into the display fields of the ticket on
+// the other side: blk is the ticket the edge points at (or, for the reverse
+// read, the waiting ticket).
+const linkCols = `blk.id, blk.number, blk.title, blk.status, blk.project_id`
+
+func scanBlockerRef(s interface{ Scan(...any) error }) (aggregate.BlockerRef, error) {
+	var b aggregate.BlockerRef
+	var status string
+	if err := s.Scan(&b.ID, &b.Number, &b.Title, &status, &b.ProjectID); err != nil {
+		return b, err
+	}
+	parsed, ok := enum.ParseTicketStatus(status)
+	if !ok {
+		return b, fmt.Errorf("ticket %q corrupt status %q", b.ID, status)
+	}
+	b.Status = parsed
+	return b, nil
+}
+
+// linkQuery is the shared join: b is the link row, blk the ticket it resolves
+// to. side selects which endpoint blk stands for.
+func linkQuery(side string) string {
+	if side == "blockers" {
+		return `SELECT ` + linkCols + ` FROM board_ticket_blockers b
+			JOIN board_tickets blk ON blk.id = b.blocker_ticket_id
+			WHERE b.blocked_ticket_id = ? ORDER BY blk.number`
+	}
+	return `SELECT ` + linkCols + ` FROM board_ticket_blockers b
+		JOIN board_tickets blk ON blk.id = b.blocked_ticket_id
+		WHERE b.blocker_ticket_id = ? ORDER BY blk.number`
+}
+
+func (r *Repository) links(ctx context.Context, query string, ticketID string) ([]aggregate.BlockerRef, error) {
+	rows, err := r.db.QueryContext(ctx, query, ticketID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []aggregate.BlockerRef
+	for rows.Next() {
+		b, err := scanBlockerRef(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// Blockers returns every blocked-by link of the ticket resolved for display,
+// whatever the blocker's status.
+func (r *Repository) Blockers(ctx context.Context, ticketID string) ([]aggregate.BlockerRef, error) {
+	return r.links(ctx, linkQuery("blockers"), ticketID)
+}
+
+// Blocking returns the tickets waiting on this one — the reverse links.
+func (r *Repository) Blocking(ctx context.Context, ticketID string) ([]aggregate.BlockerRef, error) {
+	return r.links(ctx, linkQuery("blocking"), ticketID)
+}
+
+// TicketLinks batch-reads every link touching the project's tickets,
+// grouped by the waiting ticket's id and by the blocker's id.
+func (r *Repository) TicketLinks(ctx context.Context, projectID string) (map[string][]aggregate.BlockerRef, map[string][]aggregate.BlockerRef, error) {
+	waiting := map[string][]aggregate.BlockerRef{}
+	blocking := map[string][]aggregate.BlockerRef{}
+	const waitingQuery = `SELECT b.blocked_ticket_id, ` + linkCols + ` FROM board_ticket_blockers b
+		JOIN board_tickets w ON w.id = b.blocked_ticket_id
+		JOIN board_tickets blk ON blk.id = b.blocker_ticket_id
+		WHERE w.project_id = ? ORDER BY blk.number`
+	// blockingQuery keys by the blocker and resolves the waiting ticket —
+	// the edge's other endpoint — filtered to blockers in this project.
+	const blockingQuery = `SELECT b.blocker_ticket_id, ` + linkCols + ` FROM board_ticket_blockers b
+		JOIN board_tickets blk ON blk.id = b.blocked_ticket_id
+		JOIN board_tickets w ON w.id = b.blocker_ticket_id
+		WHERE w.project_id = ? ORDER BY blk.number`
+	for _, q := range []struct {
+		query string
+		into  map[string][]aggregate.BlockerRef
+	}{{waitingQuery, waiting}, {blockingQuery, blocking}} {
+		rows, err := r.db.QueryContext(ctx, q.query, projectID)
+		if err != nil {
+			return nil, nil, err
+		}
+		for rows.Next() {
+			var owner string
+			var b aggregate.BlockerRef
+			var status string
+			if err := rows.Scan(&owner, &b.ID, &b.Number, &b.Title, &status, &b.ProjectID); err != nil {
+				rows.Close()
+				return nil, nil, err
+			}
+			parsed, ok := enum.ParseTicketStatus(status)
+			if !ok {
+				rows.Close()
+				return nil, nil, fmt.Errorf("ticket %q corrupt status %q", b.ID, status)
+			}
+			b.Status = parsed
+			q.into[owner] = append(q.into[owner], b)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		rows.Close()
+	}
+	return waiting, blocking, nil
+}
+
+func replaceBlockersTx(ctx context.Context, tx *sql.Tx, ticketID string, blockerIDs []string, by valueobject.BoardActor, now time.Time) error {
+	if len(blockerIDs) == 0 {
+		_, err := tx.ExecContext(ctx, `DELETE FROM board_ticket_blockers WHERE blocked_ticket_id = ?`, ticketID)
+		return err
+	}
+	keep := make([]string, len(blockerIDs))
+	for i := range blockerIDs {
+		keep[i] = "?"
+	}
+	args := append([]any{ticketID}, stringsToAnys(blockerIDs)...)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM board_ticket_blockers
+		WHERE blocked_ticket_id = ? AND blocker_ticket_id NOT IN (`+strings.Join(keep, ",")+`)`, args...); err != nil {
+		return err
+	}
+	for _, id := range blockerIDs {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO board_ticket_blockers
+			(blocked_ticket_id, blocker_ticket_id, created_by_kind, created_by_id, created_by_name, created_at)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			ticketID, id, by.Kind, by.ID, by.Name, ms(now)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func stringsToAnys(in []string) []any {
+	out := make([]any, len(in))
+	for i, v := range in {
+		out[i] = v
+	}
+	return out
+}
+
+// SaveTicketBlockers stores the ticket, its activities, and its blocked-by
+// set in one transaction so a link change and its activity line commit
+// together. blockerIDs nil leaves the link set untouched.
+func (r *Repository) SaveTicketBlockers(ctx context.Context, t *aggregate.Ticket, acts []entity.TicketActivity, blockerIDs []string, by valueobject.BoardActor, now time.Time) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := updateTicket(ctx, tx, t); err != nil {
+		return err
+	}
+	if err := insertActivities(ctx, tx, t.ID(), acts); err != nil {
+		return err
+	}
+	if blockerIDs != nil {
+		if err := replaceBlockersTx(ctx, tx, t.ID(), blockerIDs, by, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func scanStrings(rows *sql.Rows) ([]string, error) {

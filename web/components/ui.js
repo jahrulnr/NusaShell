@@ -514,6 +514,7 @@ export function Toasts() {
   return html`<div class="fixed z-[60] top-14 right-4 left-4 sm:left-auto flex flex-col gap-2 items-end pointer-events-none" aria-live="polite">
     ${s.toasts.map((t) => html`<div key=${t.id} role=${t.kind === 'error' ? 'alert' : 'status'}
       class=${cx('pointer-events-auto max-w-sm w-full sm:w-auto flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-[13px] shadow-pop bg-raised',
+        t.wide && 'sm:max-w-xl',
         t.kind === 'error' ? 'border-bad/40' : t.kind === 'warning' ? 'border-warn/40' : 'border-line')}>
       ${(t.kind === 'error' || t.kind === 'warning') && html`<${Icon} name="alert" class=${cx('mt-0.5', t.kind === 'error' ? 'text-bad' : 'text-warn')} />`}
       <span class="flex-1 break-words">${t.message}</span>

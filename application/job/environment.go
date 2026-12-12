@@ -27,6 +27,16 @@ type EnvironmentDriver interface {
 	TextService(enum.Style) (dservice.TextModelService, bool)
 	Tool(string) (dservice.Tool, bool)
 	ToolSchemas() []valueobject.ToolSchema
+	// CoreToolSchemas is the fixed half of ToolSchemas — the schemas the
+	// driver's Tools map owns, without the reloadable Extra catalog. A
+	// room declares these on the wire; the deferred half reaches the
+	// model through mcp_search/mcp_call instead, so tools[] stays stable
+	// while external MCP servers come and go.
+	CoreToolSchemas() []valueobject.ToolSchema
+	// DeferredTools is the reloadable half: the Extra catalog minus names
+	// the fixed Tools already own (a fixed tool wins a clash), sorted by
+	// name. It is the set mcp_search advertises and mcp_call may run.
+	DeferredTools() []dservice.Tool
 	// ToolContexts renders the system-owned context records a turn
 	// persists before each provider call — the enabled, system-callable
 	// tool snapshots, each under its real tool name. skip names the slots
@@ -128,21 +138,46 @@ func (b EnvironmentBundle) Tool(name string) (dservice.Tool, bool) {
 }
 
 func (b EnvironmentBundle) ToolSchemas() []valueobject.ToolSchema {
-	schemas := make([]valueobject.ToolSchema, 0, len(b.Tools))
-	for _, tool := range b.Tools {
+	schemas := b.CoreToolSchemas()
+	for _, tool := range b.DeferredTools() {
 		schemas = append(schemas, tool.Schema())
-	}
-	if b.Extra != nil {
-		for _, tool := range b.Extra.Tools() {
-			if _, fixed := b.Tools[tool.Schema().Name()]; !fixed {
-				schemas = append(schemas, tool.Schema())
-			}
-		}
 	}
 	slices.SortFunc(schemas, func(a, b valueobject.ToolSchema) int {
 		return strings.Compare(a.Name(), b.Name())
 	})
 	return schemas
+}
+
+// CoreToolSchemas lists only the fixed Tools map's schemas, sorted by
+// name — the same relative order ToolSchemas gave them.
+func (b EnvironmentBundle) CoreToolSchemas() []valueobject.ToolSchema {
+	schemas := make([]valueobject.ToolSchema, 0, len(b.Tools))
+	for _, tool := range b.Tools {
+		schemas = append(schemas, tool.Schema())
+	}
+	slices.SortFunc(schemas, func(a, b valueobject.ToolSchema) int {
+		return strings.Compare(a.Name(), b.Name())
+	})
+	return schemas
+}
+
+// DeferredTools lists the Extra catalog minus names the fixed Tools map
+// already owns — the same clash rule ToolSchemas applies — sorted by
+// schema name so every consumer sees one deterministic order.
+func (b EnvironmentBundle) DeferredTools() []dservice.Tool {
+	if b.Extra == nil {
+		return nil
+	}
+	out := make([]dservice.Tool, 0)
+	for _, tool := range b.Extra.Tools() {
+		if _, fixed := b.Tools[tool.Schema().Name()]; !fixed {
+			out = append(out, tool)
+		}
+	}
+	slices.SortFunc(out, func(a, b dservice.Tool) int {
+		return strings.Compare(a.Schema().Name(), b.Schema().Name())
+	})
+	return out
 }
 
 // ToolContexts executes every system-callable tool against the turn's

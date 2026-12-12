@@ -11,6 +11,7 @@ import {
 } from '../lib/browserprofiles.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, Dialog, ErrorBlock, IconButton, Select, Spinner, Toggle } from './ui.js';
+import { BROWSER_IDENTITY } from '../lib/disclosures.js';
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 const areaCls = 'rounded-lg bg-raised border border-line px-2.5 py-1.5 text-[13px] font-mono outline-none focus:border-accent w-full';
@@ -59,7 +60,7 @@ export function BrowserProfiles() {
   return html`<section class="mb-8">
     <div class="flex items-end justify-between gap-4 mb-4 flex-wrap">
       <div><h2 class="text-[17px] font-semibold">Browser profiles</h2>
-        <p class="text-muted text-[13px] mt-0.5">Each profile keeps its own logins, cookies, and identity. A thread picks its profile in the browser panel.</p></div>
+        <p class="text-muted text-[13px] mt-0.5">Each profile keeps its own logins, cookies, and identity. A thread picks its profile in the browser panel. ${BROWSER_IDENTITY}</p></div>
       <div class="flex items-center gap-2">
         <${Button} onClick=${() => setImporting({ key: 'import-' + Date.now() })}><${Icon} name="download" size=${14} /> Import from a browser</${Button}>
         <${Button} kind="primary" onClick=${() => setCreating(true)}><${Icon} name="plus" size=${14} /> New profile</${Button}>

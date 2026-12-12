@@ -66,10 +66,17 @@ const keepRuns = 100
 // tick is how often the scheduler looks for due automations.
 const tick = 5 * time.Second
 
+// FusionReader is the narrow fusion lookup a fusion-bound automation's
+// launch needs; a Fusion repository satisfies it.
+type FusionReader interface {
+	Get(ctx context.Context, id string) (*aggregate.Fusion, error)
+}
+
 // App is the automation use case and its scheduler.
 type App struct {
 	repo     drepo.Automation
 	projects drepo.Project
+	fusions  FusionReader
 	secrets  drepo.SecretStore
 	runner   Runner
 	rooms    Rooms
@@ -87,12 +94,13 @@ type App struct {
 }
 
 // New wires the use case. zone is the server's time zone, the default for
-// new schedules. chats and alerts may be nil.
-func New(repo drepo.Automation, projects drepo.Project, secrets drepo.SecretStore, runner Runner, rooms Rooms, chats Chats, alerts Alerts, zone string, log *slog.Logger) *App {
+// new schedules. fusions, chats and alerts may be nil; a nil fusions fails
+// fusion-bound runs at launch.
+func New(repo drepo.Automation, projects drepo.Project, fusions FusionReader, secrets drepo.SecretStore, runner Runner, rooms Rooms, chats Chats, alerts Alerts, zone string, log *slog.Logger) *App {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &App{repo: repo, projects: projects, secrets: secrets, runner: runner, rooms: rooms, chats: chats, alerts: alerts, zone: zone,
+	return &App{repo: repo, projects: projects, fusions: fusions, secrets: secrets, runner: runner, rooms: rooms, chats: chats, alerts: alerts, zone: zone,
 		log: log.With("component", "automations"), now: time.Now, runCtx: context.Background()}
 }
 
@@ -120,14 +128,17 @@ type Input struct {
 	AgentID    string
 	ProviderID string
 	ModelID    string
-	Schedule   string // "once", "cron", or "webhook"
-	RunAt      time.Time
-	Cron       string
-	Timezone   string
-	Events     []string
-	Thread     string // "new" or "same"; empty is "new"
-	ProjectID  string
-	Notify     *Chat
+	// FusionID runs on a fusion's lead instead of an explicit runtime;
+	// it excludes AgentID/ProviderID/ModelID.
+	FusionID  string
+	Schedule  string // "once", "cron", or "webhook"
+	RunAt     time.Time
+	Cron      string
+	Timezone  string
+	Events    []string
+	Thread    string // "new" or "same"; empty is "new"
+	ProjectID string
+	Notify    *Chat
 	// Next chains a successful run's final reply into that automation;
 	// "" ends the chain. GateWhen is "always" or "changed"; Quiet sends no
 	// chat message on success (failures still notify).
@@ -164,6 +175,7 @@ type View struct {
 	AgentID        string     `json:"agentId,omitempty"`
 	ProviderID     string     `json:"providerId,omitempty"`
 	ModelID        string     `json:"modelId,omitempty"`
+	FusionID       string     `json:"fusionId,omitempty"`
 	Schedule       string     `json:"schedule"`
 	RunAt          *time.Time `json:"runAt,omitempty"`
 	Cron           string     `json:"cron,omitempty"`
@@ -214,7 +226,7 @@ func timePtr(t time.Time) *time.Time {
 
 func (a *App) view(au aggregate.Automation, last *entity.AutomationRun) View {
 	s := au.Schedule()
-	v := View{ID: au.ID(), Name: au.Name(), Prompt: au.Prompt(), AgentID: au.AgentID(), ProviderID: au.ProviderID(), ModelID: au.ModelID(),
+	v := View{ID: au.ID(), Name: au.Name(), Prompt: au.Prompt(), AgentID: au.AgentID(), ProviderID: au.ProviderID(), ModelID: au.ModelID(), FusionID: au.FusionID(),
 		Schedule: string(s.Kind()), RunAt: timePtr(s.At()), Cron: s.Cron(), Timezone: s.Zone(), Events: au.Events(), Thread: au.Thread().String(),
 		ConversationID: au.ConversationID(), ProjectID: au.ProjectID(), ExpiresAt: timePtr(au.ExpiresAt()), Enabled: au.Enabled(),
 		Expired: au.Expired(a.now()), NextRunAt: timePtr(au.NextRunAt()), CreatedAt: au.CreatedAt(), UpdatedAt: au.UpdatedAt()}
@@ -251,7 +263,7 @@ func (a *App) apply(ctx context.Context, au *aggregate.Automation, in Input, now
 	if err := au.Describe(in.Name, in.Prompt); err != nil {
 		return invalid(err)
 	}
-	if err := au.SetRuntime(in.AgentID, in.ProviderID, in.ModelID); err != nil {
+	if err := au.SetRuntime(in.AgentID, in.ProviderID, in.ModelID, in.FusionID); err != nil {
 		return invalid(err)
 	}
 	zone := strings.TrimSpace(in.Timezone)
@@ -907,12 +919,31 @@ func (a *App) launch(ctx context.Context, au aggregate.Automation, run *entity.A
 		finish(enum.RunFailed, "the automation expired before the run started")
 		return
 	}
+	// A fusion-bound run needs its fusion before any room work: the run's
+	// thread leads it, so a missing one fails the run naming the id.
+	if fusionID := au.FusionID(); fusionID != "" {
+		if a.fusions == nil {
+			finish(enum.RunFailed, "fusions unavailable")
+			return
+		}
+		if _, err := a.fusions.Get(ctx, fusionID); err != nil {
+			if ctx.Err() != nil {
+				finish(enum.RunInterrupted, "the server stopped during the run")
+				return
+			}
+			finish(enum.RunFailed, apperror.As(err).Error())
+			return
+		}
+	}
 	convID := ""
 	if au.Thread() == enum.AutomationThreadSame && au.ConversationID() != "" {
-		_, err := a.rooms.Info(ctx, au.ConversationID())
+		info, err := a.rooms.Info(ctx, au.ConversationID())
 		switch {
-		case err == nil:
+		case err == nil && (au.FusionID() == "" || info.FusionID == au.FusionID()):
 			convID = au.ConversationID()
+		case err == nil:
+			// The kept thread leads a different fusion — its history
+			// belongs to that runtime, so the run opens a new one.
 		case apperror.As(err).StatusCode() == apperror.StatusNotFound:
 			// The kept thread is gone — the run opens a new one.
 		default:
@@ -942,7 +973,7 @@ func (a *App) launch(ctx context.Context, au aggregate.Automation, run *entity.A
 	if err := a.repo.SaveRun(context.Background(), run); err != nil {
 		a.log.Warn("could not record a run", "automation", au.ID(), "error", err)
 	}
-	opts := appjob.SendOptions{Agent: au.AgentID(), Project: au.ProjectID(),
+	opts := appjob.SendOptions{Agent: au.AgentID(), Fusion: au.FusionID(), Project: au.ProjectID(),
 		Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: au.Name()}}
 	// The reply's final text feeds the changed gate and the chain: deltas
 	// accumulate per assistant message, and a tool boundary means the text

@@ -67,7 +67,7 @@ func TestGetSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Roles keep their nesting; only whitelisted leaves cross.
-	if got := string(doc["models"]["utility"]); got != `{"model":"m","provider":"or"}` {
+	if got := string(doc["models"]["utility"]); got != `{"agent":"","model":"m","provider":"or"}` {
 		t.Fatalf("models.utility = %s", got)
 	}
 	if got := string(doc["models"]["chat"]); got != `{"agent":"claude"}` {
@@ -115,7 +115,7 @@ func TestPatchSettings(t *testing.T) {
 	w.got = nil
 	for _, body := range []string{
 		`{"values":{"models.utility.provider":"or","storage.dir":"/x"}}`,
-		`{"values":{"models.utility.agent":"claude"}}`,
+		`{"values":{"models.utility.effort":"high"}}`,
 		`{"values":{"server.port":null}}`,
 		`{"values":{}}`,
 	} {

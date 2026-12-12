@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appskill "github.com/jahrulnr/nusashell/application/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -208,7 +209,9 @@ func TestSkillCandidateEval(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { eng.conversations.Shutdown(context.Background()); eng.logger.Close(); eng.db.Close() })
-	eng.conversations.UseUtility(func() (string, string) { return provider, model })
+	eng.conversations.UseUtility(func() appconversation.UtilityRole {
+		return appconversation.UtilityRole{Provider: provider, Model: model}
+	})
 
 	// The mutation run: SKILL_EVAL_MUTATE=scan or =evidence neutralizes one of
 	// the pipe's teeth through the seam, so a red case proves the pipe — not

@@ -32,3 +32,22 @@ func TestBrowserCatalogMapsToolTimeoutToReadableError(t *testing.T) {
 		t.Fatalf("MCP error text = %q, want %q", err.Error(), want)
 	}
 }
+
+// browser_evaluate runs inside the owner's signed-in profile, so its
+// description must say the script sees and can change that session's cookies
+// and storage (#140).
+func TestBrowserEvaluateDescriptionDisclosesSession(t *testing.T) {
+	cat := Browser(nil)
+	for _, tool := range cat.Tools {
+		if tool.Name != "browser_evaluate" {
+			continue
+		}
+		for _, want := range []string{"session", "cookies", "storage", "read or change"} {
+			if !strings.Contains(tool.Description, want) {
+				t.Fatalf("browser_evaluate description misses %q: %q", want, tool.Description)
+			}
+		}
+		return
+	}
+	t.Fatal("browser_evaluate missing from the browser catalog")
+}

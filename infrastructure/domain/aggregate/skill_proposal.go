@@ -14,10 +14,13 @@ import (
 var ErrSkillProposalDecided = errors.New("this proposal was already decided")
 
 // SkillProposal is one learned-skill change the loop made: a new skill
-// (create) or a rewrite of one the library holds (patch). The pass admits it
-// and applies it at once; the owner may revert it afterwards. A patch is read
-// against the digest of the whole SKILL.md it rewrites, so applying it never
-// lands on a file that changed since.
+// (create), a rewrite of one the library holds (patch), a consolidation of
+// several into the survivor the proposal names (merge), or the removal of
+// one (delete). The pass admits it and applies it at once; the owner may
+// revert it afterwards. A patch or a merge's survivor is read against the
+// digest of the whole manifest it rewrites, so applying it never lands on
+// files that changed since; a merge's other sources and a delete's target
+// carry the same read in their source records.
 type SkillProposal struct {
 	id            string
 	op            enum.SkillProposalOp
@@ -52,9 +55,16 @@ type SkillProposal struct {
 	previousFile  string
 	previousFiles map[string]string
 	files         []valueobject.SkillFile
-	revertedAt    time.Time
-	createdAt     time.Time
-	decidedAt     time.Time
+	// sources is the merge/delete record: for a merge, every source the
+	// change removes — never the survivor, whose pre-image rides in
+	// previousFile/previousFiles like a patch's; for a delete, the one
+	// skill it removes. Digest is the manifest digest the pass read and the
+	// apply compares against; Path is that skill's SKILL.md; File and Files
+	// are the pre-image apply records before the first filesystem write.
+	sources    []SkillProposalSource
+	revertedAt time.Time
+	createdAt  time.Time
+	decidedAt  time.Time
 	// evidenceAt is when the cited evidence happened, for the owner to read beside
 	// it; zero when the turn carried no time.
 	evidenceAt time.Time
@@ -83,10 +93,29 @@ type SkillProposalInput struct {
 	// Files is the manifest's supporting files the change writes, empty for a
 	// SKILL.md-only skill.
 	Files []valueobject.SkillFile
+	// Sources is the merge/delete record admitted with the draft: for a
+	// merge the sources it removes (the survivor is the target, never a
+	// source), for a delete the skill itself. File and Files stay empty —
+	// they are the pre-image apply records, not admission data.
+	Sources []SkillProposalSource
 	// Genre is the body contract the draft declares — procedure when unset.
 	// It is admission metadata: the proposal keeps the body, and the genre
 	// is read back from it, never stored beside it.
 	Genre enum.SkillGenre
+}
+
+// SkillProposalSource is one learned skill a merge removes or a delete
+// targets: the name and manifest digest the pass read — the compare-and-swap
+// the apply and the ownership commit check — and the SKILL.md path the
+// change was read at. File and Files are the pre-image the write-ahead
+// record stores before the filesystem write: the exact SKILL.md bytes and
+// the supporting-file map a revert puts back.
+type SkillProposalSource struct {
+	Name   string            `json:"name"`
+	Digest string            `json:"digest"`
+	Path   string            `json:"path"`
+	File   string            `json:"file,omitempty"`
+	Files  map[string]string `json:"files,omitempty"`
 }
 
 // NewSkillProposal refuses a draft that breaks a skill rule, with every broken
@@ -98,7 +127,7 @@ func NewSkillProposal(id string, in SkillProposalInput, now time.Time) (*SkillPr
 	}
 	op, ok := enum.ParseSkillProposalOp(string(in.Op))
 	if !ok {
-		return nil, fmt.Errorf("skill proposal op %q is not one of create, patch", in.Op)
+		return nil, fmt.Errorf("skill proposal op %q is not one of create, patch, merge, delete", in.Op)
 	}
 	kind, ok := enum.ParseSkillKind(string(in.Kind))
 	if !ok {
@@ -106,7 +135,7 @@ func NewSkillProposal(id string, in SkillProposalInput, now time.Time) (*SkillPr
 	}
 	evidenceKind, ok := enum.ParseSkillEvidenceKind(string(in.EvidenceKind))
 	if !ok {
-		return nil, fmt.Errorf("evidence kind %q is not one of quote, rewrite, repeat, call", in.EvidenceKind)
+		return nil, fmt.Errorf("evidence kind %q is not one of quote, rewrite, repeat, call, read", in.EvidenceKind)
 	}
 	if now.IsZero() {
 		return nil, errors.New("a proposal carries when it was created")
@@ -118,7 +147,7 @@ func NewSkillProposal(id string, in SkillProposalInput, now time.Time) (*SkillPr
 		}
 		return nil, errors.New(strings.Join(msgs, "; "))
 	}
-	return &SkillProposal{id: vo.String(), op: op, kind: kind, name: in.Name, description: in.Description, body: in.Body, evidence: in.Evidence, evidenceKind: evidenceKind, evidenceAt: in.EvidenceAt, tool: in.Tool, reason: in.Reason, targetName: in.TargetName, targetDigest: in.TargetDigest, targetLevel: in.TargetLevel, files: in.Files, status: enum.SkillProposalPending, createdAt: now}, nil
+	return &SkillProposal{id: vo.String(), op: op, kind: kind, name: in.Name, description: in.Description, body: in.Body, evidence: in.Evidence, evidenceKind: evidenceKind, evidenceAt: in.EvidenceAt, tool: in.Tool, reason: in.Reason, targetName: in.TargetName, targetDigest: in.TargetDigest, targetLevel: in.TargetLevel, files: in.Files, sources: in.Sources, status: enum.SkillProposalPending, createdAt: now}, nil
 }
 
 // SetStored restores a proposal from storage. Each status carries only its own
@@ -144,10 +173,11 @@ func (p *SkillProposal) SetStored(status enum.SkillProposalStatus, acceptedPath 
 			return fmt.Errorf("skill level %q is not one of user, agent", acceptedLevel)
 		}
 		// A stored state must be one Accept could produce — enforcement ahead
-		// of advertisement: a patch is accepted only at agent level, so no
-		// row hydrating one at the owner's level may come back to life.
-		if p.op == enum.SkillProposalPatch && acceptedLevel != enum.SkillLevelAgent {
-			return errors.New("an accepted patch is stored at agent level")
+		// of advertisement: a patch or a merge's survivor is accepted only at
+		// agent level, so no row hydrating one at the owner's level may come
+		// back to life.
+		if (p.op == enum.SkillProposalPatch || p.op == enum.SkillProposalMerge) && acceptedLevel != enum.SkillLevelAgent {
+			return errors.New("an accepted patch or merge is stored at agent level")
 		}
 	case enum.SkillProposalDismissed:
 		if dismissReason == "" || decidedAt.IsZero() || acceptedPath != "" || acceptedLevel != "" {
@@ -199,21 +229,22 @@ func (p *SkillProposal) SetStoredHistory(previousFile string, revertedAt time.Ti
 	if (p.status == enum.SkillProposalReverted) == revertedAt.IsZero() {
 		return errors.New("a reverted proposal, and only a reverted one, carries when it was reverted")
 	}
-	if previousFile != "" && p.op != enum.SkillProposalPatch {
-		return errors.New("only a patch replaces a file")
+	if previousFile != "" && p.op != enum.SkillProposalPatch && p.op != enum.SkillProposalMerge {
+		return errors.New("only a patch or a merge replaces a file")
 	}
 	p.previousFile, p.revertedAt = previousFile, revertedAt
 	return nil
 }
 
-// SetPreviousFile records the exact SKILL.md a patch is about to replace, so
-// a revert can put those bytes back. It is set before the change is applied.
+// SetPreviousFile records the exact SKILL.md a patch — or a merge's
+// survivor — is about to replace, so a revert can put those bytes back. It
+// is set before the change is applied.
 func (p *SkillProposal) SetPreviousFile(file string) error {
 	if p.status != enum.SkillProposalPending {
 		return ErrSkillProposalDecided
 	}
-	if p.op != enum.SkillProposalPatch {
-		return errors.New("a create replaces no file")
+	if p.op != enum.SkillProposalPatch && p.op != enum.SkillProposalMerge {
+		return errors.New("only a patch or a merge replaces a file")
 	}
 	if strings.TrimSpace(file) == "" {
 		return errors.New("a patch records the file it replaces")
@@ -231,8 +262,8 @@ func (p *SkillProposal) SetPreviousFiles(files map[string]string) error {
 	if p.status != enum.SkillProposalPending {
 		return ErrSkillProposalDecided
 	}
-	if p.op != enum.SkillProposalPatch {
-		return errors.New("a create replaces no files")
+	if p.op != enum.SkillProposalPatch && p.op != enum.SkillProposalMerge {
+		return errors.New("only a patch or a merge replaces files")
 	}
 	if files == nil {
 		return errors.New("a patch records its supporting-file pre-image, empty when there was none")
@@ -242,14 +273,49 @@ func (p *SkillProposal) SetPreviousFiles(files map[string]string) error {
 }
 
 // SetStoredManifest restores the manifest a stored proposal carries: the
-// supporting files the change writes and the pre-image a patch keeps. A
-// pre-image belongs to a patch alone, as previousFile does.
+// supporting files the change writes and the pre-image a patch or a merge's
+// survivor keeps. A pre-image belongs to a patch or a merge alone, as
+// previousFile does.
 func (p *SkillProposal) SetStoredManifest(files []valueobject.SkillFile, previousFiles map[string]string) error {
-	if len(previousFiles) > 0 && p.op != enum.SkillProposalPatch {
-		return errors.New("only a patch replaces supporting files")
+	if len(previousFiles) > 0 && p.op != enum.SkillProposalPatch && p.op != enum.SkillProposalMerge {
+		return errors.New("only a patch or a merge replaces supporting files")
 	}
 	p.files, p.previousFiles = files, previousFiles
 	return nil
+}
+
+// SetStoredSources restores the merge/delete source records a stored
+// proposal carries: the admitted name, digest, and path, with whatever
+// pre-image the write-ahead record already stored.
+func (p *SkillProposal) SetStoredSources(sources []SkillProposalSource) {
+	p.sources = sources
+}
+
+// RecordSourcePreimage stores the exact bytes and manifest one merge source
+// or delete target is about to lose, so a revert can put them back. It is
+// set before the change applies, like SetPreviousFile, and names must match
+// the admitted sources — a pre-image for a skill the proposal does not name
+// is a write the decision never described.
+func (p *SkillProposal) RecordSourcePreimage(name, file string, files map[string]string) error {
+	if p.status != enum.SkillProposalPending {
+		return ErrSkillProposalDecided
+	}
+	if p.op != enum.SkillProposalMerge && p.op != enum.SkillProposalDelete {
+		return errors.New("only a merge or a delete records source pre-images")
+	}
+	if strings.TrimSpace(file) == "" {
+		return errors.New("a source pre-image records the file it replaces")
+	}
+	if files == nil {
+		return errors.New("a source pre-image records its supporting files, empty when there were none")
+	}
+	for i := range p.sources {
+		if p.sources[i].Name == name {
+			p.sources[i].File, p.sources[i].Files = file, files
+			return nil
+		}
+	}
+	return fmt.Errorf("the proposal names no source %q", name)
 }
 
 // Revert records that the owner reverted an applied change. The reason is the
@@ -279,15 +345,32 @@ func (p *SkillProposal) SetStoredFileState(originalDigest, currentFile, currentD
 
 // BeginApply marks a pending proposal as applying: its pre-image is recorded
 // and its filesystem write is about to start or was interrupted. A patch must
-// already carry the pre-image it will restore — the write-ahead record is the
-// whole point of the status, so marking without it is refused. The decision
-// itself still lands through Accept.
+// already carry the pre-image it will restore, a merge its survivor's and
+// every removed source's, and a delete its target's — the write-ahead record
+// is the whole point of the status, so marking without it is refused. The
+// decision itself still lands through Accept.
 func (p *SkillProposal) BeginApply() error {
 	if p.status != enum.SkillProposalPending {
 		return ErrSkillProposalDecided
 	}
-	if p.op == enum.SkillProposalPatch && p.previousFile == "" {
-		return errors.New("a patch records the file it replaces before it applies")
+	switch p.op {
+	case enum.SkillProposalPatch:
+		if p.previousFile == "" {
+			return errors.New("a patch records the file it replaces before it applies")
+		}
+	case enum.SkillProposalMerge:
+		if p.previousFile == "" {
+			return errors.New("a merge records the survivor's file before it applies")
+		}
+		for _, s := range p.sources {
+			if s.File == "" {
+				return fmt.Errorf("a merge records the pre-image of source %q before it applies", s.Name)
+			}
+		}
+	case enum.SkillProposalDelete:
+		if len(p.sources) != 1 || p.sources[0].File == "" {
+			return errors.New("a delete records its target's file before it applies")
+		}
 	}
 	p.status = enum.SkillProposalApplying
 	return nil
@@ -295,13 +378,17 @@ func (p *SkillProposal) BeginApply() error {
 
 // ReleaseApply returns an applying proposal to pending after its write was
 // rolled back or never landed: the apply is open again and a later attempt
-// re-reads the pre-image fresh, so the recorded one is cleared.
+// re-reads the pre-image fresh, so the recorded one is cleared. The admitted
+// source records — name, digest, path — stay; only their pre-images go.
 func (p *SkillProposal) ReleaseApply() error {
 	if p.status != enum.SkillProposalApplying {
 		return ErrSkillProposalDecided
 	}
 	p.status = enum.SkillProposalPending
 	p.previousFile, p.previousFiles = "", nil
+	for i := range p.sources {
+		p.sources[i].File, p.sources[i].Files = "", nil
+	}
 	return nil
 }
 
@@ -322,8 +409,8 @@ func (p *SkillProposal) Accept(path string, level enum.SkillLevel, now time.Time
 	if _, ok := enum.ParseSkillLevel(string(level)); !ok {
 		return fmt.Errorf("skill level %q is not one of user, agent", level)
 	}
-	if p.op == enum.SkillProposalPatch && level != enum.SkillLevelAgent {
-		return errors.New("a patch keeps the skill's level, so it is accepted at agent level")
+	if (p.op == enum.SkillProposalPatch || p.op == enum.SkillProposalMerge) && level != enum.SkillLevelAgent {
+		return errors.New("a patch or merge keeps the skill's level, so it is accepted at agent level")
 	}
 	if now.IsZero() {
 		return errors.New("a decision carries when it was made")
@@ -407,13 +494,15 @@ func (p *SkillProposal) dismiss(reason string, now time.Time, open bool) error {
 	return nil
 }
 
-// Changes reports whether a patch's target, as the last observed ownership row
-// records it, is no longer the file the patch was read against, or is no longer
-// an agent-level skill the loop may rewrite. The row moves only when the owner's
-// file is observed, so a change the row has not seen yet is not reported here.
-// A create has no target and never changes.
+// Changes reports whether a patch's or a delete's target, as the last
+// observed ownership row records it, is no longer the file the change was
+// read against, or is no longer an agent-level skill the loop may rewrite.
+// The row moves only when the owner's file is observed, so a change the row
+// has not seen yet is not reported here. A create and a merge have no single
+// target the row check can name — a merge's sources are re-verified at
+// apply — so they never report a change here.
 func (p *SkillProposal) Changes(target *SkillOwnership) bool {
-	if p.op != enum.SkillProposalPatch {
+	if p.op != enum.SkillProposalPatch && p.op != enum.SkillProposalDelete {
 		return false
 	}
 	return target == nil || target.Root() != enum.SkillRootNusashell || target.Level() != enum.SkillLevelAgent || target.Name() != p.targetName || target.Digest() != p.targetDigest
@@ -453,4 +542,7 @@ func (p *SkillProposal) PreviousFiles() map[string]string {
 	return p.previousFiles
 }
 func (p *SkillProposal) Files() []valueobject.SkillFile { return p.files }
-func (p *SkillProposal) RevertedAt() time.Time          { return p.revertedAt }
+func (p *SkillProposal) Sources() []SkillProposalSource {
+	return p.sources
+}
+func (p *SkillProposal) RevertedAt() time.Time { return p.revertedAt }

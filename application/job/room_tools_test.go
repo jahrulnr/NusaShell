@@ -128,7 +128,7 @@ func TestFoldScratchEstimateCountsTheRoomCatalog(t *testing.T) {
 		tools[schema.Name()] = fatTool{schema: schema}
 	}
 	driver := EnvironmentBundle{Tools: tools}
-	list := roomToolSchemas(ctx, conv, driver, d.SummaryTool)
+	list := roomToolSchemas(ctx, conv, driver, d.SummaryTool).wire
 
 	// The fold scratch's shape: the room's system prompt, the handoff
 	// instruction, and the call surface under test.

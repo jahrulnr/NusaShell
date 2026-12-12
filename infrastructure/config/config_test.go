@@ -222,9 +222,9 @@ func TestValidateExpandsHomeDir(t *testing.T) {
 	}
 }
 
-// The threads and chat roles may name an agent or a provider, not both; the other roles
-// call a model directly and refuse an agent. A provider without a model
-// is not assigned.
+// The threads, chat, and utility roles may name an agent or a provider,
+// not both; the other roles call a model directly and refuse an agent.
+// A provider without a model is not assigned.
 func TestValidateModelRoles(t *testing.T) {
 	c, err := Validate([]byte(`{"models":{"threads":{"agent":"codex"},"chat":{"agent":" claude "},"utility":{"provider":"or","model":"m"},"image":{"provider":"or"}}}`))
 	if err != nil {
@@ -236,9 +236,43 @@ func TestValidateModelRoles(t *testing.T) {
 	for _, raw := range []string{
 		`{"models":{"chat":{"agent":"claude","provider":"or"}}}`,
 		`{"models":{"threads":{"agent":"claude","provider":"or"}}}`,
-		`{"models":{"utility":{"agent":"claude"}}}`,
+		`{"models":{"utility":{"agent":"claude","provider":"or"}}}`,
 		`{"models":{"speech":{"agent":"claude"}}}`,
 		`{"models":{"rerank":{"agent":"claude"}}}`,
+	} {
+		if _, err := Validate([]byte(raw)); err == nil {
+			t.Fatalf("%s must fail validation", raw)
+		}
+	}
+}
+
+// Utility is the one app job an agent may serve: the agent alone, or the
+// agent with a model pick on the same leaf. Its provider pair stays the
+// alternative, and fusion and effort remain threads-only.
+func TestValidateModelRoleUtilityAgent(t *testing.T) {
+	for _, raw := range []string{
+		`{"models":{"utility":{"agent":"claude"}}}`,
+		`{"models":{"utility":{"agent":" claude ","model":" sonnet "}}}`,
+	} {
+		c, err := Validate([]byte(raw))
+		if err != nil {
+			t.Fatalf("%s must validate: %v", raw, err)
+		}
+		if c.Models.Utility.Agent == "" || !c.Models.Utility.Assigned() || c.Models.Utility.Kind() != enum.RuntimeAgent {
+			t.Fatalf("%s: utility role = %+v", raw, c.Models.Utility)
+		}
+	}
+	c, err := Validate([]byte(`{"models":{"utility":{"agent":"claude","model":"sonnet"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Models.Utility.Model != "sonnet" {
+		t.Fatalf("agent model pick lost: %+v", c.Models.Utility)
+	}
+	for _, raw := range []string{
+		`{"models":{"utility":{"agent":"claude","provider":"or","model":"m"}}}`,
+		`{"models":{"utility":{"agent":"claude","effort":"high"}}}`,
+		`{"models":{"utility":{"fusion":"pair"}}}`,
 	} {
 		if _, err := Validate([]byte(raw)); err == nil {
 			t.Fatalf("%s must fail validation", raw)

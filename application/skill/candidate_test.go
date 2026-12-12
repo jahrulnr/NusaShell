@@ -568,3 +568,92 @@ func TestCandidateRefusesACitationOfATrimmedLine(t *testing.T) {
 		t.Errorf("the surviving-line citation: outcome %s, want stored — the trim must be the only difference", outcome)
 	}
 }
+
+// The cooldown's name+op keying covers the review pass's ops unchanged: a
+// delete or merge still in flight holds its name against the candidate's
+// create, an owner revert holds the name for the reverted op only — the
+// recreation hold is released — and an applied delete holds nothing, so a
+// genuinely relearned skill is not frozen out.
+func TestCandidateCooldownSeenKeysDeleteAndMergeByNameAndOp(t *testing.T) {
+	w := &decideWorld{proposals: map[string]*aggregate.SkillProposal{}, rows: map[string]*aggregate.SkillOwnership{}, files: map[string]string{}}
+	ctx := context.Background()
+	seen := func(name string, op enum.SkillProposalOp) bool {
+		t.Helper()
+		hit, err := decideProposals{w}.Seen(ctx, name, op, validateTurnAt.Add(-30*24*time.Hour))
+		if err != nil {
+			t.Fatalf("seen %s %s: %v", name, op, err)
+		}
+		return hit
+	}
+
+	// A pending delete holds the name against a candidate create.
+	pendingDelete, err := aggregate.NewSkillProposal("sprop_del", aggregate.SkillProposalInput{
+		Op: enum.SkillProposalDelete, Kind: enum.SkillKindMethod,
+		Name: "stale-log", Description: "Use when keeping a running release log",
+		Evidence: "stale-log", EvidenceKind: enum.SkillEvidenceRead,
+		Reason:     "stale procedure",
+		TargetName: "stale-log", TargetDigest: "d1", TargetLevel: enum.SkillLevelAgent,
+		Sources: []aggregate.SkillProposalSource{
+			{Name: "stale-log", Digest: "d1", Path: "nusashell/stale-log/SKILL.md"},
+		},
+	}, validateTurnAt.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.proposals[pendingDelete.ID()] = pendingDelete
+	if !seen("stale-log", enum.SkillProposalCreate) {
+		t.Error("an in-flight delete did not hold its name against a create")
+	}
+
+	// Once applied it holds nothing; once reverted it holds only its own op.
+	pendingDelete2, err := aggregate.NewSkillProposal("sprop_del2", aggregate.SkillProposalInput{
+		Op: enum.SkillProposalDelete, Kind: enum.SkillKindMethod,
+		Name: "old-notes", Description: "Use when keeping old notes",
+		Evidence: "old-notes", EvidenceKind: enum.SkillEvidenceRead,
+		Reason:     "unverifiable body",
+		TargetName: "old-notes", TargetDigest: "d2", TargetLevel: enum.SkillLevelAgent,
+		Sources: []aggregate.SkillProposalSource{
+			{Name: "old-notes", Digest: "d2", Path: "nusashell/old-notes/SKILL.md"},
+		},
+	}, validateTurnAt.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pendingDelete2.AcceptWithDigest("nusashell/old-notes/SKILL.md", enum.SkillLevelAgent, validateTurnAt, "d2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := pendingDelete2.Revert("owner kept it", validateTurnAt.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	w.proposals[pendingDelete2.ID()] = pendingDelete2
+	if seen("old-notes", enum.SkillProposalCreate) {
+		t.Error("a reverted delete still held its name against a create")
+	}
+	if !seen("old-notes", enum.SkillProposalDelete) {
+		t.Error("a reverted delete did not hold its name+op")
+	}
+
+	// A merge holds its survivor's name while in flight; its removed
+	// sources' names are carried in the sources record, not the name column.
+	pendingMerge, err := aggregate.NewSkillProposal("sprop_mg", aggregate.SkillProposalInput{
+		Op: enum.SkillProposalMerge, Kind: enum.SkillKindMethod,
+		Name: "release-notes", Description: "Use when writing release notes",
+		Body:     "## Steps\n1. read the log\n2. group by area",
+		Evidence: "release-notes", EvidenceKind: enum.SkillEvidenceRead,
+		Reason:     "the sources are the same class as a live skill",
+		TargetName: "release-notes", TargetDigest: "d3", TargetLevel: enum.SkillLevelAgent,
+		Sources: []aggregate.SkillProposalSource{
+			{Name: "release-digest", Digest: "d4", Path: "nusashell/release-digest/SKILL.md"},
+		},
+	}, validateTurnAt.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.proposals[pendingMerge.ID()] = pendingMerge
+	if !seen("release-notes", enum.SkillProposalCreate) {
+		t.Error("an in-flight merge did not hold its survivor's name")
+	}
+	if seen("release-digest", enum.SkillProposalCreate) {
+		t.Error("a merged-away source name was held — Seen keys on the proposal's name only")
+	}
+}

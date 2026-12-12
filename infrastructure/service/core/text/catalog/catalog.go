@@ -30,6 +30,31 @@ func New(client *http.Client) *Catalog {
 	return &Catalog{client: client}
 }
 
+// catalogEfforts is a model's declared reasoning tiers. Three vocabularies
+// spell it: OpenRouter's {"supported_efforts": [...]}, models.dev's
+// {"effort": [...]} inside capabilities, and a bare capability flag
+// ("reasoning": true) that says a model reasons without naming tiers. A
+// value shaped otherwise contributes no effort instead of voiding the whole
+// entry: the merge already reads a zero as "the provider did not say".
+type catalogEfforts []string
+
+func (e *catalogEfforts) UnmarshalJSON(b []byte) error {
+	var object struct {
+		SupportedEfforts []string `json:"supported_efforts"`
+		Effort           []string `json:"effort"`
+	}
+	if err := json.Unmarshal(b, &object); err != nil {
+		*e = nil
+		return nil
+	}
+	if len(object.SupportedEfforts) > 0 {
+		*e = object.SupportedEfforts
+		return nil
+	}
+	*e = object.Effort
+	return nil
+}
+
 // catalogEntry is the OpenRouter-shaped model payload — also what
 // OpenRouter-compatible relays and Anthropic's /v1/models answer with a
 // subset of. Every field is optional on the wire; undeclared metadata
@@ -50,9 +75,16 @@ type catalogEntry struct {
 		InputModalities  []string `json:"input_modalities"`
 		OutputModalities []string `json:"output_modalities"`
 	} `json:"architecture"`
-	Reasoning *struct {
-		SupportedEfforts []string `json:"supported_efforts"`
-	} `json:"reasoning"`
+	// An aggregator declares the same lists at the top level, where
+	// OpenRouter and models.dev nest them under architecture/modalities.
+	InputModalities  []string `json:"input_modalities"`
+	OutputModalities []string `json:"output_modalities"`
+	// endpoints is the wire surface list an aggregator declares — the
+	// paths the model is actually served on ("/api/v1/chat/completions",
+	// "/api/v1/videos", …). Absent on catalogs that do not say.
+	Endpoints   []string       `json:"endpoints"`
+	Reasoning   catalogEfforts `json:"reasoning"`
+	EffortTiers []string       `json:"effort_tiers"` // the aggregator's spelling of the same fact
 	// pricing is the provider's raw rate map — rates arrive as strings in
 	// arbitrary units and names beyond the four token fields (request,
 	// image, …), so catalogPricing reads it whole rather than naming fields.
@@ -63,6 +95,7 @@ type catalogEntry struct {
 	Type           string `json:"type"`
 	CanonicalID    string `json:"canonical_id"`
 	RecommendedAPI string `json:"recommended_api"`
+	APIFormat      string `json:"api_format"`
 	Modalities     *struct {
 		Input  []string `json:"input"`
 		Output []string `json:"output"`
@@ -72,9 +105,7 @@ type catalogEntry struct {
 		Output  int `json:"output"`
 	} `json:"limit"`
 	Capabilities *struct {
-		Reasoning *struct {
-			Effort []string `json:"effort"`
-		} `json:"reasoning"`
+		Reasoning catalogEfforts `json:"reasoning"`
 	} `json:"capabilities"`
 }
 
@@ -118,7 +149,7 @@ func parseModalities(raw []string) (mods []enum.Modality, declared bool) {
 	for _, v := range raw {
 		v = strings.ToLower(strings.TrimSpace(v))
 		family, _, _ := strings.Cut(v, "/")
-		if family == "application" {
+		if family == "application" || family == "pdf" {
 			family = string(enum.ModalityFile)
 		}
 		if mod, ok := enum.ParseModality(family); ok && !slices.Contains(mods, mod) {
@@ -161,14 +192,33 @@ func (e catalogEntry) toCatalogModel() dservice.CatalogModel {
 	if t, ok := catalogModelTypes[strings.ToLower(e.Type)]; ok {
 		m.ModelType = t
 	}
+	// A per-model wire pin, under either name a catalog gives it: models.dev
+	// calls it recommended_api, an aggregator api_format.
 	if st, ok := catalogStyles[strings.ToLower(e.RecommendedAPI)]; ok {
 		m.Style = st
+	} else if st, ok := catalogStyles[strings.ToLower(e.APIFormat)]; ok {
+		m.Style = st
 	}
+	// Three modality vocabularies, one per side: OpenRouter and models.dev
+	// nest their lists under architecture/modalities, an aggregator declares
+	// them at the top level. A side the richer shape left empty falls through.
 	var in, out []string
 	if e.Architecture != nil {
 		in, out = e.Architecture.InputModalities, e.Architecture.OutputModalities
-	} else if e.Modalities != nil {
-		in, out = e.Modalities.Input, e.Modalities.Output
+	}
+	if e.Modalities != nil {
+		if in == nil {
+			in = e.Modalities.Input
+		}
+		if out == nil {
+			out = e.Modalities.Output
+		}
+	}
+	if in == nil {
+		in = e.InputModalities
+	}
+	if out == nil {
+		out = e.OutputModalities
 	}
 	m.InputModalities, _ = parseModalities(in)
 	var outDeclared bool
@@ -199,11 +249,12 @@ func (e catalogEntry) toCatalogModel() dservice.CatalogModel {
 	if m.ModelType == "" && !outDeclared {
 		m.ModelType = typeFromID(e.ID)
 	}
-	var efforts []string
-	if e.Reasoning != nil {
-		efforts = e.Reasoning.SupportedEfforts
-	} else if e.Capabilities != nil && e.Capabilities.Reasoning != nil {
-		efforts = e.Capabilities.Reasoning.Effort
+	efforts := []string(e.Reasoning)
+	if len(efforts) == 0 && e.Capabilities != nil {
+		efforts = []string(e.Capabilities.Reasoning)
+	}
+	if len(efforts) == 0 {
+		efforts = e.EffortTiers
 	}
 	for _, v := range efforts {
 		if eff, ok := enum.ParseEffort(v); ok && !eff.IsUnset() {
@@ -211,7 +262,34 @@ func (e catalogEntry) toCatalogModel() dservice.CatalogModel {
 		}
 	}
 	m.Pricing = catalogPricing(e.Pricing)
+	// Zero token legs prove "free" only when they price the wire the
+	// model is served on. A model whose declared endpoints are all
+	// non-chat media wires (OpenRouter's /videos, /images, …) carries
+	// placeholder zeros next to a rate this payload does not carry —
+	// an all-zero card there is unknown price, not free. A declared
+	// nonzero card is untouched, and a catalog that declares no
+	// endpoints keeps today's verdict.
+	if m.Pricing != nil && m.Pricing.IsFree() && mediaOnly(e.Endpoints) {
+		m.Pricing = nil
+	}
 	return m
+}
+
+// mediaOnly reports whether the declared endpoints serve the model on
+// media wires alone: a non-empty list with no chat leg. The chat legs
+// are the completion-style paths a text turn can take; anything else
+// (/videos, /images, /audio/…) is billed outside the token rate card.
+func mediaOnly(endpoints []string) bool {
+	if len(endpoints) == 0 {
+		return false
+	}
+	for _, ep := range endpoints {
+		if strings.Contains(ep, "/chat/completions") || strings.Contains(ep, "/completions") ||
+			strings.Contains(ep, "/messages") || strings.Contains(ep, "/responses") {
+			return false
+		}
+	}
+	return true
 }
 
 // idKinds are the names that mark a model that is not a chat model, for
@@ -379,11 +457,11 @@ func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider) 
 		err = json.NewDecoder(resp.Body).Decode(&body)
 		resp.Body.Close()
 		if err != nil {
-			return nil, apperror.New(502, "invalid provider model list", err)
+			return nil, apperror.New(502, "invalid provider model list: "+err.Error(), err)
 		}
 		if family == enum.APIGemini && body.Models == nil ||
 			family != enum.APIGemini && body.Data == nil {
-			return nil, apperror.New(502, "invalid provider model list", fmt.Errorf("model array missing"))
+			return nil, apperror.New(502, "invalid provider model list: model array missing", fmt.Errorf("model array missing"))
 		}
 		if family == enum.APIGemini {
 			for _, entry := range body.Models {

@@ -82,12 +82,16 @@ type PartBody struct {
 	Filename string `json:"filename,omitempty"`
 }
 
-// ToolBody is a wire tool schema — flat, not function-wrapped.
+// ToolBody is a wire tool schema — flat, not function-wrapped. Strict is
+// always sent false: the Responses wire reads an absent strict as
+// strict-by-default, which forces every property of our non-strict schemas
+// to be filled (empties for the ones the model means to omit).
 type ToolBody struct {
 	Type        string          `json:"type"` // "function"
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
+	Strict      bool            `json:"strict"`
 }
 
 // ResponseBody is the answer — output items plus status and usage. Output

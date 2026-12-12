@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appmemory "github.com/jahrulnr/nusashell/application/memory"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -102,7 +103,9 @@ func TestMemoryConsolidationEval(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { eng.conversations.Shutdown(context.Background()); eng.logger.Close(); eng.db.Close() })
-	eng.conversations.UseUtility(func() (string, string) { return cfg.Models.Utility.Provider, cfg.Models.Utility.Model })
+	eng.conversations.UseUtility(func() appconversation.UtilityRole {
+		return appconversation.UtilityRole{Provider: cfg.Models.Utility.Provider, Model: cfg.Models.Utility.Model}
+	})
 
 	paths, err := filepath.Glob(filepath.Join(cases, "*.json"))
 	if err != nil || len(paths) == 0 {

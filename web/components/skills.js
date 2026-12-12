@@ -2,9 +2,12 @@
 // made. A level move records the owner's decision against the digest the page
 // showed; it does not rewrite the file. The loop applies what it learns at
 // once, and the Changes section is where the owner reads and reverts it.
-import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast } from '../lib/store.js';
-import { api, errorText } from '../lib/api.js';
+import { api, ApiError, errorText } from '../lib/api.js';
+import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
+import { openFileLink } from './preview.js';
+import { bytesText } from '../lib/browserprofiles.js';
 import { Icon } from './icons.js';
 import { Button, Dialog, ErrorBlock, Select, Spinner, cx, relTime } from './ui.js';
 import {
@@ -14,15 +17,30 @@ import {
   MODE_LABEL, MODE_NO_MODEL, MODE_READ_FAILED, MODE_UPDATED, MODE_VALUES,
   REVERT_ACTION, REVERT_KEEP, REVERT_REASON, REVERT_REASON_HINT, REVIEW_HEADING, REVIEW_OPEN_THREAD,
   REVIEW_SUB, REVIEW_SINCE, REVIEW_VIEW_CHANGE, SKILL_GONE, UNTRACKED_REASON,
-  changeTitle, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deleteWaitNote, deletedNotice,
-  catalogBudgetLine, modeSaveNote, modeSentence, noteSkillsRoute, reviewLine, revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement,
-  skillDeletable, skillLabel, skillMovable, skillMoveFailure, skillMoveUnknown, skillRouteMissing, sourceLabel, utilityAssigned, workspaceChoices,
+  SKILL_COMMAND, SKILL_DETAIL_FAILED, SKILL_DETAIL_GONE, SKILL_FILE_FAILED, SKILL_FILE_TRUNCATED, SKILL_FILES,
+  SKILL_FORMATTED, SKILL_GROUPS_LABEL, SKILL_NOT_PREVIEWABLE_BINARY, SKILL_NOT_PREVIEWABLE_OVERSIZE,
+  SKILL_RAW, SKILL_SELECT_HINT, SKILL_TREE_EMPTY, SKILL_TREE_TRUNCATED,
+  SKILLS_CLEAR_FILTER, SKILLS_NO_MATCH, SKILLS_SEARCH, SKILLS_SEARCH_PLACEHOLDER,
+  buildSkillTree, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deleteWaitNote, deletedNotice,
+  catalogBudgetLine, filterSkills, findSkillNode, frontmatterRows, modeSaveNote, modeSentence, noteSkillsRoute, previewKind, reviewLine,
+  revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement, skillBodyText,
+  skillDeletable, skillGroups, skillLabel, skillMovable, skillMoveFailure, skillMoveUnknown, skillRouteMissing, sourceLabel, utilityAssigned, workspaceChoices,
 } from '../lib/skills.js';
+
+const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
 export function Skills() {
   const s = useStore();
   const [workspace, setWorkspace] = useState('');
   const [list, setList] = useState({ status: 'loading', items: [], diagnostics: [], budget: null, review: [], error: '' });
+  // The browse state is client-side only: the search text, the source chip
+  // (a group key, '' for all), the collapsed groups, and the selected skill
+  // the detail pane reads.
+  const [query, setQuery] = useState('');
+  const [group, setGroup] = useState('');
+  const [closed, setClosed] = useState({});
+  const [sel, setSel] = useState('');
+  const [goneNote, setGoneNote] = useState('');
   // focusChange is the change id a review row asked the Changes section to
   // open; it clears once the section has answered so a second click on the
   // same change re-opens it.
@@ -81,12 +99,36 @@ export function Skills() {
     }
   };
   useEffect(() => { load(); }, [workspace]);
+  // A refresh that drops the selected skill — deleted, or moved under a
+  // workspace the list no longer shows — falls back to the first visible
+  // row and says so; the pane is never left blank.
+  useEffect(() => {
+    if (!sel || list.status !== 'ready') return;
+    if (list.items.some((row) => row.name === sel)) return;
+    setGoneNote(SKILL_DETAIL_GONE);
+    setSel(filterSkills(list.items, { query, group })[0]?.name || '');
+  }, [list.items, list.status, sel, query, group]);
 
   const pickWorkspace = (value) => {
     setSession(null);
     setFault('');
     setUnknown(false);
+    setQuery('');
+    setGroup('');
+    setClosed({});
+    setSel('');
+    setGoneNote('');
     setWorkspace(value);
+  };
+  const pick = (row) => {
+    setGoneNote('');
+    setSel(row.name);
+  };
+  // The detail read answered 404: the skill left the catalog since the list
+  // was read. Fall back to the first visible row that is not it.
+  const detailGone = (name) => {
+    setGoneNote(SKILL_DETAIL_GONE);
+    setSel(filterSkills(list.items, { query, group }).find((row) => row.name !== name)?.name || '');
   };
   const open = (row) => {
     setFault('');
@@ -134,8 +176,13 @@ export function Skills() {
   const choices = workspaceChoices(s.projects.items);
   if (workspace && !choices.some((opt) => opt.value === workspace)) choices.push({ value: workspace, text: workspace });
   const live = session ? list.items.find((row) => row.name === session.name) : null;
+  const selRow = sel ? list.items.find((row) => row.name === sel) : null;
   const shown = list.status === 'ready' || list.status === 'refreshing';
   const budgetLine = catalogBudgetLine(list.budget);
+  const searched = filterSkills(list.items, { query });
+  const chipGroups = skillGroups(searched);
+  const visible = filterSkills(list.items, { query, group });
+  const groups = skillGroups(visible);
   if (list.status === 'absent') return null;
 
   const hidePage = (err) => {
@@ -170,48 +217,312 @@ export function Skills() {
     ${list.status === 'loading' && html`<div aria-busy="true" class="flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
     ${list.status === 'error' && html`<${ErrorBlock} title="Could not load skills" message=${list.error} onRetry=${() => load()} />`}
 
-    ${shown && html`<div>
-      <p class="text-xs text-faint flex items-center gap-1.5 mb-3">
-        ${list.status === 'refreshing' && html`<${Spinner} size=${11} />`}
-        ${list.items.length} ${list.items.length === 1 ? 'skill' : 'skills'}
-      </p>
-      ${budgetLine && html`<p class="text-xs text-faint">${budgetLine}</p>`}
-      ${list.items.length === 0
-        ? html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
-            <${Icon} name="file" size=${22} class="text-faint mx-auto" />
-            <p class="font-medium mt-2">No skills in this list</p>
-            <p class="text-muted text-[13px] mt-1">Nothing is installed in the roots this list reads.</p>
-          </div>`
-        : html`<ul class="rounded-xl border border-line bg-panel divide-y divide-line">
-            ${list.items.map((row) => {
-              const canMove = skillMovable(row);
-              const canDelete = skillDeletable(row);
-              return html`<li key=${row.name} class="flex flex-col gap-3 sm:flex-row sm:items-start px-4 py-3.5">
-                <div class="min-w-0 flex-1 flex flex-col gap-1">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="text-[13px] font-medium break-words">${row.name}</span>
-                    <span class="inline-flex items-center gap-1 text-xs rounded-md border border-line px-1.5 py-0.5">${skillLabel(row)}</span>
-                    <span class="text-xs text-faint">${sourceLabel(row.source)}</span>
-                  </div>
-                  ${row.description && html`<p class="text-[13px] text-muted break-words">${row.description}</p>`}
-                  ${row.path && html`<p class="text-xs text-faint break-all">${row.path}</p>`}
-                  ${row.tracked === false && html`<p class="text-xs text-muted">${UNTRACKED_REASON}</p>`}
-                </div>
-                ${(canMove || canDelete) && html`<div class="flex w-full sm:w-auto flex-col sm:flex-row gap-2 shrink-0">
-                  ${canMove && html`<${Button} class="w-full sm:w-auto" onClick=${() => open(row)}>Change</${Button}>`}
-                  ${canDelete && html`<${DeleteSkill} row=${row} workspace=${workspace} onGone=${(name) => {
-                    setList((l) => ({ ...l, items: l.items.filter((r) => r.name !== name) }));
-                    setChangesRev((n) => n + 1);
-                  }} onReload=${() => load(true)} />`}
-                </div>`}
-              </li>`;
-            })}
-          </ul>`}
+    ${shown && html`<div class="flex flex-col gap-4 xl:flex-row xl:items-start">
+      <div class="min-w-0 w-full xl:w-[22rem] shrink-0">
+        <div class="mb-3">
+          <p class="text-xs text-faint flex items-center gap-1.5 mb-2">
+            ${list.status === 'refreshing' && html`<${Spinner} size=${11} />`}
+            ${list.items.length} ${list.items.length === 1 ? 'skill' : 'skills'}
+          </p>
+          ${budgetLine && html`<p class="text-xs text-faint mb-2">${budgetLine}</p>`}
+          <div class="relative">
+            <${Icon} name="search" size=${13} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
+            <input class=${cx(inputCls, 'pl-7')} placeholder=${SKILLS_SEARCH_PLACEHOLDER} aria-label=${SKILLS_SEARCH}
+              value=${query} onInput=${(e) => setQuery(e.target.value)} />
+          </div>
+          ${chipGroups.length > 1 && html`<div class="mt-2 flex flex-wrap gap-1.5" role="group" aria-label=${SKILL_GROUPS_LABEL}>
+            ${chipGroups.map((g) => html`<button key=${g.key} type="button" aria-pressed=${group === g.key}
+              class=${cx('h-7 px-2.5 rounded-full border text-xs', group === g.key ? 'border-accent text-accent' : 'border-line text-muted hover:text-fg')}
+              onClick=${() => setGroup((cur) => (cur === g.key ? '' : g.key))}>${g.label} · ${g.rows.length}</button>`)}
+          </div>`}
+        </div>
+        ${list.items.length === 0
+          ? html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
+              <${Icon} name="file" size=${22} class="text-faint mx-auto" />
+              <p class="font-medium mt-2">No skills in this list</p>
+              <p class="text-muted text-[13px] mt-1">Nothing is installed in the roots this list reads.</p>
+            </div>`
+          : visible.length === 0
+            ? html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
+                <${Icon} name="search" size=${22} class="text-faint mx-auto" />
+                <p class="font-medium mt-2">${SKILLS_NO_MATCH}</p>
+                <div class="mt-3"><${Button} kind="ghost" onClick=${() => { setQuery(''); setGroup(''); }}>${SKILLS_CLEAR_FILTER}</${Button}></div>
+              </div>`
+            : html`<div class="flex flex-col gap-3">${groups.map((g) => {
+                const isClosed = closed[g.key] === true;
+                return html`<section key=${g.key} aria-label=${g.label}>
+                  <button type="button" class="flex w-full items-center gap-1.5 px-1 py-1 text-left text-xs font-medium text-muted hover:text-fg"
+                    aria-expanded=${!isClosed} onClick=${() => setClosed((c) => ({ ...c, [g.key]: !isClosed }))}>
+                    <${Icon} name=${isClosed ? 'chevronRight' : 'chevronDown'} size=${12} class="shrink-0" />
+                    ${g.label}
+                    <span class="text-faint font-normal">${g.rows.length}</span>
+                  </button>
+                  ${!isClosed && html`<ul class="rounded-xl border border-line bg-panel divide-y divide-line">
+                    ${g.rows.map((row) => html`<${SkillRow} key=${row.name} row=${row} selected=${sel === row.name}
+                      workspace=${workspace} onPick=${pick} onMove=${open}
+                      onGone=${(name) => {
+                        setList((l) => ({ ...l, items: l.items.filter((r) => r.name !== name) }));
+                        setChangesRev((n) => n + 1);
+                      }}
+                      onReload=${() => load(true)} />`)}
+                  </ul>`}
+                </section>`;
+              })}</div>`}
+      </div>
+      <div class="min-w-0 flex-1">
+        ${goneNote && html`<p role="status" class="mb-3 text-[13px] text-muted">${goneNote}</p>`}
+        ${sel
+          ? html`<${SkillDetail} key=${`${sel}|${workspace}`} name=${sel} workspace=${workspace} digest=${selRow?.digest} row=${selRow} onGone=${detailGone} />`
+          : html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
+              <${Icon} name="eye" size=${22} class="text-faint mx-auto" />
+              <p class="mt-2 text-[13px] text-muted">${SKILL_SELECT_HINT}</p>
+            </div>`}
+      </div>
     </div>`}
 
     ${session && html`<${MoveDialog} key=${session.name} session=${session} live=${live} fault=${fault} unknown=${unknown} busy=${busy}
       onClose=${() => !busy && setSession(null)} onSave=${save} onReload=${reloadAfterUnknown} />`}
   </div>`;
+}
+
+// SkillRow is one catalog line: the whole text block selects the skill for
+// the preview pane; Change and Delete stay their own buttons.
+function SkillRow({ row, selected, workspace, onPick, onMove, onGone, onReload }) {
+  const canMove = skillMovable(row);
+  const canDelete = skillDeletable(row);
+  return html`<li class=${cx('flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-start', selected && 'bg-raised')}>
+    <button type="button" aria-current=${selected ? 'true' : undefined}
+      class="min-w-0 flex-1 flex flex-col gap-1 text-left rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+      onClick=${() => onPick(row)}>
+      <span class="flex flex-wrap items-center gap-2">
+        <span class="text-[13px] font-medium break-words">${row.name}</span>
+        <span class="inline-flex items-center gap-1 text-xs rounded-md border border-line px-1.5 py-0.5">${skillLabel(row)}</span>
+        <span class="text-xs text-faint">${sourceLabel(row.source)}</span>
+      </span>
+      ${row.description && html`<span class="block text-[13px] text-muted break-words">${row.description}</span>`}
+      ${row.path && html`<span class="block text-xs text-faint break-all">${row.path}</span>`}
+      ${row.tracked === false && html`<span class="block text-xs text-muted">${UNTRACKED_REASON}</span>`}
+    </button>
+    ${(canMove || canDelete) && html`<div class="flex w-full sm:w-auto flex-col sm:flex-row gap-2 shrink-0">
+      ${canMove && html`<${Button} class="w-full sm:w-auto" onClick=${() => onMove(row)}>Change</${Button}>`}
+      ${canDelete && html`<${DeleteSkill} row=${row} workspace=${workspace} onGone=${onGone} onReload=${onReload} />`}
+    </div>`}
+  </li>`;
+}
+
+// SkillDetail reads one skill once per selection — and again only when the
+// row's digest moves, which means the file changed since. The tree lists
+// what the server walked; a supporting file's text is read on selection,
+// never for the whole tree at once.
+function SkillDetail({ name, workspace, digest, row, onGone }) {
+  const [st, setSt] = useState({ status: 'loading', doc: null, error: '' });
+  const seq = useRef(0);
+
+  const load = async () => {
+    const mine = ++seq.current;
+    setSt((s) => ({ ...s, status: 'loading', error: '' }));
+    try {
+      const r = await api.skill(name, workspace);
+      if (mine !== seq.current) return;
+      const doc = r?.data;
+      if (!doc || typeof doc !== 'object' || typeof doc.name !== 'string') {
+        setSt({ status: 'error', doc: null, error: 'The skill did not come back as a document.' });
+        return;
+      }
+      setSt({ status: 'ready', doc, error: '' });
+    } catch (err) {
+      if (mine !== seq.current) return;
+      if (err instanceof ApiError && err.status === 404) {
+        setSt({ status: 'error', doc: null, error: SKILL_DETAIL_GONE });
+        onGone?.(name);
+        return;
+      }
+      setSt({ status: 'error', doc: null, error: errorText(err) });
+    }
+  };
+  useEffect(() => { load(); }, [name, workspace, digest]);
+
+  if (st.status === 'loading') {
+    return html`<div aria-busy="true" class="rounded-xl border border-line bg-panel">
+      <div class="border-b border-line px-4 py-3 flex flex-col gap-2">
+        <div class="skeleton h-4 w-40 rounded"></div>
+        <div class="skeleton h-3 w-64 rounded"></div>
+      </div>
+      <div class="flex flex-col md:flex-row">
+        <div class="md:w-60 shrink-0 border-b md:border-b-0 md:border-e border-line p-3 flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-6 rounded"></div>`)}</div>
+        <div class="flex-1 p-4"><div class="skeleton h-40 rounded-lg"></div></div>
+      </div>
+    </div>`;
+  }
+  if (st.status === 'error') {
+    return html`<div class="rounded-xl border border-line bg-panel p-4"><${ErrorBlock} title=${SKILL_DETAIL_FAILED} message=${st.error} onRetry=${load} /></div>`;
+  }
+  // key= digest remounts the body when the file changed, so cached file
+  // text and the open file never describe bytes the server replaced.
+  return html`<${SkillDetailBody} key=${digest || name} doc=${st.doc} name=${name} workspace=${workspace} row=${row} />`;
+}
+
+// SkillDetailBody is the ready detail: header, file tree, and the preview.
+// It mounts once per skill read, so its hooks never change order.
+function SkillDetailBody({ doc, name, workspace, row }) {
+  const [file, setFile] = useState('');
+  const [raw, setRaw] = useState(false);
+  const [files, setFiles] = useState({});
+
+  const loadFile = async (path) => {
+    setFiles((f) => ({ ...f, [path]: { status: 'loading', content: '', error: '', truncated: false } }));
+    try {
+      const r = await api.skillFile(name, path, workspace);
+      const d = r?.data || {};
+      setFiles((f) => ({ ...f, [path]: { status: 'ready', content: typeof d.content === 'string' ? d.content : '', error: '', truncated: d.truncated === true } }));
+    } catch (err) {
+      setFiles((f) => ({ ...f, [path]: { status: 'error', content: '', error: errorText(err), truncated: false } }));
+    }
+  };
+
+  const tree = buildSkillTree(Array.isArray(doc.tree) ? doc.tree : []);
+  const defPath = defaultSkillFile(doc);
+  const curPath = file && findSkillNode(tree, file) ? file : defPath;
+  const node = findSkillNode(tree, curPath);
+  const kind = previewKind(node);
+  // The served file needs no sub-read: SKILL.md's text is the read's `body`,
+  // and a plugin command row's one file answers the same `body`.
+  const mainPath = doc.command
+    ? (Array.isArray(doc.tree) ? doc.tree.find((t) => t.kind === 'file')?.path : '')
+    : 'SKILL.md';
+  const served = !!node && node.path === mainPath;
+  const fstate = node ? files[node.path] : null;
+
+  // The shown file reads itself once; a refused read waits for Retry.
+  useEffect(() => {
+    if (!node || served || (kind !== 'markdown' && kind !== 'text')) return;
+    if (files[node.path]) return;
+    loadFile(node.path);
+  }, [node?.path, served, kind, files]);
+
+  const preview = (() => {
+    if (!node) return html`<p class="text-[13px] text-muted">${SKILL_TREE_EMPTY}</p>`;
+    if (kind === 'binary' || kind === 'oversize') {
+      return html`<div class="flex flex-col gap-1">
+        <p class="text-[13px] font-medium break-words">${node.name}</p>
+        <p class="text-xs text-faint break-words">${bytesText(node.size)} · ${kind === 'binary' ? SKILL_NOT_PREVIEWABLE_BINARY : SKILL_NOT_PREVIEWABLE_OVERSIZE}</p>
+      </div>`;
+    }
+    if (served) {
+      return html`<${ServedPreview} doc=${doc} kind=${kind} raw=${raw} onRaw=${setRaw} />`;
+    }
+    if (!fstate || fstate.status === 'loading') {
+      return html`<div aria-busy="true" class="skeleton h-40 rounded-lg"></div>`;
+    }
+    if (fstate.status === 'error') {
+      return html`<${ErrorBlock} title=${SKILL_FILE_FAILED} message=${fstate.error} onRetry=${() => loadFile(node.path)} />`;
+    }
+    return html`<${FileBody} kind=${kind} text=${fstate.content} truncated=${fstate.truncated} />`;
+  })();
+
+  return html`<div class="overflow-hidden rounded-xl border border-line bg-panel">
+    <div class="border-b border-line px-4 py-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-[14px] font-semibold break-words">${doc.name}</span>
+        ${doc.command && html`<span class="text-xs rounded-md border border-line px-1.5 py-0.5">${SKILL_COMMAND}</span>`}
+        ${row && html`<span class="inline-flex items-center gap-1 text-xs rounded-md border border-line px-1.5 py-0.5">${skillLabel(row)}</span>`}
+        <span class="text-xs text-faint">${sourceLabel(doc.source)}</span>
+      </div>
+      ${doc.description && html`<p class="mt-1 text-[13px] text-muted break-words">${doc.description}</p>`}
+    </div>
+    <div class="flex flex-col md:flex-row md:items-start">
+      <div class="md:w-60 shrink-0 border-b md:border-b-0 md:border-e border-line p-2 md:max-h-[36rem] md:overflow-auto">
+        <p class="px-2 pb-1 text-xs font-medium text-faint">${SKILL_FILES}</p>
+        ${tree.length === 0
+          ? html`<p class="px-2 text-xs text-faint">${SKILL_TREE_EMPTY}</p>`
+          : html`<${SkillTree} nodes=${tree} selected=${node?.kind === 'file' ? node.path : ''} onOpen=${(n) => n.kind === 'file' && setFile(n.path)} />`}
+        ${doc.truncated && html`<p class="px-2 pt-2 text-xs text-faint">${SKILL_TREE_TRUNCATED}</p>`}
+      </div>
+      <div class="min-w-0 flex-1 p-4">${preview}</div>
+    </div>
+  </div>`;
+}
+
+// SkillTree draws the server's flat rows as nested folders. Folders expand
+// and collapse; every node is a button, so the tree is keyboard-readable.
+function SkillTree({ nodes, selected, onOpen }) {
+  return html`<ul class="flex flex-col">${nodes.map((n) => html`<${TreeNode} key=${n.path} node=${n} selected=${selected} onOpen=${onOpen} />`)}</ul>`;
+}
+
+const treeBtn = 'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[13px] text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent';
+
+function TreeNode({ node, selected, onOpen }) {
+  const [open, setOpen] = useState(true);
+  if (node.kind === 'dir') {
+    return html`<li>
+      <button type="button" class=${treeBtn} aria-expanded=${open} onClick=${() => setOpen(!open)}>
+        <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${12} class="shrink-0" />
+        <${Icon} name="folder" size=${13} class="shrink-0 text-faint" />
+        <span class="truncate">${node.name}</span>
+        <span class="ms-auto shrink-0 text-xs text-faint">${node.children.length}</span>
+      </button>
+      ${open && html`<ul class="flex flex-col ps-4">${node.children.map((c) => html`<${TreeNode} key=${c.path} node=${c} selected=${selected} onOpen=${onOpen} />`)}</ul>`}
+    </li>`;
+  }
+  const kind = previewKind(node);
+  const note = kind === 'binary' ? SKILL_NOT_PREVIEWABLE_BINARY : kind === 'oversize' ? SKILL_NOT_PREVIEWABLE_OVERSIZE : '';
+  return html`<li>
+    <button type="button" class=${cx(treeBtn, selected === node.path && 'bg-raised text-fg')} aria-current=${selected === node.path ? 'true' : undefined}
+      onClick=${() => onOpen(node)}>
+      <span class="w-3 shrink-0"></span>
+      <${Icon} name="file" size=${13} class="shrink-0 text-faint" />
+      <span class="truncate">${node.name}</span>
+      ${note && html`<span class="ms-auto shrink-0 truncate text-[11px] text-faint">${bytesText(node.size)} · ${note}</span>`}
+    </button>
+  </li>`;
+}
+
+// ServedPreview is the skill's own file — SKILL.md, or a plugin command
+// row's one file: the info block (name, description, and each declared
+// frontmatter key as a readable row), a raw/formatted toggle, and the body
+// through the shared Markdown profile.
+function ServedPreview({ doc, kind, raw, onRaw }) {
+  const fm = frontmatterRows(doc);
+  return html`<div class="flex flex-col gap-3">
+    <div class="rounded-lg border border-line bg-raised/60 px-3 py-2.5">
+      <dl class="flex flex-col gap-1">
+        <div class="flex gap-2 text-[13px]"><dt class="w-24 shrink-0 text-faint">Name</dt><dd class="min-w-0 break-words">${doc.name}</dd></div>
+        ${doc.description && html`<div class="flex gap-2 text-[13px]"><dt class="w-24 shrink-0 text-faint">Description</dt><dd class="min-w-0 break-words text-muted">${doc.description}</dd></div>`}
+        ${fm.map((r) => html`<div key=${r.key} class="flex gap-2 text-[13px]"><dt class="w-24 shrink-0 break-words text-faint">${r.key}</dt><dd class="min-w-0 break-words font-mono text-xs self-center">${r.value}</dd></div>`)}
+      </dl>
+    </div>
+    <div><${Button} kind="ghost" class="h-7 px-2 text-xs" onClick=${() => onRaw(!raw)}>${raw ? SKILL_FORMATTED : SKILL_RAW}</${Button}></div>
+    ${raw
+      ? html`<pre class="max-h-[36rem] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-raised p-3 font-mono text-xs">${typeof doc.body === 'string' ? doc.body : ''}</pre>`
+      : kind === 'markdown'
+        ? html`<${MdBody} text=${skillBodyText(doc.body)} />`
+        : html`<pre class="max-h-[36rem] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-raised p-3 font-mono text-xs">${typeof doc.body === 'string' ? doc.body : ''}</pre>`}
+  </div>`;
+}
+
+// FileBody renders one fetched supporting file: Markdown through the shared
+// profile, other text plain in a scroll region, with the cut note when the
+// server says the read was truncated.
+function FileBody({ kind, text, truncated }) {
+  return html`<div class="flex flex-col gap-2">
+    ${kind === 'markdown'
+      ? html`<${MdBody} text=${text} />`
+      : html`<pre class="max-h-[36rem] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-raised p-3 font-mono text-xs">${text}</pre>`}
+    ${truncated && html`<p class="text-xs text-faint">${SKILL_FILE_TRUNCATED}</p>`}
+  </div>`;
+}
+
+// MdBody renders Markdown through the app's one profile — the same
+// sanitizer, code highlighting, and copy delegation the transcript uses.
+function MdBody({ text, cls = '' }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    renderInto(el, text || '');
+    return () => disposeTree(el);
+  }, [text]);
+  return html`<div ref=${ref} class=${cx('md text-[13px]', cls)} onClick=${(e) => { if (!openFileLink(e)) handleCopyClick(e); }}></div>`;
 }
 
 // ModeStrip shows the mode the finished-turn hooks read from live settings.
@@ -535,9 +846,12 @@ function ChangeFiles({ id, workspace }) {
   if (read.status === 'loading') return html`<div aria-busy="true" class="skeleton mt-3 h-24 rounded-lg"></div>`;
   if (read.status === 'error') return html`<div class="mt-3"><${ErrorBlock} title=${CHANGE_READ_FAILED} message=${read.error} onRetry=${load} /></div>`;
   const doc = read.doc || {};
+  // Both sides are whole SKILL.md bodies: they render through the same
+  // Markdown profile the preview pane uses, frontmatter fence stripped the
+  // same way. An unreadable change keeps the plain fallback it always had.
   const file = (label, text) => html`<figure class="m-0 min-w-0 flex-1">
     <figcaption class="text-xs text-faint mb-1">${label}</figcaption>
-    <pre class="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-raised p-2 font-mono text-xs">${text}</pre>
+    <div class="max-h-72 overflow-auto rounded-lg border border-line bg-raised p-2"><${MdBody} text=${skillBodyText(text)} cls="text-xs" /></div>
   </figure>`;
   return html`<div class="mt-3 flex flex-col gap-3 lg:flex-row">
     ${doc.previousFile && file(CHANGE_BEFORE, doc.previousFile)}

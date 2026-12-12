@@ -1,7 +1,7 @@
 // The board data layer's pure mappings — filter state to query params,
 // presets to status groups — and a render of the pane's list rows and empty
 // state through the DOM harness.
-import { installDOM, doc } from './dom.mjs';
+import { installDOM, doc, Ev } from './dom.mjs';
 installDOM();
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -345,4 +345,141 @@ test('a failed watcher write keeps the chips and frees the controls for a retry'
   await until('the retried remove lands', () => host.textContent.includes('No thread watches this ticket'));
   assert.equal(removes().length, 2, 'the retry sends one more remove');
   unmount(host);
+});
+
+// ---------- detail paging ----------
+
+const tlComment = (id, body, at) => ({ id, author: { kind: 'owner' }, body, files: [], createdAt: at });
+const tlActivity = (kind, field, from, to, at) => ({ actor: { kind: 'owner' }, kind, field, from, to, at });
+const pageInfo = (total, returned, hasMore, nextCursor = 0) => ({
+  total, returned, remaining: total - returned, hasMore, ...(hasMore ? { nextCursor } : {}),
+});
+
+test('the detail loader follows commentsPage and activityPage cursors to the end', async () => {
+  const t0 = Date.now();
+  const iso = (ms) => new Date(t0 + ms).toISOString();
+  const first = {
+    ticket: ticket({ ownerUnread: false }),
+    comments: [tlComment('c1', 'first page comment', iso(1000))],
+    activity: [tlActivity('created', '', '', '', iso(500))],
+    commentsPage: pageInfo(2, 1, true, 7),
+    activityPage: pageInfo(2, 1, true, 9),
+    watchers: [],
+  };
+  const commentPage = {
+    ...first,
+    comments: [tlComment('c2', 'second page comment', iso(2000))],
+    commentsPage: pageInfo(2, 1, false),
+    activity: [], activityPage: pageInfo(0, 0, false),
+  };
+  const activityPage = {
+    ...first,
+    comments: [], commentsPage: pageInfo(0, 0, false),
+    activity: [tlActivity('edited', 'title', 'a', 'b', iso(3000))],
+    activityPage: pageInfo(2, 1, false),
+  };
+  mockApi({
+    'GET /api/projects/p1/tickets/1': (call) => {
+      const q = new URL(call.url, 'http://x').searchParams;
+      if (q.has('commentsAfter')) return commentPage;
+      if (q.has('activityBefore')) return activityPage;
+      return first;
+    },
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+  });
+  const host = mountTicket();
+  await until('both page comments', () => host.textContent.includes('first page comment') && host.textContent.includes('second page comment'));
+  await until('both page activity rows', () => host.textContent.includes('created the ticket') && host.textContent.includes('edited the ticket'));
+
+  const detailCalls = calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/projects/p1/tickets/1'));
+  assert.equal(detailCalls.length, 3, 'first page plus one follow-up per list');
+  assert.ok(detailCalls[0].url.includes('seen=1'), 'the opening read marks the ticket seen');
+  assert.ok(detailCalls[1].url.includes('commentsAfter=7'), 'comments resume at the first page cursor');
+  assert.ok(detailCalls[2].url.includes('activityBefore=9'), 'activity resumes at the first page cursor');
+  for (const c of detailCalls.slice(1)) assert.equal(c.url.includes('seen='), false, 'paging reads do not re-mark seen');
+  unmount(host);
+});
+
+// ---------- blocked-by links ----------
+
+test('the Blocked by section renders chips and a chip opens that ticket', async () => {
+  state.projectThreads = { p1: [] };
+  const blocker = { id: 'tk_9', number: 9, ref: '#9', title: 'The blocker ticket', status: 'in_progress' };
+  mockApi({
+    'GET /api/projects/p1/tickets/2': () => detailDoc([], {
+      id: 'tk_2', number: 2, ref: '#2', title: 'The waiter', blocked: true,
+      blockedBy: [blocker], blocks: [],
+    }),
+    'GET /api/projects/p1/tickets/9': () => detailDoc([], {
+      id: 'tk_9', number: 9, ref: '#9', title: 'The blocker ticket',
+    }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+  });
+  const host = mountTicket({ ref: 2, at: 1 });
+  await until('the Blocked by heading', () => host.textContent.includes('Blocked by'));
+  assert.ok(host.textContent.includes('#9'), 'the blocker chip shows its ref');
+  assert.ok(host.textContent.includes('The blocker ticket'), 'the chip names the blocker');
+  assert.ok(host.textContent.includes('In progress'), 'the chip shows the blocker status');
+
+  const chip = [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Open ticket #9');
+  assert.ok(chip, 'the chip is a button that opens the blocker');
+  chip.click();
+  await until('the blocker detail read', () => calls.some((c) => c.method === 'GET' && c.url.startsWith('/api/projects/p1/tickets/9')));
+  await until('the blocker title', () => host.textContent.includes('The blocker ticket') && !host.textContent.includes('The waiter'));
+  unmount(host);
+});
+
+test('the Blocked by section adds and removes through PATCH blockedBy', async () => {
+  state.projectThreads = { p1: [] };
+  const blocker = { id: 'tk_9', number: 9, ref: '#9', title: 'The blocker ticket', status: 'in_progress' };
+  mockApi({
+    'GET /api/projects/p1/tickets/2': () => detailDoc([], {
+      id: 'tk_2', number: 2, ref: '#2', title: 'The waiter',
+      blockedBy: [blocker], blocks: [],
+    }),
+    'PATCH /api/projects/p1/tickets/2': (call) => ticket({
+      id: 'tk_2', number: 2, ref: '#2', title: 'The waiter',
+      blockedBy: call.body.blockedBy?.map((r) => ({ ...blocker, ref: r })) ?? [],
+    }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+  });
+  const host = mountTicket({ ref: 2, at: 1 });
+  await until('the remove control', () => [...host.querySelectorAll('button')].some((b) => b.getAttribute('aria-label') === 'Remove blocker #9'));
+
+  [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Remove blocker #9').click();
+  await until('the remove PATCH', () => calls.some((c) => c.method === 'PATCH' && c.url === '/api/projects/p1/tickets/2' && JSON.stringify(c.body?.blockedBy) === '[]'));
+  // The confirming read re-renders the pane — wait for it before touching
+  // the input, or the events land on a detached node.
+  await until('the confirming read', () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/projects/p1/tickets/2')).length >= 2);
+
+  const input = [...host.querySelectorAll('input')].find((i) => i.getAttribute('aria-label') === 'Add a blocker');
+  assert.ok(input, 'the add input renders');
+  input.value = '#7';
+  input.dispatchEvent(new Ev('input', { bubbles: true }));
+  await sleep(10); // let the controlled input's state settle before Enter
+  const key = new Ev('keydown', { bubbles: true });
+  key.key = 'Enter';
+  input.dispatchEvent(key);
+  await until('the add PATCH', () => calls.some((c) => c.method === 'PATCH' && c.url === '/api/projects/p1/tickets/2' && JSON.stringify(c.body?.blockedBy) === '["#9","#7"]'));
+  unmount(host);
+});
+
+test('the list blocked badge tooltip names the active blockers', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets': {
+      tickets: [ticket({
+        blocked: true, blockedManual: false,
+        blockedBy: [{ id: 'tk_9', number: 9, ref: '#9', title: 'Auth rework', status: 'in_progress' }],
+      })],
+      total: 1,
+      counts: { live: 1, archived: 0, unread: 0, byStatus: { in_progress: 1 } },
+    },
+    'GET /api/projects/p1/conversations': [],
+  });
+  state.projectThreads = { p1: [] };
+  const host = mount();
+  await until('the blocked badge', () => [...host.querySelectorAll('span')].some((s) => s.textContent === 'blocked' && (s.getAttribute('title') || '').includes('#9')));
+  const badge = [...host.querySelectorAll('span')].find((s) => s.textContent === 'blocked');
+  assert.equal(badge.getAttribute('title'), 'Blocked by #9', 'the tooltip names the active blocker');
+  host.remove();
 });

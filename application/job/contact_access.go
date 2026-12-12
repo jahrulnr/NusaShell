@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -126,6 +127,11 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 		return rules.AllowsHostExec()
 	case "update_plan":
 		return false
+	case dservice.ToolMCPSearch, dservice.ToolMCPCall:
+		// The deferred-catalog router is harness-owned: discovery and
+		// dispatch both re-check every target ref against this same
+		// gate, so the router itself carries no grant of its own.
+		return true
 	default:
 		return false
 	}
@@ -166,17 +172,31 @@ func guardSensitive(ctx context.Context, schema valueobject.ToolSchema, guard va
 
 // contactReplayFilter hides records a scoped turn must not replay when
 // the grant denies what produced them: owner-memory tools and their
-// hydration records without owner memory, and the workspace-reading tools
-// without a read grant. Live history is untouched — only the replay view
-// is scoped.
-func contactReplayFilter(ctx context.Context) func(entity.ToolCall) bool {
+// hydration records without owner memory, the workspace-reading tools
+// without a read grant, and every external-MCP trace the room's deferred
+// catalog does not currently allow — mcp_call/mcp_search/mcp_inventory
+// records carry their refs in the payload, and a legacy wire-named call
+// resolves through the driver's Extra set. Live history is untouched —
+// only the replay view is scoped.
+func contactReplayFilter(ctx context.Context, driver EnvironmentDriver) func(entity.ToolCall) bool {
 	rules, scoped := dservice.ContactAccessFrom(ctx)
 	if !scoped || rules.Unrestricted() {
 		return nil
 	}
 	hideMemory := !rules.AllowsOwnerMemory()
 	hideWorkspace := !rules.AllowsTool(valueobject.AccessReadWorkspace)
-	if !hideMemory && !hideWorkspace {
+	// The turn's accessible deferred set is the allow verdict for every
+	// MCP ref; the driver's full Extra catalog names the externals a
+	// denied grant must keep out of replay even under their old wire
+	// names.
+	allowed := deferredNameSet(deferredToolsFrom(ctx))
+	external := map[string]bool{}
+	if driver != nil {
+		for _, tool := range driver.DeferredTools() {
+			external[tool.Schema().Name()] = true
+		}
+	}
+	if !hideMemory && !hideWorkspace && len(allowed) == 0 && len(external) == 0 {
 		return nil
 	}
 	return func(tc entity.ToolCall) bool {
@@ -185,6 +205,57 @@ func contactReplayFilter(ctx context.Context) func(entity.ToolCall) bool {
 		}
 		if hideWorkspace && (tc.Name() == "workspace" || tc.Name() == "project_context" || tc.Name() == "symbol_map") {
 			return false
+		}
+		return mcpRecordAllowed(tc, allowed, external)
+	}
+}
+
+// mcpRecordAllowed decides whether one replayed tool call may show a
+// scoped contact. Harness MCP records are judged by the refs they carry:
+// every ref must sit in the turn's allowed deferred set, and a payload
+// that cannot be read fails closed. A call under a legacy external wire
+// name is external iff the driver's Extra catalog knows it.
+func mcpRecordAllowed(tc entity.ToolCall, allowed map[string]valueobject.ToolSchema, external map[string]bool) bool {
+	switch tc.Name() {
+	case dservice.ToolMCPCall:
+		var in struct {
+			Ref string `json:"ref"`
+		}
+		if err := json.Unmarshal([]byte(tc.Input()), &in); err != nil || in.Ref == "" {
+			return false
+		}
+		_, ok := allowed[in.Ref]
+		return ok
+	case dservice.ToolMCPSearch:
+		var items []struct {
+			Ref string `json:"ref"`
+		}
+		if err := json.Unmarshal([]byte(tc.Output()), &items); err != nil {
+			return false
+		}
+		for _, item := range items {
+			if _, ok := allowed[item.Ref]; !ok {
+				return false
+			}
+		}
+		return true
+	case mcpInventoryTool:
+		var in struct {
+			Refs []string `json:"refs"`
+		}
+		if err := json.Unmarshal([]byte(tc.Input()), &in); err != nil {
+			return false
+		}
+		for _, ref := range in.Refs {
+			if _, ok := allowed[ref]; !ok {
+				return false
+			}
+		}
+		return true
+	default:
+		if external[tc.Name()] {
+			_, ok := allowed[tc.Name()]
+			return ok
 		}
 		return true
 	}

@@ -7,6 +7,16 @@ import { doc, installDOM, Ev } from './dom.mjs';
 
 installDOM();
 
+// The DOM harness has no sessionStorage; the identity notice's dismissal is
+// session-scoped, so the test gets a Map-backed one it can clear per test.
+const sessionStore = new Map();
+globalThis.sessionStorage = {
+  getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
+  setItem: (k, v) => { sessionStore.set(k, String(v)); },
+  removeItem: (k) => { sessionStore.delete(k); },
+  clear: () => sessionStore.clear(),
+};
+
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state } = await import('../lib/store.js');
 const { BrowserPanel } = await import('../components/browser.js');
@@ -50,11 +60,13 @@ async function mountPanel() {
 
 const textarea = (host) => [...host.querySelectorAll('textarea')].find((el) => el.getAttribute('aria-label') === 'Type into the page');
 const labelled = (host, label) => [...host.querySelectorAll('button')].find((el) => el.getAttribute('aria-label') === label);
+const textButton = (host, text) => [...host.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
 
 beforeEach(() => {
   calls.length = 0;
   state.sidebarOpen = false;
   state.toasts = [];
+  sessionStore.clear();
   mockApi({
     'GET /api/conversations/': { data: [] },
     'GET /api/browser/profiles': { data: [] },
@@ -114,6 +126,19 @@ test('a text paste sends text, and a file paste sends paste_files as base64', as
     assert.equal(sock.sent.at(-1).type, 'paste_files');
     assert.deepEqual(sock.sent.at(-1).files, [{ name: 'shot.png', mime: 'image/png', data: 'AQID' }]);
   } finally { done(); }
+});
+
+test('the profile identity notice dismisses for the rest of the session', async () => {
+  const first = await mountPanel();
+  try {
+    assert.match(first.host.textContent, /signed-in identity/);
+    textButton(first.host, 'Dismiss').click();
+    await until('the notice to leave', () => !first.host.textContent.includes('signed-in identity'));
+  } finally { first.done(); }
+  const second = await mountPanel();
+  try {
+    assert.equal(second.host.textContent.includes('signed-in identity'), false, 'a remount showed the dismissed notice');
+  } finally { second.done(); }
 });
 
 test('a paste over the file or byte cap sends nothing and explains itself', async () => {

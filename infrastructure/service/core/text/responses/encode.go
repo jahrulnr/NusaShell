@@ -53,6 +53,7 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 			Name:        t.Name(),
 			Description: t.Description(),
 			Parameters:  t.Parameters(),
+			Strict:      false, // absent strict reads as strict-by-default on this wire
 		})
 	}
 

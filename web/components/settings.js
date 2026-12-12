@@ -29,6 +29,7 @@ import { optionCount } from './media-options.js';
 import { Markdown } from './transcript.js';
 import { settleInstall } from '../lib/install.js';
 import { modelPresets, presetProvider } from '../lib/modelpresets.js';
+import { AUTO_CONTINUE_LIMIT } from '../lib/disclosures.js';
 
 // SECTIONS are the settings pages, grouped as the settings sidebar shows
 // them. The sidebar replaces the thread list while Settings is open. `also`
@@ -299,12 +300,11 @@ function ProviderDialog({ provider, onClose }) {
       await loadProviders();
       await loadUsage();
       const added = res.added?.length || 0;
-      const removed = res.removed || [];
+      const removed = res.removed?.length || 0;
       const msg = `Saved ${res.name || res.id}` +
         (added ? ` · imported ${added} model${added === 1 ? '' : 's'}` : '') +
-        (removed.length ? ` · removed ${removed.length} stale model${removed.length === 1 ? '' : 's'}: ${removed.join(', ')}` : '');
-      // Pruned ids are long — hold the toast long enough to read them.
-      toast(msg + '.', 'info', removed.length ? 8000 : 3500);
+        (removed ? ` · removed ${removed} stale model${removed === 1 ? '' : 's'}` : '');
+      toast(msg + '.', 'info', undefined, null, { wide: true });
       if (res.catalogError) toast('Saved, but the model catalog could not be fetched: ' + res.catalogError, 'error');
       onClose();
     } catch (e) { setErr(errorText(e)); }
@@ -321,10 +321,10 @@ function ProviderDialog({ provider, onClose }) {
         setNote('Catalog fetch failed: ' + res.catalogError);
       } else {
         const added = res.added?.length || 0;
-        const removed = res.removed || [];
+        const removed = res.removed?.length || 0;
         const parts = [];
         if (added) parts.push(`Imported ${added} new model${added === 1 ? '' : 's'}.`);
-        if (removed.length) parts.push(`Removed ${removed.length} stale model${removed.length === 1 ? '' : 's'}: ${removed.join(', ')}.`);
+        if (removed) parts.push(`Removed ${removed} stale model${removed === 1 ? '' : 's'}.`);
         setNote(parts.length ? parts.join(' ') : 'Catalog is already up to date.');
       }
     } catch (e) { setErr(errorText(e)); }
@@ -527,7 +527,7 @@ export const FIELDS = [
     { key: 'conversation.compact_keep_tail', label: 'Messages kept on compaction', desc: 'Most recent messages left verbatim.', type: 'int' },
     { key: 'conversation.mailbox_cap', label: 'Room queue size', desc: 'Pending jobs a thread may hold.', type: 'int' },
     { key: 'conversation.prompt_cache_ttl', label: 'Prompt cache TTL', desc: 'Empty is off. 5m or 1h is kept. Anything else is refused.', type: 'text' },
-    { key: 'conversation.auto_continue', label: 'Auto continue interrupted turns', desc: 'Off by default. Each room can override it from its interruption card.', type: 'bool' },
+    { key: 'conversation.auto_continue', label: 'Auto continue interrupted turns', desc: `${AUTO_CONTINUE_LIMIT} Off by default. Each room can override it from its interruption card.`, type: 'bool' },
   ] },
   { group: 'Agents', note: 'Checked every minute.', items: [
     { key: 'agents.idle_timeout', label: 'Stop idle agents after', desc: 'How long an agent may run no turn before it stops; the next message starts it again. At least 1m, e.g. 5m. Agents set to start with the server stay.', type: 'duration' },

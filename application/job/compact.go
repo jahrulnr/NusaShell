@@ -101,7 +101,7 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 	// The handoff is a second provider request: a scoped turn's replay
 	// filter applies here too, or memory and workspace records the primary
 	// replay hid would be written into the checkpoint.
-	if allow := contactReplayFilter(ctx); allow != nil {
+	if allow := contactReplayFilter(ctx, driver); allow != nil {
 		prefix = slices.Clone(prefix)
 		for i, message := range prefix {
 			prefix[i] = message.WithoutToolCalls(allow)
@@ -119,7 +119,7 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 	// zero (no known window) sends the history whole. Only the summary
 	// executor is the fold's; a turn's summary call is refused in
 	// dispatch, and the fold's own loop refuses every other tool name.
-	list := roomToolSchemas(ctx, conv, driver, summary)
+	list := roomToolSchemas(ctx, conv, driver, summary).wire
 	wire := model.ApplyUnknownContextDefaults()
 	allowance := wire.CompactionInputAllowance()
 	budget := allowance * compactInputShare / 100

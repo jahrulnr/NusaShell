@@ -764,9 +764,10 @@ paths:
     get:
       operationId: listModelPresets
       tags: [providers]
-      summary: List the Utility role's connection presets
+      summary: List the free-or-local connection presets
       description: |
-        The connections the Utility role offers for a free or local model.
+        The connections the Models role cards offer for a free or local
+        model.
         Static app knowledge, not owner state — nothing here reads or
         writes a record. A preset names a provider connection (an endpoint
         and a wire style), never a model id: which models a provider serves
@@ -775,12 +776,13 @@ paths:
         rate-limited. `custom` entries carry no
         endpoint and open the empty provider form; `local` marks a provider
         on this machine; `needsKey` says the owner must supply a credential.
-        The browser offers these on the Utility card only while the install
-        has neither an API provider nor an ACP agent; the route itself
-        answers the same list regardless.
+        The browser offers these on each role card that nothing configured
+        can serve — the role is unassigned, no provider catalog holds a
+        model it fits, and no agent (or fusion, for New threads) can take
+        it; the route itself answers the same list regardless.
       responses:
         "200":
-          description: Every preset, in the order the Utility card shows them.
+          description: Every preset, in the order the role cards show them.
           content:
             application/json:
               schema:
@@ -1236,10 +1238,14 @@ paths:
           schema: { type: string }
           description: Persisted conversation ID. Omit for the local starting catalog.
       description: |
-        The registered tool schemas, sorted by name — the catalog the turn
-        loop re-applies each turn. Note this is the *registered* set, not
-        necessarily what reaches the model: `CallableByAgent` filters out
-        disabled or `system`-permission schemas per turn. `description`
+        The registered tool schemas, sorted by name. Note this is the
+        *registered* set, not what a room's wire carries: a provider room
+        declares only the fixed tools plus the harness-owned `ask_owner`,
+        `mcp_search`, and `mcp_call` (and `summary` while folding), and
+        reaches the owner's external MCP tools through `mcp_search`/
+        `mcp_call` by ref rather than by their registered names;
+        `CallableByAgent` filters out disabled or `system`-permission
+        schemas per turn. `description`
         and `parameters` are catalog text (they may reference the
         workspace by relative path) and may be redacted for tools whose
         internals are unsafe to expose; `permission` is always honest.
@@ -1701,6 +1707,7 @@ paths:
         - { name: assignee, in: query, schema: { type: string }, description: 'Keep tickets assigned to this actor: `owner`, `none`, a thread id, or a `@label`. `new` is not a filter value.' }
         - { name: archived, in: query, schema: { type: string, enum: ["1", "true"] }, description: Include archived tickets when truthy. }
         - { name: unread, in: query, schema: { type: string, enum: ["1", "true"] }, description: Keep only tickets with owner-unread activity when truthy. }
+        - { name: blocked, in: query, schema: { type: string, enum: ["1", "true"] }, description: Keep only effectively blocked tickets when truthy — the manual flag or a blocker whose status is not done. }
         - { name: sort, in: query, schema: { type: string }, description: Sort key; the repository default is the board order. }
         - { name: limit, in: query, schema: { type: integer, minimum: 0 }, description: Page size; 0 or absent means no limit. Negative is a 400. }
         - { name: offset, in: query, schema: { type: integer, minimum: 0 }, description: Rows to skip. Negative is a 400. }
@@ -1772,9 +1779,19 @@ paths:
       operationId: getTicket
       tags: [board]
       summary: Get one ticket with comments and activity
-      description: '`seen=1` clears the owner-unread mark as the detail is answered. Comment files never carry a host path over HTTP.'
+      description: >-
+        `seen=1` clears the owner-unread mark as the detail is answered.
+        Comment files never carry a host path over HTTP. Comments and
+        activity are paged by seq cursor: comments ascend from
+        `commentsAfter`, activity descends from `activityBefore` (0 starts at
+        the newest), and `limit` is rows per list (default 100, maximum 500).
+        Each list's `*Page` object says whether rows remain and which cursor
+        fetches them — follow `nextCursor` while `hasMore` is true.
       parameters:
         - { name: seen, in: query, schema: { type: string, enum: ["1", "true"] }, description: Mark the ticket read for the owner. }
+        - { name: commentsAfter, in: query, schema: { type: integer, minimum: 0 }, description: Return comments with seq greater than this cursor. }
+        - { name: activityBefore, in: query, schema: { type: integer, minimum: 0 }, description: Return activity with seq smaller than this cursor, newest first; 0 starts at the newest. }
+        - { name: limit, in: query, schema: { type: integer, minimum: 0, maximum: 500 }, description: Rows per list; 0 takes the default of 100, values above 500 clamp to 500. }
       responses:
         "200":
           description: The ticket detail.
@@ -1800,8 +1817,11 @@ paths:
         models.threads role for the owner, which may name a fusion the room
         is born leading) and assigns the ticket to its label;
         the answer's `assignee` is the room's final label, or `newAgentError`
-        reports a spawn that failed after the ticket changed. Field changes
-        record activity with display labels.
+        reports a spawn that failed after the ticket changed. `blockedBy`
+        replaces the whole blocked-by set — each added or removed edge gets
+        one activity line, and finishing a blocker lifts the wait automatically
+        (reopening it blocks again). Field changes record activity with
+        display labels.
       requestBody:
         required: true
         content:
@@ -6518,23 +6538,89 @@ paths:
     get:
       operationId: readSkill
       tags: [skills]
-      summary: Read one skill or plugin command body
-      description: Returns the expanded catalog body. Plugin command and skill text is read-only, and sensitive plugin user-config values expand to empty in this body.
+      summary: Read one skill's preview
+      description: |
+        The Skills page's preview read. `body` is the expanded catalog source,
+        frontmatter included — plugin variables expanded, sensitive
+        user-config values expanded to empty. `frontmatter` lists every
+        declared key other than `name` and `description`, sorted by key, as
+        `{key, value}` — a scalar as plain text, null as `""`, a nested map or
+        list as compact JSON. `source` and `level` are the values the list
+        row reports. `tree` lists the resolved skill directory's entries in
+        walk order — `{path, kind, size, preview}` with `kind` `file` or
+        `dir`, `preview` `text`, `markdown`, `binary`, or `oversize` (empty
+        on a directory), paths relative to the skill directory and `SKILL.md`
+        at the root. The tree is the resolved skill's, so a shadowed skill's
+        directory is never walked and a symlink escaping it is not listed.
+        A plugin command row answers `command: true` and a tree of exactly
+        one file — the command file itself. `truncated` is true when the
+        directory held more than 500 entries; `tree` is then the first 500
+        the walk reaches. Preview bounds: `binary` is a NUL byte or
+        non-UTF-8 in the first 8 KiB and wins over the size rule; a text
+        file over 262144 bytes (256 KiB) is `oversize`; `*.md` is
+        `markdown`; other UTF-8 text is `text`. Reading writes nothing.
+      parameters:
+        - name: workspace
+          in: query
+          schema: { type: string }
+          description: The workspace folder whose skill root the read resolves. Empty means no workspace root.
       responses:
         "200":
-          description: The expanded body.
+          description: The skill preview.
           content:
             application/json:
               schema:
                 type: object
                 required: [data]
                 properties:
-                  data:
-                    type: object
-                    required: [name, body]
-                    properties:
-                      name: { type: string }
-                      body: { type: string }
+                  data: { $ref: "#/components/schemas/SkillRead" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /api/skills/{name}/files/{path}:
+    get:
+      operationId: readSkillFile
+      tags: [skills]
+      summary: Read one supporting file of a skill
+      description: |
+        One tree-listed file's text for the Skills page preview. `path` is
+        the slash-separated tree path — nested paths keep their slashes —
+        matched whole against the tree `GET /api/skills/{name}` returns.
+        Only a node whose `preview` is `text` or `markdown` reads: `404`
+        `not_found` for a path the tree does not list (a symlink escape is
+        never listed, and traversal cannot name one) or for an unknown
+        skill, `400` for a directory or a `binary`/`oversize` file.
+        `content` is the file's UTF-8 text, confined inside the resolved
+        skill directory. `truncated` is always `false` — the read refuses
+        files past the preview bound rather than cutting them. A plugin
+        command row's one file answers the same expanded source `body`
+        carries.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+          description: The skill's name.
+        - name: path
+          in: path
+          required: true
+          schema: { type: string }
+          description: The slash-separated path relative to the skill directory, exactly as the tree lists it.
+        - name: workspace
+          in: query
+          schema: { type: string }
+          description: The workspace folder whose skill root the read resolves. Empty means no workspace root.
+      responses:
+        "200":
+          description: The file's text.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/SkillFileRead" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
@@ -6616,8 +6702,9 @@ paths:
       summary: One applied change with the files it moved between
       description: |
         The change's row plus `file`, the whole SKILL.md it wrote, and
-        `previousFile`, the one a patch replaced (empty for a create, and for
-        a patch applied before earlier versions were kept). An id that is not
+        `previousFile`, the one a patch or merge survivor replaced (empty for
+        a create or delete, and for a rewrite applied before earlier versions
+        were kept). An id that is not
         an applied change — unknown, or retired without being applied — is
         `404`. Reading writes nothing.
       parameters:
@@ -6645,9 +6732,11 @@ paths:
       summary: Revert an applied change
       description: |
         A create is moved to `<storage.dir>/skills/.archive/` and its
-        ownership row removed. A patch has the exact bytes it replaced
-        written back, and its ownership row follows them at the level it
-        had. The skill must still be exactly the file the change wrote; a
+        ownership row removed. A patch or a merge's survivor has the exact
+        bytes it replaced written back, a merge also restores every removed
+        source byte-identical, and a delete recreates the skill from its
+        recorded pre-image; ownership rows follow the restored files. The
+        skill must still be exactly the file the change wrote; a
         later change or an owner edit answers `409` with the reason and
         nothing is written. The revert is recorded as the owner's refusal:
         the loop does not apply a change of the same name and operation for
@@ -7130,7 +7219,7 @@ components:
           type: string
         source:
           type: string
-          enum: [builtin, nusashell, global, workspace]
+          enum: [builtin, plugin, nusashell, global, workspace]
           description: The root that holds the skill.
         path:
           type: string
@@ -7235,6 +7324,77 @@ components:
         inFlight:
           type: boolean
           description: A pass is running for this scope right now.
+    SkillField:
+      type: object
+      required: [key, value]
+      properties:
+        key:
+          type: string
+          description: A declared frontmatter key other than name and description.
+        value:
+          type: string
+          description: The value rendered for display — a scalar as plain text, null as "", a nested map or list as compact JSON.
+    SkillResource:
+      type: object
+      required: [path, kind, size, preview]
+      properties:
+        path:
+          type: string
+          description: Slash-separated, relative to the skill directory; SKILL.md at the root.
+        kind:
+          type: string
+          enum: [file, dir]
+        size:
+          type: integer
+          description: The file's bytes; 0 for a directory.
+        preview:
+          type: string
+          enum: [text, markdown, binary, oversize, ""]
+          description: The file's preview class; empty on a directory.
+    SkillRead:
+      type: object
+      required: [name, description, source, level, body, frontmatter, tree, truncated]
+      properties:
+        name:
+          type: string
+        command:
+          type: boolean
+          description: True for a plugin command row — a file, not a directory; its tree is exactly one file.
+        description:
+          type: string
+        source:
+          type: string
+          enum: [builtin, nusashell, plugin, global, workspace]
+          description: The root that holds the skill, as the list row reports it.
+        level:
+          type: string
+          enum: [user, agent]
+          description: Who may change the skill now, as the list row reports it.
+        body:
+          type: string
+          description: The expanded source, frontmatter included.
+        frontmatter:
+          type: array
+          items: { $ref: "#/components/schemas/SkillField" }
+        tree:
+          type: array
+          items: { $ref: "#/components/schemas/SkillResource" }
+        truncated:
+          type: boolean
+          description: True when the directory held more than 500 entries; tree is then the first 500 the walk reaches.
+    SkillFileRead:
+      type: object
+      required: [path, content, truncated]
+      properties:
+        path:
+          type: string
+          description: The tree path the read answered for.
+        content:
+          type: string
+          description: The file's UTF-8 text.
+        truncated:
+          type: boolean
+          description: Always false — the read refuses files past the preview bound rather than cutting them.
     SkillMoveBody:
       type: object
       required: [level, digest]
@@ -7261,7 +7421,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [quote, repeat, call, rewrite]
+          enum: [quote, repeat, call, rewrite, read]
         quote:
           type: string
           description: The text the change cites as its evidence.
@@ -7276,11 +7436,11 @@ components:
         id: { type: string }
         op:
           type: string
-          enum: [create, patch]
+          enum: [create, patch, merge, delete]
         kind: { type: string, enum: [tool, method] }
         skill:
           type: string
-          description: The skill the change wrote — a create's own name, a patch's target.
+          description: The skill the change wrote — a create's own name, a patch's or merge's survivor, a delete's target.
         description: { type: string }
         tool:
           type: string
@@ -7324,7 +7484,7 @@ components:
               description: The whole SKILL.md the change wrote. Omitted when unreadable.
             previousFile:
               type: string
-              description: The SKILL.md a patch replaced. Empty for a create, and for a patch applied before earlier versions were kept.
+              description: The SKILL.md a patch or merge survivor replaced. Empty for a create or delete, and for a rewrite applied before earlier versions were kept.
             unreadable: { type: boolean }
             unreadableCause:
               type: string
@@ -8637,7 +8797,7 @@ components:
     ModelPreset:
       type: object
       required: [id, title, why, endpoint, style, needsKey, local, custom]
-      description: One connection the Utility role can offer — never a model id.
+      description: One connection a role card can offer — never a model id.
       properties:
         id: { type: string, description: "Slug the provider dialog pre-fills from (?preset=<id>)." }
         title: { type: string }
@@ -9602,7 +9762,7 @@ components:
                   enum: ["", default, none, minimal, low, medium, high, xhigh, max]
                   description: Reasoning effort the chat role starts on; only with a provider+model binding — an agent carries its own.
               additionalProperties: false
-            utility: { $ref: "#/components/schemas/ModelRole" }
+            utility: { $ref: "#/components/schemas/UtilityModelRole" }
             embedding: { $ref: "#/components/schemas/ModelRole" }
             rerank: { $ref: "#/components/schemas/ModelRole" }
             transcription: { $ref: "#/components/schemas/ModelRole" }
@@ -9613,10 +9773,25 @@ components:
           additionalProperties: false
       additionalProperties: false
 
+    UtilityModelRole:
+      type: object
+      required: [agent, provider, model]
+      description: >-
+        The model for the app's small plain-text jobs — thread titles, the
+        Git tab's commit message, memory consolidation. Names an agent (with
+        `model` as the agent's optional model pick) or a `provider`+`model`
+        pair, never both; no `effort` or `fusion`. An unassigned or broken
+        role answers `409` and never falls back to another runtime.
+      properties:
+        agent: { type: string }
+        provider: { type: string }
+        model: { type: string }
+      additionalProperties: false
+
     ModelRole:
       type: object
       required: [provider, model]
-      description: A provider model for an app job. `utility` titles threads after their first reply; `embedding` (vectors for memory) and `rerank` (reorders memory search, only while `memory.rerank` is on) are used by memory. `guard` judges what a contact's turn may do (ADR-0015 §4) — a provider and model, never an agent, no effort. `transcription` (speech to text), and `image`, `video`, `speech` (media generation) are stored for later and unused yet. Settings offers each only the models whose `modelType` is the matching kind; a rerank role never takes an untyped model.
+      description: A provider model for an app job — provider-only, never an agent. `embedding` (vectors for memory) and `rerank` (reorders memory search, only while `memory.rerank` is on) are used by memory. `guard` judges what a contact's turn may do (ADR-0015 §4) — a provider and model, no effort. `transcription` (speech to text), and `image`, `video`, `speech` (media generation) are stored for later and unused yet. Settings offers each only the models whose `modelType` is the matching kind; a rerank role never takes an untyped model.
       properties:
         provider: { type: string }
         model: { type: string }
@@ -9749,9 +9924,18 @@ components:
         mediaType: { type: string }
         size: { type: integer, minimum: 0 }
         path: { type: string, description: Always empty over HTTP; internal storage reference. }
+    TicketLink:
+      type: object
+      required: [id, number, ref, title, status]
+      properties:
+        id: { type: string, description: The linked ticket's durable id. }
+        number: { type: integer, minimum: 1 }
+        ref: { type: string, description: "`#` plus the number." }
+        title: { type: string }
+        status: { type: string, enum: [backlog, todo, in_progress, review, done, canceled] }
     Ticket:
       type: object
-      required: [id, number, ref, projectId, title, body, kind, status, priority, labels, files, reporter, blocked, ownerUnread, archived, createdAt, updatedAt]
+      required: [id, number, ref, projectId, title, body, kind, status, priority, labels, files, reporter, blocked, blockedManual, blockedBy, blocks, ownerUnread, archived, createdAt, updatedAt]
       properties:
         id: { type: string }
         number: { type: integer, minimum: 1, description: Per-project sequence. }
@@ -9766,8 +9950,11 @@ components:
         files: { type: array, items: { $ref: "#/components/schemas/BoardFile" }, description: The description's attachments, in attach order. }
         assignee: { $ref: "#/components/schemas/BoardActor" }
         reporter: { $ref: "#/components/schemas/BoardActor" }
-        blocked: { type: boolean }
+        blocked: { type: boolean, description: "Effective blocked state — the manual flag or at least one blocker whose status is not done. `blockedBy` lists only blockers that still block; `blocks` lists waiting tickets only while this ticket is not done." }
+        blockedManual: { type: boolean, description: The manual blocked flag alone; `blockedReason` belongs to it. }
         blockedReason: { type: string }
+        blockedBy: { type: array, items: { $ref: "#/components/schemas/TicketLink" }, description: Blockers whose status is not done, in number order. Done blockers keep their stored link but are not listed. }
+        blocks: { type: array, items: { $ref: "#/components/schemas/TicketLink" }, description: Tickets waiting on this one; empty once this ticket is done. }
         ownerUnread: { type: boolean, description: Activity the owner has not seen. }
         archived: { type: boolean }
         archivedAt: { type: string, format: date-time }
@@ -9794,13 +9981,24 @@ components:
         from: { type: string, description: Display label of the old value. }
         to: { type: string, description: Display label of the new value. }
         at: { type: string, format: date-time }
+    TicketPageInfo:
+      type: object
+      required: [total, returned, remaining, hasMore]
+      properties:
+        total: { type: integer, minimum: 0, description: All rows for the ticket, ignoring the cursor. }
+        returned: { type: integer, minimum: 0 }
+        remaining: { type: integer, minimum: 0, description: Rows not yet returned in the paging direction after this page. }
+        hasMore: { type: boolean }
+        nextCursor: { type: integer, format: int64, description: The seq to feed back as the next page's cursor; present only when hasMore is true. }
     TicketDetail:
       type: object
-      required: [ticket, comments, activity, watchers]
+      required: [ticket, comments, activity, commentsPage, activityPage, watchers]
       properties:
         ticket: { $ref: "#/components/schemas/Ticket" }
-        comments: { type: array, items: { $ref: "#/components/schemas/TicketComment" } }
-        activity: { type: array, items: { $ref: "#/components/schemas/TicketActivity" }, description: Comment activity is not listed; the comment cards are the record. }
+        comments: { type: array, items: { $ref: "#/components/schemas/TicketComment" }, description: One page, ascending by seq from commentsAfter. }
+        activity: { type: array, items: { $ref: "#/components/schemas/TicketActivity" }, description: One page, newest first from activityBefore. Comment activity is not listed; the comment cards are the record. }
+        commentsPage: { $ref: "#/components/schemas/TicketPageInfo" }
+        activityPage: { $ref: "#/components/schemas/TicketPageInfo" }
         watchers: { type: array, items: { type: string }, description: Thread IDs watching the ticket. Empty when no threads watch it. }
     TicketCounts:
       type: object
@@ -9831,6 +10029,7 @@ components:
         status: { type: string, enum: [backlog, todo, in_progress, review, done, canceled] }
         labels: { type: array, items: { type: string } }
         assignee: { type: string, description: '`owner`, `none`, a thread id, `@label`, or `new` — `new` spawns a project room and assigns the ticket to its label.' }
+        blockedBy: { type: array, items: { type: string }, description: 'Tickets this one waits on — `#12`, `12`, or a ticket id, all in the same project. A done or canceled ticket cannot be added; a cycle is a 400.' }
       additionalProperties: false
     TicketUpdate:
       type: object
@@ -9842,8 +10041,12 @@ components:
         priority: { type: string, enum: [low, medium, high, urgent] }
         labels: { type: array, items: { type: string } }
         assignee: { type: string, description: '`owner`, `none`, a thread id, `@label`, or `new` — `new` spawns a project room and assigns the ticket to its label.' }
-        blocked: { type: boolean }
+        blocked: { type: boolean, description: The manual blocked flag only — effective blocked also counts unfinished blockers. }
         blockedReason: { type: string }
+        blockedBy:
+          type: array
+          items: { type: string }
+          description: 'Replacement blocked-by set — `#12`, `12`, or a ticket id. `[]` clears every link; omitting the field leaves links alone. New edges to self, another project, a done or canceled ticket, or a cycle are a 400 naming the chain.'
         clear:
           type: array
           items: { type: string, enum: [body, labels] }
@@ -10132,9 +10335,10 @@ components:
         id: { type: string }
         name: { type: string }
         prompt: { type: string }
-        agentId: { type: string, description: The agent that runs it; empty when a provider model does. }
+        agentId: { type: string, description: The agent that runs it; empty when a provider model or a fusion does. }
         providerId: { type: string }
         modelId: { type: string }
+        fusionId: { type: string, description: "The fusion the run leads; exclusive with agentId and providerId/modelId. Each new thread starts on the fusion's lead; a missing fusion fails the run naming the id." }
         schedule: { type: string, enum: [once, cron, webhook] }
         runAt: { type: string, format: date-time, description: "When a `once` schedule fires." }
         cron: { type: string, description: "Five-field cron expression of a `cron` schedule." }
@@ -10172,6 +10376,7 @@ components:
         agentId: { type: string }
         providerId: { type: string }
         modelId: { type: string }
+        fusionId: { type: string, description: "The fusion the run leads; exclusive with agentId and providerId/modelId — mixing them is rejected." }
         schedule: { type: string, enum: [once, cron, webhook] }
         runAt: { type: string, format: date-time }
         cron: { type: string }

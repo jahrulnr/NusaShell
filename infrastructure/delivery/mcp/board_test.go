@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	appboard "github.com/jahrulnr/nusashell/application/board"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoboard "github.com/jahrulnr/nusashell/infrastructure/repository/board"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
@@ -216,5 +220,189 @@ func TestBoardUpdateClearSchemaAndIncidentPayload(t *testing.T) {
 	}
 	if !strings.Contains(out, `"labels": null`) {
 		t.Fatalf("clear labels: %s", out)
+	}
+}
+
+// get pages activity by seq cursor: the first call answers the newest 100
+// of 161 rows with activityPage.hasMore, and activityBefore=nextCursor
+// resumes with the remaining 61. The old silent [:30] slice is gone.
+func TestBoardGetPagesActivity(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(context.Background(), filepath.Join(dir, "n.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	files, err := repoupload.New(filepath.Join(dir, "files"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := repoboard.New(db)
+	app := appboard.New(repo, boardRooms{
+		"c_a": {ID: "c_a", ProjectID: "p_1", Label: "fox", Title: "Fox"},
+	}, files, nil, appboard.Options{})
+	t.Cleanup(app.Close)
+	cat := Board(app, func(context.Context, string, string) (appboard.FileInput, error) {
+		return appboard.FileInput{}, nil
+	})
+
+	out, err := callBoard(t, cat, "c_a", "create", `{"title":"Busy ticket"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(out), &created); err != nil {
+		t.Fatal(err)
+	}
+	agg, err := repo.GetTicket(context.Background(), created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acts := make([]entity.TicketActivity, 160)
+	for i := range acts {
+		acts[i] = entity.TicketActivity{
+			TicketID: created.ID, Actor: valueobject.OwnerActor(), Kind: enum.TicketActivityEdited,
+			Field: "title", From: "a", To: "b", At: time.Now(),
+		}
+	}
+	if err := repo.SaveTicket(context.Background(), agg, acts); err != nil {
+		t.Fatal(err)
+	}
+
+	page1, err := callBoard(t, cat, "c_a", "get", `{"ref":"#1"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d1 struct {
+		Activity     []json.RawMessage `json:"activity"`
+		ActivityPage struct {
+			Total      int   `json:"total"`
+			Returned   int   `json:"returned"`
+			Remaining  int   `json:"remaining"`
+			HasMore    bool  `json:"hasMore"`
+			NextCursor int64 `json:"nextCursor"`
+		} `json:"activityPage"`
+	}
+	if err := json.Unmarshal([]byte(page1), &d1); err != nil {
+		t.Fatal(err)
+	}
+	if len(d1.Activity) != 100 {
+		t.Fatalf("first page activity = %d, want 100 (the [:30] slice is gone)", len(d1.Activity))
+	}
+	if d1.ActivityPage.Total != 161 || d1.ActivityPage.Returned != 100 || d1.ActivityPage.Remaining != 61 || !d1.ActivityPage.HasMore || d1.ActivityPage.NextCursor == 0 {
+		t.Fatalf("activityPage = %+v", d1.ActivityPage)
+	}
+
+	page2, err := callBoard(t, cat, "c_a", "get", `{"ref":"#1","activityBefore":`+strconv.FormatInt(d1.ActivityPage.NextCursor, 10)+`}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d2 struct {
+		Activity     []json.RawMessage `json:"activity"`
+		ActivityPage struct {
+			Total     int  `json:"total"`
+			Returned  int  `json:"returned"`
+			Remaining int  `json:"remaining"`
+			HasMore   bool `json:"hasMore"`
+		} `json:"activityPage"`
+	}
+	if err := json.Unmarshal([]byte(page2), &d2); err != nil {
+		t.Fatal(err)
+	}
+	if len(d2.Activity) != 61 || d2.ActivityPage.Total != 161 || d2.ActivityPage.Remaining != 0 || d2.ActivityPage.HasMore {
+		t.Fatalf("second page = %d rows, pageInfo %+v", len(d2.Activity), d2.ActivityPage)
+	}
+}
+
+// The get tool's schema offers the three paging parameters.
+func TestBoardGetSchemaPagingParams(t *testing.T) {
+	cat, _ := boardCatalogFixture(t)
+	var schema json.RawMessage
+	for _, tool := range cat.Tools {
+		if tool.Name == "get" {
+			schema = tool.InputSchema
+		}
+	}
+	if schema == nil {
+		t.Fatal("no get tool")
+	}
+	var parsed struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal(schema, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"commentsAfter", "activityBefore", "limit"} {
+		if _, ok := parsed.Properties[p]; !ok {
+			t.Fatalf("get schema missing %s: %s", p, schema)
+		}
+	}
+}
+
+// blockedBy rides create and update as a replacement set; get resolves the
+// links both ways and list names the active blockers.
+func TestBoardBlockedByLinks(t *testing.T) {
+	cat, _ := boardCatalogFixture(t)
+	if _, err := callBoard(t, cat, "c_a", "create", `{"title":"Blocker"}`); err != nil {
+		t.Fatal(err)
+	}
+	out, err := callBoard(t, cat, "c_a", "create", `{"title":"Waiter","blockedBy":["#1"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"blocked": true`) || !strings.Contains(out, `"blockedManual": false`) || !strings.Contains(out, `"ref": "#1"`) {
+		t.Fatalf("create with blockedBy: %s", out)
+	}
+	out, err = callBoard(t, cat, "c_a", "get", `{"ref":"#2"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"blockedBy"`) || !strings.Contains(out, `"title": "Blocker"`) {
+		t.Fatalf("get blockedBy: %s", out)
+	}
+	// The blocker's own view lists the waiting ticket under blocks.
+	out, err = callBoard(t, cat, "c_a", "get", `{"ref":"#1"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"blocks"`) || !strings.Contains(out, `"title": "Waiter"`) {
+		t.Fatalf("get blocks: %s", out)
+	}
+	out, err = callBoard(t, cat, "c_a", "list", `{"blocked":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "1 of 1 tickets") || !strings.Contains(out, "blocked by #1") {
+		t.Fatalf("list blocked: %s", out)
+	}
+	// blockedBy: [] clears the set; the ticket is no longer effectively blocked.
+	out, err = callBoard(t, cat, "c_a", "update", `{"ref":"#2","blockedBy":[]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"blocked": false`) || strings.Contains(out, `"title": "Blocker"`) {
+		t.Fatalf("cleared blockedBy: %s", out)
+	}
+	// The schemas carry the new fields.
+	var createSchema, updateSchema, listSchema json.RawMessage
+	for _, tool := range cat.Tools {
+		switch tool.Name {
+		case "create":
+			createSchema = tool.InputSchema
+		case "update":
+			updateSchema = tool.InputSchema
+		case "list":
+			listSchema = tool.InputSchema
+		}
+	}
+	for name, schema := range map[string]json.RawMessage{"create": createSchema, "update": updateSchema} {
+		if !strings.Contains(string(schema), "blockedBy") {
+			t.Fatalf("%s schema lacks blockedBy: %s", name, schema)
+		}
+	}
+	if !strings.Contains(string(listSchema), `"blocked"`) {
+		t.Fatalf("list schema lacks blocked: %s", listSchema)
 	}
 }

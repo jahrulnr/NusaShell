@@ -54,7 +54,7 @@ func TestAutoTitle(t *testing.T) {
 
 	changed := 0
 	app.OnChanged(func(string) { changed++ })
-	app.UseUtility(func() (string, string) { return "gw1", "m1" })
+	app.UseUtility(func() UtilityRole { return UtilityRole{Provider: "gw1", Model: "m1"} })
 	if err := app.AutoTitle(ctx, "c_one"); err != nil || title("c_one") != "Ping pong check" || changed != 1 {
 		t.Fatalf("named: %v, %q, %d changes", err, title("c_one"), changed)
 	}
@@ -93,20 +93,20 @@ func TestUtilityWindow(t *testing.T) {
 		t.Fatalf("want the 409 Utility gives, got %v", err)
 	}
 
-	app.UseUtility(func() (string, string) { return "gw1", "m1" })
+	app.UseUtility(func() UtilityRole { return UtilityRole{Provider: "gw1", Model: "m1"} })
 	window, maxOut, err := app.UtilityWindow(ctx)
 	if err != nil || window != 0 || maxOut != 0 {
 		t.Fatalf("catalog-unknown model = (%d, %d, %v), want (0, 0, nil)", window, maxOut, err)
 	}
 
 	// A model the catalog does not carry reads as unknown too.
-	app.UseUtility(func() (string, string) { return "gw1", "nope" })
+	app.UseUtility(func() UtilityRole { return UtilityRole{Provider: "gw1", Model: "nope"} })
 	if window, maxOut, err = app.UtilityWindow(ctx); err != nil || window != 0 || maxOut != 0 {
 		t.Fatalf("missing model = (%d, %d, %v), want (0, 0, nil)", window, maxOut, err)
 	}
 
 	// An unknown provider fails the lookup itself.
-	app.UseUtility(func() (string, string) { return "nope", "m1" })
+	app.UseUtility(func() UtilityRole { return UtilityRole{Provider: "nope", Model: "m1"} })
 	if _, _, err = app.UtilityWindow(ctx); err == nil {
 		t.Fatal("want the provider lookup to fail")
 	}
@@ -178,7 +178,7 @@ func TestAutoTitleSkipsHarnessLine(t *testing.T) {
 		}
 	}
 
-	app.UseUtility(func() (string, string) { return "gw1", "m1" })
+	app.UseUtility(func() UtilityRole { return UtilityRole{Provider: "gw1", Model: "m1"} })
 	if err := app.AutoTitle(ctx, "c_harness"); err != nil {
 		t.Fatal(err)
 	}

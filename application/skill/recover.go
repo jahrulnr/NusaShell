@@ -101,7 +101,11 @@ func RecoverManifests(ctx context.Context, deps RecoverDeps) ([]string, error) {
 		p := latest[name]
 		entry, onDisk := live[name]
 		if !onDisk {
-			diagnostics = append(diagnostics, fmt.Sprintf("skill %s: a change is recorded but the skill is not live — nothing touched", name))
+			// A delete's committed state is the skill's absence; anything
+			// else recorded-but-not-live is a half-write to report.
+			if p.Op() != enum.SkillProposalDelete {
+				diagnostics = append(diagnostics, fmt.Sprintf("skill %s: a change is recorded but the skill is not live — nothing touched", name))
+			}
 			continue
 		}
 		_, content, err := deps.Catalog.Read(ctx, "", name)
@@ -116,6 +120,11 @@ func RecoverManifests(ctx context.Context, deps RecoverDeps) ([]string, error) {
 		}
 		previous := p.PreviousFile()
 		switch {
+		case p.Op() == enum.SkillProposalDelete:
+			// A delete's committed state is absence, which is what the live
+			// catalog just showed is not the case — a same-named skill is
+			// back and is not this pass's to move.
+			diagnostics = append(diagnostics, fmt.Sprintf("skill %s: a delete is recorded but the skill is live again — nothing touched", name))
 		case previous != "" && content == previous:
 			// The commit point never moved: roll back to the recorded
 			// pre-image. The sweep set is the change's own recorded manifest
@@ -173,9 +182,16 @@ func latestAccepted(changes []*aggregate.SkillProposal) (map[string]*aggregate.S
 // is finished and the decision commits with its ownership row.
 func healApplying(ctx context.Context, deps RecoverDeps, live map[string]repository.Skill, p *aggregate.SkillProposal) (string, error) {
 	name := changedSkill(p)
-	committedFile, _, cause, unreadable := proposalExactFile(deps.Writer, p)
-	if unreadable {
-		return fmt.Sprintf("skill %s: the applying change cannot be rendered (%s) — nothing touched", name, cause), nil
+	// A delete renders no committed file — its write is the quarantine — so
+	// the render check applies to every other op.
+	committedFile := ""
+	if p.Op() != enum.SkillProposalDelete {
+		var cause string
+		var unreadable bool
+		committedFile, _, cause, unreadable = proposalExactFile(deps.Writer, p)
+		if unreadable {
+			return fmt.Sprintf("skill %s: the applying change cannot be rendered (%s) — nothing touched", name, cause), nil
+		}
 	}
 	entry, onDisk := live[name]
 	var content string
@@ -195,20 +211,60 @@ func healApplying(ctx context.Context, deps RecoverDeps, live map[string]reposit
 			return fmt.Sprintf("skill %s: rollback heal failed: %v", name, err), nil
 		}
 		return "", releaseApplying(ctx, deps, p)
-	case p.Op() == enum.SkillProposalPatch && onDisk && content == p.PreviousFile():
+	case (p.Op() == enum.SkillProposalPatch || p.Op() == enum.SkillProposalMerge) && onDisk && content == p.PreviousFile():
 		// The commit point still holds the pre-image: roll back to it — the
-		// pre-image files republished, the introduced ones swept.
+		// pre-image files republished, the introduced ones swept. A merge's
+		// sources were never touched: their removal runs only after the
+		// survivor's write commits.
 		remove := introducedSweep(p.Files(), p.PreviousFiles())
 		if _, err := deps.Writer.WriteManifestFile(ctx, enum.SkillRootNusashell, p.PreviousFile(), p.PreviousFiles(), remove, entry.Digest); err != nil {
 			return fmt.Sprintf("skill %s: rollback heal failed: %v", name, err), nil
 		}
 		return "", releaseApplying(ctx, deps, p)
+	case p.Op() == enum.SkillProposalDelete && onDisk && content == p.Sources()[0].File:
+		// The quarantine never ran or recovery already restored it: the
+		// skill reads exactly as the delete found it, so the row returns
+		// to pending with nothing else owed.
+		return "", releaseApplying(ctx, deps, p)
+	case p.Op() == enum.SkillProposalDelete && !onDisk:
+		// The quarantine hid the skill and the decision never committed —
+		// the ownership row survived, so the hidden bytes go back live.
+		// RecoverDeletes settles the same quarantine from the row's side;
+		// this arm covers a pass that reaches the row first.
+		pending, err := deps.Writer.PendingDeletes(ctx, enum.SkillRootNusashell)
+		if err != nil {
+			return fmt.Sprintf("skill %s: the interrupted delete's quarantine cannot be listed (%v) — nothing touched", name, err), nil
+		}
+		for _, d := range pending {
+			if d.Name() != name {
+				continue
+			}
+			if err := d.Restore(ctx); err != nil {
+				return fmt.Sprintf("skill %s: rollback heal failed: %v", name, err), nil
+			}
+			return "", releaseApplying(ctx, deps, p)
+		}
+		return fmt.Sprintf("skill %s: the skill is gone and no quarantine holds it — nothing touched", name), nil
 	case onDisk && content == committedFile:
 		// The commit point holds the change's bytes: finish the recorded
 		// sweep the write may have died before reaching, then commit the
-		// decision and its ownership row — the apply did land.
+		// decision and its ownership row — the apply did land. A merge
+		// removes its sources only after the survivor's write, so an
+		// interrupted apply can leave them live: each still-live source is
+		// archived at the digest it was admitted with before the decision
+		// commits, and one that moved blocks the finish.
+		if p.Op() == enum.SkillProposalMerge {
+			for _, s := range p.Sources() {
+				if _, still := live[s.Name]; !still {
+					continue
+				}
+				if err := deps.Writer.Archive(ctx, enum.SkillRootNusashell, s.Name, s.Digest); err != nil {
+					return fmt.Sprintf("skill %s: a merge source could not be removed (%v) — nothing touched", name, err), nil
+				}
+			}
+		}
 		var remove map[string]string
-		if p.Op() == enum.SkillProposalPatch {
+		if p.Op() == enum.SkillProposalPatch || p.Op() == enum.SkillProposalMerge {
 			recorded, err := recordedSkillFiles(ctx, deps.Proposals, name)
 			if err != nil {
 				return "", err

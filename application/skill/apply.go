@@ -54,7 +54,7 @@ func Apply(ctx context.Context, deps ApplyDeps, p *aggregate.SkillProposal, work
 	}
 	targetName := p.TargetName()
 	rowName := p.Name()
-	if p.Op() == enum.SkillProposalPatch {
+	if p.Op() == enum.SkillProposalPatch || p.Op() == enum.SkillProposalMerge {
 		rowName = targetName
 	}
 	var row *aggregate.SkillOwnership
@@ -73,6 +73,21 @@ func Apply(ctx context.Context, deps ApplyDeps, p *aggregate.SkillProposal, work
 	if row != nil {
 		rows = append(rows, row)
 	}
+	// A merge's removed sources answer to the same open rule as its survivor:
+	// their rows must still describe the files the change was read against,
+	// so each one's row is loaded beside the survivor's.
+	if p.Op() == enum.SkillProposalMerge {
+		for _, s := range p.Sources() {
+			srow, err := deps.Ownership.Get(ctx, enum.SkillRootNusashell, s.Name)
+			if err != nil {
+				if apperror.As(err).StatusCode() != 404 {
+					return err
+				}
+				continue
+			}
+			rows = append(rows, srow)
+		}
+	}
 	st, err := newLearnedState(catalog.Skills, rows, taken).withOwnDocs(deps.Writer, []*aggregate.SkillProposal{p})
 	if err != nil {
 		return err
@@ -80,19 +95,43 @@ func Apply(ctx context.Context, deps ApplyDeps, p *aggregate.SkillProposal, work
 	if !st.open(p) {
 		return apperror.New(409, st.supersedeCause(p), nil)
 	}
-	file, _, cause, unreadable := proposalExactFile(deps.Writer, p)
-	if unreadable {
-		return apperror.New(409, cause, nil)
+	// A delete renders no file — its write is the quarantine below — so the
+	// document render is skipped for it.
+	file := ""
+	if p.Op() != enum.SkillProposalDelete {
+		var cause string
+		var unreadable bool
+		file, _, cause, unreadable = proposalExactFile(deps.Writer, p)
+		if unreadable {
+			return apperror.New(409, cause, nil)
+		}
 	}
 
 	// The catalog byte accounting is validation's, re-checked because the
 	// catalog may have grown since: every live name and description, plus the
-	// incoming skill's. A patch's target leaves with its old bytes, and so does
-	// the loop's own leftover: the write replaces that file, so its bytes are
-	// counted once, as the incoming skill's.
-	total := aggregate.SkillCatalogBytes(p.Name(), p.Description())
+	// incoming skill's — a delete adds none. A patch's or a merge's survivor
+	// leaves with its old bytes, a merge's removed sources and a delete's
+	// target leave whole, and the loop's own leftover is counted once, as the
+	// incoming skill's.
+	total := 0
+	if p.Op() != enum.SkillProposalDelete {
+		total = aggregate.SkillCatalogBytes(p.Name(), p.Description())
+	}
+	mergeSources := map[string]bool{}
+	for _, s := range p.Sources() {
+		mergeSources[s.Name] = true
+	}
 	for _, s := range catalog.Skills {
-		if s.Source == string(enum.SkillRootNusashell) && s.Name == rowName && (p.Op() == enum.SkillProposalPatch || st.own[p.ID()]) {
+		if s.Source != string(enum.SkillRootNusashell) {
+			total += aggregate.SkillCatalogBytes(s.Name, s.Description)
+			continue
+		}
+		switch {
+		case s.Name == rowName && (p.Op() == enum.SkillProposalPatch || p.Op() == enum.SkillProposalMerge || st.own[p.ID()]):
+			continue
+		case p.Op() == enum.SkillProposalMerge && mergeSources[s.Name]:
+			continue
+		case p.Op() == enum.SkillProposalDelete && s.Name == targetName:
 			continue
 		}
 		total += aggregate.SkillCatalogBytes(s.Name, s.Description)
@@ -107,9 +146,14 @@ func Apply(ctx context.Context, deps ApplyDeps, p *aggregate.SkillProposal, work
 
 	expectDigest := ""
 	var previousFiles map[string]string
-	if p.Op() == enum.SkillProposalPatch {
+	// evidencePrevious is the file-evidence pre-image: for a patch or a merge's
+	// survivor the skill's own manifest; for a merge the union rule — a
+	// supporting file whose bytes some touched skill already held at that path
+	// is carried, not authored, and owes no new citation.
+	var evidencePrevious map[string]string
+	if p.Op() == enum.SkillProposalPatch || p.Op() == enum.SkillProposalMerge {
 		expectDigest = p.TargetDigest()
-		// The bytes a revert puts back are the ones the patch was read
+		// The bytes a revert puts back are the ones the change was read
 		// against, proven by their manifest digest; anything else is a moved
 		// target. The pre-image is the whole manifest — SKILL.md plus the
 		// supporting files — because the revert restores all of it.
@@ -130,6 +174,32 @@ func Apply(ctx context.Context, deps ApplyDeps, p *aggregate.SkillProposal, work
 		if err := p.SetPreviousFiles(previousFiles); err != nil {
 			return apperror.New(409, err.Error(), nil)
 		}
+		evidencePrevious = previousFiles
+	}
+	// A merge removes every source but its survivor and a delete removes its
+	// target: each one's exact bytes are recorded before the first filesystem
+	// write, proven against the manifest digest the change was admitted at,
+	// so a revert can put them back and a moved source refuses the apply.
+	var sourceManifests []map[string]string
+	for _, s := range p.Sources() {
+		_, file, err := deps.Catalog.Read(ctx, workspace, s.Name)
+		if err != nil {
+			return err
+		}
+		files, err := deps.Writer.ReadFiles(ctx, enum.SkillRootNusashell, s.Name)
+		if err != nil {
+			return err
+		}
+		if valueobject.SkillManifestDigest(file, manifestFilesOf(files)) != s.Digest {
+			return apperror.New(409, fmt.Sprintf("the merged-away skill %s changed since the change was read", s.Name), nil)
+		}
+		if err := p.RecordSourcePreimage(s.Name, file, files); err != nil {
+			return apperror.New(409, err.Error(), nil)
+		}
+		sourceManifests = append(sourceManifests, files)
+	}
+	if p.Op() == enum.SkillProposalMerge {
+		evidencePrevious = carriedEvidencePrevious(p.Files(), append([]map[string]string{previousFiles}, sourceManifests...)...)
 	}
 	// The manifest's own rules are checked before anything touches disk; the
 	// writer checks them again at the boundary. So is the evidence shape:
@@ -142,7 +212,7 @@ func Apply(ctx context.Context, deps ApplyDeps, p *aggregate.SkillProposal, work
 		}
 		return apperror.New(400, "the skill manifest is invalid: "+strings.Join(msgs, "; "), nil)
 	}
-	if vs := aggregate.CheckSkillFileEvidence(p.Files(), previousFiles); len(vs) > 0 {
+	if vs := aggregate.CheckSkillFileEvidence(p.Files(), evidencePrevious); len(vs) > 0 {
 		msgs := make([]string, len(vs))
 		for i, v := range vs {
 			msgs[i] = v.Message
@@ -167,7 +237,7 @@ func Apply(ctx context.Context, deps ApplyDeps, p *aggregate.SkillProposal, work
 	// directory is in no change's manifest, and a file whose content moved is
 	// no longer the recorded bytes, so neither is ever removed.
 	var remove map[string]string
-	if p.Op() == enum.SkillProposalPatch {
+	if p.Op() == enum.SkillProposalPatch || p.Op() == enum.SkillProposalMerge {
 		recorded, err := recordedSkillFiles(ctx, deps.Proposals, targetName)
 		if err != nil {
 			return err
@@ -184,27 +254,73 @@ func Apply(ctx context.Context, deps ApplyDeps, p *aggregate.SkillProposal, work
 	if err := p.BeginApply(); err != nil {
 		return apperror.New(500, "the apply marker could not be set on the proposal", err)
 	}
-	written, err := deps.Writer.WriteManifestFile(ctx, enum.SkillRootNusashell, file, manifestFilesMap(p.Files()), remove, expectDigest)
-	if err != nil {
-		// The writer's own refusal names what moved: the name taken on disk
-		// for a create, the manifest changed or gone since a patch was read.
-		// The row stays applying; startup recovery settles it.
-		return err
+	var written repository.SkillWritten
+	var deletion repository.SkillFileDelete
+	switch p.Op() {
+	case enum.SkillProposalDelete:
+		// The delete's whole write is the quarantine: SKILL.md and the
+		// manifest directories hidden behind a restorable handle, guarded by
+		// the digest the change was read against. Finish makes it permanent
+		// only after the decision commits.
+		deletion, err = deps.Writer.PrepareDelete(ctx, enum.SkillRootNusashell, targetName, p.TargetDigest())
+		if err != nil {
+			return err
+		}
+	default:
+		written, err = deps.Writer.WriteManifestFile(ctx, enum.SkillRootNusashell, file, manifestFilesMap(p.Files()), remove, expectDigest)
+		if err != nil {
+			// The writer's own refusal names what moved: the name taken on
+			// disk for a create, the manifest changed or gone since a patch
+			// or merge survivor was read. The row stays applying; startup
+			// recovery settles it.
+			return err
+		}
+		// A merge's survivor is committed first — its SKILL.md is the commit
+		// point — and only then are the removed sources archived, each
+		// guarded by the digest the change was admitted at. A source whose
+		// bytes moved refuses the whole apply with the survivor already
+		// written; recovery finishes the removal and the decision.
+		if p.Op() == enum.SkillProposalMerge {
+			for _, s := range p.Sources() {
+				if err := deps.Writer.Archive(ctx, enum.SkillRootNusashell, s.Name, s.Digest); err != nil {
+					return err
+				}
+			}
+		}
 	}
 
-	if err := p.AcceptWithDigest(written.Path, enum.SkillLevelAgent, now, written.Digest); err != nil {
+	acceptPath, acceptDigest := "", p.TargetDigest()
+	if p.Op() != enum.SkillProposalDelete {
+		acceptPath, acceptDigest = written.Path, written.Digest
+	} else {
+		// A delete writes nothing; the path it records is the skill it
+		// removed, and the digest is the state it verified gone.
+		acceptPath = p.Sources()[0].Path
+	}
+	if err := p.AcceptWithDigest(acceptPath, enum.SkillLevelAgent, now, acceptDigest); err != nil {
 		return apperror.New(409, err.Error(), nil)
 	}
-	newRow, err := aggregate.ApplySkillOwnership(row, p, written.Digest)
-	if err != nil {
-		// The file is already written, so this is a partial write, not a
-		// refusal. Nothing flips the row by itself; only an owner move does.
-		decideLog(ctx, deps, "skill-apply-row-refused", p, err)
-		return apperror.New(500, commitFailedText(p), err)
+	var newRow *aggregate.SkillOwnership
+	if p.Op() != enum.SkillProposalDelete {
+		newRow, err = aggregate.ApplySkillOwnership(row, p, written.Digest)
+		if err != nil {
+			// The file is already written, so this is a partial write, not a
+			// refusal. Nothing flips the row by itself; only an owner move does.
+			decideLog(ctx, deps, "skill-apply-row-refused", p, err)
+			return apperror.New(500, commitFailedText(p), err)
+		}
 	}
 	if err := deps.Decisions.Commit(context.WithoutCancel(ctx), p, newRow); err != nil {
 		decideLog(ctx, deps, "skill-apply-commit-failed", p, err)
 		return apperror.New(500, commitFailedText(p), err)
+	}
+	if deletion != nil {
+		// The decision is recorded and the row is gone; the quarantined bytes
+		// are debris. A finish that fails is cleanup boot recovery repeats —
+		// the delete already stands, so it warns rather than fails.
+		if err := deletion.Finish(ctx); err != nil {
+			decideLog(ctx, deps, "skill-delete-finish-failed", p, err)
+		}
 	}
 	return nil
 }
@@ -260,11 +376,33 @@ func Revert(ctx context.Context, deps ApplyDeps, in RevertInput) error {
 		return nil
 	}
 
+	if p.Op() == enum.SkillProposalDelete {
+		// The delete's pre-image is its one source record: the exact
+		// SKILL.md and manifest the pass read, written back create-only —
+		// a same-named skill that landed meanwhile refuses the write, and
+		// revertBlock already answered that case.
+		src := p.Sources()[0]
+		written, err := deps.Writer.WriteManifestFile(ctx, enum.SkillRootNusashell, src.File, src.Files, nil, "")
+		if err != nil {
+			return err
+		}
+		restored, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, name, enum.SkillLevelAgent, written.Digest)
+		if err != nil {
+			decideLog(ctx, deps, "skill-revert-row-refused", p, err)
+			return apperror.New(500, "the removed skill was written back, but the revert was not recorded", err)
+		}
+		if err := deps.Decisions.CommitRevert(context.WithoutCancel(ctx), p, restored); err != nil {
+			decideLog(ctx, deps, "skill-revert-commit-failed", p, err)
+			return apperror.New(500, "the removed skill was written back, but the revert was not recorded", err)
+		}
+		return nil
+	}
+
 	row := st.rows[name]
 	if row == nil {
 		return apperror.New(409, "the skill has no ownership row to restore", nil)
 	}
-	// The pre-image is the whole manifest the patch replaced: SKILL.md bytes
+	// The pre-image is the whole manifest the change replaced: SKILL.md bytes
 	// and the supporting files map, restored verbatim. The sweep set is the
 	// change's own recorded manifest minus the pre-image — the files the
 	// change introduced, each removed only while disk still holds the bytes
@@ -281,6 +419,16 @@ func Revert(ctx context.Context, deps ApplyDeps, in RevertInput) error {
 		decideLog(ctx, deps, "skill-revert-row-refused", p, err)
 		return apperror.New(500, "the earlier skill file was written back, but the revert was not recorded", err)
 	}
+	// A merge also puts every removed source back, each from its own
+	// pre-image, create-only: a source whose name was taken meanwhile
+	// refuses before the decision is recorded.
+	if p.Op() == enum.SkillProposalMerge {
+		for _, s := range p.Sources() {
+			if _, err := deps.Writer.WriteManifestFile(ctx, enum.SkillRootNusashell, s.File, s.Files, nil, ""); err != nil {
+				return err
+			}
+		}
+	}
 	if err := deps.Decisions.CommitRevert(context.WithoutCancel(ctx), p, restored); err != nil {
 		decideLog(ctx, deps, "skill-revert-commit-failed", p, err)
 		return apperror.New(500, "the earlier skill file was written back, but the revert was not recorded", err)
@@ -289,9 +437,9 @@ func Revert(ctx context.Context, deps ApplyDeps, in RevertInput) error {
 }
 
 // changedSkill is the name of the skill a change wrote: a create's own name,
-// a patch's target.
+// a patch's or a merge's survivor, a delete's target.
 func changedSkill(p *aggregate.SkillProposal) string {
-	if p.Op() == enum.SkillProposalPatch {
+	if p.Op() == enum.SkillProposalPatch || p.Op() == enum.SkillProposalMerge {
 		return p.TargetName()
 	}
 	return p.Name()
@@ -307,14 +455,32 @@ func revertBlock(st learnedState, p *aggregate.SkillProposal) string {
 	if p.Status() == enum.SkillProposalReverted {
 		return "this change was already reverted"
 	}
-	digest, live := st.onDisk[changedSkill(p)]
+	name := changedSkill(p)
+	if p.Op() == enum.SkillProposalDelete {
+		// The delete's end state is the skill's absence; a same-named skill
+		// back on disk is someone else's, and the revert would overwrite it.
+		if _, live := st.onDisk[name]; live {
+			return "a skill of that name is in the library again; the revert would overwrite it"
+		}
+		return ""
+	}
+	digest, live := st.onDisk[name]
 	switch {
 	case !live:
 		return "the skill is no longer in the library"
 	case p.AcceptedDigest() == "" || digest != p.AcceptedDigest():
 		return "the skill changed since this change was applied"
-	case p.Op() == enum.SkillProposalPatch && p.PreviousFile() == "":
+	case (p.Op() == enum.SkillProposalPatch || p.Op() == enum.SkillProposalMerge) && p.PreviousFile() == "":
 		return "no earlier version of the skill was kept for this change"
+	}
+	if p.Op() == enum.SkillProposalMerge {
+		// Every removed source must still be gone: one back on disk is a
+		// skill the revert would duplicate, not restore.
+		for _, s := range p.Sources() {
+			if _, live := st.onDisk[s.Name]; live {
+				return "a merged-away skill is in the library again; the revert would duplicate it"
+			}
+		}
 	}
 	return ""
 }
@@ -324,8 +490,11 @@ func revertBlock(st learnedState, p *aggregate.SkillProposal) string {
 // decision when the committed bytes are on disk, or rolls the write back when
 // they are not. A create's leftover is the loop's own until then.
 func commitFailedText(p *aggregate.SkillProposal) string {
-	if p.Op() == enum.SkillProposalPatch {
+	switch p.Op() {
+	case enum.SkillProposalPatch, enum.SkillProposalMerge:
 		return "the loop wrote the skill file, but recording the change failed; the next start finishes or rolls it back, and the skill reads as changed by hand until its level is set on the Skills page"
+	case enum.SkillProposalDelete:
+		return "the skill's files are quarantined but the change was not recorded; the next start restores them or finishes the removal"
 	}
 	return "the skill file is written but the change was not recorded; the next start finishes or rolls it back"
 }

@@ -819,6 +819,15 @@ func (noSkillCatalog) Read(context.Context, string, string) (drepo.Skill, string
 	return drepo.Skill{}, "", apperror.New(404, "no such skill", nil)
 }
 
+type noSkillResources struct{}
+
+func (noSkillResources) ReadResource(context.Context, string, string, string) (string, error) {
+	return "", apperror.New(404, "no such skill file", nil)
+}
+func (noSkillResources) ListResources(context.Context, string, string) (drepo.SkillResourceList, error) {
+	return drepo.SkillResourceList{Resources: []drepo.SkillResource{}}, nil
+}
+
 type noSkillOwnership struct{}
 
 func (noSkillOwnership) List(context.Context) ([]*aggregate.SkillOwnership, error) { return nil, nil }
@@ -928,6 +937,7 @@ func TestSkillsRoutesRegisterThroughTheConstructor(t *testing.T) {
 		Decisions: noSkillDecisions{},
 		Deletions: noSkillDeletions{},
 		Writer:    noSkillWriter{},
+		Resources: noSkillResources{},
 		Folders:   oneWorkspace{},
 	}
 	h := newTestHandler(t, Deps{Skills: full})
@@ -956,13 +966,15 @@ func TestSkillsRoutesRegisterThroughTheConstructor(t *testing.T) {
 	// with a half of the feature.
 	noDecisions := full
 	noDecisions.Decisions = nil
-	noWriter := full
-	noWriter.Writer = nil
 	noDeletions := full
 	noDeletions.Deletions = nil
+	noWriter := full
+	noWriter.Writer = nil
+	noResources := full
+	noResources.Resources = nil
 	noFolders := full
 	noFolders.Folders = nil
-	for name, partial := range map[string]httpskill.Deps{"decisions": noDecisions, "deletions": noDeletions, "writer": noWriter, "folders": noFolders} {
+	for name, partial := range map[string]httpskill.Deps{"decisions": noDecisions, "deletions": noDeletions, "writer": noWriter, "resources": noResources, "folders": noFolders} {
 		h := newTestHandler(t, Deps{Skills: partial})
 		if rec := do(t, h, "GET", "/api/skills", "", ""); rec.Code != 404 {
 			t.Fatalf("without %s the page answered %d, want no route: %s", name, rec.Code, rec.Body)

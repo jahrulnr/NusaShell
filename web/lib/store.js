@@ -139,8 +139,8 @@ const waitingActions = [];
 // the action is used or its time runs out. An action that arrives meanwhile queues
 // behind the one showing, in order, and none is dropped. Nothing shows while the
 // drawer is open, and a toast's time limit runs only while it is on screen.
-export function toast(message, kind = 'info', ms = kind === 'error' ? 8000 : 3500, action = null) {
-  const t = { id: ++toastSeq, message, kind, action, ms };
+export function toast(message, kind = 'info', ms = kind === 'error' ? 8000 : 3500, action = null, { wide = false } = {}) {
+  const t = { id: ++toastSeq, message, kind, action, ms, wide };
   if (!drawerOpen && !state.toasts[0]?.action) show(t);
   else if (action) waitingActions.push(t);
   else waitingNotice = t;

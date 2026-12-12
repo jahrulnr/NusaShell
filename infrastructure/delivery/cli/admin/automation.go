@@ -39,7 +39,8 @@ add/set flags:
   --prompt P       the prompt each run sends
   --agent A        run on this agent — or:
   --provider P     run on this provider, with
-  --model M        this model
+  --model M        this model — or:
+  --fusion F       run on this fusion's lead
   --cron EXPR      a five-field cron expression — or:
   --at TIME        run once at TIME — or:
   --webhook        fire when an outside service posts to its hook
@@ -91,11 +92,11 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 	addr := fs.String("addr", "", "the server's HOST:PORT")
 	rawOut := fs.Bool("json", false, "print the raw response")
 	var (
-		name, prompt, agentID, providerID, modelID string
-		cron, at, tz, thread, project, expires     string
-		notifyChannel, notifyTarget                string
-		events                                     string
-		enabled, webhook                           bool
+		name, prompt, agentID, providerID, modelID, fusionID string
+		cron, at, tz, thread, project, expires               string
+		notifyChannel, notifyTarget                          string
+		events                                               string
+		enabled, webhook                                     bool
 	)
 	rotate := false
 	if op == "webhook" {
@@ -107,6 +108,7 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&agentID, "agent", "", "")
 		fs.StringVar(&providerID, "provider", "", "")
 		fs.StringVar(&modelID, "model", "", "")
+		fs.StringVar(&fusionID, "fusion", "", "")
 		fs.StringVar(&cron, "cron", "", "")
 		fs.StringVar(&at, "at", "", "")
 		fs.BoolVar(&webhook, "webhook", false, "")
@@ -138,7 +140,7 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 	if op == "add" || op == "set" {
 		for _, f := range []struct {
 			flag, value string
-		}{{"agent", agentID}, {"provider", providerID}, {"model", modelID}} {
+		}{{"agent", agentID}, {"provider", providerID}, {"model", modelID}, {"fusion", fusionID}} {
 			if given[f.flag] && f.value == "" {
 				return fail("--%s needs a value", f.flag)
 			}
@@ -158,6 +160,12 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 			return fail("an empty schedule flag is not a schedule")
 		case given["tz"] && tz == "":
 			return fail("--tz needs an IANA zone")
+		case given["fusion"] && (given["agent"] || given["provider"] || given["model"]):
+			for _, f := range []string{"agent", "provider", "model"} {
+				if given[f] {
+					return fail("--fusion cannot combine with --%s", f)
+				}
+			}
 		case given["agent"] && (given["provider"] || given["model"]):
 			return fail("an automation runs on --agent, or on --provider with --model — not both")
 		case given["thread"] && thread != "new" && thread != "same":
@@ -172,11 +180,11 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 			switch {
 			case name == "" || prompt == "":
 				return fail("add needs --name and --prompt")
-			case agentID == "" && providerID == "" && modelID == "":
-				return fail("add needs a runtime: --agent A, or --provider P --model M")
-			case agentID == "" && providerID == "":
+			case agentID == "" && providerID == "" && modelID == "" && fusionID == "":
+				return fail("add needs a runtime: --agent A, --provider P --model M, or --fusion F")
+			case fusionID == "" && agentID == "" && providerID == "":
 				return fail("--model needs --provider")
-			case agentID == "" && modelID == "":
+			case fusionID == "" && agentID == "" && modelID == "":
 				return fail("a provider run needs --model")
 			case cron == "" && at == "" && !webhook:
 				return fail("add needs a schedule: --cron EXPR, --at TIME, or --webhook")
@@ -188,7 +196,7 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 		}
 		if op == "set" {
 			edits := false
-			for _, f := range []string{"name", "prompt", "agent", "provider", "model", "cron", "at", "webhook", "events", "tz",
+			for _, f := range []string{"name", "prompt", "agent", "provider", "model", "fusion", "cron", "at", "webhook", "events", "tz",
 				"thread", "project", "expires", "notify-channel", "notify-target", "enabled"} {
 				edits = edits || given[f]
 			}
@@ -273,7 +281,7 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 			}
 			// PUT is a full edit guarded by updatedAt; carry every field
 			// the wire body knows so unset flags keep their value.
-			for _, k := range []string{"name", "prompt", "agentId", "providerId", "modelId", "schedule",
+			for _, k := range []string{"name", "prompt", "agentId", "providerId", "modelId", "fusionId", "schedule",
 				"runAt", "cron", "timezone", "events", "thread", "projectId", "notify", "next", "gate", "quiet", "expiresAt", "enabled", "updatedAt"} {
 				if v, ok := current[k]; ok {
 					doc[k] = v
@@ -288,18 +296,25 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 		} else {
 			doc["name"], doc["prompt"], doc["timezone"] = name, prompt, tz
 		}
-		// Runtime: --agent replaces it wholly; --provider/--model move the
-		// automation to a provider route and keep the sibling flag the
-		// owner did not pass.
+		// Runtime: --fusion replaces it wholly; --agent replaces it wholly
+		// too; --provider/--model move the automation to a provider route
+		// and keep the sibling flag the owner did not pass. Whichever
+		// explicit runtime flag is given clears fusionId, and --fusion
+		// clears the explicit picks — the document never carries both.
 		switch {
+		case given["fusion"]:
+			doc["fusionId"] = fusionID
+			if op == "set" {
+				doc["agentId"], doc["providerId"], doc["modelId"] = "", "", ""
+			}
 		case given["agent"]:
 			doc["agentId"] = agentID
 			if op == "set" {
-				doc["providerId"], doc["modelId"] = "", ""
+				doc["providerId"], doc["modelId"], doc["fusionId"] = "", "", ""
 			}
 		case given["provider"] || given["model"]:
 			if op == "set" {
-				doc["agentId"] = ""
+				doc["agentId"], doc["fusionId"] = "", ""
 			}
 			if given["provider"] {
 				doc["providerId"] = providerID

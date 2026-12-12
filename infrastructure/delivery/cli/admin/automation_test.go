@@ -348,3 +348,72 @@ func TestAutomationWebhookSecretCommand(t *testing.T) {
 		t.Fatalf("rotate method = %s", f.method)
 	}
 }
+
+func TestAutomationFusionFlag(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &fakeServer{reply: `{"id":"a1","name":"n"}`}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	// add emits fusionId alone — no explicit runtime keys.
+	code, _, errOut := runAutomation(t, srv, "add",
+		"--name", "n", "--prompt", "p", "--fusion", "fus_1", "--cron", "0 9 * * *")
+	if code != 0 {
+		t.Fatalf("add fusion: %d %q", code, errOut)
+	}
+	if f.body["fusionId"] != "fus_1" || f.body["agentId"] != nil || f.body["providerId"] != nil || f.body["modelId"] != nil {
+		t.Fatalf("add fusion body = %v", f.body)
+	}
+
+	// Mixed runtime flags fail before dialing, naming both flags.
+	for _, args := range [][]string{
+		{"add", "--name", "n", "--prompt", "p", "--fusion", "f", "--agent", "a", "--cron", "x"},
+		{"add", "--name", "n", "--prompt", "p", "--fusion", "f", "--provider", "g", "--cron", "x"},
+		{"add", "--name", "n", "--prompt", "p", "--fusion", "f", "--model", "m", "--cron", "x"},
+		{"set", "a1", "--fusion", "f", "--agent", "a"},
+	} {
+		if code, _, _ := runAutomation(t, srv, args...); code != 2 {
+			t.Fatalf("%v: want exit 2, got %d", args, code)
+		}
+	}
+
+	// set --fusion replaces an agent runtime and clears the explicit picks.
+	current := `{"id":"a1","name":"n","prompt":"p","agentId":"bot","schedule":"cron","cron":"0 9 * * *",` +
+		`"timezone":"UTC","thread":"new","enabled":true,"updatedAt":"2026-11-01T00:00:00Z"}`
+	f.reply = current
+	code, _, errOut = runAutomation(t, srv, "set", "a1", "--fusion", "fus_2")
+	if code != 0 {
+		t.Fatalf("set fusion: %d %q", code, errOut)
+	}
+	if f.body["fusionId"] != "fus_2" || f.body["agentId"] != "" || f.body["providerId"] != "" || f.body["modelId"] != "" {
+		t.Fatalf("set fusion body = %v", f.body)
+	}
+
+	// set --agent clears fusionId; an unrelated flag keeps it.
+	current = `{"id":"a1","name":"n","prompt":"p","fusionId":"fus_2","schedule":"cron","cron":"0 9 * * *",` +
+		`"timezone":"UTC","thread":"new","enabled":true,"updatedAt":"2026-11-01T00:00:00Z"}`
+	f.reply = current
+	code, _, errOut = runAutomation(t, srv, "set", "a1", "--agent", "bot")
+	if code != 0 {
+		t.Fatalf("set agent: %d %q", code, errOut)
+	}
+	if f.body["agentId"] != "bot" || f.body["fusionId"] != "" {
+		t.Fatalf("set agent body = %v", f.body)
+	}
+	f.reply = current
+	code, _, errOut = runAutomation(t, srv, "set", "a1", "--name", "renamed")
+	if code != 0 {
+		t.Fatalf("set name: %d %q", code, errOut)
+	}
+	if f.body["fusionId"] != "fus_2" {
+		t.Fatalf("unrelated edit dropped fusionId: %v", f.body)
+	}
+	f.reply = current
+	code, _, errOut = runAutomation(t, srv, "set", "a1", "--provider", "gw", "--model", "m1")
+	if code != 0 {
+		t.Fatalf("set provider: %d %q", code, errOut)
+	}
+	if f.body["fusionId"] != "" || f.body["providerId"] != "gw" || f.body["modelId"] != "m1" {
+		t.Fatalf("set provider body = %v", f.body)
+	}
+}

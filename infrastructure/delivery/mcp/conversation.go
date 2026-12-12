@@ -13,6 +13,7 @@ import (
 // stop, and open threads; inspect, create, and edit projects; and list personas.
 func Conversation(app *appcontrol.App) Catalog {
 	thread := str("Thread id, or its @label")
+	const workerRuntime = "A worker runs on a provider runtime only because an agent runtime has no read envelope to bound its tools."
 	return Catalog{
 		Name:    "conversation",
 		Purpose: "Work with NusaShell threads and projects",
@@ -116,12 +117,14 @@ func Conversation(app *appcontrol.App) Catalog {
 				"worker" opens an ephemeral task-scoped worker of this thread instead: read-only tools, a settlement
 				report delivered back here when its turn ends — use it for bounded fan-out, not conversation. group labels
 				the worker set; notify also sends the settlement to this thread's origin chat. Returns its id;
-				use wait to follow it.`),
+				use wait to follow it. ` + workerRuntime + ` A worker is refused if its runtime resolves to an agent
+				named explicitly, set by its persona, or inherited from the caller. Pass provider and model to use
+				a provider from an agent-bound room.`),
 				InputSchema: schema(map[string]any{"prompt": str("The first prompt"), "title": str("Thread title"),
 					"agent": str("Agent id"), "provider": str("Provider id"), "model": str("Model id"),
 					"project": str("Project id or name"), "persona": str("Persona id or name, from personas"),
 					"lifecycle": map[string]any{"type": "string", "enum": []string{"thread", "worker"}},
-					"envelope":  map[string]any{"type": "string", "enum": []string{"read"}},
+					"envelope":  map[string]any{"type": "string", "enum": []string{"read"}, "description": "Read-only tool boundary for a worker. " + workerRuntime},
 					"group":     str("Label for the worker set this spawn joins"),
 					"notify":    map[string]any{"type": "boolean", "description": "Also send the settlement to this thread's origin chat"}}, "prompt")},
 			{Name: "delete", Description: oneLine(`Delete one disposable thread and its room-scoped artifacts. Only the resident

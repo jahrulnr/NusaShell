@@ -4,6 +4,7 @@ package reposkill
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -361,7 +362,7 @@ func scanSkillEntries(ctx context.Context, abs string, rels []string, source, pr
 			diags = append(diags, fmt.Sprintf("%s: %v", skillPath, err))
 			continue
 		}
-		name, description, err := frontmatter(raw)
+		name, description, _, fm, err := frontmatterFile(raw)
 		if err != nil {
 			diags = append(diags, fmt.Sprintf("%s: %v", skillPath, err))
 			continue
@@ -384,28 +385,21 @@ func scanSkillEntries(ctx context.Context, abs string, rels []string, source, pr
 				diags = append(diags, fmt.Sprintf("%s: %v", skillPath, err))
 			}
 		}
-		skills = append(skills, drepo.Skill{Name: name, Description: description, Path: skillPath, Source: source, Digest: digest, Vars: vars})
+		skills = append(skills, drepo.Skill{Name: name, Description: description, Path: skillPath, Source: source, Digest: digest, Vars: vars, Frontmatter: skillFrontmatterFields(fm)})
 	}
 	return skills, diags, nil
 }
 
-// frontmatter parses YAML rather than guessing at colon-separated lines, so
-// folded descriptions, quoted names and optional nested metadata work.
-func frontmatter(raw []byte) (string, string, error) {
-	name, description, _, _, err := frontmatterFile(raw)
-	return name, description, err
-}
-
 // frontmatterFile parses the frontmatter and returns the body byte-for-byte as
-// the file carries it, plus the keys the frontmatter declares. One blank line
+// the file carries it, plus the decoded frontmatter document. One blank line
 // after the closing delimiter is layout, not body — it is the blank line
 // renderSkill always writes.
 //
 // The block is decoded twice: once into the name/description struct, whose
-// error text callers already report, and once into a map for the key list —
-// the struct would drop every other key silently, which is exactly what the
-// file-frontmatter rule exists to catch.
-func frontmatterFile(raw []byte) (name, description, body string, keys []string, err error) {
+// error text callers already report, and once into a map for the declared
+// keys and their values — the struct would drop every other key silently,
+// which is exactly what the file-frontmatter rule exists to catch.
+func frontmatterFile(raw []byte) (name, description, body string, doc map[string]any, err error) {
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	lines := strings.Split(text, "\n")
 	if len(lines) == 0 || lines[0] != "---" {
@@ -427,19 +421,55 @@ func frontmatterFile(raw []byte) (name, description, body string, keys []string,
 		if name == "" || description == "" {
 			return "", "", "", nil, fmt.Errorf("frontmatter requires name and description")
 		}
-		var doc map[string]any
+		doc = map[string]any{}
 		if err := yaml.Unmarshal([]byte(block), &doc); err != nil {
 			return "", "", "", nil, fmt.Errorf("invalid frontmatter: %w", err)
 		}
-		for k := range doc {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
 		body = strings.Join(lines[i+1:], "\n")
 		body = strings.TrimPrefix(body, "\n")
-		return name, description, body, keys, nil
+		return name, description, body, doc, nil
 	}
 	return "", "", "", nil, fmt.Errorf("unclosed YAML frontmatter")
+}
+
+// frontmatterKeys is the declared key list CheckSkillFileFrontmatter reads,
+// sorted so the rule's answer does not depend on map order.
+func frontmatterKeys(doc map[string]any) []string {
+	keys := make([]string, 0, len(doc))
+	for k := range doc {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// skillFrontmatterFields is the catalog's extra-keys projection: every
+// declared key but name and description, sorted by key, each value rendered
+// for display — a scalar as its plain text, null as empty, a nested map or
+// list as compact JSON so the page never shows raw YAML structure.
+func skillFrontmatterFields(doc map[string]any) []drepo.SkillField {
+	var out []drepo.SkillField
+	for _, k := range frontmatterKeys(doc) {
+		if k == "name" || k == "description" {
+			continue
+		}
+		out = append(out, drepo.SkillField{Key: k, Value: frontmatterValue(doc[k])})
+	}
+	return out
+}
+
+func frontmatterValue(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return t
+	case map[string]any, []any:
+		if raw, err := json.Marshal(t); err == nil {
+			return string(raw)
+		}
+	}
+	return fmt.Sprintf("%v", v)
 }
 
 func (s *Local) Read(ctx context.Context, workspace, name string) (drepo.Skill, string, error) {

@@ -23,6 +23,16 @@ type PluginSkillDir struct {
 	Vars     valueobject.PluginVars
 }
 
+// SkillField is one frontmatter key a SKILL.md declares beyond name and
+// description, with its value rendered for display: a scalar as its plain
+// text, null as empty, a nested map or list as compact JSON. The catalog
+// parses frontmatter once; the page shows what it parsed and never re-reads
+// YAML itself.
+type SkillField struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
 // Skill is the discovery projection of a SKILL.md frontmatter and its location.
 // Digest covers the whole file, frontmatter included — it is what a patch is
 // read against and what the writer's compare-and-swap compares.
@@ -33,6 +43,9 @@ type Skill struct {
 	Source      string                 `json:"source"`
 	Digest      string                 `json:"digest"`
 	Vars        valueobject.PluginVars `json:"-"`
+	// Frontmatter is every declared key other than name and description,
+	// sorted by key. A plugin command row declares none.
+	Frontmatter []SkillField `json:"frontmatter,omitempty"`
 	// Command marks a plugin command file folded into the skill catalog.
 	Command bool `json:"-"`
 }
@@ -63,6 +76,41 @@ type Skills interface {
 	Read(ctx context.Context, workspace, name string) (Skill, string, error)
 }
 
+// Skill resource tree vocabulary: the node kinds a listing reports and the
+// preview class a file's head sample earns. A directory's Preview is empty;
+// a file's is one of the four classes.
+const (
+	SkillResourceFile = "file"
+	SkillResourceDir  = "dir"
+
+	SkillPreviewText     = "text"
+	SkillPreviewMarkdown = "markdown"
+	SkillPreviewBinary   = "binary"
+	SkillPreviewOversize = "oversize"
+)
+
+// SkillResource is one node of a skill's directory tree: Path is
+// slash-separated and relative to the skill directory, SKILL.md at the
+// root. Kind is SkillResourceFile or SkillResourceDir; Size is the file's
+// bytes (0 for a directory); Preview is the file's preview class — empty
+// for a directory. A plugin command row lists as a single file named by
+// the command file's base name.
+type SkillResource struct {
+	Path    string `json:"path"`
+	Kind    string `json:"kind"`
+	Size    int64  `json:"size"`
+	Preview string `json:"preview"`
+}
+
+// SkillResourceList is one skill's tree: the nodes in directory-walk
+// order, and Truncated when the directory held more entries than the
+// listing bound — the nodes are then the first bound the walk reached, a
+// prefix rather than a sample.
+type SkillResourceList struct {
+	Resources []SkillResource `json:"resources"`
+	Truncated bool            `json:"truncated"`
+}
+
 // SkillResources reads a supporting text file from the directory of the
 // skill named, selected through the same effective catalog as Skills.Read
 // (including its precedence and plugin expansion rules). The path is
@@ -70,6 +118,13 @@ type Skills interface {
 // It is read-only: no write or mutation operation is exposed.
 type SkillResources interface {
 	ReadResource(ctx context.Context, workspace, name, path string) (string, error)
+	// ListResources lists the resolved skill directory's entries as
+	// metadata — path, size, kind, preview class — without reading file
+	// bodies beyond the head sample the class needs. The walk is confined
+	// to the effective skill Path the catalog resolved, so a shadowed skill
+	// lists its winner's tree, and a symlink resolving outside the
+	// directory is not listed.
+	ListResources(ctx context.Context, workspace, name string) (SkillResourceList, error)
 }
 
 // SkillProposals keeps learned-skill proposals until the owner decides them.
@@ -109,10 +164,12 @@ type SkillProposals interface {
 // back. Commit stores the proposal's decision and the ownership row it leaves
 // behind in one transaction, or neither: an accept commits only a row still
 // marked applying — proof the pre-image was recorded before the write — and a
-// dismissal only a pending one. row is nil for a dismissal and must be present
-// for an accept. A proposal decided meanwhile is a conflict, and so is a row
-// whose precondition no longer holds: the name taken on a create, or the
-// digest or level moved on a patch. The file write happens before the commit,
+// dismissal only a pending one. row is nil for a dismissal and for a delete —
+// whose commit removes the target's row — and must be present for every other
+// accept. A proposal decided meanwhile is a conflict, and so is a row whose
+// precondition no longer holds: the name taken on a create, the digest or
+// level moved on a patch or merge survivor, or a merge source's or delete
+// target's row moved. The file write happens before the commit,
 // and a failed commit is what the caller compensates, so a refused commit
 // must not leave either write behind.
 type SkillDecisions interface {
@@ -126,9 +183,11 @@ type SkillDecisions interface {
 	ReleaseApply(ctx context.Context, p *aggregate.SkillProposal) error
 	Commit(ctx context.Context, p *aggregate.SkillProposal, row *aggregate.SkillOwnership) error
 	// CommitRevert records the owner's revert of an applied change together
-	// with the ownership row it leaves: row is the restored skill's row for a
-	// patch, and nil for a create, whose row is removed. A change that is no
-	// longer applied is a conflict and writes nothing.
+	// with the ownership rows it leaves: row is the restored skill's row for a
+	// patch, merge survivor, or delete target — a merge also restores each
+	// removed source's row from the proposal's own record — and nil for a
+	// create, whose row is removed. A change that is no longer applied is a
+	// conflict and writes nothing.
 	CommitRevert(ctx context.Context, p *aggregate.SkillProposal, row *aggregate.SkillOwnership) error
 }
 

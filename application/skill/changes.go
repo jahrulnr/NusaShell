@@ -89,6 +89,11 @@ func ReadChange(ctx context.Context, deps ListDeps, id, workspace string) (Chang
 		return ChangeRead{}, err
 	}
 	out := ChangeRead{SkillChange: skillChangeOf(st, p), PreviousFile: p.PreviousFile()}
+	// A delete wrote no SKILL.md — its record is the removal, so there is
+	// no file to render.
+	if p.Op() == enum.SkillProposalDelete {
+		return out, nil
+	}
 	file, _, cause, unreadable := proposalExactFile(deps.Writer, p)
 	if unreadable {
 		out.Unreadable, out.UnreadableCause = true, cause

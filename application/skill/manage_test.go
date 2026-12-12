@@ -551,3 +551,230 @@ func TestManagePatchInfersTheManualGenre(t *testing.T) {
 		t.Fatalf("result = %+v, want a procedure-verify refusal", res)
 	}
 }
+
+// manageLearnedSkill seeds one learned agent-level skill the way an applied
+// create leaves it: file, support map, catalog entry, ownership row — and
+// returns the manifest digest a read citation names.
+func manageLearnedSkill(t *testing.T, w *decideWorld, name, desc, body string, support map[string]string) string {
+	t.Helper()
+	rendered := decideRender(repository.SkillDocument{Name: name, Description: desc, Body: body})
+	key := "nusashell/" + name
+	w.files[key] = rendered
+	w.support[key] = support
+	// No authored catalog entry: the fake catalog generates the nusashell
+	// entry from the file itself, so it disappears with the file exactly as
+	// a disk scan would drop an archived skill.
+	digest := decideManifestDigest(rendered, support)
+	row, err := aggregate.NewSkillOwnership(enum.SkillRootNusashell, name, enum.SkillLevelAgent, digest)
+	if err != nil {
+		t.Fatalf("row for %s: %v", name, err)
+	}
+	w.rows[key] = row
+	return digest
+}
+
+// markSkillRead records the reads a pass makes of one learned skill:
+// read_skill's digest mark on SKILL.md and a file read of every manifest
+// path — together they are the full read a merge or delete citation proves.
+func markSkillRead(ctx context.Context, w *decideWorld, name string) string {
+	key := "nusashell/" + name
+	digest := decideManifestDigest(w.files[key], w.support[key])
+	state := dservice.TurnStateFrom(ctx)
+	state.MarkDigest("read", key+"/SKILL.md", digest)
+	for rel := range w.support[key] {
+		state.Mark("read", manifestReadPath(key+"/SKILL.md", rel))
+	}
+	return digest
+}
+
+// A merge the pass read in full applies at once: the survivor carries the
+// merged body, every other source is gone, and the source's ownership row
+// leaves with it.
+func TestManageMergeApplies(t *testing.T) {
+	w, _ := decideSetup()
+	survDigest := manageLearnedSkill(t, w, "release-notes", "Use when writing release notes", manageBody, nil)
+	srcDigest := manageLearnedSkill(t, w, "release-digest", "Use when writing the weekly release digest",
+		"## Coverage\nDigests cover merged changes.\n\n## Layout\nOne line per change.\n\n## Verify\nEvery change listed once.\n\n## Verified\n- the owner approved the layout.", nil)
+	conv := manageRoom(t)
+	deps, ctx := manageDepsFor(t, w, conv)
+	markSkillRead(ctx, w, "release-notes")
+	markSkillRead(ctx, w, "release-digest")
+	res, err := Manage(ctx, deps, ManageInput{
+		Action: ManageMerge, Name: "release-notes",
+		Description: "Use when writing release notes and the weekly digest",
+		Body:        manageBody,
+		Sources:     []ManageSource{{Name: "release-digest", Digest: srcDigest}},
+		Evidence:    Citation{Kind: "read", Skill: "release-notes", Digest: survDigest},
+		Reason:      "the two skills are the same class as a live skill",
+		Workspace:   "", Now: manageNow(),
+	})
+	if err != nil {
+		t.Fatalf("manage merge: %v", err)
+	}
+	if !res.Applied {
+		t.Fatalf("merge result = %+v, want applied", res)
+	}
+	if _, ok := w.files["nusashell/release-digest"]; ok {
+		t.Fatal("the merged-away source is still on disk")
+	}
+	if w.rows["nusashell/release-digest"] != nil {
+		t.Fatal("the merged-away source's ownership row survived")
+	}
+	if !strings.Contains(w.files["nusashell/release-notes"], "Group the lines by area.") {
+		t.Fatal("the survivor does not carry the merged body")
+	}
+	p := w.proposals[res.ChangeID]
+	if p == nil || p.Op() != enum.SkillProposalMerge || p.Status() != enum.SkillProposalAccepted {
+		t.Fatalf("proposal = %+v, want an accepted merge", p)
+	}
+	if len(p.Sources()) != 1 || p.Sources()[0].Name != "release-digest" || p.Sources()[0].File == "" {
+		t.Fatalf("source record = %+v, want the pre-image recorded", p.Sources())
+	}
+}
+
+// A merge source the pass never read in full is refused before anything is
+// stored — the read citation is proven against the pass's own read log.
+func TestManageMergeUnreadSourceIsRefused(t *testing.T) {
+	w, _ := decideSetup()
+	survDigest := manageLearnedSkill(t, w, "release-notes", "Use when writing release notes", manageBody, nil)
+	srcDigest := manageLearnedSkill(t, w, "release-digest", "Use when writing the weekly release digest",
+		"## Coverage\nDigests cover merged changes.\n\n## Layout\nOne line per change.\n\n## Verify\nEvery change listed once.\n\n## Verified\n- the owner approved the layout.", nil)
+	conv := manageRoom(t)
+	deps, ctx := manageDepsFor(t, w, conv)
+	markSkillRead(ctx, w, "release-notes")
+	// release-digest is never read this pass.
+	res, err := Manage(ctx, deps, ManageInput{
+		Action: ManageMerge, Name: "release-notes",
+		Description: "Use when writing release notes and the weekly digest",
+		Body:        manageBody,
+		Sources:     []ManageSource{{Name: "release-digest", Digest: srcDigest}},
+		Evidence:    Citation{Kind: "read", Skill: "release-notes", Digest: survDigest},
+		Reason:      "the two skills are the same class as a live skill",
+		Workspace:   "", Now: manageNow(),
+	})
+	if err != nil {
+		t.Fatalf("manage merge: %v", err)
+	}
+	if res.Applied || !hasRule(res, "evidence-cited") {
+		t.Fatalf("unread source result = %+v, want an evidence-cited refusal", res)
+	}
+	if len(w.proposals) != 0 || len(w.files["nusashell/release-digest"]) == 0 {
+		t.Fatal("a refused merge stored a proposal or touched a file")
+	}
+}
+
+// A merge naming a source outside the learned set — a builtin the catalog
+// shows — is refused: the pass removes only what the loop itself wrote.
+func TestManageMergeNonLearnedSourceIsRefused(t *testing.T) {
+	w, _ := decideSetup()
+	survDigest := manageLearnedSkill(t, w, "release-notes", "Use when writing release notes", manageBody, nil)
+	w.catalog = append(w.catalog, repository.Skill{Name: "owner-digest", Description: "Use when writing digests", Source: "builtin", Digest: "d-owner"})
+	conv := manageRoom(t)
+	deps, ctx := manageDepsFor(t, w, conv)
+	markSkillRead(ctx, w, "release-notes")
+	res, err := Manage(ctx, deps, ManageInput{
+		Action: ManageMerge, Name: "release-notes",
+		Description: "Use when writing release notes and digests",
+		Body:        manageBody,
+		Sources:     []ManageSource{{Name: "owner-digest", Digest: "d-owner"}},
+		Evidence:    Citation{Kind: "read", Skill: "release-notes", Digest: survDigest},
+		Reason:      "the two skills are the same class as a live skill",
+		Workspace:   "", Now: manageNow(),
+	})
+	if err != nil {
+		t.Fatalf("manage merge: %v", err)
+	}
+	if res.Applied || !hasRule(res, "op-target") {
+		t.Fatalf("builtin source result = %+v, want an op-target refusal", res)
+	}
+}
+
+// A delete the pass read in full applies at once: the skill leaves the
+// library and its ownership row commits gone with it.
+func TestManageDeleteApplies(t *testing.T) {
+	w, _ := decideSetup()
+	targetDigest := manageLearnedSkill(t, w, "stale-log", "Use when keeping a running release log",
+		"## Steps\n1. append a line.\n2. never verify it.\n\n## Verify\ntrust it.\n\n## Verified\n- written once.", nil)
+	conv := manageRoom(t)
+	deps, ctx := manageDepsFor(t, w, conv)
+	markSkillRead(ctx, w, "stale-log")
+	res, err := Manage(ctx, deps, ManageInput{
+		Action: ManageDelete, Name: "stale-log",
+		Evidence:  Citation{Kind: "read", Skill: "stale-log", Digest: targetDigest},
+		Reason:    "stale procedure — the steps were falsified",
+		Workspace: "", Now: manageNow(),
+	})
+	if err != nil {
+		t.Fatalf("manage delete: %v", err)
+	}
+	if !res.Applied {
+		t.Fatalf("delete result = %+v, want applied", res)
+	}
+	if _, ok := w.files["nusashell/stale-log"]; ok {
+		t.Fatal("the deleted skill is still on disk")
+	}
+	if w.rows["nusashell/stale-log"] != nil {
+		t.Fatal("the deleted skill's ownership row survived")
+	}
+	p := w.proposals[res.ChangeID]
+	if p == nil || p.Op() != enum.SkillProposalDelete || p.Status() != enum.SkillProposalAccepted {
+		t.Fatalf("proposal = %+v, want an accepted delete", p)
+	}
+	if len(p.Sources()) != 1 || p.Sources()[0].File == "" {
+		t.Fatalf("source record = %+v, want the target's pre-image", p.Sources())
+	}
+}
+
+// A delete without a full read this pass is refused: the citation names a
+// skill the read log does not hold at that digest.
+func TestManageDeleteUnreadIsRefused(t *testing.T) {
+	w, _ := decideSetup()
+	targetDigest := manageLearnedSkill(t, w, "stale-log", "Use when keeping a running release log",
+		"## Steps\n1. append a line.\n2. never verify it.\n\n## Verify\ntrust it.\n\n## Verified\n- written once.", nil)
+	conv := manageRoom(t)
+	deps, ctx := manageDepsFor(t, w, conv)
+	// No markSkillRead: the pass never opened the skill.
+	res, err := Manage(ctx, deps, ManageInput{
+		Action: ManageDelete, Name: "stale-log",
+		Evidence:  Citation{Kind: "read", Skill: "stale-log", Digest: targetDigest},
+		Reason:    "stale procedure — the steps were falsified",
+		Workspace: "", Now: manageNow(),
+	})
+	if err != nil {
+		t.Fatalf("manage delete: %v", err)
+	}
+	if res.Applied || !hasRule(res, "evidence-cited") {
+		t.Fatalf("unread delete = %+v, want an evidence-cited refusal", res)
+	}
+	if len(w.proposals) != 0 {
+		t.Fatal("a refused delete stored a proposal")
+	}
+}
+
+// A merge whose reason names no quality ground is refused — the reason is
+// the owner's audit trail, not decoration.
+func TestManageMergeNeedsAQualityGround(t *testing.T) {
+	w, _ := decideSetup()
+	survDigest := manageLearnedSkill(t, w, "release-notes", "Use when writing release notes", manageBody, nil)
+	srcDigest := manageLearnedSkill(t, w, "release-digest", "Use when writing the weekly release digest",
+		"## Coverage\nDigests cover merged changes.\n\n## Layout\nOne line per change.\n\n## Verify\nEvery change listed once.\n\n## Verified\n- the owner approved the layout.", nil)
+	conv := manageRoom(t)
+	deps, ctx := manageDepsFor(t, w, conv)
+	markSkillRead(ctx, w, "release-notes")
+	markSkillRead(ctx, w, "release-digest")
+	res, err := Manage(ctx, deps, ManageInput{
+		Action: ManageMerge, Name: "release-notes",
+		Description: "Use when writing release notes and the weekly digest",
+		Body:        manageBody,
+		Sources:     []ManageSource{{Name: "release-digest", Digest: srcDigest}},
+		Evidence:    Citation{Kind: "read", Skill: "release-notes", Digest: survDigest},
+		Reason:      "they looked similar",
+		Workspace:   "", Now: manageNow(),
+	})
+	if err != nil {
+		t.Fatalf("manage merge: %v", err)
+	}
+	if res.Applied || !hasRule(res, "reason") {
+		t.Fatalf("groundless merge = %+v, want a reason refusal", res)
+	}
+}

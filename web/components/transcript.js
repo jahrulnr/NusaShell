@@ -20,6 +20,7 @@ import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, Marker } from './ui.js';
 import { fallbackNoticeText } from '../lib/binding.js';
+import { AUTO_CONTINUE_LIMIT } from '../lib/disclosures.js';
 
 // Expansion state survives re-renders and remounts, keyed by item id.
 const opened = new Map();
@@ -801,7 +802,9 @@ const INTERRUPTION_TITLES = {
 // Auto-continue checkbox is the room's pick — on, off, or inherit the
 // server default — and PATCHes autoContinue like every other annotation.
 // Agent and studio rooms get no controls: the harness cannot continue
-// their turns, so only Dismiss remains.
+// their turns, so only Dismiss remains. The line under the title says why a
+// resume will or will not run on its own — the shared AUTO_CONTINUE_LIMIT
+// sentence for a provider room whose one try is still unspent.
 export function InterruptedCard({ room }) {
   const i = interruptionFor(room);
   if (!i) return null;
@@ -820,12 +823,19 @@ export function InterruptedCard({ room }) {
       toast(errorText(e));
     }
   };
+  const cut = i.cause === 'restart' || i.cause === 'transient';
+  let note = '';
+  if (room.info?.continuing) note = 'Continuing automatically…';
+  else if (provider && cut && !i.attempted) note = `${AUTO_CONTINUE_LIMIT} Sending a message or Continue now cancels a pending attempt.`;
+  else if (provider && cut) note = 'The automatic try was already used. Continue now resumes it.';
+  else if (provider) note = 'Auto continue does not apply to this kind of stop. Continue now resumes it.';
+  else note = "The harness cannot resume this runtime's turn; a rerun could repeat its side effects.";
   return html`<div class="rounded-xl border border-warn/30 bg-warn/10 px-4 py-3 text-[13px]">
     <div class="flex items-start gap-2.5">
       <${Icon} name="alert" class="text-warn mt-0.5" />
       <div class="flex-1 min-w-0">
         <div class="font-medium">${INTERRUPTION_TITLES[i.cause] || 'Turn interrupted'}</div>
-        ${room.info?.continuing && html`<div class="text-muted mt-0.5">Continuing automatically…</div>`}
+        ${note && html`<div class="text-muted mt-0.5">${note}</div>`}
       </div>
     </div>
     <div class="flex items-center justify-end gap-3 mt-2">

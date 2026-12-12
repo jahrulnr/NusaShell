@@ -115,8 +115,11 @@ type ConversationApp struct {
 	// hub owns that fact. Nil reads every room as idle.
 	liveTurns func(convID string) bool
 	// utility names the model for small tasks (thread titles); read on
-	// each use, "" turns them off.
-	utility func() (providerID, modelID string)
+	// each use, an empty role turns them off.
+	utility func() UtilityRole
+	// utilityWorkspace is the throwaway directory a utility agent's
+	// one-shot session works in; empty leaves the agent its own default.
+	utilityWorkspace string
 
 	shuttingDown bool
 	shutdownDone chan struct{}
@@ -209,6 +212,12 @@ func New(
 		opt(app)
 	}
 	return app
+}
+
+// WithUtilityWorkspace names the throwaway directory a utility agent's
+// one-shot sessions work in — outside every thread's folders.
+func WithUtilityWorkspace(dir string) Option {
+	return func(app *ConversationApp) { app.utilityWorkspace = dir }
 }
 
 // WithModelCalls registers the telemetry store an agent turn records

@@ -73,6 +73,7 @@ func (e *engine) skillSurface(fallback string) skillSurface {
 		Decisions: decisions,
 		Deletions: deletions,
 		Writer:    e.skillWriter,
+		Resources: e.skillResources,
 		Folders:   places,
 		Budget:    e.skillCatalogBudget,
 		Log:       e.logger,

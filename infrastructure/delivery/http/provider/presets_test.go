@@ -6,7 +6,7 @@ import (
 )
 
 // The preset list is app knowledge: it answers with no reads or writes
-// wired, and every field the Utility card and the provider dialog consume
+// wired, and every field the role cards and the provider dialog consume
 // rides the wire.
 func TestModelPresets(t *testing.T) {
 	r := router(Deps{})

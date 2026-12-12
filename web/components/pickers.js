@@ -90,7 +90,7 @@ export function studioCatalogGroups(providers, kind, needle = '') {
   }).filter((x) => x.models.length);
 }
 
-export function ModelPicker({ room, value, onPick, simple = false, placement = 'top-end' }) {
+export function ModelPicker({ room, value, onPick, simple = false, allowFusion = false, placement = 'top-end' }) {
   const s = useStore();
   const [open, setOpen] = useState(false);
   // The agent-gone card asks for this picker by raising room.pickAgents: one
@@ -264,10 +264,10 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
               ? sel.runtime === 'agent' && sel.agentId === grp.id && (sel.modelId ? selShort === m.id : !!m.current)
               : (sel.runtime === (studio ? 'studio' : 'harness')) && grp.id === sel.providerId && selShort === m.id);
             const pick = grp.kind === 'agent'
-              ? () => choose({ runtime: 'agent', agentId: grp.id, providerId: '', modelId: m.id, effort: 'default', upstream: '' })
+              ? () => choose({ runtime: 'agent', agentId: grp.id, providerId: '', modelId: m.id, effort: 'default', upstream: '', fusionId: '' })
               : studio
                 ? () => setStudioModel(room, grp.id, m.id)
-                : () => choose({ runtime: 'harness', agentId: '', providerId: grp.id, modelId: m.id, effort: 'default', upstream: '' });
+                : () => choose({ runtime: 'harness', agentId: '', providerId: grp.id, modelId: m.id, effort: 'default', upstream: '', fusionId: '' });
             return html`<button key=${m.id || 'default'} type="button" onClick=${pick}
               class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover', active && 'bg-hover')}>
               <span class="flex-1 truncate">${m.name || m.id}</span>
@@ -281,7 +281,7 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
             ${grp.reason ? html`<span class="break-words">${grp.reason}</span>` : null}
           </div>`}
           ${grp.bare && html`<button type="button"
-            onClick=${() => choose({ runtime: 'agent', agentId: grp.id, providerId: '', modelId: '', effort: 'default', upstream: '' })}
+            onClick=${() => choose({ runtime: 'agent', agentId: grp.id, providerId: '', modelId: '', effort: 'default', upstream: '', fusionId: '' })}
             class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover', sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId && 'bg-hover')}>
             <span class="flex-1 truncate text-muted">This agent lists no models; it runs its own choice</span>
             ${sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId && html`<${Icon} name="check" size=${14} class="text-accent" />`}
@@ -302,7 +302,23 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
   // state, so it never mounts there: the form's own controls carry effort and session
   // options, as SideRuns does in fusions.js.
   const owned = !simple && (!!fusion || sideRoom);
-  const fusionRows = !simple && !studio ? s.fusions.items.filter((f) => hit(f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick))) : [];
+  // A form field picks one runtime, not a pair — unless the caller opts into
+  // fusions (the automation editor). There the rows come from the ready
+  // catalog only: an error or a still-loading read offers nothing clickable,
+  // not even items cached from an earlier good read.
+  const fusionPick = simple && allowFusion;
+  const fusionRows = fusionPick
+    ? (s.fusions.status === 'ready' ? s.fusions.items : []).filter((f) => hit(f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick)))
+    : !simple && !studio ? s.fusions.items.filter((f) => hit(f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick))) : [];
+  // A saved fusion id in a form field is a selection, not a catalog row: the
+  // button names the fusion while the catalog is ready, admits the id is gone
+  // only on a ready read that lacks it, and shows the raw id while the read
+  // is still unknown.
+  const fusionSel = fusionPick && sel.fusionId ? sel.fusionId : '';
+  const fusionReady = s.fusions.status === 'ready';
+  const fusionLabel = !fusionSel ? ''
+    : fusionReady ? ((s.fusions.items.find((x) => x.id === fusionSel) || {}).name || `${fusionSel} (no longer offered)`)
+    : fusionSel;
 
   const press = usePopoverTrigger(open, setOpen);
   const info = simple ? {} : room.info || {};
@@ -313,7 +329,7 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
   const missing = bindingName(info, s);
   const offer = fallbackOffer(info, s);
   const storedLabel = sel.runtime === 'agent' ? agentModelLabel(s, sel.agentId, sel.modelId) : cur ? (cur.name || cur.id) : sel.modelId || 'Choose model';
-  const label = fusion ? fusion.name : chipName(storedLabel, info, checked);
+  const label = fusionLabel || (fusion ? fusion.name : chipName(storedLabel, info, checked));
   const providerRow = (s.providers.items || []).find((x) => x.id === (info.providerId || sel.providerId));
   // A fallback pick is a rebind: the room moves to the role's model.
   const useFallback = () => {
@@ -325,7 +341,7 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
       : { runtime: 'harness', agentId: '', providerId: pv.providerId, modelId: pv.modelId, effort: 'default', upstream: '' });
     setOpen(false);
   };
-  const chosen = sel.runtime === 'agent' || !!((sel.runtime === 'harness' || sel.runtime === 'studio') && sel.modelId);
+  const chosen = sel.runtime === 'agent' || sel.runtime === 'fusion' || !!((sel.runtime === 'harness' || sel.runtime === 'studio') && sel.modelId);
   // The record's pending is the pick that applies to the next turn — the
   // chip names it already, and this small marker says it is not running yet.
   const pending = simple ? null : room.info?.pending;
@@ -336,7 +352,7 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
       title=${broken && failed ? COULD_NOT_CHECK : label}
       aria-label=${label}
       class=${cx('flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] hover:bg-hover max-w-[44vw] sm:max-w-64', chosen ? 'text-fg' : 'text-warn', broken && checked && 'text-warn')}>
-      ${fusion ? html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`
+      ${fusion || fusionSel ? html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`
         : studio ? html`<${Icon} name=${studio === 'speech' ? 'volume' : studio} size=${14} class="text-accent shrink-0" />`
           : sel.runtime === 'agent' && html`<${Icon} name="bot" size=${14} class="text-faint shrink-0" />`}
       <span class="truncate">${label}</span>
@@ -366,10 +382,10 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
         ${loading && !groups.length && html`<div class="flex items-center gap-2 px-3 py-3 text-muted"><${Spinner} /> Loading providers…</div>`}
         ${provs.status === 'error' && html`<div class="p-2"><${ErrorBlock} title="Providers unavailable" message=${provs.error} onRetry=${loadProviders} /></div>`}
         ${!studio && agents.status === 'error' && html`<div class="p-2"><${ErrorBlock} title="Agents unavailable" message=${agents.error} onRetry=${loadAgents} /></div>`}
-        ${nothing && html`<div class="px-3 py-4 text-muted">
+        ${nothing && !(fusionPick && s.fusions.status === 'ready' && s.fusions.items.length > 0) && html`<div class="px-3 py-4 text-muted">
           Nothing to chat with yet. <a class="text-accent underline" href="#/" onClick=${() => setOpen(false)}>Set one up</a>.
         </div>`}
-        ${!loading && !nothing && !groups.length && html`<div class="px-3 py-4 text-muted">${q.trim() ? `No model matches “${q}”.` : 'No models are listed for these providers.'}</div>`}
+        ${!loading && !nothing && !groups.length && !(fusionPick && fusionRows.length > 0) && html`<div class="px-3 py-4 text-muted">${q.trim() ? `No model matches “${q}”.` : 'No models are listed for these providers.'}</div>`}
         ${fusionRows?.length > 0 && html`<div data-picker-kind="fusion">
           <div class="px-3 pt-2 pb-1 text-[11px] text-faint flex items-center gap-1.5">
             <span class="truncate">NusaShell Fusion</span>
@@ -377,7 +393,11 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
           </div>
           ${fusionRows.map((f) => {
             const active = sel.fusionId === f.id;
-            return html`<button key=${f.id} type="button" onClick=${() => { if (!active) setFusion(room, f.id); setOpen(false); }}
+            return html`<button key=${f.id} type="button" onClick=${() => {
+              if (fusionPick) { if (!active) choose({ runtime: 'fusion', fusionId: f.id, agentId: '', providerId: '', modelId: '', effort: 'default', upstream: '' }); }
+              else if (!active) setFusion(room, f.id);
+              setOpen(false);
+            }}
               class=${cx('w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-hover', active && 'bg-hover')}>
               <${Icon} name="link" size=${14} class="text-accent shrink-0" />
               <span class="flex-1 min-w-0">
@@ -392,7 +412,7 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
       </div>
       </div>
       ${sideRoom && !fusion && html`<div class="shrink-0 border-t border-line bg-raised px-3 py-2.5 text-[12px] text-muted">Reading the fusion…</div>`}
-      ${fusion && html`<${FusionSummary} s=${s} fusion=${fusion} room=${room} sideRoom=${sideRoom} close=${() => setOpen(false)} />`}
+      ${!simple && fusion && html`<${FusionSummary} s=${s} fusion=${fusion} room=${room} sideRoom=${sideRoom} close=${() => setOpen(false)} />`}
       ${!studio && !owned && !simple && (cur || sel.runtime === 'agent') && html`<div data-scroll="controls" class="shrink-0 min-h-0 overflow-y-auto border-t border-line bg-raised" style=${{ maxHeight: 'calc(var(--panel-room) * 0.4)' }}>
       ${cur && html`<div class="px-3 py-2.5 grid grid-cols-2 gap-x-3 gap-y-2">
         <label class="flex flex-col gap-1 min-w-0 only-of-type:col-span-full">
@@ -473,7 +493,7 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
           class="flex-1 flex items-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
           <${Icon} name="bot" size=${14} /> Agents
         </a>`}
-        ${!simple && !studio && html`<a href="#/settings/fusions" onClick=${() => setOpen(false)}
+        ${(!simple || allowFusion) && !studio && html`<a href="#/settings/fusions" onClick=${() => setOpen(false)}
           class="flex-1 flex items-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
           <${Icon} name="link" size=${14} /> Fusions
         </a>`}

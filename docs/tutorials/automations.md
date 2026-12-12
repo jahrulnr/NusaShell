@@ -9,7 +9,7 @@ An automation starts a prompt on a schedule and records its run in a conversatio
 1. Open **Settings → Automations**.
 2. Choose **New automation** and give it a name.
 3. Write the prompt that should run.
-4. Choose an agent, or a provider and model.
+4. Choose an agent, a provider and model, or a fusion — a fusion's lead runs each turn.
 5. Choose a one-time run or enter a five-field cron schedule, and select its timezone.
 6. Choose whether each run starts a new conversation or reuses a dedicated one. You can also select a project and an expiry time.
 7. Save the automation.

@@ -1,6 +1,6 @@
-// The Utility role's connection presets become a provider the owner still
-// connects: the dialog opens filled with the endpoint and style, and the key
-// is the owner's to type.
+// The Models role cards' connection presets become a provider the owner
+// still connects: the dialog opens filled with the endpoint and style, and
+// the key is the owner's to type.
 import { api } from './api.js';
 
 let cache = null; // the in-flight or settled fetch — one read per page load

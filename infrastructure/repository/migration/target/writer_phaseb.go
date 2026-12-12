@@ -423,7 +423,7 @@ func (r *Repository) importAutomation(ctx context.Context, record domain.Automat
 		if err != nil {
 			return fmt.Errorf("%w: %v", errItemFailure, err)
 		}
-		if err := a.SetRuntime(agentTarget, "", ""); err != nil {
+		if err := a.SetRuntime(agentTarget, "", "", ""); err != nil {
 			return fmt.Errorf("%w: %v", errItemFailure, err)
 		}
 		if err := a.SetSchedule(sched, now); err != nil {

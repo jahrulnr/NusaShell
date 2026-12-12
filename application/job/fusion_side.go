@@ -9,6 +9,12 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
+// requiredFusionKey carries the fusion an automation-origin send must run
+// on its room's context: the send sets it before resolving the room's
+// fusion, so a fusion deleted mid-turn fails the turn's fusion reads
+// instead of silently devolving the room to its lead alone.
+type requiredFusionKey struct{}
+
 // roomFusion is the fusion a room's part in a fusion comes from: the one the
 // room leads, or the one its lead room leads when the room is a sidekick. The
 // boolean says the room is the sidekick. A fusion that no longer exists is nil;
@@ -36,6 +42,11 @@ func (d Deps) roomFusion(ctx context.Context, conv *aggregate.Conversation) (*ag
 	}
 	f, err := d.Fusions.Get(ctx, fusionID)
 	if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+		// A send that must run on this fusion (an automation's) fails
+		// closed: the room's side must not silently drop to the lead.
+		if want, ok := ctx.Value(requiredFusionKey{}).(string); ok && want == fusionID {
+			return nil, sidekick, err
+		}
 		return nil, sidekick, nil
 	}
 	if err != nil {

@@ -19,7 +19,9 @@ func ParseSkillKind(v string) (SkillKind, bool) {
 }
 
 // SkillEvidenceKind is what a learned skill rests on: the owner's words, a
-// rewrite of an owner message, two owner turns, or a tool call that worked.
+// rewrite of an owner message, two owner turns, a tool call that worked, or —
+// for a merge or a delete, which write no new skill content — the review
+// pass's own full read of the skills it consolidates or removes.
 type SkillEvidenceKind string
 
 const (
@@ -27,13 +29,14 @@ const (
 	SkillEvidenceRewrite SkillEvidenceKind = "rewrite"
 	SkillEvidenceRepeat  SkillEvidenceKind = "repeat"
 	SkillEvidenceCall    SkillEvidenceKind = "call"
+	SkillEvidenceRead    SkillEvidenceKind = "read"
 )
 
 func (k SkillEvidenceKind) String() string { return string(k) }
 
 func ParseSkillEvidenceKind(v string) (SkillEvidenceKind, bool) {
 	switch k := SkillEvidenceKind(v); k {
-	case SkillEvidenceQuote, SkillEvidenceRewrite, SkillEvidenceRepeat, SkillEvidenceCall:
+	case SkillEvidenceQuote, SkillEvidenceRewrite, SkillEvidenceRepeat, SkillEvidenceCall, SkillEvidenceRead:
 		return k, true
 	}
 	return "", false
@@ -66,13 +69,20 @@ type SkillProposalOp string
 const (
 	SkillProposalCreate SkillProposalOp = "create"
 	SkillProposalPatch  SkillProposalOp = "patch"
+	// SkillProposalMerge rewrites one of its sources — the survivor the
+	// proposal names — with the merged content and removes every other
+	// source, in one apply.
+	SkillProposalMerge SkillProposalOp = "merge"
+	// SkillProposalDelete removes one learned skill outright; it writes no
+	// new content, so its evidence is the pass's read of the skill.
+	SkillProposalDelete SkillProposalOp = "delete"
 )
 
 func (o SkillProposalOp) String() string { return string(o) }
 
 func ParseSkillProposalOp(v string) (SkillProposalOp, bool) {
 	switch o := SkillProposalOp(v); o {
-	case SkillProposalCreate, SkillProposalPatch:
+	case SkillProposalCreate, SkillProposalPatch, SkillProposalMerge, SkillProposalDelete:
 		return o, true
 	}
 	return "", false

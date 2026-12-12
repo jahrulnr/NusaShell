@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	appboard "github.com/jahrulnr/nusashell/application/board"
+	deliverymcp "github.com/jahrulnr/nusashell/infrastructure/delivery/mcp"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -422,5 +424,261 @@ func TestBoardHTTPWatchers(t *testing.T) {
 	}
 	if !plain.Ticket.OwnerUnread {
 		t.Fatal("watch writes cleared owner-unread")
+	}
+}
+
+// The detail endpoint pages comments and activity by the same cursors the
+// application defines; hasMore/nextCursor drive the walk and limit clamps.
+func TestBoardHTTPDetailPaging(t *testing.T) {
+	fx := setupBoardHTTP(t)
+	ctx := context.Background()
+	base := "/api/projects/" + fx.projectID + "/tickets"
+	rec := doBoardRequest(t, fx.handler, "POST", base, "application/json", bytes.NewReader([]byte(`{"title":"Paged"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("create %d: %s", rec.Code, rec.Body.String())
+	}
+	var ticket struct {
+		Ref string `json:"ref"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ticket); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 120; i++ {
+		if _, err := fx.app.Comment(ctx, fx.projectID, valueobject.OwnerActor(), ticket.Ref, appboard.CommentInput{Body: "c"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type page struct {
+		Total      int   `json:"total"`
+		Returned   int   `json:"returned"`
+		Remaining  int   `json:"remaining"`
+		HasMore    bool  `json:"hasMore"`
+		NextCursor int64 `json:"nextCursor"`
+	}
+	type detail struct {
+		Comments     []json.RawMessage `json:"comments"`
+		Activity     []json.RawMessage `json:"activity"`
+		CommentsPage page              `json:"commentsPage"`
+		ActivityPage page              `json:"activityPage"`
+	}
+	get := func(query string) detail {
+		t.Helper()
+		rec := doBoardRequest(t, fx.handler, "GET", base+"/"+ticket.Ref+query, "", nil)
+		if rec.Code != 200 {
+			t.Fatalf("detail %s → %d: %s", query, rec.Code, rec.Body.String())
+		}
+		var d detail
+		if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+
+	d1 := get("")
+	if len(d1.Comments) != 100 || d1.CommentsPage.Total != 120 || d1.CommentsPage.Remaining != 20 || !d1.CommentsPage.HasMore {
+		t.Fatalf("page1 comments = %d, pageInfo %+v", len(d1.Comments), d1.CommentsPage)
+	}
+	if d1.CommentsPage.NextCursor == 0 {
+		t.Fatal("page1 hasMore without nextCursor")
+	}
+	// 121 activity rows (created + 120 commented): newest 100, then 21.
+	if len(d1.Activity) != 100 || d1.ActivityPage.Total != 121 || d1.ActivityPage.Remaining != 21 || !d1.ActivityPage.HasMore {
+		t.Fatalf("page1 activity = %d, pageInfo %+v", len(d1.Activity), d1.ActivityPage)
+	}
+	d2 := get("?commentsAfter=" + strconv.FormatInt(d1.CommentsPage.NextCursor, 10) + "&activityBefore=" + strconv.FormatInt(d1.ActivityPage.NextCursor, 10))
+	if len(d2.Comments) != 20 || d2.CommentsPage.Remaining != 0 || d2.CommentsPage.HasMore {
+		t.Fatalf("page2 comments = %d, pageInfo %+v", len(d2.Comments), d2.CommentsPage)
+	}
+	if len(d2.Activity) != 21 || d2.ActivityPage.Remaining != 0 || d2.ActivityPage.HasMore {
+		t.Fatalf("page2 activity = %d, pageInfo %+v", len(d2.Activity), d2.ActivityPage)
+	}
+
+	// A smaller limit pages sooner; invalid cursors and limits are 400s.
+	d3 := get("?limit=10")
+	if len(d3.Comments) != 10 || !d3.CommentsPage.HasMore {
+		t.Fatalf("limit=10 comments = %d, pageInfo %+v", len(d3.Comments), d3.CommentsPage)
+	}
+	for _, q := range []string{"?limit=-1", "?commentsAfter=-1", "?activityBefore=-1", "?commentsAfter=abc"} {
+		rec := doBoardRequest(t, fx.handler, "GET", base+"/"+ticket.Ref+q, "", nil)
+		if rec.Code != 400 {
+			t.Fatalf("%s → %d: %s", q, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// blockedBy rides POST and PATCH bodies; the detail and list answers carry
+// the resolved links and the effective blocked state.
+func TestBoardHTTPBlockedBy(t *testing.T) {
+	fx := setupBoardHTTP(t)
+	base := "/api/projects/" + fx.projectID + "/tickets"
+
+	rec := doBoardRequest(t, fx.handler, "POST", base, "application/json", bytes.NewReader([]byte(`{"title":"Blocker"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("create blocker %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "POST", base, "application/json", bytes.NewReader([]byte(`{"title":"Waiter","blockedBy":["#1"]}`)))
+	if rec.Code != 201 {
+		t.Fatalf("create waiter %d: %s", rec.Code, rec.Body.String())
+	}
+	var waiter map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &waiter); err != nil {
+		t.Fatal(err)
+	}
+	if waiter["blocked"] != true || waiter["blockedManual"] != false {
+		t.Fatalf("create waiter blocked fields: %v", waiter)
+	}
+	by, _ := waiter["blockedBy"].([]any)
+	if len(by) != 1 {
+		t.Fatalf("create waiter blockedBy = %v", waiter["blockedBy"])
+	}
+
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/2", "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("detail %d: %s", rec.Code, rec.Body.String())
+	}
+	var detail struct {
+		Ticket struct {
+			Blocked   bool `json:"blocked"`
+			BlockedBy []struct {
+				Ref    string `json:"ref"`
+				Title  string `json:"title"`
+				Status string `json:"status"`
+			} `json:"blockedBy"`
+			Blocks []struct {
+				Ref string `json:"ref"`
+			} `json:"blocks"`
+		} `json:"ticket"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if !detail.Ticket.Blocked || len(detail.Ticket.BlockedBy) != 1 || detail.Ticket.BlockedBy[0].Ref != "#1" || detail.Ticket.BlockedBy[0].Title != "Blocker" {
+		t.Fatalf("detail ticket = %+v", detail.Ticket)
+	}
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/1", "", nil)
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Ticket.Blocks) != 1 || detail.Ticket.Blocks[0].Ref != "#2" {
+		t.Fatalf("blocker blocks = %+v", detail.Ticket.Blocks)
+	}
+
+	// The list filter and items agree.
+	rec = doBoardRequest(t, fx.handler, "GET", base+"?blocked=1", "", nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"total":1`) || !strings.Contains(rec.Body.String(), `"ref":"#2"`) {
+		t.Fatalf("blocked list %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// PATCH replaces the set; [] clears it.
+	rec = doBoardRequest(t, fx.handler, "PATCH", base+"/2", "application/json", bytes.NewReader([]byte(`{"blockedBy":[]}`)))
+	if rec.Code != 200 {
+		t.Fatalf("clear patch %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"blocked": true`) {
+		t.Fatalf("cleared ticket still blocked: %s", rec.Body.String())
+	}
+}
+
+// Pin-down: board_get, board_list, and the HTTP detail must report the same
+// effective blocked state for one ticket — they all read the one view
+// builder, and this test proves no adapter recomputes it.
+func TestBoardBlockedConsistencyAcrossSurfaces(t *testing.T) {
+	fx := setupBoardHTTP(t)
+	base := "/api/projects/" + fx.projectID + "/tickets"
+
+	rec := doBoardRequest(t, fx.handler, "POST", base, "application/json", bytes.NewReader([]byte(`{"title":"Blocker"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("create blocker %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "POST", base, "application/json", bytes.NewReader([]byte(`{"title":"Waiter","blockedBy":["#1"]}`)))
+	if rec.Code != 201 {
+		t.Fatalf("create waiter %d: %s", rec.Code, rec.Body.String())
+	}
+
+	cat := deliverymcp.Board(fx.app, func(context.Context, string, string) (appboard.FileInput, error) {
+		return appboard.FileInput{}, nil
+	})
+
+	// MCP get: JSON detail.
+	res, err := cat.Call(context.Background(), "c_here", "get", json.RawMessage(`{"ref":"2"}`))
+	if err != nil {
+		t.Fatalf("mcp get: %v", err)
+	}
+	var mcpGet struct {
+		Ticket struct {
+			Blocked   bool `json:"blocked"`
+			BlockedBy []struct {
+				Ref string `json:"ref"`
+			} `json:"blockedBy"`
+			Blocks []struct {
+				Ref string `json:"ref"`
+			} `json:"blocks"`
+		} `json:"ticket"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].Text), &mcpGet); err != nil {
+		t.Fatalf("mcp get json: %v\n%s", err, res.Content[0].Text)
+	}
+	if !mcpGet.Ticket.Blocked || len(mcpGet.Ticket.BlockedBy) != 1 || mcpGet.Ticket.BlockedBy[0].Ref != "#1" {
+		t.Fatalf("mcp get ticket = %+v", mcpGet.Ticket)
+	}
+
+	// MCP list: the #2 line carries the effective marker and the blocker refs.
+	res, err = cat.Call(context.Background(), "c_here", "list", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("mcp list: %v", err)
+	}
+	var line2 string
+	for _, line := range strings.Split(res.Content[0].Text, "\n") {
+		if strings.Contains(line, "#2") {
+			line2 = line
+		}
+	}
+	if !strings.Contains(line2, "blocked") || !strings.Contains(line2, "blocked by #1") {
+		t.Fatalf("mcp list #2 line = %q", line2)
+	}
+
+	// HTTP detail and list agree.
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/2", "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("http detail %d: %s", rec.Code, rec.Body.String())
+	}
+	var detail struct {
+		Ticket struct {
+			Blocked   bool `json:"blocked"`
+			BlockedBy []struct {
+				Ref string `json:"ref"`
+			} `json:"blockedBy"`
+		} `json:"ticket"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if !detail.Ticket.Blocked || len(detail.Ticket.BlockedBy) != 1 || detail.Ticket.BlockedBy[0].Ref != "#1" {
+		t.Fatalf("http detail ticket = %+v", detail.Ticket)
+	}
+	rec = doBoardRequest(t, fx.handler, "GET", base, "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("http list %d: %s", rec.Code, rec.Body.String())
+	}
+	var list struct {
+		Tickets []struct {
+			Ref     string `json:"ref"`
+			Blocked bool   `json:"blocked"`
+		} `json:"tickets"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	var httpRow *struct {
+		Ref     string `json:"ref"`
+		Blocked bool   `json:"blocked"`
+	}
+	for i := range list.Tickets {
+		if list.Tickets[i].Ref == "#2" {
+			httpRow = &list.Tickets[i]
+		}
+	}
+	if httpRow == nil || !httpRow.Blocked {
+		t.Fatalf("http list #2 row = %+v", httpRow)
 	}
 }

@@ -136,6 +136,9 @@ func TestUnaryRoundtrip(t *testing.T) {
 	if tools[0].(map[string]any)["parameters"] == nil {
 		t.Fatal("parameters missing")
 	}
+	if tools[0].(map[string]any)["strict"] != false {
+		t.Fatal("strict must serialize as false — absent reads as strict-by-default")
+	}
 
 	// Domain effects.
 	last := conv.Last()

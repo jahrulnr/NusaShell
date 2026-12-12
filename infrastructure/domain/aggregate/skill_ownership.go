@@ -56,9 +56,10 @@ func NewSkillOwnership(root enum.SkillRoot, name string, level enum.SkillLevel, 
 // row as read before the write, nil when there is none; writtenDigest is the
 // digest of the whole SKILL.md the accept wrote. The level is the one the accept
 // recorded on the proposal: Accept already refuses an empty one, so no default
-// is needed here. A create must not find a row; a patch must find the learned
-// row still agent-level at the digest the proposal was read against, and keeps
-// its level.
+// is needed here. A create must not find a row; a patch or a merge's survivor
+// must find the learned row still agent-level at the digest the proposal was
+// read against, and keeps its level. A delete leaves no row, so it never
+// reaches this decision.
 //
 // The row's digest is the body the loop is authorized to rewrite — never the
 // last digest observed on disk. Only two writers move it: an accept here, and an
@@ -75,7 +76,7 @@ func ApplySkillOwnership(current *SkillOwnership, p *SkillProposal, writtenDiges
 		return nil, errors.New("an ownership row carries the digest that was written")
 	}
 	name := p.Name()
-	if p.Op() == enum.SkillProposalPatch {
+	if p.Op() == enum.SkillProposalPatch || p.Op() == enum.SkillProposalMerge {
 		name = p.TargetName()
 	}
 	switch p.Op() {
@@ -84,7 +85,7 @@ func ApplySkillOwnership(current *SkillOwnership, p *SkillProposal, writtenDiges
 			return nil, ErrSkillExists
 		}
 		return NewSkillOwnership(enum.SkillRootNusashell, name, p.AcceptedLevel(), writtenDigest)
-	case enum.SkillProposalPatch:
+	case enum.SkillProposalPatch, enum.SkillProposalMerge:
 		if current == nil || current.Root() != enum.SkillRootNusashell || current.Name() != name {
 			return nil, ErrSkillNoRow
 		}
@@ -95,11 +96,11 @@ func ApplySkillOwnership(current *SkillOwnership, p *SkillProposal, writtenDiges
 			return nil, ErrSkillOwnedByOwner
 		}
 		if p.AcceptedLevel() != enum.SkillLevelAgent {
-			return nil, errors.New("a patch keeps the skill's level, and only an agent-level skill may be patched")
+			return nil, errors.New("a patch or merge keeps the skill's level, and only an agent-level skill may be rewritten")
 		}
 		return NewSkillOwnership(enum.SkillRootNusashell, name, current.Level(), writtenDigest)
 	}
-	return nil, fmt.Errorf("skill proposal op %q is not one of create, patch", p.Op())
+	return nil, fmt.Errorf("skill proposal op %q is not one of create, patch, merge", p.Op())
 }
 
 // Observe records that the file on disk changed outside the loop's own writes:

@@ -46,6 +46,12 @@ func automationDigest(a *aggregate.Automation) string {
 		fmt.Sprint(nanos(a.ExpiresAt())), fmt.Sprint(a.Enabled()), fmt.Sprint(nanos(a.NextRunAt())),
 		fmt.Sprint(nanos(a.CreatedAt())), fmt.Sprint(nanos(a.UpdatedAt())),
 	}
+	// A fusion-bound automation appends its id so it never collides with the
+	// pre-fusion digest of an otherwise identical row; a non-fusion row keeps
+	// the digest it always had.
+	if a.FusionID() != "" {
+		parts = append(parts, a.FusionID())
+	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:])
 }

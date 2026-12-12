@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -186,10 +187,10 @@ func TestThreadScopeAndProjectIsolation(t *testing.T) {
 	if v.Number != 1 || v.Ref != "#1" || v.Status != "backlog" || v.Assignee != nil {
 		t.Fatalf("created view = %+v", v)
 	}
-	if _, err := fx.app.Get(ctx, "p_2", v.Ref, false); status(err) != 404 {
+	if _, err := fx.app.Get(ctx, "p_2", v.Ref, false, DetailQuery{}); status(err) != 404 {
 		t.Fatalf("other project ticket status=%d err=%v", status(err), err)
 	}
-	if _, err := fx.app.Get(ctx, "p_1", v.Ref, false); err != nil {
+	if _, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{}); err != nil {
 		t.Fatalf("same project get: %v", err)
 	}
 }
@@ -446,7 +447,7 @@ func TestAssigningThreadMakesItWatcher(t *testing.T) {
 	if updated.Assignee == nil || updated.Assignee.ID != "c_b" || updated.Assignee.Name != "@bear" {
 		t.Fatalf("assignee view = %+v", updated.Assignee)
 	}
-	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +485,7 @@ func TestCommentFilesRoundTripAndDeleteRemovesStoredFiles(t *testing.T) {
 	if _, _, err := fx.files.Read(ctx, fileID); status(err) != 404 {
 		t.Fatalf("stored file survived delete status=%d err=%v", status(err), err)
 	}
-	if _, err := fx.app.Get(ctx, "p_1", v.Ref, false); status(err) != 404 {
+	if _, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{}); status(err) != 404 {
 		t.Fatalf("deleted ticket status=%d err=%v", status(err), err)
 	}
 }
@@ -500,11 +501,11 @@ func TestOwnerSeenClearsUnreadWithoutActivity(t *testing.T) {
 	if !v.OwnerUnread {
 		t.Fatal("thread-created ticket is not owner-unread")
 	}
-	before, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	before, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen, err := fx.app.Get(ctx, "p_1", v.Ref, true)
+	seen, err := fx.app.Get(ctx, "p_1", v.Ref, true, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +515,7 @@ func TestOwnerSeenClearsUnreadWithoutActivity(t *testing.T) {
 	if len(seen.Activity) != len(before.Activity) {
 		t.Fatalf("ownerSeen added activity: before=%d after=%d", len(before.Activity), len(seen.Activity))
 	}
-	after, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	after, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil || after.Ticket.OwnerUnread {
 		t.Fatalf("unread not persisted: %+v err=%v", after.Ticket, err)
 	}
@@ -583,13 +584,13 @@ func TestProjectDeleteRestoreKeepsTicketsAndPurgeRemovesFiles(t *testing.T) {
 	if err := fx.app.ProjectDeleted(ctx, "p_1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fx.app.Get(ctx, "p_1", v.Ref, false); status(err) != 404 {
+	if _, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{}); status(err) != 404 {
 		t.Fatalf("deleted project board status=%d err=%v", status(err), err)
 	}
 	if err := fx.app.ProjectRestored(ctx, "p_1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fx.app.Get(ctx, "p_1", v.Ref, false); err != nil {
+	if _, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{}); err != nil {
 		t.Fatalf("restored project lost ticket: %v", err)
 	}
 	if err := fx.app.ProjectDeleted(ctx, "p_1"); err != nil {
@@ -601,7 +602,7 @@ func TestProjectDeleteRestoreKeepsTicketsAndPurgeRemovesFiles(t *testing.T) {
 	if err := fx.app.ProjectRestored(ctx, "p_1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fx.app.Get(ctx, "p_1", v.Ref, false); status(err) != 404 {
+	if _, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{}); status(err) != 404 {
 		t.Fatalf("purged ticket status=%d err=%v", status(err), err)
 	}
 	if _, _, err := fx.files.Read(ctx, fileID); status(err) != 404 {
@@ -622,7 +623,7 @@ func TestCreateRecordsOnlyCreationAndAssignment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -641,7 +642,7 @@ func TestCreateRecordsOnlyCreationAndAssignment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	detail2, err := fx.app.Get(ctx, "p_1", v2.Ref, false)
+	detail2, err := fx.app.Get(ctx, "p_1", v2.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,7 +669,7 @@ func TestTicketDescriptionFilesLifecycle(t *testing.T) {
 	if err != nil || string(got) != "png" || mediaType != "image/png" || name != "shot.png" {
 		t.Fatalf("description file read %q %q %q %v", got, mediaType, name, err)
 	}
-	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -705,7 +706,7 @@ func TestTicketDescriptionFilesLifecycle(t *testing.T) {
 	if _, err := fx.app.Detach(ctx, "p_1", valueobject.OwnerActor(), v.Ref, first); status(err) != 404 {
 		t.Fatalf("second detach status = %d %v", status(err), err)
 	}
-	detail, err = fx.app.Get(ctx, "p_1", v.Ref, false)
+	detail, err = fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -801,7 +802,7 @@ func TestForgetThreadClearsDeadAssignee(t *testing.T) {
 
 	snapshot := func(ref string) TicketDetail {
 		t.Helper()
-		d, err := fx.app.Get(ctx, "p_1", ref, false)
+		d, err := fx.app.Get(ctx, "p_1", ref, false, DetailQuery{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -946,7 +947,7 @@ func TestCreateNewAgentSpawnsRoomAndAssignsLabel(t *testing.T) {
 	if in.Title != "Board #1: Spawn me" {
 		t.Fatalf("spawn title = %q", in.Title)
 	}
-	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1070,7 +1071,7 @@ func TestNewAgentSpawnFailureKeepsTicketChange(t *testing.T) {
 	if v.Assignee != nil || v.Priority != "high" || v.Title != "Half done" {
 		t.Fatalf("ticket view = %+v", v)
 	}
-	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1109,7 +1110,7 @@ func TestUpdateRejectsIncidentPayloadAtomically(t *testing.T) {
 	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &inProgress, Blocked: &blocked, BlockedReason: &reason}); err != nil {
 		t.Fatal(err)
 	}
-	before, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	before, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1127,7 +1128,7 @@ func TestUpdateRejectsIncidentPayloadAtomically(t *testing.T) {
 	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, payload); status(err) != 400 {
 		t.Fatalf("incident payload status = %d err = %v", status(err), err)
 	}
-	after, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	after, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1147,7 +1148,7 @@ func TestUpdateClearErasesBodyAndLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	before, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1210,7 +1211,7 @@ func TestUpdateRejectsEmptyValues(t *testing.T) {
 			}
 		})
 	}
-	after, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	after, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1271,7 +1272,7 @@ func TestWatcherChangesAreSilent(t *testing.T) {
 	if err := fx.app.Watch(ctx, "p_1", "c_b", v.Ref); err != nil {
 		t.Fatal(err)
 	}
-	before, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	before, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1300,7 +1301,7 @@ func TestWatcherChangesAreSilent(t *testing.T) {
 		if err := step.call(); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
-		after, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+		after, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1361,7 +1362,7 @@ func TestStaleWatchCanBeRemoved(t *testing.T) {
 	if err := fx.app.Watch(ctx, "p_1", "c_missing", v.Ref); status(err) != 404 {
 		t.Fatalf("watch by missing thread status=%d err=%v", status(err), err)
 	}
-	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1417,3 +1418,413 @@ func TestRemovingWatcherKeepsAlreadyBatchedWake(t *testing.T) {
 }
 
 func ptrStr(s string) *string { return &s }
+
+// Paging: 250 comments walk three pages of 100/100/50 in seq order, each
+// page's PageInfo naming what remains.
+func TestGetPagesCommentsBySeqCursor(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Paged comments")
+	for i := 0; i < 250; i++ {
+		if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "comment " + string(rune('a'+i/26)) + string(rune('a'+i%26))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := make([]string, 0, 250)
+	var cursor int64
+	for page := 0; page < 3; page++ {
+		d, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{CommentsAfter: cursor})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range d.Comments {
+			seen = append(seen, c.Body)
+		}
+		cp := d.CommentsPage
+		if cp.Total != 250 {
+			t.Fatalf("page %d commentsPage.Total = %d", page, cp.Total)
+		}
+		wantReturned := []int{100, 100, 50}[page]
+		wantRemaining := []int{150, 50, 0}[page]
+		if cp.Returned != wantReturned || len(d.Comments) != wantReturned || cp.Remaining != wantRemaining {
+			t.Fatalf("page %d pageInfo = %+v returned=%d", page, cp, len(d.Comments))
+		}
+		if cp.HasMore != (wantRemaining > 0) {
+			t.Fatalf("page %d HasMore = %v", page, cp.HasMore)
+		}
+		if wantRemaining > 0 {
+			if cp.NextCursor == 0 {
+				t.Fatalf("page %d HasMore without NextCursor", page)
+			}
+			cursor = cp.NextCursor
+		} else if cp.NextCursor != 0 {
+			t.Fatalf("page %d NextCursor = %d on the last page", page, cp.NextCursor)
+		}
+	}
+	if len(seen) != 250 {
+		t.Fatalf("walked %d comments", len(seen))
+	}
+	for i, body := range seen {
+		want := "comment " + string(rune('a'+i/26)) + string(rune('a'+i%26))
+		if body != want {
+			t.Fatalf("comment %d out of order: got %q want %q", i, body, want)
+		}
+	}
+}
+
+// Paging: activity walks newest-first; the second page resumes through
+// ActivityBefore and ends with HasMore false.
+func TestGetPagesActivityNewestFirst(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Paged activity")
+	agg, err := fx.repo.GetTicket(ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := valueobject.OwnerActor()
+	acts := make([]entity.TicketActivity, 160)
+	for i := range acts {
+		acts[i] = entity.TicketActivity{
+			TicketID: v.ID, Actor: owner, Kind: enum.TicketActivityEdited,
+			Field: "title", From: "a", To: "to-" + string(rune('a'+i/26)) + string(rune('a'+i%26)), At: time.Now(),
+		}
+	}
+	if err := fx.repo.SaveTicket(ctx, agg, acts); err != nil {
+		t.Fatal(err)
+	}
+	d1, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d1.Activity) != 100 {
+		t.Fatalf("first page activity = %d", len(d1.Activity))
+	}
+	ap := d1.ActivityPage
+	if ap.Total != 161 || ap.Returned != 100 || ap.Remaining != 61 || !ap.HasMore || ap.NextCursor == 0 {
+		t.Fatalf("first pageInfo = %+v", ap)
+	}
+	// Newest first: the last fabricated row leads, the 100th newest ends the page.
+	if got := d1.Activity[0].To; got != "to-"+string(rune('a'+159/26))+string(rune('a'+159%26)) {
+		t.Fatalf("activity[0].To = %q, want newest", got)
+	}
+	cursor := ap.NextCursor
+	d2, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{ActivityBefore: cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d2.Activity) != 61 {
+		t.Fatalf("second page activity = %d", len(d2.Activity))
+	}
+	ap2 := d2.ActivityPage
+	if ap2.Total != 161 || ap2.Returned != 61 || ap2.Remaining != 0 || ap2.HasMore || ap2.NextCursor != 0 {
+		t.Fatalf("second pageInfo = %+v", ap2)
+	}
+	// The page boundary is exact: d1's last row is d2's predecessor in seq.
+	if d2.Activity[60].Kind != "created" {
+		t.Fatalf("oldest surviving row = %+v, want created", d2.Activity[60])
+	}
+	if d1.Activity[99].To == "" || d2.Activity[0].To >= d1.Activity[99].To {
+		t.Fatalf("page boundary not descending: d1.last=%q d2.first=%q", d1.Activity[99].To, d2.Activity[0].To)
+	}
+}
+
+// Paging: a small ticket answers one page with HasMore false and no cursor;
+// Limit clamps at 500 and negatives are refused.
+func TestGetDetailPageInfoAndLimitRules(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Small ticket")
+	if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]PageInfo{"comments": d.CommentsPage, "activity": d.ActivityPage} {
+		if p.HasMore || p.Remaining != 0 || p.NextCursor != 0 || p.Returned != len(d.Comments) && name == "comments" {
+			t.Fatalf("%s pageInfo = %+v", name, p)
+		}
+	}
+	if d.CommentsPage.Total != 1 || d.CommentsPage.Returned != 1 {
+		t.Fatalf("commentsPage = %+v", d.CommentsPage)
+	}
+	if d.ActivityPage.Total != 2 || d.ActivityPage.Returned != 2 {
+		t.Fatalf("activityPage = %+v", d.ActivityPage)
+	}
+
+	// Limit above the maximum clamps to 500: 600 fabricated activity rows
+	// still answer 500 with the rest marked remaining.
+	v2 := createFixtureTicket(t, fx.app, "Big activity")
+	agg, err := fx.repo.GetTicket(ctx, v2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acts := make([]entity.TicketActivity, 600)
+	for i := range acts {
+		acts[i] = entity.TicketActivity{TicketID: v2.ID, Actor: valueobject.OwnerActor(), Kind: enum.TicketActivityEdited, Field: "title", From: "a", To: "b", At: time.Now()}
+	}
+	if err := fx.repo.SaveTicket(ctx, agg, acts); err != nil {
+		t.Fatal(err)
+	}
+	d2, err := fx.app.Get(ctx, "p_1", v2.Ref, false, DetailQuery{Limit: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d2.ActivityPage.Returned != 500 || !d2.ActivityPage.HasMore {
+		t.Fatalf("limit 600 pageInfo = %+v", d2.ActivityPage)
+	}
+	if d2.CommentsPage.Returned != 0 && d2.CommentsPage.Total != 0 {
+		t.Fatalf("unexpected comments page %+v", d2.CommentsPage)
+	}
+
+	for _, q := range []DetailQuery{{Limit: -1}, {CommentsAfter: -1}, {ActivityBefore: -1}} {
+		if _, err := fx.app.Get(ctx, "p_1", v.Ref, false, q); status(err) != 400 {
+			t.Fatalf("query %+v err = %v, want 400", q, err)
+		}
+	}
+}
+
+func TestBlockedByCreateUpdateAndEffectiveState(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	owner := valueobject.OwnerActor()
+
+	blocker := createFixtureTicket(t, fx.app, "the blocker") // #1
+	waiting := createFixtureTicket(t, fx.app, "the waiter")  // #2
+
+	// Create with blockedBy resolves refs and ids alike; the view reports
+	// effective blocked with the manual flag separate.
+	d, err := fx.app.Create(ctx, "p_1", owner, CreateInput{Title: "created waiting", BlockedBy: []string{"#1", waiting.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.Blocked || d.BlockedManual {
+		t.Fatalf("created view blocked=%v manual=%v, want effective only", d.Blocked, d.BlockedManual)
+	}
+	if len(d.BlockedBy) != 2 || d.BlockedBy[0].Ref != "#1" || d.BlockedBy[1].ID != waiting.ID {
+		t.Fatalf("blockedBy = %+v", d.BlockedBy)
+	}
+
+	// Update replaces the whole set: keep #1, drop the second.
+	u, err := fx.app.Update(ctx, "p_1", owner, d.Ref, UpdateInput{BlockedBy: &[]string{"#1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(u.BlockedBy) != 1 || u.BlockedBy[0].Ref != "#1" {
+		t.Fatalf("updated blockedBy = %+v", u.BlockedBy)
+	}
+	if !u.Blocked {
+		t.Fatal("still effectively blocked by #1")
+	}
+
+	// One activity per added and removed edge.
+	detail, err := fx.app.Get(ctx, "p_1", d.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var added, removed int
+	for _, a := range detail.Activity {
+		if a.Kind == "blocked" && a.Field == "blockedBy" {
+			added++
+		}
+		if a.Kind == "blocked" && a.Field == "unblockedBy" {
+			removed++
+		}
+	}
+	if added != 2 || removed != 1 {
+		t.Fatalf("link activities added=%d removed=%d, want 2/1", added, removed)
+	}
+
+	// The blocker's reverse view lists the waiting ticket while it is not done.
+	bd, err := fx.app.Get(ctx, "p_1", blocker.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bd.Ticket.Blocks) != 1 || bd.Ticket.Blocks[0].ID != d.ID {
+		t.Fatalf("blocker blocks = %+v", bd.Ticket.Blocks)
+	}
+}
+
+func TestBlockedByRefusals(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	owner := valueobject.OwnerActor()
+
+	a := createFixtureTicket(t, fx.app, "A") // #1
+	b := createFixtureTicket(t, fx.app, "B") // #2
+
+	// Self-link refused.
+	if _, err := fx.app.Update(ctx, "p_1", owner, a.Ref, UpdateInput{BlockedBy: &[]string{a.Ref}}); status(err) != 400 {
+		t.Fatalf("self-link err = %v, want 400", err)
+	}
+	// Unknown ref refused.
+	if _, err := fx.app.Update(ctx, "p_1", owner, a.Ref, UpdateInput{BlockedBy: &[]string{"#999"}}); status(err) != 404 {
+		t.Fatalf("unknown ref err = %v, want 404", err)
+	}
+	// Duplicate refused.
+	if _, err := fx.app.Update(ctx, "p_1", owner, a.Ref, UpdateInput{BlockedBy: &[]string{"#2", b.ID}}); status(err) != 400 {
+		t.Fatalf("duplicate err = %v, want 400", err)
+	}
+	// A done blocker cannot be newly linked.
+	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{Status: ptr("done")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.app.Update(ctx, "p_1", owner, a.Ref, UpdateInput{BlockedBy: &[]string{b.Ref}}); status(err) != 400 {
+		t.Fatalf("done blocker err = %v, want 400", err)
+	}
+	// Direct cycle refused with the chain named.
+	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{BlockedBy: &[]string{a.Ref}, Status: ptr("todo")}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := fx.app.Update(ctx, "p_1", owner, a.Ref, UpdateInput{BlockedBy: &[]string{b.Ref}})
+	if status(err) != 400 || !strings.Contains(err.Error(), "#1 -> #2 -> #1") {
+		t.Fatalf("cycle err = %v, want 400 naming #1 -> #2 -> #1", err)
+	}
+	// Transitive cycle: c waits on b, b waits on a; a cannot wait on c.
+	c := createFixtureTicket(t, fx.app, "C") // #3
+	if _, err := fx.app.Update(ctx, "p_1", owner, c.Ref, UpdateInput{BlockedBy: &[]string{b.Ref}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = fx.app.Update(ctx, "p_1", owner, a.Ref, UpdateInput{BlockedBy: &[]string{c.Ref}})
+	if status(err) != 400 || !strings.Contains(err.Error(), "#1 -> #3 -> #2 -> #1") {
+		t.Fatalf("transitive cycle err = %v, want chain #1 -> #3 -> #2 -> #1", err)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestBlockedByAutoUnblockAndReopen(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	owner := valueobject.OwnerActor()
+
+	// Two blockers; the waiter is watched by thread c_a.
+	a := createFixtureTicket(t, fx.app, "blocker one")
+	b := createFixtureTicket(t, fx.app, "blocker two")
+	w := createFixtureTicket(t, fx.app, "waiter")
+	if _, err := fx.app.Update(ctx, "p_1", owner, w.Ref, UpdateInput{BlockedBy: &[]string{a.Ref, b.Ref}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.app.Watch(ctx, "p_1", "c_a", w.Ref); err != nil {
+		t.Fatal(err)
+	}
+	fx.waker.clear()
+
+	// Finishing one blocker keeps the wait.
+	if _, err := fx.app.Update(ctx, "p_1", owner, a.Ref, UpdateInput{Status: ptr("done")}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := fx.app.Get(ctx, "p_1", w.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.Ticket.Blocked || len(d.Ticket.BlockedBy) != 1 || d.Ticket.BlockedBy[0].Ref != b.Ref {
+		t.Fatalf("after one done: blocked=%v by=%+v", d.Ticket.Blocked, d.Ticket.BlockedBy)
+	}
+	for _, act := range d.Activity {
+		if act.Field == "autoUnblocked" {
+			t.Fatal("premature autoUnblocked activity")
+		}
+	}
+
+	// Finishing the last blocker lifts it: activity line plus a wake.
+	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{Status: ptr("done")}); err != nil {
+		t.Fatal(err)
+	}
+	d, err = fx.app.Get(ctx, "p_1", w.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Ticket.Blocked {
+		t.Fatal("waiter still blocked after last blocker done")
+	}
+	var unblocked bool
+	for _, act := range d.Activity {
+		if act.Field == "autoUnblocked" && strings.Contains(act.From, b.Ref) {
+			unblocked = true
+		}
+	}
+	if !unblocked {
+		t.Fatal("missing autoUnblocked activity")
+	}
+	waitFor(t, "auto-unblock wake", 2*time.Second, func() bool {
+		for _, call := range fx.waker.snapshot() {
+			if call.convID == "c_a" && strings.Contains(call.text, "unblocked it") {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Reopening the blocker blocks the waiter again.
+	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{Status: ptr("todo")}); err != nil {
+		t.Fatal(err)
+	}
+	d, err = fx.app.Get(ctx, "p_1", w.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.Ticket.Blocked {
+		t.Fatal("waiter not re-blocked after blocker reopened")
+	}
+	var reblocked bool
+	for _, act := range d.Activity {
+		if act.Field == "autoBlocked" {
+			reblocked = true
+		}
+	}
+	if !reblocked {
+		t.Fatal("missing autoBlocked activity")
+	}
+
+	// A manual block survives the link set being cleared entirely.
+	if _, err := fx.app.Update(ctx, "p_1", owner, w.Ref, UpdateInput{Blocked: ptr(true), BlockedBy: &[]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	d, err = fx.app.Get(ctx, "p_1", w.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.Ticket.Blocked || !d.Ticket.BlockedManual || len(d.Ticket.BlockedBy) != 0 {
+		t.Fatalf("manual+cleared: blocked=%v manual=%v by=%d", d.Ticket.Blocked, d.Ticket.BlockedManual, len(d.Ticket.BlockedBy))
+	}
+}
+
+func TestBlockedSurfacesAgree(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	owner := valueobject.OwnerActor()
+
+	blocker := createFixtureTicket(t, fx.app, "blocker")
+	waiting := createFixtureTicket(t, fx.app, "waiter")
+	if _, err := fx.app.Update(ctx, "p_1", owner, waiting.Ref, UpdateInput{BlockedBy: &[]string{blocker.Ref}}); err != nil {
+		t.Fatal(err)
+	}
+	// get, list, and the update response all report the same effective value.
+	d, err := fx.app.Get(ctx, "p_1", waiting.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := fx.app.List(ctx, "p_1", drepo.TicketFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var item *TicketView
+	for i := range list.Tickets {
+		if list.Tickets[i].ID == waiting.ID {
+			item = &list.Tickets[i]
+		}
+	}
+	if item == nil || !item.Blocked || len(item.BlockedBy) != 1 {
+		t.Fatalf("list item = %+v", item)
+	}
+	u, err := fx.app.Update(ctx, "p_1", owner, waiting.Ref, UpdateInput{Title: ptr("waiter renamed")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.Ticket.Blocked || !item.Blocked || !u.Blocked {
+		t.Fatalf("blocked disagree: get=%v list=%v update=%v", d.Ticket.Blocked, item.Blocked, u.Blocked)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	repoautomation "github.com/jahrulnr/nusashell/infrastructure/repository/automation"
 	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
@@ -658,11 +659,6 @@ func TestMigration0042KeepsReleasedSkillProposalsRevertable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db2, err := store.Open(ctx, path, fsUpTo(t, 42))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db2.Close()
 	cols := columnNames(t, fsUpTo(t, 42), path, "skill_proposals")
 	var hasFiles, hasPrevious bool
 	for _, c := range cols {
@@ -672,6 +668,15 @@ func TestMigration0042KeepsReleasedSkillProposalsRevertable(t *testing.T) {
 	if !hasFiles || !hasPrevious {
 		t.Fatalf("skill_proposals columns = %v, want files and previous_files", cols)
 	}
+
+	// Hydration reads the current schema, so the database is carried through
+	// every later migration — 0051's sources column among them — before the
+	// released row is read back.
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
 
 	// The released row hydrates through the real proposal store: empty
 	// manifests, the pre-image intact, still an accepted patch — everything
@@ -811,6 +816,136 @@ func TestMigration0048DropsScopeIterations(t *testing.T) {
 	if err := db2.QueryRowContext(ctx,
 		`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'skill_review_room_iterations'`).Scan(&table); err != nil {
 		t.Fatalf("the per-room table is missing: %v", err)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// Migration 0050 applies on a database at 0049 (#129): automations gain
+// fusion_id with an empty default — a pre-existing automation and its run
+// history carry over untouched, and the row still scans through the
+// repository.
+func TestMigration0050AddsAutomationFusion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 49))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO automations
+		(id, name, prompt, agent_id, provider_id, model_id, schedule_kind, cron, run_at, timezone, events, thread,
+		 conversation_id, project_id, notify_channel, notify_chat, notify_thread, next_id, gate_when, quiet,
+		 expires_at, enabled, next_run_at, created_at, updated_at, version)
+		VALUES ('au_1', 'Nightly', 'Summarize', 'claude', '', '', 'cron', '0 9 * * *', 0, 'UTC', '', 'same',
+		 'c_kept', '', '', '', '', '', '', 0, 0, 1, 1700000000000000000, 1700000000000000000, 1700000000000000000, 3)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO automation_runs
+		(id, automation_id, scheduled_at, started_at, ended_at, conversation_id, event, status, note,
+		 quiet, skipped, final_hash, cause_run_id, next_run_id)
+		VALUES ('run_1', 'au_1', 1700000000000000000, 1700000000000000000, 1700000001000000000, 'c_kept', '', 'completed', '',
+		 0, 0, '', '', '')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var fusion string
+	if err := db2.QueryRowContext(ctx, `SELECT fusion_id FROM automations WHERE id = 'au_1'`).Scan(&fusion); err != nil {
+		t.Fatalf("fusion_id missing after 0050: %v", err)
+	}
+	if fusion != "" {
+		t.Fatalf("pre-existing automation fusion_id = %q, want empty", fusion)
+	}
+	var conv, status string
+	if err := db2.QueryRowContext(ctx, `SELECT conversation_id, status FROM automation_runs WHERE id = 'run_1'`).
+		Scan(&conv, &status); err != nil {
+		t.Fatalf("run history did not survive: %v", err)
+	}
+	if conv != "c_kept" || status != "completed" {
+		t.Fatalf("run row drifted: %q %q", conv, status)
+	}
+	// The repository reads the migrated row: agent runtime, kept thread.
+	repo := repoautomation.New(db2)
+	au, err := repo.Get(ctx, "au_1")
+	if err != nil {
+		t.Fatalf("repository cannot read the migrated automation: %v", err)
+	}
+	if au.AgentID() != "claude" || au.FusionID() != "" || au.ConversationID() != "c_kept" || au.Version() != 3 {
+		t.Fatalf("migrated automation = agent %q fusion %q conv %q version %d",
+			au.AgentID(), au.FusionID(), au.ConversationID(), au.Version())
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+func TestMigration0052AddsTicketBlockers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 51))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, row := range []struct{ id, title string }{{"tk_a", "A"}, {"tk_b", "B"}} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO board_tickets
+			(id, project_id, number, title, body, kind, status, priority, labels, files,
+			 reporter_kind, reporter_id, reporter_name, created_at, updated_at)
+			VALUES (?, 'p_1', ?, ?, '', 'task', 'todo', 'medium', '[]', '[]', 'owner', '', 'Owner', 1, 1)`,
+			row.id, i+1, row.title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	want := []string{"blocked_ticket_id", "blocker_ticket_id", "created_by_kind", "created_by_id", "created_by_name", "created_at"}
+	got := columnNames(t, migration.Files, path, "board_ticket_blockers")
+	for _, col := range want {
+		found := false
+		for _, g := range got {
+			found = found || g == col
+		}
+		if !found {
+			t.Fatalf("board_ticket_blockers missing column %q (have %v)", col, got)
+		}
+	}
+	if _, err := db2.ExecContext(ctx, `INSERT INTO board_ticket_blockers
+		(blocked_ticket_id, blocker_ticket_id, created_by_kind, created_by_id, created_by_name, created_at)
+		VALUES ('tk_b', 'tk_a', 'thread', 'c_1', 'fox', 1)`); err != nil {
+		t.Fatalf("link insert: %v", err)
+	}
+	// The FK refuses a link to a missing ticket and a self-link.
+	if _, err := db2.ExecContext(ctx, `INSERT INTO board_ticket_blockers (blocked_ticket_id, blocker_ticket_id, created_at) VALUES ('tk_b', 'tk_ghost', 1)`); err == nil {
+		t.Fatal("FK accepted a missing blocker")
+	}
+	if _, err := db2.ExecContext(ctx, `INSERT INTO board_ticket_blockers (blocked_ticket_id, blocker_ticket_id, created_at) VALUES ('tk_a', 'tk_a', 1)`); err == nil {
+		t.Fatal("CHECK accepted a self-link")
+	}
+	var n int
+	if err := db2.QueryRowContext(ctx, `SELECT COUNT(*) FROM board_ticket_blockers`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("links = %d err=%v, want 1", n, err)
 	}
 	var version int
 	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {

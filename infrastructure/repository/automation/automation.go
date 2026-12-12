@@ -26,7 +26,7 @@ func New(db *sql.DB) *Repository { return &Repository{db: db} }
 
 var _ drepo.Automation = (*Repository)(nil)
 
-const columns = `id, name, prompt, agent_id, provider_id, model_id, schedule_kind, cron, run_at, timezone, events, thread,
+const columns = `id, name, prompt, agent_id, provider_id, model_id, fusion_id, schedule_kind, cron, run_at, timezone, events, thread,
 	conversation_id, project_id, notify_channel, notify_chat, notify_thread, next_id, gate_when, quiet, expires_at, enabled, next_run_at, created_at, updated_at, version`
 
 // nanos stores a time as Unix nanoseconds; zero stays 0.
@@ -55,13 +55,13 @@ func values(a *aggregate.Automation) []any {
 		raw, _ := json.Marshal(events)
 		eventsJSON = string(raw)
 	}
-	return []any{a.ID(), a.Name(), a.Prompt(), a.AgentID(), a.ProviderID(), a.ModelID(), string(s.Kind()), s.Cron(), nanos(s.At()), s.Zone(), eventsJSON,
+	return []any{a.ID(), a.Name(), a.Prompt(), a.AgentID(), a.ProviderID(), a.ModelID(), a.FusionID(), string(s.Kind()), s.Cron(), nanos(s.At()), s.Zone(), eventsJSON,
 		a.Thread().String(), a.ConversationID(), a.ProjectID(), ch, chat, thread, a.Next(), string(a.Gate().When()), a.Quiet(), nanos(a.ExpiresAt()), a.Enabled(), nanos(a.NextRunAt()),
 		nanos(a.CreatedAt()), nanos(a.UpdatedAt()), a.Version()}
 }
 
 func (r *Repository) Create(ctx context.Context, a *aggregate.Automation) error {
-	_, err := r.db.ExecContext(ctx, `INSERT INTO automations (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, values(a)...)
+	_, err := r.db.ExecContext(ctx, `INSERT INTO automations (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, values(a)...)
 	if err != nil {
 		if _, getErr := r.Get(ctx, a.ID()); getErr == nil {
 			return apperror.New(409, "automation already exists", err)
@@ -75,7 +75,7 @@ func (r *Repository) Update(ctx context.Context, a *aggregate.Automation, readAt
 	// version read with it keeps any write in between from being lost.
 	v := values(a)
 	args := append(v[1:len(v)-1], a.ID(), nanos(readAt), a.Version())
-	res, err := r.db.ExecContext(ctx, `UPDATE automations SET name = ?, prompt = ?, agent_id = ?, provider_id = ?, model_id = ?, schedule_kind = ?, cron = ?,
+	res, err := r.db.ExecContext(ctx, `UPDATE automations SET name = ?, prompt = ?, agent_id = ?, provider_id = ?, model_id = ?, fusion_id = ?, schedule_kind = ?, cron = ?,
 		run_at = ?, timezone = ?, events = ?, thread = ?, conversation_id = ?, project_id = ?, notify_channel = ?, notify_chat = ?, notify_thread = ?,
 		next_id = ?, gate_when = ?, quiet = ?, expires_at = ?, enabled = ?, next_run_at = ?, created_at = ?, updated_at = ?, version = version + 1
 		WHERE id = ? AND updated_at = ? AND version = ?`, args...)
@@ -287,11 +287,11 @@ func (r *Repository) InterruptRuns(ctx context.Context, at time.Time) error {
 type scanner interface{ Scan(dest ...any) error }
 
 func scan(s scanner) (*aggregate.Automation, error) {
-	var id, name, prompt, agent, provider, model, kind, cronExpr, zone, eventsJSON, thread, conv, project, nch, nchat, nthread string
+	var id, name, prompt, agent, provider, model, fusion, kind, cronExpr, zone, eventsJSON, thread, conv, project, nch, nchat, nthread string
 	var nextID, gateWhen string
 	var runAt, expires, next, created, updated, version int64
 	var enabled, quiet bool
-	if err := s.Scan(&id, &name, &prompt, &agent, &provider, &model, &kind, &cronExpr, &runAt, &zone, &eventsJSON, &thread,
+	if err := s.Scan(&id, &name, &prompt, &agent, &provider, &model, &fusion, &kind, &cronExpr, &runAt, &zone, &eventsJSON, &thread,
 		&conv, &project, &nch, &nchat, &nthread, &nextID, &gateWhen, &quiet, &expires, &enabled, &next, &created, &updated, &version); err != nil {
 		return nil, err
 	}
@@ -300,7 +300,7 @@ func scan(s scanner) (*aggregate.Automation, error) {
 	if err != nil {
 		return nil, corrupt(err)
 	}
-	if err := a.SetRuntime(agent, provider, model); err != nil {
+	if err := a.SetRuntime(agent, provider, model, fusion); err != nil {
 		return nil, corrupt(err)
 	}
 	var sched valueobject.Schedule

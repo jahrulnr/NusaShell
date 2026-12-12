@@ -88,7 +88,9 @@ func (tool *ReadSkillTool) Execute(ctx context.Context, call entity.ToolCall, _ 
 		return dservice.ToolResult{}, err
 	}
 	// The turn's scratch pad records that this pass saw the skill's text —
-	// the read-before-write rule a managing tool enforces reads it back.
-	dservice.TurnStateFrom(ctx).Mark("read", skill.Path)
+	// the read-before-write rule a managing tool enforces reads it back —
+	// and the manifest digest of what it saw, which a merge or delete
+	// citation is proven against.
+	dservice.TurnStateFrom(ctx).MarkDigest("read", skill.Path, skill.Digest)
 	return dservice.ToolResult{Text: fmt.Sprintf("Skill: %s\nPath: %s\nDirectory: %s\n\n%s", skill.Name, skill.Path, filepath.Dir(skill.Path), text)}, nil
 }

@@ -1,0 +1,86 @@
+// Shared consequence copy for the surfaces docs/risk-surfaces.md inventories.
+// One export per sentence: every component that shows it imports from here, so
+// the chat card, the contact pickers, and the Models roles can never drift
+// into two versions of the same warning.
+
+// What an ACP agent serving contacts costs the owner (ADR-0015 §2): the agent
+// runs its own tools, NusaShell sees only the permission requests it reports,
+// and a non-owner contact's turn needs the harness's always-ask mode.
+export const ACP_CONTACT_NOTICE = "For contacts other than the owner, NusaShell requires always-ask mode and answers reported requests using the contact's access policy. This can be slower. ACP agents run their own tools and can act without asking; NusaShell cannot control what they do not report. If the harness has no always-ask mode, a non-owner contact's turn fails with agent_always_ask_unavailable.";
+
+// What stops when a Models role is left unassigned, keyed by role id. The
+// RoleCard renders the entry under its picker; the tab intros reuse the media
+// and audio sentences. threads and chat have no entry: their empty value is an
+// automatic pick, not off.
+export const ROLE_OFF = {
+  utility: 'With Utility off, NusaShell skips automatic thread titles, Git commit message drafts, and memory suggestions after compaction. Skill improvement needs its own model under skills.review.model.',
+  guard: 'Unassigned: every guarded checkpoint denies until you pick a decision model.',
+  embedding: 'With Embedding off, memory recall matches words only.',
+  rerank: 'With Rerank off, memory recall results stay in search order.',
+  vision: 'With Vision off, read_media and read_file refuse image descriptions for models that cannot see images.',
+  image: 'With Image off, the image generation tool turns the request away with a note to set it here.',
+  video: 'With Video off, the video generation tool turns the request away with a note to set it here.',
+  speech: 'With Speech off, the speak tool refuses requests to read text aloud.',
+  transcription: 'With Speech to text off, voice input in the composer and transcripts of audio or video files are unavailable.',
+};
+
+// What an agent-only install leaves closed (ticket #134): the Settings →
+// Models summary lists these beside the ROLE_OFF sentences, each under a
+// label that already names the subject — so they read as fragments, not
+// standalone sentences. A studio room binds provider media models, and a
+// worker spawn needs a provider runtime (application/control refuses the
+// agent runtime's unbounded tool set), so with no provider connected
+// neither can exist.
+export const STUDIO_NEEDS_PROVIDER = 'Bind provider image, video, and speech models, so none can be opened.';
+export const WORKER_NEEDS_PROVIDER = 'Need a provider runtime (conversation_spawn with lifecycle: "worker"), so a thread cannot spawn one.';
+
+// What an access policy's grants reach, keyed by tool category
+// (server: infrastructure/domain/valueobject/accesspolicy.go AccessCategory).
+// The policy detail renders one row per grant, present or absent. GRANT_INERT
+// is a grant only the owner policy can exercise: AllowsHostExec and owner
+// memory scope are its alone (Validate refuses owner scope on any other id).
+export const GRANT_EFFECT = {
+  read_workspace: 'read_file, read_media, search, workspace, project_context, and symbol_map work only inside the granted folders.',
+  write_workspace: 'write_file and apply_patch may change files inside the granted folders.',
+  exec: 'A shell — only when the policy also covers the whole host: every tool category, "*" MCP servers, "*" folders, "*" projects, and owner memory.',
+  network_egress: 'web_search, web_fetch, and web_answer reach the internet, and an external MCP server may attach over a remote transport.',
+  send_files: 'A reply on a chat channel may carry a file.',
+  browser: 'The browser MCP server — only when the policy also covers the whole host.',
+  memory: 'The memory tools — only when the policy also holds the owner memory scope.',
+};
+
+export const GRANT_ABSENT = {
+  read_workspace: 'No file or search tool works.',
+  write_workspace: 'Nothing in the workspace can be changed or deleted.',
+  exec: 'exec, exec_session, and write_stdin refuse, and an agent’s Execute permission request is rejected.',
+  network_egress: 'No web search or fetch, and no external MCP server attaches.',
+  send_files: 'Replies stay text; a file the turn produced is not sent.',
+  browser: 'The browser MCP server never attaches.',
+  memory: 'The memory tools refuse.',
+};
+
+export const GRANT_INERT = {
+  exec: 'Granted, and inert: only the owner policy covers the whole host, so no shell is delegated.',
+  browser: 'Granted, and inert: only the owner policy covers the whole host, so the browser server never attaches.',
+  memory: 'Granted, and inert: only the owner policy holds the owner memory scope, so no owner memory is read.',
+};
+
+export const GRANT_MCP_RULE = 'A bundled server attaches only for memory with owner memory, or browser with the whole host; every other bundled server is never handed to a contact, and an external one only over a remote transport with network granted.';
+
+export const GRANT_NO_PROMISE = 'A grant says what a contact may reach; it does not sandbox what it reaches.';
+
+// The browser panel, the profiles page, and the policy Browser grant row share
+// this sentence (ticket #140 renders it on the first two).
+export const BROWSER_IDENTITY = 'A profile is your own signed-in identity: its cookies and logins persist across restarts, and a click, a form fill, a saved login, or a script in it acts as you on every site that profile is signed into.';
+
+// What one auto-continue attempt buys a cut provider turn — the sentence the
+// interruption card and the conversation.auto_continue setting share (#139).
+export const AUTO_CONTINUE_LIMIT = 'One automatic try within 60 minutes after a restart or network cut, provider rooms only.';
+
+// What an off guard checkpoint costs (ticket #160). Rendered under the three
+// checkpoints whenever none of them is on: the turn proceeds and nothing
+// reads that content. The runtime split and the configuration-change record
+// belong to #126.
+export const GUARD_OFF = 'With no guard checkpoint on, NusaShell does not read the message, the tool call, or the reply for judgment — the turn proceeds without the guard.';
+
+export const GUARD_OFF_GRANTS = 'The policy’s grants still decide which tools, folders, projects, MCP servers, and runtimes the contact may reach.';

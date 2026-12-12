@@ -103,7 +103,10 @@ func TestListModelsCompletionMetadata(t *testing.T) {
 // fields feed the rate card and an unreadable one makes the card unknown,
 // while an unreadable rate outside them only blocks a free verdict — a
 // card with known paid rates keeps them. A discount is metadata, not a
-// rate, and a missing or empty card is unknown — never "free".
+// rate, and a missing or empty card is unknown — never "free". The free
+// verdict is wire-aware: zero token legs prove free only when they price
+// the wire the model is served on, so a media-only endpoint list turns an
+// all-zero card into unknown price.
 func TestCatalogPricing(t *testing.T) {
 	rates := func(kv map[string]any) map[string]json.RawMessage {
 		out := map[string]json.RawMessage{}
@@ -118,7 +121,9 @@ func TestCatalogPricing(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		rates                             map[string]json.RawMessage
-		want                              bool // a card is declared
+		out                               []string // output_modalities, for fixture fidelity
+		endpoints                         []string // the wire paths the catalog declares
+		want                              bool     // a card is declared
 		free, otherCharges                bool
 		input, output, cacheRead, cacheWr float64
 	}{
@@ -161,8 +166,49 @@ func TestCatalogPricing(t *testing.T) {
 			rates: rates(map[string]any{"request": "0.01", "image": "-1"}),
 			want:  true, otherCharges: true,
 		},
+		// OpenRouter's video-only models (live shape: alibaba/happywan-prime)
+		// are served on /api/v1/videos alone and carry placeholder zero
+		// token legs — the per-second price lives outside this payload,
+		// so the card is unknown, never free.
+		"video-only placeholder zeros": {
+			out:       []string{"video"},
+			endpoints: []string{"/api/v1/videos"},
+			rates:     rates(map[string]any{"prompt": "0", "completion": "0"}),
+		},
+		"video-only paid stays declared": {
+			out:       []string{"video"},
+			endpoints: []string{"/api/v1/videos"},
+			rates:     rates(map[string]any{"prompt": "0.000001", "completion": "0"}),
+			want:      true, input: 1,
+		},
+		// A :free chat variant is served on chat wires — its zero legs
+		// are the real price.
+		"free chat variant": {
+			endpoints: []string{"/api/v1/chat/completions", "/api/v1/completions", "/api/v1/messages", "/api/v1/responses"},
+			rates:     rates(map[string]any{"prompt": "0", "completion": "0"}),
+			want:      true, free: true,
+		},
+		// Image models bill outside the token legs; a nonzero image rate
+		// is a real charge, not a free verdict.
+		"image other charge": {
+			out:       []string{"image", "text"},
+			endpoints: []string{"/api/v1/images"},
+			rates:     rates(map[string]any{"prompt": "0", "completion": "0", "image_token": "0.00001"}),
+			want:      true, otherCharges: true,
+		},
+		// gemini-omni serves chat and video on one id; its nonzero token
+		// card is the real verdict.
+		"dual endpoint priced": {
+			out: []string{"text", "video"},
+			endpoints: []string{
+				"/api/v1/chat/completions", "/api/v1/completions",
+				"/api/v1/messages", "/api/v1/responses", "/api/v1/videos",
+			},
+			rates: rates(map[string]any{"prompt": "0.0000015", "completion": "0.000009", "web_search": "0.014"}),
+			want:  true, input: 1.5, output: 9, otherCharges: true,
+		},
 	} {
-		p := catalogPricing(tc.rates)
+		p := (catalogEntry{OutputModalities: tc.out, Endpoints: tc.endpoints, Pricing: tc.rates}).toCatalogModel().Pricing
 		if !tc.want {
 			if p != nil {
 				t.Errorf("%s: want unknown, got %+v", name, p)
@@ -499,6 +545,117 @@ func TestTypeFromID(t *testing.T) {
 	}
 	if got := (catalogEntry{ID: "text-embedding-3-large", Type: "chat"}).toCatalogModel().ModelType; got != enum.ModelTypeText {
 		t.Errorf("a declared kind must win, got %q", got)
+	}
+}
+
+// An OmniRoute-shaped aggregator answer used to void the whole catalog:
+// capabilities.reasoning is a bool there where models.dev sends an
+// object, and one undecodable field discarded all 2333 entries. The
+// same entries spell effort tiers as effort_tiers, modalities at the
+// top level (with a bare "pdf"), and a per-model wire pin as api_format.
+func TestListModelsAggregatorShape(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": []map[string]any{
+			{
+				"id": "auto/best-coding", "object": "model", "owned_by": "combo",
+				"context_length": 1050000, "max_input_tokens": 1050000, "max_output_tokens": 1048576,
+				"input_modalities":  []string{"text", "image", "pdf"},
+				"output_modalities": []string{"text"},
+				"type":              nil,
+				"capabilities": map[string]any{
+					"tool_calling": true, "reasoning": true, "thinking": true, "temperature": true,
+				},
+				"effort_tiers": []string{"low", "medium", "high", "xhigh", "max"},
+				"pricing":      map[string]any{"prompt": "0.0000015", "completion": "0.0000075", "input": 1.5, "output": 7.5, "reasoning": 7.5},
+			},
+			{
+				"id": "x/top-level-flag", "reasoning": true,
+				"output_modalities": []string{"text"},
+			},
+			{
+				"id": "cx/codex-auto-review", "api_format": "responses",
+				"output_modalities": []string{"text"},
+			},
+		}})
+	}))
+	defer srv.Close()
+
+	g := newProvider(t, srv.URL, enum.StyleCompletion)
+	g.SetApiKey("k")
+	models, err := New(nil).ListModels(t.Context(), g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 3 {
+		t.Fatalf("models = %+v", models)
+	}
+	m := models[0]
+	if m.ContextWindow != 1_050_000 {
+		t.Fatalf("context window = %d, want 1050000", m.ContextWindow)
+	}
+	if got := m.InputModalities; len(got) != 3 || got[0] != enum.ModalityText || got[1] != enum.ModalityImage || got[2] != enum.ModalityFile {
+		t.Fatalf("input modalities = %+v", got)
+	}
+	if got := m.OutputModalities; len(got) != 1 || got[0] != enum.ModalityText {
+		t.Fatalf("output modalities = %+v", got)
+	}
+	// An untyped entry is the chat kind — ServesChat accepts an empty type,
+	// and a text-only output list does not stamp one.
+	if m.ModelType != "" {
+		t.Fatalf("model type = %q, want undeclared", m.ModelType)
+	}
+	if len(m.SupportedEfforts) != 5 || m.SupportedEfforts[0] != enum.EffortLow {
+		t.Fatalf("efforts = %+v", m.SupportedEfforts)
+	}
+	if m.Pricing == nil || m.Pricing.InputPerM() != 1.5 || m.Pricing.OutputPerM() != 7.5 {
+		t.Fatalf("pricing = %+v", m.Pricing)
+	}
+	if m.OutputLimit != 0 {
+		t.Fatalf("output limit = %d, want 0 (max_output_tokens is the aggregator's, not a wire limit)", m.OutputLimit)
+	}
+	flag := models[1]
+	if len(flag.SupportedEfforts) != 0 {
+		t.Fatalf("a bare reasoning flag declares no tiers: %+v", flag.SupportedEfforts)
+	}
+	if models[2].Style != enum.StyleResponses {
+		t.Fatalf("api_format must pin the wire style: %+v", models[2].Style)
+	}
+}
+
+// catalogEfforts accepts the effort vocabularies catalogs spell and
+// ignores every other shape instead of failing the decode that carries
+// it: a bool, a string, a bare array, null — all contribute nothing.
+func TestCatalogEfforts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		raw  any
+		want int
+	}{
+		"supported_efforts": {raw: map[string]any{"supported_efforts": []string{"high", "low"}}, want: 2},
+		"effort":            {raw: map[string]any{"effort": []string{"medium"}}, want: 1},
+		"true":              {raw: true},
+		"false":             {raw: false},
+		"string":            {raw: "high"},
+		"null":              {raw: nil},
+		"array":             {raw: []string{"low"}},
+	} {
+		b, err := json.Marshal(tc.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var e catalogEfforts
+		if err := json.Unmarshal(b, &e); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(e) != tc.want {
+			t.Errorf("%s: efforts = %v, want %d entries", name, e, tc.want)
+		}
+	}
+	var e catalogEfforts
+	if err := json.Unmarshal([]byte(`{"supported_efforts":["high","low"]}`), &e); err != nil {
+		t.Fatal(err)
+	}
+	if len(e) != 2 || e[0] != "high" || e[1] != "low" {
+		t.Fatalf("supported_efforts order lost: %v", e)
 	}
 }
 

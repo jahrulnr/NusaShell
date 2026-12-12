@@ -8,6 +8,7 @@ package skill
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -33,6 +34,9 @@ type Deps struct {
 	Decisions drepo.SkillDecisions
 	Deletions drepo.SkillDeletions
 	Writer    drepo.SkillWriter
+	// Resources lists a skill's directory tree and reads one supporting
+	// file for the preview's per-file read.
+	Resources drepo.SkillResources
 	Log       drepo.Logger
 	Budget    func() int
 	// Folders lists the other workspace folders a name must be free in. It is
@@ -55,11 +59,15 @@ type Deps struct {
 // selects the workspace skill root the catalog joins — empty means no
 // workspace root, which is a page of the other three roots.
 func Register(api *gin.RouterGroup, d Deps) {
-	if d.Catalog == nil || d.Ownership == nil || d.Proposals == nil || d.Decisions == nil || d.Deletions == nil || d.Writer == nil || d.Folders == nil {
+	if d.Catalog == nil || d.Ownership == nil || d.Proposals == nil || d.Decisions == nil || d.Deletions == nil || d.Writer == nil || d.Folders == nil || d.Resources == nil {
 		return
 	}
 	s := &server{
 		listDeps: appskill.ListDeps{Catalog: d.Catalog, Ownership: d.Ownership, Proposals: d.Proposals, Folders: d.Folders, Writer: d.Writer},
+		readDeps: appskill.ReadDeps{
+			ListDeps:  appskill.ListDeps{Catalog: d.Catalog, Ownership: d.Ownership, Proposals: d.Proposals, Folders: d.Folders, Writer: d.Writer},
+			Resources: d.Resources,
+		},
 		moveDeps: appskill.MoveDeps{Catalog: d.Catalog, Ownership: d.Ownership},
 		applyDeps: appskill.ApplyDeps{
 			Proposals: d.Proposals, Decisions: d.Decisions, Ownership: d.Ownership,
@@ -77,6 +85,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	// be moved by level. Their own prefix keeps the level route whole.
 	api.GET("/skills", s.list)
 	api.GET("/skills/:name", s.readSkill)
+	api.GET("/skills/:name/files/*path", s.readSkillFile)
 	api.POST("/skills/:name/level", s.move)
 	api.DELETE("/skills/:name", s.delete)
 	api.GET("/skill-changes", s.changes)
@@ -86,6 +95,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 
 type server struct {
 	listDeps   appskill.ListDeps
+	readDeps   appskill.ReadDeps
 	moveDeps   appskill.MoveDeps
 	applyDeps  appskill.ApplyDeps
 	deleteDeps appskill.DeleteDeps
@@ -302,15 +312,74 @@ func (s *server) roomName(ctx context.Context, roomID string) string {
 	return roomID
 }
 
-// readSkill returns one catalog entry's expanded body for CLI inspection.
+// skillRead is the GET /api/skills/{name} answer: the row's identity fields
+// the list endpoint reports, the expanded source body, the declared
+// frontmatter keys beyond name and description, and the resolved
+// directory's tree — one file for a plugin command row, which sets command.
+type skillRead struct {
+	Name        string                `json:"name"`
+	Command     bool                  `json:"command,omitempty"`
+	Description string                `json:"description"`
+	Source      string                `json:"source"`
+	Level       string                `json:"level"`
+	Body        string                `json:"body"`
+	Frontmatter []drepo.SkillField    `json:"frontmatter"`
+	Tree        []drepo.SkillResource `json:"tree"`
+	Truncated   bool                  `json:"truncated"`
+}
+
+// readSkill returns one catalog entry for the Skills page's preview: the
+// same row projection the list reports — so level and source mean what the
+// list says — the expanded body, the server-parsed extra frontmatter keys,
+// and the resolved directory's tree metadata. Reading writes nothing.
 func (s *server) readSkill(c *gin.Context) {
-	name := c.Param("name")
-	_, body, err := s.listDeps.Catalog.Read(c.Request.Context(), c.Query("workspace"), name)
+	detail, err := appskill.ReadSkill(c.Request.Context(), s.readDeps, c.Query("workspace"), c.Param("name"))
 	if err != nil {
 		transport.RespondError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"data": gin.H{"name": name, "body": string(body)}})
+	frontmatter := detail.Frontmatter
+	if frontmatter == nil {
+		frontmatter = []drepo.SkillField{}
+	}
+	tree := detail.Tree.Resources
+	if tree == nil {
+		tree = []drepo.SkillResource{}
+	}
+	c.JSON(200, gin.H{"data": skillRead{
+		Name:        detail.Row.Name,
+		Command:     detail.Row.Command,
+		Description: detail.Row.Description,
+		Source:      detail.Row.Source,
+		Level:       detail.Row.Level,
+		Body:        detail.Body,
+		Frontmatter: frontmatter,
+		Tree:        tree,
+		Truncated:   detail.Tree.Truncated,
+	}})
+}
+
+// skillFileRead is the GET /api/skills/{name}/files/{path} answer: one
+// tree-listed text or markdown file's content. truncated is false — the
+// resource port refuses anything past the preview bound rather than
+// cutting it — and stays on the wire for the contract.
+type skillFileRead struct {
+	Path      string `json:"path"`
+	Content   string `json:"content"`
+	Truncated bool   `json:"truncated"`
+}
+
+// readSkillFile returns one supporting file's text. The tree is the
+// authority on what may be read; the use case refuses paths the tree does
+// not list and files whose preview class is not text.
+func (s *server) readSkillFile(c *gin.Context) {
+	got, err := appskill.ReadSkillFile(c.Request.Context(), s.readDeps,
+		c.Query("workspace"), c.Param("name"), strings.TrimPrefix(c.Param("path"), "/"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"data": skillFileRead{Path: got.Path, Content: got.Content, Truncated: got.Truncated}})
 }
 
 // move records one owner decision: user takes the skill back, agent hands

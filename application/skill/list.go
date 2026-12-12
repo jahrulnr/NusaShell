@@ -8,6 +8,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // ListDeps are the reads the Skills page joins. The catalog, the ownership
@@ -159,6 +160,107 @@ const (
 	changedCauseLoop = "the loop wrote this skill's file, but the change was not recorded"
 	changedCauseRow  = "the skill's file changed since its row was written"
 )
+
+// ReadDeps are the reads one skill preview needs on top of the page join:
+// the same ListDeps List uses — so the row's level is the projection the
+// list endpoint reports, not a second rule — plus the resource port that
+// lists the resolved directory's tree.
+type ReadDeps struct {
+	ListDeps
+	Resources repository.SkillResources
+}
+
+// SkillDetail is one catalog entry as the Skills page's preview reads it:
+// the row List would show for it, the expanded source the catalog read
+// returns (plugin variables expanded, sensitive values as the catalog
+// expands them), the declared frontmatter keys beyond name and description,
+// and the resolved directory's tree — one file for a plugin command row.
+type SkillDetail struct {
+	Row         SkillRow
+	Body        string
+	Frontmatter []repository.SkillField
+	Tree        repository.SkillResourceList
+}
+
+// ReadSkill answers one skill's preview. The row comes from the same join
+// List runs, so level, tracked, and changed mean exactly what the list
+// shows; a name the catalog does not carry is not found. Reading writes
+// nothing.
+func ReadSkill(ctx context.Context, deps ReadDeps, workspace, name string) (SkillDetail, error) {
+	page, err := List(ctx, deps.ListDeps, workspace)
+	if err != nil {
+		return SkillDetail{}, err
+	}
+	var row *SkillRow
+	for i := range page.Rows {
+		if page.Rows[i].Name == name {
+			row = &page.Rows[i]
+			break
+		}
+	}
+	if row == nil {
+		return SkillDetail{}, apperror.NewNotFoundError("skill "+name, nil)
+	}
+	skill, body, err := deps.Catalog.Read(ctx, workspace, name)
+	if err != nil {
+		return SkillDetail{}, err
+	}
+	tree, err := deps.Resources.ListResources(ctx, workspace, name)
+	if err != nil {
+		return SkillDetail{}, err
+	}
+	return SkillDetail{Row: *row, Body: body, Frontmatter: skill.Frontmatter, Tree: tree}, nil
+}
+
+// SkillFileRead is one supporting file's content for the preview: the tree
+// path it answered for, the UTF-8 text, and whether the content was cut.
+// A file the tree marks text or markdown always reads whole — the resource
+// port refuses anything past the preview bound — so Truncated is false
+// today and stays on the wire for the contract.
+type SkillFileRead struct {
+	Path      string
+	Content   string
+	Truncated bool
+}
+
+// ReadSkillFile answers one supporting file's text. The tree is the
+// authority on what may be read: a path the tree does not list is not
+// found — a symlink escape never reaches it — and a file whose preview
+// class is binary or oversize, or a directory, is refused as an invalid
+// argument rather than served. Only then does the resource port read,
+// which confines the path inside the resolved skill directory again.
+func ReadSkillFile(ctx context.Context, deps ReadDeps, workspace, name, path string) (SkillFileRead, error) {
+	detail, err := ReadSkill(ctx, deps, workspace, name)
+	if err != nil {
+		return SkillFileRead{}, err
+	}
+	var node *repository.SkillResource
+	for i := range detail.Tree.Resources {
+		if detail.Tree.Resources[i].Path == path {
+			node = &detail.Tree.Resources[i]
+			break
+		}
+	}
+	if node == nil {
+		return SkillFileRead{}, apperror.NewNotFoundError("skill file "+path, nil)
+	}
+	if node.Kind != repository.SkillResourceFile ||
+		(node.Preview != repository.SkillPreviewText && node.Preview != repository.SkillPreviewMarkdown) {
+		return SkillFileRead{}, apperror.New(apperror.StatusBadRequest,
+			fmt.Sprintf("skill file %q is not a readable text file", path), nil)
+	}
+	// A plugin command row's one file is the command itself: it has no
+	// directory for the resource port to confine to, and the read endpoint
+	// already serves its expanded source as the body.
+	if detail.Row.Command {
+		return SkillFileRead{Path: node.Path, Content: detail.Body}, nil
+	}
+	content, err := deps.Resources.ReadResource(ctx, workspace, name, path)
+	if err != nil {
+		return SkillFileRead{}, err
+	}
+	return SkillFileRead{Path: node.Path, Content: content}, nil
+}
 
 // skillChangedCause is empty exactly when the row still describes the file.
 // A changed file that is the loop's unrecorded write takes that sentence;

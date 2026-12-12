@@ -309,13 +309,22 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	eng.contacts.UseDirectory(chats)
 	eng.contacts.UseArchive(chatIndex)
 	hub.OnFinished(chats.TurnFinished)
-	// The utility model names a thread after its first turn.
-	eng.conversations.UseUtility(func() (string, string) {
+	// The utility model names a thread after its first turn — an agent
+	// (with an optional model pick) or a provider and model.
+	eng.conversations.UseUtility(func() appconversation.UtilityRole {
 		c, err := liveConfig()
 		if err != nil || !c.Models.Utility.Assigned() {
-			return "", ""
+			return appconversation.UtilityRole{}
 		}
-		return c.Models.Utility.Provider, c.Models.Utility.Model
+		role := appconversation.UtilityRole{
+			Agent:      c.Models.Utility.Agent,
+			AgentModel: c.Models.Utility.Model,
+			Model:      c.Models.Utility.Model,
+		}
+		if role.Agent == "" {
+			role.Provider = c.Models.Utility.Provider
+		}
+		return role
 	})
 	// The guard (ADR-0015 §4) is a decision model on OpenRouter's
 	// Decisions API; it reads its model from live config on every check,
@@ -743,7 +752,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}()
 	// Automations run through the hub like chats do; on shutdown they stop
 	// before it (the explicit Stop below — this defer covers early exits).
-	automations := appautomation.New(repoautomation.New(eng.db), eng.projectRepo, b.Secrets(), hub, eng.conversations, chats, runWatchers,
+	automations := appautomation.New(repoautomation.New(eng.db), eng.projectRepo, eng.fusionRepo, b.Secrets(), hub, eng.conversations, chats, runWatchers,
 		system.LocalTimezone(), slog.Default())
 	automations.Start(context.WithoutCancel(ctx))
 	stopAutomations := sync.OnceFunc(func() { automations.Stop() })

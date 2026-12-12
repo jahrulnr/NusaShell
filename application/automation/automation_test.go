@@ -12,6 +12,7 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
@@ -86,10 +87,11 @@ func (r *fakeRunner) snapshot() []call {
 }
 
 type fakeRooms struct {
-	mu      sync.Mutex
-	known   map[string]bool
-	titles  map[string]string
-	infoErr map[string]error
+	mu       sync.Mutex
+	known    map[string]bool
+	fusionOf map[string]string
+	titles   map[string]string
+	infoErr  map[string]error
 }
 
 func (r *fakeRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
@@ -101,7 +103,7 @@ func (r *fakeRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, 
 	if !r.known[id] {
 		return drepo.ConversationInfo{}, apperror.NewNotFoundError("conversation "+id, nil)
 	}
-	return drepo.ConversationInfo{ID: id}, nil
+	return drepo.ConversationInfo{ID: id, FusionID: r.fusionOf[id]}, nil
 }
 
 func (r *fakeRooms) Annotate(_ context.Context, id string, a appconversation.Annotation) (bool, error) {
@@ -189,9 +191,9 @@ func setup(t *testing.T) (*App, *fakeRunner, *fakeRooms, *fakeChats, *time.Time)
 	}
 	t.Cleanup(func() { db.Close() })
 	runner := &fakeRunner{}
-	rooms := &fakeRooms{known: map[string]bool{}, titles: map[string]string{}}
+	rooms := &fakeRooms{known: map[string]bool{}, fusionOf: map[string]string{}, titles: map[string]string{}}
 	chats := &fakeChats{}
-	app := New(repoautomation.New(db), nil, &fakeSecrets{values: map[string]string{}}, runner, rooms, chats, &fakeAlerts{}, "UTC", nil)
+	app := New(repoautomation.New(db), nil, nil, &fakeSecrets{values: map[string]string{}}, runner, rooms, chats, &fakeAlerts{}, "UTC", nil)
 	now := time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC)
 	app.now = func() time.Time { return now }
 	return app, runner, rooms, chats, &now
@@ -935,5 +937,145 @@ func TestChainCycleAndDepthRejected(t *testing.T) {
 	got, err := app.Get(ctx, vs["N6"].ID)
 	if err != nil || got.Next != "" {
 		t.Fatalf("N6 after refused save = %+v, %v", got, err)
+	}
+}
+
+// fakeFusions is the narrow fusion reader a fusion-bound launch consults.
+type fakeFusions struct {
+	mu   sync.Mutex
+	have map[string]bool
+	err  error
+}
+
+func (f *fakeFusions) Get(_ context.Context, id string) (*aggregate.Fusion, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	if !f.have[id] {
+		return nil, apperror.NewNotFoundError("fusion "+id, nil)
+	}
+	return aggregate.NewFusion(id, "Pair "+id, time.Now())
+}
+
+func TestFusionRuntimeValidation(t *testing.T) {
+	app, _, _, _, _ := setup(t)
+	ctx := context.Background()
+	base := func() Input {
+		return Input{Name: "Pair", Prompt: "Summarize", Schedule: "cron", Cron: "0 9 * * *", Enabled: new(true)}
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*Input)
+		want string
+	}{
+		{"agent", func(in *Input) { in.AgentID = "claude" }, "fusion cannot be combined with agent"},
+		{"provider", func(in *Input) { in.ProviderID = "openrouter" }, "fusion cannot be combined with provider"},
+		{"model", func(in *Input) { in.ModelID = "openrouter/auto" }, "fusion cannot be combined with model"},
+	} {
+		in := base()
+		in.FusionID = "fus_1"
+		tc.edit(&in)
+		if _, err := app.Create(ctx, in); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("fusion + %s = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+	in := base()
+	in.FusionID = "fus_1"
+	v, err := app.Create(ctx, in)
+	if err != nil {
+		t.Fatalf("a fusion alone is a valid runtime: %v", err)
+	}
+	if v.FusionID != "fus_1" || v.AgentID != "" || v.ProviderID != "" || v.ModelID != "" {
+		t.Fatalf("view = %+v", v)
+	}
+}
+
+func TestFusionAutomationRun(t *testing.T) {
+	app, runner, rooms, _, _ := setup(t)
+	ctx := context.Background()
+	app.fusions = &fakeFusions{have: map[string]bool{"fus_1": true}}
+	v, err := app.Create(ctx, Input{Name: "Pair", Prompt: "Summarize", FusionID: "fus_1", Schedule: "cron", Cron: "0 9 * * *",
+		Thread: "same", Enabled: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.RunNow(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	calls := runner.snapshot()
+	if len(calls) != 1 || calls[0].opts.Fusion != "fus_1" || calls[0].opts.Agent != "" || calls[0].provider != "" || calls[0].model != "" {
+		t.Fatalf("calls = %+v", calls)
+	}
+	first := calls[0].convID
+	rooms.fusionOf[first] = "fus_1"
+
+	// The kept thread leads the same fusion: the next run reuses it.
+	if _, err := app.RunNow(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	if calls = runner.snapshot(); len(calls) != 2 || calls[1].convID != first {
+		t.Fatalf("same-fusion kept thread must be reused: %+v", calls)
+	}
+
+	// Rebound to another fusion, the kept thread's history belongs to a
+	// different runtime: the run opens a new one and keeps it instead.
+	rooms.fusionOf[first] = "fus_2"
+	if _, err := app.RunNow(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	calls = runner.snapshot()
+	if len(calls) != 3 || calls[2].convID == first {
+		t.Fatalf("a rebound kept thread must not be reused: %+v", calls)
+	}
+	rooms.fusionOf[calls[2].convID] = "fus_1"
+	got, err := app.Get(ctx, v.ID)
+	if err != nil || got.ConversationID != calls[2].convID {
+		t.Fatalf("the rebound run's new thread must become the kept one: %+v, %v", got, err)
+	}
+}
+
+func TestFusionAutomationMissingFailsBeforeDispatch(t *testing.T) {
+	app, runner, _, _, _ := setup(t)
+	ctx := context.Background()
+	v, err := app.Create(ctx, Input{Name: "Pair", Prompt: "Summarize", FusionID: "fus_gone", Schedule: "cron", Cron: "0 9 * * *", Enabled: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No fusion reader at all.
+	if _, err := app.RunNow(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	runs, _ := app.Runs(ctx, v.ID)
+	if len(runs) != 1 || runs[0].Status != "failed" || runs[0].Note != "fusions unavailable" {
+		t.Fatalf("runs = %+v", runs)
+	}
+	// A reader that does not know the id names it in the failure.
+	app.fusions = &fakeFusions{have: map[string]bool{}}
+	if _, err := app.RunNow(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.wg.Wait()
+	runs, _ = app.Runs(ctx, v.ID)
+	if len(runs) != 2 {
+		t.Fatalf("runs = %+v", runs)
+	}
+	notes := map[string]bool{}
+	for _, r := range runs {
+		if r.Status != "failed" {
+			t.Fatalf("run %s status = %s", r.ID, r.Status)
+		}
+		notes[r.Note] = true
+	}
+	if !notes["fusions unavailable"] || !notes["fusion fus_gone not found"] {
+		t.Fatalf("run notes = %v", notes)
+	}
+	if len(runner.snapshot()) != 0 {
+		t.Fatal("a missing fusion must fail before any turn is dispatched")
 	}
 }

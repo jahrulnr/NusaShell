@@ -205,7 +205,9 @@ test('blocking a ticket that has no reason sends only the flag', async () => {
   const host = updMount(12);
   try {
     await sleep(90);
-    host.querySelector('button[role="switch"][aria-label="Blocked"]').click();
+    const toggle = byAria(host, 'button', 'Blocked (manual)');
+    assert.ok(toggle, 'the manual blocked switch renders');
+    toggle.click();
     await sleep(30);
     assert.deepEqual(patches().at(-1)?.body, { blocked: true }, 'no empty blockedReason rides along');
   } finally { unmount(host); }
@@ -213,10 +215,10 @@ test('blocking a ticket that has no reason sends only the flag', async () => {
 
 test('emptying the blocked reason explains instead of sending', async () => {
   mockApi({
-    'GET /api/projects/p1/tickets/1': updDetail(updTicket({ blocked: true, blockedReason: 'waiting on owner' })),
+    'GET /api/projects/p1/tickets/1': updDetail(updTicket({ blocked: true, blockedManual: true, blockedReason: 'waiting on owner' })),
     'GET /api/projects/p1/tickets': { tickets: [], total: 0, counts: null },
     'GET /api/projects/p1/conversations': [],
-    'PATCH /api/projects/p1/tickets/1': updTicket({ blocked: true, blockedReason: 'waiting on owner' }),
+    'PATCH /api/projects/p1/tickets/1': updTicket({ blocked: true, blockedManual: true, blockedReason: 'waiting on owner' }),
   });
   const host = updMount(13);
   try {

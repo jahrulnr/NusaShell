@@ -344,3 +344,82 @@ func TestApplyRejectsEmptyValuesAndHonorsClear(t *testing.T) {
 		t.Fatalf("re-clear body err = %v", err)
 	}
 }
+
+func testBlocker(id string, number int, status enum.TicketStatus) BlockerRef {
+	return BlockerRef{ID: id, Number: number, Title: "blocker " + id, Status: status, ProjectID: "p_1"}
+}
+
+func TestValidateBlockerRefusesBadEdges(t *testing.T) {
+	tk := newTestTicket(t, valueobject.OwnerActor())
+	for name, b := range map[string]BlockerRef{
+		"self":      {ID: tk.ID(), Number: 9, Title: "self", Status: enum.TicketStatusTodo, ProjectID: "p_1"},
+		"otherProj": {ID: "tk_x", Number: 1, Title: "x", Status: enum.TicketStatusTodo, ProjectID: "p_2"},
+		"done":      testBlocker("tk_d", 2, enum.TicketStatusDone),
+		"canceled":  testBlocker("tk_c", 3, enum.TicketStatusCanceled),
+	} {
+		if err := tk.ValidateBlocker(b); !errors.Is(err, ErrTicketInvalid) {
+			t.Fatalf("%s: err = %v, want ErrTicketInvalid", name, err)
+		}
+	}
+	for _, status := range []enum.TicketStatus{enum.TicketStatusBacklog, enum.TicketStatusTodo, enum.TicketStatusInProgress, enum.TicketStatusReview} {
+		if err := tk.ValidateBlocker(testBlocker("tk_"+status.String(), 4, status)); err != nil {
+			t.Fatalf("status %s refused: %v", status, err)
+		}
+	}
+}
+
+func TestIsBlockedEffectiveState(t *testing.T) {
+	tk := newTestTicket(t, valueobject.OwnerActor())
+	done := testBlocker("tk_d", 1, enum.TicketStatusDone)
+	active := testBlocker("tk_a", 2, enum.TicketStatusInProgress)
+	canceled := testBlocker("tk_c", 3, enum.TicketStatusCanceled)
+
+	if tk.IsBlocked(nil) {
+		t.Fatal("unblocked ticket reports blocked")
+	}
+	if !tk.IsBlocked([]BlockerRef{active}) {
+		t.Fatal("active blocker does not block")
+	}
+	if tk.IsBlocked([]BlockerRef{done}) {
+		t.Fatal("done blocker still blocks")
+	}
+	if !tk.IsBlocked([]BlockerRef{canceled}) {
+		t.Fatal("canceled blocker must stay active")
+	}
+	// The manual flag blocks on its own and survives an emptied link set.
+	manual := newTestTicket(t, valueobject.OwnerActor())
+	if _, err := manual.Apply(TicketPatch{Blocked: ptrBool(true)}, valueobject.OwnerActor(), ticketNow); err != nil {
+		t.Fatal(err)
+	}
+	if !manual.IsBlocked(nil) || !manual.IsBlocked([]BlockerRef{done}) {
+		t.Fatal("manual block lost")
+	}
+	if !manual.IsBlocked([]BlockerRef{active}) || !tk.IsBlocked(append([]BlockerRef{active}, done)) {
+		t.Fatal("combined state wrong")
+	}
+}
+
+func ptrBool(v bool) *bool { return &v }
+
+func TestLinkActivityFields(t *testing.T) {
+	tk := newTestTicket(t, valueobject.OwnerActor())
+	by := valueobject.OwnerActor()
+	b := testBlocker("tk_b", 7, enum.TicketStatusTodo)
+
+	add := tk.NoteLinkChange(by, b, true, ticketNow)
+	if add.Kind != enum.TicketActivityBlocked || add.Field != "blockedBy" || add.To != "#7 blocker tk_b" {
+		t.Fatalf("add act = %+v", add)
+	}
+	del := tk.NoteLinkChange(by, b, false, ticketNow)
+	if del.Field != "unblockedBy" || del.From != "#7 blocker tk_b" {
+		t.Fatalf("del act = %+v", del)
+	}
+	un := tk.NoteAutoUnblock(by, b, ticketNow)
+	if un.Field != "autoUnblocked" || un.From != "#7 blocker tk_b" {
+		t.Fatalf("unblock act = %+v", un)
+	}
+	again := tk.NoteAutoBlock(by, b, ticketNow)
+	if again.Field != "autoBlocked" || again.To != "#7 blocker tk_b" {
+		t.Fatalf("reblock act = %+v", again)
+	}
+}

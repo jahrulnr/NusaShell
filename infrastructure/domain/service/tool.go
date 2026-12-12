@@ -69,6 +69,12 @@ const (
 	// is registered for it: the application intercepts the call and parks
 	// it on the elicitation broker, so the name only marks the contract.
 	ToolAskOwner = "ask_owner"
+	// ToolMCPSearch and ToolMCPCall are a provider room's window onto the
+	// deferred external-MCP catalog: search discovers refs and schemas,
+	// call executes one by ref. No executor is registered for either —
+	// the turn intercepts both, so the names only mark the contract.
+	ToolMCPSearch = "mcp_search"
+	ToolMCPCall   = "mcp_call"
 )
 
 // Unbounded reports whether a call is exempt from ToolCallDeadline. Two

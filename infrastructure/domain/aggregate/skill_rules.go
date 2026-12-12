@@ -204,54 +204,64 @@ func CheckSkillDraft(in SkillProposalInput) []SkillRuleViolation {
 	add := func(rule SkillRule, format string, args ...any) {
 		out = append(out, SkillRuleViolation{Rule: rule, Message: fmt.Sprintf(format, args...)})
 	}
+	op, opParsed := enum.ParseSkillProposalOp(string(in.Op))
+	// A delete writes no new skill content: its name still has to be a valid
+	// class-level name, but the description, body, and genre it carries are
+	// the removed skill's own record, not a draft the content rules judge.
+	contentDraft := !opParsed || op != enum.SkillProposalDelete
 	if len(in.Name) > SkillNameMax || !classLevelName.MatchString(in.Name) {
 		add(SkillRuleNameClass, "the name is not class level: lowercase words joined by hyphens, at most %d characters", SkillNameMax)
 	}
 	if HasDateOrTicket(in.Name) || errorCodeName.MatchString(in.Name) {
 		add(SkillRuleNameIncident, "the name carries a date, a ticket number, or an error code: a name is a class, not one incident")
 	}
-	if n := utf8.RuneCountInString(in.Description); n > SkillDescriptionMax {
-		add(SkillRuleDescriptionLength, "the description has %d characters; at most %d", n, SkillDescriptionMax)
-	}
-	if !useWhen.MatchString(in.Description) {
-		add(SkillRuleDescriptionTrigger, `the description names no trigger: say when to use the skill with "use when"`)
-	}
-	if HasDateOrTicket(in.Description) {
-		add(SkillRuleDescriptionIncident, "the description carries a date or a ticket number: a skill is a class, not one incident")
-	}
-	if strings.ContainsAny(in.Description, "<>") {
-		add(SkillRuleDescriptionAngle, "the description carries an angle bracket: write it as plain text, with no < or >")
-	}
-	if strings.HasPrefix(strings.TrimSpace(in.Description), "[TODO:") {
-		add(SkillRuleTodo, "the description is an unfinished TODO placeholder: write what the skill does, or drop the draft")
-	}
-	if len(in.Body) > SkillBodyMax {
-		add(SkillRuleBodySize, "the body is %d bytes; at most %d", len(in.Body), SkillBodyMax)
-	}
-	if genre := SkillGenreOrDefault(in.Genre); genre != enum.SkillGenreProcedure && genre != enum.SkillGenreManual {
-		add(SkillRuleGenre, "the genre is not procedure or manual")
-	}
-	switch SkillGenreOrDefault(in.Genre) {
-	case enum.SkillGenreManual:
-		if len(anyH2.FindAllString(in.Body, -1)) < 1 {
-			add(SkillRuleBodyShape, "the body needs at least one ## section")
+	if contentDraft {
+		if n := utf8.RuneCountInString(in.Description); n > SkillDescriptionMax {
+			add(SkillRuleDescriptionLength, "the description has %d characters; at most %d", n, SkillDescriptionMax)
 		}
-	default:
-		if len(headingLine.FindAllString(in.Body, -1)) < 2 && len(numberedStep.FindAllString(in.Body, -1)) < 2 {
-			add(SkillRuleBodyShape, "the body needs two sections or two numbered steps")
+		if !useWhen.MatchString(in.Description) {
+			add(SkillRuleDescriptionTrigger, `the description names no trigger: say when to use the skill with "use when"`)
+		}
+		if HasDateOrTicket(in.Description) {
+			add(SkillRuleDescriptionIncident, "the description carries a date or a ticket number: a skill is a class, not one incident")
+		}
+		if strings.ContainsAny(in.Description, "<>") {
+			add(SkillRuleDescriptionAngle, "the description carries an angle bracket: write it as plain text, with no < or >")
+		}
+		if strings.HasPrefix(strings.TrimSpace(in.Description), "[TODO:") {
+			add(SkillRuleTodo, "the description is an unfinished TODO placeholder: write what the skill does, or drop the draft")
+		}
+		if len(in.Body) > SkillBodyMax {
+			add(SkillRuleBodySize, "the body is %d bytes; at most %d", len(in.Body), SkillBodyMax)
+		}
+		if genre := SkillGenreOrDefault(in.Genre); genre != enum.SkillGenreProcedure && genre != enum.SkillGenreManual {
+			add(SkillRuleGenre, "the genre is not procedure or manual")
+		}
+		switch SkillGenreOrDefault(in.Genre) {
+		case enum.SkillGenreManual:
+			if len(anyH2.FindAllString(in.Body, -1)) < 1 {
+				add(SkillRuleBodyShape, "the body needs at least one ## section")
+			}
+		default:
+			if len(headingLine.FindAllString(in.Body, -1)) < 2 && len(numberedStep.FindAllString(in.Body, -1)) < 2 {
+				add(SkillRuleBodyShape, "the body needs two sections or two numbered steps")
+			}
+		}
+		if line := skillTodoLine(in.Body); line != "" {
+			add(SkillRuleTodo, "the body leaves an unfinished placeholder %q: a procedure that ships a TODO teaches nothing", line)
+		}
+		if keys := bodyFrontmatterKeys(in.Body); len(keys) > 0 {
+			add(SkillRuleBodyFrontmatter, "the body opens its own frontmatter (%s): the writer renders the file's frontmatter from the name and description, so a body-level key is read by nobody", strings.Join(keys, ", "))
 		}
 	}
-	if line := skillTodoLine(in.Body); line != "" {
-		add(SkillRuleTodo, "the body leaves an unfinished placeholder %q: a procedure that ships a TODO teaches nothing", line)
-	}
-	if keys := bodyFrontmatterKeys(in.Body); len(keys) > 0 {
-		add(SkillRuleBodyFrontmatter, "the body opens its own frontmatter (%s): the writer renders the file's frontmatter from the name and description, so a body-level key is read by nobody", strings.Join(keys, ", "))
-	}
-	if op, ok := enum.ParseSkillProposalOp(string(in.Op)); ok {
+	if opParsed {
 		switch op {
 		case enum.SkillProposalCreate:
 			if in.TargetName != "" || in.TargetDigest != "" || in.TargetLevel != "" {
 				add(SkillRuleOpShape, "a create names no target")
+			}
+			if len(in.Sources) > 0 {
+				add(SkillRuleOpShape, "a create names no sources")
 			}
 		case enum.SkillProposalPatch:
 			switch {
@@ -262,11 +272,58 @@ func CheckSkillDraft(in SkillProposalInput) []SkillRuleViolation {
 			case in.TargetLevel != enum.SkillLevelAgent:
 				add(SkillRuleOpShape, "a patch may rewrite only an agent-level skill, and this target is not one")
 			}
+			if len(in.Sources) > 0 {
+				add(SkillRuleOpShape, "a patch names no sources")
+			}
+		case enum.SkillProposalMerge:
+			// The survivor is the target: the proposal's name, the skill the
+			// merged content overwrites, read against its manifest digest at
+			// agent level. Every other source is removed; at least one must
+			// be, or the merge is a patch.
+			switch {
+			case in.TargetName == "" || in.TargetDigest == "":
+				add(SkillRuleOpShape, "a merge names its survivor and that skill's digest")
+			case in.Name != in.TargetName:
+				add(SkillRuleOpShape, "a merge keeps the broadest source's name, and its name is not its survivor's")
+			case in.TargetLevel != enum.SkillLevelAgent:
+				add(SkillRuleOpShape, "a merge may rewrite only agent-level skills, and its survivor is not one")
+			case len(in.Sources) == 0:
+				add(SkillRuleOpShape, "a merge removes at least one other source; with none it is a patch")
+			}
+			seen := map[string]bool{}
+			for _, s := range in.Sources {
+				switch {
+				case s.Name == "" || s.Digest == "":
+					add(SkillRuleOpShape, "a merge source names the skill and the digest it was read at")
+				case s.Name == in.Name:
+					add(SkillRuleOpShape, "the merge's survivor is its target, never one of the sources it removes")
+				case seen[s.Name]:
+					add(SkillRuleOpShape, "a merge names source %q twice", s.Name)
+				}
+				seen[s.Name] = true
+			}
+		case enum.SkillProposalDelete:
+			// The target is the skill itself: same name, same digest, agent
+			// level, and exactly one source record carrying its pre-image.
+			switch {
+			case in.TargetName == "" || in.TargetDigest == "":
+				add(SkillRuleOpShape, "a delete names the skill it removes and that skill's digest")
+			case in.Name != in.TargetName:
+				add(SkillRuleOpShape, "a delete removes the skill it names, and its name is not its target's")
+			case in.TargetLevel != enum.SkillLevelAgent:
+				add(SkillRuleOpShape, "a delete may remove only an agent-level skill, and this target is not one")
+			case len(in.Sources) != 1 || in.Sources[0].Name != in.Name || in.Sources[0].Digest != in.TargetDigest:
+				add(SkillRuleOpShape, "a delete carries exactly one source record: the skill it removes, at the digest it was read")
+			}
 		}
 	}
 	kind, kindOK := enum.ParseSkillKind(string(in.Kind))
 	evidence, evidenceOK := enum.ParseSkillEvidenceKind(string(in.EvidenceKind))
-	if kindOK && evidenceOK {
+	// The kind/evidence pairing governs new skill content. A merge rewrites
+	// the survivor with content that passed it as a create or patch would;
+	// a delete writes none, and both rest on the pass's read citations —
+	// evidence kind "read" — instead of the owner's words or a call.
+	if kindOK && evidenceOK && op != enum.SkillProposalMerge && op != enum.SkillProposalDelete {
 		switch {
 		case kind == enum.SkillKindTool && evidence != enum.SkillEvidenceCall:
 			add(SkillRuleEvidenceKind, "a tool skill must rest on a call that worked, not on %s", evidence)

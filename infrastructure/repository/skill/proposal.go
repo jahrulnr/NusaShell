@@ -28,7 +28,7 @@ var _ drepo.SkillProposals = (*Proposals)(nil)
 const proposalCols = `id, op, kind, name, description, body, reason, evidence, evidence_kind, tool,
 	target_name, target_digest, target_level, status, accepted_path, accepted_level, dismiss_reason,
 	original_digest, current_file, current_digest, accepted_digest, created_at, decided_at, decided_open, evidence_at,
-	previous_file, reverted_at, files, previous_files`
+	previous_file, reverted_at, files, previous_files, sources`
 
 // skillFilesJSON encodes a manifest's supporting files for storage; an empty
 // manifest stores the column default, not an empty JSON document.
@@ -85,18 +85,44 @@ func parseSkillFilesMapJSON(raw string) (map[string]string, error) {
 	return out, nil
 }
 
+// skillSourcesJSON encodes a proposal's merge/delete source records; an
+// empty set stores the column default, not an empty JSON document.
+func skillSourcesJSON(sources []aggregate.SkillProposalSource) string {
+	if len(sources) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(sources)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// parseSkillSourcesJSON decodes a stored source record; "" and "[]" both
+// mean none.
+func parseSkillSourcesJSON(raw string) ([]aggregate.SkillProposalSource, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var sources []aggregate.SkillProposalSource
+	if err := json.Unmarshal([]byte(raw), &sources); err != nil {
+		return nil, err
+	}
+	return sources, nil
+}
+
 func (r *Proposals) Add(ctx context.Context, p *aggregate.SkillProposal) error {
 	if p.Status() != enum.SkillProposalPending {
 		return apperror.New(400, "only a pending proposal is added; a decided one is a commit", nil)
 	}
 	_, err := r.db.ExecContext(ctx, `INSERT INTO skill_proposals (`+proposalCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.ID(), string(p.Op()), string(p.Kind()), p.Name(), p.Description(), p.Body(), p.Reason(), p.Evidence(),
 		string(p.EvidenceKind()), p.Tool(), p.TargetName(), p.TargetDigest(), string(p.TargetLevel()),
 		string(p.Status()), p.AcceptedPath(), string(p.AcceptedLevel()), p.DismissReason(),
 		p.OriginalDigest(), p.CurrentFile(), p.CurrentDigest(), p.AcceptedDigest(), ms(p.CreatedAt()), ms(p.DecidedAt()),
 		boolInt(p.DecidedOpen()), ms(p.EvidenceAt()), p.PreviousFile(), ms(p.RevertedAt()),
-		skillFilesJSON(p.Files()), skillFilesMapJSON(p.PreviousFiles()))
+		skillFilesJSON(p.Files()), skillFilesMapJSON(p.PreviousFiles()), skillSourcesJSON(p.Sources()))
 	if err != nil && isUniqueViolation(err) {
 		// The one-pending index and the primary key both surface as unique
 		// violations; the column in the message says which one fired.
@@ -231,13 +257,13 @@ func scanProposal(s interface{ Scan(...any) error }) (*aggregate.SkillProposal, 
 	var id, op, kind, name, desc, body, reason, evidence, evidenceKind, tool string
 	var targetName, targetDigest, targetLevel, status, acceptedPath, acceptedLevel, dismissReason string
 	var originalDigest, currentFile, currentDigest, acceptedDigest string
-	var previousFile, filesJSON, previousFilesJSON string
+	var previousFile, filesJSON, previousFilesJSON, sourcesJSON string
 	var created, decided, evidenceAt, reverted int64
 	var decidedOpen int
 	if err := s.Scan(&id, &op, &kind, &name, &desc, &body, &reason, &evidence, &evidenceKind, &tool,
 		&targetName, &targetDigest, &targetLevel, &status, &acceptedPath, &acceptedLevel, &dismissReason,
 		&originalDigest, &currentFile, &currentDigest, &acceptedDigest, &created, &decided, &decidedOpen, &evidenceAt,
-		&previousFile, &reverted, &filesJSON, &previousFilesJSON); err != nil {
+		&previousFile, &reverted, &filesJSON, &previousFilesJSON, &sourcesJSON); err != nil {
 		return nil, err
 	}
 	p, err := aggregate.NewSkillProposal(id, aggregate.SkillProposalInput{
@@ -267,5 +293,10 @@ func scanProposal(s interface{ Scan(...any) error }) (*aggregate.SkillProposal, 
 	if err := p.SetStoredManifest(files, previousFiles); err != nil {
 		return nil, err
 	}
+	sources, err := parseSkillSourcesJSON(sourcesJSON)
+	if err != nil {
+		return nil, err
+	}
+	p.SetStoredSources(sources)
 	return p, nil
 }

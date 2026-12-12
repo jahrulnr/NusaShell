@@ -711,6 +711,39 @@ reverted; `change show` prints one with the file it wrote; `change revert`
 undoes it, and the optional reason is what the loop reads back. See
 [Skill improvement](skills.md).
 
+## Managing MCP servers: `nusashell mcp`
+
+MCP servers every agent session and the model runtime share, beside the
+built-in `conversation` and `browser` servers. `add` stores the definition
+without launching it — prove a stdio server with the `mcp-creator` skill's
+smoke client first. A running server picks changes up within half a
+minute, and `--env`/`--header` values stay in the secret store, never
+printed.
+
+```text
+nusashell mcp list [--json]
+nusashell mcp show <name|id> [--json]
+nusashell mcp add --name NAME [--transport stdio|http|sse] \
+    [--command CMD] [--arg ARG]... [--env KEY=VALUE]... \
+    [--url URL] [--header KEY=VALUE]... [--enabled=false]
+nusashell mcp set <name|id> [--name NAME] [--transport T] [--command CMD] \
+    [--arg ARG]... [--env KEY=VALUE]... [--env-rm KEY]... [--url URL] \
+    [--header KEY=VALUE]... [--header-rm KEY]... [--enabled=BOOL]
+nusashell mcp remove <name|id>
+nusashell mcp run <conversation|browser>   # started by NusaShell for its agents
+```
+
+Names are 1–32 lowercase letters, digits, `-`/`_`, and may not take a
+reserved built-in name (`conversation`, `browser`, `memory`, `chat`,
+`board`, `skill`, `fusion`). A provider room reaches a server's tools
+through the harness's `mcp_search` and `mcp_call` tools — discovery by
+keyword or `select:<ref>`, execution by ref — never by the tool's own
+name; agent sessions get the server's tools directly over ACP. Building a
+server from scratch — runtime
+probe, language choice, consent before installs, handshake proof — is the
+builtin `mcp-creator` skill's job; see
+[Extending NusaShell](extending.md#building-an-mcp-server).
+
 ## Managing plugins: `nusashell plugin`
 
 NusaShell installs plugin packages written for Claude Code, Codex, Cursor,
@@ -900,7 +933,9 @@ Scheduled and webhook prompts: `list`, `get <id>`, `add`, `set <id>`,
 `webhook <id>`.
 
 `add` requires `--name`, `--prompt`, exactly one of `--cron`/`--at`/`--webhook`,
-and a runtime (`--agent A`, or `--provider P --model M`). Optional flags:
+and a runtime (`--agent A`, `--provider P --model M`, or `--fusion F` — the
+fusion's lead runs each turn, and the three forms exclude each other).
+Optional flags:
 `--events LIST` (webhook-only, comma-separated `event` or `event.action`
 entries; empty takes every event), `--tz ZONE` (IANA zone; default the
 server's), `--thread new|same`, `--project P`, `--expires TIME`,

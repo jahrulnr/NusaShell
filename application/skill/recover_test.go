@@ -254,12 +254,22 @@ func applyingChange(t *testing.T, w *decideWorld, id string, in aggregate.SkillP
 	if err != nil {
 		t.Fatalf("proposal %s: %v", id, err)
 	}
-	if in.Op == enum.SkillProposalPatch {
+	if in.Op == enum.SkillProposalPatch || in.Op == enum.SkillProposalMerge {
 		if err := p.SetPreviousFile(previousFile); err != nil {
 			t.Fatalf("preimage of %s: %v", id, err)
 		}
 		if err := p.SetPreviousFiles(previousFiles); err != nil {
 			t.Fatalf("preimage files of %s: %v", id, err)
+		}
+	}
+	// A merge or delete's write-ahead record carries each source's pre-image
+	// the way apply's RecordSourcePreimage left it.
+	for _, s := range in.Sources {
+		if s.File == "" {
+			continue
+		}
+		if err := p.RecordSourcePreimage(s.Name, s.File, s.Files); err != nil {
+			t.Fatalf("source preimage of %s: %v", id, err)
 		}
 	}
 	if err := p.BeginApply(); err != nil {
@@ -560,5 +570,183 @@ func TestRecoverManifestsReportsAnApplyingRowItCannotSettle(t *testing.T) {
 	}
 	if stored.Status() != enum.SkillProposalApplying {
 		t.Fatalf("row status = %s, want applying left in place", stored.Status())
+	}
+}
+
+// An interrupted merge whose survivor's write landed but whose sources were
+// never archived: SKILL.md holds the committed bytes, the sources are still
+// live, and the rows still describe them. The pass archives each source at
+// its admitted digest, finishes the survivor's sweep, and commits the
+// decision — the merge ends exactly as if the apply had completed.
+func TestRecoverManifestsFinishesAnApplyingMerge(t *testing.T) {
+	w, _ := decideSetup()
+	ctx := context.Background()
+	survivorDigest := decideLearnedSkill(w, "release-notes", "Use when writing release notes",
+		"## Steps\n1. read the log\n2. group by area", map[string]string{"references/old.md": "survivor notes"})
+	sourceDigest := decideLearnedSkill(w, "release-digest", "Use when writing the weekly release digest",
+		"## Coverage\nDigests cover merged changes.\n\n## Layout\nOne line per change.\n\n## Verify\nEvery change listed once.\n\n## Verified\n- the owner approved the layout.",
+		map[string]string{"references/digest.md": "digest notes"})
+	survPreimage := w.files["nusashell/release-notes"]
+	survSupport := map[string]string{}
+	for k, v := range w.support["nusashell/release-notes"] {
+		survSupport[k] = v
+	}
+	srcPreimage := w.files["nusashell/release-digest"]
+	srcSupport := map[string]string{}
+	for k, v := range w.support["nusashell/release-digest"] {
+		srcSupport[k] = v
+	}
+
+	merge := applyingChange(t, w, "sprop_merge", aggregate.SkillProposalInput{
+		Op: enum.SkillProposalMerge, Kind: enum.SkillKindMethod,
+		Name: "release-notes", Description: "Use when writing release notes and the weekly digest",
+		Body:         "## Steps\n1. read the log\n2. group by area and week",
+		Evidence:     "release-notes",
+		EvidenceKind: enum.SkillEvidenceRead,
+		Reason:       "the sources are the same class as a live skill",
+		TargetName:   "release-notes", TargetDigest: survivorDigest, TargetLevel: enum.SkillLevelAgent,
+		Sources: []aggregate.SkillProposalSource{
+			{Name: "release-digest", Digest: sourceDigest, Path: "nusashell/release-digest/SKILL.md", File: srcPreimage, Files: srcSupport},
+		},
+	}, survPreimage, survSupport)
+
+	// The survivor's write landed; the source archive never ran.
+	w.files["nusashell/release-notes"] = committedFileOf(t, w, merge)
+
+	diagnostics, err := RecoverManifests(ctx, recoverDeps(w))
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if len(diagnostics) != 0 {
+		t.Fatalf("diagnostics = %v, want none", diagnostics)
+	}
+	if _, ok := w.files["nusashell/release-digest"]; ok {
+		t.Error("the merge's source survived the finish heal")
+	}
+	if w.rows["nusashell/release-digest"] != nil {
+		t.Error("the merge's source row survived the finish heal")
+	}
+	stored, err := decideProposals{w}.Get(ctx, "sprop_merge")
+	if err != nil {
+		t.Fatalf("stored row: %v", err)
+	}
+	if stored.Status() != enum.SkillProposalAccepted {
+		t.Fatalf("row status = %s, want accepted after the finish heal", stored.Status())
+	}
+	if w.rows["nusashell/release-notes"] == nil || w.rows["nusashell/release-notes"].Digest() != stored.AcceptedDigest() {
+		t.Errorf("the survivor's row does not carry the written digest: %+v", w.rows["nusashell/release-notes"])
+	}
+}
+
+// The same crash before the survivor's write committed: SKILL.md still holds
+// the recorded pre-image, so the pass rolls back — the sources were never
+// touched — and the row returns to pending with its pre-images cleared.
+func TestRecoverManifestsRollsBackAnApplyingMerge(t *testing.T) {
+	w, _ := decideSetup()
+	ctx := context.Background()
+	survivorDigest := decideLearnedSkill(w, "release-notes", "Use when writing release notes",
+		"## Steps\n1. read the log\n2. group by area", map[string]string{"references/old.md": "survivor notes"})
+	sourceDigest := decideLearnedSkill(w, "release-digest", "Use when writing the weekly release digest",
+		"## Coverage\nDigests cover merged changes.\n\n## Layout\nOne line per change.\n\n## Verify\nEvery change listed once.\n\n## Verified\n- the owner approved the layout.",
+		map[string]string{"references/digest.md": "digest notes"})
+	survPreimage := w.files["nusashell/release-notes"]
+	survSupport := map[string]string{}
+	for k, v := range w.support["nusashell/release-notes"] {
+		survSupport[k] = v
+	}
+	srcPreimage := w.files["nusashell/release-digest"]
+	srcSupport := map[string]string{}
+	for k, v := range w.support["nusashell/release-digest"] {
+		srcSupport[k] = v
+	}
+
+	applyingChange(t, w, "sprop_merge", aggregate.SkillProposalInput{
+		Op: enum.SkillProposalMerge, Kind: enum.SkillKindMethod,
+		Name: "release-notes", Description: "Use when writing release notes and the weekly digest",
+		Body:         "## Steps\n1. read the log\n2. group by area and week",
+		Evidence:     "release-notes",
+		EvidenceKind: enum.SkillEvidenceRead,
+		Reason:       "the sources are the same class as a live skill",
+		TargetName:   "release-notes", TargetDigest: survivorDigest, TargetLevel: enum.SkillLevelAgent,
+		Sources: []aggregate.SkillProposalSource{
+			{Name: "release-digest", Digest: sourceDigest, Path: "nusashell/release-digest/SKILL.md", File: srcPreimage, Files: srcSupport},
+		},
+	}, survPreimage, survSupport)
+
+	// The write never landed: SKILL.md still holds the pre-image.
+	diagnostics, err := RecoverManifests(ctx, recoverDeps(w))
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if len(diagnostics) != 0 {
+		t.Fatalf("diagnostics = %v, want none", diagnostics)
+	}
+	if w.files["nusashell/release-digest"] != srcPreimage {
+		t.Error("the rollback touched a merge source that was never written")
+	}
+	if w.rows["nusashell/release-digest"] == nil {
+		t.Error("the rollback dropped a merge source's ownership row")
+	}
+	stored, err := decideProposals{w}.Get(ctx, "sprop_merge")
+	if err != nil {
+		t.Fatalf("stored row: %v", err)
+	}
+	if stored.Status() != enum.SkillProposalPending {
+		t.Fatalf("row status = %s, want pending after the rollback", stored.Status())
+	}
+	if stored.PreviousFile() != "" {
+		t.Error("the released row kept its survivor pre-image")
+	}
+	if len(stored.Sources()) != 1 || stored.Sources()[0].File != "" {
+		t.Errorf("the released row kept a source pre-image: %+v", stored.Sources())
+	}
+}
+
+// An interrupted delete whose quarantine never ran — the skill still reads
+// exactly as the delete found it — returns to pending with nothing else
+// owed; the next apply can run again.
+func TestRecoverManifestsRollsBackAnApplyingDelete(t *testing.T) {
+	w, _ := decideSetup()
+	ctx := context.Background()
+	staleDigest := decideLearnedSkill(w, "stale-log", "Use when keeping a running release log",
+		"## Steps\n1. append a line.\n2. never verify it.\n\n## Verify\ntrust it.\n\n## Verified\n- written once.",
+		map[string]string{"references/old.md": "stale notes"})
+	preimage := w.files["nusashell/stale-log"]
+	preimageFiles := map[string]string{}
+	for k, v := range w.support["nusashell/stale-log"] {
+		preimageFiles[k] = v
+	}
+
+	applyingChange(t, w, "sprop_delete", aggregate.SkillProposalInput{
+		Op: enum.SkillProposalDelete, Kind: enum.SkillKindMethod,
+		Name: "stale-log", Description: "Use when keeping a running release log",
+		Evidence:     "stale-log",
+		EvidenceKind: enum.SkillEvidenceRead,
+		Reason:       "stale procedure — the steps were falsified",
+		TargetName:   "stale-log", TargetDigest: staleDigest, TargetLevel: enum.SkillLevelAgent,
+		Sources: []aggregate.SkillProposalSource{
+			{Name: "stale-log", Digest: staleDigest, Path: "nusashell/stale-log/SKILL.md", File: preimage, Files: preimageFiles},
+		},
+	}, "", nil)
+
+	diagnostics, err := RecoverManifests(ctx, recoverDeps(w))
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if len(diagnostics) != 0 {
+		t.Fatalf("diagnostics = %v, want none", diagnostics)
+	}
+	if w.files["nusashell/stale-log"] != preimage {
+		t.Error("the rollback moved the delete's target")
+	}
+	stored, err := decideProposals{w}.Get(ctx, "sprop_delete")
+	if err != nil {
+		t.Fatalf("stored row: %v", err)
+	}
+	if stored.Status() != enum.SkillProposalPending {
+		t.Fatalf("row status = %s, want pending after the rollback", stored.Status())
+	}
+	if len(stored.Sources()) != 1 || stored.Sources()[0].File != "" {
+		t.Errorf("the released row kept the delete's pre-image: %+v", stored.Sources())
 	}
 }

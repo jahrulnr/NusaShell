@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appskill "github.com/jahrulnr/nusashell/application/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -70,12 +71,12 @@ func TestSkillImprovementGenerateCannotReachTheRoomModel(t *testing.T) {
 	// The closure serve.go installs reads live config on every use and
 	// answers empty while models.utility is unassigned — the shape under
 	// test, over this engine's own config defaults.
-	eng.conversations.UseUtility(func() (string, string) {
+	eng.conversations.UseUtility(func() appconversation.UtilityRole {
 		c := config.NewConfig()
 		if !c.Models.Utility.Assigned() {
-			return "", ""
+			return appconversation.UtilityRole{}
 		}
-		return c.Models.Utility.Provider, c.Models.Utility.Model
+		return appconversation.UtilityRole{Provider: c.Models.Utility.Provider, Model: c.Models.Utility.Model}
 	})
 	deps := appskill.CandidateDeps{Generate: eng.conversations.Utility}
 	if deps.Generate == nil {
@@ -93,7 +94,7 @@ func TestSkillImprovementGenerateCannotReachTheRoomModel(t *testing.T) {
 
 	// Control: the same seam does reach its provider once assigned, so the
 	// zero above is the refusal, not a dead wire.
-	eng.conversations.UseUtility(func() (string, string) { return "gw1", "m1" })
+	eng.conversations.UseUtility(func() appconversation.UtilityRole { return appconversation.UtilityRole{Provider: "gw1", Model: "m1"} })
 	got, err := deps.Generate(t.Context(), "room", "system", "user")
 	if err != nil {
 		t.Fatal(err)

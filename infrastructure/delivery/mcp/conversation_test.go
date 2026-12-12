@@ -78,6 +78,51 @@ func TestCreateProjectToolSchema(t *testing.T) {
 	t.Fatal("no create_project tool")
 }
 
+// The spawn tool is where a caller learns the worker rule: its description
+// must state that a worker runs on a provider runtime only, that an
+// agent-resolved runtime is refused however it was inherited, and that
+// provider+model is the way out of an agent-bound room; the envelope field
+// repeats the same reason at the boundary it names.
+func TestSpawnToolDisclosesWorkerRuntimeRule(t *testing.T) {
+	cat := Conversation(nil)
+	for _, tool := range cat.Tools {
+		if tool.Name != "spawn" {
+			continue
+		}
+		for _, want := range []string{"provider runtime", "read envelope"} {
+			if !strings.Contains(tool.Description, want) {
+				t.Fatalf("spawn description misses %q: %q", want, tool.Description)
+			}
+		}
+		for _, want := range []string{"resolves to an agent", "named explicitly", "set by its persona", "inherited from the caller", "Pass provider and model"} {
+			if !strings.Contains(tool.Description, want) {
+				t.Fatalf("spawn description misses the resolved-runtime guidance %q: %q", want, tool.Description)
+			}
+		}
+		var s struct {
+			Properties map[string]struct {
+				Type        string   `json:"type"`
+				Enum        []string `json:"enum"`
+				Description string   `json:"description"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(tool.InputSchema, &s); err != nil {
+			t.Fatal(err)
+		}
+		env := s.Properties["envelope"]
+		if env.Type != "string" || len(env.Enum) != 1 || env.Enum[0] != "read" {
+			t.Fatalf("envelope schema = %+v", env)
+		}
+		for _, want := range []string{"provider runtime", "read envelope"} {
+			if !strings.Contains(env.Description, want) {
+				t.Fatalf("envelope description misses %q: %q", want, env.Description)
+			}
+		}
+		return
+	}
+	t.Fatal("no spawn tool")
+}
+
 // The catalog boundary only decodes and renders: the same values reach the
 // application, and the created project id comes back as JSON for spawn.
 func TestCreateProjectCallDelegatesAndAnswersTheProject(t *testing.T) {

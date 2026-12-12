@@ -122,7 +122,7 @@ nusashell automation run <id>
 nusashell automation history <id>
 ```
 
-Exactly one of `--cron` (five-field) or `--at` (RFC 3339 or `YYYY-MM-DDTHH:MM` in `--tz`) is required, plus a runtime (`--agent`, or `--provider` and `--model`). `--thread new` opens a fresh thread per run; `same` reuses one. The server must be running when a schedule is due; an overdue run fires once after startup. Automation turns have no person present: do not ask questions in them; decide, state assumptions, and finish or report the blocker.
+Exactly one of `--cron` (five-field) or `--at` (RFC 3339 or `YYYY-MM-DDTHH:MM` in `--tz`) is required, plus a runtime (`--agent`, `--provider` and `--model`, or `--fusion` — exclusive forms; a fusion's lead runs each turn and a deleted fusion fails the run naming it). `--thread new` opens a fresh thread per run; `same` reuses one. The server must be running when a schedule is due; an overdue run fires once after startup. Automation turns have no person present: do not ask questions in them; decide, state assumptions, and finish or report the blocker.
 
 ## NusaBoss watchers
 

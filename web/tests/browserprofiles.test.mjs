@@ -1,8 +1,14 @@
 // The browser-profile form: what the settings page saves and reads back.
-import './env.mjs';
+import { mockApi } from './env.mjs';
+import { doc, installDOM } from './dom.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { UA_PRESETS, settingsToForm, formToSettings, slugProfileName, validProfileName, sourceLine, bytesText, emptyHeader } from '../lib/browserprofiles.js';
+
+installDOM();
+const { html, render } = await import('/vendor/preact/htm-preact.mjs');
+const { BrowserProfiles } = await import('../components/browserprofiles.js');
+const { BROWSER_IDENTITY } = await import('../lib/disclosures.js');
 
 test('a stored profile reads back into the form and saves unchanged', () => {
   const stored = {
@@ -99,4 +105,15 @@ test('bytesText reads a copied size in words', () => {
   assert.equal(bytesText(3.2 * 1024 ** 3), '3.2 GB');
   assert.equal(bytesText(900), '1 KB');
   assert.equal(bytesText(0), '0 KB');
+});
+
+test('the profiles page subtitle carries the shared identity sentence', () => {
+  mockApi({ 'GET /api/browser/profiles': { data: [] } });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BrowserProfiles} />`, host);
+  try {
+    assert.ok(host.textContent.includes('Each profile keeps its own logins, cookies, and identity.'));
+    assert.ok(host.textContent.includes(BROWSER_IDENTITY));
+  } finally { render(null, host); host.remove(); }
 });

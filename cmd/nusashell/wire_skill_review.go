@@ -96,6 +96,9 @@ func (e *engine) resolveReviewModel(ctx context.Context) (string, string, error)
 		return r.Provider, r.Model, nil
 	}
 	u := c.Models.Utility
+	if u.Agent != "" {
+		return "", "", fmt.Errorf("models.utility names agent %q, which cannot serve the review pass (it needs the harness tool surface) — set skills.review.model", u.Agent)
+	}
 	return u.Provider, u.Model, nil
 }
 

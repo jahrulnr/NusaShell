@@ -62,6 +62,8 @@ Omitted fields stay unchanged. An empty value is refused with `400` — it does 
 
 If a call fails validation, read the error against the payload you sent. If it rejects `"kind": ""` and you didn't mean to change the kind, remove `kind` before retrying. Fix a value only if you meant to change that field. A rejected value does not make the other optional fields required.
 
+`blockedBy` is the one field that replaces a set rather than merging into it: pass the whole list of ticket refs (`#12`, `12`, or an id) this ticket waits on, and each added or removed link gets its own activity line. `blockedBy: []` lifts every link; omitting the field leaves links alone. A link to yourself, a ticket in another project, a ticket already `done` or `canceled`, or one that would close a cycle is refused with the chain named. On a read, `blocked` is the effective state: the manual flag or any unfinished blocker. The manual flag alone is `blockedManual`, and a `blocked` value in a patch sets only that flag. Finishing the last unfinished blocker lifts the wait automatically; reopening it blocks again.
+
 ## Hand a ticket to a new agent
 
 Pass `assignee: "new"` on create or update to open a fresh project room for the ticket: it inherits your runtime, gets a first turn pointing at the ticket, and the ticket's assignee becomes the room's label once admitted. The response's `assignee` is that room's final label — never the sentinel `"new"` itself. When `newAgentError` comes back, the ticket changed but no room took the assignment; say so rather than retry blindly. `list` filters never accept `new` — it names no existing actor.

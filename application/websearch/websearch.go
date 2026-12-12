@@ -11,12 +11,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	appagent "github.com/jahrulnr/nusashell/application/agent"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -134,26 +134,12 @@ func (a *App) AgentWebSearch(ctx context.Context, query string, limit int) (dser
 	}
 	limit = min(limit, config.WebSearchLimitMax)
 
-	conv, err := aggregate.NewConversation("")
-	if err != nil {
-		return dservice.WebAgentAnswer{}, err
-	}
-	defer func() {
-		if conv.AgentSession() != "" {
-			a.agentRuntime.Discard(context.WithoutCancel(ctx), agent, conv.ID(), conv.AgentSession())
-		}
-		// The runtime keeps each session's slash-command report on disk,
-		// keyed by conversation; a search's report would outlive it.
-		a.agentRuntime.DeleteCommands(context.WithoutCancel(ctx), conv.ID())
-	}()
-
-	picks := make(valueobject.ConfigSelections, 0, len(c.AgentOptions))
+	picks := make(valueobject.ConfigSelections, 0, len(c.AgentOptions)+1)
 	for _, opt := range c.AgentOptions {
 		picks = append(picks, valueobject.ConfigSelection{ID: opt.ID, Value: opt.Value})
 	}
-	options := agent.SessionOptions(picks)
 	if _, picked := picks.Value("mode"); !picked {
-		offered, _, _, err := a.agentRuntime.Options(ctx, agent, conv.ID())
+		offered, _, _, err := a.agentRuntime.Options(ctx, agent, "")
 		if err != nil {
 			a.d.Log.Debug("websearch: the agent's session options could not be read; using its configured mode", "agent", agent.ID(), "err", err)
 		} else {
@@ -172,11 +158,7 @@ func (a *App) AgentWebSearch(ctx context.Context, query string, limit int) (dser
 					if matched == "" {
 						continue
 					}
-					if i := slices.IndexFunc(options, func(pick valueobject.ConfigSelection) bool { return pick.ID == "mode" }); i >= 0 {
-						options[i].Value = matched
-					} else {
-						options = append(options, valueobject.ConfigSelection{ID: "mode", Value: matched})
-					}
+					picks = append(picks, valueobject.ConfigSelection{ID: "mode", Value: matched})
 					break
 				}
 				break
@@ -185,42 +167,14 @@ func (a *App) AgentWebSearch(ctx context.Context, query string, limit int) (dser
 	}
 
 	text := strings.NewReplacer("{{query}}", query, "{{limit}}", strconv.Itoa(limit)).Replace(prompt.UserPrompt("websearch-agent"))
-	input, err := entity.NewMessage(enum.RoleUser, text)
+	res, err := appagent.OneShot(ctx, a.agents, a.agentRuntime, appagent.OneShotRequest{
+		AgentID: agent.ID(), Options: picks, Workspace: a.agentWorkspace,
+		Instructions: prompt.SystemPrompt("websearch-agent"), User: text,
+	})
 	if err != nil {
 		return dservice.WebAgentAnswer{}, err
 	}
-	conv.Append(input)
-	approve := func(_ context.Context, req valueobject.ApprovalRequest) (string, error) {
-		var (
-			answer valueobject.ApprovalOption
-			ok     bool
-		)
-		switch req.Action() {
-		case enum.ToolActionRead, enum.ToolActionSearch, enum.ToolActionFetch, enum.ToolActionThink:
-			answer, ok = req.AllowAnswer()
-			if !ok {
-				return "", fmt.Errorf("the agent offered no allowing answer")
-			}
-		default:
-			answer, ok = req.RejectAnswer()
-			if !ok {
-				return "", fmt.Errorf("the agent offered no rejecting answer")
-			}
-		}
-		return answer.ID, nil
-	}
-	err = a.agentRuntime.Prompt(ctx, dservice.AgentPrompt{
-		Agent: agent, Conversation: conv, Workspace: a.agentWorkspace, Input: input,
-		Options: options, Instructions: prompt.SystemPrompt("websearch-agent"),
-	}, nil, approve)
-	if err != nil {
-		return dservice.WebAgentAnswer{}, err
-	}
-	last := conv.Last()
-	if last == nil || last.Role() != enum.RoleAssistant || strings.TrimSpace(last.Content()) == "" {
-		return dservice.WebAgentAnswer{}, apperror.New(502, "the agent gave no answer", nil)
-	}
-	return dservice.WebAgentAnswer{AgentID: agent.ID(), Model: last.Author().ModelID, Text: strings.TrimSpace(last.Content())}, nil
+	return dservice.WebAgentAnswer{AgentID: res.AgentID, Model: res.Model, Text: res.Text}, nil
 }
 
 // source is one keyed search source as the config and the vault know it.

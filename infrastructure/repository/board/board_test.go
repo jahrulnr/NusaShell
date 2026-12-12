@@ -40,7 +40,7 @@ func ticket(t *testing.T, projectID, title, body string, reporter valueobject.Bo
 
 func create(t *testing.T, r *Repository, tk *aggregate.Ticket) {
 	t.Helper()
-	if err := r.CreateTicket(context.Background(), tk, []entity.TicketActivity{tk.NoteCreated()}); err != nil {
+	if err := r.CreateTicket(context.Background(), tk, []entity.TicketActivity{tk.NoteCreated()}, nil, valueobject.BoardActor{}, repoNow); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -233,11 +233,11 @@ func TestCommentsActivityAndDeleteTicket(t *testing.T) {
 	if err := r.AddComment(ctx, tk, second, act); err != nil {
 		t.Fatal(err)
 	}
-	comments, err := r.Comments(ctx, tk.ID())
+	comments, _, err := r.Comments(ctx, tk.ID(), 0, 0)
 	if err != nil || len(comments) != 2 || comments[0].ID() != first.ID() || comments[1].ID() != second.ID() || comments[0].Files()[0].ID != "u_1" {
 		t.Fatalf("comments = %+v err=%v", comments, err)
 	}
-	acts, err := r.Activity(ctx, tk.ID(), 10)
+	acts, _, err := r.Activity(ctx, tk.ID(), 0, 10)
 	if err != nil || len(acts) != 3 || acts[0].Kind != enum.TicketActivityCommented || acts[2].Kind != enum.TicketActivityCreated {
 		t.Fatalf("activity newest first = %+v err=%v", acts, err)
 	}
@@ -262,7 +262,7 @@ func TestCommentsActivityAndDeleteTicket(t *testing.T) {
 	if watchers, _ := r.Watchers(ctx, tk.ID()); len(watchers) != 0 {
 		t.Fatalf("watch rows survived delete: %v", watchers)
 	}
-	if comments, _ := r.Comments(ctx, tk.ID()); len(comments) != 0 {
+	if comments, _, _ := r.Comments(ctx, tk.ID(), 0, 0); len(comments) != 0 {
 		t.Fatalf("comment rows survived delete: %v", comments)
 	}
 	if _, err := r.GetTicket(ctx, tk.ID()); !errors.Is(err, aggregate.ErrTicketNotFound) {
@@ -427,5 +427,182 @@ func TestForgetConversationClearsNonDoneAssignments(t *testing.T) {
 	}
 	if watchers, _ := r.Watchers(ctx, other.ID()); len(watchers) != 0 {
 		t.Fatalf("watch rows survived forget: %v", watchers)
+	}
+}
+
+// Comments and activity page by seq cursor with the list's total and the
+// rows remaining beyond the page.
+func TestCommentsAndActivityPageBySeqCursor(t *testing.T) {
+	r, ctx := open(t), context.Background()
+	owner := valueobject.OwnerActor()
+	tk := ticket(t, "p_1", "paged", "", owner)
+	create(t, r, tk)
+	for i := 0; i < 5; i++ {
+		c, err := entity.NewTicketComment("", tk.ID(), owner, "c"+string(rune('a'+i)), nil, repoNow.Add(time.Duration(i+1)*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.AddComment(ctx, tk, c, tk.NoteComment(owner, repoNow.Add(time.Duration(i+1)*time.Second))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	comments, page, err := r.Comments(ctx, tk.ID(), 0, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(comments) != 2 || comments[0].Body() != "ca" || comments[1].Body() != "cb" {
+		t.Fatalf("page1 comments = %+v", comments)
+	}
+	if page.Total != 5 || page.Remaining != 3 {
+		t.Fatalf("page1 = %+v", page)
+	}
+	cursor := comments[1].Seq()
+	comments, page, err = r.Comments(ctx, tk.ID(), cursor, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(comments) != 2 || comments[0].Body() != "cc" || comments[1].Body() != "cd" || page.Remaining != 1 {
+		t.Fatalf("page2 = %+v page=%+v", comments, page)
+	}
+	comments, page, err = r.Comments(ctx, tk.ID(), comments[1].Seq(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(comments) != 1 || comments[0].Body() != "ce" || page.Remaining != 0 {
+		t.Fatalf("page3 = %+v page=%+v", comments, page)
+	}
+	if comments, page, err = r.Comments(ctx, tk.ID(), comments[0].Seq(), 2); err != nil || len(comments) != 0 || page.Remaining != 0 {
+		t.Fatalf("past-end page = %+v page=%+v err=%v", comments, page, err)
+	}
+
+	// 1 created + 5 commented = 6 activity rows, newest first.
+	acts, page, err := r.Activity(ctx, tk.ID(), 0, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acts) != 4 || page.Total != 6 || page.Remaining != 2 {
+		t.Fatalf("activity page1 = %d rows page=%+v", len(acts), page)
+	}
+	cursor = acts[3].Seq
+	acts, page, err = r.Activity(ctx, tk.ID(), cursor, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acts) != 2 || page.Remaining != 0 || acts[1].Kind != enum.TicketActivityCreated {
+		t.Fatalf("activity page2 = %+v page=%+v", acts, page)
+	}
+}
+
+func TestTicketBlockersRoundTrip(t *testing.T) {
+	r, ctx := open(t), context.Background()
+	owner := valueobject.OwnerActor()
+	by := valueobject.ThreadActor("c_1", "fox", "Fox")
+
+	a := ticket(t, "p_1", "A", "", owner)
+	create(t, r, a)
+	c := ticket(t, "p_1", "C", "", owner)
+	create(t, r, c)
+	// b waits on a and c, written atomically with its creation.
+	b := ticket(t, "p_1", "B", "", owner)
+	if err := r.CreateTicket(ctx, b, []entity.TicketActivity{b.NoteCreated()}, []string{a.ID(), c.ID()}, by, repoNow); err != nil {
+		t.Fatal(err)
+	}
+
+	blockers, err := r.Blockers(ctx, b.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blockers) != 2 || blockers[0].Ref() != "#1" || blockers[1].Ref() != "#2" {
+		t.Fatalf("blockers = %+v", blockers)
+	}
+	if blockers[0].Title != "A" || blockers[0].Status != enum.TicketStatusBacklog {
+		t.Fatalf("resolved blocker = %+v", blockers[0])
+	}
+	blocking, err := r.Blocking(ctx, a.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocking) != 1 || blocking[0].ID != b.ID() || blocking[0].Number != b.Number() {
+		t.Fatalf("blocking = %+v", blocking)
+	}
+
+	// Replacement keeps surviving rows and drops the rest.
+	if err := r.SaveTicketBlockers(ctx, b, nil, []string{c.ID()}, by, repoNow.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	blockers, err = r.Blockers(ctx, b.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blockers) != 1 || blockers[0].ID != c.ID() {
+		t.Fatalf("after replace blockers = %+v", blockers)
+	}
+	blocking, err = r.Blocking(ctx, a.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocking) != 0 {
+		t.Fatalf("a still blocks %d tickets", len(blocking))
+	}
+
+	// TicketLinks batch read groups both directions for the list.
+	waiting, blockingMap, err := r.TicketLinks(ctx, "p_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(waiting[b.ID()]) != 1 || waiting[b.ID()][0].ID != c.ID() {
+		t.Fatalf("waiting[%s] = %+v", b.ID(), waiting[b.ID()])
+	}
+	if len(blockingMap[c.ID()]) != 1 || blockingMap[c.ID()][0].ID != b.ID() {
+		t.Fatalf("blocking[%s] = %+v", c.ID(), blockingMap[c.ID()])
+	}
+
+	// The blocked list filter follows the effective rule: done blockers stop matching.
+	filter := drepo.TicketFilter{ProjectID: "p_1", Blocked: true}
+	found, _, err := r.ListTickets(ctx, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || found[0].ID() != b.ID() {
+		t.Fatalf("blocked filter = %v", ids(found))
+	}
+	cagg, err := r.GetTicket(ctx, c.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusDone := enum.TicketStatusDone
+	if _, err := cagg.Apply(aggregate.TicketPatch{Status: &statusDone}, owner, repoNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveTicket(ctx, cagg, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The link row stays; only its effect ends.
+	blockers, err = r.Blockers(ctx, b.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blockers) != 1 || blockers[0].Status != enum.TicketStatusDone {
+		t.Fatalf("kept link = %+v", blockers)
+	}
+	found, _, err = r.ListTickets(ctx, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 0 {
+		t.Fatalf("done blocker still filters blocked: %v", ids(found))
+	}
+
+	// Deleting either endpoint removes the link rows (FK safety).
+	if _, err := r.DeleteTicket(ctx, b.ID()); err != nil {
+		t.Fatal(err)
+	}
+	blocking, err = r.Blocking(ctx, c.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocking) != 0 {
+		t.Fatalf("links survived ticket delete: %+v", blocking)
 	}
 }

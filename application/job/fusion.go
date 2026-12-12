@@ -37,14 +37,16 @@ func ResetSidekickForFusionChange(ctx context.Context, d Deps, convID, before, a
 	return d.Sidekicks.ResetSidekick(ctx, convID)
 }
 
-// RoomTools is the call surface a harness room is offered: the driver's
-// tools, without the fusion tools unless the room leads a fusion, plus the
-// harness-owned ask_owner schema — which replaces any same-name external
-// schema because the turn intercepts the call before an executor could
-// run. A turn and the context meter read it here, so they agree on what
-// the model sees.
+// RoomTools is the call surface a harness room is offered on the wire:
+// the driver's fixed tools, without the fusion tools unless the room
+// leads a fusion, plus the harness-owned schemas — ask_owner, and the
+// deferred-catalog pair mcp_search/mcp_call that stand in for the
+// driver's reloadable Extra tools, which never ride tools[]. A same-name
+// harness schema replaces any same-name driver schema because the turn
+// intercepts the call before an executor could run. A turn and the
+// context meter read it here, so they agree on what the model sees.
 func RoomTools(conv *aggregate.Conversation, driver EnvironmentDriver) []valueobject.ToolSchema {
-	all := driver.ToolSchemas()
+	all := driver.CoreToolSchemas()
 	if conv.FusionID() == "" {
 		all = slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool { return slices.Contains(FusionTools, s.Name()) })
 	}
@@ -55,7 +57,17 @@ func RoomTools(conv *aggregate.Conversation, driver EnvironmentDriver) []valueob
 				s.Name() == conversationDeleteProjectTool
 		})
 	}
-	return append(all, askOwnerSchema)
+	return append(all, askOwnerSchema, mcpSearchSchema, mcpCallSchema)
+}
+
+// roomToolSet is a room's call surface split by source: wire is the
+// exact tools[] the provider request carries — the fixed catalog plus
+// the harness-owned schemas, summary last — while deferred is the
+// policy-filtered external MCP catalog the room reaches through
+// mcp_search/mcp_call instead of declarations.
+type roomToolSet struct {
+	wire     []valueobject.ToolSchema
+	deferred []valueobject.ToolSchema
 }
 
 // roomToolSchemas is the exact call surface a room's request carries: the
@@ -66,15 +78,24 @@ func RoomTools(conv *aggregate.Conversation, driver EnvironmentDriver) []valueob
 // instead of paying it cold. The summary schema replaces any same-name
 // external one for the same reason ask_owner does — execution is
 // intercepted: only the fold runs it, and a turn's call is refused in
-// dispatch.
-func roomToolSchemas(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver, summary dservice.Tool) []valueobject.ToolSchema {
+// dispatch. The deferred catalog gets the same restrictedToolAllowed
+// filter as the wire list, so a name a room may not call is never
+// advertised to it.
+func roomToolSchemas(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver, summary dservice.Tool) roomToolSet {
 	all := RoomTools(conv, driver)
+	reserved := map[string]bool{
+		dservice.ToolAskOwner:  true,
+		dservice.ToolMCPSearch: true,
+		dservice.ToolMCPCall:   true,
+	}
 	if summary != nil {
 		name := summary.Schema().Name()
+		reserved[name] = true
 		all = slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool { return s.Name() == name })
 		all = append(all, summary.Schema())
 	}
-	return slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool {
+	wire := slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool {
 		return !restrictedToolAllowed(ctx, s)
 	})
+	return roomToolSet{wire: wire, deferred: deferredToolSchemas(ctx, driver, reserved)}
 }

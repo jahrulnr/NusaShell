@@ -16,6 +16,23 @@
 - `strict: true` forces schema-conformant arguments. Requirements: all
   properties listed in `required`, `additionalProperties: false`, flat
   supported keywords. Invalid strict schemas → 400 at request time.
+- **Always send `strict` explicitly.** On the Responses API an omitted
+  `strict` is not "off": the API tries to normalize the schema into strict
+  mode (all properties required), and OpenAI's migration guide says to set
+  `strict: false` to keep best-effort behavior; Chat Completions defaults to
+  non-strict. A strict-normalized schema makes the model fill **every**
+  property, so optional arguments arrive as `""`, `[]` or `false` instead of
+  absent — an app that refuses empty values (a patch/update tool) then
+  rejects calls the model meant as "unchanged". Observed 2026-12-13 through
+  OmniRoute → codex backend with `codex/gpt-5.6-luna` and
+  `codex/gpt-6.2-sol`: a non-strict schema without `strict` produced all keys
+  empty; the same schema with `"strict": false` produced only the fields the
+  prompt named. Codex CLI itself always sends `strict: false`. The reference
+  pages disagree on the documented default, so never rely on it; confirm
+  `strict` on the tool echoed in the response. For a tool whose schema should
+  be strict, send `true` with a compatible schema; for optional fields under
+  strict, type them nullable (`["string","null"]`) and treat `null` as
+  absent.
 - `description` is the model's only guide — write when/why/units, not just
   what. Constrain with `enum`, `minimum/maximum` wherever possible.
 

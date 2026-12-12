@@ -284,9 +284,9 @@ test('the Notifications card renders server categories and writes their leaves',
 
 // Settings → Providers: the dialog shows each model's provenance exactly as
 // the server sent it — owner for a hand-entered id, catalog for an import,
-// nothing for a row that never carried the flag — and a refresh names the
-// stale ids it pruned, not just a count.
-test('the provider dialog badges provenance and a refresh names what it pruned', async () => {
+// nothing for a row that never carried the flag — and a refresh or save names
+// only the counts it imported and pruned, never the ids.
+test('the provider dialog badges provenance and reports prune counts, not ids', async () => {
   const proto = Object.getPrototypeOf(doc.createElement('div'));
   proto.showModal = function showModal() { this.open = true; };
   proto.close = function close() { this.open = false; };
@@ -309,16 +309,27 @@ test('the provider dialog badges provenance and a refresh names what it pruned',
   mockApi({
     'GET /api/skills': [404, { code: 'not_found', detail: 'no such skill' }],
     'GET /api/providers': { data: [prov] },
-    'POST /api/providers/or/import-models': {
-      id: 'or', name: 'OpenRouter', style: 'completion', endpoint: 'https://openrouter.ai/api/v1',
-      stream: true, keySet: false, keyState: 'unset', broken: false, aggregator: '',
-      models: [
-        { id: 'cat', name: 'Cat', addedBy: 'api' },
-        { id: 'new-m', name: 'New', addedBy: 'api' },
-      ],
-      added: ['new-m'], removed: ['old-m', 'older-m'],
-    },
-    'PUT /api/providers/or': (call) => [200, { id: 'or', name: 'OpenRouter', ...call.body, added: [], removed: ['old-m'] }],
+    'POST /api/providers/or/import-models': (() => {
+      let n = 0;
+      return () => {
+        n += 1;
+        const removed = n === 1 ? ['old-m', 'older-m'] : ['old-m'];
+        return {
+          id: 'or', name: 'OpenRouter', style: 'completion', endpoint: 'https://openrouter.ai/api/v1',
+          stream: true, keySet: false, keyState: 'unset', broken: false, aggregator: '',
+          models: [
+            { id: 'cat', name: 'Cat', addedBy: 'api' },
+            { id: 'new-m', name: 'New', addedBy: 'api' },
+          ],
+          added: n === 1 ? ['new-m'] : [], removed,
+        };
+      };
+    })(),
+    'PUT /api/providers/or': (call) => [200, {
+      id: 'or', name: 'OpenRouter', ...call.body,
+      added: Array.from({ length: 369 }, (_, i) => `imp-${i}`),
+      removed: Array.from({ length: 740 }, (_, i) => `rm-${i}`),
+    }],
   });
   calls.length = 0;
   const host = doc.createElement('div');
@@ -332,16 +343,25 @@ test('the provider dialog badges provenance and a refresh names what it pruned',
     const refreshBtn = [...doc.querySelectorAll('button')].find((el) => el.textContent.includes('Refresh from provider'));
     assert.ok(refreshBtn, 'the refresh button is missing');
     refreshBtn.click();
-    await until(() => doc.body.textContent.includes('Removed 2 stale models: old-m, older-m'), 'the refresh note did not name the pruned ids');
+    await until(() => doc.body.textContent.includes('Removed 2 stale models.'), 'the refresh note did not report the prune count');
     assert.ok(doc.body.textContent.includes('Imported 1 new model.'), 'the refresh note lost the added count');
+    assert.ok(!doc.body.textContent.includes('old-m,'), 'the refresh note still lists pruned ids');
+
+    // A second refresh with a single pruned model uses the singular.
+    refreshBtn.click();
+    await until(() => doc.body.textContent.includes('Removed 1 stale model.') && !doc.body.textContent.includes('Removed 2 stale models.'),
+      'the singular refresh note never rendered');
 
     const saveBtn = [...doc.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Save');
     assert.ok(saveBtn, 'the save button is missing');
     saveBtn.click();
     await until(() => calls.some((c) => c.method === 'PUT'), 'the provider was not saved');
-    await until(() => state.toasts.some((t) => t.message.includes('old-m')), 'the save toast did not name the pruned id');
-    const saved = state.toasts.find((t) => t.message.includes('old-m'));
-    assert.equal(saved.ms, 8000, 'a toast naming pruned ids stays up long enough to read them');
+    await until(() => state.toasts.some((t) => t.message.includes('removed 740 stale models')), 'the save toast did not report the prune count');
+    const saved = state.toasts.find((t) => t.message.includes('removed 740 stale models'));
+    assert.equal(saved.message, 'Saved OpenRouter · imported 369 models · removed 740 stale models.');
+    assert.equal(saved.ms, 3500, 'with no id list to read the toast keeps the default duration');
+    assert.equal(saved.wide, true, 'the count toast asks for the wide desktop cap');
+    assert.ok(!saved.message.includes('rm-'), 'the save toast still lists pruned ids');
   } finally {
     render(null, host);
     host.remove();
