@@ -57,11 +57,11 @@ func (s *Service) GenerateVideo(ctx context.Context, prov *aggregate.Provider, m
 	if strings.TrimSpace(req.Prompt) == "" && req.FirstFrame == nil {
 		return dservice.Media{}, apperror.New(400, "a video needs a prompt or a first frame", nil)
 	}
-	style := model.WireStyle(prov.Style())
-	if style == enum.StyleMessages {
-		return dservice.Media{}, apperror.New(400, "this provider's messages surface cannot make video", nil)
+	family := prov.APIFamily()
+	if family == enum.APIAnthropic {
+		return dservice.Media{}, apperror.New(400, "this provider's API has no video surface", nil)
 	}
-	if !req.Options.IsZero() && (style == enum.StyleGenerateContent || !enum.OpenRouter.MatchesEndpoint(prov.Endpoint())) {
+	if !req.Options.IsZero() && (family == enum.APIGemini || !enum.OpenRouter.MatchesEndpoint(prov.Endpoint())) {
 		// Only OpenRouter describes video options; another surface has no
 		// checked place for them, and dropping them would hide it.
 		return dservice.Media{}, apperror.New(400, "this provider's video surface takes no generation options", nil)
@@ -84,17 +84,17 @@ func (s *Service) GenerateVideo(ctx context.Context, prov *aggregate.Provider, m
 			if finished != nil {
 				return *finished, nil
 			}
-			return s.checkNineRouter(ctx, prov, style, id, conn)
+			return s.checkNineRouter(ctx, prov, family, id, conn)
 		}
-	case style == enum.StyleGenerateContent:
+	case family == enum.APIGemini:
 		submit = func(ctx context.Context) (string, error) { return s.submitOmni(ctx, prov, model, req) }
 		check = func(ctx context.Context, name string) (job, error) { return s.checkFile(ctx, prov, name) }
 	case enum.XAI.MatchesEndpoint(prov.Endpoint()):
 		submit = func(ctx context.Context) (string, error) { return s.submitXAI(ctx, prov, model, req) }
-		check = func(ctx context.Context, id string) (job, error) { return s.checkXAI(ctx, prov, style, id) }
+		check = func(ctx context.Context, id string) (job, error) { return s.checkXAI(ctx, prov, family, id) }
 	default:
 		submit = func(ctx context.Context) (string, error) { return s.submitREST(ctx, prov, model, req) }
-		check = func(ctx context.Context, id string) (job, error) { return s.checkREST(ctx, prov, style, id) }
+		check = func(ctx context.Context, id string) (job, error) { return s.checkREST(ctx, prov, family, id) }
 	}
 	id, err := submit(ctx)
 	if err != nil {
@@ -126,7 +126,7 @@ func (s *Service) GenerateVideo(ctx context.Context, prov *aggregate.Provider, m
 			return dservice.Media{}, apperror.New(502, "the video failed: "+j.failure, nil)
 		}
 		if j.done {
-			return s.videoFile(ctx, prov, style, j.download, j.inline, j.mime)
+			return s.videoFile(ctx, prov, family, j.download, j.inline, j.mime)
 		}
 		select {
 		case <-ctx.Done():
@@ -146,7 +146,7 @@ func (s *Service) submitREST(ctx context.Context, prov *aggregate.Provider, mode
 	}
 	resp, err := s.c.Do(ctx, prov, coremedia.Request{
 		Method: http.MethodPost, Path: "videos", Body: body, ContentType: "application/json",
-		Style: model.WireStyle(prov.Style()), Log: "video.submit",
+		Family: prov.APIFamily(), Log: "video.submit",
 	})
 	if err != nil {
 		return "", err
@@ -234,9 +234,9 @@ func jobID(body []byte) (string, error) {
 
 // checkREST polls videos/{id}. OpenRouter names where the file lives;
 // an OpenAI-shaped host serves it at videos/{id}/content.
-func (s *Service) checkREST(ctx context.Context, prov *aggregate.Provider, style enum.Style, id string) (job, error) {
+func (s *Service) checkREST(ctx context.Context, prov *aggregate.Provider, family enum.APIFamily, id string) (job, error) {
 	resp, err := s.c.Do(ctx, prov, coremedia.Request{
-		Method: http.MethodGet, Path: "videos/" + url.PathEscape(id), Style: style, Log: "video.poll",
+		Method: http.MethodGet, Path: "videos/" + url.PathEscape(id), Family: family, Log: "video.poll",
 	})
 	if err != nil {
 		return job{}, err
@@ -295,7 +295,7 @@ func (s *Service) submitXAI(ctx context.Context, prov *aggregate.Provider, model
 	}
 	resp, err := s.c.Do(ctx, prov, coremedia.Request{
 		Method: http.MethodPost, Path: "videos/generations", Body: body, ContentType: "application/json",
-		Style: model.WireStyle(prov.Style()), Log: "video.submit",
+		Family: prov.APIFamily(), Log: "video.submit",
 	})
 	if err != nil {
 		return "", err
@@ -354,9 +354,9 @@ const xaiMaxAudio = 3
 
 // checkXAI polls videos/{id}: pending until done, which carries the file's
 // temporary URL; an empty URL means moderation withheld the video.
-func (s *Service) checkXAI(ctx context.Context, prov *aggregate.Provider, style enum.Style, id string) (job, error) {
+func (s *Service) checkXAI(ctx context.Context, prov *aggregate.Provider, family enum.APIFamily, id string) (job, error) {
 	resp, err := s.c.Do(ctx, prov, coremedia.Request{
-		Method: http.MethodGet, Path: "videos/" + url.PathEscape(id), Style: style, Log: "video.poll",
+		Method: http.MethodGet, Path: "videos/" + url.PathEscape(id), Family: family, Log: "video.poll",
 	})
 	if err != nil {
 		return job{}, err
@@ -455,7 +455,7 @@ func (s *Service) submitOmni(ctx context.Context, prov *aggregate.Provider, mode
 	}
 	resp, err := s.c.Do(ctx, prov, coremedia.Request{
 		Method: http.MethodPost, Path: "interactions", Body: body, ContentType: "application/json",
-		Style: enum.StyleGenerateContent, Log: "video.submit",
+		Family: enum.APIGemini, Log: "video.submit",
 	})
 	if err != nil {
 		return "", err
@@ -525,7 +525,7 @@ func omniFile(uri string) (string, error) {
 // download route.
 func (s *Service) checkFile(ctx context.Context, prov *aggregate.Provider, name string) (job, error) {
 	resp, err := s.c.Do(ctx, prov, coremedia.Request{
-		Method: http.MethodGet, Path: name, Style: enum.StyleGenerateContent, Log: "video.poll",
+		Method: http.MethodGet, Path: name, Family: enum.APIGemini, Log: "video.poll",
 	})
 	if err != nil {
 		return job{}, err

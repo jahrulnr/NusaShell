@@ -24,9 +24,9 @@ func New(c *coremedia.Client) *Service { return &Service{c: c} }
 // out-of-range index, or a score that is not a number, is refused rather than
 // guessed at.
 func (s *Service) Rerank(ctx context.Context, prov *aggregate.Provider, model entity.Model, query string, documents []string) ([]float64, error) {
-	style := model.WireStyle(prov.Style())
-	if style != enum.StyleCompletion && style != enum.StyleResponses {
-		return nil, apperror.New(400, "this model's surface cannot rerank — the rerank role needs a provider with a compatible /rerank endpoint", nil)
+	family := prov.APIFamily()
+	if family != enum.APIOpenAI {
+		return nil, apperror.New(400, "this provider's API has no rerank surface — the rerank role needs an OpenAI-compatible provider", nil)
 	}
 	body, err := coremedia.JSON(struct {
 		Model     string   `json:"model"`
@@ -39,7 +39,7 @@ func (s *Service) Rerank(ctx context.Context, prov *aggregate.Provider, model en
 	}
 	resp, err := s.c.Do(ctx, prov, coremedia.Request{
 		Method: http.MethodPost, Path: "rerank", Body: body, ContentType: "application/json",
-		Style: style, Log: "rerank",
+		Family: family, Log: "rerank",
 	})
 	if err != nil {
 		return nil, err

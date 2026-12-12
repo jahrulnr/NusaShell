@@ -245,7 +245,9 @@ func TestListModelsModelsDevShape(t *testing.T) {
 }
 
 // Anthropic's /v1/models declares only id + display_name — everything
-// else stays zero so the merge reads "the provider did not say".
+// else stays zero so the merge reads "the provider did not say". The
+// Anthropic wire is the API family's, not the style's: only Anthropic's
+// own host answers it.
 func TestListModelsMessagesThinMetadata(t *testing.T) {
 	var pages []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -266,9 +268,10 @@ func TestListModelsMessagesThinMetadata(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	g := newProvider(t, srv.URL, enum.StyleMessages)
+	target, _ := url.Parse(srv.URL)
+	g := newProvider(t, "https://api.anthropic.com/v1", enum.StyleMessages)
 	g.SetApiKey("k")
-	models, err := New(nil).ListModels(t.Context(), g)
+	models, err := New(&http.Client{Transport: reroute{target}}).ListModels(t.Context(), g)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,6 +281,43 @@ func TestListModelsMessagesThinMetadata(t *testing.T) {
 	}
 	if models[0].ContextWindow != 0 || len(models[0].SupportedEfforts) != 0 {
 		t.Fatalf("thin catalog must stay zero: %+v", models[0])
+	}
+}
+
+// An OpenAI-compatible aggregator serves its catalog in its own shape
+// whatever text wire its turns take. Asking it for the Anthropic-compatible
+// view answers another id space — OpenRouter's prefixes every id
+// ("anthropic/openai/gpt-…") and its own /chat/completions rejects those as
+// invalid model ids.
+func TestListModelsKeepsTheProvidersOwnIdsOnAMessagesStyle(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("anthropic-version") != "" {
+			t.Error("an OpenAI-family catalog must not ask for the Anthropic view")
+		}
+		if r.Header.Get("Authorization") != "Bearer k" {
+			t.Error("api key must ride as a bearer token")
+		}
+		if r.URL.Query().Get("output_modalities") != "all" {
+			t.Error("OpenRouter must still be asked for every output")
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{{
+				"id": "meta/muse-ember-1.1:free", "canonical_slug": "meta/muse-ember-1.1",
+				"name": "Meta: Muse Ember 1.1 (free)",
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	target, _ := url.Parse(srv.URL)
+	g := newProvider(t, "https://openrouter.ai/api/v1", enum.StyleMessages)
+	g.SetApiKey("k")
+	models, err := New(&http.Client{Transport: reroute{target}}).ListModels(t.Context(), g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 1 || models[0].ID != "meta/muse-ember-1.1:free" {
+		t.Fatalf("models = %+v — the provider's own id space must come back unprefixed", models)
 	}
 }
 

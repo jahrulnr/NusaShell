@@ -45,17 +45,17 @@ func TestDownloadKeepsKeyOnProviderHost(t *testing.T) {
 	c := New(Options{})
 	// The provider lives on "localhost"; the server answers on 127.0.0.1.
 	p := provider(t, strings.Replace(foreign.URL, "127.0.0.1", "localhost", 1)+"/v1")
-	got, err := c.Download(context.Background(), p, enum.StyleCompletion, foreign.URL+"/x", 1<<10)
+	got, err := c.Download(context.Background(), p, enum.APIOpenAI, foreign.URL+"/x", 1<<10)
 	if err != nil || string(got.Body) != "data" {
 		t.Fatalf("got %q, %v", got.Body, err)
 	}
 	if auth != "" {
 		t.Fatalf("foreign host received %q", auth)
 	}
-	if _, err := c.Download(context.Background(), p, enum.StyleCompletion, foreign.URL+"/x", 2); err == nil {
+	if _, err := c.Download(context.Background(), p, enum.APIOpenAI, foreign.URL+"/x", 2); err == nil {
 		t.Fatal("download past the limit accepted")
 	}
-	if _, err := c.Download(context.Background(), p, enum.StyleCompletion, "file:///etc/passwd", 1<<10); err == nil {
+	if _, err := c.Download(context.Background(), p, enum.APIOpenAI, "file:///etc/passwd", 1<<10); err == nil {
 		t.Fatal("non-http URL accepted")
 	}
 }

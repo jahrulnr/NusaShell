@@ -145,3 +145,25 @@ func (g Provider) Model(id string) (entity.Model, bool) {
 func (g Provider) StreamMode() bool { return g.stream }
 
 func (g Provider) Aggregator() enum.Aggregator { return g.aggregator }
+
+// APIFamily names the family of HTTP API this provider exposes — what its
+// model list and its generation surfaces are made of. It is read off the
+// endpoint, never off style: a style is the wire one text request takes,
+// and an OpenAI-compatible aggregator takes an Anthropic-shaped /messages
+// request while the rest of its surface stays OpenAI-shaped. Reading such
+// a provider as Anthropic imports another id space
+// ("anthropic/openai/gpt-…"), which none of its endpoints can send.
+//
+// Only Anthropic's own host is the Anthropic family. A generateContent
+// base is the Gemini one because that wire addresses the model in the
+// path (POST {endpoint}/models/{id}:generateContent) — no other family
+// can answer it, so the declared style is evidence there.
+func (g Provider) APIFamily() enum.APIFamily {
+	switch {
+	case enum.Anthropic.MatchesEndpoint(g.endpoint):
+		return enum.APIAnthropic
+	case g.style == enum.StyleGenerateContent:
+		return enum.APIGemini
+	}
+	return enum.APIOpenAI
+}

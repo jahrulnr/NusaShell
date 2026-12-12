@@ -87,6 +87,25 @@ nothing is a transient 502; and a settled commit always carries a finish
 verdict — adapters normalize a missing reason to their wire's stop word,
 so `""` on a persisted turn reliably means "never finished".
 
+### What a style does not change
+
+A style chooses the text request path and nothing else. The provider's model
+list, its image, video, speech, transcription, embedding, rerank, and
+decisions surfaces, and the credential header they carry all key on
+`Provider.APIFamily()` (`infrastructure/domain/aggregate/provider.go`) —
+`openai`, `anthropic`, or `gemini` — never on `style`. Only `api.anthropic.com`
+is the Anthropic family and a `generateContent` base is the Gemini one; an
+OpenAI-compatible aggregator stays OpenAI-shaped whatever text wire its turns
+take. The catalog adapter (`core/text/catalog`), the media client
+(`core/media`), and every generation family (`core/image`, `core/video`,
+`core/speech`, `core/transcription`, `core/embedding`, `core/rerank`,
+`core/decision`, `core/mediaoption`) read the family. The evidence that made
+the split necessary: OpenRouter's `GET /models` switches to an
+Anthropic-compatible view — `anthropic/openai/gpt-…` ids its own
+`/chat/completions` rejects — the moment the request carries
+`anthropic-version`, so asking for the catalog in a `messages` style's wire
+replaced every stored model id with one the provider cannot serve.
+
 The sections below cover `completion` in depth; the other three follow the
 same structure, so only their wire-specific mechanics are described after.
 

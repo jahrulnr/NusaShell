@@ -71,7 +71,7 @@ var _ dservice.MediaCapabilityService = (*Service)(nil)
 func (s *Service) MediaCapabilities(ctx context.Context, prov *aggregate.Provider, model entity.Model, media enum.ModelType, refresh bool) (valueobject.MediaCapabilities, error) {
 	switch media {
 	case enum.ModelTypeSpeech, enum.ModelTypeTranscription:
-		caps := audio(prov, model, media)
+		caps := audio(prov, media)
 		caps.FetchedAt = s.now()
 		return caps, nil
 	case enum.ModelTypeImage, enum.ModelTypeVideo:
@@ -251,7 +251,7 @@ func (s *Service) videoModels(ctx context.Context, prov *aggregate.Provider, ref
 // means the exact id is not published — an answer, not a failure.
 func (s *Service) get(ctx context.Context, prov *aggregate.Provider, path string, out any) (found bool, err error) {
 	resp, err := s.c.Do(ctx, prov, coremedia.Request{
-		Method: http.MethodGet, Path: path, Style: prov.Style(), Limit: bodyLimit, Log: "media.options",
+		Method: http.MethodGet, Path: path, Family: prov.APIFamily(), Limit: bodyLimit, Log: "media.options",
 	})
 	if err != nil {
 		if apperror.As(err).StatusCode() == http.StatusNotFound {

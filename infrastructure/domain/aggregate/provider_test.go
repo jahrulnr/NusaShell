@@ -41,3 +41,34 @@ func TestNewProviderRejectsUnknownStyle(t *testing.T) {
 		t.Fatal("constructor accepted a style no driver speaks")
 	}
 }
+
+// The API family is read off the endpoint and the declared style, never
+// off the model list: Anthropic's own host is the Anthropic family whatever
+// its style, a generateContent base is Gemini's, and everything else —
+// OpenRouter included, whatever text wire its turns take — is OpenAI-shaped.
+func TestProviderAPIFamily(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		endpoint string
+		style    enum.Style
+		want     enum.APIFamily
+	}{
+		{"anthropic host, messages", "https://api.anthropic.com/v1", enum.StyleMessages, enum.APIAnthropic},
+		{"anthropic host wins over style", "https://api.anthropic.com/v1", enum.StyleCompletion, enum.APIAnthropic},
+		{"openrouter messages stays openai", "https://openrouter.ai/api/v1", enum.StyleMessages, enum.APIOpenAI},
+		{"openrouter responses", "https://openrouter.ai/api/v1", enum.StyleResponses, enum.APIOpenAI},
+		{"openai completion", "https://api.openai.com/v1", enum.StyleCompletion, enum.APIOpenAI},
+		{"generatecontent base", "https://generativelanguage.googleapis.com/v1beta", enum.StyleGenerateContent, enum.APIGemini},
+		{"generatecontent style on any host", "https://example.test/v1", enum.StyleGenerateContent, enum.APIGemini},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g, err := NewProvider("g", "n", c.endpoint, c.style)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := g.APIFamily(); got != c.want {
+				t.Fatalf("APIFamily() = %q, want %q", got, c.want)
+			}
+		})
+	}
+}

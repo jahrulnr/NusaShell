@@ -109,8 +109,10 @@ func TestRerankRejectsAnswersThatDoNotScoreEveryDocument(t *testing.T) {
 	}
 }
 
-// A surface with no rerank endpoint is refused before anything is sent. A
-// model pinned to an OpenAI-style surface under another provider is not.
+// A surface with no rerank endpoint is refused before anything is sent:
+// Anthropic's own API and a generateContent base. A messages text wire on
+// an OpenAI-compatible host still has the surface — the style chose only
+// the text path — and so does a model pinned to messages there.
 func TestRerankRefusesSurfacesWithoutARerankEndpoint(t *testing.T) {
 	requests := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -119,18 +121,24 @@ func TestRerankRefusesSurfacesWithoutARerankEndpoint(t *testing.T) {
 	}))
 	defer srv.Close()
 	svc := New(coremedia.New(coremedia.Options{}))
-	for _, style := range []enum.Style{enum.StyleMessages, enum.StyleGenerateContent} {
-		if _, err := svc.Rerank(context.Background(), provider(t, srv.URL+"/v1", style), model("m"), "q", []string{"a"}); apperror.As(err).StatusCode() != 400 {
-			t.Fatalf("%s: %v", style, err)
+	for _, p := range []*aggregate.Provider{
+		provider(t, "https://api.anthropic.com/v1", enum.StyleMessages),
+		provider(t, srv.URL+"/v1", enum.StyleGenerateContent),
+	} {
+		if _, err := svc.Rerank(context.Background(), p, model("m"), "q", []string{"a"}); apperror.As(err).StatusCode() != 400 {
+			t.Fatalf("%s %s: %v", p.Endpoint(), p.Style(), err)
 		}
 	}
 	if requests != 0 {
 		t.Fatalf("refused surfaces still sent %d requests", requests)
 	}
+	if _, err := svc.Rerank(context.Background(), provider(t, srv.URL+"/v1", enum.StyleMessages), model("m"), "q", []string{"a"}); err != nil || requests != 1 {
+		t.Fatalf("messages on an OpenAI-compatible host: %v, requests %d", err, requests)
+	}
 	pinned := model("m")
-	pinned.SetStyle(enum.StyleCompletion)
-	if _, err := svc.Rerank(context.Background(), provider(t, srv.URL+"/v1", enum.StyleMessages), pinned, "q", []string{"a"}); err != nil || requests != 1 {
-		t.Fatalf("pinned to completion: %v, requests %d", err, requests)
+	pinned.SetStyle(enum.StyleMessages)
+	if _, err := svc.Rerank(context.Background(), provider(t, srv.URL+"/v1", enum.StyleResponses), pinned, "q", []string{"a"}); err != nil || requests != 2 {
+		t.Fatalf("pinned to messages: %v, requests %d", err, requests)
 	}
 }
 

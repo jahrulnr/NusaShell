@@ -39,14 +39,14 @@ var _ dservice.DecisionModelService = (*Service)(nil)
 // Choose asks the model to pick one of q.Criteria's options about q.State.
 // The call speaks the System One dialect: OpenRouter's Decisions API for
 // an OpenRouter provider, {endpoint}/systemone for any other host that
-// speaks it. A model pinned to a surface that is neither completion nor
-// responses cannot carry the call. The answer is a choice key with its
+// speaks it. A provider whose API family has no decisions surface cannot
+// carry the call. The answer is a choice key with its
 // confidence — a refusal, a missing answer, or a pick the question never
 // offered is an error, never a guess.
 func (s *Service) Choose(ctx context.Context, prov *aggregate.Provider, model entity.Model, q valueobject.ChoiceQuestion) (valueobject.ChoiceAnswer, error) {
-	style := model.WireStyle(prov.Style())
-	if style != enum.StyleCompletion && style != enum.StyleResponses {
-		return valueobject.ChoiceAnswer{}, apperror.New(400, "this model's surface cannot reach a decisions endpoint", nil)
+	family := prov.APIFamily()
+	if family != enum.APIOpenAI {
+		return valueobject.ChoiceAnswer{}, apperror.New(400, "this provider's API has no decisions surface", nil)
 	}
 	// OpenRouter's Decisions API lives host-absolutely at
 	// /api/alpha/decisions; every other System One host answers the
@@ -67,7 +67,7 @@ func (s *Service) Choose(ctx context.Context, prov *aggregate.Provider, model en
 	}
 	resp, err := s.c.Do(ctx, prov, coremedia.Request{
 		Method: http.MethodPost, Path: path, Body: body, ContentType: "application/json",
-		Style: style, Log: "decision",
+		Family: family, Log: "decision",
 	})
 	if err != nil {
 		return valueobject.ChoiceAnswer{}, err

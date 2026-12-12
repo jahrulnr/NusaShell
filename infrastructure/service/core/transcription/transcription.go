@@ -1,7 +1,7 @@
 // Package coretranscription is the speech-to-text family: the
 // multipart /audio/transcriptions surface OpenAI, OpenRouter, and
 // compatible hosts share, and Gemini's generateContent reading audio.
-// The surface follows the model's wire style.
+// The surface follows the provider's API family.
 package coretranscription
 
 import (
@@ -31,11 +31,11 @@ func (s *Service) Transcribe(ctx context.Context, prov *aggregate.Provider, mode
 	if len(req.Audio.Data) == 0 {
 		return "", apperror.New(400, "transcription needs audio", nil)
 	}
-	style := model.WireStyle(prov.Style())
-	switch style {
-	case enum.StyleMessages:
-		return "", apperror.New(400, "this provider's messages surface cannot transcribe audio", nil)
-	case enum.StyleGenerateContent:
+	family := prov.APIFamily()
+	switch family {
+	case enum.APIAnthropic:
+		return "", apperror.New(400, "this provider's API has no transcription surface", nil)
+	case enum.APIGemini:
 		instruction := geminiInstruction
 		if req.Language != "" {
 			instruction += " The language is " + req.Language + "."
@@ -54,7 +54,7 @@ func (s *Service) Transcribe(ctx context.Context, prov *aggregate.Provider, mode
 		}
 		resp, err := s.c.Do(ctx, prov, coremedia.Request{
 			Method: http.MethodPost, Path: coremedia.GeminiURL(prov, model.ID(), "generateContent"),
-			Body: body, ContentType: "application/json", Style: style, Log: "transcription",
+			Body: body, ContentType: "application/json", Family: enum.APIGemini, Log: "transcription",
 		})
 		if err != nil {
 			return "", err
@@ -78,7 +78,7 @@ func (s *Service) Transcribe(ctx context.Context, prov *aggregate.Provider, mode
 	}
 	resp, err := s.c.Do(ctx, prov, coremedia.Request{
 		Method: http.MethodPost, Path: "audio/transcriptions", Body: body, ContentType: contentType,
-		Style: style, Log: "transcription",
+		Family: family, Log: "transcription",
 	})
 	if err != nil {
 		return "", err

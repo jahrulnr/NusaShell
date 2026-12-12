@@ -80,7 +80,7 @@ type Request struct {
 	Path        string
 	Body        []byte
 	ContentType string
-	Style       enum.Style // decides the credential header
+	Family      enum.APIFamily // decides the credential header
 	// Header carries extra request headers a surface needs, such as the
 	// connection a job was made on; never the credential.
 	Header http.Header
@@ -125,7 +125,7 @@ func (c *Client) Do(ctx context.Context, prov *aggregate.Provider, r Request) (R
 	if err != nil {
 		return Response{}, apperror.New(400, "invalid provider endpoint", err)
 	}
-	if r.Style == enum.StyleGenerateContent {
+	if r.Family == enum.APIGemini {
 		// x-goog-api-key is canonical on this surface — Bearer often fails.
 		req.Header.Set("x-goog-api-key", prov.ApiKey())
 	} else {
@@ -301,7 +301,7 @@ func (c *Client) logAppend(ctx context.Context, kind string, v any) {
 // (a stored image, a finished video). Credentials ride only to the
 // provider's own host — a pre-signed storage URL elsewhere needs none,
 // and must not receive the key.
-func (c *Client) Download(ctx context.Context, prov *aggregate.Provider, style enum.Style, rawURL string, limit int64) (Response, error) {
+func (c *Client) Download(ctx context.Context, prov *aggregate.Provider, family enum.APIFamily, rawURL string, limit int64) (Response, error) {
 	if given, err := url.Parse(rawURL); err != nil || (given.Scheme != "" && given.Scheme != "https" && given.Scheme != "http") {
 		return Response{}, apperror.New(502, "provider answered an unusable media URL", err)
 	}
@@ -311,7 +311,7 @@ func (c *Client) Download(ctx context.Context, prov *aggregate.Provider, style e
 	}
 	base, err := url.Parse(prov.Endpoint())
 	if err == nil && strings.EqualFold(base.Hostname(), target.Hostname()) {
-		return c.Do(ctx, prov, Request{Method: http.MethodGet, Path: target.String(), Style: style, Limit: limit, Log: "download"})
+		return c.Do(ctx, prov, Request{Method: http.MethodGet, Path: target.String(), Family: family, Limit: limit, Log: "download"})
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {

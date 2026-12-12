@@ -2,21 +2,20 @@ package coremediaoption
 
 import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // audio answers the defaults a speech or speech-to-text model takes. They
 // are not provider metadata: they are the fields the speech and
-// transcription adapters send for the model's wire style, so the list
+// transcription adapters send for the provider's API family, so the list
 // follows what those adapters translate. A saved default fills only a
 // field the request left empty. One implicit endpoint, never aggregated:
 // no aggregator routes speech by upstream.
-func audio(prov *aggregate.Provider, model entity.Model, media enum.ModelType) valueobject.MediaCapabilities {
-	style := model.WireStyle(prov.Style())
-	if style == enum.StyleMessages {
-		return valueobject.MediaCapabilities{Reason: "This provider's messages surface cannot serve " + media.String() + " models."}
+func audio(prov *aggregate.Provider, media enum.ModelType) valueobject.MediaCapabilities {
+	family := prov.APIFamily()
+	if family == enum.APIAnthropic {
+		return valueobject.MediaCapabilities{Reason: "This provider's API has no " + media.String() + " surface."}
 	}
 	var opts []valueobject.MediaOptionDescriptor
 	switch {
@@ -27,7 +26,7 @@ func audio(prov *aggregate.Provider, model entity.Model, media enum.ModelType) v
 			{Key: "prompt", Label: "Vocabulary hint", Kind: valueobject.MediaOptionString,
 				Description: "Names, terms, or context the audio is likely to hold, so they are spelled right."},
 		}
-	case style == enum.StyleGenerateContent:
+	case family == enum.APIGemini:
 		opts = []valueobject.MediaOptionDescriptor{
 			{Key: "voice", Label: "Voice", Kind: valueobject.MediaOptionString, MaxLength: 64,
 				Description: "A prebuilt voice name, such as Kore or Puck. Empty uses Kore."},

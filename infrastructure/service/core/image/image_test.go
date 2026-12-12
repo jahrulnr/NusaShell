@@ -93,6 +93,30 @@ func TestOpenRouterImages(t *testing.T) {
 	}
 }
 
+// A provider whose text turns speak messages still serves images through
+// its OpenAI-shaped surface: the wire style chooses the text path only,
+// never whether the provider's other surfaces exist.
+func TestMessagesStyleKeepsTheOpenAIImageSurface(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.URL.Path != "/api/v1/images" || r.Header.Get("Authorization") != "Bearer k" {
+			t.Errorf("request %s auth %q", r.URL.Path, r.Header.Get("Authorization"))
+		}
+		b64 := base64.StdEncoding.EncodeToString(png)
+		_, _ = io.WriteString(w, `{"data":[{"b64_json":"`+b64+`","media_type":"image/png"}]}`)
+	}))
+	defer srv.Close()
+	got, err := service(srv).GenerateImage(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleMessages), model("recraft/x"),
+		dservice.ImageRequest{Prompt: "a fox"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests != 1 || len(got) != 1 || got[0].MediaType != "image/png" {
+		t.Fatalf("requests %d got %+v", requests, got)
+	}
+}
+
 // The compatible long tail answers /images/generations, sometimes with a
 // URL; the adapter fetches it, with the key only on the provider's host.
 func TestCompatibleGenerationsDownloadsURL(t *testing.T) {

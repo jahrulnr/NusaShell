@@ -1,7 +1,7 @@
 // Package corespeech is the text-to-speech family: the /audio/speech
 // surface OpenAI, OpenRouter, and compatible hosts share, and Gemini's
-// generateContent with audio output. The surface follows the model's
-// wire style.
+// generateContent with audio output. The surface follows the provider's
+// API family.
 package corespeech
 
 import (
@@ -35,11 +35,11 @@ func (s *Service) Speak(ctx context.Context, prov *aggregate.Provider, model ent
 		return dservice.Media{}, apperror.New(400, "speech needs text to read", nil)
 	}
 	limit := wire.MaxAttachmentBytes(enum.ModalityAudio)
-	style := model.WireStyle(prov.Style())
-	switch style {
-	case enum.StyleMessages:
-		return dservice.Media{}, apperror.New(400, "this provider's messages surface cannot make speech", nil)
-	case enum.StyleGenerateContent:
+	family := prov.APIFamily()
+	switch family {
+	case enum.APIAnthropic:
+		return dservice.Media{}, apperror.New(400, "this provider's API has no speech surface", nil)
+	case enum.APIGemini:
 		voice := req.Voice
 		if voice == "" {
 			voice = geminiVoice
@@ -63,7 +63,7 @@ func (s *Service) Speak(ctx context.Context, prov *aggregate.Provider, model ent
 		}
 		resp, err := s.c.Do(ctx, prov, coremedia.Request{
 			Method: http.MethodPost, Path: coremedia.GeminiURL(prov, model.ID(), "generateContent"),
-			Body: body, ContentType: "application/json", Style: style, Limit: limit * 4 / 3, Log: "speech",
+			Body: body, ContentType: "application/json", Family: enum.APIGemini, Limit: limit * 4 / 3, Log: "speech",
 		})
 		if err != nil {
 			return dservice.Media{}, err
@@ -108,7 +108,7 @@ func (s *Service) Speak(ctx context.Context, prov *aggregate.Provider, model ent
 	}
 	resp, err := s.c.Do(ctx, prov, coremedia.Request{
 		Method: http.MethodPost, Path: "audio/speech", Body: body, ContentType: "application/json",
-		Style: style, Limit: limit, Log: "speech",
+		Family: family, Limit: limit, Log: "speech",
 	})
 	if err != nil {
 		return dservice.Media{}, err

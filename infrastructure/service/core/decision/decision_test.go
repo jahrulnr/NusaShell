@@ -199,8 +199,8 @@ func TestChooseRejectsUnusableAnswers(t *testing.T) {
 // Any host speaking System One serves the same dialect: a non-OpenRouter
 // provider posts the same body and bearer to {endpoint}/systemone, and a
 // host that reports no usage, confidence, or probabilities still answers.
-// A model pinned to a surface that is neither completion nor responses
-// cannot carry the call and is refused before any request is built.
+// A provider whose API family has no decisions surface cannot carry the
+// call and is refused before any request is built.
 func TestChooseSpeaksSystemOneOnAnyHost(t *testing.T) {
 	requests := 0
 	var path, auth string
@@ -238,12 +238,23 @@ func TestChooseSpeaksSystemOneOnAnyHost(t *testing.T) {
 		t.Fatalf("usage = %+v", ans.Usage)
 	}
 
+	// A model pinned to messages on an OpenAI-compatible host still reaches
+	// the surface — the pin chose only the text wire.
 	pinned := model("m")
 	pinned.SetStyle(enum.StyleMessages)
-	if _, err := svc.Choose(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), pinned, choiceQuestion()); apperror.As(err).StatusCode() != 400 {
-		t.Fatalf("messages surface: %v", err)
+	if _, err := svc.Choose(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), pinned, choiceQuestion()); err != nil {
+		t.Fatalf("pinned to messages on OpenRouter: %v", err)
 	}
-	if requests != 1 {
+	if requests != 2 {
+		t.Fatalf("pinned call sent %d requests, want 2", requests)
+	}
+
+	// Anthropic's own API has no decisions surface; it refuses before any
+	// request is built.
+	if _, err := svc.Choose(context.Background(), provider(t, "https://api.anthropic.com/v1", enum.StyleMessages), model("m"), choiceQuestion()); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("anthropic family: %v", err)
+	}
+	if requests != 2 {
 		t.Fatalf("refused call still sent %d requests", requests)
 	}
 }

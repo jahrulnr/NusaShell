@@ -300,7 +300,13 @@ func catalogPricing(rates map[string]json.RawMessage) *valueobject.Pricing {
 
 // ListModels reads every page of the provider catalog. Existing provider
 // model settings are deliberately outside this adapter's responsibility.
+//
+// The catalog wire follows Provider.APIFamily(), never the style a turn
+// takes: the two are different facts, and asking an OpenAI-compatible
+// aggregator for its Anthropic-compatible view answers ids its own
+// endpoints reject.
 func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider) ([]dservice.CatalogModel, error) {
+	family := provider.APIFamily()
 	base := strings.TrimRight(provider.Endpoint(), "/") + "/models"
 	models := make([]dservice.CatalogModel, 0)
 	seenIDs := make(map[string]bool)
@@ -319,13 +325,13 @@ func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider) 
 		if enum.OpenRouter.MatchesEndpoint(provider.Endpoint()) {
 			query.Set("output_modalities", "all")
 		}
-		switch provider.Style() {
-		case enum.StyleMessages:
+		switch family {
+		case enum.APIAnthropic:
 			query.Set("limit", "1000")
 			if page != "" {
 				query.Set("after_id", page)
 			}
-		case enum.StyleGenerateContent:
+		case enum.APIGemini:
 			query.Set("pageSize", "1000")
 			if page != "" {
 				query.Set("pageToken", page)
@@ -337,16 +343,16 @@ func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider) 
 			return nil, apperror.New(400, "invalid provider endpoint", err)
 		}
 		if key := provider.ApiKey(); key != "" {
-			switch provider.Style() {
-			case enum.StyleMessages:
+			switch family {
+			case enum.APIAnthropic:
 				req.Header.Set("x-api-key", key)
-			case enum.StyleGenerateContent:
+			case enum.APIGemini:
 				req.Header.Set("x-goog-api-key", key)
 			default:
 				req.Header.Set("Authorization", "Bearer "+key)
 			}
 		}
-		if provider.Style() == enum.StyleMessages {
+		if family == enum.APIAnthropic {
 			req.Header.Set("anthropic-version", "2023-06-01")
 		}
 		resp, err := c.client.Do(req)
@@ -375,11 +381,11 @@ func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider) 
 		if err != nil {
 			return nil, apperror.New(502, "invalid provider model list", err)
 		}
-		if provider.Style() == enum.StyleGenerateContent && body.Models == nil ||
-			provider.Style() != enum.StyleGenerateContent && body.Data == nil {
+		if family == enum.APIGemini && body.Models == nil ||
+			family != enum.APIGemini && body.Data == nil {
 			return nil, apperror.New(502, "invalid provider model list", fmt.Errorf("model array missing"))
 		}
-		if provider.Style() == enum.StyleGenerateContent {
+		if family == enum.APIGemini {
 			for _, entry := range body.Models {
 				if len(entry.SupportedGenerationMethods) > 0 {
 					chat := slices.Contains(entry.SupportedGenerationMethods, "generateContent")
@@ -406,7 +412,7 @@ func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider) 
 					seenIDs[entry.ID] = true
 				}
 			}
-			if provider.Style() == enum.StyleMessages && body.HasMore {
+			if family == enum.APIAnthropic && body.HasMore {
 				if body.LastID == "" {
 					return nil, apperror.New(502, "invalid provider model pagination", fmt.Errorf("cursor missing"))
 				}

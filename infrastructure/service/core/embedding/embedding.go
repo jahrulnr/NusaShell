@@ -1,6 +1,6 @@
 // Package coreembedding is the embedding family: the /embeddings surface
 // OpenAI, OpenRouter, and compatible hosts share, and Gemini's
-// batchEmbedContents. The surface follows the model's wire style.
+// batchEmbedContents. The surface follows the provider's API family.
 package coreembedding
 
 import (
@@ -38,11 +38,11 @@ func (s *Service) Embed(ctx context.Context, prov *aggregate.Provider, model ent
 }
 
 func (s *Service) embed(ctx context.Context, prov *aggregate.Provider, model entity.Model, texts []string, purpose dservice.EmbedPurpose) ([][]float32, error) {
-	style := model.WireStyle(prov.Style())
-	switch style {
-	case enum.StyleMessages:
-		return nil, apperror.New(400, "this provider's messages surface cannot embed text", nil)
-	case enum.StyleGenerateContent:
+	family := prov.APIFamily()
+	switch family {
+	case enum.APIAnthropic:
+		return nil, apperror.New(400, "this provider's API has no embedding surface", nil)
+	case enum.APIGemini:
 		task := "RETRIEVAL_DOCUMENT"
 		if purpose == dservice.EmbedQuery {
 			task = "RETRIEVAL_QUERY"
@@ -65,7 +65,7 @@ func (s *Service) embed(ctx context.Context, prov *aggregate.Provider, model ent
 		}
 		resp, err := s.c.Do(ctx, prov, coremedia.Request{
 			Method: http.MethodPost, Path: coremedia.GeminiURL(prov, model.ID(), "batchEmbedContents"),
-			Body: body, ContentType: "application/json", Style: style, Log: "embedding",
+			Body: body, ContentType: "application/json", Family: enum.APIGemini, Log: "embedding",
 		})
 		if err != nil {
 			return nil, err
@@ -111,7 +111,7 @@ func (s *Service) embed(ctx context.Context, prov *aggregate.Provider, model ent
 	}
 	resp, err := s.c.Do(ctx, prov, coremedia.Request{
 		Method: http.MethodPost, Path: "embeddings", Body: body, ContentType: "application/json",
-		Style: style, Log: "embedding",
+		Family: family, Log: "embedding",
 	})
 	if err != nil {
 		return nil, err

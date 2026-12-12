@@ -285,13 +285,14 @@ func TestDirectCatalog(t *testing.T) {
 }
 
 // Speech and speech-to-text defaults are the fields their adapters send
-// for the model's wire style: a Gemini voice takes no speed, a messages
-// surface takes none at all.
-func TestAudioDefaultsFollowTheWireStyle(t *testing.T) {
+// for the provider's API family: a Gemini voice takes no speed, Anthropic's
+// own API takes none at all — while a messages text wire on an
+// OpenAI-compatible host keeps the OpenAI speech options.
+func TestAudioDefaultsFollowTheAPIFamily(t *testing.T) {
 	s := New(nil)
-	keys := func(style enum.Style, media enum.ModelType) []string {
+	keys := func(endpoint string, style enum.Style, media enum.ModelType) []string {
 		t.Helper()
-		prov, err := aggregate.NewProvider("p", "", "https://example.test/v1", style)
+		prov, err := aggregate.NewProvider("p", "", endpoint, style)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -311,18 +312,20 @@ func TestAudioDefaultsFollowTheWireStyle(t *testing.T) {
 		return out
 	}
 	for _, c := range []struct {
-		style enum.Style
-		media enum.ModelType
-		want  []string
+		endpoint string
+		style    enum.Style
+		media    enum.ModelType
+		want     []string
 	}{
-		{enum.StyleCompletion, enum.ModelTypeSpeech, []string{"voice", "instructions", "speed"}},
-		{enum.StyleGenerateContent, enum.ModelTypeSpeech, []string{"voice", "instructions"}},
-		{enum.StyleCompletion, enum.ModelTypeTranscription, []string{"language", "prompt"}},
-		{enum.StyleGenerateContent, enum.ModelTypeTranscription, []string{"language", "prompt"}},
-		{enum.StyleMessages, enum.ModelTypeSpeech, nil},
+		{"https://example.test/v1", enum.StyleCompletion, enum.ModelTypeSpeech, []string{"voice", "instructions", "speed"}},
+		{"https://example.test/v1", enum.StyleGenerateContent, enum.ModelTypeSpeech, []string{"voice", "instructions"}},
+		{"https://example.test/v1", enum.StyleCompletion, enum.ModelTypeTranscription, []string{"language", "prompt"}},
+		{"https://example.test/v1", enum.StyleGenerateContent, enum.ModelTypeTranscription, []string{"language", "prompt"}},
+		{"https://api.anthropic.com/v1", enum.StyleMessages, enum.ModelTypeSpeech, nil},
+		{"https://example.test/v1", enum.StyleMessages, enum.ModelTypeSpeech, []string{"voice", "instructions", "speed"}},
 	} {
-		if got := keys(c.style, c.media); !slices.Equal(got, c.want) {
-			t.Errorf("%s %s: %v, want %v", c.style, c.media, got, c.want)
+		if got := keys(c.endpoint, c.style, c.media); !slices.Equal(got, c.want) {
+			t.Errorf("%s %s %s: %v, want %v", c.endpoint, c.style, c.media, got, c.want)
 		}
 	}
 }

@@ -2,8 +2,8 @@
 // every surface a provider may expose for it: OpenRouter's /images, the
 // OpenAI-shaped /images/generations and /images/edits the compatible
 // long tail serves, xAI's JSON-only variant of them, and Gemini's
-// generateContent with image output. The surface follows the model's wire
-// style; OpenRouter's and xAI's own endpoints are keyed off their hosts.
+// generateContent with image output. The surface follows the provider's
+// API family; OpenRouter's and xAI's own endpoints are keyed off their hosts.
 package coreimage
 
 import (
@@ -47,18 +47,18 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 		return nil, apperror.New(400, fmt.Sprintf("count must be at most %d", maxCount), nil)
 	}
 	count := max(req.Count, 1)
-	style := model.WireStyle(prov.Style())
+	family := prov.APIFamily()
 	openRouter := enum.OpenRouter.MatchesEndpoint(prov.Endpoint())
-	if !req.Options.IsZero() && style == enum.StyleGenerateContent {
+	if !req.Options.IsZero() && family == enum.APIGemini {
 		// generateContent has no place for them, and dropping them would
 		// hide it.
 		return nil, apperror.New(400, "this provider's image surface takes no generation options", nil)
 	}
 	switch {
-	case style == enum.StyleGenerateContent:
+	case family == enum.APIGemini:
 		return s.generateContent(ctx, prov, model, req, count)
-	case style == enum.StyleMessages:
-		return nil, apperror.New(400, "this provider's messages surface cannot make images", nil)
+	case family == enum.APIAnthropic:
+		return nil, apperror.New(400, "this provider's API has no image surface", nil)
 	}
 
 	var body []byte
@@ -176,7 +176,7 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 	}
 	resp, err := s.c.Do(ctx, prov, coremedia.Request{
 		Method: http.MethodPost, Path: path, Body: body, ContentType: contentType,
-		Style: style, Limit: bodyLimit, Log: "image",
+		Family: family, Limit: bodyLimit, Log: "image",
 	})
 	if err != nil {
 		return nil, err
@@ -213,7 +213,7 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 				return nil, apperror.New(502, "provider answered undecodable image data", err)
 			}
 		case d.URL != "":
-			got, err := s.c.Download(ctx, prov, style, d.URL, wire.MaxAttachmentBytes(enum.ModalityImage))
+			got, err := s.c.Download(ctx, prov, family, d.URL, wire.MaxAttachmentBytes(enum.ModalityImage))
 			if err != nil {
 				return nil, err
 			}
@@ -265,7 +265,7 @@ func (s *Service) generateContent(ctx context.Context, prov *aggregate.Provider,
 	for range count {
 		resp, err := s.c.Do(ctx, prov, coremedia.Request{
 			Method: http.MethodPost, Path: coremedia.GeminiURL(prov, model.ID(), "generateContent"),
-			Body: body, ContentType: "application/json", Style: enum.StyleGenerateContent,
+			Body: body, ContentType: "application/json", Family: enum.APIGemini,
 			Limit: bodyLimit, Log: "image",
 		})
 		if err != nil {

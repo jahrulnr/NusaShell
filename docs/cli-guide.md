@@ -474,6 +474,12 @@ variable exists.
 - `generatecontent` — Gemini at
   `POST <endpoint>/models/{model}:generateContent` (`x-goog-api-key`).
 
+A style is the text wire only: it never changes the provider's model list or
+its generation surfaces, so changing `--style` keeps every imported model id
+as it was. The catalog and the other surfaces follow the provider's API
+family (`Provider.APIFamily()`) instead — see
+[Adapters](./adapters.md#what-a-style-does-not-change).
+
 See [Adapters](./adapters.md) for what each wire carries and where new
 styles plug in.
 

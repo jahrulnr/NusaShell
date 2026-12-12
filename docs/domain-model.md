@@ -136,6 +136,20 @@ chooses that driver's adapter by `model.WireStyle(gw.Style())` at send time.
 A conversation switching providers changes wire formats without touching
 history.
 
+**The wire style is the text path, and nothing else.** `Provider.APIFamily()`
+(`aggregate/provider.go`) answers `openai | anthropic | gemini` — the family
+of HTTP API the endpoint exposes — and the model list, generation, embedding,
+rerank, and decisions surfaces key on it, never on `style`. Only
+`api.anthropic.com` is the Anthropic family; a `generateContent` base is the
+Gemini one because that wire addresses the model in the path; everything
+else, aggregators included, is OpenAI-shaped. The distinction is load-bearing:
+OpenRouter answers `GET /models` with an Anthropic-compatible view — ids in a
+different space (`anthropic/openai/gpt-…`), paginated by `has_more` — whenever
+the request carries `anthropic-version`, and its own `/chat/completions`
+rejects those ids as invalid model ids, so reading the catalog through the
+text style's wire renames every stored model. `APIFamily` is derived, never
+persisted.
+
 `Provider.Model(id)` resolves a catalog entry — the resume path resolves
 `Conversation.ModelID()` through it. `ApiKey()` returns whatever is stored:
 the persisted form is a reference (`"env:NAME"` or `"secret:<key>"`), which
