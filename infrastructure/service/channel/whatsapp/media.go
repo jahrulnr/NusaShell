@@ -19,6 +19,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/media"
 )
 
 // pollCacheLimit bounds the option names kept to read votes back.
@@ -169,7 +170,7 @@ func downloadFailure(err error) error {
 func declaredMediaType(declared, name string, data []byte) string {
 	mime := strings.TrimSpace(strings.Split(declared, ";")[0])
 	if mime == "" || strings.EqualFold(mime, "application/octet-stream") {
-		return dservice.SniffMediaType(data, name)
+		return media.SniffMediaType(data, name)
 	}
 	return mime
 }

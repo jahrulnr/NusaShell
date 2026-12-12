@@ -663,7 +663,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// once. A config that cannot be read keeps notifications flowing —
 	// events on, role turns silent, the defaults.
 	alerts.UsePolicy(appnotify.Policy{
-		Category: func(c dservice.NotificationCategory) bool {
+		Category: func(c enum.NotificationCategory) bool {
 			cfg, err := liveConfig()
 			if err != nil {
 				return true

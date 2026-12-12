@@ -1,7 +1,6 @@
 package textmessages
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"path"
 	"strconv"
@@ -446,13 +445,33 @@ func toolUseBlock(tc entity.ToolCall) ContentBlock {
 }
 
 // attachmentBlocks maps a stored reference to its wire blocks, degrading in
-// place when the model can't take the modality or the wire can't carry it
-// — a missing file must not wedge the whole request. A successfully carried
+// place — a missing file, an uncarriable modality, or a document format this
+// wire does not accept must not wedge the whole request. A successfully carried
 // local attachment is preceded by the path of the copy the model may hand to
 // its tools.
 func attachmentBlocks(a valueobject.Attachment, model entity.Model, fileRoot wire.MediaRoot) []any {
+	// Text is prompt text here. The document block takes PDF and plain text
+	// only, and a text file needs no encoding at all, so the bytes decide
+	// (wire.AttachmentText, over media.IsTextPayload): a report that arrives as
+	// application/octet-stream still reaches the model, where a document block
+	// it cannot accept fails the whole request.
+	if mod := a.Modality(); mod == enum.ModalityText || mod == enum.ModalityFile {
+		if text, inline, textFile := wire.AttachmentText(a, fileRoot); textFile {
+			var blocks []any
+			if note := wire.Attached(a); inline && note != "" {
+				blocks = append(blocks, ContentBlock{Type: "text", Text: note})
+			}
+			return append(blocks, ContentBlock{Type: "text", Text: text})
+		}
+	}
 	if !model.AcceptsInput(a.Modality()) {
 		return []any{ContentBlock{Type: "text", Text: wire.Omitted(a, fileRoot.Readers)}}
+	}
+	// One document format is all this wire takes by bytes; the rest is named
+	// with its local copy, because an unsupported document is a 400 for the
+	// whole request rather than a degraded attachment.
+	if a.Modality() == enum.ModalityFile && a.MediaType() != "application/pdf" {
+		return []any{ContentBlock{Type: "text", Text: wire.Uncarried(a, "PDF and plain text")}}
 	}
 	b, err := encodeAttachment(a, fileRoot)
 	if err != nil {
@@ -471,9 +490,10 @@ func attachmentBlocks(a valueobject.Attachment, model entity.Model, fileRoot wir
 }
 
 // encodeAttachment resolves a reference into an image or document block.
-// Remote URLs ride as url sources (the provider fetches them); local and
-// inline payloads go base64 — or as a text document source when the media
-// is already plain text.
+// Only images and PDF reach this function: text and every other document
+// format are settled by attachmentBlocks (inlined as prompt text, or named)
+// before the modality gate. Remote URLs ride as url sources (the provider
+// fetches them); local and inline payloads go base64.
 func encodeAttachment(a valueobject.Attachment, fileRoot wire.MediaRoot) (ContentBlock, error) {
 	switch a.Modality() {
 	case enum.ModalityImage:
@@ -482,14 +502,7 @@ func encodeAttachment(a valueobject.Attachment, fileRoot wire.MediaRoot) (Conten
 			return ContentBlock{}, err
 		}
 		return ContentBlock{Type: "image", Source: src}, nil
-	case enum.ModalityFile, enum.ModalityText:
-		if strings.HasPrefix(a.MediaType(), "text/") {
-			src, err := textSource(a, fileRoot)
-			if err != nil {
-				return ContentBlock{}, err
-			}
-			return ContentBlock{Type: "document", Source: src}, nil
-		}
+	case enum.ModalityFile:
 		src, err := source(a, fileRoot)
 		if err != nil {
 			return ContentBlock{}, err
@@ -515,27 +528,6 @@ func source(a valueobject.Attachment, fileRoot wire.MediaRoot) (*SourceBody, err
 		return nil, err
 	}
 	return &SourceBody{Type: "base64", MediaType: mediaType, Data: data}, nil
-}
-
-// textSource materializes a text/* attachment as a document text source —
-// the wire wants the content itself, not an encoding of it.
-func textSource(a valueobject.Attachment, fileRoot wire.MediaRoot) (*SourceBody, error) {
-	uri := a.URI()
-	if strings.HasPrefix(uri, "https://") || strings.HasPrefix(uri, "http://") {
-		if _, err := wire.ResolveURI(a, fileRoot); err != nil {
-			return nil, err
-		}
-		return &SourceBody{Type: "url", URL: uri}, nil
-	}
-	data, _, err := wire.ResolveBase64(a, fileRoot)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := base64.StdEncoding.DecodeString(data)
-	if err != nil {
-		return nil, err
-	}
-	return &SourceBody{Type: "text", MediaType: a.MediaType(), Data: string(raw)}, nil
 }
 
 func safeAttachmentName(name string) string {

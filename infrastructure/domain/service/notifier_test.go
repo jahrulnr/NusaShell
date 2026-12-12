@@ -3,45 +3,20 @@ package service
 import (
 	"errors"
 	"testing"
-)
 
-func TestNotificationCategoryPolicy(t *testing.T) {
-	tests := []struct {
-		category    NotificationCategory
-		replaceable bool
-		protected   bool
-	}{
-		{CategoryReplyReady, true, false},
-		{CategoryApproval, false, true},
-		{CategoryTurnFailed, false, true},
-		{CategoryAutomation, true, false},
-		{CategoryUpdate, true, false},
-		{CategoryBossReport, true, false},
-		{CategoryBossUrgent, false, true},
-		{CategoryTest, false, false},
-	}
-	for _, tt := range tests {
-		t.Run(string(tt.category), func(t *testing.T) {
-			if got := tt.category.Replaceable(); got != tt.replaceable {
-				t.Fatalf("Replaceable() = %v, want %v", got, tt.replaceable)
-			}
-			if got := tt.category.Protected(); got != tt.protected {
-				t.Fatalf("Protected() = %v, want %v", got, tt.protected)
-			}
-		})
-	}
-}
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+)
 
 func TestNotificationValidation(t *testing.T) {
 	valid := []Notification{
-		{Category: CategoryReplyReady, Key: "reply-ready"},
-		{Category: CategoryApproval, Key: "approval:apr_1:epoch:1"},
-		{Category: CategoryTurnFailed, Key: "turn-failed:c_1:epoch:2"},
-		{Category: CategoryAutomation, Key: "automation"},
-		{Category: CategoryUpdate, Key: "update"},
-		{Category: CategoryBossReport, Key: "boss-report"},
-		{Category: CategoryBossUrgent, Key: "boss-urgent:epoch:6"},
-		{Category: CategoryTest, Key: "test:epoch:7"},
+		{Category: enum.NotificationReplyReady, Key: "reply-ready"},
+		{Category: enum.NotificationApproval, Key: "approval:apr_1:epoch:1"},
+		{Category: enum.NotificationTurnFailed, Key: "turn-failed:c_1:epoch:2"},
+		{Category: enum.NotificationAutomation, Key: "automation"},
+		{Category: enum.NotificationUpdate, Key: "update"},
+		{Category: enum.NotificationBossReport, Key: "boss-report"},
+		{Category: enum.NotificationBossUrgent, Key: "boss-urgent:epoch:6"},
+		{Category: enum.NotificationTest, Key: "test:epoch:7"},
 	}
 	for _, n := range valid {
 		if err := n.Validate(); err != nil {
@@ -51,13 +26,9 @@ func TestNotificationValidation(t *testing.T) {
 
 	invalid := []Notification{
 		{Category: "", Key: "test:epoch:1"},
-		{Category: NotificationCategory("reply-ready"), Key: "test:epoch:1"},
-		{Category: CategoryReplyReady, Key: ""},
-		{Category: CategoryApproval, Key: " \t\n"},
-		{Category: CategoryReplyReady, Key: "reply-ready:c_1"},
-		{Category: CategoryAutomation, Key: "automation:epoch:3"},
-		{Category: CategoryUpdate, Key: "update:1.2.3"},
-		{Category: CategoryBossReport, Key: "boss-report:epoch:5"},
+		{Category: enum.NotificationCategory("reply-ready"), Key: "test:epoch:1"},
+		{Category: enum.NotificationReplyReady, Key: ""},
+		{Category: enum.NotificationApproval, Key: " \t\n"},
 	}
 	for _, n := range invalid {
 		if err := n.Validate(); !errors.Is(err, ErrInvalidNotification) {
@@ -69,7 +40,7 @@ func TestNotificationValidation(t *testing.T) {
 func TestPresentationDoesNotDetermineNotificationPolicy(t *testing.T) {
 	n := Notification{
 		Title: "Approval needed", Body: "reply-ready:c_1", Urgency: UrgencyCritical,
-		Icon: "dialog-error", Category: CategoryAutomation, Key: "automation",
+		Icon: "dialog-error", Category: enum.NotificationAutomation, Key: "automation",
 	}
 	if !n.Category.Replaceable() || n.Category.Protected() {
 		t.Fatalf("presentation changed category policy: %+v", n)

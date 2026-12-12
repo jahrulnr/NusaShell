@@ -123,7 +123,7 @@ func TestNoRawContentTypeSniffingInThePackage(t *testing.T) {
 			t.Fatal(err)
 		}
 		if strings.Contains(string(raw), needle) {
-			t.Fatalf("%s sniffs content types itself; call dservice.SniffMediaType instead", name)
+			t.Fatalf("%s sniffs content types itself; call media.SniffMediaType instead", name)
 		}
 	}
 }

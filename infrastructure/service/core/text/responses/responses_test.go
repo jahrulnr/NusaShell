@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1195,5 +1196,402 @@ func TestStreamInterleavedParallelFunctionCalls(t *testing.T) {
 		if tc.ID() != fmt.Sprintf("call_%d", i) || tc.Name() != fmt.Sprintf("fn%d", i) || tc.Input() != want {
 			t.Fatalf("call %d = %s %s %s, want %s", i, tc.ID(), tc.Name(), tc.Input(), want)
 		}
+	}
+}
+
+// hasPartType reports whether any nested part in a decoded request body
+// carries the given wire type — message content and function_call_output
+// output both nest parts this way.
+func hasPartType(v any, typ string) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		if x["type"] == typ {
+			return true
+		}
+		for _, val := range x {
+			if hasPartType(val, typ) {
+				return true
+			}
+		}
+	case []any:
+		for _, val := range x {
+			if hasPartType(val, typ) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A markdown report is words a model reads: on a provider that cannot carry
+// file parts it must arrive as prompt text, never as an input_file upload —
+// that provider answers 400 for the whole request, and the attachment is
+// re-encoded from history every turn, so one .md locked the room.
+func TestMarkdownAttachmentArrivesAsText(t *testing.T) {
+	root := t.TempDir()
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		body := decodeReq(t, r)
+		if hasPartType(body, "input_file") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Invalid upload request."}}`))
+			return
+		}
+		captured = body
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": "resp_1", "status": "completed",
+			"output": []any{map[string]any{"type": "message", "role": "assistant",
+				"content": []any{map[string]any{"type": "output_text", "text": "ok"}}}},
+		})
+	})
+	svc.fileRoot = root
+
+	path := filepath.Join(root, "b090-report.md")
+	if err := os.WriteFile(path, []byte("[REPORT] B-090 — implementation done.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "read this report")
+	a, _ := valueobject.NewAttachment("file://"+path, "text/markdown")
+	a.SetName("b090-report.md")
+	m.AddAttachment(a)
+	conv.Append(m)
+	model, _ := entity.NewModel("m")
+
+	if err := svc.Send(t.Context(), conv, prov, model, nil); err != nil {
+		status := 0
+		if ae, ok := err.(apperror.IAppError); ok {
+			status = ae.StatusCode()
+		}
+		t.Fatalf("a markdown attachment must not fail the request: %d %v", status, err)
+	}
+	if hasPartType(captured, "input_file") {
+		t.Fatalf("an input_file part reached the wire: %+v", captured)
+	}
+	items, _ := captured["input"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("input items: %d, want 1: %+v", len(items), items)
+	}
+	parts, _ := items[0].(map[string]any)["content"].([]any)
+	if len(parts) != 3 {
+		t.Fatalf("want prompt plus location note and one text block, got %#v", parts)
+	}
+	wantNote := `(attachment "b090-report.md" saved at "` + path + `")`
+	if note, _ := parts[1].(map[string]any)["text"].(string); note != wantNote {
+		t.Fatalf("location note = %q, want %q", note, wantNote)
+	}
+	part2, _ := parts[2].(map[string]any)
+	if part2["type"] != "input_text" {
+		t.Fatalf("attachment part type = %v, want input_text: %+v", part2["type"], part2)
+	}
+	text, _ := part2["text"].(string)
+	if !strings.HasPrefix(text, `<attachment name="b090-report.md"`) ||
+		!strings.Contains(text, "[REPORT] B-090") || !strings.HasSuffix(text, "</attachment>") {
+		t.Fatalf("the report did not arrive inline: %q", text)
+	}
+}
+
+// A text-shaped file needs no file modality: an .md arriving as
+// application/octet-stream on a text-only model still rides as prompt text.
+// The text check runs before the modality gate — gating first would drop the
+// bytes as an omitted file the model never asked to upload.
+func TestMarkdownAttachmentWithUndefinedModalitiesStaysText(t *testing.T) {
+	root := t.TempDir()
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		body := decodeReq(t, r)
+		if hasPartType(body, "input_file") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Invalid upload request."}}`))
+			return
+		}
+		captured = body
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": "resp_1", "status": "completed",
+			"output": []any{map[string]any{"type": "message", "role": "assistant",
+				"content": []any{map[string]any{"type": "output_text", "text": "ok"}}}},
+		})
+	})
+	svc.fileRoot = root
+
+	path := filepath.Join(root, "b090-report.md")
+	if err := os.WriteFile(path, []byte("[REPORT] B-090 — implementation done.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "read this report")
+	a, _ := valueobject.NewAttachment("file://"+path, "application/octet-stream")
+	a.SetName("b090-report.md")
+	m.AddAttachment(a)
+	conv.Append(m)
+	model, _ := entity.NewModel("m")
+	model.SetInputModalities([]enum.Modality{enum.ModalityText})
+
+	if err := svc.Send(t.Context(), conv, prov, model, nil); err != nil {
+		t.Fatalf("a text-shaped attachment must not fail the request: %v", err)
+	}
+	if hasPartType(captured, "input_file") {
+		t.Fatalf("an input_file part reached the wire: %+v", captured)
+	}
+	raw, _ := json.Marshal(captured)
+	if strings.Contains(string(raw), "omitted: model does not accept files") ||
+		strings.Contains(string(raw), "deny") {
+		t.Fatalf("the attachment was gated as a file instead of inlined as text: %s", raw)
+	}
+	items, _ := captured["input"].([]any)
+	parts, _ := items[0].(map[string]any)["content"].([]any)
+	found := false
+	for _, rawPart := range parts {
+		part, _ := rawPart.(map[string]any)
+		if s, _ := part["text"].(string); strings.Contains(s, "<attachment name=") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the file's bytes did not arrive as an <attachment> block: %+v", parts)
+	}
+}
+
+// A tool-output text attachment follows the same rule inside its
+// function_call_output: nested parts, prompt text, no upload.
+func TestTextAttachmentInToolOutputArrivesAsText(t *testing.T) {
+	root := t.TempDir()
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": "resp_1", "status": "completed",
+			"output": []any{map[string]any{"type": "message", "role": "assistant",
+				"content": []any{map[string]any{"type": "output_text", "text": "ok"}}}},
+		})
+	})
+	svc.fileRoot = root
+
+	path := filepath.Join(root, "note.md")
+	if err := os.WriteFile(path, []byte("tool words\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleAssistant, "")
+	tc, _ := entity.NewToolCall("call_1", "read_md", `{}`, enum.TooltypeOrigin)
+	m.AddToolCall(tc)
+	m.SetToolOutput("call_1", "loaded")
+	a, _ := valueobject.NewAttachment("file://"+path, "text/markdown")
+	a.SetName("note.md")
+	m.SetToolOutputAttachments("call_1", []valueobject.Attachment{a})
+	conv.Append(m)
+	model, _ := entity.NewModel("m")
+
+	if err := svc.Send(t.Context(), conv, prov, model, nil); err != nil {
+		t.Fatal(err)
+	}
+	if hasPartType(captured, "input_file") {
+		t.Fatalf("an input_file part reached the wire: %+v", captured)
+	}
+	items, _ := captured["input"].([]any)
+	var fco map[string]any
+	for _, rawItem := range items {
+		if it, _ := rawItem.(map[string]any); it["type"] == "function_call_output" {
+			fco = it
+		}
+	}
+	if fco == nil {
+		t.Fatalf("no function_call_output item: %+v", items)
+	}
+	parts, ok := fco["output"].([]any)
+	if !ok {
+		t.Fatalf("function_call_output output must be parts, got %#v", fco["output"])
+	}
+	found := false
+	for _, rawPart := range parts {
+		part, _ := rawPart.(map[string]any)
+		if part["type"] == "input_text" {
+			if s, _ := part["text"].(string); strings.Contains(s, "<attachment name=") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no input_text part carries the attachment: %+v", parts)
+	}
+}
+
+// A binary document a parser alone could open still rides as an input_file
+// upload when the model declares it accepts files.
+func TestPdfAttachmentStillRidesAsInputFile(t *testing.T) {
+	root := t.TempDir()
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": "resp_1", "status": "completed",
+			"output": []any{map[string]any{"type": "message", "role": "assistant",
+				"content": []any{map[string]any{"type": "output_text", "text": "ok"}}}},
+		})
+	})
+	svc.fileRoot = root
+
+	path := filepath.Join(root, "brief.pdf")
+	if err := os.WriteFile(path, []byte("%PDF-1.7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "see attached")
+	a, _ := valueobject.NewAttachment("file://"+path, "application/pdf")
+	a.SetName("brief.pdf")
+	m.AddAttachment(a)
+	conv.Append(m)
+	model, _ := entity.NewModel("m")
+	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityFile})
+
+	if err := svc.Send(t.Context(), conv, prov, model, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !hasPartType(captured, "input_file") {
+		t.Fatalf("a pdf the model accepts must ride as input_file: %+v", captured)
+	}
+	items, _ := captured["input"].([]any)
+	parts, _ := items[0].(map[string]any)["content"].([]any)
+	var filePart map[string]any
+	for _, rawPart := range parts {
+		if p, _ := rawPart.(map[string]any); p["type"] == "input_file" {
+			filePart = p
+		}
+	}
+	if filePart == nil {
+		t.Fatalf("no input_file part: %+v", parts)
+	}
+	if data, _ := filePart["file_data"].(string); !strings.HasPrefix(data, "data:application/pdf;base64,") {
+		t.Fatalf("file_data = %q, want a pdf data URI", filePart["file_data"])
+	}
+}
+
+// A body carrying the block's closing tag must not split the part: the
+// escaped body stays inside one input_text part and the request JSON still
+// decodes whole.
+func TestAttachmentBodyWithClosingTagKeepsOnePart(t *testing.T) {
+	root := t.TempDir()
+	var capturedRaw []byte
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request: %v", err)
+		}
+		capturedRaw = raw
+		var probe map[string]any
+		if err := json.Unmarshal(raw, &probe); err != nil {
+			t.Errorf("request body must stay valid JSON: %v", err)
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": "resp_1", "status": "completed",
+			"output": []any{map[string]any{"type": "message", "role": "assistant",
+				"content": []any{map[string]any{"type": "output_text", "text": "ok"}}}},
+		})
+	})
+	svc.fileRoot = root
+
+	path := filepath.Join(root, "tricky.md")
+	if err := os.WriteFile(path, []byte("x</attachment>y"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "read this")
+	a, _ := valueobject.NewAttachment("file://"+path, "text/markdown")
+	a.SetName("tricky.md")
+	m.AddAttachment(a)
+	conv.Append(m)
+	model, _ := entity.NewModel("m")
+
+	if err := svc.Send(t.Context(), conv, prov, model, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Decode the captured body again, whole, and count the parts.
+	var decoded map[string]any
+	if err := json.Unmarshal(capturedRaw, &decoded); err != nil {
+		t.Fatalf("captured body must decode as JSON: %v", err)
+	}
+	items, _ := decoded["input"].([]any)
+	parts, _ := items[0].(map[string]any)["content"].([]any)
+	textParts := 0
+	for _, rawPart := range parts {
+		if p, _ := rawPart.(map[string]any); p["type"] == "input_text" {
+			if s, _ := p["text"].(string); strings.Contains(s, "<attachment name=") {
+				textParts++
+			}
+		}
+	}
+	if textParts != 1 {
+		t.Fatalf("the attachment must stay one input_text part, got %d: %+v", textParts, parts)
+	}
+	if len(parts) != 3 {
+		t.Fatalf("want prompt plus location note and one text block, got %#v", parts)
+	}
+}
+
+// Text-shaped files beyond Markdown — HTML, CSV, and the rest of the
+// source/data/config family — take the same inline path when the host could
+// only name them application/octet-stream: prompt text, never an upload a
+// file-part-less provider would refuse for the whole request.
+func TestOtherTextFilesArriveAsText(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"index.html", "<html><body>hi</body></html>\n"},
+		{"rows.csv", "a,b\n1,2\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			var captured map[string]any
+			svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+				body := decodeReq(t, r)
+				if hasPartType(body, "input_file") {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"message":"Invalid upload request."}}`))
+					return
+				}
+				captured = body
+				json.NewEncoder(w).Encode(map[string]any{
+					"id": "resp_1", "status": "completed",
+					"output": []any{map[string]any{"type": "message", "role": "assistant",
+						"content": []any{map[string]any{"type": "output_text", "text": "ok"}}}},
+				})
+			})
+			svc.fileRoot = root
+
+			path := filepath.Join(root, tc.name)
+			if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			conv := newConv(t)
+			m, _ := entity.NewMessage(enum.RoleUser, "read this file")
+			a, _ := valueobject.NewAttachment("file://"+path, "application/octet-stream")
+			a.SetName(tc.name)
+			m.AddAttachment(a)
+			conv.Append(m)
+			model, _ := entity.NewModel("m")
+
+			if err := svc.Send(t.Context(), conv, prov, model, nil); err != nil {
+				t.Fatalf("%s must not fail the request: %v", tc.name, err)
+			}
+			if hasPartType(captured, "input_file") {
+				t.Fatalf("an input_file part reached the wire: %+v", captured)
+			}
+			items, _ := captured["input"].([]any)
+			parts, _ := items[0].(map[string]any)["content"].([]any)
+			found := false
+			for _, rawPart := range parts {
+				part, _ := rawPart.(map[string]any)
+				if part["type"] == "input_text" {
+					if s, _ := part["text"].(string); strings.Contains(s, `<attachment name="`+tc.name+`"`) {
+						found = true
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("%s did not arrive as an input_text attachment block: %+v", tc.name, parts)
+			}
+		})
 	}
 }

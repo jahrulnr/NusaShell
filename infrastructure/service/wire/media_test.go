@@ -339,3 +339,214 @@ func TestAttachedNamesLocalCopy(t *testing.T) {
 		t.Fatalf("remote Attached = %q, want empty", got)
 	}
 }
+
+func TestAttachmentTextInlinesAReadableFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "x.md")
+	if err := os.WriteFile(path, []byte("# notes\nhello words\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := mustAttachment(t, "file://"+path, "text/markdown")
+	a.SetName("x.md")
+
+	text, inline, textFile := AttachmentText(a, localMediaRoot(root))
+	if !inline || !textFile {
+		t.Fatalf("a readable local file must inline as text (inline=%v textFile=%v), got %q", inline, textFile, text)
+	}
+	if !strings.HasPrefix(text, `<attachment name="x.md" media="text/markdown">`) {
+		t.Fatalf("text does not open with the attachment block: %q", text)
+	}
+	if !strings.Contains(text, "hello words") || !strings.HasSuffix(text, "</attachment>") {
+		t.Fatalf("text does not carry the file whole: %q", text)
+	}
+}
+
+func TestAttachmentTextNamesWhatItCannotInline(t *testing.T) {
+	t.Run("unreadable media is named", func(t *testing.T) {
+		root := t.TempDir()
+		path := filepath.Join(root, "x.pdf")
+		if err := os.WriteFile(path, []byte("%PDF-1.7\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		a := mustAttachment(t, "file://"+path, "application/pdf")
+		a.SetName("x.pdf")
+
+		text, inline, textFile := AttachmentText(a, localMediaRoot(root))
+		if inline || textFile {
+			t.Fatalf("a pdf must not inline as text (inline=%v textFile=%v), got %q", inline, textFile, text)
+		}
+		if !strings.Contains(text, "not shown inline") {
+			t.Fatalf("placeholder = %q, want it to name the file as not shown inline", text)
+		}
+	})
+
+	t.Run("oversized readable file is named", func(t *testing.T) {
+		root := t.TempDir()
+		path := filepath.Join(root, "big.md")
+		if err := os.WriteFile(path, []byte(strings.Repeat("a", 300<<10)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		a := mustAttachment(t, "file://"+path, "text/markdown")
+		a.SetName("big.md")
+
+		text, inline, textFile := AttachmentText(a, localMediaRoot(root))
+		if inline || !textFile {
+			t.Fatalf("a file past the inline limit must be text but not inline (inline=%v textFile=%v), got %d bytes of text", inline, textFile, len(text))
+		}
+		if !strings.Contains(text, "too large to inline") {
+			t.Fatalf("placeholder = %q, want too large to inline", text)
+		}
+	})
+
+	t.Run("unreadable reference is named", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "missing.md")
+		a := mustAttachment(t, "file://"+path, "text/markdown")
+		a.SetName("missing.md")
+
+		text, inline, textFile := AttachmentText(a, MediaRoot{})
+		if inline || !textFile {
+			t.Fatalf("an unreadable text file must count as text but not inline (inline=%v textFile=%v), got %q", inline, textFile, text)
+		}
+		if !strings.Contains(text, "cannot be read here") {
+			t.Fatalf("placeholder = %q, want cannot be read here", text)
+		}
+	})
+
+	t.Run("unreadable document reference is not text", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "brief.pdf")
+		a := mustAttachment(t, "file://"+path, "application/pdf")
+		a.SetName("brief.pdf")
+
+		text, inline, textFile := AttachmentText(a, MediaRoot{})
+		if inline || textFile {
+			t.Fatalf("an unreadable pdf must be neither inline nor text (inline=%v textFile=%v), got %q", inline, textFile, text)
+		}
+		if !strings.Contains(text, "cannot be read here") {
+			t.Fatalf("placeholder = %q, want cannot be read here", text)
+		}
+	})
+}
+
+func TestAttachmentTextEscapesTheClosingTag(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "x.md")
+	if err := os.WriteFile(path, []byte("<attachment>inner</attachment>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := mustAttachment(t, "file://"+path, "text/markdown")
+	a.SetName("x.md")
+
+	text, inline, textFile := AttachmentText(a, localMediaRoot(root))
+	if !inline || !textFile {
+		t.Fatalf("a readable file must inline as text (inline=%v textFile=%v), got %q", inline, textFile, text)
+	}
+	if !strings.Contains(text, `<\/attachment`) {
+		t.Fatalf("the body's closing tag must be escaped: %q", text)
+	}
+	if got := strings.Count(text, "</attachment>"); got != 1 {
+		t.Fatalf("text holds %d closing tags, want the one outer block close: %q", got, text)
+	}
+}
+
+func TestAttachmentTextSanitizesTheFileName(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "x.md")
+	if err := os.WriteFile(path, []byte("words\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := mustAttachment(t, "file://"+path, "text/markdown")
+	a.SetName(`evil"name.md`)
+
+	text, inline, textFile := AttachmentText(a, localMediaRoot(root))
+	if !inline || !textFile {
+		t.Fatalf("a readable file must inline as text (inline=%v textFile=%v), got %q", inline, textFile, text)
+	}
+	if !strings.HasPrefix(text, `<attachment name="evilname.md"`) {
+		t.Fatalf("the name attribute must survive quoting: %q", text)
+	}
+}
+
+// The payload decides what is text, never the name: a .md holding PNG magic
+// is a document, however it is called.
+func TestAttachmentTextReadsThePayloadNotTheName(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "notes.md")
+	if err := os.WriteFile(path, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := mustAttachment(t, "file://"+path, "application/octet-stream")
+	a.SetName("notes.md")
+
+	text, inline, textFile := AttachmentText(a, localMediaRoot(root))
+	if inline || textFile {
+		t.Fatalf("PNG bytes under a .md name must be neither inline nor text (inline=%v textFile=%v), got %q", inline, textFile, text)
+	}
+}
+
+// A declared text modality whose bytes are not UTF-8 text still counts as a
+// text file — the caller must not upload it either — and says why it was not
+// shown inline.
+func TestAttachmentTextDeclaredTextWithBinaryBytes(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "x.txt")
+	if err := os.WriteFile(path, []byte{0xff, 0xfe, 'h', 0, 'i', 0}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := mustAttachment(t, "file://"+path, "text/plain")
+	a.SetName("x.txt")
+
+	text, inline, textFile := AttachmentText(a, localMediaRoot(root))
+	if inline || !textFile {
+		t.Fatalf("declared text with binary bytes must be text but not inline (inline=%v textFile=%v), got %q", inline, textFile, text)
+	}
+	if !strings.Contains(text, "not UTF-8 text") {
+		t.Fatalf("placeholder = %q, want it to say not UTF-8 text", text)
+	}
+}
+
+// A remote reference this helper cannot open counts as text only when its own
+// media type says so.
+func TestAttachmentTextRemoteTextIsNamed(t *testing.T) {
+	a := mustAttachment(t, "https://x.test/a.md", "text/markdown")
+	a.SetName("a.md")
+
+	text, inline, textFile := AttachmentText(a, MediaRoot{})
+	if inline || !textFile {
+		t.Fatalf("a remote text file must count as text but not inline (inline=%v textFile=%v), got %q", inline, textFile, text)
+	}
+	if !strings.Contains(text, "cannot be read here") {
+		t.Fatalf("placeholder = %q, want cannot be read here", text)
+	}
+}
+
+func TestAttachmentTextRemoteDocumentIsNotText(t *testing.T) {
+	a := mustAttachment(t, "https://x.test/a.pdf", "application/pdf")
+	a.SetName("a.pdf")
+
+	text, inline, textFile := AttachmentText(a, MediaRoot{})
+	if inline || textFile {
+		t.Fatalf("a remote pdf must be neither inline nor text (inline=%v textFile=%v), got %q", inline, textFile, text)
+	}
+}
+
+func TestUncarriedNamesTheFormatAndTheLocalCopy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "brief.pdf")
+	a := mustAttachment(t, "file://"+path, "application/pdf")
+	a.SetName("brief.pdf")
+
+	text := Uncarried(a, "PDF and plain text")
+	for _, want := range []string{
+		"not carried",
+		"this wire accepts PDF and plain text",
+		`saved at "` + path + `"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("Uncarried = %q, want it to contain %q", text, want)
+		}
+	}
+
+	unnamed := mustAttachment(t, "file://"+path, "application/pdf")
+	if text := Uncarried(unnamed, "PDF and plain text"); !strings.Contains(text, "(attached file: attachment, application/pdf") {
+		t.Fatalf("Uncarried without a name = %q, want the fallback name attachment", text)
+	}
+}

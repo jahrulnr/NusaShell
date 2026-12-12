@@ -1375,3 +1375,209 @@ func TestOmittedAttachmentPlaceholderNamesFileAndReader(t *testing.T) {
 		})
 	}
 }
+
+// A markdown report whose host could only call it application/octet-stream
+// is words a model reads: it rides as prompt text, never as a document block
+// this wire documents only for PDF and plain text.
+func TestMarkdownAttachmentArrivesAsText(t *testing.T) {
+	root := t.TempDir()
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": "m", "role": "assistant", "content": []any{map[string]any{"type": "text", "text": "ok"}},
+			"stop_reason": "end_turn",
+		})
+	})
+	svc.fileRoot = root
+
+	path := filepath.Join(root, "report.md")
+	if err := os.WriteFile(path, []byte("[REPORT] implementation done.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "read this report")
+	a, _ := valueobject.NewAttachment("file://"+path, "application/octet-stream")
+	a.SetName("report.md")
+	m.AddAttachment(a)
+	conv.Append(m)
+	model, _ := entity.NewModel("m")
+
+	if err := svc.Send(context.Background(), conv, prov, model, nil); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := captured["messages"].([]any)
+	blocks, _ := msgs[0].(map[string]any)["content"].([]any)
+	if len(blocks) != 3 {
+		t.Fatalf("want prompt plus location note and one text block, got %#v", blocks)
+	}
+	for _, raw := range blocks {
+		if b, _ := raw.(map[string]any); b["type"] == "document" {
+			t.Fatalf("a document block reached the wire: %+v", b)
+		}
+	}
+	last, _ := blocks[2].(map[string]any)
+	text, _ := last["text"].(string)
+	if last["type"] != "text" || !strings.Contains(text, `<attachment name="report.md"`) ||
+		!strings.Contains(text, "[REPORT] implementation done.") {
+		t.Fatalf("the report did not arrive as text: %+v", last)
+	}
+}
+
+func TestPdfAttachmentStaysADocument(t *testing.T) {
+	root := t.TempDir()
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": "m", "role": "assistant", "content": []any{map[string]any{"type": "text", "text": "ok"}},
+			"stop_reason": "end_turn",
+		})
+	})
+	svc.fileRoot = root
+
+	path := filepath.Join(root, "brief.pdf")
+	if err := os.WriteFile(path, []byte("%PDF-1.7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "see attached")
+	a, _ := valueobject.NewAttachment("file://"+path, "application/pdf")
+	a.SetName("brief.pdf")
+	m.AddAttachment(a)
+	conv.Append(m)
+	model, _ := entity.NewModel("m")
+	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityFile})
+
+	if err := svc.Send(context.Background(), conv, prov, model, nil); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := captured["messages"].([]any)
+	blocks, _ := msgs[0].(map[string]any)["content"].([]any)
+	var doc map[string]any
+	for _, raw := range blocks {
+		if b, _ := raw.(map[string]any); b["type"] == "document" {
+			doc = b
+		}
+	}
+	if doc == nil {
+		t.Fatalf("a pdf must stay a document block: %+v", blocks)
+	}
+	src, _ := doc["source"].(map[string]any)
+	if src["type"] != "base64" || src["media_type"] != "application/pdf" {
+		t.Fatalf("document source: %+v", src)
+	}
+}
+
+// A document format this wire does not document is named with its local
+// copy, never sent as a document block the provider would refuse wholesale.
+func TestUnsupportedDocumentIsNamed(t *testing.T) {
+	root := t.TempDir()
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": "m", "role": "assistant", "content": []any{map[string]any{"type": "text", "text": "ok"}},
+			"stop_reason": "end_turn",
+		})
+	})
+	svc.fileRoot = root
+
+	path := filepath.Join(root, "brief.docx")
+	if err := os.WriteFile(path, []byte{'P', 'K', 3, 4, 0x14, 0, 0, 0, 8, 0}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "see attached")
+	a, _ := valueobject.NewAttachment("file://"+path, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+	a.SetName("brief.docx")
+	m.AddAttachment(a)
+	conv.Append(m)
+	model, _ := entity.NewModel("m")
+	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityFile})
+
+	if err := svc.Send(context.Background(), conv, prov, model, nil); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := captured["messages"].([]any)
+	blocks, _ := msgs[0].(map[string]any)["content"].([]any)
+	found := false
+	for _, raw := range blocks {
+		b, _ := raw.(map[string]any)
+		if b["type"] == "document" {
+			t.Fatalf("an unsupported document reached the wire: %+v", b)
+		}
+		if b["type"] == "text" {
+			if s, _ := b["text"].(string); strings.Contains(s, "not carried") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("the docx must be named, not carried: %+v", blocks)
+	}
+}
+
+// Text tool output rides the same way inside its tool_result: text blocks,
+// never a document.
+func TestToolOutputMarkdownArrivesAsText(t *testing.T) {
+	root := t.TempDir()
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": "m", "role": "assistant", "content": []any{map[string]any{"type": "text", "text": "ok"}},
+			"stop_reason": "end_turn",
+		})
+	})
+	svc.fileRoot = root
+
+	path := filepath.Join(root, "note.md")
+	if err := os.WriteFile(path, []byte("tool words\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleAssistant, "")
+	tc, _ := entity.NewToolCall("call_1", "read_md", `{}`, enum.TooltypeOrigin)
+	m.AddToolCall(tc)
+	m.SetToolOutput("call_1", "loaded")
+	a, _ := valueobject.NewAttachment("file://"+path, "application/octet-stream")
+	a.SetName("note.md")
+	m.SetToolOutputAttachments("call_1", []valueobject.Attachment{a})
+	conv.Append(m)
+	model, _ := entity.NewModel("m")
+
+	if err := svc.Send(context.Background(), conv, prov, model, nil); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := captured["messages"].([]any)
+	var result map[string]any
+	for _, raw := range msgs {
+		msg, _ := raw.(map[string]any)
+		content, _ := msg["content"].([]any)
+		for _, rawBlock := range content {
+			if b, _ := rawBlock.(map[string]any); b["type"] == "tool_result" {
+				result = b
+			}
+		}
+	}
+	if result == nil {
+		t.Fatalf("no tool_result block: %+v", msgs)
+	}
+	parts, _ := result["content"].([]any)
+	found := false
+	for _, raw := range parts {
+		b, _ := raw.(map[string]any)
+		if b["type"] == "document" {
+			t.Fatalf("a document block rode the tool result: %+v", b)
+		}
+		if b["type"] == "text" {
+			if s, _ := b["text"].(string); strings.Contains(s, "<attachment name=") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("the tool-output report did not arrive as text: %+v", parts)
+	}
+}

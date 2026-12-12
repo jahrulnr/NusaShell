@@ -23,6 +23,7 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/media"
 )
 
 // MaxAttachmentBytes returns the largest local media payload materialized by
@@ -144,6 +145,18 @@ func Omitted(a valueobject.Attachment, readers Readers) string {
 	return b.String()
 }
 
+// Uncarried names an attachment whose format the wire has no document part
+// for: a provider answers 400 for the whole request on an unsupported MIME
+// type, so the file is named with its local copy instead of sent. accepts says
+// what the wire does take, in its own words.
+func Uncarried(a valueobject.Attachment, accepts string) string {
+	name := safeName(a.Name())
+	if name == "" {
+		name = "attachment"
+	}
+	return WithSavedAt("(attached file: "+name+", "+a.MediaType()+" — not carried: this wire accepts "+accepts+")", a)
+}
+
 // pluralModality names the modality as a denominal object: "images" and
 // "files" read as classes, "audio" and "video" as mass nouns.
 func pluralModality(mod enum.Modality) string {
@@ -154,6 +167,43 @@ func pluralModality(mod enum.Modality) string {
 		return "files"
 	}
 	return mod.String()
+}
+
+// inlineTextLimit bounds what is pasted into a prompt: a report is a few tens
+// of kilobytes, and a file past this is better named than pasted.
+const inlineTextLimit = 256 << 10
+
+// AttachmentText renders a file attachment as the prompt text a wire reads
+// instead of uploading it: a text file's bytes whole inside an <attachment>
+// block, or one line naming the file. inline reports that the bytes are in the
+// text; textFile reports that the attachment is text at all, so a caller with a
+// document part of its own carries the file itself when it is not. The payload
+// decides what is text (media.IsTextPayload), never the name; a reference
+// this helper cannot open counts as text only when its own media type says so —
+// uploading a text file is exactly what a provider without file-part support
+// refuses for the whole request.
+func AttachmentText(a valueobject.Attachment, fileRoot MediaRoot) (text string, inline, textFile bool) {
+	name := safeName(a.Name())
+	if name == "" {
+		name = "attachment"
+	}
+	mediaType := a.MediaType()
+	declaredText := a.Modality() == enum.ModalityText
+	data, _, err := ResolveBase64(a, fileRoot)
+	raw, derr := base64.StdEncoding.DecodeString(data)
+	switch {
+	case err != nil || derr != nil:
+		return WithSavedAt("(attached file: "+name+", "+mediaType+" — cannot be read here)", a), false, declaredText
+	case !media.IsTextPayload(raw):
+		if declaredText {
+			return WithSavedAt("(attached file: "+name+", "+mediaType+" — not UTF-8 text, not shown inline)", a), false, true
+		}
+		return WithSavedAt("(attached file: "+name+", "+mediaType+" — not shown inline)", a), false, false
+	case len(raw) > inlineTextLimit:
+		return WithSavedAt("(attached file: "+name+", "+mediaType+" — too large to inline, "+strconv.Itoa(len(raw))+" bytes)", a), false, true
+	}
+	body := strings.ReplaceAll(string(raw), "</attachment", "<\\/attachment")
+	return "<attachment name=\"" + name + "\" media=\"" + mediaType + "\">\n" + body + "\n</attachment>", true, true
 }
 
 // safeName reduces a stored attachment name to one printable path base —

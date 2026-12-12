@@ -14,6 +14,7 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/media"
 )
 
 // FileReadTool reads a text file under the turn's workspace, or one an
@@ -105,7 +106,7 @@ func (tool *FileReadTool) Execute(ctx context.Context, call entity.ToolCall, _ s
 		return service.ToolResult{}, err
 	}
 	prefix = prefix[:n]
-	if top, _, _ := strings.Cut(service.SniffMediaType(prefix, input.Path), "/"); top != "text" {
+	if top, _, _ := strings.Cut(media.SniffMediaType(prefix, input.Path), "/"); top != "text" {
 		// The payload is routed from the handle already open and sniffed here:
 		// one read decides and hands over, so a path is never resolved twice and
 		// the bytes judged are the bytes served.

@@ -187,8 +187,12 @@ Three details matter:
 `encodeAttachment` maps a stored reference to the part shape for its modality:
 `image_url` for images, `video_url` for video (an OpenRouter extension),
 `input_audio` for audio — which must arrive as base64 because URL audio is
-rejected upstream — and a `file`/`file_data` part for everything else. URI
-materialization is delegated to `service/wire` (below).
+rejected upstream — and prompt text for everything else, because this wire
+has no portable document part: a readable file is inlined whole in an
+`<attachment>` block, and anything else leaves one naming line, both from
+`wire.AttachmentText` — the text-or-binary call is the payload's, via
+`media.IsTextPayload`, never the name's. URI materialization is delegated
+to `service/wire` (below).
 
 ### Response leg and finish reasons
 
@@ -308,7 +312,12 @@ suppresses the default entirely, keeping the verbatim escape hatch.
 
 Tool results ride `tool_result` blocks inside the next user turn (the wire
 has no tool role); a call's output attachments nest inside its own
-`tool_result` block natively, and an interrupted call yields an
+`tool_result` block natively. Attachment text rides as `text` blocks —
+`wire.AttachmentText` over the payload (`media.IsTextPayload`), the same
+rule the other wires use — and only a PDF rides as a binary `document`:
+this wire documents PDF and plain text for that block, so any other
+document format is named with its local copy instead of failing the whole
+request, and an interrupted call yields an
 `<untrusted_tool>`-wrapped `(interrupted — no result was recorded)` marker so strict validation still
 sees a result per `tool_use`. Streaming is named SSE: blocks accumulate by
 `content_block_*` index, `message_delta` carries the terminal `stop_reason`
@@ -344,9 +353,9 @@ Two deliberate stances define the request leg:
   and server items replay verbatim. `responses.id` stores the response id
   for support/debugging.
 
-`function_call` ↔ `function_call_output` pair on `call_id`; output
-attachments ride a labeled user item after the whole output block because
-`function_call_output.output` is a string on this surface. `usage` is
+`function_call` ↔ `function_call_output` pair on `call_id`; a call's
+output attachments nest inside its own `function_call_output`, under the
+same attachment rules as a message. `usage` is
 *inclusive* (`input_tokens` contains `cached_tokens`) → `NewUsageFromTotal`.
 Streaming is named SSE: text/reasoning deltas stream live,
 `response.completed` carries the full response and is the commit point (the
@@ -356,6 +365,24 @@ loop closes on it rather than waiting for server EOF), with accumulated
 `reasoning.effort` with `xhigh`/`max` clamped to `high` — the wire ceiling —
 and asks for `reasoning.summary: "auto"` as well so the reasoning actually
 surfaces to the user rather than running silently.
+
+**Attachments cost no upload unless they have to.** An `input_file` part on
+this wire is an upload, and a provider or model without file-part support
+rejects the entire request (`400`) for it; because a message's attachments
+are re-encoded from history on every turn, one such file would lock the
+room until its model binding changed. A file whose bytes are text —
+`media.IsTextPayload`, the same byte sniffer the media tools use: a type
+it calls `text/*`, valid UTF-8, no NUL byte — therefore rides as an
+`input_text` part carrying the same `<attachment name="…" media="…">` block
+the completion wire sends, whole up to 256 KiB and above that named rather
+than cut, preceded by the local copy's path the model may hand to its
+tools. Nothing here consults the extension: a file named `.md` that holds a
+zip container is a document, and a source file whose suffix the host could
+not name is text. An image stays `input_image`; a binary file (pdf, docx)
+stays `input_file` behind the modality the model declares, and falls back
+to a `wire.Omitted` line when the model declares it takes no files. A
+tool-output attachment follows the same rules inside its own
+`function_call_output`.
 
 ## The generatecontent adapter — `core/text/generatecontent`
 
@@ -397,8 +424,12 @@ The wire is role-alternated `contents` of typed parts (`user`/`model` only —
   rejected), `gemma` omits the config entirely, and unknown families get
   `includeThoughts` only.
 
-All modalities carry — image, audio, video, and files go `inlineData`
-base64 for local/inline references or `fileData` for remote URLs. Streaming
+Images, audio, video, and PDF ride as `inlineData` base64 for local/inline
+references or `fileData` for remote URLs; text rides as a `text` part
+(`wire.AttachmentText` over `media.IsTextPayload`, the same rule the other
+wires use), and a document format this wire does not accept is named with
+its local copy rather than sent — an unsupported MIME type is a 400 for the
+whole request. Streaming
 emits partial `GenerateContentResponse` payloads per `data:` line with **no
 terminal sentinel** — EOF is the commit point, so a stream that died before
 its first chunk reports truncated while a normal close commits whatever

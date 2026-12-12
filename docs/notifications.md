@@ -1,14 +1,15 @@
 # Desktop notification identity, rollup, and delivery
 
-Status: current implementation contract — revised 2026-12-08.
+Status: current implementation contract — revised 2026-12-12.
 Decision: [ADR-0010](adr/0010-notification-identity.md). This document is the behavior contract for the production implementation.
 
 ## 1. Ownership and execution flow
 
 | Rule | Owner layer/component |
 |---|---|
-| Category validity; protected/replaceable classification; key validation | `infrastructure/domain/service` notification value types |
-| Source-event classification and logical keys | `application/notify` |
+| Category vocabulary, validity, and protected/replaceable classification | `infrastructure/domain/enum` (`NotificationCategory`) |
+| Source-event classification and logical keys (the key's shape) | `application/notify` |
+| Key presence on the port contract (unknown category, empty identity) | `infrastructure/domain/service` (`Notification.Validate`) |
 | Routine rollup state, ordering, and latest visible state | `application/notify` |
 | OS handle/Tag/Group lifecycle and replacement result | `infrastructure/service/notify` |
 | Existing global enable, shutdown mute, availability, timeout | `application/notify` and existing sender |
@@ -29,26 +30,31 @@ Decision: [ADR-0010](adr/0010-notification-identity.md). This document is the be
 The exact Go-facing shape is:
 
 ```go
+// infrastructure/domain/enum
 type NotificationCategory string
 
 const (
-    CategoryReplyReady    NotificationCategory = "reply_ready"
-    CategoryApproval      NotificationCategory = "approval"
-    CategoryTurnFailed    NotificationCategory = "turn_failed"
-    CategoryAutomation    NotificationCategory = "automation"
-    CategoryUpdate        NotificationCategory = "update"
-    CategoryBossReport    NotificationCategory = "boss_report"
-    CategoryBossUrgent    NotificationCategory = "boss_urgent"
-    CategoryContactRequest NotificationCategory = "contact_request"
-    CategoryTest          NotificationCategory = "test"
+    NotificationReplyReady     NotificationCategory = "reply_ready"
+    NotificationApproval       NotificationCategory = "approval"
+    NotificationTurnFailed     NotificationCategory = "turn_failed"
+    NotificationAutomation     NotificationCategory = "automation"
+    NotificationUpdate         NotificationCategory = "update"
+    NotificationBossReport     NotificationCategory = "boss_report"
+    NotificationBossUrgent     NotificationCategory = "boss_urgent"
+    NotificationContactRequest NotificationCategory = "contact_request"
+    NotificationTest           NotificationCategory = "test"
 )
 
+func (c NotificationCategory) Replaceable() bool
+func (c NotificationCategory) Protected() bool
+
+// infrastructure/domain/service
 type Notification struct {
     Title    string
     Body     string
     Urgency  Urgency
     Icon     string
-    Category NotificationCategory
+    Category enum.NotificationCategory
     Key      string
 }
 
@@ -76,7 +82,7 @@ type Notifier interface {
 
 `OSID` is a freedesktop numeric ID only. It is zero on Windows/macOS and on unsupported Unix replacement. A zero ID is never passed back to a backend.
 
-Validation fails with the internal sentinel `ErrInvalidNotification` before any OS call when the category is unknown, the key is empty/whitespace, or a replaceable category does not use its exact routine key. There is no new public HTTP error code. Title/body/urgency/icon never determine category or identity.
+Validation fails with the internal sentinel `ErrInvalidNotification` before any OS call when the category is unknown or the key is empty/whitespace. The key's shape is the producer's: `application/notify` builds every key (see §2.1) and asserts that table itself, so the port keeps no second copy to disagree with. There is no new public HTTP error code. Title/body/urgency/icon never determine category or identity.
 
 ### 2.1 Policy derived from category
 
@@ -261,7 +267,7 @@ The source records for pending approvals, failed turns, automation runs, updates
 
 `GET /api/notifications` gains `sidekick` and `categories[]` beside the existing fields; `POST /api/notifications/test`, WebSocket events, CLI, and storage formats do not change. `notifications.desktop`, `notifications.sidekick`, and `notifications.events.<category>` are the writable leaves; every other notification behaviour is unchanged.
 
-The production implementation lives in `application/notify`, `infrastructure/domain/service`, and `infrastructure/service/notify`; this document is its behavior contract.
+The production implementation lives in `application/notify`, `infrastructure/domain/enum`, `infrastructure/domain/service`, and `infrastructure/service/notify`; this document is its behavior contract.
 
 ## 9. Acceptance trace
 

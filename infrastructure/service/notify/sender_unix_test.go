@@ -16,20 +16,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
 const testIcon = "/data/nusashell.png"
 
 func routine(key string) dservice.Notification {
-	category := dservice.CategoryReplyReady
+	category := enum.NotificationReplyReady
 	switch key {
 	case "automation":
-		category = dservice.CategoryAutomation
+		category = enum.NotificationAutomation
 	case "update":
-		category = dservice.CategoryUpdate
+		category = enum.NotificationUpdate
 	case "boss-report":
-		category = dservice.CategoryBossReport
+		category = enum.NotificationBossReport
 	}
 	return dservice.Notification{
 		Title: "Routine", Body: key, Urgency: dservice.UrgencyNormal,
@@ -37,22 +38,22 @@ func routine(key string) dservice.Notification {
 	}
 }
 
-func standalone(category dservice.NotificationCategory, key string) dservice.Notification {
+func standalone(category enum.NotificationCategory, key string) dservice.Notification {
 	return dservice.Notification{
 		Title: string(category), Body: "body", Urgency: dservice.UrgencyNormal,
 		Category: category, Key: key,
 	}
 }
 
-func notificationTestKey(category dservice.NotificationCategory) string {
+func notificationTestKey(category enum.NotificationCategory) string {
 	switch category {
-	case dservice.CategoryReplyReady:
+	case enum.NotificationReplyReady:
 		return "reply-ready"
-	case dservice.CategoryAutomation:
+	case enum.NotificationAutomation:
 		return "automation"
-	case dservice.CategoryUpdate:
+	case enum.NotificationUpdate:
 		return "update"
-	case dservice.CategoryBossReport:
+	case enum.NotificationBossReport:
 		return "boss-report"
 	default:
 		return string(category) + ":epoch:1"
@@ -61,7 +62,7 @@ func notificationTestKey(category dservice.NotificationCategory) string {
 
 func TestNotifySendCarriesTheAppIcon(t *testing.T) {
 	s := newUnixSender("notify-send", "", "notify-send", "NusaShell", testIcon, true)
-	n := standalone(dservice.CategoryTurnFailed, "turn-failed:c_1:epoch:1")
+	n := standalone(enum.NotificationTurnFailed, "turn-failed:c_1:epoch:1")
 	args := s.notifySendArgs(n, "Turn failed", s.icon, 0)
 	if !slices.Contains(args, "--icon="+testIcon) {
 		t.Fatalf("no app icon in %v", args)
@@ -78,7 +79,7 @@ func TestNotifySendCarriesTheAppIcon(t *testing.T) {
 
 func TestNotificationIconOverridesTheAppIcon(t *testing.T) {
 	s := newUnixSender("notify-send", "", "notify-send", "NusaShell", testIcon, true)
-	n := standalone(dservice.CategoryUpdate, "update")
+	n := standalone(enum.NotificationUpdate, "update")
 	args := s.notifySendArgs(n, "Update available", "system-software-update", 0)
 	if !slices.Contains(args, "--icon=system-software-update") {
 		t.Fatalf("per-notification icon missing from %v", args)
@@ -90,7 +91,7 @@ func TestNotificationIconOverridesTheAppIcon(t *testing.T) {
 
 func TestNotifySendWithoutAnIconLeavesItToTheSystem(t *testing.T) {
 	s := newUnixSender("notify-send", "", "notify-send", "NusaShell", "", true)
-	n := standalone(dservice.CategoryApproval, "approval:apr_1:epoch:1")
+	n := standalone(enum.NotificationApproval, "approval:apr_1:epoch:1")
 	for _, a := range s.notifySendArgs(n, "t", s.icon, 0) {
 		if len(a) >= 6 && a[:6] == "--icon" {
 			t.Fatalf("unexpected %q with no icon configured", a)
@@ -100,7 +101,7 @@ func TestNotifySendWithoutAnIconLeavesItToTheSystem(t *testing.T) {
 
 func TestGdbusCarriesTheAppIconAsAppIcon(t *testing.T) {
 	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", testIcon, true)
-	n := standalone(dservice.CategoryApproval, "approval:apr_1:epoch:1")
+	n := standalone(enum.NotificationApproval, "approval:apr_1:epoch:1")
 	n.Urgency = dservice.UrgencyCritical
 	args := s.gdbusArgs(n, "Approval needed", s.icon, 0)
 	i := slices.Index(args, "--")
@@ -116,7 +117,7 @@ func TestGdbusCarriesTheAppIconAsAppIcon(t *testing.T) {
 
 func TestGdbusNotificationIconOverridesTheAppIcon(t *testing.T) {
 	s := newUnixSender("gdbus", "gdbus", "gdbus", "NusaShell", testIcon, true)
-	n := standalone(dservice.CategoryUpdate, "update")
+	n := standalone(enum.NotificationUpdate, "update")
 	n.Urgency = dservice.UrgencyLow
 	args := s.gdbusArgs(n, "Update available", "system-software-update", 0)
 	i := slices.Index(args, "--")
@@ -137,8 +138,8 @@ func TestInvalidNotificationNeverCallsTheBackend(t *testing.T) {
 	})
 	for _, n := range []dservice.Notification{
 		{Category: "unknown", Key: "key"},
-		{Category: dservice.CategoryReplyReady, Key: "reply-ready:"},
-		{Category: dservice.CategoryApproval, Key: " \t"},
+		{Category: enum.NotificationReplyReady, Key: ""},
+		{Category: enum.NotificationApproval, Key: " \t"},
 	} {
 		if _, err := s.Notify(context.Background(), n); !errors.Is(err, dservice.ErrInvalidNotification) {
 			t.Errorf("Notify(%+v) error = %v", n, err)
@@ -389,12 +390,12 @@ func TestProtectedUnixNotificationsBypassRoutineCache(t *testing.T) {
 	if _, err := s.Notify(context.Background(), routine("reply-ready")); err != nil {
 		t.Fatal(err)
 	}
-	approval := standalone(dservice.CategoryApproval, "approval:apr_1:epoch:1")
+	approval := standalone(enum.NotificationApproval, "approval:apr_1:epoch:1")
 	approval.Urgency = dservice.UrgencyCritical
 	if _, err := s.Notify(context.Background(), approval); err != nil {
 		t.Fatal(err)
 	}
-	testNotification := standalone(dservice.CategoryTest, "test:epoch:2")
+	testNotification := standalone(enum.NotificationTest, "test:epoch:2")
 	if _, err := s.Notify(context.Background(), testNotification); err != nil {
 		t.Fatal(err)
 	}
@@ -648,7 +649,7 @@ func TestDetectKeepsAnOldNotifySendSendingWithoutIDs(t *testing.T) {
 
 func TestNotifySendWithoutIDSupportOmitsTheFlags(t *testing.T) {
 	s := newUnixSender("notify-send", "", "notify-send", "NusaShell", testIcon, false)
-	n := standalone(dservice.CategoryTurnFailed, "turn-failed:c_1:epoch:1")
+	n := standalone(enum.NotificationTurnFailed, "turn-failed:c_1:epoch:1")
 	args := s.notifySendArgs(n, "Turn failed", s.icon, 0)
 	for _, a := range args {
 		if a == "--print-id" || strings.HasPrefix(a, "--replace-id=") {
@@ -756,9 +757,9 @@ func TestProtectedCategoryAloneRequestsZeroUnixTimeout(t *testing.T) {
 				}
 				return []byte("57"), nil
 			})
-			for _, category := range []dservice.NotificationCategory{
-				dservice.CategoryApproval, dservice.CategoryTurnFailed, dservice.CategoryBossUrgent,
-				dservice.CategoryAutomation, dservice.CategoryBossReport,
+			for _, category := range []enum.NotificationCategory{
+				enum.NotificationApproval, enum.NotificationTurnFailed, enum.NotificationBossUrgent,
+				enum.NotificationAutomation, enum.NotificationBossReport,
 			} {
 				n := standalone(category, notificationTestKey(category))
 				n.Urgency = dservice.UrgencyNormal
@@ -769,9 +770,9 @@ func TestProtectedCategoryAloneRequestsZeroUnixTimeout(t *testing.T) {
 			if len(expires) != 5 {
 				t.Fatalf("backend calls = %d", len(expires))
 			}
-			for i, category := range []dservice.NotificationCategory{
-				dservice.CategoryApproval, dservice.CategoryTurnFailed, dservice.CategoryBossUrgent,
-				dservice.CategoryAutomation, dservice.CategoryBossReport,
+			for i, category := range []enum.NotificationCategory{
+				enum.NotificationApproval, enum.NotificationTurnFailed, enum.NotificationBossUrgent,
+				enum.NotificationAutomation, enum.NotificationBossReport,
 			} {
 				zero := category.Protected()
 				if kind == "gdbus" {

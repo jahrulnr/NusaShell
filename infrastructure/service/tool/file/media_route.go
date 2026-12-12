@@ -19,6 +19,7 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/media"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
@@ -132,7 +133,7 @@ func (r mediaRoute) attachOrRead(ctx context.Context, call entity.ToolCall, path
 // second open could read a different file. The caller owns f; nothing here
 // closes it.
 func (r mediaRoute) attachOrReadOpen(ctx context.Context, call entity.ToolCall, path, uri string, f io.Reader, info fs.FileInfo, prefix []byte) (dservice.ToolResult, error) {
-	mediaType := dservice.SniffMediaType(prefix, path)
+	mediaType := media.SniffMediaType(prefix, path)
 	att, err := valueobject.NewAttachment(uri, mediaType)
 	if err != nil {
 		return dservice.ToolResult{}, err

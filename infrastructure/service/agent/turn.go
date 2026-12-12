@@ -22,6 +22,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/media"
 	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
@@ -632,7 +633,7 @@ func (t *turnSink) keep(kind, name, mediaType, data string) (valueobject.Attachm
 		// every other caller does — bytes first, the file's own extension as
 		// the tie-breaker — so a voice note the raw sniffer calls video (or
 		// plain data) is still an audio attachment here.
-		mediaType = dservice.SniffMediaType(raw, name)
+		mediaType = media.SniffMediaType(raw, name)
 	}
 	if name = strings.TrimSpace(name); name == "" {
 		ext := ""
@@ -665,7 +666,7 @@ func (t *turnSink) link(uri, name, mediaType string) (valueobject.Attachment, er
 		// trusting an extension that may be missing or wrong. A file that
 		// cannot be read keeps the name's answer, then plain bytes.
 		if head := headOf(path); len(head) > 0 {
-			mediaType = dservice.SniffMediaType(head, path)
+			mediaType = media.SniffMediaType(head, path)
 		} else if mediaType = mime.TypeByExtension(filepath.Ext(path)); mediaType == "" {
 			mediaType = "application/octet-stream"
 		}

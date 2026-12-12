@@ -292,6 +292,21 @@ func marshalItem(it ItemBody) ([]json.RawMessage, error) {
 // request. A successfully carried local attachment is preceded by the path of
 // the copy the model may hand to its tools.
 func attachmentParts(a valueobject.Attachment, model entity.Model, fileRoot wire.MediaRoot) []any {
+	// A text file is prompt text on this wire: an input_file part is an upload,
+	// and a provider or model without file-part support answers 400 for the
+	// whole request — a message's attachments are re-encoded from history every
+	// turn, so one .md report locked the room it was sent in. The payload
+	// decides what is text; a binary document still needs the model's
+	// permission for its modality and rides as an uploaded part.
+	if mod := a.Modality(); mod == enum.ModalityText || mod == enum.ModalityFile {
+		if text, inline, textFile := wire.AttachmentText(a, fileRoot); textFile {
+			parts := []any{PartBody{Type: "input_text", Text: text}}
+			if note := wire.Attached(a); inline && note != "" {
+				parts = append([]any{PartBody{Type: "input_text", Text: note}}, parts...)
+			}
+			return parts
+		}
+	}
 	if !model.AcceptsInput(a.Modality()) {
 		return []any{PartBody{Type: "input_text", Text: wire.Omitted(a, fileRoot.Readers)}}
 	}
@@ -313,7 +328,10 @@ func attachmentParts(a valueobject.Attachment, model entity.Model, fileRoot wire
 
 // encodeAttachment resolves a reference into an input_image or input_file
 // part — URLs pass through (image_url/file_url), local and inline payloads
-// materialize as data: URIs (image_url/file_data).
+// materialize as data: URIs (image_url/file_data). Text-shaped files never
+// reach here: attachmentParts inlines them as prompt text before the
+// modality gate, so only images and binary files a parser alone could open
+// (pdf, docx) arrive as parts.
 func encodeAttachment(a valueobject.Attachment, fileRoot wire.MediaRoot) (PartBody, error) {
 	uri := a.URI()
 	remote := strings.HasPrefix(uri, "https://") || strings.HasPrefix(uri, "http://")
@@ -324,7 +342,7 @@ func encodeAttachment(a valueobject.Attachment, fileRoot wire.MediaRoot) (PartBo
 			return PartBody{}, err
 		}
 		return PartBody{Type: "input_image", ImageURL: u}, nil
-	case enum.ModalityFile, enum.ModalityText:
+	case enum.ModalityFile:
 		if remote {
 			if _, err := wire.ResolveURI(a, fileRoot); err != nil {
 				return PartBody{}, err

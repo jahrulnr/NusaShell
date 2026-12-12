@@ -42,6 +42,14 @@ For large requests, decompose first. Ticket the units that can be handed off or 
 - **Non-goals:** State what is intentionally outside the ticket so it can be completed without speculative work.
 - **Acceptance criteria:** Describe observable pass conditions and the real end-to-end evidence to attach: for example, a transcript, a rendered UI capture, or an actual request and resulting record. Green tests support the evidence; they don't replace it.
 
+### Attach relevant skills
+
+Before creating a project ticket, discover skills through the active runtime's native mechanism. Consider built-in, user/global, workspace/project, and harness- or agent-specific skills; don't hard-code one catalog or assume skills live only in a built-in directory. Include skills explicitly named by the owner when an exact path is supplied or surfaced by the runtime, plus skills that directly guide the assignee's implementation or verification. Don't attach skills based on loose keyword overlap or guess paths.
+
+Pass each selected skill's exact entrypoint file (for example, `SKILL.md` or the runtime's native skill/rule file) to the active board integration's ticket-creation operation using its file-attachment input. Use the exact workspace or absolute path surfaced by the runtime or supplied by the owner. Attach referenced supporting files only when needed to apply the skill. The board accepts up to 10 files of 25 MB each. Add a `Relevant skills` subsection to the ticket description with each exact skill name and a short reason it applies. Attachments complement the task description; they don't replace the goal, requirements, or acceptance criteria. If no skill is owner-named or directly applicable, omit both the subsection and the attachments.
+
+When starting an assigned ticket, open it through the active board integration and read its attached skill files using the local paths exposed with the ticket; don't make the assignee search its runtime's skill locations to rediscover them. If a relevant skill is identified after ticket creation, attach its file through the board's comment operation using its file-attachment input, and name it in the comment. If attachment fails, state the exact skill name and path in the ticket or comment, and say that it was not attached.
+
 ## Update only the fields you intend to change
 
 `board_update` is a patch, not a form to fill out. Send the ticket `ref` and only the fields you intend to change. To move a ticket to review, the entire payload is:

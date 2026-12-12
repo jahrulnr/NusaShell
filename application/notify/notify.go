@@ -77,7 +77,7 @@ type routineState struct {
 }
 
 type delivery struct {
-	category dservice.NotificationCategory
+	category enum.NotificationCategory
 	key      string
 	revision uint64
 	present  func(context.Context) dservice.Notification
@@ -213,7 +213,7 @@ func New(sender dservice.Notifier, enabled func() bool, rooms Rooms, appName str
 // rule applies — a turn the owner did not ask for stays silent in a
 // sidekick, worker, or watch room.
 type Policy struct {
-	Category   func(dservice.NotificationCategory) bool
+	Category   func(enum.NotificationCategory) bool
 	SidekickOn func() bool
 }
 
@@ -241,7 +241,7 @@ func (a *App) Status() Status {
 		Enabled: a.enabled(), Available: a.sender.Available(), Backend: a.sender.Name(),
 		Reason: a.sender.Reason(), Sidekick: a.sidekickEnabled(),
 	}
-	for _, category := range dservice.NotificationCategories() {
+	for _, category := range enum.NotificationCategories() {
 		on := true
 		if a.policy.Category != nil {
 			on = a.policy.Category(category)
@@ -257,7 +257,7 @@ func (a *App) Test(ctx context.Context) error {
 		return apperror.New(409, "desktop notifications are not available here: "+a.sender.Reason(), nil)
 	}
 	n := dservice.Notification{Title: a.app, Body: "Desktop notifications are working."}
-	n.Category = dservice.CategoryTest
+	n.Category = enum.NotificationTest
 	n.Key = notificationKey(n.Category, "", nextDeliverySequence())
 	ctx, cancel := context.WithTimeout(ctx, deliveryTimeout)
 	defer cancel()
@@ -287,7 +287,7 @@ func (a *App) ContactRequest(channel, name string) {
 	}
 	name = strings.TrimSpace(name)
 	body := name + " on " + label + " wants to talk to you — add them in Contacts."
-	a.send(dservice.CategoryContactRequest, "", func(context.Context) dservice.Notification {
+	a.send(enum.NotificationContactRequest, "", func(context.Context) dservice.Notification {
 		return dservice.Notification{Title: "NusaShell", Body: body, Urgency: dservice.UrgencyNormal}
 	}, nil)
 }
@@ -297,12 +297,12 @@ func (a *App) ContactRequest(channel, name string) {
 // event's report is critical and protected.
 func (a *App) Report(_, body string, urgent bool) {
 	if urgent {
-		a.send(dservice.CategoryBossUrgent, "", func(context.Context) dservice.Notification {
+		a.send(enum.NotificationBossUrgent, "", func(context.Context) dservice.Notification {
 			return dservice.Notification{Title: "NusaBoss", Body: body, Urgency: dservice.UrgencyCritical}
 		}, nil)
 		return
 	}
-	a.send(dservice.CategoryBossReport, "", func(context.Context) dservice.Notification {
+	a.send(enum.NotificationBossReport, "", func(context.Context) dservice.Notification {
 		return a.bossReportNotification()
 	}, func() {
 		a.bossReports.add(body)
@@ -312,7 +312,7 @@ func (a *App) Report(_, body string, urgent bool) {
 // send classifies and admits one delivery before any presentation or backend
 // work. Routine revisions share a per-key ordered lane; every standalone
 // delivery starts independently.
-func (a *App) send(category dservice.NotificationCategory, source string, present func(context.Context) dservice.Notification, record func()) {
+func (a *App) send(category enum.NotificationCategory, source string, present func(context.Context) dservice.Notification, record func()) {
 	if a.muted.Load() || !a.sender.Available() || !a.enabled() {
 		return
 	}
@@ -359,28 +359,28 @@ func (a *App) send(category dservice.NotificationCategory, source string, presen
 	go a.deliver(d)
 }
 
-func notificationKey(category dservice.NotificationCategory, source string, seq uint64) string {
+func notificationKey(category enum.NotificationCategory, source string, seq uint64) string {
 	switch category {
-	case dservice.CategoryReplyReady:
+	case enum.NotificationReplyReady:
 		return "reply-ready"
-	case dservice.CategoryAutomation:
+	case enum.NotificationAutomation:
 		return "automation"
-	case dservice.CategoryUpdate:
+	case enum.NotificationUpdate:
 		return "update"
-	case dservice.CategoryBossReport:
+	case enum.NotificationBossReport:
 		return "boss-report"
 	}
 	identity := fmt.Sprintf("%s:%d", processEpoch, seq)
 	switch category {
-	case dservice.CategoryApproval:
+	case enum.NotificationApproval:
 		return "approval:" + source + ":" + identity
-	case dservice.CategoryTurnFailed:
+	case enum.NotificationTurnFailed:
 		return "turn-failed:" + source + ":" + identity
-	case dservice.CategoryBossUrgent:
+	case enum.NotificationBossUrgent:
 		return "boss-urgent:" + identity
-	case dservice.CategoryContactRequest:
+	case enum.NotificationContactRequest:
 		return "contact-request:" + identity
-	case dservice.CategoryTest:
+	case enum.NotificationTest:
 		return "test:" + identity
 	default:
 		return ""
@@ -567,7 +567,7 @@ func (a *App) TurnFinished(convID, _ string, origin valueobject.TurnOrigin, exte
 		return
 	}
 	if err == nil {
-		a.send(dservice.CategoryReplyReady, convID, func(ctx context.Context) dservice.Notification {
+		a.send(enum.NotificationReplyReady, convID, func(ctx context.Context) dservice.Notification {
 			return a.replyNotification(ctx)
 		}, func() {
 			a.replies.add(convID)
@@ -577,7 +577,7 @@ func (a *App) TurnFinished(convID, _ string, origin valueobject.TurnOrigin, exte
 	if ae := apperror.As(err); ae.StatusCode() == 408 && !ae.IsUpstream() {
 		return
 	}
-	a.send(dservice.CategoryTurnFailed, convID, a.roomPresentation(convID, func(room string) dservice.Notification {
+	a.send(enum.NotificationTurnFailed, convID, a.roomPresentation(convID, func(room string) dservice.Notification {
 		return dservice.Notification{Title: "Turn failed", Body: room + "\n" + oneLine(apperror.As(err).Error(), 200),
 			Urgency: dservice.UrgencyNormal}
 	}), nil)
@@ -608,7 +608,7 @@ func (a *App) TurnEvent(convID string, ev event.TurnEvent) {
 	if what == "" {
 		what = r.Action().String()
 	}
-	a.send(dservice.CategoryApproval, r.ID(), a.roomPresentation(convID, func(room string) dservice.Notification {
+	a.send(enum.NotificationApproval, r.ID(), a.roomPresentation(convID, func(room string) dservice.Notification {
 		return dservice.Notification{Title: "Approval needed", Body: oneLine(what, 200) + "\n" + room,
 			Urgency: dservice.UrgencyCritical}
 	}), nil)
@@ -620,7 +620,7 @@ func (a *App) TurnEvent(convID string, ev event.TurnEvent) {
 func (a *App) AutomationRan(name string, status enum.RunStatus, note string) {
 	switch status {
 	case enum.RunCompleted, enum.RunFailed:
-		a.send(dservice.CategoryAutomation, "", func(context.Context) dservice.Notification {
+		a.send(enum.NotificationAutomation, "", func(context.Context) dservice.Notification {
 			return a.automationNotification()
 		}, func() {
 			a.automations.add(name, status, note)
@@ -630,7 +630,7 @@ func (a *App) AutomationRan(name string, status enum.RunStatus, note string) {
 
 // UpdateAvailable notifies once per release the update check newly sees.
 func (a *App) UpdateAvailable(version string) {
-	a.send(dservice.CategoryUpdate, version, func(context.Context) dservice.Notification {
+	a.send(enum.NotificationUpdate, version, func(context.Context) dservice.Notification {
 		return dservice.Notification{Title: "Update available", Body: a.app + " " + version + " is ready to install — open Settings → About",
 			Urgency: dservice.UrgencyLow, Icon: "system-software-update"}
 	}, nil)

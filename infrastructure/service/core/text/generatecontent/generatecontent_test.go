@@ -1191,3 +1191,174 @@ func TestOmittedAttachmentPlaceholderNamesFileAndReader(t *testing.T) {
 		})
 	}
 }
+
+// A markdown report whose host could only call it application/octet-stream
+// is words a model reads: it rides as a text part, never as inlineData of a
+// MIME type this wire rejects for the whole request.
+func TestMarkdownAttachmentArrivesAsText(t *testing.T) {
+	root := t.TempDir()
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(okBody([]any{map[string]any{"text": "ok"}}))
+	})
+	svc.fileRoot = root
+
+	path := filepath.Join(root, "report.md")
+	if err := os.WriteFile(path, []byte("[REPORT] implementation done.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "read this report")
+	a, _ := valueobject.NewAttachment("file://"+path, "application/octet-stream")
+	a.SetName("report.md")
+	m.AddAttachment(a)
+	conv.Append(m)
+	model, _ := entity.NewModel("gemini-3-flash")
+
+	if err := svc.Send(context.Background(), conv, prov, model, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(captured)
+	if strings.Contains(string(raw), `"inlineData"`) {
+		t.Fatalf("an inlineData part reached the wire: %s", raw)
+	}
+	contents, _ := captured["contents"].([]any)
+	parts, _ := contents[0].(map[string]any)["parts"].([]any)
+	found := false
+	for _, rawPart := range parts {
+		p, _ := rawPart.(map[string]any)
+		text, _ := p["text"].(string)
+		if strings.Contains(text, `<attachment name="report.md"`) &&
+			strings.Contains(text, "[REPORT] implementation done.") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the report did not arrive as a text part: %+v", parts)
+	}
+}
+
+func TestPdfAttachmentStaysInlineData(t *testing.T) {
+	root := t.TempDir()
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(okBody([]any{map[string]any{"text": "ok"}}))
+	})
+	svc.fileRoot = root
+
+	path := filepath.Join(root, "brief.pdf")
+	if err := os.WriteFile(path, []byte("%PDF-1.7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "see attached")
+	a, _ := valueobject.NewAttachment("file://"+path, "application/pdf")
+	a.SetName("brief.pdf")
+	m.AddAttachment(a)
+	conv.Append(m)
+	model, _ := entity.NewModel("gemini-3-flash")
+	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityFile})
+
+	if err := svc.Send(context.Background(), conv, prov, model, nil); err != nil {
+		t.Fatal(err)
+	}
+	contents, _ := captured["contents"].([]any)
+	parts, _ := contents[0].(map[string]any)["parts"].([]any)
+	var blob map[string]any
+	for _, rawPart := range parts {
+		if p, _ := rawPart.(map[string]any); p["inlineData"] != nil {
+			blob, _ = p["inlineData"].(map[string]any)
+		}
+	}
+	if blob == nil || blob["mimeType"] != "application/pdf" {
+		t.Fatalf("inlineData: %+v, want a pdf blob", blob)
+	}
+}
+
+// A document format this wire does not accept is named with its local copy,
+// never sent as inlineData of an unsupported MIME type.
+func TestUnsupportedDocumentIsNamed(t *testing.T) {
+	root := t.TempDir()
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(okBody([]any{map[string]any{"text": "ok"}}))
+	})
+	svc.fileRoot = root
+
+	path := filepath.Join(root, "brief.docx")
+	if err := os.WriteFile(path, []byte{'P', 'K', 3, 4, 0x14, 0, 0, 0, 8, 0}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "see attached")
+	a, _ := valueobject.NewAttachment("file://"+path, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+	a.SetName("brief.docx")
+	m.AddAttachment(a)
+	conv.Append(m)
+	model, _ := entity.NewModel("gemini-3-flash")
+	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityFile})
+
+	if err := svc.Send(context.Background(), conv, prov, model, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(captured)
+	if strings.Contains(string(raw), `"inlineData"`) {
+		t.Fatalf("an inlineData part reached the wire: %s", raw)
+	}
+	if !strings.Contains(string(raw), "not carried") {
+		t.Fatalf("the docx must be named, not carried: %s", raw)
+	}
+}
+
+// Text tool output rides the same way after its functionResponse: a text
+// part, never inlineData.
+func TestToolOutputMarkdownArrivesAsText(t *testing.T) {
+	root := t.TempDir()
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(okBody([]any{map[string]any{"text": "ok"}}))
+	})
+	svc.fileRoot = root
+
+	path := filepath.Join(root, "note.md")
+	if err := os.WriteFile(path, []byte("tool words\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleAssistant, "")
+	tc, _ := entity.NewToolCall("call_1", "read_md", `{}`, enum.TooltypeOrigin)
+	m.AddToolCall(tc)
+	m.SetToolOutput("call_1", "loaded")
+	a, _ := valueobject.NewAttachment("file://"+path, "application/octet-stream")
+	a.SetName("note.md")
+	m.SetToolOutputAttachments("call_1", []valueobject.Attachment{a})
+	conv.Append(m)
+	model, _ := entity.NewModel("gemini-3-flash")
+
+	if err := svc.Send(context.Background(), conv, prov, model, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(captured)
+	if strings.Contains(string(raw), `"inlineData"`) {
+		t.Fatalf("an inlineData part reached the wire: %s", raw)
+	}
+	contents, _ := captured["contents"].([]any)
+	found := false
+	for _, rawContent := range contents {
+		parts, _ := rawContent.(map[string]any)["parts"].([]any)
+		for _, rawPart := range parts {
+			p, _ := rawPart.(map[string]any)
+			text, _ := p["text"].(string)
+			if strings.Contains(text, `<attachment name="note.md"`) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("the tool-output report did not arrive as text: %s", raw)
+	}
+}

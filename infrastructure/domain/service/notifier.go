@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
 // Urgency ranks a desktop notification. Backends without urgency ignore it.
@@ -14,32 +16,6 @@ const (
 	UrgencyNormal   Urgency = "normal"
 	UrgencyCritical Urgency = "critical"
 )
-
-// NotificationCategory classifies the source event, independently of its
-// presentation. Routine categories may replace an earlier desktop item;
-// protected categories always stand alone.
-type NotificationCategory string
-
-const (
-	CategoryReplyReady     NotificationCategory = "reply_ready"
-	CategoryApproval       NotificationCategory = "approval"
-	CategoryTurnFailed     NotificationCategory = "turn_failed"
-	CategoryAutomation     NotificationCategory = "automation"
-	CategoryUpdate         NotificationCategory = "update"
-	CategoryBossReport     NotificationCategory = "boss_report"
-	CategoryBossUrgent     NotificationCategory = "boss_urgent"
-	CategoryContactRequest NotificationCategory = "contact_request"
-	CategoryTest           NotificationCategory = "test"
-)
-
-// NotificationCategories lists the closed set in the order the Settings page
-// renders it.
-func NotificationCategories() []NotificationCategory {
-	return []NotificationCategory{
-		CategoryReplyReady, CategoryApproval, CategoryTurnFailed, CategoryAutomation,
-		CategoryUpdate, CategoryBossReport, CategoryBossUrgent, CategoryContactRequest, CategoryTest,
-	}
-}
 
 // ErrInvalidNotification reports an unknown category or an identity that
 // does not satisfy the notification contract.
@@ -54,63 +30,22 @@ type Notification struct {
 	Body     string
 	Urgency  Urgency
 	Icon     string
-	Category NotificationCategory
+	Category enum.NotificationCategory
 	Key      string
 }
 
-// Validate checks the category and logical identity before an adapter calls
-// the operating system.
+// Validate checks that the category is one the vocabulary names and that the
+// logical identity is present. The key's shape is the producer's business:
+// application/notify owns how each category is identified, and a second table
+// here could only disagree with it.
 func (n Notification) Validate() error {
-	switch n.Category {
-	case CategoryReplyReady, CategoryApproval, CategoryTurnFailed, CategoryAutomation,
-		CategoryUpdate, CategoryBossReport, CategoryBossUrgent, CategoryContactRequest, CategoryTest:
-	default:
+	if _, ok := enum.ParseNotificationCategory(string(n.Category)); !ok {
 		return ErrInvalidNotification
 	}
 	if strings.TrimSpace(n.Key) == "" {
 		return ErrInvalidNotification
 	}
-	switch n.Category {
-	case CategoryReplyReady:
-		if n.Key != "reply-ready" {
-			return ErrInvalidNotification
-		}
-	case CategoryAutomation:
-		if n.Key != "automation" {
-			return ErrInvalidNotification
-		}
-	case CategoryUpdate:
-		if n.Key != "update" {
-			return ErrInvalidNotification
-		}
-	case CategoryBossReport:
-		if n.Key != "boss-report" {
-			return ErrInvalidNotification
-		}
-	}
 	return nil
-}
-
-// Replaceable reports whether this category participates in routine desktop
-// replacement. Platform support is decided by the adapter.
-func (c NotificationCategory) Replaceable() bool {
-	switch c {
-	case CategoryReplyReady, CategoryAutomation, CategoryUpdate, CategoryBossReport:
-		return true
-	default:
-		return false
-	}
-}
-
-// Protected reports whether application policy must preserve this delivery
-// independently: no coalescing, replacement, cap, room mute, expiry, or close.
-func (c NotificationCategory) Protected() bool {
-	switch c {
-	case CategoryApproval, CategoryTurnFailed, CategoryBossUrgent:
-		return true
-	default:
-		return false
-	}
 }
 
 // ReplacementOutcome describes what the backend could establish about a

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
@@ -40,9 +41,9 @@ func TestWindowsSenderSetsProcessGroupAndKeyTagBeforeShow(t *testing.T) {
 	})
 	keys := []string{"reply-ready", "reply-ready", "approval:apr_1:epoch:1"}
 	for i, key := range keys {
-		category := dservice.CategoryReplyReady
+		category := enum.NotificationReplyReady
 		if i == 2 {
-			category = dservice.CategoryApproval
+			category = enum.NotificationApproval
 		}
 		receipt, err := sender.Notify(context.Background(), dservice.Notification{
 			Title: "title", Body: "body", Category: category, Key: key,
@@ -117,7 +118,7 @@ func TestWindowsInvalidNotificationNeverStartsPowerShell(t *testing.T) {
 		calls++
 		return nil, nil
 	})
-	_, err := sender.Notify(context.Background(), dservice.Notification{Category: dservice.CategoryReplyReady, Key: "reply-ready:"})
+	_, err := sender.Notify(context.Background(), dservice.Notification{Category: enum.NotificationReplyReady, Key: ""})
 	if !errors.Is(err, dservice.ErrInvalidNotification) || calls != 0 {
 		t.Fatalf("invalid error/calls = %v / %d", err, calls)
 	}
@@ -130,7 +131,7 @@ func TestWindowsBackendErrorIsReturnedWithoutRetry(t *testing.T) {
 		return []byte("denied"), errors.New("exit status 1")
 	})
 	receipt, err := sender.Notify(context.Background(), dservice.Notification{
-		Title: "title", Category: dservice.CategoryBossUrgent, Key: "boss-urgent:epoch:1",
+		Title: "title", Category: enum.NotificationBossUrgent, Key: "boss-urgent:epoch:1",
 	})
 	if err == nil || !strings.Contains(err.Error(), "denied") || calls != 1 || receipt.Replacement != dservice.ReplacementUnknown {
 		t.Fatalf("receipt/error/calls = %+v / %v / %d", receipt, err, calls)

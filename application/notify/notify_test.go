@@ -189,17 +189,17 @@ func TestSourceClassificationAndStandaloneKeyShapes(t *testing.T) {
 	if len(got) != 8 {
 		t.Fatalf("got %d notifications, want 8: %+v", len(got), got)
 	}
-	patterns := map[dservice.NotificationCategory]*regexp.Regexp{
-		dservice.CategoryReplyReady: regexp.MustCompile(`^reply-ready$`),
-		dservice.CategoryTurnFailed: regexp.MustCompile(`^turn-failed:c_1:[0-9a-f]{32}:[0-9]+$`),
-		dservice.CategoryApproval:   regexp.MustCompile(`^approval:apr_1:[0-9a-f]{32}:[0-9]+$`),
-		dservice.CategoryBossReport: regexp.MustCompile(`^boss-report$`),
-		dservice.CategoryBossUrgent: regexp.MustCompile(`^boss-urgent:[0-9a-f]{32}:[0-9]+$`),
-		dservice.CategoryAutomation: regexp.MustCompile(`^automation$`),
-		dservice.CategoryUpdate:     regexp.MustCompile(`^update$`),
-		dservice.CategoryTest:       regexp.MustCompile(`^test:[0-9a-f]{32}:[0-9]+$`),
+	patterns := map[enum.NotificationCategory]*regexp.Regexp{
+		enum.NotificationReplyReady: regexp.MustCompile(`^reply-ready$`),
+		enum.NotificationTurnFailed: regexp.MustCompile(`^turn-failed:c_1:[0-9a-f]{32}:[0-9]+$`),
+		enum.NotificationApproval:   regexp.MustCompile(`^approval:apr_1:[0-9a-f]{32}:[0-9]+$`),
+		enum.NotificationBossReport: regexp.MustCompile(`^boss-report$`),
+		enum.NotificationBossUrgent: regexp.MustCompile(`^boss-urgent:[0-9a-f]{32}:[0-9]+$`),
+		enum.NotificationAutomation: regexp.MustCompile(`^automation$`),
+		enum.NotificationUpdate:     regexp.MustCompile(`^update$`),
+		enum.NotificationTest:       regexp.MustCompile(`^test:[0-9a-f]{32}:[0-9]+$`),
 	}
-	seen := map[dservice.NotificationCategory]bool{}
+	seen := map[enum.NotificationCategory]bool{}
 	for _, n := range got {
 		pattern := patterns[n.Category]
 		if pattern == nil || !pattern.MatchString(n.Key) {
@@ -278,7 +278,7 @@ func TestReplyRollupListsLatestRoomsAndCount(t *testing.T) {
 		app.TurnFinished(id, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	}
 	rollup := waitForMatch(t, s, func(n dservice.Notification) bool {
-		return n.Category == dservice.CategoryReplyReady && n.Title == "4 replies ready"
+		return n.Category == enum.NotificationReplyReady && n.Title == "4 replies ready"
 	})
 	if rollup.Key != "reply-ready" {
 		t.Fatalf("reply rollup key = %q", rollup.Key)
@@ -314,7 +314,7 @@ func TestConversationTurnStillNotifies(t *testing.T) {
 			app, s := setup(t, true)
 			app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: kind}, false, nil, valueobject.TurnFact{})
 			got := waitFor(t, s, 1)
-			if len(got) != 1 || got[0].Category != dservice.CategoryReplyReady {
+			if len(got) != 1 || got[0].Category != enum.NotificationReplyReady {
 				t.Fatalf("a %s turn's reply should notify: %+v", kind, got)
 			}
 		})
@@ -344,7 +344,7 @@ func TestFailedTurnIsProtectedNormalUrgencyError(t *testing.T) {
 	app, s := setup(t, true)
 	app.TurnFinished("c_1", "edit", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, apperror.New(502, "upstream is down", nil), valueobject.TurnFact{})
 	got := waitFor(t, s, 1)
-	if len(got) != 1 || got[0].Title != "Turn failed" || got[0].Category != dservice.CategoryTurnFailed {
+	if len(got) != 1 || got[0].Title != "Turn failed" || got[0].Category != enum.NotificationTurnFailed {
 		t.Fatalf("got %+v", got)
 	}
 	if !got[0].Category.Protected() || got[0].Urgency != dservice.UrgencyNormal {
@@ -356,7 +356,7 @@ func TestApprovalIsCriticalProtectedQuestion(t *testing.T) {
 	app, s := setup(t, true)
 	app.TurnEvent("c_1", approvalEvent(t, "apr_1"))
 	got := waitFor(t, s, 1)
-	if len(got) != 1 || got[0].Title != "Approval needed" || got[0].Category != dservice.CategoryApproval {
+	if len(got) != 1 || got[0].Title != "Approval needed" || got[0].Category != enum.NotificationApproval {
 		t.Fatalf("got %+v", got)
 	}
 	if !got[0].Category.Protected() || got[0].Urgency != dservice.UrgencyCritical {
@@ -371,19 +371,19 @@ func TestBossReportsRollUpWhileUrgentStaysProtected(t *testing.T) {
 	app.Report("c_1", "urgent incident", true)
 
 	rollup := waitForMatch(t, s, func(n dservice.Notification) bool {
-		return n.Category == dservice.CategoryBossReport && strings.Contains(n.Body, "2 routine reports since startup")
+		return n.Category == enum.NotificationBossReport && strings.Contains(n.Body, "2 routine reports since startup")
 	})
 	if rollup.Key != "boss-report" || !strings.Contains(rollup.Body, "Latest: second routine report") {
 		t.Fatalf("boss report rollup = %+v", rollup)
 	}
 	urgent := waitForMatch(t, s, func(n dservice.Notification) bool {
-		return n.Category == dservice.CategoryBossUrgent
+		return n.Category == enum.NotificationBossUrgent
 	})
 	if urgent.Key == rollup.Key || !urgent.Category.Protected() || urgent.Body != "urgent incident" || urgent.Urgency != dservice.UrgencyCritical {
 		t.Fatalf("urgent boss notification was rolled up or changed: %+v", urgent)
 	}
 	for _, n := range s.take() {
-		if n.Category == dservice.CategoryBossReport && n.Key != "boss-report" {
+		if n.Category == enum.NotificationBossReport && n.Key != "boss-report" {
 			t.Fatalf("routine boss reports used multiple logical keys: %+v", s.take())
 		}
 	}
@@ -395,7 +395,7 @@ func TestAutomationOutcomesRollIntoOneLogicalItem(t *testing.T) {
 	app.AutomationRan("Nightly", enum.RunFailed, "the agent died")
 	app.AutomationRan("Nightly", enum.RunInterrupted, "server stopped")
 	rollup := waitForMatch(t, s, func(n dservice.Notification) bool {
-		return n.Category == dservice.CategoryAutomation && strings.Contains(n.Body, "2 automation runs since startup")
+		return n.Category == enum.NotificationAutomation && strings.Contains(n.Body, "2 automation runs since startup")
 	})
 	if rollup.Key != "automation" || rollup.Title != "Automation runs" || rollup.Urgency != dservice.UrgencyNormal {
 		t.Fatalf("automation rollup identity/presentation = %+v", rollup)
@@ -418,7 +418,7 @@ func TestAutomationRollupReportsEarlierRunsBeyondTheVisibleList(t *testing.T) {
 		app.AutomationRan(name, enum.RunCompleted, "")
 	}
 	rollup := waitForMatch(t, s, func(n dservice.Notification) bool {
-		return n.Category == dservice.CategoryAutomation && strings.Contains(n.Body, "4 automation runs since startup")
+		return n.Category == enum.NotificationAutomation && strings.Contains(n.Body, "4 automation runs since startup")
 	})
 	for _, part := range []string{"Four finished", "Three finished", "Two finished", "+1 earlier runs"} {
 		if !strings.Contains(rollup.Body, part) {
@@ -462,7 +462,7 @@ func TestTestRouteIgnoresDisabledSettingButHonorsMute(t *testing.T) {
 	if err := app.Test(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := waitFor(t, s, 1); len(got) != 1 || got[0].Category != dservice.CategoryTest {
+	if got := waitFor(t, s, 1); len(got) != 1 || got[0].Category != enum.NotificationTest {
 		t.Fatalf("test delivery = %+v", got)
 	}
 	app.Mute()
@@ -475,7 +475,7 @@ func TestUpdateAvailableNotifies(t *testing.T) {
 	app, s := setup(t, true)
 	app.UpdateAvailable("1.2.3")
 	got := waitFor(t, s, 1)
-	if len(got) != 1 || got[0].Title != "Update available" || got[0].Category != dservice.CategoryUpdate {
+	if len(got) != 1 || got[0].Title != "Update available" || got[0].Category != enum.NotificationUpdate {
 		t.Fatalf("got %+v", got)
 	}
 	if got[0].Body == "" || got[0].Icon != "system-software-update" || got[0].Urgency != dservice.UrgencyLow {
@@ -488,7 +488,7 @@ func TestUpdateNotificationsUseOneLogicalItemWithTheLatestVersion(t *testing.T) 
 	app.UpdateAvailable("1.2.3")
 	app.UpdateAvailable("1.2.4")
 	latest := waitForMatch(t, s, func(n dservice.Notification) bool {
-		return n.Category == dservice.CategoryUpdate && strings.Contains(n.Body, "1.2.4")
+		return n.Category == enum.NotificationUpdate && strings.Contains(n.Body, "1.2.4")
 	})
 	if latest.Key != "update" {
 		t.Fatalf("update key = %q", latest.Key)
@@ -590,7 +590,7 @@ func TestProtectedAndStandaloneDeliveriesBypassRoutineLane(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	s.hook = func(_ context.Context, n dservice.Notification) error {
-		if n.Category == dservice.CategoryReplyReady {
+		if n.Category == enum.NotificationReplyReady {
 			close(started)
 			<-release
 		}
@@ -681,7 +681,7 @@ func TestConcurrentRoutineAdmissionKeepsOneInFlightAndOneSuccessor(t *testing.T)
 func TestContactRequestNotification(t *testing.T) {
 	app, s := setup(t, true)
 	app.ContactRequest("whatsapp", "Budi")
-	n := waitForMatch(t, s, func(n dservice.Notification) bool { return n.Category == dservice.CategoryContactRequest })
+	n := waitForMatch(t, s, func(n dservice.Notification) bool { return n.Category == enum.NotificationContactRequest })
 	if n.Title != "NusaShell" || n.Body != "Budi on WhatsApp wants to talk to you — add them in Contacts." || n.Urgency != dservice.UrgencyNormal {
 		t.Fatalf("notification = %+v", n)
 	}
@@ -722,7 +722,7 @@ func TestRoleRoomTurnsStaySilent(t *testing.T) {
 	app.TurnFinished("watch", "send", conversationOrigin(), false, nil, watchFact())
 	app.TurnFinished("lead", "send", conversationOrigin(), false, nil, valueobject.TurnFact{})
 	got := waitFor(t, s, 1)
-	if len(got) != 1 || got[0].Category != dservice.CategoryReplyReady {
+	if len(got) != 1 || got[0].Category != enum.NotificationReplyReady {
 		t.Fatalf("only the lead's turn may notify: %+v", got)
 	}
 	assertNoNewNotifications(t, s, 1)
@@ -746,7 +746,7 @@ func TestRoleRoomOwnerAskedTurnNotifies(t *testing.T) {
 	app.TurnFinished("sidekick", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, sidekickFact())
 	app.TurnFinished("worker", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "whatsapp"}, false, nil, workerFact())
 	got := waitForMatch(t, s, func(n dservice.Notification) bool {
-		return n.Category == dservice.CategoryReplyReady && strings.Contains(n.Body, "2 replies across 2 rooms")
+		return n.Category == enum.NotificationReplyReady && strings.Contains(n.Body, "2 replies across 2 rooms")
 	})
 	if got.Title != "2 replies ready" {
 		t.Fatalf("owner-asked turns in role rooms must notify: %+v", got)
@@ -761,7 +761,7 @@ func TestSidekickOnRestoresRoleRoomNotifications(t *testing.T) {
 	app.UsePolicy(Policy{SidekickOn: func() bool { return true }})
 	app.TurnFinished("sidekick", "send", conversationOrigin(), false, nil, sidekickFact())
 	got := waitFor(t, s, 1)
-	if len(got) != 1 || got[0].Category != dservice.CategoryReplyReady {
+	if len(got) != 1 || got[0].Category != enum.NotificationReplyReady {
 		t.Fatalf("sidekick-on delivery = %+v", got)
 	}
 }
@@ -771,13 +771,13 @@ func TestSidekickOnRestoresRoleRoomNotifications(t *testing.T) {
 func TestCategoryOffSilencesOnlyThatCategory(t *testing.T) {
 	s := newFakeSender()
 	app := New(s, func() bool { return true }, roleRooms(), "NusaShell", nil)
-	app.UsePolicy(Policy{Category: func(c dservice.NotificationCategory) bool {
-		return c != dservice.CategoryApproval
+	app.UsePolicy(Policy{Category: func(c enum.NotificationCategory) bool {
+		return c != enum.NotificationApproval
 	}})
 	app.TurnEvent("lead", approvalEvent(t, "apr_off"))
 	app.TurnFinished("lead", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
 	got := waitFor(t, s, 1)
-	if len(got) != 1 || got[0].Category != dservice.CategoryReplyReady {
+	if len(got) != 1 || got[0].Category != enum.NotificationReplyReady {
 		t.Fatalf("reply_ready must still deliver: %+v", got)
 	}
 	assertNoNewNotifications(t, s, 1)
@@ -794,7 +794,7 @@ func TestRoleDecisionNeverLooksTheRoomUp(t *testing.T) {
 	app.TurnFinished("sidekick", "send", conversationOrigin(), false, nil, sidekickFact())
 	app.TurnFinished("lead", "send", conversationOrigin(), false, nil, valueobject.TurnFact{})
 	got := waitFor(t, s, 1)
-	if len(got) != 1 || got[0].Category != dservice.CategoryReplyReady {
+	if len(got) != 1 || got[0].Category != enum.NotificationReplyReady {
 		t.Fatalf("the fact must decide the role: %+v", got)
 	}
 	assertNoNewNotifications(t, s, 1)
@@ -809,7 +809,7 @@ func TestStatusReportsPolicy(t *testing.T) {
 	if st.Sidekick {
 		t.Fatal("no policy: sidekick turns must read silent")
 	}
-	if len(st.Categories) != len(dservice.NotificationCategories()) {
+	if len(st.Categories) != len(enum.NotificationCategories()) {
 		t.Fatalf("categories = %+v", st.Categories)
 	}
 	for _, c := range st.Categories {
@@ -818,7 +818,7 @@ func TestStatusReportsPolicy(t *testing.T) {
 		}
 	}
 	app.UsePolicy(Policy{
-		Category:   func(c dservice.NotificationCategory) bool { return c != dservice.CategoryApproval },
+		Category:   func(c enum.NotificationCategory) bool { return c != enum.NotificationApproval },
 		SidekickOn: func() bool { return true },
 	})
 	st = app.Status()
@@ -826,9 +826,52 @@ func TestStatusReportsPolicy(t *testing.T) {
 		t.Fatal("policy on: sidekick must read on")
 	}
 	for _, c := range st.Categories {
-		want := c.ID != string(dservice.CategoryApproval)
+		want := c.ID != string(enum.NotificationApproval)
 		if c.On != want {
 			t.Fatalf("category %s on=%v, want %v", c.ID, c.On, want)
+		}
+	}
+}
+
+// The key shape is this package's alone: routine categories keep their
+// constant logical key, every other category is identified per delivery and
+// never repeats for two sequences.
+func TestNotificationKeyNamesEveryCategory(t *testing.T) {
+	exact := map[enum.NotificationCategory]string{
+		enum.NotificationReplyReady: "reply-ready",
+		enum.NotificationAutomation: "automation",
+		enum.NotificationUpdate:     "update",
+		enum.NotificationBossReport: "boss-report",
+	}
+	prefixed := map[enum.NotificationCategory]string{
+		enum.NotificationApproval:       "approval:",
+		enum.NotificationTurnFailed:     "turn-failed:",
+		enum.NotificationBossUrgent:     "boss-urgent:",
+		enum.NotificationContactRequest: "contact-request:",
+		enum.NotificationTest:           "test:",
+	}
+	for _, category := range enum.NotificationCategories() {
+		key := notificationKey(category, "src", 7)
+		if key == "" {
+			t.Errorf("%s: notificationKey = %q, want a non-empty key", category, key)
+			continue
+		}
+		if want, ok := exact[category]; ok {
+			if key != want {
+				t.Errorf("%s: notificationKey = %q, want exactly %q", category, key, want)
+			}
+			continue
+		}
+		wantPrefix, ok := prefixed[category]
+		if !ok {
+			t.Errorf("%s: no expected key shape recorded", category)
+			continue
+		}
+		if !strings.HasPrefix(key, wantPrefix) {
+			t.Errorf("%s: notificationKey = %q, want prefix %q", category, key, wantPrefix)
+		}
+		if other := notificationKey(category, "src", 8); other == key {
+			t.Errorf("%s: notificationKey repeats across sequences: %q", category, key)
 		}
 	}
 }

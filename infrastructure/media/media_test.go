@@ -1,4 +1,4 @@
-package service
+package media
 
 import "testing"
 
@@ -34,6 +34,41 @@ func TestSniffMediaType(t *testing.T) {
 	for _, tc := range cases {
 		if got := SniffMediaType(tc.raw, tc.path); got != tc.want {
 			t.Errorf("%s (%s): SniffMediaType = %q, want %q", tc.name, tc.path, got, tc.want)
+		}
+	}
+}
+
+// The bytes decide whether a payload is words a model reads: text shapes the
+// sniffer calls text, valid UTF-8 with no NUL, are text; a recognized magic
+// number (pdf, a zip container, an image) or a non-UTF-8/NUL-bearing payload
+// is a document only a parser could open. No name is consulted.
+func TestIsTextPayload(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  []byte
+		want bool
+	}{
+		{"markdown", []byte("# Title\n\n- a\n"), true},
+		{"csv", []byte("a,b,c\n1,2,3\n"), true},
+		{"html", []byte("<!doctype html><html><body>x</body></html>\n"), true},
+		{"javascript", []byte("const a = 1;\nexport default a;\n"), true},
+		{"json", []byte(`{"a":1}`), true},
+		{"yaml", []byte("a: 1\nb:\n  - x\n"), true},
+		{"rust source", []byte("fn main() { println!(\"hi\"); }\n"), true},
+		{"ansi-colored log", []byte("\x1b[31mERROR\x1b[0m something failed\n"), true},
+		{"svg markup", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>`), true},
+		{"empty", nil, true},
+		{"pdf", []byte("%PDF-1.7\n"), false},
+		{"zip container", []byte{'P', 'K', 3, 4, 0x14, 0, 0, 0, 8, 0}, false},
+		{"png", []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d}, false},
+		{"gzip", []byte{0x1f, 0x8b, 8, 0, 0, 0, 0, 0}, false},
+		{"wasm", []byte{0, 'a', 's', 'm', 1, 0, 0, 0}, false},
+		{"utf-16le", []byte{0xff, 0xfe, 'h', 0, 'i', 0}, false},
+		{"text with a NUL byte", []byte("words\x00more"), false},
+	}
+	for _, tc := range cases {
+		if got := IsTextPayload(tc.raw); got != tc.want {
+			t.Errorf("%s: IsTextPayload = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

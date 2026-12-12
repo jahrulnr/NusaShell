@@ -3,7 +3,7 @@ package config
 import (
 	"fmt"
 
-	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
 // NotificationsConfig controls desktop notifications on the machine the
@@ -31,7 +31,7 @@ func (c NotificationsConfig) validate() error {
 	}
 	for name, value := range c.Events {
 		known := false
-		for _, category := range dservice.NotificationCategories() {
+		for _, category := range enum.NotificationCategories() {
 			if string(category) == name {
 				known = true
 				break

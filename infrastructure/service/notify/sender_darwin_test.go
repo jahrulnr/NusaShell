@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
@@ -19,7 +20,7 @@ func TestMacOSStaysStandaloneAndReportsUnsupported(t *testing.T) {
 	})
 	for range 2 {
 		receipt, err := sender.Notify(context.Background(), dservice.Notification{
-			Title: "Reply ready", Body: "room", Category: dservice.CategoryReplyReady, Key: "reply-ready",
+			Title: "Reply ready", Body: "room", Category: enum.NotificationReplyReady, Key: "reply-ready",
 		})
 		if err != nil || receipt.OSID != 0 || receipt.Replacement != dservice.ReplacementUnsupported {
 			t.Fatalf("macOS receipt/error = %+v / %v", receipt, err)
@@ -50,7 +51,7 @@ func TestMacOSBackendErrorIsReturned(t *testing.T) {
 		return []byte("denied"), errors.New("exit status 1")
 	})
 	receipt, err := sender.Notify(context.Background(), dservice.Notification{
-		Title: "title", Category: dservice.CategoryTest, Key: "test:epoch:1",
+		Title: "title", Category: enum.NotificationTest, Key: "test:epoch:1",
 	})
 	if err == nil || !strings.Contains(err.Error(), "denied") || receipt.Replacement != dservice.ReplacementUnknown {
 		t.Fatalf("receipt/error = %+v / %v", receipt, err)

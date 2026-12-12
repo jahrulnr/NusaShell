@@ -21,6 +21,7 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/media"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 	"github.com/jahrulnr/nusashell/infrastructure/system/patharg"
 )
@@ -420,7 +421,7 @@ func (d Deps) read(ctx context.Context, path string, kinds ...enum.Modality) (m 
 	if int64(len(raw)) > limit {
 		return dservice.Media{}, fmt.Errorf("%q is larger than the %d MiB limit", path, limit>>20)
 	}
-	mediaType := dservice.SniffMediaType(raw, path)
+	mediaType := media.SniffMediaType(raw, path)
 	att, err := valueobject.NewAttachment("data:", mediaType)
 	if err != nil {
 		return dservice.Media{}, err

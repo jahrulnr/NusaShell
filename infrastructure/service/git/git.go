@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/media"
 )
 
 // Local runs the host's git binary for the owner's own repositories. It
@@ -487,7 +488,7 @@ func fileOf(name string, data []byte, limit int) dservice.GitFile {
 	if len(sniff) > binarySniff {
 		sniff = sniff[:binarySniff]
 	}
-	mediaType := dservice.SniffMediaType(sniff, name)
+	mediaType := media.SniffMediaType(sniff, name)
 	text := strings.HasPrefix(mediaType, "text/") && bytes.IndexByte(sniff, 0) < 0
 	if text && strings.EqualFold(filepath.Ext(name), ".svg") {
 		mediaType = "image/svg+xml"

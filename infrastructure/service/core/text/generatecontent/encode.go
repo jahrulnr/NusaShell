@@ -388,13 +388,31 @@ func sanitizeNode(node any) any {
 }
 
 // attachmentParts maps a stored reference to inlineData/fileData parts,
-// degrading in place — a missing file must not wedge the whole request. This
-// wire carries every modality inline, so nothing is dropped. A successfully
-// carried local attachment is preceded by the path of the copy the model may
-// hand to its tools.
+// degrading in place — a missing file, an uncarriable modality, or a document
+// format this wire does not accept must not wedge the whole request. A
+// successfully carried local attachment is preceded by the path of the copy the
+// model may hand to its tools.
 func attachmentParts(a valueobject.Attachment, model entity.Model, fileRoot wire.MediaRoot) []any {
+	// Text rides as a text part: this wire carries media by MIME type and a
+	// text file needs none, so the bytes decide (wire.AttachmentText, over
+	// media.IsTextPayload) — a text attachment whose type the wire does not
+	// accept used to fail the whole request.
+	if mod := a.Modality(); mod == enum.ModalityText || mod == enum.ModalityFile {
+		if text, inline, textFile := wire.AttachmentText(a, fileRoot); textFile {
+			var parts []any
+			if note := wire.Attached(a); inline && note != "" {
+				parts = append(parts, PartBody{Text: note})
+			}
+			return append(parts, PartBody{Text: text})
+		}
+	}
 	if !model.AcceptsInput(a.Modality()) {
 		return []any{PartBody{Text: wire.Omitted(a, fileRoot.Readers)}}
+	}
+	// PDF is the one document this wire takes by bytes; an unsupported MIME is
+	// a 400 for the whole request, so another format is named instead.
+	if a.Modality() == enum.ModalityFile && a.MediaType() != "application/pdf" {
+		return []any{PartBody{Text: wire.Uncarried(a, "images, PDF, audio, and video")}}
 	}
 	p, err := encodeAttachment(a, fileRoot)
 	if err != nil {
@@ -412,7 +430,9 @@ func attachmentParts(a valueobject.Attachment, model entity.Model, fileRoot wire
 
 // encodeAttachment resolves a reference — remote URLs ride as fileData
 // (the provider fetches them); local and inline payloads go inlineData
-// base64.
+// base64. Only images, audio, video, and PDF reach this function: text and
+// every other document format are settled by attachmentParts (inlined as a
+// text part, or named) before the modality gate.
 func encodeAttachment(a valueobject.Attachment, fileRoot wire.MediaRoot) (PartBody, error) {
 	uri := a.URI()
 	if strings.HasPrefix(uri, "https://") || strings.HasPrefix(uri, "http://") {
