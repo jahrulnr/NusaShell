@@ -63,6 +63,7 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		FusionID:       meta.FusionID,
 		SidekickOf:     meta.SidekickOf,
 		WatchOf:        meta.WatchOf,
+		ReviewOf:       meta.ReviewOf,
 		WorkerOf:       meta.WorkerOf,
 		WorkerGroup:    meta.WorkerGroup,
 		WorkerEnvelope: enum.WorkerEnvelope(meta.WorkerEnvelope),

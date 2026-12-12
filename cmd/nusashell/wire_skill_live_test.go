@@ -212,13 +212,52 @@ func TestSkillManageReadsCatalogBudgetAfterSettingsChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := dservice.WithTurnState(dservice.WithConversationID(t.Context(), room.ID()))
-	result, err := tool.Execute(ctx, call, nil)
-	if err != nil {
-		t.Fatal(err)
+	deps := eng.skillReview(t.TempDir())
+	deps.Cadence = func() int { return 1 }
+	deps.Mode = func() string { return "suggest" }
+	states := reposkill.NewReviewStates(eng.db)
+	scope := "conv:" + room.ID()
+	done := make(chan string, 1)
+	deps.Launch = func(ctx context.Context, req appskill.ReviewLaunch) (string, error) {
+		reviewRoom, err := aggregate.NewConversation(req.ConvID)
+		if err != nil {
+			return "", err
+		}
+		reviewRoom.SetTitle(req.Title)
+		if req.Project != "" {
+			_ = reviewRoom.SetProject(req.Project)
+		}
+		reviewRoom.SetWorkspace(req.Workspace)
+		_ = reviewRoom.SetReviewOf(req.ReviewOf)
+		if err := eng.convs.Save(ctx, reviewRoom); err != nil {
+			return "", err
+		}
+		result, err := tool.Execute(dservice.WithTurnState(dservice.WithConversationID(ctx, req.ConvID)), call, nil)
+		if err != nil {
+			return req.ConvID, err
+		}
+		done <- result.Text
+		return req.ConvID, nil
 	}
-	if !strings.Contains(result.Text, "no catalog budget") {
-		t.Fatalf("skill_manage used its boot-time budget after settings changed: %q", result.Text)
+	appskill.ReviewTrigger(context.Background(), deps, room.ID(), valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
+	select {
+	case text := <-done:
+		if !strings.Contains(text, "no catalog budget") {
+			t.Fatalf("skill_manage used its boot-time budget after settings changed: %q", text)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the review pass never reached skill_manage")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		st, found, err := states.Get(context.Background(), scope)
+		if err == nil && found && st.LastResult != "" && !st.InFlightUntil.After(time.Now()) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the review pass did not finish: found=%t state=%+v err=%v", found, st, err)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

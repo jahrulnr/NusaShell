@@ -39,6 +39,7 @@ type Conversation struct {
 	workerGroup    string              // the optional label the spawner gave this worker set
 	workerEnvelope enum.WorkerEnvelope // the capability boundary the worker's turns run under; "" = unrestricted
 	workerNotify   bool                // the settlement also reaches the parent's origin chat
+	reviewOf       string              // the skill review scope this room ran a pass for; "" = an ordinary room
 	systemPrompt   string
 	title          string // optional display title for conversation lists
 	workspace      string // absolute directory the room's tools work in; empty = the delivery's default
@@ -839,6 +840,29 @@ func (c *Conversation) SetWatchOf(residentID string) error {
 // "" = an ordinary room. A watch room is never deleted and never listed
 // among the owner's threads; it opens from the resident's header.
 func (c Conversation) WatchOf() string { return c.watchOf }
+
+// SetReviewOf marks the room as a skill review room for the review scope
+// (a project id or "conv:<id>"). It is set once, when the pass opens the
+// room, and never changes.
+func (c *Conversation) SetReviewOf(scope string) error {
+	if c.studio != "" {
+		return ErrStudioRoom
+	}
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return errors.New("a review room needs its review scope")
+	}
+	if c.reviewOf != "" && c.reviewOf != scope {
+		return errors.New("a review room's scope never changes")
+	}
+	c.reviewOf = scope
+	return nil
+}
+
+// ReviewOf is the skill review scope this room ran a pass for; "" = an
+// ordinary room. A review room is never listed among the owner's threads;
+// it opens from the Skills page and Telemetry.
+func (c Conversation) ReviewOf() string { return c.reviewOf }
 
 // PersonaID is the persona the room runs.
 func (c Conversation) PersonaID() string {

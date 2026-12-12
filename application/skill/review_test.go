@@ -57,20 +57,19 @@ func (f *reviewConvs) LoadAt(_ context.Context, id string, _, _ int) ([]entity.M
 	return c.Messages(), nil
 }
 
-// reviewStates is the cadence store: rows plus the room→scope index and the
-// per-room counters, with the claim's live-window rule the SQL implements.
+// reviewStates is the cadence store: rows plus the per-room counters, with
+// the claim's live-window rule the SQL implements.
 type reviewStates struct {
-	mu        sync.Mutex
-	rows      map[string]drepo.SkillReviewState
-	roomScope map[string]string
-	rooms     map[string]drepo.SkillReviewRoom
+	mu    sync.Mutex
+	rows  map[string]drepo.SkillReviewState
+	rooms map[string]drepo.SkillReviewRoom
 	// failSave refuses a write the test names — the binding-store failure a
 	// pass must not send through.
 	failSave func(drepo.SkillReviewState) error
 }
 
 func newReviewStates() *reviewStates {
-	return &reviewStates{rows: map[string]drepo.SkillReviewState{}, roomScope: map[string]string{}, rooms: map[string]drepo.SkillReviewRoom{}}
+	return &reviewStates{rows: map[string]drepo.SkillReviewState{}, rooms: map[string]drepo.SkillReviewRoom{}}
 }
 
 func (f *reviewStates) Get(_ context.Context, scope string) (drepo.SkillReviewState, bool, error) {
@@ -99,9 +98,6 @@ func (f *reviewStates) Save(_ context.Context, st drepo.SkillReviewState) error 
 		}
 	}
 	f.rows[st.Scope] = st
-	if st.RoomID != "" {
-		f.roomScope[st.RoomID] = st.Scope
-	}
 	return nil
 }
 
@@ -115,13 +111,6 @@ func (f *reviewStates) ClaimInFlight(_ context.Context, scope string, now, until
 	st.InFlightUntil = until
 	f.rows[scope] = st
 	return true, nil
-}
-
-func (f *reviewStates) RoomScope(_ context.Context, convID string) (string, bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	scope, ok := f.roomScope[convID]
-	return scope, ok, nil
 }
 
 func roomKey(scope, roomID string) string { return scope + "\x00" + roomID }
@@ -208,21 +197,20 @@ func (l *reviewLaunch) launch(_ context.Context, req ReviewLaunch) (string, erro
 		<-l.block
 	}
 	roomID := req.ConvID
-	if req.Fresh {
-		// The pass pre-minted the id, so the fake creates the room under it
-		// — exactly what a send to a fresh id does in production, whether
-		// or not the turn that follows settles.
-		c, err := aggregate.NewConversation(roomID)
-		if err != nil {
-			return "", err
-		}
-		c.SetTitle(req.Title)
-		if req.Project != "" {
-			_ = c.SetProject(req.Project)
-		}
-		c.SetWorkspace(req.Workspace)
-		l.convs.add(c)
+	// Every pass opens its own room: the fake creates it under the id the
+	// pass pre-minted — exactly what a send to a fresh id does in
+	// production, whether or not the turn that follows settles.
+	c, err := aggregate.NewConversation(roomID)
+	if err != nil {
+		return "", err
 	}
+	c.SetTitle(req.Title)
+	if req.Project != "" {
+		_ = c.SetProject(req.Project)
+	}
+	c.SetWorkspace(req.Workspace)
+	_ = c.SetReviewOf(req.ReviewOf)
+	l.convs.add(c)
 	if l.err != nil {
 		return roomID, l.err
 	}
@@ -384,8 +372,11 @@ func TestReviewTriggerAtCadenceLaunchesExactlyOnePass(t *testing.T) {
 		t.Fatal("last_pass_at never recorded")
 	}
 	req := launch.last()
-	if req.Title != "Skill review — workspace" {
-		t.Fatalf("room title = %q", req.Title)
+	if !strings.HasPrefix(req.Title, "Skill review — workspace · ") {
+		t.Fatalf("room title = %q, want the label and the pass's time", req.Title)
+	}
+	if req.ReviewOf != "conv:"+conv.ID() {
+		t.Fatalf("reviewOf = %q, want the room's scope", req.ReviewOf)
 	}
 	if req.Project != "" {
 		t.Fatalf("unscoped room got project %q", req.Project)
@@ -749,10 +740,12 @@ func TestReviewTriggerSkipsEventOriginAndReviewRooms(t *testing.T) {
 		t.Fatal("an event-origin turn triggered a pass")
 	}
 
-	// Belt and suspenders: a room the state names as a review room is
-	// refused before any gate runs, whatever origin its turn claims.
-	states.roomScope["review-room-1"] = scope
+	// A room carrying the review mark ran a pass, not owner work: its own
+	// turn is refused right after load, whatever origin it claims.
 	reviewRoom := workRoom(t, "review-room-1", "", 15, now)
+	if err := reviewRoom.SetReviewOf(scope); err != nil {
+		t.Fatal(err)
+	}
 	convs.add(reviewRoom)
 	ReviewTrigger(context.Background(), deps, reviewRoom.ID(), webTurn)
 	if launch.count() != 0 {
@@ -985,6 +978,41 @@ func TestReviewPassResultUnavailableWhenTheRoomCannotBeRead(t *testing.T) {
 	}
 }
 
+// While the pass's turn runs, skill_manage reads the source window's facts
+// bound to the review room; when the pass ends the binding is gone.
+func TestReviewPassBindsTheSourceWindowFactsForSkillManage(t *testing.T) {
+	convs, states := newReviewConvs(), newReviewStates()
+	passes := NewReviewPasses()
+	src := workRoom(t, "source-room", "", 1, time.Now())
+	convs.add(src)
+	var bound Facts
+	var boundOK bool
+	var roomID string
+	launch := func(_ context.Context, req ReviewLaunch) (string, error) {
+		roomID = req.ConvID
+		bound, boundOK = passes.factsOf(req.ConvID)
+		return req.ConvID, nil
+	}
+	deps := reviewDeps(convs, states, launch, cadence15)
+	deps.Passes = passes
+	st := drepo.SkillReviewState{Scope: "conv:" + src.ID(), Label: "workspace"}
+
+	deps.reviewPass(st, src, src.Messages(), time.Now())
+
+	if !boundOK {
+		t.Fatal("the pass launched with no facts bound for its room")
+	}
+	if len(bound.OwnerLines) != 1 || bound.OwnerLines[0].Turn != "m1" || bound.OwnerLines[0].Text != "work the method" {
+		t.Fatalf("bound owner lines = %+v, want the source room's owner line", bound.OwnerLines)
+	}
+	if len(bound.Calls) != 1 || bound.Calls[0].ID() != "a0-call" || bound.Calls[0].Name() != "search" {
+		t.Fatalf("bound calls = %+v, want the source room's model call", bound.Calls)
+	}
+	if _, ok := passes.factsOf(roomID); ok {
+		t.Fatal("the pass's facts outlived the pass")
+	}
+}
+
 func TestReviewPassAppliedWinsOverRefused(t *testing.T) {
 	convs, states := newReviewConvs(), newReviewStates()
 	refused := callRound(t, "rm1", "skill_manage", "skill change refused:\n- evidence-cited: nothing", false)
@@ -1001,93 +1029,96 @@ func TestReviewPassAppliedWinsOverRefused(t *testing.T) {
 	}
 }
 
-func TestReviewPassReusesTheRecordedRoom(t *testing.T) {
+// Every pass opens its own room: a recorded room from an earlier pass is
+// never reused, so no pass carries another pass's transcript as context.
+// Each launch carries the scope mark and a title naming the scope's label
+// and the pass's time.
+func TestReviewPassesEachOpenTheirOwnRoom(t *testing.T) {
 	convs, states := newReviewConvs(), newReviewStates()
 	launch := &reviewLaunch{convs: convs, states: states}
 	conv := workRoom(t, "", "", 15, time.Now())
 	convs.add(conv)
 	scope := "conv:" + conv.ID()
-	room, err := aggregate.NewConversation("review-room")
+	// The state names an earlier pass's room, and that room still exists —
+	// reuse is exactly what must not happen.
+	earlier, err := aggregate.NewConversation("review-earlier")
 	if err != nil {
 		t.Fatal(err)
 	}
-	convs.add(room)
-	states.rows[scope] = drepo.SkillReviewState{Scope: scope, RoomID: room.ID()}
-	states.roomScope[room.ID()] = scope
-	deps := reviewDeps(convs, states, launch.launch, cadence15)
-
-	ReviewTrigger(context.Background(), deps, conv.ID(), webTurn)
-	waitPass(t, states, scope)
-
-	req := launch.last()
-	if req.ConvID != room.ID() {
-		t.Fatalf("launch went to %q, want the recorded room %q", req.ConvID, room.ID())
-	}
-	if req.Title != "" || req.Project != "" {
-		t.Fatalf("an existing room got creation fields: %+v", req)
-	}
-}
-
-func TestReviewPassOpensAFreshRoomWhenTheRecordedOneIsGone(t *testing.T) {
-	convs, states := newReviewConvs(), newReviewStates()
-	launch := &reviewLaunch{convs: convs, states: states}
-	conv := workRoom(t, "", "", 15, time.Now())
-	convs.add(conv)
-	scope := "conv:" + conv.ID()
-	states.rows[scope] = drepo.SkillReviewState{Scope: scope, RoomID: "c_deleted"}
+	convs.add(earlier)
+	states.rows[scope] = drepo.SkillReviewState{Scope: scope, Label: "workspace", RoomID: earlier.ID()}
 	deps := reviewDeps(convs, states, launch.launch, cadence15)
 
 	ReviewTrigger(context.Background(), deps, conv.ID(), webTurn)
 	st := waitPass(t, states, scope)
 
-	if st.RoomID == "" || st.RoomID == "c_deleted" {
-		t.Fatalf("room id = %q, want a fresh room", st.RoomID)
+	first := launch.last()
+	if first.ConvID == "" || first.ConvID == earlier.ID() {
+		t.Fatalf("launch went to %q, want a fresh room — never the recorded %q", first.ConvID, earlier.ID())
 	}
-	if req := launch.last(); req.ConvID != st.RoomID || !req.Fresh {
-		t.Fatalf("launch went to %q (fresh=%v), want the freshly bound room %q", req.ConvID, req.Fresh, st.RoomID)
+	if st.RoomID != first.ConvID {
+		t.Fatalf("state room = %q, want the pass's own room %q", st.RoomID, first.ConvID)
+	}
+	if first.ReviewOf != scope {
+		t.Fatalf("reviewOf = %q, want the scope %q", first.ReviewOf, scope)
+	}
+	if !strings.HasPrefix(first.Title, "Skill review — workspace · ") {
+		t.Fatalf("title = %q, want the label and the pass's time", first.Title)
+	}
+
+	// The next pass mints another room: two consecutive passes, two ids.
+	deps.reviewPass(st, conv, nil, time.Now())
+	again := launch.last()
+	if again.ConvID == "" || again.ConvID == first.ConvID {
+		t.Fatalf("second pass launched %q, want a different fresh room", again.ConvID)
+	}
+	if again.ReviewOf != scope || !strings.HasPrefix(again.Title, "Skill review — workspace · ") {
+		t.Fatalf("second launch = %+v, want the scope mark and a titled room", again)
 	}
 }
 
 // TestReviewPassBindsTheRoomBeforeTheFirstTurn is the boundary proof: the
-// allowlist and the turn limits resolve a review room through the state row,
-// so the row must already name the room when the first send is entered —
-// not after it returns, which is how the field's first pass ran with the
-// full catalog.
+// room's review mark, the tool allowlist, and the turn limits all resolve
+// through the room itself on its first turn, so the state row must already
+// name the room when the send is entered — not after it returns, which is
+// how the field's first pass ran with the full catalog.
 func TestReviewPassBindsTheRoomBeforeTheFirstTurn(t *testing.T) {
 	convs, states := newReviewConvs(), newReviewStates()
+	conv := workRoom(t, "", "", 15, time.Now())
+	convs.add(conv)
+	scope := "conv:" + conv.ID()
 	var (
 		launched      ReviewLaunch
-		scopeAtLaunch string
 		boundAtLaunch bool
 	)
 	launch := func(ctx context.Context, req ReviewLaunch) (string, error) {
 		launched = req
-		scopeAtLaunch, boundAtLaunch, _ = states.RoomScope(ctx, req.ConvID)
+		boundAtLaunch = req.ConvID != "" && states.row(scope).RoomID == req.ConvID
 		return req.ConvID, nil
 	}
-	conv := workRoom(t, "", "", 15, time.Now())
-	convs.add(conv)
 	deps := reviewDeps(convs, states, launch, cadence15)
-	scope := "conv:" + conv.ID()
 
 	ReviewTrigger(context.Background(), deps, conv.ID(), webTurn)
 	st := waitPass(t, states, scope)
 
-	if launched.ConvID == "" || !launched.Fresh {
-		t.Fatalf("first pass launched %+v, want a freshly minted room", launched)
+	if launched.ConvID == "" {
+		t.Fatal("first pass launched no room")
 	}
-	if !boundAtLaunch || scopeAtLaunch != scope {
-		t.Fatalf("at launch the state did not name %q (bound=%v, scope=%q) — the first turn would run unbound", launched.ConvID, boundAtLaunch, scopeAtLaunch)
+	if !boundAtLaunch {
+		t.Fatalf("at launch the state did not name %q — the first turn would run unbound", launched.ConvID)
+	}
+	if launched.ReviewOf != scope {
+		t.Fatalf("reviewOf = %q, want the scope %q", launched.ReviewOf, scope)
 	}
 	if st.RoomID != launched.ConvID {
 		t.Fatalf("room id = %q, want the bound room %q", st.RoomID, launched.ConvID)
 	}
 }
 
-// TestReviewPassKeepsTheBoundRoomWhenTheLaunchFails pins the orphan fix: a
-// failed turn leaves a room that exists, and the next pass sends to it
-// instead of minting another one.
-func TestReviewPassKeepsTheBoundRoomWhenTheLaunchFails(t *testing.T) {
+// A failed turn leaves its room stored — the state names it until the next
+// pass — but the next pass still opens its own room rather than reusing the
+// failed one's transcript.
+func TestReviewPassOpensAFreshRoomAfterAFailedLaunch(t *testing.T) {
 	convs, states := newReviewConvs(), newReviewStates()
 	launch := &reviewLaunch{convs: convs, states: states, err: errors.New("the provider closed the stream")}
 	conv := workRoom(t, "", "", 15, time.Now())
@@ -1100,17 +1131,19 @@ func TestReviewPassKeepsTheBoundRoomWhenTheLaunchFails(t *testing.T) {
 
 	first := launch.last()
 	if st.RoomID == "" || st.RoomID != first.ConvID {
-		t.Fatalf("state room = %q, launch room = %q, want the bound room kept after a failed turn", st.RoomID, first.ConvID)
+		t.Fatalf("state room = %q, launch room = %q, want the pass's room recorded after a failed turn", st.RoomID, first.ConvID)
 	}
 
-	// The next pass continues in that room: no second "Skill review" room.
 	launch.mu.Lock()
 	launch.err = nil
 	launch.mu.Unlock()
 	deps.reviewPass(st, conv, nil, time.Now())
 	again := launch.last()
-	if again.ConvID != first.ConvID || again.Fresh || again.Title != "" {
-		t.Fatalf("second pass launched %+v, want %q reused as an existing room", again, first.ConvID)
+	if again.ConvID == first.ConvID {
+		t.Fatalf("second pass reused room %q — every pass opens its own", first.ConvID)
+	}
+	if again.ReviewOf != scope || !strings.HasPrefix(again.Title, "Skill review — ") {
+		t.Fatalf("second launch = %+v, want the scope mark and a titled room", again)
 	}
 }
 
@@ -1161,8 +1194,8 @@ func TestReviewPassProjectScopeNamesProjectAndTitle(t *testing.T) {
 	if req.Project != p.ID() {
 		t.Fatalf("project = %q, want %q", req.Project, p.ID())
 	}
-	if req.Title != "Skill review — Alpha" {
-		t.Fatalf("title = %q, want the project name", req.Title)
+	if !strings.HasPrefix(req.Title, "Skill review — Alpha · ") {
+		t.Fatalf("title = %q, want the project name and the pass's time", req.Title)
 	}
 	if req.Workspace != "/work/alpha" {
 		t.Fatalf("workspace = %q, want the project's primary folder", req.Workspace)
@@ -1187,6 +1220,70 @@ func TestReviewDigestDropsOldestRoundsUnderCap(t *testing.T) {
 	}
 	if len(out) > 12000 {
 		t.Fatalf("digest = %d bytes, far over the cap", len(out))
+	}
+}
+
+// One message may carry many calls; the digest drops them one at a time,
+// so the newest survive and the note counts calls and lines, not messages.
+func TestReviewDigestDropsCallsNotWholeMessages(t *testing.T) {
+	m := newMsg(t, "big", enum.RoleAssistant, "working")
+	m.SetFinishReason(enum.FinishReasonToolCalls)
+	for i := 0; i < 30; i++ {
+		id := fmt.Sprintf("call-%02d", i)
+		tc, err := entity.NewToolCall(id, "search", `{"q":"x"}`, enum.TooltypeOrigin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.AddToolCall(tc); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.SetToolOutput(id, strings.Repeat("o", 2000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := reviewDigest([]entity.Message{m}, 8000)
+	t.Logf("digest head:\n%s", out[:min(600, len(out))])
+	if !strings.HasPrefix(out, "the oldest ") || !strings.Contains(out, " calls and 1 lines were dropped for size\n") {
+		t.Fatalf("drop note = %q, want calls and lines counted", out[:min(200, len(out))])
+	}
+	for _, want := range []string{"#call-29", "#call-28", "#call-25"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("the newest call %s did not survive the cap", want)
+		}
+	}
+	for _, gone := range []string{"#call-00", "#call-01", "#call-05"} {
+		if strings.Contains(out, gone) {
+			t.Fatalf("the oldest call %s survived the cap", gone)
+		}
+	}
+}
+
+// A pasted wall of owner text is clipped at ownerClip, so the calls after
+// it still reach the digest.
+func TestReviewDigestClipsALongOwnerLine(t *testing.T) {
+	msgs := []entity.Message{
+		newMsg(t, "own", enum.RoleUser, strings.Repeat("o", 10000)),
+		callRound(t, "a1", "search", "hits", false),
+	}
+	out := reviewDigest(msgs, 24000)
+	if !strings.Contains(out, " … [clipped: kept 4000 of 10000 runes]") {
+		t.Fatalf("the owner line was not clipped at ownerClip with the marker:\n%.300s", out)
+	}
+	if !strings.Contains(out, "#a1-call") {
+		t.Fatal("the call after the long owner line did not survive")
+	}
+}
+
+// The clip is a render bound, not a facts bound: a quote from the tail the
+// digest clipped off still proves against the full stored line.
+func TestReviewDigestClippedOwnerLineStillProvesAQuote(t *testing.T) {
+	tail := "the deploy checklist goes in the release room"
+	msgs := []entity.Message{newMsg(t, "own", enum.RoleUser, strings.Repeat("o", 10000)+" "+tail)}
+	f := passFacts(msgs)
+	d := validateDraft()
+	d.Cite = Citation{Kind: "quote", Quote: tail}
+	if r := Validate(validateCheck(d, f)); validateReported(r)[RuleEvidenceCited] {
+		t.Fatalf("a quote from the clipped-off tail was refused: %v", r.Violations)
 	}
 }
 

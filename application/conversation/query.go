@@ -118,7 +118,9 @@ func (app *ConversationApp) CanCompact(ctx context.Context, id string) (bool, er
 
 // List returns conversation projections ordered by recent activity. A
 // fusion's sidekick room is not one of the owner's threads: it is reached
-// through its lead, so it is not listed.
+// through its lead, so it is not listed. A skill review room is machinery
+// the same way — each pass opens its own, reached from the Skills page and
+// Telemetry by id, never from the thread list.
 func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo, error) {
 	app.refreshConfig()
 	deps := app.depsSnapshot()
@@ -141,7 +143,13 @@ func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo,
 		// from the resident's header and is never one of the owner's
 		// threads. The resident is permanent, so the room it watches is
 		// never orphaned.
-		return r.WatchOf != "" && roomExists[r.WatchOf]
+		if r.WatchOf != "" && roomExists[r.WatchOf] {
+			return true
+		}
+		// A review room belongs to no lead and no resident — the mark on
+		// the room itself is the whole rule, so it never surfaces, orphaned
+		// or not.
+		return r.ReviewOf != ""
 	})
 	// One link read answers both the binding-health test and each row's
 	// chats — the sidebar's Channels section is never a per-room query.

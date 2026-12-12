@@ -8307,6 +8307,9 @@ components:
         workerGroup:
           type: string
           description: The label the spawning call gave the worker set this room belongs to; absent when unlabeled.
+        reviewOf:
+          type: string
+          description: Present on a skill review room — the review scope (a project id or `conv:<id>`) its pass ran for. Review rooms are left out of the room list; each pass opens its own, reached from the Skills page and Telemetry.
         workspace:
           type: string
           description: Directory the room's tools work in according to its selected environment; empty defers to that driver's default workspace.

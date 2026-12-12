@@ -28,6 +28,7 @@ type metaRecord struct {
 	FusionID       string                       `json:"fusionId,omitempty"`
 	SidekickOf     string                       `json:"sidekickOf,omitempty"`
 	WatchOf        string                       `json:"watchOf,omitempty"`
+	ReviewOf       string                       `json:"reviewOf,omitempty"`
 	WorkerOf       string                       `json:"workerOf,omitempty"`
 	WorkerGroup    string                       `json:"workerGroup,omitempty"`
 	WorkerEnvelope string                       `json:"workerEnvelope,omitempty"`
@@ -130,6 +131,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		FusionID:       conv.FusionID(),
 		SidekickOf:     conv.SidekickOf(),
 		WatchOf:        conv.WatchOf(),
+		ReviewOf:       conv.ReviewOf(),
 		WorkerOf:       conv.WorkerOf(),
 		WorkerGroup:    conv.WorkerGroup(),
 		WorkerEnvelope: conv.WorkerEnvelope().String(),

@@ -119,16 +119,3 @@ func (r *ReviewStates) ClaimInFlight(ctx context.Context, scope string, now, unt
 	}
 	return n > 0, nil
 }
-
-func (r *ReviewStates) RoomScope(ctx context.Context, convID string) (string, bool, error) {
-	var scope string
-	err := r.db.QueryRowContext(ctx,
-		`SELECT scope FROM skill_review_state WHERE room_id = ?`, convID).Scan(&scope)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	return scope, true, nil
-}

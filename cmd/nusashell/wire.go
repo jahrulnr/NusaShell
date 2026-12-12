@@ -156,6 +156,9 @@ type engine struct {
 	// through. Compose refuses a catalog that cannot write, because pending
 	// proposals stay decidable in every mode.
 	skillWriter drepo.SkillWriter
+	// skillPasses binds each running review pass's source-window facts for
+	// skill_manage; the review deps and the manage tool share it.
+	skillPasses *appskill.ReviewPasses
 	// uploads and picks keep what the owner attaches to a message: files,
 	// and marks made on a thread's live page.
 	uploads drepo.Uploads
@@ -639,15 +642,16 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// The review room's turns may use exactly the read-and-manage surface;
 	// every other room stays unbound. skill_manage is allowlist-only, so
 	// naming the room here is also what makes the tool reachable at all.
-	conversations.UseToolAllowlist(reviewToolAllowlister(db))
+	conversations.UseToolAllowlist(reviewToolAllowlister())
 	// A review room's turns run under the pass budgets — the same rooms the
 	// allowlist names, resolved live so a Settings change lands on the next
 	// pass without a restart.
-	conversations.UseTurnLimits(reviewTurnLimiter(db, func() (config.Config, error) {
+	conversations.UseTurnLimits(reviewTurnLimiter(func() (config.Config, error) {
 		var c config.Config
 		err := c.Load(repoconfig.NewLocal(), configPath)
 		return c, err
 	}))
+	skillPasses := appskill.NewReviewPasses()
 	eng := &engine{
 		conversations: conversations,
 		contacts:      contacts,
@@ -683,6 +687,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		skills:         skillStore,
 		skillResources: skillStore,
 		skillWriter:    skillWriter,
+		skillPasses:    skillPasses,
 		memory:         memory,
 		boardRepo:      repoboard.New(db),
 		boardFiles:     boardFiles,
@@ -706,6 +711,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	skillManage, err := toolskill.NewSkillManageTool(func(ctx context.Context, in toolskill.ManageRequest) (toolskill.ManageResponse, error) {
 		res, err := appskill.Manage(ctx, appskill.ManageDeps{
 			Convs:     convs,
+			Passes:    skillPasses,
 			Catalog:   skillStore,
 			Proposals: skillProposals,
 			Ownership: skillOwnership,

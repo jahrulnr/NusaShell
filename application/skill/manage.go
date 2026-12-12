@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -18,12 +17,14 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// ManageDeps is everything one manage call touches: the room's conversation
-// for evidence facts, the same stores Apply writes through, and the budget
-// the catalog is checked against. It is the review agent's only write path —
-// every action becomes a proposal the domain validates, never a file write.
+// ManageDeps is everything one manage call touches: the review room's
+// conversation, the pass registry its citations are judged against, the same
+// stores Apply writes through, and the budget the catalog is checked against.
+// It is the review agent's only write path — every action becomes a proposal
+// the domain validates, never a file write.
 type ManageDeps struct {
 	Convs     drepo.Conversation
+	Passes    *ReviewPasses
 	Catalog   drepo.Skills
 	Proposals drepo.SkillProposals
 	Ownership drepo.SkillOwnership
@@ -51,9 +52,7 @@ const RuleReadBeforeWrite = Rule("read-before-write")
 // ManageInput is one skill_manage call. Action selects the shape; Name is
 // the new skill for create and the learned target for the rest. Evidence is
 // the structured citation every mutation must carry — the same shape the
-// candidate's drafts use, judged by the same proof. Facts carries facts the
-// caller already holds (an audited turn's owner lines and calls); the pass's
-// own conversation supplies the rest.
+// candidate's drafts use, judged by the same proof.
 type ManageInput struct {
 	Action      string
 	Kind        string // create: tool|method; a patch keeps the target's
@@ -70,7 +69,6 @@ type ManageInput struct {
 	Genre     string
 	Evidence  Citation
 	Reason    string
-	Facts     *Facts
 	Workspace string
 	Now       time.Time
 }
@@ -103,7 +101,7 @@ func Manage(ctx context.Context, deps ManageDeps, in ManageInput) (ManageResult,
 	if err != nil {
 		return ManageResult{}, err
 	}
-	facts, err := manageFacts(ctx, deps, conv, in)
+	facts, err := manageFacts(deps, conv)
 	if err != nil {
 		return ManageResult{}, err
 	}
@@ -199,44 +197,16 @@ func Manage(ctx context.Context, deps ManageDeps, in ManageInput) (ManageResult,
 	return ManageResult{Applied: true, ChangeID: p.ID(), Digest: p.AcceptedDigest(), Notes: res.Notes}, nil
 }
 
-// manageFacts assembles the evidence facts a manage call is judged against:
-// the pass's own turn window when the room has an owner line, every model
-// call the room has made when it does not (an event-started review pass has
-// no owner anchor, but its tool calls are still citable), plus whatever the
-// caller already proved — an audited turn's lines and calls ride in Facts.
-func manageFacts(ctx context.Context, deps ManageDeps, conv *aggregate.Conversation, in ManageInput) (Facts, error) {
-	msgs := conv.Messages()
-	var facts Facts
-	if w, ok := TurnWindow(msgs); ok {
-		calls := manageCalls(w.Msgs)
-		facts = candidateFacts(w, earlierOwners(msgs, w), calls, false)
-	} else {
-		facts.Calls = manageCalls(msgs)
-	}
-	if in.Facts != nil {
-		facts.OwnerLines = append(facts.OwnerLines, in.Facts.OwnerLines...)
-		facts.Calls = append(facts.Calls, in.Facts.Calls...)
-		facts.Rewrite = facts.Rewrite || in.Facts.Rewrite
-		if facts.TurnAt.IsZero() {
-			facts.TurnAt = in.Facts.TurnAt
-		}
+// manageFacts answers the evidence facts the running pass bound for this
+// review room: the source window's owner lines and model calls. The review
+// room's own reads are never citable, and a room with no bound pass has
+// nothing a citation can rest on.
+func manageFacts(deps ManageDeps, conv *aggregate.Conversation) (Facts, error) {
+	facts, ok := deps.Passes.factsOf(conv.ID())
+	if !ok {
+		return Facts{}, apperror.New(409, "no review pass is running in this room, so nothing can be cited", nil)
 	}
 	return facts, nil
-}
-
-// manageCalls collects the model-issued calls of the given messages — the
-// evidence a call citation can name. Injection records are the application's
-// own context, never work the model did.
-func manageCalls(msgs []entity.Message) []entity.ToolCall {
-	var calls []entity.ToolCall
-	for _, m := range msgs {
-		for _, tc := range m.ToolCalls() {
-			if modelCall(tc) {
-				calls = append(calls, tc)
-			}
-		}
-	}
-	return calls
 }
 
 // readSkillNames names the learned skills whose SKILL.md this pass already

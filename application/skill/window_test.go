@@ -196,8 +196,8 @@ func TestTurnWindowKeepsOwnerLinesAndClipsModelText(t *testing.T) {
 	for _, want := range []string{
 		"owner: " + owner + "\n",
 		"tool read failed=true\n",
-		"error: " + strings.Repeat("e", 600) + "\n",
-		"assistant: " + strings.Repeat("é", 600) + "\n",
+		"error: " + strings.Repeat("e", 600) + " … [clipped: kept 600 of 700 runes]\n",
+		"assistant: " + strings.Repeat("é", 600) + " … [clipped: kept 600 of 700 runes]\n",
 	} {
 		if !strings.Contains(w.Digest, want) {
 			t.Fatalf("digest lacks the line %q", want)
@@ -205,5 +205,24 @@ func TestTurnWindowKeepsOwnerLinesAndClipsModelText(t *testing.T) {
 	}
 	if strings.Contains(w.Digest, strings.Repeat("e", 601)) || strings.Contains(w.Digest, strings.Repeat("é", 601)) {
 		t.Fatal("model text was not clipped to 600 runes")
+	}
+}
+
+func TestClipMarksWhatItKept(t *testing.T) {
+	if got := clip("short", 10); got != "short" {
+		t.Fatalf("under the cap = %q, want unchanged", got)
+	}
+	if got := clip("exactly10!", 10); got != "exactly10!" {
+		t.Fatalf("exactly n runes = %q, want unchanged — a cut needs more than n", got)
+	}
+	if got := clip("abcdef", 3); got != "abc … [clipped: kept 3 of 6 runes]" {
+		t.Fatalf("clip = %q, want the kept-count marker", got)
+	}
+	// Runes, not bytes: six é's are twelve bytes but six runes.
+	if got := clip(strings.Repeat("é", 6), 4); got != strings.Repeat("é", 4)+" … [clipped: kept 4 of 6 runes]" {
+		t.Fatalf("multibyte clip = %q, want 4 runes kept of 6", got)
+	}
+	if got := clip("", 3); got != "" {
+		t.Fatalf("empty = %q, want empty", got)
 	}
 }

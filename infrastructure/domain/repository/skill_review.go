@@ -55,10 +55,6 @@ type SkillReviewStates interface {
 	// refuses — and it touches no other column, so a racing trigger cannot
 	// clobber the row's state.
 	ClaimInFlight(ctx context.Context, scope string, now, until time.Time) (bool, error)
-	// RoomScope answers which scope's review room convID is, so the finished-
-	// turn trigger can skip a review room's own turns. ok=false means convID
-	// is not a review room.
-	RoomScope(ctx context.Context, convID string) (scope string, ok bool, err error)
 	// AddRoomIterations adds n to one source room's counter and answers the
 	// new total. One atomic upsert per room: two rooms finishing at once each
 	// write their own key, and two finishes of the same room add up instead

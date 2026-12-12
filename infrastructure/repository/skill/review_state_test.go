@@ -55,14 +55,6 @@ func TestSQLReviewStatesRoundTrip(t *testing.T) {
 	if len(list) != 1 || list[0].Scope != "conv:c1" {
 		t.Errorf("list = %+v, want the one row", list)
 	}
-
-	scope, ok, err := states.RoomScope(ctx, "c_review")
-	if err != nil || !ok || scope != "conv:c1" {
-		t.Errorf("room scope = %q ok=%v err=%v, want conv:c1", scope, ok, err)
-	}
-	if _, ok, _ := states.RoomScope(ctx, "c_other"); ok {
-		t.Error("an unknown room answered a scope")
-	}
 }
 
 // The claim is the one-pass guard across restarts: a live claim refuses a

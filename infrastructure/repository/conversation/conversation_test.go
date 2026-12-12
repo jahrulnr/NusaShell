@@ -141,6 +141,34 @@ func TestSaveLoadRoundtrip(t *testing.T) {
 	}
 }
 
+// A review room's scope mark is room state like its title: it lands in
+// meta.json, hydrates back onto the aggregate, and projects onto Info.
+func TestReviewRoomRoundTrips(t *testing.T) {
+	repo := newRepo(t)
+	c := newConv(t, "c_review")
+	if err := c.SetReviewOf("conv:c_src"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Save(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := repo.Load(t.Context(), "c_review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ReviewOf() != "conv:c_src" {
+		t.Fatalf("Load ReviewOf = %q, want conv:c_src", got.ReviewOf())
+	}
+	info, err := repo.Info(t.Context(), "c_review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.ReviewOf != "conv:c_src" {
+		t.Fatalf("Info ReviewOf = %q, want conv:c_src", info.ReviewOf)
+	}
+}
+
 func TestAgentContextReportPersists(t *testing.T) {
 	repo := newRepo(t)
 	c := newConv(t, "agent-room")

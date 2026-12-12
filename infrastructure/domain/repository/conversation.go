@@ -36,6 +36,10 @@ type ConversationInfo struct {
 	// WatchOf is the resident room this room is the heartbeat watch room
 	// of; empty = not a watch room.
 	WatchOf string
+	// ReviewOf is the skill review scope this room ran a pass for; empty =
+	// an ordinary room. A review room is machinery: it never lists among
+	// the owner's threads.
+	ReviewOf string
 	// WorkerOf is the parent room this ephemeral worker reports its
 	// settlement to; empty = not a worker. WorkerGroup is the spawner's
 	// label for the worker set, WorkerEnvelope the capability boundary its

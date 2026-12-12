@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -85,11 +86,13 @@ func digest(msgs []entity.Message) string {
 	return b.String()
 }
 
-// clip keeps the first n runes of s.
+// clip keeps the first n runes of s; a cut carries a marker naming how much
+// it kept, so clipped text never reads as the whole.
 func clip(s string, n int) string {
+	keep := n
 	for i := range s {
 		if n == 0 {
-			return s[:i]
+			return fmt.Sprintf("%s … [clipped: kept %d of %d runes]", s[:i], keep, utf8.RuneCountInString(s))
 		}
 		n--
 	}

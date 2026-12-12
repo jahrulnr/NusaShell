@@ -106,3 +106,43 @@ func TestFailedTurnLeavesTheRoomsEffortAlone(t *testing.T) {
 		t.Fatalf("a failed turn stored %q, want the room's low", effort)
 	}
 }
+
+// A send that opens a review room marks it before the first turn runs: the
+// allowlist resolver reads the room, not the options, so it already sees
+// the scope when the turn's tools resolve. An existing room ignores the
+// option — the mark is set once, at creation.
+func TestSendMarksAFreshReviewRoomBeforeTheFirstTurn(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	var seen string
+	d.ToolAllowlist = func(conv *aggregate.Conversation) ([]string, bool) {
+		seen = conv.ReviewOf()
+		return nil, false
+	}
+	if err := sendInRoom(t, d, "review-room", SendOptions{ReviewOf: "conv:src"}); err != nil {
+		t.Fatal(err)
+	}
+	if seen != "conv:src" {
+		t.Fatalf("the first turn's allowlist saw ReviewOf %q, want conv:src", seen)
+	}
+	conv, err := d.Convs.Load(t.Context(), "review-room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conv.ReviewOf() != "conv:src" {
+		t.Fatalf("stored ReviewOf = %q, want conv:src", conv.ReviewOf())
+	}
+
+	// A later send cannot move the mark: an existing room ignores the option.
+	seen = ""
+	if err := sendInRoom(t, d, "review-room", SendOptions{ReviewOf: "conv:other"}); err != nil {
+		t.Fatal(err)
+	}
+	conv, err = d.Convs.Load(t.Context(), "review-room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen != "conv:src" || conv.ReviewOf() != "conv:src" {
+		t.Fatalf("an existing room's mark moved: allowlist saw %q, stored %q", seen, conv.ReviewOf())
+	}
+}

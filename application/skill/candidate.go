@@ -48,6 +48,10 @@ const (
 	// what was run, not from what was said about it.
 	callClip = 1000
 	textClip = 1000
+	// ownerClip bounds one owner line in the review evidence: a pasted wall
+	// of text must not crowd every call out of the digest — a `quote` still
+	// proves against the full stored line in Facts.
+	ownerClip = 4000
 	// priorTurns is how many turns before this one ride as context, and
 	// priorCapBytes bounds them: a procedure is often tried in one turn and
 	// corrected in the next. They are context only — never evidence.

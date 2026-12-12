@@ -288,7 +288,7 @@ func TestCandidatePromptShowsEachRefusalWithItsOwnerReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	prompt := candidatePrompt("", "the turn", nil, "", []*aggregate.SkillProposal{p}, nil, 4096)
-	if line := p.Name() + " (create) — " + strings.Repeat("é", 200) + "\n"; !strings.Contains(prompt, line) {
+	if line := p.Name() + " (create) — " + strings.Repeat("é", 200) + " … [clipped: kept 200 of 250 runes]\n"; !strings.Contains(prompt, line) {
 		t.Errorf("the refusal is not in the prompt clipped to 200 runes:\n%s", prompt)
 	}
 	if strings.Contains(prompt, strings.Repeat("é", 201)) {

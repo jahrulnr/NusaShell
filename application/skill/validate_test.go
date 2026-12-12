@@ -81,7 +81,7 @@ func TestCitedAtIsTheTimeOfWhatItNames(t *testing.T) {
 	call := validateCall(t, "call_1", "ok", false)
 	fc := f
 	fc.Calls = []entity.ToolCall{call}
-	if got := citedAt(Citation{Call: "call_1"}, enum.SkillEvidenceCall, fc); got.IsZero() || !got.Equal(call.CallAt()) {
+	if got := citedAt(Citation{Call: "#call_1"}, enum.SkillEvidenceCall, fc); got.IsZero() || !got.Equal(call.CallAt()) {
 		t.Errorf("call: %v, want the call's own time %v", got, call.CallAt())
 	}
 	fc.Calls = []entity.ToolCall{validateInjected(t, "call_2", "x")}

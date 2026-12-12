@@ -421,7 +421,7 @@ func citedAt(cite Citation, kind enum.SkillEvidenceKind, f Facts) time.Time {
 		return f.TurnAt
 	case enum.SkillEvidenceCall:
 		for _, tc := range f.Calls {
-			if modelCall(tc) && tc.ID() == cite.Call {
+			if modelCall(tc) && tc.ID() == strings.TrimPrefix(cite.Call, "#") {
 				return tc.CallAt()
 			}
 		}

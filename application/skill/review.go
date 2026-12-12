@@ -44,15 +44,14 @@ const reviewInFlightTTL = 20 * time.Minute
 const reviewSendTimeout = 10 * time.Minute
 
 // ReviewLaunch is one pass's room turn as the composition root sends it.
-// ConvID names the room the pass bound before sending: a room the state
-// already records, or one whose id the pass minted for this first turn.
-// Fresh says that room does not exist yet — only then do Title, Project,
-// and Workspace apply, so a send to a recorded room never rewrites its
-// metadata. The launcher owns the transport — application/skill never sees
-// the send options.
+// ConvID names the room the pass minted for this pass — every pass opens
+// its own, so Title, Project, Workspace, and ReviewOf always apply: the
+// room is fresh by construction and carries no earlier pass as context.
+// The launcher owns the transport — application/skill never sees the send
+// options.
 type ReviewLaunch struct {
 	ConvID     string
-	Fresh      bool
+	ReviewOf   string
 	ProviderID string
 	ModelID    string
 	Message    string
@@ -85,6 +84,9 @@ type ReviewDeps struct {
 	// nor its source room names one.
 	Fallback string
 	Launch   ReviewLauncher
+	// Passes is the registry skill_manage reads for the pass's bound
+	// source-window facts; nil leaves a pass's manage calls uncitable.
+	Passes *ReviewPasses
 	// Resolve answers the provider and model the review room binds: the
 	// configured review model, or the utility model when unset. An error —
 	// an agent role the tool surface cannot serve — ends the pass as
@@ -163,9 +165,9 @@ func (d ReviewDeps) cadence() int {
 // conversational room, a finished eligible web turn. Under cadence it
 // stops; at cadence it claims the scope's one in-flight slot and runs the
 // pass beside the hook. A review room's own turns never reach the count:
-// its turns are event-origin, and RoomScope refuses them outright. Counting
-// is per room — one room's finish writes only its own counter, so rooms in
-// one project cannot overwrite each other's progress.
+// the room carries its review mark, and the trigger refuses it outright.
+// Counting is per room — one room's finish writes only its own counter, so
+// rooms in one project cannot overwrite each other's progress.
 func ReviewTrigger(ctx context.Context, deps ReviewDeps, convID string, origin valueobject.TurnOrigin) {
 	// The mode check precedes everything, above all AddRoomIterations:
 	// turns finished while the loop is off must not accrue a backlog that
@@ -177,11 +179,13 @@ func ReviewTrigger(ctx context.Context, deps ReviewDeps, convID string, origin v
 	if cadence <= 0 || deps.State == nil || deps.Convs == nil || deps.Launch == nil || deps.Resolve == nil {
 		return
 	}
-	if _, isRoom, err := deps.State.RoomScope(ctx, convID); err == nil && isRoom {
-		return
-	}
 	conv, err := deps.Convs.Load(ctx, convID)
 	if err != nil || conv == nil || !conv.Runtime().IsConversational() {
+		return
+	}
+	// A room marked as a review room ran a pass, not owner work: its own
+	// turns — event origin or not — never feed the cadence.
+	if conv.ReviewOf() != "" {
 		return
 	}
 	w, ok := TurnWindow(conv.Messages())
@@ -278,8 +282,8 @@ func reviewIterations(msgs []entity.Message) int {
 	return n
 }
 
-// reviewPass runs one claimed pass: resolve the model, ensure the scope's
-// review room, send the brief as an event-origin turn, then read the room's
+// reviewPass runs one claimed pass: resolve the model, open the pass's own
+// fresh room, send the brief as an event-origin turn, then read the room's
 // own record for what the agent did and record the outcome. triggerAt is
 // the claim's timestamp — the evidence window closed there, so messages the
 // owner wrote while the pass ran belong to the next count. The pass reviews
@@ -317,49 +321,38 @@ func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conv
 		finish(st.RoomID, reviewResultUnavailable, err.Error()+" (no turn ran)", "", 0, 0, 0)
 		return
 	}
-	// The recorded room may be gone — deleted by the owner between passes.
-	// A send to a missing id would mint an empty room with none of the
-	// review room's title, project, or binding, so the pass opens a fresh
-	// one instead.
-	if st.RoomID != "" {
-		if _, err := deps.Convs.Load(ctx, st.RoomID); err != nil {
-			st.RoomID = ""
-		}
+	// Every pass opens its own room: no pass carries an earlier pass's
+	// transcript as context. The id is minted and stored before the first
+	// turn runs, not learned from the launch afterwards — the room's
+	// reviewOf mark, the tool allowlist, and the turn limits all resolve
+	// through the room itself on that first turn, and the state row names
+	// the room the Skills page and Telemetry link to.
+	room, err := aggregate.NewConversation("") // mints c_<base32>
+	if err != nil {
+		finish("", reviewResultUnavailable, err.Error()+" (no turn ran)", "", 0, 0, 0)
+		return
 	}
-	// A fresh room's id is minted and stored before its first turn runs, not
-	// learned from the launch afterwards: the tool allowlist and the turn
-	// limits both resolve a review room through this row, so a first turn
-	// that ran before the row named its room ran with the full catalog —
-	// every tool the boundary exists to withhold. A stored id that names a
-	// room never created is reset above on the next pass.
-	fresh := st.RoomID == ""
-	if fresh {
-		room, err := aggregate.NewConversation("") // mints c_<base32>
-		if err != nil {
-			finish("", reviewResultUnavailable, err.Error()+" (no turn ran)", "", 0, 0, 0)
-			return
-		}
-		st.RoomID = room.ID()
-		if err := deps.State.Save(ctx, st); err != nil {
-			// An id the row does not hold is an unbounded tool surface, so
-			// the pass stops before the send instead of running it unbound.
-			finish(st.RoomID, reviewResultUnavailable, "the review room's binding could not be stored: "+err.Error()+" (no turn ran)", "", 0, 0, 0)
-			return
-		}
+	st.RoomID = room.ID()
+	if err := deps.State.Save(ctx, st); err != nil {
+		// The row is the pass's record and the Skills page's link to it;
+		// a pass it cannot name would run and spend unrecorded, so it
+		// stops before the send.
+		finish(st.RoomID, reviewResultUnavailable, "the review room's binding could not be stored: "+err.Error()+" (no turn ran)", "", 0, 0, 0)
+		return
 	}
+	deps.Passes.bind(st.RoomID, passFacts(since))
+	defer deps.Passes.release(st.RoomID)
 	req := ReviewLaunch{
 		ConvID:     st.RoomID,
-		Fresh:      fresh,
+		ReviewOf:   st.Scope,
 		ProviderID: prov,
 		ModelID:    model,
 		Message:    deps.brief(st, since),
+		Title:      "Skill review — " + st.Label + " · " + triggerAt.Format("2 Jan 15:04"),
 		Workspace:  reviewWorkspace(ctx, st, src, deps.Projects, deps.Fallback),
 	}
-	if fresh {
-		req.Title = "Skill review — " + st.Label
-		if st.Scope != "" && !strings.HasPrefix(st.Scope, "conv:") {
-			req.Project = st.Scope
-		}
+	if st.Scope != "" && !strings.HasPrefix(st.Scope, "conv:") {
+		req.Project = st.Scope
 	}
 	roomID, err := deps.Launch(ctx, req)
 	if err != nil {
@@ -499,27 +492,39 @@ func (deps ReviewDeps) brief(st drepo.SkillReviewState, since []entity.Message) 
 }
 
 // reviewDigest renders the evidence window as the candidate digest renders
-// a turn — owner lines verbatim with their ids, model text clipped, each
-// call with its id, outcome, input, and output — because a `call` citation
-// may only name a call the model actually saw. Under the cap the oldest
-// non-owner rounds drop first; owner lines drop only when they alone do not
-// fit, and the digest says what was dropped.
+// a turn — owner lines with their ids, model text clipped, each call with
+// its id, outcome, input, and output — because a `call` citation may only
+// name a call the model actually saw. The items are per call, not per
+// message: one message carrying many calls cannot crowd the rest out
+// whole, and one long owner line is clipped rather than allowed to push
+// every call past the cap. Under the cap the oldest non-owner items drop
+// first, one at a time; owner lines drop only when they alone do not fit,
+// and the digest says what was dropped.
 func reviewDigest(msgs []entity.Message, capBytes int) string {
 	type item struct {
 		owner bool
+		call  bool
 		text  string
 	}
 	var items []item
+	size := 0
+	add := func(it item) {
+		items = append(items, it)
+		size += len(it.text)
+	}
 	for _, m := range msgs {
 		if m.Editable() {
-			items = append(items, item{owner: true, text: fmt.Sprintf("owner #%s: %s\n", m.ID(), m.Content())})
+			add(item{owner: true, text: fmt.Sprintf("owner #%s: %s\n", m.ID(), clip(m.Content(), ownerClip))})
 			continue
 		}
-		var b strings.Builder
-		if m.Role() == enum.RoleAssistant {
-			fmt.Fprintf(&b, "assistant: %s\n", clip(m.Content(), textClip))
-		} else {
-			fmt.Fprintf(&b, "other: %s\n", clip(m.Content(), textClip))
+		if strings.TrimSpace(m.Content()) != "" {
+			var b strings.Builder
+			if m.Role() == enum.RoleAssistant {
+				fmt.Fprintf(&b, "assistant: %s\n", clip(m.Content(), textClip))
+			} else {
+				fmt.Fprintf(&b, "other: %s\n", clip(m.Content(), textClip))
+			}
+			add(item{text: b.String()})
 		}
 		for _, tc := range m.ToolCalls() {
 			if !modelCall(tc) {
@@ -532,21 +537,15 @@ func reviewDigest(msgs []entity.Message, capBytes int) string {
 			case !tc.HasOutput():
 				state = "no-output"
 			}
+			var b strings.Builder
 			fmt.Fprintf(&b, "tool %s #%s %s\n  input: %s\n  output: %s\n",
 				tc.Name(), tc.ID(), state, maskClip(tc.Input(), callClip), maskClip(tc.Output(), callClip))
+			add(item{call: true, text: b.String()})
 		}
-		items = append(items, item{text: b.String()})
 	}
-	size := func() int {
-		n := 0
-		for _, it := range items {
-			n += len(it.text)
-		}
-		return n
-	}
-	dropped := 0
-	for size() > capBytes && len(items) > 0 {
-		// Drop the oldest droppable round; when only owner lines remain,
+	droppedCalls, droppedLines := 0, 0
+	for size > capBytes && len(items) > 0 {
+		// Drop the oldest droppable item; when only owner lines remain,
 		// the oldest of them goes too — the note keeps the loss honest.
 		idx := -1
 		for i, it := range items {
@@ -558,12 +557,24 @@ func reviewDigest(msgs []entity.Message, capBytes int) string {
 		if idx < 0 {
 			idx = 0
 		}
+		size -= len(items[idx].text)
+		if items[idx].call {
+			droppedCalls++
+		} else {
+			droppedLines++
+		}
 		items = append(items[:idx], items[idx+1:]...)
-		dropped++
 	}
 	var b strings.Builder
-	if dropped > 0 {
-		fmt.Fprintf(&b, "the oldest %d lines were dropped for size\n", dropped)
+	if droppedCalls+droppedLines > 0 {
+		var parts []string
+		if droppedCalls > 0 {
+			parts = append(parts, fmt.Sprintf("%d calls", droppedCalls))
+		}
+		if droppedLines > 0 {
+			parts = append(parts, fmt.Sprintf("%d lines", droppedLines))
+		}
+		fmt.Fprintf(&b, "the oldest %s were dropped for size\n", strings.Join(parts, " and "))
 	}
 	for _, it := range items {
 		b.WriteString(it.text)

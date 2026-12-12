@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -18,15 +19,28 @@ import (
 // learned skill carries.
 const manageBody = "## Steps\n1. Read the log with `journalctl -u app`.\n2. Group the lines by area.\n\n## Verify\n`sort | uniq -c` shows it worked.\n\n## Verified\n- `sort | uniq -c` grouped the lines on 2026-11-26."
 
-// manageRoom is the review pass's conversation: an owner line the evidence
-// can quote and one model call the evidence can name.
+// manageRoom is the review pass's conversation: the system brief its turn
+// opened with and its own catalog read. Neither is owner evidence — the
+// facts a manage call may cite come from the pass's bound source window.
 func manageRoom(t *testing.T) *aggregate.Conversation {
 	t.Helper()
+	brief := newMsg(t, "brief", enum.RoleUser, "Review the evidence and decide whether it teaches a skill.")
+	brief.SetUserType(enum.LLMUserTypeSystem)
 	return room(t,
-		newMsg(t, "m1", enum.RoleUser, "please add a deploy checklist skill"),
-		callRound(t, "a1", "read_skill", "skill text", false),
-		finalReply(t, "a2", "noted"),
+		brief,
+		callRound(t, "own-read", "skills", "catalog", false),
+		finalReply(t, "a1", "noted"),
 	)
+}
+
+// manageSource is the source window the pass's brief showed: the owner's
+// line and one model call from the room under review.
+func manageSource(t *testing.T) []entity.Message {
+	t.Helper()
+	return []entity.Message{
+		newMsg(t, "source-owner", enum.RoleUser, "please add a deploy checklist skill"),
+		callRound(t, "source-call", "read_skill", "skill text", false),
+	}
 }
 
 // manageCtx binds the conversation id and a fresh turn scratch pad — the
@@ -36,9 +50,13 @@ func manageCtx() context.Context {
 	return dservice.WithTurnState(ctx)
 }
 
-func manageDepsFor(w *decideWorld, conv *aggregate.Conversation) (ManageDeps, context.Context) {
+func manageDepsFor(t *testing.T, w *decideWorld, conv *aggregate.Conversation) (ManageDeps, context.Context) {
+	t.Helper()
+	passes := NewReviewPasses()
+	passes.bind(conv.ID(), passFacts(manageSource(t)))
 	return ManageDeps{
 		Convs:     &loadOnly{conv: conv},
+		Passes:    passes,
 		Catalog:   decideCatalog{w},
 		Proposals: decideProposals{w},
 		Ownership: decideOwnership{w},
@@ -125,7 +143,7 @@ func markRead(ctx context.Context, paths ...string) {
 func TestManageCreateAppliesThroughTheLifecycle(t *testing.T) {
 	w, _ := decideSetup()
 	conv := manageRoom(t)
-	deps, ctx := manageDepsFor(w, conv)
+	deps, ctx := manageDepsFor(t, w, conv)
 	res, err := Manage(ctx, deps, ManageInput{
 		Action: ManageCreate, Kind: "method", Name: "deploy-checklist",
 		Description: "Use when preparing a deploy",
@@ -152,12 +170,95 @@ func TestManageCreateAppliesThroughTheLifecycle(t *testing.T) {
 	}
 }
 
+// A quote is proven against the source window the pass bound, not against
+// the review room's own transcript.
+func TestManageCitesTheBoundPassOwnerLine(t *testing.T) {
+	w, _ := decideSetup()
+	conv := manageRoom(t)
+	deps, ctx := manageDepsFor(t, w, conv)
+	res, err := Manage(ctx, deps, ManageInput{
+		Action: ManageCreate, Kind: "method", Name: "deploy-checklist",
+		Description: "Use when preparing a deploy",
+		Body:        manageBody,
+		Evidence:    quoteEvidence(), Reason: "the owner asked for it",
+		Workspace: "", Now: manageNow(),
+	})
+	if err != nil {
+		t.Fatalf("manage: %v", err)
+	}
+	if !res.Applied {
+		t.Fatalf("result = %+v, want applied", res)
+	}
+}
+
+// A call citation names a model call from the same bound source window.
+func TestManageCitesTheBoundPassSourceCall(t *testing.T) {
+	w, _ := decideSetup()
+	conv := manageRoom(t)
+	deps, ctx := manageDepsFor(t, w, conv)
+	res, err := Manage(ctx, deps, ManageInput{
+		Action: ManageCreate, Kind: "tool", Name: "deploy-checklist",
+		Description: "Use when preparing a deploy",
+		Body:        manageBody,
+		Evidence:    Citation{Kind: "call", Call: "#source-call-call", Tool: "read_skill"},
+		Reason:      "the pass saw the call work", Workspace: "", Now: manageNow(),
+	})
+	if err != nil {
+		t.Fatalf("manage: %v", err)
+	}
+	if !res.Applied {
+		t.Fatalf("result = %+v, want applied", res)
+	}
+}
+
+// The review room's own catalog reads are not evidence: a citation that
+// names one is refused even though the call really happened in this room.
+func TestManageRefusesTheReviewRoomsOwnCalls(t *testing.T) {
+	w, _ := decideSetup()
+	conv := manageRoom(t)
+	deps, ctx := manageDepsFor(t, w, conv)
+	res, err := Manage(ctx, deps, ManageInput{
+		Action: ManageCreate, Kind: "tool", Name: "deploy-checklist",
+		Description: "Use when preparing a deploy",
+		Body:        manageBody,
+		Evidence:    Citation{Kind: "call", Call: "#own-read-call", Tool: "skills"},
+		Reason:      "the pass read the catalog", Workspace: "", Now: manageNow(),
+	})
+	if err != nil {
+		t.Fatalf("manage: %v", err)
+	}
+	if res.Applied || !hasRule(res, "evidence-cited") {
+		t.Fatalf("result = %+v, want an evidence-cited refusal", res)
+	}
+	if len(w.proposals) != 0 || len(w.files) != 0 {
+		t.Fatal("a refused manage stored a proposal or wrote a file")
+	}
+}
+
+// A manage call in a room with no bound pass has nothing it may cite, so it
+// is an error rather than a refusal the model can repair.
+func TestManageWithoutABoundPassIsAnError(t *testing.T) {
+	w, _ := decideSetup()
+	conv := manageRoom(t)
+	deps, ctx := manageDepsFor(t, w, conv)
+	deps.Passes = NewReviewPasses()
+	_, err := Manage(ctx, deps, ManageInput{
+		Action: ManageCreate, Kind: "method", Name: "deploy-checklist",
+		Description: "Use when preparing a deploy",
+		Body:        manageBody, Evidence: quoteEvidence(),
+		Reason: "the owner asked", Workspace: "", Now: manageNow(),
+	})
+	if err == nil || !strings.Contains(err.Error(), "no review pass is running") {
+		t.Fatalf("manage without a bound pass: %v, want the no-pass error", err)
+	}
+}
+
 // A create whose evidence cannot be proven is refused before anything is
 // stored — no proposal row, no file.
 func TestManageCreateWithoutProofIsRefused(t *testing.T) {
 	w, _ := decideSetup()
 	conv := manageRoom(t)
-	deps, ctx := manageDepsFor(w, conv)
+	deps, ctx := manageDepsFor(t, w, conv)
 	res, err := Manage(ctx, deps, ManageInput{
 		Action: ManageCreate, Kind: "method", Name: "deploy-checklist",
 		Description: "Use when preparing a deploy",
@@ -182,7 +283,7 @@ func TestManagePatchWithoutReadIsRefused(t *testing.T) {
 	w, _ := decideSetup()
 	managePatchWorld(t, w)
 	conv := manageRoom(t)
-	deps, ctx := manageDepsFor(w, conv)
+	deps, ctx := manageDepsFor(t, w, conv)
 	before := w.files["nusashell/release-notes"]
 	res, err := Manage(ctx, deps, ManageInput{
 		Action: ManagePatch, Name: "release-notes",
@@ -206,7 +307,7 @@ func TestManagePatchAfterReadApplies(t *testing.T) {
 	w, _ := decideSetup()
 	managePatchWorld(t, w)
 	conv := manageRoom(t)
-	deps, ctx := manageDepsFor(w, conv)
+	deps, ctx := manageDepsFor(t, w, conv)
 	markRead(ctx, "nusashell/release-notes/SKILL.md")
 	res, err := Manage(ctx, deps, ManageInput{
 		Action: ManagePatch, Name: "release-notes",
@@ -231,7 +332,7 @@ func TestManageWriteFileReadBeforeOverwrite(t *testing.T) {
 	w, _ := decideSetup()
 	manageManifestWorld(t, w)
 	conv := manageRoom(t)
-	deps, ctx := manageDepsFor(w, conv)
+	deps, ctx := manageDepsFor(t, w, conv)
 	markRead(ctx, "nusashell/release-notes/SKILL.md")
 	// A brand-new manifest path applies without reading that path.
 	res, err := Manage(ctx, deps, ManageInput{
@@ -251,7 +352,7 @@ func TestManageWriteFileReadBeforeOverwrite(t *testing.T) {
 
 	// Overwriting a file this pass never read is refused — the read mark
 	// lives on the turn state, so a fresh ctx has none.
-	deps2, ctx2 := manageDepsFor(w, conv)
+	deps2, ctx2 := manageDepsFor(t, w, conv)
 	markRead(ctx2, "nusashell/release-notes/SKILL.md")
 	res, err = Manage(ctx2, deps2, ManageInput{
 		Action: ManageWriteFile, Name: "release-notes",
@@ -272,7 +373,7 @@ func TestManageRemoveFile(t *testing.T) {
 	w, _ := decideSetup()
 	manageManifestWorld(t, w)
 	conv := manageRoom(t)
-	deps, ctx := manageDepsFor(w, conv)
+	deps, ctx := manageDepsFor(t, w, conv)
 	markRead(ctx, "nusashell/release-notes/SKILL.md")
 	// Removing a file this pass never read is refused.
 	res, err := Manage(ctx, deps, ManageInput{
@@ -310,7 +411,7 @@ func TestManageRemoveFile(t *testing.T) {
 func TestManageContentRiskIsRefusedBeforeStorage(t *testing.T) {
 	w, _ := decideSetup()
 	conv := manageRoom(t)
-	deps, ctx := manageDepsFor(w, conv)
+	deps, ctx := manageDepsFor(t, w, conv)
 	res, err := Manage(ctx, deps, ManageInput{
 		Action: ManageCreate, Kind: "method", Name: "deploy-checklist",
 		Description: "Use when preparing a deploy",
@@ -333,7 +434,7 @@ func TestManageContentRiskIsRefusedBeforeStorage(t *testing.T) {
 func TestManageRejectsBadActionAndMissingTurn(t *testing.T) {
 	w, _ := decideSetup()
 	conv := manageRoom(t)
-	deps, ctx := manageDepsFor(w, conv)
+	deps, ctx := manageDepsFor(t, w, conv)
 	res, err := Manage(ctx, deps, ManageInput{Action: "nuke", Name: "x", Evidence: quoteEvidence(), Now: manageNow()})
 	if err != nil {
 		t.Fatalf("a bad action is a refusal, not an error: %v", err)
@@ -386,7 +487,7 @@ func manageManualWorld(t *testing.T, w *decideWorld) {
 func TestManageCreateManualApplies(t *testing.T) {
 	w, _ := decideSetup()
 	conv := manageRoom(t)
-	deps, ctx := manageDepsFor(w, conv)
+	deps, ctx := manageDepsFor(t, w, conv)
 	res, err := Manage(ctx, deps, ManageInput{
 		Action: ManageCreate, Kind: "method", Name: "release-digest", Genre: "manual",
 		Description: "Use when writing the weekly release digest",
@@ -416,7 +517,7 @@ func TestManagePatchInfersTheManualGenre(t *testing.T) {
 	w, _ := decideSetup()
 	manageManualWorld(t, w)
 	conv := manageRoom(t)
-	deps, ctx := manageDepsFor(w, conv)
+	deps, ctx := manageDepsFor(t, w, conv)
 	markRead(ctx, "nusashell/release-digest/SKILL.md")
 	res, err := Manage(ctx, deps, ManageInput{
 		Action: ManagePatch, Name: "release-digest",
@@ -436,7 +537,7 @@ func TestManagePatchInfersTheManualGenre(t *testing.T) {
 	// A patch whose result satisfies neither contract is refused under the
 	// stricter default — InferSkillGenre reads procedure when the body is
 	// not a clean manual, so the procedure rules say what is missing.
-	deps2, ctx2 := manageDepsFor(w, conv)
+	deps2, ctx2 := manageDepsFor(t, w, conv)
 	markRead(ctx2, "nusashell/release-digest/SKILL.md")
 	res, err = Manage(ctx2, deps2, ManageInput{
 		Action: ManagePatch, Name: "release-digest",

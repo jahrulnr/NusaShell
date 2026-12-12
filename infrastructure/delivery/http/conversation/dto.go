@@ -44,6 +44,9 @@ type conversationDTO struct {
 	// worker.
 	WorkerOf    string `json:"workerOf,omitempty"`
 	WorkerGroup string `json:"workerGroup,omitempty"`
+	// ReviewOf is the skill review scope a review room ran a pass for.
+	// Absent = an ordinary room; review rooms never list as threads.
+	ReviewOf string `json:"reviewOf,omitempty"`
 	// SidekickID is a lead's sidekick room, once its first handoff opened it.
 	SidekickID string `json:"sidekickId,omitempty"`
 	// Runtime is the kind the server decided. Clients read it. They do
@@ -333,6 +336,7 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		SidekickID:      i.SidekickID,
 		WorkerOf:        i.WorkerOf,
 		WorkerGroup:     i.WorkerGroup,
+		ReviewOf:        i.ReviewOf,
 		Runtime:         i.Kind(),
 		AgentID:         i.AgentID,
 		Studio:          i.Studio.String(),

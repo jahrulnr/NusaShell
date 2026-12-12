@@ -5,12 +5,15 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -103,5 +106,47 @@ func TestWireSkillObserveFollowsTheLiveMode(t *testing.T) {
 	fire()
 	if store.loads != 1 || buf.Len() != 0 {
 		t.Fatalf("suggest: loads=%d log=%q, want neither", store.loads, buf.String())
+	}
+}
+
+// The review room's surface binds by the room's own mark: a conversation
+// carrying reviewOf gets the read-and-manage tool set and the pass budgets;
+// every other room — and a nil one — stays unbound.
+func TestReviewResolversBindOnlyMarkedRooms(t *testing.T) {
+	allow := reviewToolAllowlister()
+	live := func() (config.Config, error) {
+		var c config.Config
+		c.Skills.Review.MaxIterations = 7
+		c.Skills.Review.BudgetPercent = 42
+		return c, nil
+	}
+	limits := reviewTurnLimiter(live)
+	review, err := aggregate.NewConversation("c_review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := review.SetReviewOf("conv:c_src"); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := aggregate.NewConversation("c_plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	names, ok := allow(review)
+	if !ok || !slices.Equal(names, dservice.ReviewRoomTools) {
+		t.Fatalf("allowlist for a review room = %v ok=%v, want ReviewRoomTools", names, ok)
+	}
+	if l, ok := limits(review); !ok || l.MaxSteps != 7 || l.CompactBudgetPct != 42 {
+		t.Fatalf("turn limits for a review room = %+v ok=%v, want the configured budgets", l, ok)
+	}
+	if _, ok := allow(plain); ok {
+		t.Fatal("an ordinary room got the review allowlist")
+	}
+	if _, ok := limits(plain); ok {
+		t.Fatal("an ordinary room got the review turn limits")
+	}
+	if _, ok := allow(nil); ok {
+		t.Fatal("a nil room got the review allowlist")
 	}
 }

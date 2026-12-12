@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"log/slog"
 	"time"
@@ -31,6 +30,7 @@ func (e *engine) skillReview(fallback string) appskill.ReviewDeps {
 		Calls:        e.calls,
 		Fallback:     fallback,
 		Launch:       e.launchSkillReview,
+		Passes:       e.skillPasses,
 		Resolve:      e.resolveReviewModel,
 		Instructions: prompt.UserPrompt("skill-review"),
 		Cadence:      e.reviewCadence,
@@ -100,10 +100,10 @@ func (e *engine) resolveReviewModel(ctx context.Context) (string, string, error)
 }
 
 // launchSkillReview runs the pass's one turn. The pass has already minted
-// and stored the room id it is sending to, so a fresh room is created under
-// that id and its title, project, and workspace ride the options on that
-// first turn only — a recorded room keeps its metadata and binding. Every
-// pass turn is event-origin so it never feeds the cadence again.
+// and stored the room id it is sending to, and every pass opens its own
+// room, so the title — stamped with the pass's time — the project, the
+// workspace, and the review mark all ride the options on that first turn.
+// Every pass turn is event-origin so it never feeds the cadence again.
 func (e *engine) launchSkillReview(ctx context.Context, req appskill.ReviewLaunch) (string, error) {
 	if req.ConvID == "" {
 		// Never let the transport mint an id the state does not know: that
@@ -113,11 +113,10 @@ func (e *engine) launchSkillReview(ctx context.Context, req appskill.ReviewLaunc
 	opts := appjob.SendOptions{
 		Origin:        valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "skill_review"},
 		SystemPayload: true,
-	}
-	if req.Fresh {
-		opts.Title = req.Title
-		opts.Project = req.Project
-		opts.Workspace = req.Workspace
+		Title:         req.Title,
+		Project:       req.Project,
+		Workspace:     req.Workspace,
+		ReviewOf:      req.ReviewOf,
 	}
 	res, err := e.conversations.Send(ctx, req.ConvID, req.ProviderID, req.ModelID, req.Message, nil, opts, nil)
 	// The room exists whether or not the turn settled — the state already
@@ -126,20 +125,16 @@ func (e *engine) launchSkillReview(ctx context.Context, req appskill.ReviewLaunc
 }
 
 // reviewToolAllowlister is the production Deps.ToolAllowlist resolver: the
-// review state names which rooms are review rooms, and exactly those get
-// the read-and-manage surface. Every other room stays unbound — and a room
-// the state does not name can never reach skill_manage, because the tool
-// itself is allowlist-only.
-func reviewToolAllowlister(db *sql.DB) func(conv *aggregate.Conversation) ([]string, bool) {
-	states := reposkill.NewReviewStates(db)
+// room's own review mark names which rooms are review rooms, and exactly
+// those get the read-and-manage surface. Every other room stays unbound —
+// and a room without the mark can never reach skill_manage, because the
+// tool itself is allowlist-only.
+func reviewToolAllowlister() func(conv *aggregate.Conversation) ([]string, bool) {
 	return func(conv *aggregate.Conversation) ([]string, bool) {
-		if conv == nil {
+		if conv == nil || conv.ReviewOf() == "" {
 			return nil, false
 		}
-		if _, ok, err := states.RoomScope(context.Background(), conv.ID()); err == nil && ok {
-			return dservice.ReviewRoomTools, true
-		}
-		return nil, false
+		return dservice.ReviewRoomTools, true
 	}
 }
 
@@ -148,13 +143,9 @@ func reviewToolAllowlister(db *sql.DB) func(conv *aggregate.Conversation) ([]str
 // the step cap, budget_percent as the compaction threshold — read live so
 // a Settings change reaches the next pass. Every other room stays unbound
 // and runs the shared config.
-func reviewTurnLimiter(db *sql.DB, live func() (config.Config, error)) func(conv *aggregate.Conversation) (dservice.TurnLimits, bool) {
-	states := reposkill.NewReviewStates(db)
+func reviewTurnLimiter(live func() (config.Config, error)) func(conv *aggregate.Conversation) (dservice.TurnLimits, bool) {
 	return func(conv *aggregate.Conversation) (dservice.TurnLimits, bool) {
-		if conv == nil {
-			return dservice.TurnLimits{}, false
-		}
-		if _, ok, err := states.RoomScope(context.Background(), conv.ID()); err != nil || !ok {
+		if conv == nil || conv.ReviewOf() == "" {
 			return dservice.TurnLimits{}, false
 		}
 		c, err := live()
