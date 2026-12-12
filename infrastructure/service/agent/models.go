@@ -130,6 +130,16 @@ func carriesOption(o map[string]json.RawMessage) bool {
 // through session/set_mode instead of a config option.
 const legacyModeID = "mode"
 
+// optionCurrents maps each offered option id to its current value: the
+// before-and-after a model set compares to learn what it moved.
+func optionCurrents(opts []dservice.AgentOption) map[string]string {
+	out := make(map[string]string, len(opts))
+	for _, o := range opts {
+		out[o.ID] = o.Current
+	}
+	return out
+}
+
 // sessionOptions reads the session's options other than the model: config
 // options, plus legacy modes as a "mode" option when no config option
 // covers them.

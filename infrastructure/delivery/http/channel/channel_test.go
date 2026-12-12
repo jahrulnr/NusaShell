@@ -20,9 +20,11 @@ import (
 )
 
 type testChannel struct {
-	name string
-	file dservice.ChannelFile
-	err  error
+	name        string
+	file        dservice.ChannelFile
+	err         error
+	settingsDoc []byte
+	updatedRaw  []byte
 }
 
 func (c *testChannel) Name() string                                         { return c.name }
@@ -32,13 +34,17 @@ func (c *testChannel) Status() dservice.ChannelStatus                       { re
 func (c *testChannel) Send(context.Context, valueobject.ChatRef, string) ([]string, error) {
 	return nil, nil
 }
-func (c *testChannel) Typing(context.Context, valueobject.ChatRef) func()    { return func() {} }
-func (c *testChannel) Connect(context.Context) error                         { return nil }
-func (c *testChannel) Disconnect() error                                     { return nil }
-func (c *testChannel) Logout(context.Context) error                          { return nil }
-func (c *testChannel) QR(context.Context) ([]byte, error)                    { return nil, errors.New("no qr") }
-func (c *testChannel) Settings(context.Context) (json.RawMessage, error)     { return nil, nil }
-func (c *testChannel) UpdateSettings(context.Context, json.RawMessage) error { return nil }
+func (c *testChannel) Typing(context.Context, valueobject.ChatRef) func() { return func() {} }
+func (c *testChannel) Connect(context.Context) error                      { return nil }
+func (c *testChannel) Disconnect() error                                  { return nil }
+func (c *testChannel) Logout(context.Context) error                       { return nil }
+func (c *testChannel) QR(context.Context) ([]byte, error)                 { return nil, errors.New("no qr") }
+func (c *testChannel) Settings(context.Context) (json.RawMessage, error)  { return c.settingsDoc, nil }
+func (c *testChannel) UpdateSettings(_ context.Context, raw json.RawMessage) error {
+	c.updatedRaw = raw
+	c.settingsDoc = raw
+	return nil
+}
 
 type testMediaChannel struct{ testChannel }
 
@@ -103,12 +109,46 @@ func (s testService) Unlink(context.Context, string, string) error              
 func (s testService) Search(context.Context, drepo.ChatSearch) (drepo.ChatSearchPage, error) {
 	return drepo.ChatSearchPage{}, nil
 }
+func (s testService) Logout(context.Context, string) error { return nil }
+func (s testService) UpdateSettings(context.Context, string, []byte) error {
+	return nil
+}
 
 func testRouter(ch dservice.Channel) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	Register(r.Group("/api"), testService{ch: ch})
 	return r
+}
+
+// recordingService records the unlink calls the logout and settings
+// endpoints make on the use case, instead of on the channel itself.
+type recordingService struct {
+	testService
+	logouts  []string
+	settings []string
+	raws     [][]byte
+	err      error
+}
+
+// Channel answers by name, unlike the embedded fake's any-name answer, so
+// the 404 for an unknown channel is the endpoint's own.
+func (s *recordingService) Channel(name string) (dservice.Channel, bool) {
+	if s.ch != nil && s.ch.Name() == name {
+		return s.ch, true
+	}
+	return nil, false
+}
+
+func (s *recordingService) Logout(_ context.Context, name string) error {
+	s.logouts = append(s.logouts, name)
+	return s.err
+}
+
+func (s *recordingService) UpdateSettings(_ context.Context, name string, raw []byte) error {
+	s.settings = append(s.settings, name)
+	s.raws = append(s.raws, raw)
+	return s.err
 }
 
 func testGet(r *gin.Engine, path string) *httptest.ResponseRecorder {
@@ -306,5 +346,67 @@ func TestPairPhoneCapabilityAndCancel(t *testing.T) {
 	ch.cancelErr = apperror.New(404, "no phone pairing attempt is active", nil)
 	if rec := testDelete(r, "/api/channels/whatsapp/pair-phone"); rec.Code != 404 {
 		t.Fatalf("empty cancel status = %d", rec.Code)
+	}
+}
+
+// Logout goes through the use case (which forgets the channel's
+// unconfigured traces after unlinking), not straight to the channel; the
+// 404 for an unknown channel and the 400 for a refused unlink stay.
+func TestLogoutEndpointGoesThroughTheService(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	svc := &recordingService{testService: testService{ch: &testChannel{name: "whatsapp"}}}
+	Register(r.Group("/api"), svc)
+
+	rec := testPost(r, "/api/channels/whatsapp/logout", "")
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body %s", rec.Code, rec.Body.String())
+	}
+	if len(svc.logouts) != 1 || svc.logouts[0] != "whatsapp" {
+		t.Fatalf("service logouts = %q, want [whatsapp]", svc.logouts)
+	}
+	if rec := testPost(r, "/api/channels/signal/logout", ""); rec.Code != 404 {
+		t.Fatalf("unknown channel status = %d", rec.Code)
+	}
+	if len(svc.logouts) != 1 {
+		t.Fatalf("an unknown channel reached the service: %q", svc.logouts)
+	}
+	svc.err = errors.New("the device will not unlink")
+	if rec := testPost(r, "/api/channels/whatsapp/logout", ""); rec.Code != 400 {
+		t.Fatalf("refused logout status = %d body %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A settings write goes through the use case too — Telegram's token removal
+// is an unlink there — and the answer stays the channel's stored document.
+func TestUpdateSettingsEndpointGoesThroughTheService(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	ch := &testChannel{name: "telegram", settingsDoc: []byte(`{"tokenSet":true}`)}
+	svc := &recordingService{testService: testService{ch: ch}}
+	Register(r.Group("/api"), svc)
+
+	put := func(path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("PUT", path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := put("/api/channels/telegram/settings", `{"token":""}`)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body %s", rec.Code, rec.Body.String())
+	}
+	if len(svc.settings) != 1 || svc.settings[0] != "telegram" || string(svc.raws[0]) != `{"token":""}` {
+		t.Fatalf("service settings = %q %q", svc.settings, svc.raws)
+	}
+	if ch.updatedRaw != nil {
+		t.Fatalf("the endpoint wrote to the channel itself: %s", ch.updatedRaw)
+	}
+	if rec := put("/api/channels/telegram/settings", `not json`); rec.Code != 400 {
+		t.Fatalf("invalid body status = %d", rec.Code)
+	}
+	if len(svc.settings) != 1 {
+		t.Fatalf("an invalid body reached the service: %q", svc.settings)
 	}
 }

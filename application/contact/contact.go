@@ -26,9 +26,12 @@ type App struct {
 	// directory is what the directory reads beside its own records; nil
 	// means the composition wired none.
 	directory DirectorySources
-	now       func() time.Time
-	log       *slog.Logger
-	mu        sync.Mutex
+	// archive is the chat archive an unlink cleans up; nil means the
+	// composition wired none and unlinking only forgets the stored records.
+	archive drepo.ChatIndex
+	now     func() time.Time
+	log     *slog.Logger
+	mu      sync.Mutex
 }
 
 // New wires the use case. Timestamps are whole UTC seconds — what storage
@@ -223,6 +226,9 @@ func (a *App) Create(ctx context.Context, in CreateInput) (View, error) {
 			return View{}, bad(err)
 		}
 	}
+	// The owner's create is a save: the record counts as configured, so
+	// unlinking its channel never forgets it (ADR-0015 §1).
+	c.MarkConfigured(a.now())
 	if err := a.contacts.Create(ctx, c); err != nil {
 		return View{}, err
 	}
@@ -244,6 +250,10 @@ func (a *App) Update(ctx context.Context, id string, in UpdateInput) (View, erro
 		return View{}, saveConflict("contact")
 	}
 	now := a.now()
+	// Saving through the owner's edit marks the record configured: an
+	// imported row the owner opened and saved is theirs to keep
+	// (ADR-0015 §1). Identity linking in Resolve never marks.
+	c.MarkConfigured(now)
 	if in.Name != nil {
 		if err := c.Rename(*in.Name, now); err != nil {
 			return View{}, bad(err)
@@ -330,6 +340,9 @@ func (a *App) Merge(ctx context.Context, intoID, fromID string) (View, error) {
 	if err := into.Absorb(from, a.now()); err != nil {
 		return View{}, bad(err)
 	}
+	// A merge is an owner save of the surviving record: whatever either
+	// side's flag was, the survivor counts as configured (ADR-0015 §1).
+	into.MarkConfigured(a.now())
 	if err := a.contacts.Merge(ctx, into, fromID); err != nil {
 		return View{}, err
 	}
@@ -414,6 +427,9 @@ func (a *App) SaveGroup(ctx context.Context, in GroupView) (GroupView, error) {
 	if err := g.SetModel(in.Model); err != nil {
 		return GroupView{}, bad(err)
 	}
+	// This is the owner's create-or-update path: the group counts as
+	// configured, so unlinking its channel never forgets it (ADR-0015 §1).
+	g.MarkConfigured(a.now())
 	if err := a.access.SaveGroup(ctx, g); err != nil {
 		return GroupView{}, err
 	}

@@ -471,6 +471,64 @@ func TestContactAndGroupOffRoundTrip(t *testing.T) {
 	}
 }
 
+// Configured round-trips (migration 0049): an imported record — built by
+// NewContact/NewContactGroup and never marked — reads back false, and
+// marking it true survives a save.
+func TestConfiguredRoundTrip(t *testing.T) {
+	r, ctx := open(t)
+	c := contact(t, "Ana", "trusted", cid("whatsapp", "ana"))
+	if c.Configured() {
+		t.Fatal("a new contact is configured")
+	}
+	if err := r.Create(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Get(ctx, c.ID())
+	if err != nil || got.Configured() {
+		t.Fatalf("imported contact reads configured=%v, %v", got != nil && got.Configured(), err)
+	}
+	got.MarkConfigured(time.Unix(200, 0))
+	if err := r.Save(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	again, err := r.Get(ctx, c.ID())
+	if err != nil || !again.Configured() {
+		t.Fatalf("marked contact reads configured=%v, %v", again != nil && again.Configured(), err)
+	}
+	// List and FindByIdentities read the same column.
+	list, err := r.List(ctx)
+	if err != nil || len(list) != 1 || !list[0].Configured() {
+		t.Fatalf("list configured = %+v, %v", list, err)
+	}
+
+	g, err := aggregate.NewContactGroup("whatsapp", "g@g.us", "Group", valueobject.ContactPolicyTrusted, enum.UnknownSenderGuest, time.Unix(10, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Configured() {
+		t.Fatal("a new group is configured")
+	}
+	if err := r.SaveGroup(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := r.Group(ctx, "whatsapp", "g@g.us")
+	if err != nil || stored.Configured() {
+		t.Fatalf("imported group reads configured=%v, %v", stored != nil && stored.Configured(), err)
+	}
+	stored.MarkConfigured(time.Unix(20, 0))
+	if err := r.SaveGroup(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	againG, err := r.Group(ctx, "whatsapp", "g@g.us")
+	if err != nil || !againG.Configured() {
+		t.Fatalf("marked group reads configured=%v, %v", againG != nil && againG.Configured(), err)
+	}
+	gs, err := r.Groups(ctx)
+	if err != nil || len(gs) != 1 || !gs[0].Configured() {
+		t.Fatalf("groups configured = %+v, %v", gs, err)
+	}
+}
+
 // A save that collides on an identity leaves the stored contact exactly as it
 // was: the row and its identity set move in one transaction.
 func TestSaveConflictLeavesTheStoredContactUnchanged(t *testing.T) {

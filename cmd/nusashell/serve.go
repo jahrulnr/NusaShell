@@ -307,6 +307,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// what the chat archive has seen (ADR-0015 §1). It is a read model:
 	// discovery never creates or enables a record.
 	eng.contacts.UseDirectory(chats)
+	eng.contacts.UseArchive(chatIndex)
 	hub.OnFinished(chats.TurnFinished)
 	// The utility model names a thread after its first turn.
 	eng.conversations.UseUtility(func() (string, string) {

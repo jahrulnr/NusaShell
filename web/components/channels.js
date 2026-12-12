@@ -208,7 +208,7 @@ function WhatsAppCard({ status, refresh }) {
     ${paired && !status?.connected && !working && doc?.enabled && html`<${Button} kind="primary" busy=${s.busy === 'connect'} onClick=${() => s.act('connect')}>Connect</${Button}>`}
     ${working && html`<${Button} kind="ghost" busy=${pairBusy} onClick=${phonePairing ? cancelPhonePair : () => s.act('disconnect')}>Cancel</${Button}>`}
     ${status?.connected && html`<${Button} kind="ghost" busy=${s.busy === 'disconnect'} onClick=${() => s.act('disconnect')}>Disconnect</${Button}>`}
-    ${paired && html`<${Button} kind="danger" busy=${s.busy === 'logout'} onClick=${async () => { if (await askConfirm({ title: 'Unlink WhatsApp?', body: 'This device stops answering until you pair it again with a QR code.', confirm: 'Unlink', danger: true })) s.act('logout'); }}>Unlink</${Button}>`}`;
+    ${paired && html`<${Button} kind="danger" busy=${s.busy === 'logout'} onClick=${async () => { if (await askConfirm({ title: 'Unlink WhatsApp?', body: 'This device stops answering until you pair it again with a QR code. Contacts and groups you never configured on WhatsApp are forgotten, with their archived chats; the ones you configured stay.', confirm: 'Unlink', danger: true })) s.act('logout'); }}>Unlink</${Button}>`}`;
   return html`<${Card} title="WhatsApp" icon="message" status=${status} actions=${actions}>
     ${s.error && html`<${ErrorBlock} title="Could not load WhatsApp settings" message=${s.error} onRetry=${s.load} />`}
     ${!doc && !s.error && html`<div class="flex items-center gap-2 text-muted"><${Spinner} /> Loading…</div>`}
@@ -306,7 +306,7 @@ function TelegramCard({ status, refresh }) {
         <span class="text-muted">Bot token <span class="text-faint">· from @BotFather; kept in the secret store and never shown again</span></span>
         ${doc.tokenSet
           ? html`<div class="flex items-center gap-2"><span class="text-ok text-xs">Token saved${doc.botUsername ? ` · @${doc.botUsername}` : ''}</span>
-              <${Button} kind="ghost" busy=${s.busy === 'token'} onClick=${async () => { if (await askConfirm({ title: 'Remove the bot token?', body: 'The Telegram bot stops answering until a token is set again.', confirm: 'Remove', danger: true })) s.save({ token: '' }, 'token'); }}>Remove</${Button}></div>`
+              <${Button} kind="ghost" busy=${s.busy === 'token'} onClick=${async () => { if (await askConfirm({ title: 'Remove the bot token?', body: 'The Telegram bot stops answering until a token is set again. People and groups you never configured on Telegram are forgotten, with their archived chats; the ones you configured stay.', confirm: 'Remove', danger: true })) s.save({ token: '' }, 'token'); }}>Remove</${Button}></div>`
           : html`<div class="flex gap-2"><input type="password" autocomplete="off" class=${inputCls} value=${token} onInput=${(e) => setToken(e.target.value)} placeholder="123456:ABC…" />
               <${Button} kind="primary" busy=${s.busy === 'token'} disabled=${!token.trim()} onClick=${() => s.save({ token: token.trim() }, 'token').then((ok) => ok && setToken(''))}>Save</${Button}></div>`}
       </div>

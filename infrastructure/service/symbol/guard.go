@@ -157,12 +157,13 @@ func markerMatch(name string) bool {
 
 // probeResult is what one bounded walk learned about a root.
 type probeResult struct {
-	hash         string // rel:size digest of the indexable files seen
-	indexable    int    // files that passed every filter
-	skippedLang  int    // indexable-looking files no language claims
-	skippedDepth int    // files past MaxDepth
-	marker       bool   // a project marker was found
-	truncated    string // "": full walk | "file cap" | "time cap"
+	hash         string           // rel:size digest of the indexable files seen
+	fileSizes    map[string]int64 // rel -> size for exactly the files hashed above
+	indexable    int              // files that passed every filter
+	skippedLang  int              // indexable-looking files no language claims
+	skippedDepth int              // files past MaxDepth
+	marker       bool             // a project marker was found
+	truncated    string           // "": full walk | "file cap" | "time cap"
 }
 
 // probe runs the gate + hash walk in one pass under a timeout: marker
@@ -172,6 +173,7 @@ type probeResult struct {
 // gate — the probe still stops early so the walk itself stays cheap.
 func probe(ctx context.Context, root svc.SymbolRoot, scope svc.SymbolIndexScope, maxBytes int64, timeout time.Duration) (probeResult, error) {
 	var pr probeResult
+	pr.fileSizes = map[string]int64{}
 	pr.marker = hasMarker(ctx, root)
 	wctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -199,6 +201,7 @@ func probe(ctx context.Context, root svc.SymbolRoot, scope svc.SymbolIndexScope,
 		}
 		pr.indexable++
 		fmt.Fprintf(h, "%s:%d\n", rel, size)
+		pr.fileSizes[rel] = size
 		if !pr.marker && pr.indexable > GateFileLimit {
 			// Gate already failed; nothing more to count or hash.
 			return fs.SkipAll

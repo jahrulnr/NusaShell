@@ -4,10 +4,7 @@ package main
 
 import (
 	"context"
-
 	"fmt"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +12,8 @@ import (
 	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 	toolsymbolmap "github.com/jahrulnr/nusashell/infrastructure/service/tool/symbolmap"
@@ -86,11 +85,26 @@ func TestWireSymbolMapRecordFlow(t *testing.T) {
 	t.Fatal("map never materialized")
 }
 
+// stripFreshness drops the `index built …` freshness line(s) — the one
+// line allowed to move while a stale map serves (its changed count
+// tracks the live probe), so body comparisons ignore exactly that line.
+func stripFreshness(s string) string {
+	var keep []string
+	for _, line := range strings.Split(s, "\n") {
+		if strings.HasPrefix(line, "index built ") {
+			continue
+		}
+		keep = append(keep, line)
+	}
+	return strings.Join(keep, "\n")
+}
+
 // Acceptance: three bound roots, one full map. The whole record stays
 // inside symbols.budget_tokens, extras cost one line each, the rendered
 // map spans several top directories, steady passes are byte-identical,
 // and a file change moves the record exactly once — never back through
-// "is being built".
+// "is being built". The stale serve before the rebuild lands differs
+// only in the freshness line (its changed count), by design.
 func TestWireSymbolMapMultiRootAcceptance(t *testing.T) {
 	// Main root: enough files across enough dirs that a 500-token
 	// budget must select, not fit everything.
@@ -160,12 +174,16 @@ func TestWireSymbolMapMultiRootAcceptance(t *testing.T) {
 		}
 	}
 
-	// One file change: the record must hold the stale bytes, then move
+	// One file change: the stale body must hold (only the freshness
+	// line moves, reporting the changed file), then the record moves
 	// exactly once — no flip back to "is being built".
 	write(t, filepath.Join(main, "aaa"), "new.go", "package aaa\n\nfunc NewlyAdded() {}\n")
 	out := onlySymbolMap(t, mustContexts(t, bundle, ctx)).Output
-	if out != rec {
-		t.Fatal("record churned before the rebuild landed")
+	if stripFreshness(out) != stripFreshness(rec) {
+		t.Fatal("record body churned before the rebuild landed")
+	}
+	if !strings.Contains(out, "index built ") || !strings.Contains(out, "1 file changed since") {
+		t.Fatalf("stale serve must report the changed file in its freshness line:\n%.300s", out)
 	}
 	var next string
 	deadline = time.Now().Add(60 * time.Second)
@@ -174,7 +192,7 @@ func TestWireSymbolMapMultiRootAcceptance(t *testing.T) {
 		if strings.Contains(out, "is being built") {
 			t.Fatal("stale map must serve during rebuild, not 'being built'")
 		}
-		if out != rec {
+		if stripFreshness(out) != stripFreshness(rec) {
 			next = out
 			break
 		}
@@ -284,6 +302,46 @@ done:
 		if !strings.Contains(out, "+ "+roots[1]+" — ") || strings.Contains(out, "+ "+roots[1]+" — map on demand") {
 			t.Fatalf("indexed extra should now show counts, got:\n%.200s", out[strings.Index(out, "+ "):])
 		}
+	}
+}
+
+// The config knob is the render default: true reaches the manager
+// through wireSymbolMap, while an absent key keeps test declarations
+// hidden. The index itself is unchanged; this proves only the live
+// render default crosses the composition root.
+func TestWireSymbolMapIncludeTestsConfig(t *testing.T) {
+	renderWithConfig := func(t *testing.T, configBody string) string {
+		t.Helper()
+		dir := t.TempDir()
+		write(t, dir, "main.go", "package main\n\nfunc Prod() {}\n")
+		write(t, dir, "main_test.go", "package main\n\nfunc TestHelper() {}\n")
+		configPath := filepath.Join(t.TempDir(), "config.json")
+		if configBody != "" {
+			write(t, filepath.Dir(configPath), filepath.Base(configPath), configBody)
+		}
+		tools := map[string]dservice.Tool{}
+		if err := wireSymbolMap(tools, configPath, t.TempDir(), repoworkspace.NewLocal(), dir); err != nil {
+			t.Fatal(err)
+		}
+		bundle := appjob.EnvironmentBundle{Tools: tools}
+		ctx := dservice.WithWorkspaceDir(context.Background(), dir)
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			out := onlySymbolMap(t, mustContexts(t, bundle, ctx)).Output
+			if !strings.Contains(out, "is being built") {
+				return out
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatal("map never materialized")
+		return ""
+	}
+
+	if out := renderWithConfig(t, `{"symbols":{"include_tests":true}}`); !strings.Contains(out, "TestHelper") {
+		t.Fatalf("symbols.include_tests=true must reach the hydration render:\n%s", out)
+	}
+	if out := renderWithConfig(t, ""); strings.Contains(out, "TestHelper") {
+		t.Fatalf("absent symbols.include_tests must hide tests by default:\n%s", out)
 	}
 }
 

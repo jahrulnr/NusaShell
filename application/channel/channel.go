@@ -11,6 +11,7 @@ package appchannel
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -97,7 +98,9 @@ type Choice struct {
 	Name    string
 }
 
-// Contacts turns a sender into an admission (application/contact).
+// Contacts turns a sender into an admission (application/contact) and, when
+// a channel unlinks, forgets what that channel showed and the owner never
+// configured (ADR-0015 §1).
 type Contacts interface {
 	Resolve(ctx context.Context, in appcontact.ResolveInput) (aggregate.Admission, error)
 	// Intake answers a channel's mid-turn rule (ADR-0015 §7).
@@ -105,6 +108,9 @@ type Contacts interface {
 	// LearnGroupNames renames the channel's registered groups to the titles
 	// it reports; groups the owner never added are ignored.
 	LearnGroupNames(ctx context.Context, channel string, names []dservice.GroupName) error
+	// ForgetChannel forgets one unlinked channel's unconfigured contacts,
+	// groups, requests, and archived chats.
+	ForgetChannel(ctx context.Context, channel string) (appcontact.PurgeReport, error)
 }
 
 type askedSender struct{ channel, externalID string }
@@ -425,6 +431,75 @@ func (a *App) Statuses() []dservice.ChannelStatus {
 	}
 	slices.SortFunc(out, func(x, y dservice.ChannelStatus) int { return strings.Compare(x.Name, y.Name) })
 	return out
+}
+
+// Logout unlinks a channel's account, then forgets what that channel showed
+// and the owner never configured (ADR-0015 §1). The account is already gone
+// when the forgetting runs: a failure there is logged, never returned.
+func (a *App) Logout(ctx context.Context, name string) error {
+	ch, ok := a.Channel(name)
+	if !ok {
+		return apperror.NewNotFoundError("channel "+name, nil)
+	}
+	if err := ch.Logout(ctx); err != nil {
+		a.log.Warn("channel logout failed; its unconfigured contacts were not forgotten", "channel", name, "error", err)
+		return err
+	}
+	a.forgetChannel(ctx, name)
+	return nil
+}
+
+// UpdateSettings writes a channel's own settings document. A write that takes
+// away the credential the channel connects with — Telegram's bot token —
+// unlinks it, so it forgets what it showed exactly as Logout does.
+func (a *App) UpdateSettings(ctx context.Context, name string, raw []byte) error {
+	ch, ok := a.Channel(name)
+	if !ok {
+		return apperror.NewNotFoundError("channel "+name, nil)
+	}
+	before, _ := ch.Settings(ctx)
+	if err := ch.UpdateSettings(ctx, raw); err != nil {
+		return err
+	}
+	after, err := ch.Settings(ctx)
+	if err != nil {
+		return err
+	}
+	if credentialed(before) && !credentialed(after) {
+		a.forgetChannel(ctx, name)
+	}
+	return nil
+}
+
+// forgetChannel is the unlink cleanup: best effort, always logged.
+func (a *App) forgetChannel(ctx context.Context, name string) {
+	a.mu.Lock()
+	contacts := a.contacts
+	a.mu.Unlock()
+	if contacts == nil {
+		a.log.Warn("could not forget an unlinked channel's unconfigured contacts: contacts are not wired", "channel", name)
+		return
+	}
+	rep, err := contacts.ForgetChannel(ctx, name)
+	if err != nil {
+		a.log.Warn("could not forget an unlinked channel's unconfigured contacts", "channel", name, "error", err)
+		return
+	}
+	a.log.Info("forgot an unlinked channel's unconfigured contacts", "channel", name,
+		"contacts", rep.Contacts, "groups", rep.Groups, "requests", rep.Requests, "chats", rep.Chats, "messages", rep.Messages)
+}
+
+// credentialed reports whether a channel's own settings document says it
+// holds the account credential it connects with (Telegram's `tokenSet`); no
+// other channel keeps one there, so no write to it is an unlink.
+func credentialed(raw []byte) bool {
+	var doc struct {
+		TokenSet bool `json:"tokenSet"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return false
+	}
+	return doc.TokenSet
 }
 
 // Start starts every channel and the dedupe-log pruning. It returns once

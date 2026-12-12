@@ -100,6 +100,10 @@ type ChatIndex interface {
 	// Purge drops a channel's messages older than before and returns how
 	// many went.
 	Purge(ctx context.Context, channel string, before time.Time) (int64, error)
+	// DropChats removes one channel's archived messages for every chat it holds
+	// except keep, and answers how many chats and messages went. A chat is one
+	// (channel, chatId); the full-text index follows the delete.
+	DropChats(ctx context.Context, channel string, keep []string) (chats, messages int64, err error)
 	// Search pages through matching messages, newest first.
 	Search(ctx context.Context, f ChatSearch) (ChatSearchPage, error)
 	// Chats lists a channel's chats by their newest message, newest first.

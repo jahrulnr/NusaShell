@@ -22,10 +22,15 @@ import (
 // pins.
 func testTool(t *testing.T, dir string) dservice.Tool {
 	t.Helper()
+	return testToolOpts(t, dir, false)
+}
+
+func testToolOpts(t *testing.T, dir string, includeTests bool) dservice.Tool {
+	t.Helper()
 	maps := symbol.NewManager(
 		func(o symbol.Options) dservice.SymbolIndex { return regex.New(o.MaxFileBytes) },
 		func() symbol.Options {
-			return symbol.Options{BudgetTokens: 2000, Workers: 1, MaxFileBytes: symbol.MaxFileBytes}
+			return symbol.Options{BudgetTokens: 2000, Workers: 1, MaxFileBytes: symbol.MaxFileBytes, IncludeTests: includeTests}
 		},
 		nil,
 	)
@@ -34,6 +39,31 @@ func testTool(t *testing.T, dir string) dservice.Tool {
 		t.Fatal(err)
 	}
 	return tool
+}
+
+// execTool runs one symbol_map call and returns its text.
+func execTool(t *testing.T, tool dservice.Tool, ctx context.Context, input string) string {
+	t.Helper()
+	call, err := entity.NewToolCall("call_test", "symbol_map", input, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := tool.Execute(ctx, call, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.Text
+}
+
+func writeNested(t *testing.T, root, rel, body string) {
+	t.Helper()
+	p := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The schema is dual-use: the harness injects it as a record each pass
@@ -46,6 +76,15 @@ func TestSchemaIsSystemRecord(t *testing.T) {
 	}
 	if s.Permission() != enum.ToolPermissionGeneral {
 		t.Fatalf("want general permission, got %s", s.Permission())
+	}
+	params := string(s.Parameters())
+	if !strings.Contains(params, `"include_tests"`) ||
+		!strings.Contains(params, "any directory inside one of them") {
+		t.Fatalf("schema must expose include_tests and descendant scope, got:\n%s", params)
+	}
+	if !strings.Contains(s.Description(), "subdirectories") ||
+		!strings.Contains(s.Description(), "include_tests") {
+		t.Fatalf("description must name descendant scope and include_tests, got:\n%s", s.Description())
 	}
 }
 
@@ -85,6 +124,23 @@ func TestExecuteOnDemandBoundFolder(t *testing.T) {
 	}
 }
 
+// An agent calling the exact workspace root is still on-demand: the
+// injection/record distinction is the call type, not whether the input
+// happened to carry the harness's folders field.
+func TestExecuteAgentExactWorkspaceWaitsForMap(t *testing.T) {
+	ws := t.TempDir()
+	writeNested(t, ws, "main.go", "package main\n\nfunc ExactRootSym() {}\n")
+	tool := testTool(t, ws)
+	ctx := dservice.WithWorkspaceDir(context.Background(), ws)
+	out := execTool(t, tool, ctx, `{"path":"`+ws+`"}`)
+	if strings.Contains(out, "is being built") {
+		t.Fatalf("agent exact-root call must wait for the map, got:\n%s", out)
+	}
+	if !strings.Contains(out, "ExactRootSym") {
+		t.Fatalf("agent exact-root call must render the workspace map, got:\n%s", out)
+	}
+}
+
 // A path outside the conversation's bound folders is refused with a
 // list of what's allowed — the tool never maps arbitrary roots.
 func TestExecuteRejectsUnboundPath(t *testing.T) {
@@ -104,6 +160,140 @@ func TestExecuteRejectsUnboundPath(t *testing.T) {
 	}
 	if !strings.Contains(res.Text, "not a folder bound") || !strings.Contains(res.Text, extra) {
 		t.Fatalf("rejection must name the bound folders, got:\n%s", res.Text)
+	}
+}
+
+// A descendant of the workspace is accepted and scoped: the map is
+// keyed on the subtree itself, so root-only and sibling symbols stay out.
+func TestExecuteDescendantInsideWorkspaceScoped(t *testing.T) {
+	ws := t.TempDir()
+	writeNested(t, ws, "root.go", "package main\n\nfunc RootOnly() {}\n")
+	writeNested(t, ws, "sub/deep.go", "package sub\n\nfunc DeepSym() {}\n")
+	writeNested(t, ws, "sibling/other.go", "package sibling\n\nfunc SiblingSym() {}\n")
+	tool := testTool(t, ws)
+	ctx := dservice.WithWorkspaceDir(context.Background(), ws)
+	sub := filepath.Join(ws, "sub")
+	out := execTool(t, tool, ctx, `{"path":"`+sub+`"}`)
+	if strings.Contains(out, "is being built") {
+		t.Fatalf("descendant on-demand must wait for its map, got:\n%s", out)
+	}
+	if !strings.Contains(out, "DeepSym") ||
+		strings.Contains(out, "RootOnly") || strings.Contains(out, "SiblingSym") {
+		t.Fatalf("descendant map must be scoped to the subtree, got:\n%s", out)
+	}
+	if !strings.Contains(out, "symbol map for "+sub+" ") {
+		t.Fatalf("descendant map must be labeled with the subtree path, got:\n%.200s", out)
+	}
+}
+
+// A descendant of an extra (bound) folder is likewise accepted and scoped.
+func TestExecuteDescendantInsideExtraScoped(t *testing.T) {
+	ws, extra := t.TempDir(), t.TempDir()
+	writeNested(t, ws, "main.go", "package main\n\nfunc main() {}\n")
+	writeNested(t, extra, "top.go", "package extra\n\nfunc ExtraRoot() {}\n")
+	writeNested(t, extra, "nested/deep.go", "package nested\n\nfunc ExtraDeep() {}\n")
+	tool := testTool(t, ws)
+	ctx := dservice.WithWorkspaceDir(context.Background(), ws)
+	ctx = dservice.WithExtraFolders(ctx, []string{extra})
+	sub := filepath.Join(extra, "nested")
+	out := execTool(t, tool, ctx, `{"path":"`+sub+`"}`)
+	if !strings.Contains(out, "ExtraDeep") || strings.Contains(out, "ExtraRoot") {
+		t.Fatalf("extra descendant map must be scoped, got:\n%s", out)
+	}
+}
+
+// The exact-prefix sibling trap: root ".../app" must not authorize
+// ".../application" — the Rel-based check refuses it and names the roots.
+func TestExecuteRejectsPrefixSibling(t *testing.T) {
+	base := t.TempDir()
+	app := filepath.Join(base, "app")
+	application := filepath.Join(base, "application")
+	writeNested(t, app, "main.go", "package main\n\nfunc main() {}\n")
+	writeNested(t, application, "x.go", "package application\n\nfunc Trap() {}\n")
+	tool := testTool(t, app)
+	ctx := dservice.WithWorkspaceDir(context.Background(), app)
+	out := execTool(t, tool, ctx, `{"path":"`+application+`"}`)
+	if !strings.Contains(out, "not a folder bound") || !strings.Contains(out, app) {
+		t.Fatalf("prefix sibling must be refused naming bound roots, got:\n%s", out)
+	}
+	if strings.Contains(out, "Trap") {
+		t.Fatalf("refusal must not leak the sibling's symbols, got:\n%s", out)
+	}
+}
+
+// Test files are hidden by default; a per-call include_tests shows them
+// on the same index, and explicit false overrides a configured true.
+func TestExecuteIncludeTestsOverride(t *testing.T) {
+	ws := t.TempDir()
+	writeNested(t, ws, "sub/prod.go", "package sub\n\nfunc ProdSym() {}\n")
+	writeNested(t, ws, "sub/prod_test.go", "package sub\n\nfunc TestHelperSym() {}\n")
+	sub := filepath.Join(ws, "sub")
+
+	tool := testTool(t, ws) // configured IncludeTests=false
+	ctx := dservice.WithWorkspaceDir(context.Background(), ws)
+	def := execTool(t, tool, ctx, `{"path":"`+sub+`"}`)
+	if !strings.Contains(def, "ProdSym") || strings.Contains(def, "TestHelperSym") {
+		t.Fatalf("default must hide test-file symbols, got:\n%s", def)
+	}
+	withTests := execTool(t, tool, ctx, `{"path":"`+sub+`","include_tests":true}`)
+	if !strings.Contains(withTests, "TestHelperSym") {
+		t.Fatalf("include_tests:true must show test symbols, got:\n%s", withTests)
+	}
+
+	toolTrue := testToolOpts(t, ws, true)
+	shown := execTool(t, toolTrue, ctx, `{"path":"`+sub+`"}`)
+	if !strings.Contains(shown, "TestHelperSym") {
+		t.Fatalf("configured include_tests must show test symbols by default, got:\n%s", shown)
+	}
+	hidden := execTool(t, toolTrue, ctx, `{"path":"`+sub+`","include_tests":false}`)
+	if strings.Contains(hidden, "TestHelperSym") {
+		t.Fatalf("explicit include_tests:false must override configured true, got:\n%s", hidden)
+	}
+}
+
+// Test filtering is multi-language: JS/TS `.test.` and Python `_test.py`
+// hide by default beside Go, while a production `contest.js` stays.
+func TestExecuteIncludeTestsMultiLanguage(t *testing.T) {
+	ws := t.TempDir()
+	writeNested(t, ws, "sub/prod.go", "package sub\n\nfunc ProdSym() {}\n")
+	writeNested(t, ws, "sub/app.test.ts", "export function TsTestSym() {}\n")
+	writeNested(t, ws, "sub/foo_test.py", "def py_test_sym():\n    pass\n")
+	writeNested(t, ws, "sub/contest.js", "export function ProdContestJs() {}\n")
+	sub := filepath.Join(ws, "sub")
+	tool := testTool(t, ws)
+	ctx := dservice.WithWorkspaceDir(context.Background(), ws)
+
+	def := execTool(t, tool, ctx, `{"path":"`+sub+`"}`)
+	if !strings.Contains(def, "ProdSym") || !strings.Contains(def, "ProdContestJs") {
+		t.Fatalf("production symbols must render by default:\n%s", def)
+	}
+	if strings.Contains(def, "TsTestSym") || strings.Contains(def, "py_test_sym") {
+		t.Fatalf("multi-language test symbols must hide by default:\n%s", def)
+	}
+	withTests := execTool(t, tool, ctx, `{"path":"`+sub+`","include_tests":true}`)
+	if !strings.Contains(withTests, "TsTestSym") || !strings.Contains(withTests, "py_test_sym") {
+		t.Fatalf("include_tests:true must render multi-language test symbols:\n%s", withTests)
+	}
+}
+
+// Scoping directly into a tests folder: relative paths lose the
+// `tests` segment, but the basename still classifies them as test
+// material by default; include_tests:true shows them.
+func TestExecuteScopedTestsFolderFiltering(t *testing.T) {
+	ws := t.TempDir()
+	writeNested(t, ws, "web/prod.ts", "export function WebProd() {}\n")
+	writeNested(t, ws, "web/tests/foo.ts", "export function ScopedTestSym() {}\n")
+	testsDir := filepath.Join(ws, "web", "tests")
+	tool := testTool(t, ws)
+	ctx := dservice.WithWorkspaceDir(context.Background(), ws)
+
+	def := execTool(t, tool, ctx, `{"path":"`+testsDir+`"}`)
+	if strings.Contains(def, "ScopedTestSym") || strings.Contains(def, "WebProd") {
+		t.Fatalf("scoped tests folder must hide its declarations by default:\n%s", def)
+	}
+	withTests := execTool(t, tool, ctx, `{"path":"`+testsDir+`","include_tests":true}`)
+	if !strings.Contains(withTests, "ScopedTestSym") {
+		t.Fatalf("include_tests:true must show scoped tests declarations:\n%s", withTests)
 	}
 }
 

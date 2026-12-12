@@ -257,6 +257,62 @@ func TestChatsGroupByChannelAndChat(t *testing.T) {
 	}
 }
 
+// DropChats removes one channel's chats except the keep set, counts both,
+// leaves other channels alone, and takes the dropped messages out of
+// search — the full-text index follows the delete.
+func TestDropChatsKeepsOnlyNamedChats(t *testing.T) {
+	ctx := context.Background()
+	ix := openChatIndex(t)
+	base := time.UnixMilli(1_700_000_000_000)
+	at := func(sec int) time.Time { return base.Add(time.Duration(sec) * time.Second) }
+	for _, m := range []drepo.ChatMessage{
+		{Channel: "whatsapp", Chat: "keep@s.whatsapp.net", ID: "a", At: at(1), Text: "keptword first", Live: true},
+		{Channel: "whatsapp", Chat: "keep@s.whatsapp.net", ID: "b", At: at(2), Text: "keptword second", Live: true},
+		{Channel: "whatsapp", Chat: "drop@s.whatsapp.net", ID: "a", At: at(3), Text: "dropword hello", Live: true},
+		{Channel: "whatsapp", Chat: "120363@g.us", ID: "g1", Group: true, At: at(4), Text: "groupdropword", Live: true},
+		{Channel: "telegram", Chat: "9", ID: "a", At: at(5), Text: "dropword telegram", Live: true},
+	} {
+		if err := ix.Save(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	chats, messages, err := ix.DropChats(ctx, "whatsapp", []string{"keep@s.whatsapp.net"})
+	if err != nil || chats != 2 || messages != 2 {
+		t.Fatalf("dropped %d chats, %d messages, %v; want 2 and 2", chats, messages, err)
+	}
+	// The dropped messages are gone from search; the kept chat and the other
+	// channel still answer.
+	if page, _ := ix.Search(ctx, drepo.ChatSearch{Channel: "whatsapp", Query: "dropword", Limit: 5}); len(page.Messages) != 0 {
+		t.Fatalf("a dropped message is still searchable: %+v", page.Messages)
+	}
+	if page, _ := ix.Search(ctx, drepo.ChatSearch{Channel: "whatsapp", Query: "groupdropword", Limit: 5}); len(page.Messages) != 0 {
+		t.Fatalf("a dropped group message is still searchable: %+v", page.Messages)
+	}
+	if page, _ := ix.Search(ctx, drepo.ChatSearch{Channel: "whatsapp", Query: "keptword", Limit: 5}); len(page.Messages) != 2 {
+		t.Fatalf("the kept chat lost messages: %+v", page.Messages)
+	}
+	if page, _ := ix.Search(ctx, drepo.ChatSearch{Channel: "telegram", Query: "dropword", Limit: 5}); len(page.Messages) != 1 {
+		t.Fatalf("another channel was touched: %+v", page.Messages)
+	}
+	if left, _ := ix.Chats(ctx, "whatsapp", 10); len(left) != 1 || left[0].Chat != "keep@s.whatsapp.net" || left[0].Messages != 2 {
+		t.Fatalf("whatsapp chats after the drop = %+v", left)
+	}
+
+	// An empty keep drops every chat of the channel; repeating it drops none.
+	chats, messages, err = ix.DropChats(ctx, "whatsapp", nil)
+	if err != nil || chats != 1 || messages != 2 {
+		t.Fatalf("empty-keep drop = %d chats, %d messages, %v; want 1 and 2", chats, messages, err)
+	}
+	chats, messages, err = ix.DropChats(ctx, "whatsapp", []string{})
+	if err != nil || chats != 0 || messages != 0 {
+		t.Fatalf("repeat drop = %d chats, %d messages, %v; want 0 and 0", chats, messages, err)
+	}
+	if page, _ := ix.Search(ctx, drepo.ChatSearch{Channel: "telegram", Limit: 5}); len(page.Messages) != 1 {
+		t.Fatalf("telegram after the empty-keep drop = %+v", page.Messages)
+	}
+}
+
 // Coverage gives each channel's count and its oldest and newest message; a
 // channel with nothing reports nothing.
 func TestCoverageReportsEachChannel(t *testing.T) {

@@ -77,8 +77,8 @@ func (r *Repository) Create(ctx context.Context, c *aggregate.Contact) error {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO contacts(id,name,notes,brief,model,policy,access_override,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		c.ID(), c.Name(), c.Notes(), c.Brief(), model, c.Policy().String(), string(override), c.Enabled(), unix(c.CreatedAt()), unix(c.UpdatedAt()))
+	_, err = tx.ExecContext(ctx, `INSERT INTO contacts(id,name,notes,brief,model,policy,access_override,enabled,configured,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		c.ID(), c.Name(), c.Notes(), c.Brief(), model, c.Policy().String(), string(override), c.Enabled(), c.Configured(), unix(c.CreatedAt()), unix(c.UpdatedAt()))
 	if err != nil {
 		return constraint(err)
 	}
@@ -98,8 +98,8 @@ func saveTx(ctx context.Context, tx *sql.Tx, c *aggregate.Contact) error {
 	if err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE contacts SET name=?,notes=?,brief=?,model=?,policy=?,access_override=?,enabled=?,updated_at=? WHERE id=?`,
-		c.Name(), c.Notes(), c.Brief(), model, c.Policy().String(), string(override), c.Enabled(), unix(c.UpdatedAt()), c.ID())
+	res, err := tx.ExecContext(ctx, `UPDATE contacts SET name=?,notes=?,brief=?,model=?,policy=?,access_override=?,enabled=?,configured=?,updated_at=? WHERE id=?`,
+		c.Name(), c.Notes(), c.Brief(), model, c.Policy().String(), string(override), c.Enabled(), c.Configured(), unix(c.UpdatedAt()), c.ID())
 	if err != nil {
 		return constraint(err)
 	}
@@ -127,9 +127,9 @@ func (r *Repository) Save(ctx context.Context, c *aggregate.Contact) error {
 
 func scanContact(row interface{ Scan(...any) error }, ids []valueobject.ContactIdentity) (*aggregate.Contact, error) {
 	var id, name, notes, brief, policy, overrideJSON, modelText string
-	var enabled bool
+	var enabled, configured bool
 	var ca, ua int64
-	if err := row.Scan(&id, &name, &notes, &brief, &modelText, &policy, &overrideJSON, &enabled, &ca, &ua); err != nil {
+	if err := row.Scan(&id, &name, &notes, &brief, &modelText, &policy, &overrideJSON, &enabled, &configured, &ca, &ua); err != nil {
 		return nil, err
 	}
 	p, _ := valueobject.ParseContactPolicy(policy)
@@ -141,10 +141,10 @@ func scanContact(row interface{ Scan(...any) error }, ids []valueobject.ContactI
 	if err := json.Unmarshal([]byte(modelText), &model); err != nil {
 		return nil, err
 	}
-	return aggregate.HydrateContact(id, name, notes, brief, model, p, override, ids, enabled, at(ca), at(ua))
+	return aggregate.HydrateContact(id, name, notes, brief, model, p, override, ids, enabled, configured, at(ca), at(ua))
 }
 
-const contactColumns = `id,name,notes,brief,model,policy,access_override,enabled,created_at,updated_at`
+const contactColumns = `id,name,notes,brief,model,policy,access_override,enabled,configured,created_at,updated_at`
 
 func (r *Repository) identities(ctx context.Context, contactID string) ([]valueobject.ContactIdentity, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT channel,external_id FROM contact_identities WHERE contact_id=? ORDER BY channel,external_id`, contactID)
@@ -269,13 +269,13 @@ func (r *Repository) Merge(ctx context.Context, into *aggregate.Contact, fromID 
 	return tx.Commit()
 }
 
-const groupColumns = `channel,chat_id,name,brief,model,guard,ceiling,member_default,enabled,created_at,updated_at`
+const groupColumns = `channel,chat_id,name,brief,model,guard,ceiling,member_default,enabled,configured,created_at,updated_at`
 
 func scanGroup(row interface{ Scan(...any) error }) (*aggregate.ContactGroup, error) {
 	var ch, chat, name, brief, modelText, guardText, ceiling, def string
-	var enabled bool
+	var enabled, configured bool
 	var ca, ua int64
-	if err := row.Scan(&ch, &chat, &name, &brief, &modelText, &guardText, &ceiling, &def, &enabled, &ca, &ua); err != nil {
+	if err := row.Scan(&ch, &chat, &name, &brief, &modelText, &guardText, &ceiling, &def, &enabled, &configured, &ca, &ua); err != nil {
 		return nil, err
 	}
 	p, ok := valueobject.ParseContactPolicy(ceiling)
@@ -293,7 +293,7 @@ func scanGroup(row interface{ Scan(...any) error }) (*aggregate.ContactGroup, er
 			return nil, err
 		}
 	}
-	return aggregate.HydrateContactGroup(ch, chat, name, brief, model, guard, p, r, enabled, at(ca), at(ua))
+	return aggregate.HydrateContactGroup(ch, chat, name, brief, model, guard, p, r, enabled, configured, at(ca), at(ua))
 }
 
 // Group implements the repository port.
@@ -333,9 +333,9 @@ func (r *Repository) SaveGroup(ctx context.Context, g *aggregate.ContactGroup) e
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, `INSERT INTO contact_groups(channel,chat_id,name,brief,model,guard,ceiling,member_default,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(channel,chat_id) DO UPDATE SET name=excluded.name,brief=excluded.brief,model=excluded.model,guard=excluded.guard,ceiling=excluded.ceiling,member_default=excluded.member_default,enabled=excluded.enabled,updated_at=excluded.updated_at`,
-		g.Channel(), g.ChatID(), g.Name(), g.Brief(), model, string(guardRaw), string(g.Ceiling()), string(g.MemberDefault()), g.Enabled(), unix(g.CreatedAt()), unix(g.UpdatedAt()))
+	_, err = r.db.ExecContext(ctx, `INSERT INTO contact_groups(channel,chat_id,name,brief,model,guard,ceiling,member_default,enabled,configured,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(channel,chat_id) DO UPDATE SET name=excluded.name,brief=excluded.brief,model=excluded.model,guard=excluded.guard,ceiling=excluded.ceiling,member_default=excluded.member_default,enabled=excluded.enabled,configured=excluded.configured,updated_at=excluded.updated_at`,
+		g.Channel(), g.ChatID(), g.Name(), g.Brief(), model, string(guardRaw), string(g.Ceiling()), string(g.MemberDefault()), g.Enabled(), g.Configured(), unix(g.CreatedAt()), unix(g.UpdatedAt()))
 	return err
 }
 
@@ -445,5 +445,12 @@ func (r *Repository) Requests(ctx context.Context) ([]valueobject.ContactRequest
 // DeleteRequests implements the repository port.
 func (r *Repository) DeleteRequests(ctx context.Context, channel, externalID string) error {
 	_, err := r.db.ExecContext(ctx, `DELETE FROM contact_requests WHERE channel=? AND external_id=?`, channel, externalID)
+	return err
+}
+
+// DeleteRequest implements the repository port: one row, named by its full
+// (channel, external_id, chat_id) key.
+func (r *Repository) DeleteRequest(ctx context.Context, channel, externalID, chatID string) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM contact_requests WHERE channel=? AND external_id=? AND chat_id=?`, channel, externalID, chatID)
 	return err
 }

@@ -25,6 +25,12 @@ const MaxSymbolsPerFile = 48
 // CharsPerToken is the rough map estimate; the renderer budgets against it.
 const CharsPerToken = 4
 
+// MaxOmissionEntries bounds the budget-omission footer: at most this
+// many per-file lines (short omission sets) or top-level-folder group
+// lines (large sets) are printed, so the footer stays a bounded tail
+// no matter how many files the budget cut.
+const MaxOmissionEntries = 12
+
 // Policy is the complete, deterministic selection+ordering rule for one
 // rendered map. The zero value is pure lexical (policy A) — files in
 // lexical order until the budget runs out. Every knob is resolved before
@@ -208,7 +214,7 @@ func RenderDetail(syms []svc.Symbol, pol Policy) (string, []svc.Symbol) {
 
 	var b strings.Builder
 	used := 0
-	rendered := map[string]bool{}
+	rendered := map[string]int{} // path -> symbols actually shown (MaxPerFile may cut)
 	var emitted []svc.Symbol
 	var overflow []fileBlock
 	emit := func(f fileBlock, capLeft int) (int, bool) {
@@ -238,7 +244,7 @@ func RenderDetail(syms []svc.Symbol, pol Policy) (string, []svc.Symbol) {
 		}
 		used += fb.Len()
 		b.WriteString(fb.String())
-		rendered[f.path] = true
+		rendered[f.path] = len(shown)
 		emitted = append(emitted, shown...)
 		return fb.Len(), true
 	}
@@ -270,15 +276,81 @@ func RenderDetail(syms []svc.Symbol, pol Policy) (string, []svc.Symbol) {
 		}
 	}
 
-	omittedFiles, omittedSyms := 0, 0
-	for _, f := range files {
-		if !rendered[f.path] {
-			omittedFiles++
+	// A budget omission is a file whose block did not render at all,
+	// named in first-render (block) order so the reader can scope a
+	// follow-up symbol_map call instead of guessing what the budget
+	// dropped. A file shown partially because of MaxPerFile is not in
+	// this list: it is visible already and carries its own "+N more"
+	// marker inside the block. `rendered[path] == 0` safely means "not
+	// emitted": every block reaching this loop was built from at least
+	// one kind-whitelisted symbol, so a block can never be empty —
+	// zero shown symbols is only ever "emit never succeeded".
+	var omitted []string
+	omittedSyms := 0
+	for _, f := range blocks {
+		if rendered[f.path] == 0 {
+			omitted = append(omitted, f.path)
 			omittedSyms += len(f.syms)
 		}
 	}
-	if omittedFiles > 0 {
-		fmt.Fprintf(&b, "… %d more files, %d symbols omitted (budget)\n", omittedFiles, omittedSyms)
+	if len(omitted) > 0 {
+		noun := func(n int, one, many string) string {
+			if n == 1 {
+				return one
+			}
+			return many
+		}
+		if len(omitted) <= MaxOmissionEntries {
+			fmt.Fprintf(&b, "… %d more files, %d symbols omitted (budget); omitted files:\n", len(omitted), omittedSyms)
+			for _, p := range omitted {
+				fmt.Fprintf(&b, "  - %s\n", p)
+			}
+		} else {
+			// Large omission set: naming every file would dwarf the
+			// map itself, so aggregate by top-level folder in
+			// first-omission order — enough for the reader to scope
+			// a follow-up call — with the remainder folded into one
+			// closing line. Header totals stay exact.
+			type group struct {
+				key   string
+				files int
+				syms  int
+			}
+			symsByPath := map[string]int{}
+			for _, f := range blocks {
+				symsByPath[f.path] = len(f.syms)
+			}
+			var groups []*group
+			byKey := map[string]*group{}
+			for _, p := range omitted {
+				key := "(root)"
+				if before, _, ok := strings.Cut(p, "/"); ok {
+					key = before + "/"
+				}
+				g := byKey[key]
+				if g == nil {
+					g = &group{key: key}
+					byKey[key] = g
+					groups = append(groups, g)
+				}
+				g.files++
+				g.syms += symsByPath[p]
+			}
+			fmt.Fprintf(&b, "… %d more files, %d symbols omitted (budget); omitted by top-level folder:\n", len(omitted), omittedSyms)
+			shown := min(len(groups), MaxOmissionEntries)
+			for _, g := range groups[:shown] {
+				fmt.Fprintf(&b, "  - %s — %d %s, %d %s\n", g.key, g.files, noun(g.files, "file", "files"), g.syms, noun(g.syms, "symbol", "symbols"))
+			}
+			if len(groups) > MaxOmissionEntries {
+				restFiles, restSyms := 0, 0
+				for _, g := range groups[MaxOmissionEntries:] {
+					restFiles += g.files
+					restSyms += g.syms
+				}
+				rest := len(groups) - MaxOmissionEntries
+				fmt.Fprintf(&b, "  … and %d more %s (%d %s, %d %s)\n", rest, noun(rest, "folder", "folders"), restFiles, noun(restFiles, "file", "files"), restSyms, noun(restSyms, "symbol", "symbols"))
+			}
+		}
 	}
 	return b.String(), emitted
 }

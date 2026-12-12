@@ -498,6 +498,10 @@ The config file holds tunables — never credentials — under these sections:
 | `service.header_timeout` | duration | `"2m0s"` | deadline for the provider's response headers; read at startup, so changes require a restart |
 | `service.idle_timeout` | duration | `"90s"` | per-progress deadline on streaming and unary response bodies; read at startup, so changes require a restart |
 | `agents.idle_timeout` | duration | `"5m0s"` | how long an agent's process may run no turn before the server stops it (at least `1m`); the next message starts it again. Read every minute, so a change needs no restart. An agent set `--auto-start` is never stopped |
+| `symbols.budget_tokens` | int | `3000` | token budget for the rendered `symbol_map` record (clamped 500–20000); read live |
+| `symbols.workers` | int | `1` | parser concurrency for an index build (clamped 1–8); read live |
+| `symbols.max_file_bytes` | int | `262144` | skip single files past this size when indexing (minimum 16 KiB); read live |
+| `symbols.include_tests` | bool | `false` | default for rendering test-file declarations (test files and folders for Go, JS/TS/JSX/TSX/MJS/CJS, Python, Java/Kotlin, C#, Rust, Ruby, PHP, Swift, and C/C++; one shared vocabulary in `domain/enum`) in the symbol map. The index always contains them; a per-call `include_tests` argument on `symbol_map` overrides this for that render. Read live |
 | `storage.dir` | string | `"./data"` | the data directory above |
 | `log.max_lines` | int | `2000` | rotate `active.jsonl` past this many records |
 | `log.max_files` | int | `9` | cap on compressed archives (10 files including active); oldest are pruned |

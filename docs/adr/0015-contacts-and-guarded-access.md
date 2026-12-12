@@ -19,6 +19,9 @@ Blocked (§1); the contacts screen is a unified directory whose visibility is
 not permission (§1, the directory); and a save carries the `updatedAt` the
 editor opened, so a stale edit is refused instead of overwriting (§2).
 
+**Amended — 2026-12-12 (#149):** unlinking a channel forgets what it showed
+and the owner never configured.
+
 ## Context
 
 A linked chat (WhatsApp, Telegram) knows only two kinds of sender: the owner
@@ -129,6 +132,16 @@ Layer placement:
 - `application/contact` resolves that pair to a contact.
 - `application/channel` asks for the resolution before it starts a turn. The
   per-channel allowlist fields are removed from the settings documents.
+
+A contact or group also remembers whether the owner configured it
+(`configured`). An import — the 0.1.9 allowlists carried forward, a
+directory row the owner never opened — leaves it off; saving the record
+(create, edit, group save, or a merge) turns it on, while identity linking
+on Resolve never marks. Unlinking a channel (WhatsApp logout, or Telegram's
+token removal) deletes that channel's unconfigured records, its
+`contact_requests` for the forgotten senders and groups, and its archived
+chats no kept record names; a configured record — the owner included — and
+its archive and requests stay.
 
 ### 2. Access policies decide what a contact may use
 

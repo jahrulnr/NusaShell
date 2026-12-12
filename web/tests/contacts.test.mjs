@@ -25,13 +25,13 @@ const fieldValue = (el) => el?.value ?? el?.getAttribute?.('value');
 
 const person = (over = {}) => ({
   key: 'contact:c_ana', kind: 'person', channels: ['telegram'], name: 'Ana', nameSource: 'contact',
-  sources: ['record'], status: 'trusted', statusReason: 'contact', recorded: true, enabled: true,
+  sources: ['record'], status: 'trusted', statusReason: 'contact', recorded: true, configured: true, enabled: true,
   contactId: 'c_ana', policy: 'trusted', health: [], identities: [{ channel: 'telegram', externalId: '42' }],
   updatedAt: '2026-12-01T09:00:00Z', ...over,
 });
 const group = (over = {}) => ({
   key: 'group:whatsapp:120363@g.us', kind: 'group', channels: ['whatsapp'], name: 'Kopi Pagi', nameSource: 'joined',
-  sources: ['record'], status: 'contacts_only', statusReason: 'contact', recorded: true, enabled: true,
+  sources: ['record'], status: 'contacts_only', statusReason: 'contact', recorded: true, configured: true, enabled: true,
   chatId: '120363@g.us', ceiling: 'trusted', memberDefault: 'refuse', health: [], participants: 9,
   updatedAt: '2026-12-01T09:00:00Z', ...over,
 });
@@ -604,6 +604,24 @@ test('opening a row fetches its entry page, and the duplicate candidate comes fr
     assert.ok(contains(host, 'Looks like the same person as Ana Be.'), 'the resolved duplicate offers a merge');
     assert.ok(byText(host, 'button', 'Merge into this contact'), 'a recorded duplicate can merge');
   } finally { unmount(host); }
+});
+
+// An imported record the owner never saved (configured false) says on its own
+// page that unlinking its channel forgets it; a saved record does not.
+test('an imported, never-configured record says unlinking its channel forgets it — a configured one does not', async () => {
+  const imported = person({ configured: false });
+  const dir = { people: [imported], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir, [record()]));
+  try {
+    await openPerson(host);
+    assert.ok(contains(host, 'Imported and never configured — unlinking Telegram forgets this record.'), 'the imported line names the entry’s channel');
+  } finally { unmount(host); }
+
+  const savedHost = await mount(pageRoutes({ people: [person()], groups: [], coverage: coverage() }, [record()]));
+  try {
+    await openPerson(savedHost);
+    assert.ok(!contains(savedHost, 'Imported and never configured'), 'a configured record is not called imported');
+  } finally { unmount(savedHost); }
 });
 
 test('the serving model picker offers only listed models and keeps a vanished pick visible', async () => {

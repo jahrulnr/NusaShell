@@ -762,6 +762,7 @@ function Detail({ open, recordOf, policies, coverage, guardAssigned, onBack, onR
           <${Icon} name="alert" size=${12} class="shrink-0 mt-0.5" /><span><span class="font-medium">${h.label}:</span> ${h.why}</span>
         </span>`)}
       </div>`}
+      ${entry.recorded && !entry.configured && html`<p class="text-[11px] text-faint">Imported and never configured — unlinking ${channelName(primaryChannel(entry))} forgets this record.</p>`}
     </div>
 
     <div class="rounded-xl border border-accent/40 bg-accent/5 px-4 py-3">

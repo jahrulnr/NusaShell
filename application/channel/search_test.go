@@ -39,6 +39,10 @@ func (f *fakeChatIndex) MarkReceipt(context.Context, string, string, []string, v
 
 func (f *fakeChatIndex) Purge(context.Context, string, time.Time) (int64, error) { return 0, nil }
 
+func (f *fakeChatIndex) DropChats(context.Context, string, []string) (int64, int64, error) {
+	return 0, 0, nil
+}
+
 func (f *fakeChatIndex) Search(_ context.Context, filter drepo.ChatSearch) (drepo.ChatSearchPage, error) {
 	f.filter = filter
 	return f.page, nil

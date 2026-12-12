@@ -28,6 +28,10 @@ func (m modelContacts) LearnGroupNames(context.Context, string, []dservice.Group
 	return nil
 }
 
+func (m modelContacts) ForgetChannel(context.Context, string) (appcontact.PurgeReport, error) {
+	return appcontact.PurgeReport{}, nil
+}
+
 func modelAdmission(t *testing.T, contactModel, groupModel valueobject.ServingModel, inGroup bool) aggregate.Admission {
 	t.Helper()
 	contact, err := aggregate.NewContact("", "Ana", valueobject.ContactPolicyTrusted, nil, time.Now())

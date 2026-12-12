@@ -41,6 +41,16 @@ type fakeChannel struct {
 	// sendErrs is consumed one per Send — a nil entry delivers; once empty,
 	// every send succeeds.
 	sendErrs []error
+	// logoutErr is what Logout answers; logoutCalls counts the attempts.
+	logoutErr   error
+	logoutCalls int
+	// settingsRaw is the stored settings document Settings answers;
+	// updateRaw records the last write. A write carrying a token tri-states
+	// tokenSet in the stored document, as Telegram's does; updateErr refuses
+	// the write.
+	settingsRaw []byte
+	updateRaw   []byte
+	updateErr   error
 }
 
 func (f *fakeChannel) Name() string                                         { return "telegram" }
@@ -72,10 +82,35 @@ func (f *fakeChannel) SendFile(_ context.Context, chat valueobject.ChatRef, file
 func (f *fakeChannel) Typing(context.Context, valueobject.ChatRef) func() { return func() {} }
 func (f *fakeChannel) Connect(context.Context) error                      { return nil }
 func (f *fakeChannel) Disconnect() error                                  { return nil }
-func (f *fakeChannel) Logout(context.Context) error                       { return nil }
-func (f *fakeChannel) QR(context.Context) ([]byte, error)                 { return nil, nil }
-func (f *fakeChannel) Settings(context.Context) (json.RawMessage, error)  { return nil, nil }
-func (f *fakeChannel) UpdateSettings(context.Context, json.RawMessage) error {
+func (f *fakeChannel) Logout(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.logoutCalls++
+	return f.logoutErr
+}
+func (f *fakeChannel) QR(context.Context) ([]byte, error) { return nil, nil }
+func (f *fakeChannel) Settings(context.Context) (json.RawMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.settingsRaw, nil
+}
+func (f *fakeChannel) UpdateSettings(_ context.Context, raw json.RawMessage) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updateRaw = raw
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	var doc struct {
+		Token *string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &doc); err == nil && doc.Token != nil {
+		if *doc.Token == "" {
+			f.settingsRaw = json.RawMessage(`{"tokenSet":false}`)
+		} else {
+			f.settingsRaw = json.RawMessage(`{"tokenSet":true}`)
+		}
+	}
 	return nil
 }
 func (f *fakeChannel) take() []string {
@@ -339,6 +374,11 @@ type fakeContacts struct {
 	access *valueobject.AccessRules
 	// names records the group titles HandleGroupNames handed over.
 	names []dservice.GroupName
+	// forgets records the channels an unlink asked to forget; forgetErr is
+	// what ForgetChannel answers.
+	forgets      []string
+	forgetErr    error
+	forgetReport appcontact.PurgeReport
 }
 
 func ownerIdentity() valueobject.ContactIdentity {
@@ -400,6 +440,13 @@ func (f *fakeContacts) LearnGroupNames(_ context.Context, _ string, names []dser
 	defer f.mu.Unlock()
 	f.names = append(f.names, names...)
 	return nil
+}
+
+func (f *fakeContacts) ForgetChannel(_ context.Context, channel string) (appcontact.PurgeReport, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forgets = append(f.forgets, channel)
+	return f.forgetReport, f.forgetErr
 }
 
 type fakeCatalog struct{ runtime Runtime }
@@ -1952,5 +1999,108 @@ func TestTransientRefusalIsRetriedOnce(t *testing.T) {
 	rooms.mu.Unlock()
 	if n != 0 {
 		t.Fatalf("failures = %+v, want none — the retry delivered", rooms.failures)
+	}
+}
+
+// Unlinking forgets what the channel showed and the owner never configured
+// (ADR-0015 §1): Logout runs the channel's own logout first, then the purge;
+// a purge failure is logged, never returned, and a channel that refuses to
+// log out is not forgotten.
+func TestLogoutForgetsTheChannel(t *testing.T) {
+	ctx := context.Background()
+	app, ch, _, _, _ := setup(t)
+	contacts := app.contacts.(*fakeContacts)
+	contacts.forgetReport = appcontact.PurgeReport{Contacts: 2, Groups: 1}
+	if err := app.Logout(ctx, "telegram"); err != nil {
+		t.Fatal(err)
+	}
+	if ch.logoutCalls != 1 {
+		t.Fatalf("channel logout calls = %d, want 1", ch.logoutCalls)
+	}
+	if len(contacts.forgets) != 1 || contacts.forgets[0] != "telegram" {
+		t.Fatalf("forgets = %q, want [telegram]", contacts.forgets)
+	}
+
+	// A purge failure does not fail the logout: the account is already gone.
+	app2, ch2, _, _, _ := setup(t)
+	contacts2 := app2.contacts.(*fakeContacts)
+	contacts2.forgetErr = errors.New("the archive is gone")
+	if err := app2.Logout(ctx, "telegram"); err != nil {
+		t.Fatalf("logout with a failing purge = %v, want nil", err)
+	}
+	if ch2.logoutCalls != 1 || len(contacts2.forgets) != 1 {
+		t.Fatalf("logout calls = %d, forgets = %q", ch2.logoutCalls, contacts2.forgets)
+	}
+
+	// A channel that refuses to log out returns its error and forgets nothing.
+	app3, ch3, _, _, _ := setup(t)
+	contacts3 := app3.contacts.(*fakeContacts)
+	ch3.logoutErr = errors.New("the device will not unlink")
+	if err := app3.Logout(ctx, "telegram"); err == nil || !strings.Contains(err.Error(), "will not unlink") {
+		t.Fatalf("refused logout = %v", err)
+	}
+	if len(contacts3.forgets) != 0 {
+		t.Fatalf("a refused logout forgot %q", contacts3.forgets)
+	}
+
+	// An unknown channel is a 404 and reaches no channel.
+	if err := app.Logout(ctx, "signal"); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("missing channel logout = %v, want 404", err)
+	}
+}
+
+// Telegram's token removal is an unlink: a settings write that takes
+// tokenSet from true to false purges exactly as Logout does; every other
+// transition — staying set, staying unset, gaining a token, a document with
+// no tokenSet at all — writes without forgetting.
+func TestUpdateSettingsPurgesOnlyWhenTheTokenGoesAway(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name    string
+		before  string
+		raw     string
+		want    bool
+		wantErr bool
+	}{
+		{"token removed", `{"tokenSet":true,"enabled":true}`, `{"token":""}`, true, false},
+		{"token kept, other field changes", `{"tokenSet":true,"enabled":true}`, `{"enabled":false}`, false, false},
+		{"token replaced", `{"tokenSet":true}`, `{"token":"new-token"}`, false, false},
+		{"was never set, removed again", `{"tokenSet":false}`, `{"token":""}`, false, false},
+		{"token gained", `{"tokenSet":false}`, `{"token":"a-token"}`, false, false},
+		{"no tokenSet in the document", `{"enabled":true,"groupPolicy":"all"}`, `{"enabled":false}`, false, false},
+		{"refused write", `{"tokenSet":true}`, `{"token":""}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, ch, _, _, _ := setup(t)
+			contacts := app.contacts.(*fakeContacts)
+			ch.settingsRaw = json.RawMessage(tc.before)
+			if tc.wantErr {
+				ch.updateErr = errors.New("the settings store refused")
+			}
+			err := app.UpdateSettings(ctx, "telegram", []byte(tc.raw))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("a refused write answered nil")
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			purged := len(contacts.forgets) == 1 && contacts.forgets[0] == "telegram"
+			if purged != tc.want {
+				t.Fatalf("forgets = %q, want purge=%v", contacts.forgets, tc.want)
+			}
+			if len(contacts.forgets) > 1 {
+				t.Fatalf("forgets = %q, want at most one purge", contacts.forgets)
+			}
+		})
+	}
+
+	// An unknown channel is a 404 and writes nothing.
+	app, ch, _, _, _ := setup(t)
+	if err := app.UpdateSettings(ctx, "signal", []byte(`{"token":""}`)); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("missing channel settings = %v, want 404", err)
+	}
+	if ch.updateRaw != nil {
+		t.Fatalf("a missing channel got the write %s", ch.updateRaw)
 	}
 }

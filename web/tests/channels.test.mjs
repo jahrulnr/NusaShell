@@ -6,6 +6,7 @@ import { calls, mockApi, sleep } from './env.mjs';
 import { doc, installDOM, Ev } from './dom.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { state } from '../lib/store.js';
 
 installDOM();
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
@@ -281,4 +282,29 @@ test('the phone option appears only when the status offers it, and the QR stays'
     assert.equal(button(host, 'Pair with phone number'), undefined, 'a channel without the capability must not offer it');
     assert.equal(button(host, 'Link with phone number instead'), undefined);
   } finally { render(null, host); }
+});
+
+// Unlinking states what is forgotten with it: each confirm names the
+// unconfigured records and archived chats that go, and the configured ones
+// that stay.
+test('the unlink and token-removal confirms state what is forgotten', async () => {
+  mockApi({
+    'GET /api/channels/whatsapp/settings': [200, waSettings()],
+    'GET /api/channels/telegram/settings': [200, { ...tgSettings, tokenSet: true, enabled: true }],
+    'GET /api/channels': { data: [waStatus({ account: '62812@s.whatsapp.net' }), tgStatus] },
+  });
+  const host = mount(html`<${Channels} />`);
+  try {
+    await settle(() => button(host, 'Unlink'), 'the Unlink button never rendered');
+    button(host, 'Unlink').click();
+    await settle(() => state.confirm, 'the unlink confirm never opened');
+    assert.match(state.confirm.body, /Contacts and groups you never configured on WhatsApp are forgotten, with their archived chats; the ones you configured stay\./);
+    state.confirm.resolve(false);
+
+    await settle(() => button(host, 'Remove'), 'the Remove button never rendered');
+    button(host, 'Remove').click();
+    await settle(() => state.confirm?.title === 'Remove the bot token?', 'the token confirm never opened');
+    assert.match(state.confirm.body, /People and groups you never configured on Telegram are forgotten, with their archived chats; the ones you configured stay\./);
+    state.confirm.resolve(false);
+  } finally { render(null, host); state.confirm?.resolve(false); }
 });

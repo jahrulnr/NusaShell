@@ -670,11 +670,12 @@ func (d Deps) writeThreadTranscript(ctx context.Context, conv *aggregate.Convers
 	return dservice.ThreadTranscript{Path: spill.Reference(), Fields: transcript.Fields, LiveSeq: liveSeq}, nil
 }
 
-// modelNotOffered is the identity refusal selectModel returns. Other
-// failures keep the model the room asked for.
+// modelNotOffered is the identity of a model pick the agent would not take:
+// the pre-wire refusal of an id it never advertised (400) and its own refusal
+// of the wire change (502). Either way the room must not keep the binding —
+// the next send would die at the same gate.
 func modelNotOffered(err error) bool {
-	ae := apperror.As(err)
-	return ae.StatusCode() == 400 && ae.Error() == "the agent does not offer this model"
+	return errors.Is(err, dservice.ErrAgentModelRefused)
 }
 
 // assistantSince reports whether the turn already appended an assistant line.

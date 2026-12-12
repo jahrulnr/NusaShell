@@ -344,7 +344,7 @@ func TestAdmitSenderOff(t *testing.T) {
 	// Off never outlives storage for the owner: a stored row that says
 	// otherwise hydrates enabled.
 	stored, err := HydrateContact(owner.ID(), "Owner", "", "", valueobject.ServingModel{}, valueobject.ContactPolicyOwner,
-		valueobject.AccessOverride{}, nil, false, now, now)
+		valueobject.AccessOverride{}, nil, false, false, now, now)
 	if err != nil || !stored.Enabled() {
 		t.Fatalf("hydrated owner enabled=%v err=%v", stored != nil && stored.Enabled(), err)
 	}
@@ -372,5 +372,55 @@ func TestAdmitSenderGroupOff(t *testing.T) {
 	}
 	if group.Brief() != "standup" || group.Ceiling() != valueobject.ContactPolicyOwner || !group.UpdatedAt().After(now) {
 		t.Fatalf("a re-enabled group lost its configuration: %+v", group)
+	}
+}
+
+// Configured (ADR-0015 §1): a new contact or group starts unconfigured — an
+// import is the caller that never marks; MarkConfigured flips it once and
+// bumps updatedAt only on that transition.
+func TestConfiguredMarking(t *testing.T) {
+	now := time.Unix(100, 0)
+	c, err := NewContact("", "Ana", valueobject.ContactPolicyTrusted, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Configured() {
+		t.Fatal("a new contact is configured")
+	}
+	c.MarkConfigured(now.Add(time.Minute))
+	if !c.Configured() || !c.UpdatedAt().Equal(now.Add(time.Minute)) {
+		t.Fatalf("after marking: configured=%v updatedAt=%v", c.Configured(), c.UpdatedAt())
+	}
+	c.MarkConfigured(now.Add(time.Hour))
+	if !c.UpdatedAt().Equal(now.Add(time.Minute)) {
+		t.Fatalf("a second marking moved updatedAt to %v", c.UpdatedAt())
+	}
+
+	g, err := NewContactGroup("whatsapp", "g@g.us", "G", valueobject.ContactPolicyTrusted, enum.UnknownSenderRefuse, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Configured() {
+		t.Fatal("a new group is configured")
+	}
+	g.MarkConfigured(now.Add(time.Minute))
+	if !g.Configured() || !g.UpdatedAt().Equal(now.Add(time.Minute)) {
+		t.Fatalf("after marking: configured=%v updatedAt=%v", g.Configured(), g.UpdatedAt())
+	}
+	g.MarkConfigured(now.Add(time.Hour))
+	if !g.UpdatedAt().Equal(now.Add(time.Minute)) {
+		t.Fatalf("a second marking moved updatedAt to %v", g.UpdatedAt())
+	}
+
+	// Hydration restores the flag exactly as stored.
+	stored, err := HydrateContact(c.ID(), "Ana", "", "", valueobject.ServingModel{}, valueobject.ContactPolicyTrusted,
+		valueobject.AccessOverride{}, nil, true, true, now, now)
+	if err != nil || !stored.Configured() {
+		t.Fatalf("hydrated configured contact: %v %v", stored != nil && stored.Configured(), err)
+	}
+	hg, err := HydrateContactGroup("whatsapp", "g@g.us", "G", "", valueobject.ServingModel{}, valueobject.AllGuardCheckpoints,
+		valueobject.ContactPolicyTrusted, enum.UnknownSenderRefuse, true, false, now, now)
+	if err != nil || hg.Configured() {
+		t.Fatalf("hydrated unconfigured group: %v %v", hg != nil && hg.Configured(), err)
 	}
 }

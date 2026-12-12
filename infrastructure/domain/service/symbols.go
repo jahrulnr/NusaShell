@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // Symbol is one language-neutral declaration extracted from a workspace
@@ -111,4 +112,12 @@ type CachedIndex struct {
 	Files    int      `json:"files,omitempty"`
 	Total    int      `json:"total,omitempty"`
 	Partial  bool     `json:"partial,omitempty"`
+	// BuiltAt is when this index finished building; zero on records
+	// written before the field existed (loaders may fall back to the
+	// cache file's modtime). FileSizes is the rel->size inventory the
+	// FileHash was computed from — the baseline a later probe counts
+	// changed files against. Both are regenerable cache facts, not
+	// user-owned data, so they ride this JSON with no migration.
+	BuiltAt   time.Time        `json:"built_at"`
+	FileSizes map[string]int64 `json:"file_sizes"`
 }

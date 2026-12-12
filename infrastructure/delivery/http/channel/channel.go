@@ -34,6 +34,8 @@ type Service interface {
 	Chats(ctx context.Context) ([]appchannel.LinkView, error)
 	Unlink(ctx context.Context, convID, key string) error
 	Search(ctx context.Context, f drepo.ChatSearch) (drepo.ChatSearchPage, error)
+	Logout(ctx context.Context, name string) error
+	UpdateSettings(ctx context.Context, name string, raw []byte) error
 }
 
 // Register mounts the routes under /api. A nil service registers nothing.
@@ -47,7 +49,7 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.PUT("/channels/:name/settings", s.updateSettings)
 	api.POST("/channels/:name/connect", s.action(func(ctx context.Context, ch dservice.Channel) error { return ch.Connect(ctx) }))
 	api.POST("/channels/:name/disconnect", s.action(func(_ context.Context, ch dservice.Channel) error { return ch.Disconnect() }))
-	api.POST("/channels/:name/logout", s.action(func(ctx context.Context, ch dservice.Channel) error { return ch.Logout(ctx) }))
+	api.POST("/channels/:name/logout", s.logout)
 	api.POST("/channels/:name/pair-phone", s.pairPhone)
 	api.DELETE("/channels/:name/pair-phone", s.cancelPhonePair)
 	api.GET("/channels/:name/qr", s.qr)
@@ -101,7 +103,7 @@ func (s *server) updateSettings(c *gin.Context) {
 		transport.WriteProblem(c, 400, "invalid_argument", "body must be a JSON object")
 		return
 	}
-	if err := ch.UpdateSettings(c.Request.Context(), raw); err != nil {
+	if err := s.svc.UpdateSettings(c.Request.Context(), ch.Name(), raw); err != nil {
 		transport.RespondError(c, err)
 		return
 	}
@@ -111,6 +113,20 @@ func (s *server) updateSettings(c *gin.Context) {
 		return
 	}
 	c.Data(200, "application/json", out)
+}
+
+// logout unlinks a channel through the use case, so the forgetting that
+// follows an unlink (ADR-0015 §1) runs with it.
+func (s *server) logout(c *gin.Context) {
+	ch, ok := s.channel(c)
+	if !ok {
+		return
+	}
+	if err := s.svc.Logout(c.Request.Context(), ch.Name()); err != nil {
+		transport.RespondError(c, apperror.New(400, err.Error(), err))
+		return
+	}
+	c.JSON(200, ch.Status())
 }
 
 func (s *server) action(do func(context.Context, dservice.Channel) error) gin.HandlerFunc {

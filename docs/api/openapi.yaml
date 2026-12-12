@@ -2846,7 +2846,7 @@ paths:
       operationId: logoutChannel
       tags: [channels]
       summary: Sign a channel out
-      description: WhatsApp unlinks the device from the phone; Telegram forgets the bot token.
+      description: WhatsApp unlinks the device from the phone; Telegram forgets the bot token. Unlinking also forgets what the channel showed and the owner never configured — its unconfigured contacts and groups, their requests, and their archived chats; configured records and the owner stay with their archive and requests.
       responses:
         "200":
           description: The channel's status after the call.
@@ -7677,7 +7677,7 @@ components:
           description: What an unadded person's direct chat gets on this channel.
     DirectoryEntry:
       type: object
-      required: [key, kind, channels, name, sources, status, statusReason, recorded, enabled, health]
+      required: [key, kind, channels, name, sources, status, statusReason, recorded, enabled, configured, health]
       properties:
         key:
           type: string
@@ -7708,6 +7708,7 @@ components:
           description: "Why the status says what it says: a record, the channel's stranger rule, a disabled record, or no record at all."
         recorded: { type: boolean, description: Whether an admission record exists. }
         enabled: { type: boolean, description: "`recorded && enabled` — an unrecorded entry is never enabled." }
+        configured: { type: boolean, description: "Whether the owner ever saved this record (`recorded && configured`). An imported record the owner never opened is `false`, and unlinking its channel forgets it." }
         contactId: { type: string }
         policy: { type: string, description: A recorded person's policy id. }
         ceiling: { type: string, description: A recorded group's ceiling policy. }

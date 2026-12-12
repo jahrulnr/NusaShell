@@ -123,6 +123,36 @@ func (r *Repository) Purge(ctx context.Context, channel string, before time.Time
 	return res.RowsAffected()
 }
 
+// DropChats removes one channel's archived messages for every chat except
+// keep, in one transaction: the chat count is read before the delete, the
+// message count is the delete's own, and the FTS triggers follow the rows.
+func (r *Repository) DropChats(ctx context.Context, channel string, keep []string) (chats, messages int64, err error) {
+	if keep == nil {
+		keep = []string{}
+	}
+	raw, err := json.Marshal(keep)
+	if err != nil {
+		return 0, 0, err
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+	if err := tx.QueryRowContext(ctx, `SELECT count(DISTINCT chat_id) FROM chat_messages WHERE channel = ? AND chat_id NOT IN (SELECT value FROM json_each(?))`, channel, string(raw)).Scan(&chats); err != nil {
+		return 0, 0, err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM chat_messages WHERE channel = ? AND chat_id NOT IN (SELECT value FROM json_each(?))`, channel, string(raw))
+	if err != nil {
+		return 0, 0, err
+	}
+	messages, _ = res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return chats, messages, nil
+}
+
 // Search matches the query as one FTS5 phrase. A query FTS5 cannot take
 // as a phrase (it holds quotes) falls back to a substring scan.
 func (r *Repository) Search(ctx context.Context, f drepo.ChatSearch) (drepo.ChatSearchPage, error) {

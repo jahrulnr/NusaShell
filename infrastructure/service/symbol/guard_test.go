@@ -169,9 +169,14 @@ func TestGateSkipsUnmarkedBigRoot(t *testing.T) {
 	idx := &countingIndex{done: make(chan struct{})}
 	m := testManager(idx, nil)
 
-	out := m.Map(context.Background(), "home", "/home/user", opener(root))
+	out := m.Map(context.Background(), "home", "/home/user", opener(root), nil)
 	if !strings.HasPrefix(out, "symbol map skipped: /home/user is not a project root") {
 		t.Fatalf("expected skip record, got:\n%s", out)
+	}
+	// The gate verdict is explicitly not a budget omission.
+	if !strings.Contains(out, "pick a project folder or smaller subtree; nothing was omitted by budget") ||
+		strings.Contains(out, "omitted (budget)") {
+		t.Fatalf("gate wording must distinguish from budget truncation, got:\n%s", out)
 	}
 	if idx.calls.Load() != 0 {
 		t.Fatal("gate must skip before any index build")
@@ -181,7 +186,7 @@ func TestGateSkipsUnmarkedBigRoot(t *testing.T) {
 	}
 
 	// Second turn: verdict is cached — no new walk at all.
-	out2 := m.Map(context.Background(), "home", "/home/user", opener(root))
+	out2 := m.Map(context.Background(), "home", "/home/user", opener(root), nil)
 	if out2 != out {
 		t.Fatal("cached verdict should return the identical skip line")
 	}
@@ -197,9 +202,9 @@ func TestGateMarkerAllowsIndex(t *testing.T) {
 	}}
 	idx := &countingIndex{done: make(chan struct{}), syms: []svc.Symbol{{Path: "main.go", Lang: "go", Kind: "function", Name: "main", Line: 3}}}
 	m := testManager(idx, nil)
-	m.Map(context.Background(), "ws", "/ws", opener(root))
+	m.Map(context.Background(), "ws", "/ws", opener(root), nil)
 	waitBuild(t, idx)
-	out := m.Map(context.Background(), "ws", "/ws", opener(root))
+	out := m.Map(context.Background(), "ws", "/ws", opener(root), nil)
 	if !strings.HasPrefix(out, "symbol map for /ws — declarations only") {
 		t.Fatalf("marker root must index normally, got:\n%s", out)
 	}
@@ -212,11 +217,17 @@ func TestFileCapFooter(t *testing.T) {
 	}
 	idx := &countingIndex{done: make(chan struct{})}
 	m := testManager(idx, nil)
-	m.Map(context.Background(), "ws", "/ws", opener(root))
+	m.Map(context.Background(), "ws", "/ws", opener(root), nil)
 	waitBuild(t, idx)
-	out := m.Map(context.Background(), "ws", "/ws", opener(root))
+	out := m.Map(context.Background(), "ws", "/ws", opener(root), nil)
 	if !strings.Contains(out, "truncated: file cap") {
 		t.Fatalf("expected file cap footer, got:\n%.300s", out)
+	}
+	// A truncated probe has no trustworthy inventory: the freshness
+	// line omits the changed count instead of undercounting.
+	lines := strings.Split(out, "\n")
+	if len(lines) < 2 || !strings.HasPrefix(lines[1], "index built ") || strings.Contains(lines[1], "changed since") {
+		t.Fatalf("file-cap freshness line must carry no count, got:\n%.300s", out)
 	}
 }
 
@@ -228,9 +239,9 @@ func TestDepthCapFooter(t *testing.T) {
 	}}
 	idx := &countingIndex{done: make(chan struct{}), syms: []svc.Symbol{{Path: "ok.go", Lang: "go", Kind: "function", Name: "Ok", Line: 3, Public: true}}}
 	m := testManager(idx, nil)
-	m.Map(context.Background(), "ws", "/ws", opener(root))
+	m.Map(context.Background(), "ws", "/ws", opener(root), nil)
 	waitBuild(t, idx)
-	out := m.Map(context.Background(), "ws", "/ws", opener(root))
+	out := m.Map(context.Background(), "ws", "/ws", opener(root), nil)
 	if !strings.Contains(out, "1 files skipped: depth cap") {
 		t.Fatalf("expected depth cap footer, got:\n%s", out)
 	}
@@ -241,7 +252,7 @@ func TestProbeTimeCap(t *testing.T) {
 	idx := &countingIndex{done: make(chan struct{})}
 	m := testManager(idx, nil)
 	m.probeTimeout = 50 * time.Millisecond
-	out := m.Map(context.Background(), "ws", "/ws", opener(root))
+	out := m.Map(context.Background(), "ws", "/ws", opener(root), nil)
 	if !strings.Contains(out, "symbol map skipped:") || !strings.Contains(out, "walk limit") {
 		t.Fatalf("expected time-cap skip, got:\n%s", out)
 	}
@@ -276,12 +287,12 @@ func TestIndexTimeCapKeepsPartial(t *testing.T) {
 	idx := &slowIndex{done: make(chan struct{}), syms: []svc.Symbol{{Path: "a.go", Lang: "go", Kind: "function", Name: "A", Line: 3}}, delay: time.Second}
 	m := testManager(idx, nil)
 	m.indexTimeout = 50 * time.Millisecond
-	m.Map(context.Background(), "ws", "/ws", opener(root))
+	m.Map(context.Background(), "ws", "/ws", opener(root), nil)
 	waitBuild(t, &idx.countingIndex)
 	deadline := time.Now().Add(3 * time.Second)
 	var out string
 	for time.Now().Before(deadline) {
-		out = m.Map(context.Background(), "ws", "/ws", opener(root))
+		out = m.Map(context.Background(), "ws", "/ws", opener(root), nil)
 		if !strings.Contains(out, "is being built") {
 			break
 		}
@@ -303,10 +314,10 @@ func TestSkipVerdictExpires(t *testing.T) {
 	idx := &countingIndex{done: make(chan struct{})}
 	m := testManager(idx, nil)
 	m.skipTTL = 30 * time.Millisecond
-	m.Map(context.Background(), "ws", "/ws", opener(root))
+	m.Map(context.Background(), "ws", "/ws", opener(root), nil)
 	walksAfter := root.walks.Load()
 	time.Sleep(40 * time.Millisecond)
-	m.Map(context.Background(), "ws", "/ws", opener(root))
+	m.Map(context.Background(), "ws", "/ws", opener(root), nil)
 	if root.walks.Load() <= walksAfter {
 		t.Fatal("expired verdict should re-probe")
 	}

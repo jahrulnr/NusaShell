@@ -40,6 +40,13 @@ func (s *Store) Load(rootKey string) (svc.CachedIndex, bool) {
 	if err := json.Unmarshal(body, &idx); err != nil || idx.FileHash == "" {
 		return svc.CachedIndex{}, false
 	}
+	if idx.BuiltAt.IsZero() {
+		// Records predating BuiltAt: the atomic write's modtime is the
+		// closest honest build time available.
+		if info, err := os.Stat(s.file(rootKey)); err == nil {
+			idx.BuiltAt = info.ModTime()
+		}
+	}
 	return idx, true
 }
 

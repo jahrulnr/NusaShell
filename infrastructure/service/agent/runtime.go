@@ -215,6 +215,17 @@ type session struct {
 	// one-time list refresh below: a session resumed onto a model it never
 	// picked needs one republish, a pinned room does not need one per turn.
 	modelSet bool
+	// modelOwned names the config options the last successful model set
+	// changed. A model pick owns what it moved: the agent's own default for
+	// one of these is not re-applied while the session stays on that model,
+	// while a pick that differs from the default still is. A later successful
+	// model set replaces the set.
+	modelOwned map[string]bool
+	// modelOwnedFor is the model value whose set earned modelOwned. The
+	// same pick re-set every turn (an agent whose config current stays
+	// pinned to the base re-runs the set) retains the ownership even when
+	// the re-set itself moves nothing; a different pick replaces it.
+	modelOwnedFor string
 	// preamble is what the agent still has to be told before the next
 	// ordinary input: the session's instructions, when it cannot take them
 	// as a system prompt, and a recap of the thread, when its own session
@@ -752,10 +763,26 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		// verdict is the last thing the rounds did with each pick. The journal
 		// below reads it: a pick that applied in any round is named nowhere.
 		verdict := make(map[string]pickVerdict, len(picks))
+		// What the agent itself registered as its defaults: a pick carrying a
+		// default's value yields to an option the model set just moved, while
+		// a pick whose value differs (the room's own) still applies.
+		defaults := map[string]string{}
+		for _, d := range in.Agent.Defaults() {
+			defaults[d.ID] = d.Value
+		}
 		for round := 0; round < applyOptionMaxRounds && len(pending) > 0; round++ {
 			next := make(valueobject.ConfigSelections, 0, len(pending))
 			progressed := false
 			for _, pick := range pending {
+				s.mu.Lock()
+				owned := s.modelOwned[pick.ID]
+				s.mu.Unlock()
+				if owned && defaults[pick.ID] == pick.Value {
+					// The model pick moved this option; its consequence stands
+					// over the agent's default. A room pick still wins.
+					verdict[pick.ID] = pickModelOwned
+					continue
+				}
 				outcome, err := r.applyOption(ctx, s, pick.ID, pick.Value)
 				switch {
 				case err != nil:
@@ -1032,6 +1059,43 @@ func (r *Runtime) writeCatalog(s *session) {
 	}
 }
 
+// applyModelSet writes the model option, folds the answer into the session,
+// and records which config options the write moved. A refusal changes
+// nothing; the caller owns what the error means.
+func (r *Runtime) applyModelSet(ctx context.Context, s *session, configID, value string) error {
+	s.mu.Lock()
+	before := optionCurrents(sessionOptions(s.configs, s.modes))
+	s.mu.Unlock()
+	state, err := s.proc.client.SetConfig(ctx, s.acpID, configID, value)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if len(state.ConfigOptions) > 0 && state.WireSeq > s.configSeq {
+		// A response names what the write changed; merging keeps the options it
+		// does not mention (a notification still replaces: it is the authoritative
+		// offered list).
+		s.configs = absorbConfigResponse(s.configs, state.ConfigOptions)
+		s.configSeq = state.WireSeq
+	}
+	after := optionCurrents(sessionOptions(s.configs, s.modes))
+	owned := map[string]bool{}
+	for id, now := range after {
+		if was, ok := before[id]; ok && was != now {
+			owned[id] = true
+		}
+	}
+	if value == s.modelOwnedFor {
+		for id := range s.modelOwned {
+			owned[id] = true
+		}
+	}
+	s.modelOwned = owned
+	s.modelOwnedFor = value
+	s.mu.Unlock()
+	return nil
+}
+
 // selectModel switches the session to model when the agent offers it and
 // the session runs another one.
 func (r *Runtime) selectModel(ctx context.Context, s *session, model string) error {
@@ -1040,10 +1104,19 @@ func (r *Runtime) selectModel(ctx context.Context, s *session, model string) err
 	}
 	s.mu.Lock()
 	configID, current, models := modelOption(s.configs)
+	catalog := slices.Clone(s.catalogModels)
 	s.mu.Unlock()
 	if configID == "" {
 		return nil
 	}
+	// The agent may advertise its models on two ACP surfaces with different
+	// id sets — the config-options model list and the session's own model
+	// block; selection accepts what either advertised, because the picker
+	// reads the model block and refusing an id only the block names is the
+	// drift the contract forbids; an id in neither is still refused before
+	// the wire.
+	offered := slices.ContainsFunc(models, func(m dservice.AgentModel) bool { return m.ID == model }) ||
+		slices.ContainsFunc(catalog, func(m dservice.AgentModel) bool { return m.ID == model })
 	if current == model {
 		// The model already matches the pick, so nothing is set — but a
 		// session resumed on an older offered list may still miss the
@@ -1052,44 +1125,28 @@ func (r *Runtime) selectModel(ctx context.Context, s *session, model string) err
 		// the list. Once per session — a model set some agents answer by
 		// resetting the dependent values is churn a pinned room does not
 		// need every turn — and only when the value itself is offered.
-		if s.modelSet || !slices.ContainsFunc(models, func(m dservice.AgentModel) bool { return m.ID == model }) {
+		if s.modelSet || !offered {
 			return nil
 		}
-		state, err := s.proc.client.SetConfig(ctx, s.acpID, configID, model)
-		if err != nil {
+		if err := r.applyModelSet(ctx, s, configID, model); err != nil {
 			// A refresh changes nothing: the turn keeps the list it has.
 			r.log.Warn("the model refresh was refused", "agent", s.proc.agentID, "session", s.acpID, "error", err)
 			return nil
 		}
 		s.mu.Lock()
 		s.modelSet = true
-		if len(state.ConfigOptions) > 0 && state.WireSeq > s.configSeq {
-			// A response names what the write changed; merging keeps the options it
-			// does not mention (a notification still replaces: it is the authoritative
-			// offered list).
-			s.configs = absorbConfigResponse(s.configs, state.ConfigOptions)
-			s.configSeq = state.WireSeq
-		}
 		s.mu.Unlock()
 		r.writeCatalog(s)
 		return nil
 	}
-	if !slices.ContainsFunc(models, func(m dservice.AgentModel) bool { return m.ID == model }) {
-		return apperror.New(400, "the agent does not offer this model", fmt.Errorf("model %q", model))
+	if !offered {
+		return apperror.New(400, "the agent does not offer this model", errors.Join(dservice.ErrAgentModelRefused, fmt.Errorf("model %q", model)))
 	}
-	state, err := s.proc.client.SetConfig(ctx, s.acpID, configID, model)
-	if err != nil {
-		return apperror.New(502, "agent refused the model change", err)
+	if err := r.applyModelSet(ctx, s, configID, model); err != nil {
+		return apperror.New(502, "agent refused the model change", errors.Join(dservice.ErrAgentModelRefused, err))
 	}
 	s.mu.Lock()
 	s.modelSet = true
-	if len(state.ConfigOptions) > 0 && state.WireSeq > s.configSeq {
-		// A response names what the write changed; merging keeps the options it
-		// does not mention (a notification still replaces: it is the authoritative
-		// offered list).
-		s.configs = absorbConfigResponse(s.configs, state.ConfigOptions)
-		s.configSeq = state.WireSeq
-	}
 	s.mu.Unlock()
 	r.writeCatalog(s)
 	return nil
@@ -2319,6 +2376,9 @@ const (
 	pickNotOffered
 	// pickValueNotOffered: the option is offered, with other values.
 	pickValueNotOffered
+	// pickModelOwned: an agent-default pick yields to an option the model
+	// set just moved. Silent in the journal, like an applied pick.
+	pickModelOwned
 )
 
 // applyOptionMaxRounds bounds the apply-retry fixpoint: three rounds apply a
@@ -2351,6 +2411,7 @@ func (r *Runtime) applyOption(ctx context.Context, s *session, id, value string)
 		// publish it or kept until it does.
 		s.mu.Lock()
 		configID, current, models := modelOption(s.configs)
+		catalog := slices.Clone(s.catalogModels)
 		modelSet := s.modelSet
 		s.mu.Unlock()
 		if id != configID && id != "model" {
@@ -2365,10 +2426,18 @@ func (r *Runtime) applyOption(ctx context.Context, s *session, id, value string)
 		// current == value without a resolved set still goes through: the
 		// same once-per-session republish selectModel runs — a resumed
 		// session may sit on this model without its dependents offered.
-		o = dservice.AgentOption{ID: configID, Type: "select", Current: current,
-			Choices: make([]dservice.OptionChoice, 0, len(models))}
+		// The pick may name an id the session's model block advertised and the config list does not, exactly as selectModel accepts.
+		o = dservice.AgentOption{ID: configID, Type: "select", Current: current}
+		seen := map[string]bool{}
 		for _, m := range models {
 			o.Choices = append(o.Choices, dservice.OptionChoice{Value: m.ID, Name: m.Name})
+			seen[m.ID] = true
+		}
+		for _, m := range catalog {
+			if !seen[m.ID] {
+				o.Choices = append(o.Choices, dservice.OptionChoice{Value: m.ID, Name: m.Name})
+				seen[m.ID] = true
+			}
 		}
 	}
 	// A value the offered option does not list is refused, so no caller can
@@ -2407,6 +2476,18 @@ func (r *Runtime) applyOption(ctx context.Context, s *session, id, value string)
 		r.writeCatalog(s)
 		return optionApplied, nil
 	}
+	if i < 0 {
+		// The model branch goes through the one model-set path, so a pick
+		// applied here owns what it moves exactly as selectModel's does.
+		if err := r.applyModelSet(ctx, s, id, value); err != nil {
+			return optionDeferred, apperror.New(502, "agent refused the option change", errors.Join(errOptionRefused, err))
+		}
+		s.mu.Lock()
+		s.modelSet = true
+		s.mu.Unlock()
+		r.writeCatalog(s)
+		return optionApplied, nil
+	}
 	var v any = value
 	if o.Type == "boolean" {
 		v = value == "true"
@@ -2416,9 +2497,6 @@ func (r *Runtime) applyOption(ctx context.Context, s *session, id, value string)
 		return optionDeferred, apperror.New(502, "agent refused the option change", errors.Join(errOptionRefused, err))
 	}
 	s.mu.Lock()
-	if i < 0 {
-		s.modelSet = true
-	}
 	if len(state.ConfigOptions) > 0 && state.WireSeq > s.configSeq {
 		// A response names what the write changed; merging keeps the options it
 		// does not mention instead of narrowing the session's catalog to one

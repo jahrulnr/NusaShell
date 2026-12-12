@@ -398,6 +398,12 @@ func (s *server) handle(msg message) {
 				return
 			}
 		}
+		if req.ConfigID == "model" {
+			if v, _ := req.Value.(string); v != "" && v == os.Getenv("FAKE_ACP_REFUSE_MODEL") {
+				s.write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "model refused"}})
+				return
+			}
+		}
 		if os.Getenv("FAKE_ACP_REFUSE_CONFIG") == req.ConfigID {
 			s.write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "config value rejected"}})
 			return
@@ -406,6 +412,15 @@ func (s *server) handle(msg message) {
 		s.values[req.ConfigID] = req.Value
 		if req.ConfigID == "model" {
 			s.modelSet = true
+		}
+		if req.ConfigID == "model" && os.Getenv("FAKE_ACP_SPLIT_MODELS") == "1" {
+			// A variant pick writes its level into thought_level; the plain
+			// base pick leaves the level where it is.
+			if v, _ := req.Value.(string); v != "fake-base" {
+				if level, ok := strings.CutPrefix(v, "fake-base-"); ok {
+					s.values["thought_level"] = level
+				}
+			}
 		}
 		if req.ConfigID == "model" && os.Getenv("FAKE_ACP_MODEL_RESETS_EFFORT") == "1" {
 			// Emulate agents whose model value implies an effort level (like
@@ -497,6 +512,30 @@ func (s *server) configOptions() []any {
 				map[string]any{"value": "fake-smart", "name": "Fake Smart"},
 			},
 		},
+	}
+	if os.Getenv("FAKE_ACP_SPLIT_MODELS") == "1" {
+		// agy's split surface: the config model list names only the base
+		// model, pinned whatever was picked, while the variant a pick names
+		// lives in a thought_level option the model set moves.
+		options[0] = map[string]any{
+			"id": "model", "name": "Model", "category": "model", "type": "select",
+			"currentValue": "fake-base", "options": []any{
+				map[string]any{"value": "fake-base", "name": "Fake Base"},
+			},
+		}
+		level, _ := s.values["thought_level"].(string)
+		if level == "" {
+			level = "high"
+		}
+		options = append(options, map[string]any{
+			"id": "thought_level", "name": "Thought level", "category": "thought_level", "type": "select",
+			"currentValue": level, "options": []any{
+				map[string]any{"value": "low", "name": "Low"},
+				map[string]any{"value": "medium", "name": "Medium"},
+				map[string]any{"value": "high", "name": "High"},
+				map[string]any{"value": "xhigh", "name": "XHigh"},
+			},
+		})
 	}
 	if os.Getenv("FAKE_ACP_COMPOSITE_MODELS") == "1" {
 		options = []any{
@@ -1137,6 +1176,16 @@ func (s *server) sessionID() string {
 
 func (s *server) sessionResult(sessionID string) map[string]any {
 	result := map[string]any{"sessionId": sessionID, "configOptions": s.configOptions()}
+	if os.Getenv("FAKE_ACP_SPLIT_MODELS") == "1" {
+		result["models"] = map[string]any{
+			"availableModels": []any{
+				map[string]any{"modelId": "fake-base-high", "name": "Fake Base (High)"},
+				map[string]any{"modelId": "fake-base-xhigh", "name": "Fake Base (XHigh)"},
+				map[string]any{"modelId": "fake-base-low", "name": "Fake Base (Low)"},
+			},
+			"currentModelId": "fake-base-high",
+		}
+	}
 	if s.legacy {
 		s.mu.Lock()
 		current, _ := s.values["mode"].(string)

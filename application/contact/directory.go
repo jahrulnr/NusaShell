@@ -86,6 +86,7 @@ type DirectoryEntry struct {
 	StatusReason  string                        `json:"statusReason"`
 	Recorded      bool                          `json:"recorded"`
 	Enabled       bool                          `json:"enabled"`
+	Configured    bool                          `json:"configured"` // true only for a record the owner saved
 	ContactID     string                        `json:"contactId,omitempty"`
 	Policy        string                        `json:"policy,omitempty"`
 	Ceiling       string                        `json:"ceiling,omitempty"`
@@ -124,6 +125,14 @@ const (
 func (a *App) UseDirectory(src DirectorySources) {
 	a.mu.Lock()
 	a.directory = src
+	a.mu.Unlock()
+}
+
+// UseArchive sets the chat archive an unlink cleans up; nil means the
+// composition wired none and unlinking only forgets the stored records.
+func (a *App) UseArchive(index drepo.ChatIndex) {
+	a.mu.Lock()
+	a.archive = index
 	a.mu.Unlock()
 }
 
@@ -434,7 +443,7 @@ func personEntry(b *entryBuilder, rule func(string) enum.UnknownSenderRule, disc
 		e.Request = b.request
 	}
 	if c := b.contact; c != nil {
-		e.ContactID, e.Policy, e.Enabled = c.ID(), c.Policy().String(), c.Enabled()
+		e.ContactID, e.Policy, e.Enabled, e.Configured = c.ID(), c.Policy().String(), c.Enabled(), c.Configured()
 		at := c.UpdatedAt()
 		e.UpdatedAt = &at
 		if c.Enabled() {
@@ -489,7 +498,7 @@ func groupEntry(b *entryBuilder, live map[string]bool, liveErr bool, serving []v
 		e.Request = b.request
 	}
 	if g := b.group; g != nil {
-		e.Ceiling, e.MemberDefault, e.Enabled = g.Ceiling().String(), string(g.MemberDefault()), g.Enabled()
+		e.Ceiling, e.MemberDefault, e.Enabled, e.Configured = g.Ceiling().String(), string(g.MemberDefault()), g.Enabled(), g.Configured()
 		at := g.UpdatedAt()
 		e.UpdatedAt = &at
 		if !g.Enabled() {

@@ -22,6 +22,7 @@ type ContactGroup struct {
 	ceiling               valueobject.PolicyID
 	memberDefault         enum.UnknownSenderRule
 	enabled               bool
+	configured            bool
 	createdAt             time.Time
 	updatedAt             time.Time
 }
@@ -47,7 +48,7 @@ func NewContactGroup(channel, chatID, name string, ceiling valueobject.PolicyID,
 
 // HydrateContactGroup restores a stored group, its enable flag and its
 // timestamps included, so the repository reads exactly what it wrote.
-func HydrateContactGroup(channel, chatID, name, brief string, model valueobject.ServingModel, guard valueobject.GuardCheckpoints, ceiling valueobject.PolicyID, memberDefault enum.UnknownSenderRule, enabled bool, createdAt, updatedAt time.Time) (*ContactGroup, error) {
+func HydrateContactGroup(channel, chatID, name, brief string, model valueobject.ServingModel, guard valueobject.GuardCheckpoints, ceiling valueobject.PolicyID, memberDefault enum.UnknownSenderRule, enabled bool, configured bool, createdAt, updatedAt time.Time) (*ContactGroup, error) {
 	g, err := NewContactGroup(channel, chatID, name, ceiling, memberDefault, createdAt)
 	if err != nil {
 		return nil, err
@@ -60,6 +61,7 @@ func HydrateContactGroup(channel, chatID, name, brief string, model valueobject.
 	}
 	g.guard = guard
 	g.enabled, g.updatedAt = enabled, updatedAt
+	g.configured = configured
 	return g, nil
 }
 
@@ -99,6 +101,19 @@ func (g *ContactGroup) UpdatedAt() time.Time { return g.updatedAt }
 // Enabled reports whether the assistant answers in this group. False is
 // Off: every message from it is refused, the owner's included.
 func (g *ContactGroup) Enabled() bool { return g.enabled }
+
+// Configured reports whether the owner ever saved this group. An imported
+// default the owner never opened stays unconfigured, so unlinking its
+// channel can forget it (ADR-0015 §1).
+func (g *ContactGroup) Configured() bool { return g.configured }
+
+// MarkConfigured records that the owner saved this group, bumping
+// updatedAt only on the transition.
+func (g *ContactGroup) MarkConfigured(now time.Time) {
+	if !g.configured {
+		g.configured, g.updatedAt = true, now
+	}
+}
 
 // SetEnabled switches the group on or off, keeping everything it
 // configures so re-enabling costs nothing.

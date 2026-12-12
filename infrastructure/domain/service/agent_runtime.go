@@ -221,6 +221,11 @@ const (
 // wire error or its status.
 var ErrAgentSessionLost = errors.New("agent session lost")
 
+// ErrAgentModelRefused marks a model pick the agent would not take: the
+// pre-wire refusal of an id it never advertised (400) and its own refusal of
+// the wire change (502). A room never keeps such a binding.
+var ErrAgentModelRefused = errors.New("the agent refused the model")
+
 // AgentRuntime runs turns on external agents — the agent-side counterpart
 // of TextModelService. One Prompt is one agent turn: the agent runs its own
 // tool loop, streams progress through onEvent, asks approve for permission

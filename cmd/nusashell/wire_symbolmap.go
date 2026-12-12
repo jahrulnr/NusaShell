@@ -37,7 +37,7 @@ func wireSymbolMap(tools map[string]dservice.Tool, configPath, storageDir string
 			if err != nil {
 				cfg = config.NewConfig().Symbols
 			}
-			return symbol.Options{BudgetTokens: cfg.BudgetTokens, Workers: cfg.Workers, MaxFileBytes: int64(cfg.MaxFileBytes)}
+			return symbol.Options{BudgetTokens: cfg.BudgetTokens, Workers: cfg.Workers, MaxFileBytes: int64(cfg.MaxFileBytes), IncludeTests: cfg.IncludeTests}
 		},
 		reposymbolmap.New(filepath.Join(storageDir, "symbols")),
 	)

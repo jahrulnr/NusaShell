@@ -10,6 +10,11 @@ review and close every open item; Decision 17 was added after the first
 implementation showed a stateless gate drifting from the gate's own reason.
 Supersedes nothing; composes with ADR-0002 for `/compact`, `/clear`, and `/fork`.
 
+**Amended — 2026-12-12 (#143):** the on-demand path scope widened from an
+exact bound root to any directory inside one. The cadence, gate ownership,
+and provisional-render rules here are unchanged; the separate on-demand gate
+drift is tracked in #150, not rewritten here.
+
 ## Context
 
 Every provider step runs a discovery phase before the call
@@ -68,9 +73,10 @@ be paid once per conversation, not once per change.
    truncation, or a skip line such as "not a project root" — is recorded once
    like any other.
 6. **On-demand refresh stays.** The model may call `symbol_map(path)` for any
-   folder bound to the room (workspace or extra) and gets the current map,
-   waiting for a build when needed. A model-originated call is not the
-   hydration record and does not fill the slot.
+   folder bound to the room (workspace or extra) or any directory inside one
+   and gets the current map, waiting for a build when needed. A
+   model-originated call is not the hydration record and does not fill the
+   slot.
 7. **The prompt says what the record is.** The system prompt must describe the
    map as an orientation snapshot taken at the start of the conversation, to be
    verified with `read_file`/`search` before being trusted, with
@@ -81,7 +87,8 @@ be paid once per conversation, not once per change.
    > when the conversation started: it lists declarations, not usages, and it
    > does not track later edits. Pick a file from it, then verify with
    > `read_file`/`search` before trusting a path or a declaration; call
-   > `symbol_map(path)` to refresh a folder bound to this thread.
+   > `symbol_map(path)` to refresh a folder bound to this thread or a folder
+   > inside one.
 8. **A workspace rebind re-hydrates.** Detection is the record's own input: the
    newest live `symbol_map` record cites `{path, folders}`, and when that no
    longer matches the running binding the slot is void. The next step renders
@@ -162,8 +169,8 @@ be paid once per conversation, not once per change.
       directory that happens to be a dotfiles repo is not the project the room
       works in.
     - On-demand `symbol_map(path)` is not gated: the model may still map any
-      folder bound to the room. The gate governs the hydration record, not the
-      tool.
+      folder bound to the room or inside one. The gate governs the hydration
+      record, not the tool.
     - Accepted consequence: a room whose first turns are gated out gets no map
       until a fold, a clear, or a different root, even if the agent later gives
       that root a marker. The verdict is remembered per root (Decision 17) — a

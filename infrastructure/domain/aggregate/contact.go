@@ -22,6 +22,7 @@ type Contact struct {
 	override        valueobject.AccessOverride
 	identities      []valueobject.ContactIdentity
 	enabled         bool
+	configured      bool
 	createdAt       time.Time
 	updatedAt       time.Time
 }
@@ -32,24 +33,24 @@ func NewContact(id, name string, policy valueobject.PolicyID, ids []valueobject.
 	if err != nil {
 		return nil, err
 	}
-	return hydrateContact(vo.String(), name, "", "", valueobject.ServingModel{}, policy, valueobject.AccessOverride{}, ids, true, now, now)
+	return hydrateContact(vo.String(), name, "", "", valueobject.ServingModel{}, policy, valueobject.AccessOverride{}, ids, true, false, now, now)
 }
 
 // HydrateContact validates a stored contact without minting its id. The
 // owner is always enabled: the record that says otherwise is corrupted,
 // and the owner's permanent place does not depend on a column.
-func HydrateContact(id, name, notes, brief string, model valueobject.ServingModel, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, enabled bool, createdAt, updatedAt time.Time) (*Contact, error) {
+func HydrateContact(id, name, notes, brief string, model valueobject.ServingModel, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, enabled bool, configured bool, createdAt, updatedAt time.Time) (*Contact, error) {
 	if err := valueobject.ValidID(id); err != nil {
 		return nil, err
 	}
 	if policy == valueobject.ContactPolicyOwner {
 		enabled = true
 	}
-	return hydrateContact(id, name, notes, brief, model, policy, override, ids, enabled, createdAt, updatedAt)
+	return hydrateContact(id, name, notes, brief, model, policy, override, ids, enabled, configured, createdAt, updatedAt)
 }
 
-func hydrateContact(id, name, notes, brief string, model valueobject.ServingModel, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, enabled bool, createdAt, updatedAt time.Time) (*Contact, error) {
-	c := &Contact{id: id, enabled: enabled, createdAt: createdAt, updatedAt: updatedAt}
+func hydrateContact(id, name, notes, brief string, model valueobject.ServingModel, policy valueobject.PolicyID, override valueobject.AccessOverride, ids []valueobject.ContactIdentity, enabled bool, configured bool, createdAt, updatedAt time.Time) (*Contact, error) {
+	c := &Contact{id: id, enabled: enabled, configured: configured, createdAt: createdAt, updatedAt: updatedAt}
 	if err := c.Rename(name, updatedAt); err != nil {
 		return nil, err
 	}
@@ -115,6 +116,19 @@ func (c *Contact) Owner() bool { return c.policy == valueobject.ContactPolicyOwn
 // a direct message is refused and, in a group, the person counts as a
 // member without a contact.
 func (c *Contact) Enabled() bool { return c.enabled }
+
+// Configured reports whether the owner ever saved this contact. An imported
+// default the owner never opened stays unconfigured, so unlinking its
+// channel can forget it (ADR-0015 §1).
+func (c *Contact) Configured() bool { return c.configured }
+
+// MarkConfigured records that the owner saved this contact, bumping
+// updatedAt only on the transition.
+func (c *Contact) MarkConfigured(now time.Time) {
+	if !c.configured {
+		c.configured, c.updatedAt = true, now
+	}
+}
 
 // SetEnabled switches the contact on or off. Off keeps the record — policy,
 // override, brief, model, identities, guard — so re-enabling costs nothing.

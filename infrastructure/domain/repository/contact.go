@@ -54,4 +54,7 @@ type ContactAccess interface {
 	RecordRequest(ctx context.Context, r valueobject.ContactRequest) error
 	Requests(ctx context.Context) ([]valueobject.ContactRequest, error)
 	DeleteRequests(ctx context.Context, channel, externalID string) error
+	// DeleteRequest removes one stored request row; DeleteRequests remains
+	// the identity-wide dismissal the owner's Dismiss uses.
+	DeleteRequest(ctx context.Context, channel, externalID, chatID string) error
 }

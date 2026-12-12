@@ -1,9 +1,10 @@
 package config
 
 // SymbolsConfig tunes the symbol_map hydration record — the bounded
-// workspace symbol index rendered before each provider call. All three
-// knobs are cost controls; none switch the record off (it is present in
-// every binary built with the repomap tag).
+// workspace symbol index rendered before each provider call. Budget,
+// workers, and max_file_bytes are cost controls, include_tests is the
+// render-inclusion default; none switch the record off (it is present
+// in every binary built with the repomap tag).
 type SymbolsConfig struct {
 	// BudgetTokens bounds the rendered map in ~4 chars/token units.
 	BudgetTokens int `json:"budget_tokens" default:"3000"`
@@ -13,6 +14,12 @@ type SymbolsConfig struct {
 	// MaxFileBytes skips single files past this size — generated bundles
 	// and minified sources dominate it.
 	MaxFileBytes int `json:"max_file_bytes" default:"262144"`
+	// IncludeTests is the default for rendering test-file
+	// symbols across supported languages (domain/enum IsTestPath is
+	// the one vocabulary). The index always contains them; a per-call
+	// include_tests argument overrides this for that one render.
+	// Default false.
+	IncludeTests bool `json:"include_tests"`
 }
 
 // Normalize clamps each knob into the band the adapters are tuned for:
