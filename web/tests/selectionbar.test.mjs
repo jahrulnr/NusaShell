@@ -13,6 +13,16 @@ import { SelectionBar } from '../components/selectionbar.js';
 
 installDOM();
 
+const until = async (ok, message, ms = 1000) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = ok();
+    if (v) return v;
+    if (Date.now() > end) assert.fail(message);
+    await sleep(10);
+  }
+};
+
 // Globals the component reads that the shim does not provide: Node's
 // ELEMENT_NODE for the selection's endpoints, the viewport sizes, the
 // visualViewport/ResizeObserver pair the re-measure listens on, CSS.highlights
@@ -148,11 +158,13 @@ test('a pre-layout width keeps the bar hidden instead of off screen', async () =
   pageSel = liveSel;
   const host = mount();
   try {
-    await sleep(10); // the mount effect attaches the selection listener
-    doc.dispatchEvent(new Ev('selectionchange'));
-    await sleep(30);
-    const bar = doc.querySelector('[role="dialog"]');
-    assert.ok(bar, 'the bar did not mount');
+    // The mount effect attaches the selection listener a few macrotasks after
+    // render, and a selectionchange fired before that is lost for good — so
+    // the poll re-fires it until the bar answers instead of sleeping a guess.
+    const bar = await until(() => {
+      doc.dispatchEvent(new Ev('selectionchange'));
+      return doc.querySelector('[role="dialog"]');
+    }, 'the bar did not mount');
     assert.equal(bar.style.visibility, 'hidden', `visibility ${bar.style.visibility}`);
     assert.ok(parseFloat(bar.style.left) >= 0, `left ${bar.style.left} went off screen`);
   } finally {
@@ -167,14 +179,17 @@ test('a real width places the bar inside the viewport', async () => {
   pageSel = liveSel;
   const host = mount();
   try {
-    await sleep(10); // the mount effect attaches the selection listener
-    doc.dispatchEvent(new Ev('selectionchange'));
-    await sleep(30);
+    await until(() => {
+      doc.dispatchEvent(new Ev('selectionchange'));
+      return doc.querySelector('[role="dialog"]');
+    }, 'the bar did not mount');
     assert.equal(doc.querySelector('[role="dialog"]').style.visibility, 'hidden');
     card.w = 416;
     fireEvent('resize');
-    await sleep(30);
-    const bar = doc.querySelector('[role="dialog"]');
+    const bar = await until(() => {
+      const el = doc.querySelector('[role="dialog"]');
+      return el && el.style.visibility !== 'hidden' ? el : null;
+    }, 'the bar never became visible');
     const left = parseFloat(bar.style.left);
     assert.ok(left >= SELECTION_EDGE && left <= 1280 - 416 - SELECTION_EDGE, `left ${bar.style.left}`);
     assert.ok(left <= 1116 && left + 416 >= 554, `left ${bar.style.left} does not overlap the selection`);
@@ -192,14 +207,15 @@ test('a collapsed selection unmounts the bar', async () => {
   pageSel = liveSel;
   const host = mount();
   try {
-    await sleep(10); // the mount effect attaches the selection listener
-    doc.dispatchEvent(new Ev('selectionchange'));
-    await sleep(30);
-    assert.ok(doc.querySelector('[role="dialog"]'), 'the bar did not mount');
+    await until(() => {
+      doc.dispatchEvent(new Ev('selectionchange'));
+      return doc.querySelector('[role="dialog"]');
+    }, 'the bar did not mount');
     pageSel = { isCollapsed: true, rangeCount: 0, getRangeAt: () => { throw new Error('no range'); }, toString: () => '', removeAllRanges() {} };
-    doc.dispatchEvent(new Ev('selectionchange'));
-    await sleep(30);
-    assert.equal(doc.querySelector('[role="dialog"]'), null);
+    await until(() => {
+      doc.dispatchEvent(new Ev('selectionchange'));
+      return !doc.querySelector('[role="dialog"]');
+    }, 'the bar did not unmount');
   } finally {
     render(null, host);
     pageSel = null;

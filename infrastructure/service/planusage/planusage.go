@@ -140,8 +140,12 @@ func agentBrand(command string, args []string) string {
 		return token
 	case "auggie":
 		return "augment"
-	case "kiro-cli":
+	case "kiro-cli", "kiro-cli-chat":
 		return "kiro"
+	case "agy", "antigravity":
+		return "antigravity"
+	case "kilo":
+		return "kilocode"
 	default:
 		return ""
 	}

@@ -153,6 +153,16 @@ test('a Devin reading uses the Devin brand logo', async () => {
   } finally { render(null, host); host.remove(); }
 });
 
+test('an Antigravity reading uses the Antigravity brand logo', async () => {
+  const host = await draw([reading({ id: 'agy', name: 'Antigravity CLI', provider: 'antigravity' })]);
+  try {
+    const svg = host.querySelector('button span svg');
+    assert.ok(svg, 'brand svg missing');
+    assert.equal(host.querySelector('img'), null);
+    assert.ok(svg.querySelector('path').getAttribute('d').startsWith('M21.751 22.607'));
+  } finally { render(null, host); host.remove(); }
+});
+
 test('an unknown API host uses the provider icon route', async () => {
   const host = await draw([reading({ kind: 'provider', id: 'together', name: 'Together', provider: '' })]);
   try {
