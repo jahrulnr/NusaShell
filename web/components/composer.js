@@ -6,7 +6,7 @@
 // then the next prompt, not the ordinary queue. Stop is always its own control.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, emit, toast } from '../lib/store.js';
-import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, resumeHeldInputs, cancelHeldInputs, attachFiles, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, fusionPeerState, studioKind, studioModel } from '../lib/chat.js';
+import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, resumeHeldInputs, cancelHeldInputs, attachFiles, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, fusionPeerState, studioKind, studioModel, studioSeedNotice } from '../lib/chat.js';
 import { openPreview } from './preview.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
@@ -347,6 +347,10 @@ export function Composer({ room }) {
     info, catalogs: s, checked: bindingChecked,
     links: r.links?.status === 'some' ? 'some' : r.links?.status === 'none' ? 'none' : 'unknown',
   });
+  // A fresh studio room seeded off an unresolvable Settings → Models role
+  // says so in the same slot, before generate — never for a real room's
+  // broken binding, which bindingLine already covers.
+  const seedLine = studioSeedNotice(r);
   // What the composer answers to: a turn, or a command it started.
   const busy = roomBusy(r);
   const hasText = !!r.draft.trim();
@@ -557,7 +561,7 @@ export function Composer({ room }) {
   const primaryTitle = primaryLabel + ' (Enter)';
 
   return html`<div class="w-full pb-[max(12px,env(safe-area-inset-bottom))]">
-    ${bindingLine && html`<p data-binding-line class="mb-1.5 px-1 text-[13px] text-muted break-words">${bindingLine}</p>`}
+    ${(bindingLine || seedLine) && html`<p data-binding-line class="mb-1.5 px-1 text-[13px] text-muted break-words">${bindingLine || seedLine}</p>`}
     <${Tray} room=${r} />
     ${open && html`<${ReferenceMenu} prefix=${open.prefix} items=${matches} message=${choices.message} loading=${choices.loading} active=${active} onPick=${pick} />`}
     <div onDragOver=${onDragOver}

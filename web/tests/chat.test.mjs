@@ -1305,6 +1305,127 @@ test('a new thread starts on the owner default, and a pick or a binding wins ove
   state.threadDefault = saved;
 });
 
+// A threads default naming a fusion the client knows binds the fresh room
+// to the fusion's lead, and the first send carries the lead's runtime with
+// the fusion id — the server resolves the fusion authoritatively.
+test('a fusion threads default binds a fresh room to the fusion lead and rides its first send', () => {
+  const savedDefault = state.threadDefault;
+  const savedFusions = state.fusions;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.prefs.lastModel = { runtime: 'harness', providerId: 'p_last', modelId: 'm_last' };
+    state.threadDefault = { agent: '', provider: '', model: '', fusion: 'fusion_pair' };
+    state.fusions = { items: [{ id: 'fusion_pair', name: 'Pair',
+      lead: { agentId: '', providerId: 'pf', modelId: 'mf', effort: 'high' }, sidekick: {} }], status: 'ready', error: null };
+    const home = chat.freshRoom();
+    home.sel = {};
+    const sel = chat.selection(home);
+    assert.equal(sel.runtime, 'harness');
+    assert.equal(sel.providerId, 'pf');
+    assert.equal(sel.modelId, 'mf');
+    assert.equal(sel.fusionId, 'fusion_pair');
+    home.draft = '';
+    assert.equal(chat.submit(home, 'hello'), true);
+    const cmd = sentTurns().at(-1);
+    assert.equal(cmd.payload.providerId, 'pf');
+    assert.equal(cmd.payload.modelId, 'mf');
+    assert.equal(cmd.payload.fusionId, 'fusion_pair', 'the fusion id rides the first send');
+  } finally {
+    state.threadDefault = savedDefault;
+    state.fusions = savedFusions;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
+// The same default on an agent-led fusion binds the room to the agent and
+// its model — the picker's agent branch, not a provider pair.
+test('an agent-led fusion default binds the fresh room to the agent', () => {
+  const savedDefault = state.threadDefault;
+  const savedFusions = state.fusions;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.prefs.lastModel = undefined;
+    state.threadDefault = { agent: '', provider: '', model: '', fusion: 'fusion_agent' };
+    state.fusions = { items: [{ id: 'fusion_agent', name: 'Agent pair',
+      lead: { agentId: 'claude', providerId: '', modelId: 'opus' }, sidekick: {} }], status: 'ready', error: null };
+    const home = chat.freshRoom();
+    home.sel = {};
+    const sel = chat.selection(home);
+    assert.equal(sel.runtime, 'agent');
+    assert.equal(sel.agentId, 'claude');
+    assert.equal(sel.modelId, 'opus');
+    assert.equal(sel.fusionId, 'fusion_agent');
+    home.draft = '';
+    assert.equal(chat.submit(home, 'hello'), true);
+    const cmd = sentTurns().at(-1);
+    assert.equal(cmd.payload.agentId, 'claude');
+    assert.equal(cmd.payload.modelId, 'opus');
+    assert.equal(cmd.payload.fusionId, 'fusion_agent');
+    assert.equal(cmd.payload.providerId, undefined, 'an agent lead sends no provider pair');
+  } finally {
+    state.threadDefault = savedDefault;
+    state.fusions = savedFusions;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
+// A fusion id the client cannot see — deleted since the settings were read,
+// or the catalog has not answered — invents no runtime, but the fresh room
+// still carries the id: the server decides whether the fusion lives (it
+// overrides the fallback runtime) or is gone (the fallback runs).
+test('a fusion default missing from the catalog keeps the fallback runtime and still sends the id', () => {
+  const savedDefault = state.threadDefault;
+  const savedFusions = state.fusions;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.prefs.lastModel = { runtime: 'harness', providerId: 'p_last', modelId: 'm_last', effort: 'high' };
+    state.threadDefault = { agent: '', provider: '', model: '', fusion: 'fusion_gone' };
+    state.fusions = { items: [], status: 'ready', error: null };
+    const home = chat.freshRoom();
+    home.sel = {};
+    const sel = chat.selection(home);
+    assert.equal(sel.providerId, 'p_last', 'the browser last pick is the fallback');
+    assert.equal(sel.modelId, 'm_last');
+    assert.equal(sel.fusionId, 'fusion_gone');
+    home.draft = '';
+    assert.equal(chat.submit(home, 'hello'), true);
+    const cmd = sentTurns().at(-1);
+    assert.equal(cmd.payload.providerId, 'p_last');
+    assert.equal(cmd.payload.modelId, 'm_last');
+    assert.equal(cmd.payload.fusionId, 'fusion_gone', 'the server decides deletion vs existing fusion');
+  } finally {
+    state.threadDefault = savedDefault;
+    state.fusions = savedFusions;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
+// With no runtime anywhere — catalog unread, nothing picked, no last model —
+// a fusion default alone still sends: the server resolves the lead.
+test('a fusion default with no client runtime still sends', () => {
+  const savedDefault = state.threadDefault;
+  const savedFusions = state.fusions;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.prefs.lastModel = undefined;
+    state.threadDefault = { agent: '', provider: '', model: '', fusion: 'fusion_pair' };
+    state.fusions = { items: [], status: 'loading', error: null };
+    const home = chat.freshRoom();
+    home.sel = {};
+    assert.equal(chat.selection(home).fusionId, 'fusion_pair');
+    home.draft = '';
+    assert.equal(chat.submit(home, 'hello'), true, 'the fusion id is enough to send');
+    const cmd = sentTurns().at(-1);
+    assert.equal(cmd.payload.fusionId, 'fusion_pair');
+    assert.equal(cmd.payload.providerId, undefined);
+    assert.equal(cmd.payload.modelId, undefined);
+  } finally {
+    state.threadDefault = savedDefault;
+    state.fusions = savedFusions;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
 // The purge is honest in both directions: a confirmed DELETE empties the
 // client's threads, lists, and route; a refused one keeps everything.
 test('deleteAllRooms empties local thread state after the server confirms', async () => {

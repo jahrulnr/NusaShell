@@ -693,3 +693,57 @@ func TestUpsertRejectsEndpointUserInfo(t *testing.T) {
 		t.Fatalf("endpoint userinfo → %v, want 400", err)
 	}
 }
+
+// Provenance is server-derived: resaving the document keeps every stored
+// flag — a catalog import must not be promoted to owner (the prune would
+// never run again) and an owner entry must not be demoted — while a
+// genuinely new id is stamped owner. This holds for any caller of
+// Upsert, including the read-modify-write codec, which carries no
+// provenance of its own.
+func TestUpsertPreservesModelProvenance(t *testing.T) {
+	app, _, _ := newApp(t)
+	ctx := t.Context()
+	in := ProviderInput{
+		ID: "g", Style: enum.StyleCompletion, Endpoint: "https://x",
+		Models: []ModelInput{{ID: "a"}, {ID: "b"}},
+	}
+	if _, err := app.Upsert(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	// A catalog pass adds "c" as api; a and b keep their owner flag.
+	app.catalog = fakeCatalog{ids: []string{"a", "b", "c"}}
+	if got := app.RefreshModels(ctx); len(got) != 1 || len(got[0].Added) != 1 {
+		t.Fatalf("seed refresh = %+v, want c added", got)
+	}
+	// A provider with no catalog surface keeps the post-write import a
+	// no-op, so the writes below exercise the write path alone.
+	app.catalog = fakeCatalog{nilList: true}
+
+	// Resave the same ids plus a new one — no flag may move.
+	in.Models = []ModelInput{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}}
+	if _, err := app.Upsert(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	info, err := app.Get(ctx, "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]enum.ModelOrigin{
+		"a": enum.ModelOriginOwner,
+		"b": enum.ModelOriginOwner,
+		"c": enum.ModelOriginAPI, // existing api id must not rise to owner
+		"d": enum.ModelOriginOwner,
+	}
+	flags := map[string]enum.ModelOrigin{}
+	for _, m := range info.Models {
+		flags[m.ID()] = m.AddedBy()
+	}
+	if len(flags) != len(want) {
+		t.Fatalf("models = %v, want exactly %v", flags, want)
+	}
+	for id, origin := range want {
+		if flags[id] != origin {
+			t.Fatalf("%s addedBy = %q, want %q", id, flags[id], origin)
+		}
+	}
+}

@@ -72,7 +72,7 @@ func (s *SessionStore) Open(ctx context.Context, convID string, req dservice.Ter
 	s.mu.Unlock()
 	var env []string
 	if s.environment != nil {
-		env = s.environment.Environ(req.Dir)
+		env = s.environment.Environ()
 	}
 	sess, err := spawnSession(convID, 0, req, env)
 	if err != nil {

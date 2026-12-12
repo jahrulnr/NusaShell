@@ -104,13 +104,15 @@ type ProviderInfo struct {
 
 // UpsertOutcome reports what a write or refresh did beyond storing the
 // record: Added lists the provider-catalog ids the post-write import
-// merged in (empty when nothing new came or no catalog is wired), and
-// CatalogError carries the fetch/merge failure when one happened. The
-// record is already committed when the import runs, so a catalog
-// failure is data, not an error — a caller must never retry the write
-// itself on a non-empty CatalogError.
+// merged in, Removed lists the api-provenance ids the catalog stopped
+// listing and the merge pruned (empty when nothing new came, nothing was
+// dropped, or no catalog is wired), and CatalogError carries the
+// fetch/merge failure when one happened. The record is already committed
+// when the import runs, so a catalog failure is data, not an error — a
+// caller must never retry the write itself on a non-empty CatalogError.
 type UpsertOutcome struct {
 	Added        []string
+	Removed      []string
 	CatalogError string
 }
 

@@ -13,8 +13,8 @@ import (
 // Threads to the last model picked in that browser).
 type ModelsConfig struct {
 	// Threads is what a thread the owner starts in the WebUI begins on,
-	// on every device, until they pick another: an agent, or a provider
-	// and model.
+	// on every device, until they pick another: an agent, a provider
+	// and model, or a fusion.
 	Threads ModelRole `json:"threads"`
 	// Chat answers threads a chat channel (WhatsApp, Telegram) starts: an
 	// agent, or a provider and model.
@@ -43,12 +43,18 @@ type ModelsConfig struct {
 	Guard ModelRole `json:"guard"`
 }
 
-// ModelRole is one assignment: an agent (Threads and Chat only), or a provider and
-// one of its models.
+// ModelRole is one assignment: an agent (Threads and Chat only), a fusion
+// (Threads only), or a provider and one of its models. The three are
+// exclusive — a fusion carries its own sides' runtimes and efforts.
 type ModelRole struct {
 	Agent    string `json:"agent"`
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
+	// Fusion names the fusion a threads role opens new rooms on. It
+	// marshals even when empty: the settings schema derives its writable
+	// leaves from the defaults document, and an omitted leaf could never
+	// be written.
+	Fusion string `json:"fusion"`
 	// Effort is the reasoning effort a thread of this role starts on —
 	// Threads and Chat only, and only when the role names a model: an
 	// agent carries its own effort among its session options. Empty keeps
@@ -56,15 +62,17 @@ type ModelRole struct {
 	Effort enum.Effort `json:"effort,omitempty"`
 }
 
-// Assigned reports whether the role names something to run: an agent, or
-// a provider with a model.
+// Assigned reports whether the role names something to run: a fusion, an
+// agent, or a provider with a model.
 func (r ModelRole) Assigned() bool {
-	return r.Agent != "" || (r.Provider != "" && r.Model != "")
+	return r.Fusion != "" || r.Agent != "" || (r.Provider != "" && r.Model != "")
 }
 
 // Kind is the runtime the role names: an agent, a provider model, or none
-// (empty) when it is unassigned. The stored role names fields only; this is
-// where they get their meaning.
+// (empty) when it is unassigned — and also when it names a fusion, which
+// pairs two runtimes rather than naming one, so chat/channel mapping
+// (which reads Kind and has no fusion field) sees no runtime here. The
+// stored role names fields only; this is where they get their meaning.
 func (r ModelRole) Kind() enum.Runtime {
 	switch {
 	case r.Agent != "":
@@ -79,6 +87,7 @@ func (r *ModelRole) normalize() {
 	r.Agent = strings.TrimSpace(r.Agent)
 	r.Provider = strings.TrimSpace(r.Provider)
 	r.Model = strings.TrimSpace(r.Model)
+	r.Fusion = strings.TrimSpace(r.Fusion)
 	r.Effort = enum.Effort(strings.TrimSpace(r.Effort.String()))
 }
 
@@ -98,6 +107,23 @@ func (c *ModelsConfig) Normalize() {
 
 func (c ModelsConfig) validate() error {
 	for name, r := range map[string]ModelRole{"threads": c.Threads, "chat": c.Chat} {
+		if r.Fusion != "" {
+			if name != "threads" {
+				return fmt.Errorf("models.%s.fusion is only valid for models.threads", name)
+			}
+			// A fusion is the room's whole runtime pick — it carries its
+			// own sides' efforts — so no runtime leaf or effort sits beside it.
+			switch {
+			case r.Agent != "":
+				return fmt.Errorf("models.threads.fusion cannot be combined with models.threads.agent")
+			case r.Provider != "":
+				return fmt.Errorf("models.threads.fusion cannot be combined with models.threads.provider")
+			case r.Model != "":
+				return fmt.Errorf("models.threads.fusion cannot be combined with models.threads.model")
+			case r.Effort != "" && !r.Effort.IsUnset():
+				return fmt.Errorf("models.threads.fusion cannot be combined with models.threads.effort; a fusion carries its own side efforts")
+			}
+		}
 		if r.Agent != "" && r.Provider != "" {
 			return fmt.Errorf("models.%s names both agent %q and provider %q; keep one", name, r.Agent, r.Provider)
 		}
@@ -123,6 +149,9 @@ func (c ModelsConfig) validate() error {
 		"utility": c.Utility, "embedding": c.Embedding, "rerank": c.Rerank, "transcription": c.Transcription,
 		"image": c.Image, "video": c.Video, "speech": c.Speech, "vision": c.Vision, "guard": c.Guard,
 	} {
+		if r.Fusion != "" {
+			return fmt.Errorf("models.%s.fusion is only valid for models.threads", name)
+		}
 		if r.Agent != "" {
 			return fmt.Errorf("models.%s takes a provider and model, not an agent", name)
 		}

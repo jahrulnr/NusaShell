@@ -69,11 +69,19 @@ type Model struct {
 	// conversation.prompt_cache_ttl when the turn was prepared. It is a request
 	// parameter for one call, not room state: the caller sets it per call.
 	promptCacheTTL string
+
+	// addedBy is the provenance flag: api when the provider's catalog
+	// import discovered the entry, owner when the owner typed it in. A
+	// catalog refresh may prune api entries the provider stopped
+	// listing; owner entries are never pruned.
+	addedBy enum.ModelOrigin
 }
 
-// NewModel creates a catalog entry for model id.
+// NewModel creates a catalog entry for model id. The entry defaults to
+// api provenance — the catalog import is the common creator; the owner
+// write path stamps owner explicitly.
 func NewModel(id string) (Model, error) {
-	m := Model{id: id}
+	m := Model{id: id, addedBy: enum.ModelOriginAPI}
 	return m, m.validate()
 }
 
@@ -384,6 +392,19 @@ func (m Model) AcceptsOutput(mod enum.Modality) bool {
 // declared, so callers fail open (the provider validates).
 func (m Model) MaxImages() int      { return m.maxImages }
 func (m *Model) SetMaxImages(v int) { m.maxImages = v }
+
+// AddedBy reports who added the entry. A zero field means the record
+// predates provenance and reads as api — so a hand-entered pre-flag
+// entry can be pruned once on the first successful refresh, until it is
+// re-added and stored as owner.
+func (m Model) AddedBy() enum.ModelOrigin {
+	if m.addedBy == "" {
+		return enum.ModelOriginAPI
+	}
+	return m.addedBy
+}
+
+func (m *Model) SetAddedBy(v enum.ModelOrigin) { m.addedBy = v }
 
 func accepts(mods []enum.Modality, mod enum.Modality) bool {
 	if len(mods) == 0 {

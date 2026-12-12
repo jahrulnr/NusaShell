@@ -106,7 +106,7 @@ export const MODE_SENTENCE = {
   observe: 'Observe — the loop logs one line for each finished turn that shows a signal, and writes nothing.',
   suggest: 'Learn — the loop writes and improves skills on its own from your turns in the web UI. Revert any change below.',
 };
-export const MODE_SAVED = 'Saved. Skill improvement is read at start, so this applies after NusaShell restarts.';
+export const MODE_UPDATED = 'Skill improvement mode updated.';
 export const MODE_NO_MODEL = 'Learning needs a utility model. None is assigned in Settings, so the loop learns nothing.';
 export const MODE_READ_FAILED = 'Could not read the skill settings.';
 export const MODE_SAVING = 'Saving…';
@@ -172,7 +172,7 @@ export function deleteFailure(err) {
 // The catalog budget line. Every number is the server's: used is what the rows
 // on this page count, remaining what is left. A page whose server sends no
 // budget renders no line — the client never invents catalog policy.
-export const CATALOG_NO_BUDGET = 'No catalog budget is set, so the loop cannot learn a skill. skills.catalog_max_bytes is read at start.';
+export const CATALOG_NO_BUDGET = 'No catalog budget is set, so the loop cannot learn a skill.';
 export const CATALOG_FULL = 'The catalog is full: no bytes are left for the loop to learn with. Patch or delete a learned skill to free room.';
 
 export function catalogBudgetLine(budget) {

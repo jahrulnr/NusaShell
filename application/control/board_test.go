@@ -37,6 +37,7 @@ func (r wakeRooms) History(context.Context, string, int, int) ([]entity.Message,
 func (r wakeRooms) Workspace(context.Context, string) (string, error)     { return "", nil }
 func (r wakeRooms) PendingApprovals(string) []valueobject.ApprovalRequest { return nil }
 func (r wakeRooms) PendingElicitations(string) []valueobject.Elicitation  { return nil }
+func (r wakeRooms) LiveActivity(string) []appjob.LiveToolCall             { return nil }
 func (r wakeRooms) AnswerElicitation(string, string, valueobject.ElicitationAnswer) error {
 	return nil
 }

@@ -57,7 +57,7 @@ func TestAgentTurnContactApprovalAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	var released bool
-	d.MCPServers = func(context.Context, string) ([]dservice.MCPServer, func()) {
+	d.MCPServers = func(context.Context, string, string) ([]dservice.MCPServer, func()) {
 		return []dservice.MCPServer{{Name: "browser"}}, func() { released = true }
 	}
 	conv, input := agentRoom(t, d, "room-contact", "hello")

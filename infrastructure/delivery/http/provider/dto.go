@@ -55,6 +55,10 @@ type modelDTO struct {
 	// absent means none — most catalog entries carry none, so the field is
 	// not written for them.
 	MediaOptions *mediaOptionsDTO `json:"mediaOptions,omitempty"`
+	// AddedBy is the provenance flag — "api" for catalog imports, "owner"
+	// for hand-entered models. Read-only: the write path derives it
+	// server-side and ignores whatever a client sends.
+	AddedBy string `json:"addedBy"`
 }
 
 // mediaOptionsDTO is the shared Settings → Models media-options wire shape.
@@ -84,6 +88,7 @@ func toModel(m entity.Model) modelDTO {
 		OutputLimit:      m.OutputLimit(),
 		MaxImages:        m.MaxImages(),
 		MediaOptions:     toMediaOptions(m.MediaOptions()),
+		AddedBy:          m.AddedBy().String(),
 		Pricing: pricingDTO{
 			InputPerMillionUsd:      p.InputPerM(),
 			OutputPerMillionUsd:     p.OutputPerM(),
@@ -173,13 +178,14 @@ func toProvider(i appprovider.ProviderInfo) providerDTO {
 }
 
 // providerWriteDTO is the mutation response — the sanitized projection
-// plus the import outcome of the write that just ran. `added` always
-// serializes (an empty array when nothing merged); `catalogError`
-// appears only when the post-write catalog merge failed — the record
-// itself saved, so the status stays 200.
+// plus the import outcome of the write that just ran. `added` and
+// `removed` always serialize (empty arrays when nothing merged or was
+// pruned); `catalogError` appears only when the post-write catalog merge
+// failed — the record itself saved, so the status stays 200.
 type providerWriteDTO struct {
 	providerDTO
 	Added        []string `json:"added"`
+	Removed      []string `json:"removed"`
 	CatalogError string   `json:"catalogError,omitempty"`
 }
 
@@ -187,10 +193,14 @@ func toProviderWrite(i appprovider.ProviderInfo, out appprovider.UpsertOutcome) 
 	d := providerWriteDTO{
 		providerDTO:  toProvider(i),
 		Added:        out.Added,
+		Removed:      out.Removed,
 		CatalogError: out.CatalogError,
 	}
 	if d.Added == nil {
 		d.Added = []string{}
+	}
+	if d.Removed == nil {
+		d.Removed = []string{}
 	}
 	return d
 }

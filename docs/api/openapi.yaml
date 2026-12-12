@@ -771,6 +771,9 @@ paths:
         is that provider's catalog's answer. `custom` entries carry no
         endpoint and open the empty provider form; `local` marks a provider
         on this machine; `needsKey` says the owner must supply a credential.
+        The browser offers these on the Utility card only while the install
+        has neither an API provider nor an ACP agent; the route itself
+        answers the same list regardless.
       responses:
         "200":
           description: Every preset, in the order the Utility card shows them.
@@ -1026,9 +1029,11 @@ paths:
         merge `PUT` performs after writing — without resending the
         document. The stored endpoint, style, and credential do the
         fetch: ids the provider advertises that the record lacks are
-        appended, and entries already present keep their parameters. A
-        catalog fetch or merge failure still answers `200` with
-        `catalogError` set, because the record itself is intact.
+        appended, entries already present keep their parameters, and
+        `api`-provenance entries the catalog stopped listing are pruned
+        (`owner` entries never are). A catalog fetch or merge failure
+        still answers `200` with `catalogError` set, because the record
+        itself is intact — and a failed or empty catalog never prunes.
         Requires a same-origin `Origin` header.
       responses:
         "200":
@@ -1087,15 +1092,21 @@ paths:
         After the replace is written, the provider catalog merges into
         the record: ids the provider advertises that the document did not
         carry are appended, while entries already present keep their
-        stored parameters. A catalog fetch or merge failure does not
+        stored parameters. The catalog is the source of truth for what
+        the provider can serve — a successful, non-empty fetch also
+        prunes `api`-provenance entries the catalog stopped listing
+        (`owner` entries are never pruned), and a failed or empty fetch
+        changes nothing. A catalog fetch or merge failure does not
         change the write's success — the response stays `200` and carries
         the failure text in `catalogError`.
 
         Key material is never returned — the response is the same
         sanitized projection as `GET`, plus the import outcome: `added`
-        (always present) lists the newly merged ids, `catalogError`
-        appears only when the merge failed. Requires a same-origin
-        `Origin` header.
+        and `removed` (always present) list the merged and pruned ids,
+        `catalogError` appears only when the merge failed. Model
+        `addedBy` is server-derived provenance — `owner` for document
+        ids, `api` for catalog imports — and a value sent in the body is
+        ignored. Requires a same-origin `Origin` header.
       requestBody:
         required: true
         content:
@@ -1701,7 +1712,8 @@ paths:
 
         `assignee: "new"` is a sentinel, never stored: the server spawns a
         new project room — on the calling thread's runtime, or the owner's
-        models.threads role — and assigns the ticket to that room's label.
+        models.threads role, which may name a fusion the spawned room is
+        born leading — and assigns the ticket to that room's label.
         The answer's `assignee` is the room's final label; when the spawn or
         the assignment fails after the ticket committed, the answer still
         succeeds and carries `newAgentError` instead.
@@ -1772,7 +1784,8 @@ paths:
         value, and a patch that changes nothing answers `400` `board_noop`.
         `assignee` accepts `owner`, `none`, a thread id, `@label`, or `new` —
         `new` spawns a project room on the caller's runtime (the owner's
-        models.threads role for the owner) and assigns the ticket to its label;
+        models.threads role for the owner, which may name a fusion the room
+        is born leading) and assigns the ticket to its label;
         the answer's `assignee` is the room's final label, or `newAgentError`
         reports a spawn that failed after the ticket changed. Field changes
         record activity with display labels.
@@ -2872,6 +2885,37 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/channels/{channel}/group:
+    parameters:
+      - { $ref: "#/components/parameters/Channel" }
+    get:
+      operationId: getChannelGroup
+      tags: [channels]
+      summary: One group's detail
+      description: |
+        For channels that look up a group (WhatsApp): `{ jid, name, topic,
+        topicSetAt?, participants, owner? }` read live through the running
+        connection, never cached. `topic` is always present and may be `""`;
+        `topicSetAt` is absent when the channel reports none; `owner` is the
+        owner's JID, never the phone number.
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string }, description: The group's JID (`…@g.us`). }
+      responses:
+        "200":
+          description: The group as the channel reports it.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
+        "503":
+          description: The channel is not connected.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
   /api/channels/{channel}/send:
     parameters:
       - { $ref: "#/components/parameters/Channel" }
@@ -3008,6 +3052,55 @@ paths:
         "502": { $ref: "#/components/responses/UpstreamError" }
         "503":
           description: The channel or its archive is not connected.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/channels/{channel}/picture:
+    parameters:
+      - { $ref: "#/components/parameters/Channel" }
+    get:
+      operationId: downloadChannelPicture
+      tags: [channels]
+      summary: Download a chat's profile picture
+      description: |
+        For channels that download pictures (WhatsApp): a chat's profile
+        picture — a user (`…@s.whatsapp.net`), a LID (`…@lid`), or a group
+        (`…@g.us`) JID — fetched on demand through the running connection.
+        The server returns the bytes and keeps no copy; the signed URL it
+        fetched is never exposed. `full=1` (or `true`) asks for the full
+        image, anything else is the preview.
+      parameters:
+        - { name: chat, in: query, required: true, schema: { type: string }, description: The chat's JID — a user, a LID, or a group. }
+        - { name: full, in: query, schema: { type: boolean, default: false }, description: '`1` or `true` asks for the full image instead of the preview.' }
+      responses:
+        "200":
+          description: The picture bytes, served with the picture's own content type.
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+              description: Attachment disposition carrying the resolved file name.
+            X-Content-Sha256:
+              schema: { type: string }
+              description: Lowercase hex SHA-256 of the response body.
+          content:
+            "image/*":
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: The origin is refused (`forbidden_origin`), or the picture is hidden by the chat's privacy settings (`forbidden`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413":
+          description: The picture is larger than 5 MB.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
+        "503":
+          description: The channel is not connected.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -8374,7 +8467,15 @@ components:
         environment: { type: string }
         agentId: { type: string }
         personaId: { type: string }
-        fusionId: { type: string }
+        fusionId:
+          type: string
+          description: |
+            New rooms only — the fusion the room leads. The server resolves
+            it authoritatively at the first send: a live fusion's lead
+            binding wins over the payload's runtime fields, which serve only
+            as fallback; a fusion that no longer exists is cleared before
+            the room is saved and the explicit runtime fallback runs.
+            Creating the room does not create the sidekick room.
         agentOptions: { type: object }
         projectId: { type: string }
         studio: { type: string, enum: [image, video, speech] }
@@ -8851,7 +8952,7 @@ components:
 
     ProviderWriteResult:
       type: object
-      required: [id, name, style, endpoint, keySet, keyState, broken, stream, aggregator, models, added]
+      required: [id, name, style, endpoint, keySet, keyState, broken, stream, aggregator, models, added, removed]
       description: |
         The provider projection plus the import outcome of the write that
         produced it — the response shape of `PUT /api/providers/{id}` and
@@ -8896,6 +8997,15 @@ components:
           type: array
           items: { type: string }
           description: Provider model ids the post-write import merged into the catalog — always present, empty when nothing new merged or no catalog is wired.
+        removed:
+          type: array
+          items: { type: string }
+          description: |
+            Api-provenance model ids pruned because a successful,
+            non-empty catalog fetch stopped listing them — the catalog is
+            the source of truth for what the provider serves, and owner
+            entries are never pruned. Always present, empty when nothing
+            was pruned; a failed or empty fetch never prunes.
         catalogError:
           type: string
           description: Present only when the post-write provider-catalog import failed — the record itself saved.
@@ -8903,7 +9013,7 @@ components:
 
     Model:
       type: object
-      required: [id, promptCacheTtl]
+      required: [id, promptCacheTtl, addedBy]
       description: |
         One catalog entry. Generation parameters that are unset are simply
         absent — "absent" means "don't send" and lets the provider default
@@ -8979,6 +9089,16 @@ components:
         mediaOptions:
           $ref: "#/components/schemas/MediaOptions"
           description: Present only on a model with generation defaults set; absent = none.
+        addedBy:
+          type: string
+          enum: [api, owner]
+          readOnly: true
+          description: |
+            Server-derived provenance, always present on read. `api` marks
+            an entry the provider catalog imported — a successful,
+            non-empty catalog fetch prunes it when the provider stops
+            listing it. `owner` marks a hand-entered entry, which is
+            never pruned. Read-only: a value sent on write is ignored.
       additionalProperties: false
 
     ModelInput:
@@ -9044,6 +9164,14 @@ components:
             replaces the stored one. Validated for shape only (keys, slugs,
             scalar values, bounds); whether the provider takes an option is
             checked when a generation runs.
+        addedBy:
+          type: string
+          description: |
+            Accepted only for round-trip tolerance: a client that read a
+            `Model` and writes it back unchanged must not trip the strict
+            decoder. The value is ignored — provenance is server-derived
+            (`owner` for document ids, `api` for catalog imports), so any
+            string is accepted.
       additionalProperties: false
 
     MediaOptions:
@@ -9316,7 +9444,7 @@ components:
         skills:
           type: object
           required: [improvement]
-          description: Skill improvement mode. Wired at process start, so a PATCH needs a restart before the hooks change.
+          description: Skill improvement mode. Finished-turn hooks read it live; a PATCH applies on the next finished turn without a restart.
           properties:
             improvement:
               type: string
@@ -9350,9 +9478,30 @@ components:
           additionalProperties: false
         models:
           type: object
-          required: [chat, utility, embedding, rerank, transcription, image, video, speech]
+          required: [threads, chat, utility, embedding, rerank, transcription, image, video, speech]
           description: The model for each job the app runs on its own; read when the job runs, so a change applies at once. An empty role is unassigned.
           properties:
+            threads:
+              type: object
+              required: [agent, provider, model, fusion]
+              description: |
+                What a new WebUI thread starts on — an agent, a provider and
+                model, or a fusion. The three bindings are exclusive, and a
+                fusion also excludes any real `effort` (`default`/empty is
+                unset). `fusion` is threads-only; a named fusion's lead
+                runtime is resolved by the room's first send.
+              properties:
+                agent: { type: string }
+                provider: { type: string }
+                model: { type: string }
+                fusion:
+                  type: string
+                  description: Id of the fusion a new thread leads; exclusive with `agent`, `provider`, `model`, and a real `effort`.
+                effort:
+                  type: string
+                  enum: ["", default, none, minimal, low, medium, high, xhigh, max]
+                  description: Reasoning effort the thread starts on; only with a provider+model binding — an agent carries its own, a fusion its sides'.
+              additionalProperties: false
             chat:
               type: object
               required: [agent, provider, model]
@@ -9361,6 +9510,10 @@ components:
                 agent: { type: string }
                 provider: { type: string }
                 model: { type: string }
+                effort:
+                  type: string
+                  enum: ["", default, none, minimal, low, medium, high, xhigh, max]
+                  description: Reasoning effort the chat role starts on; only with a provider+model binding — an agent carries its own.
               additionalProperties: false
             utility: { $ref: "#/components/schemas/ModelRole" }
             embedding: { $ref: "#/components/schemas/ModelRole" }

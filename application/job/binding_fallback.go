@@ -57,8 +57,10 @@ func (d Deps) missingBinding(ctx context.Context, providerID, modelID string) (e
 
 // resolveHarnessWithFallback tries the room/effective binding first. Only a
 // missing provider/model, an interactive web/channel origin, and an assigned
-// provider+model role earn exactly one fallback attempt. Every other failure —
-// including a fallback role that does not resolve — returns the original error.
+// provider+model role earn exactly one fallback attempt — an agent or fusion
+// role is the other runtime kind, not a cover, and an incomplete role is
+// never read as "reuse the room". Every other failure — including a fallback
+// role that does not resolve — returns the original error.
 func (d Deps) resolveHarnessWithFallback(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, providerID, modelID string, opts *SendOptions) (
 	prov *aggregate.Provider, model entity.Model, svc dservice.TextModelService, notice *valueobject.BindingFallbackNotice, err error,
 ) {
@@ -85,7 +87,7 @@ func (d Deps) resolveHarnessWithFallback(ctx context.Context, convID string, con
 		return nil, model, nil, nil, err
 	}
 	roleName, role, interactive := fallbackRole(d.Models, opts.Origin)
-	if !interactive || !role.Assigned() || role.Agent != "" {
+	if !interactive || !role.Assigned() || role.Agent != "" || role.Fusion != "" || role.Provider == "" || role.Model == "" {
 		return nil, model, nil, nil, err
 	}
 	fp, fm, fsvc, ferr := d.resolveProvider(ctx, convID, conv, driver, role.Provider, role.Model)

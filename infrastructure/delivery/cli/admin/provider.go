@@ -367,6 +367,10 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 	if len(out.Added) > 0 {
 		fmt.Fprintf(stdout, "imported %d model(s) from the provider catalog\n", len(out.Added))
 	}
+	if len(out.Removed) > 0 {
+		fmt.Fprintf(stdout, "removed %d model(s) no longer in the provider catalog: %s\n",
+			len(out.Removed), strings.Join(out.Removed, ", "))
+	}
 	if out.CatalogError != "" {
 		// The record saved — the import failure is a warning, not a
 		// failure of the command itself.

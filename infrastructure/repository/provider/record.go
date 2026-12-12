@@ -54,6 +54,10 @@ type modelRecord struct {
 	// PromptCacheTTL is the catalog's prompt-cache vocabulary for this model —
 	// capabilities.prompt_cache.ttl. Absent means the catalog declared nothing.
 	PromptCacheTTL []string `json:"promptCacheTtl,omitempty"`
+	// AddedBy is the provenance flag — "api" for catalog imports, "owner"
+	// for hand-entered models. Absent on records written before the flag
+	// existed; those read as api.
+	AddedBy string `json:"addedBy,omitempty"`
 }
 
 // mediaOptionsRecord stores a media model's generation defaults: the
@@ -103,6 +107,7 @@ func encodeProvider(g *aggregate.Provider) providerRecord {
 			AliasOf:          m.AliasOf(),
 			OutputLimit:      m.OutputLimit(),
 			MaxImages:        m.MaxImages(),
+			AddedBy:          m.AddedBy().String(),
 		}
 		for _, e := range m.SupportedEfforts() {
 			mr.SupportedEfforts = append(mr.SupportedEfforts, e.String())
@@ -239,6 +244,13 @@ func decodeProvider(rec providerRecord, apiKey string) (*aggregate.Provider, err
 				return nil, fmt.Errorf("provider %q: model %q: unknown style %q", rec.ID, mr.ID, mr.Style)
 			}
 			m.SetStyle(s)
+		}
+		if mr.AddedBy != "" {
+			origin, ok := enum.ParseModelOrigin(mr.AddedBy)
+			if !ok {
+				return nil, fmt.Errorf("provider %q: model %q: unknown addedBy %q", rec.ID, mr.ID, mr.AddedBy)
+			}
+			m.SetAddedBy(origin)
 		}
 		m.SetContextWindow(mr.ContextWindow)
 		m.SetName(mr.Name)

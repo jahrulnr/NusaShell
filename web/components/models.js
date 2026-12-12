@@ -2,10 +2,10 @@
 // job the app runs on its own — answering chat channels, small utility
 // tasks, embeddings, media. One tab per medium: text, image, video, audio.
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
-import { useStore, toast, state, emit } from '../lib/store.js';
+import { useStore, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { readingConsent, rolePatch, setReadingConsent, setRoleEffort, useSettingsDoc } from '../lib/settings.js';
-import { loadAgentModels, setProviderModelOptions, navigate } from '../lib/chat.js';
+import { applyModelSettings, loadAgentModels, loadFusions, setProviderModelOptions, navigate } from '../lib/chat.js';
 import { modelPresets, presetHref } from '../lib/modelpresets.js';
 import { Icon } from './icons.js';
 import { cx, ErrorBlock, Select, Spinner, TabIntro, Tabs, Toggle } from './ui.js';
@@ -18,7 +18,7 @@ import { MediaOptions } from './media-options.js';
 // someone says otherwise; every other role takes only the models typed for
 // it, so an embedding picker never offers a chat model.
 export const ROLES = [
-  { id: 'threads', tab: 'text', icon: 'plus', title: 'New threads', agents: true, effort: true, kinds: ['text'],
+  { id: 'threads', tab: 'text', icon: 'plus', title: 'New threads', agents: true, effort: true, kinds: ['text'], fusions: true,
     desc: 'What a new thread starts on, on every device. Picking another in the composer changes only that thread.',
     none: 'The last one picked in this browser' },
   { id: 'chat', tab: 'text', icon: 'message', title: 'Chat channels', agents: true, effort: true, kinds: ['text'],
@@ -74,22 +74,41 @@ const TABS = [
 // same fallback the composer uses.
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
-// A role's value in a picker: '' (unassigned), 'a:<agent>', or
-// 'p:<provider>\n<model>' — a model id may hold any character but a newline.
-const encode = (r) => (r?.agent ? 'a:' + r.agent : r?.provider && r?.model ? `p:${r.provider}\n${r.model}` : '');
+// A role's value in a picker: '' (unassigned), 'a:<agent>',
+// 'p:<provider>\n<model>' — a model id may hold any character but a
+// newline — or 'f:<fusion>'.
+const encode = (r) => (r?.agent ? 'a:' + r.agent
+  : r?.fusion ? 'f:' + r.fusion
+  : r?.provider && r?.model ? `p:${r.provider}\n${r.model}` : '');
 function decode(v) {
-  if (v.startsWith('a:')) return { agent: v.slice(2), provider: '', model: '' };
-  if (v.startsWith('p:')) { const [provider, model] = v.slice(2).split('\n'); return { agent: '', provider, model }; }
-  return { agent: '', provider: '', model: '' };
+  if (v.startsWith('a:')) return { agent: v.slice(2), provider: '', model: '', fusion: '' };
+  if (v.startsWith('f:')) return { agent: '', provider: '', model: '', fusion: v.slice(2) };
+  if (v.startsWith('p:')) { const [provider, model] = v.slice(2).split('\n'); return { agent: '', provider, model, fusion: '' }; }
+  return { agent: '', provider: '', model: '', fusion: '' };
 }
 
 // arg is the route's tab; an unknown one opens Text rather than an empty page.
 export function Models({ arg }) {
   const s = useStore();
   const [doc, { reload, saved }] = useSettingsDoc();
-  const lists = s.providers.status === 'loading' || s.agents.status === 'loading';
   const tab = TABS.find((t) => t.id === arg) || TABS[0];
   const roles = ROLES.filter((r) => r.tab === tab.id);
+  const wantsFusions = roles.some((r) => r.fusions);
+  const lists = s.providers.status === 'loading' || s.agents.status === 'loading'
+    || (wantsFusions && s.fusions.status === 'loading');
+  // The free-or-local offer is onboarding, not advice: it belongs to an
+  // install with nothing connected yet, so both lists must have read and both
+  // must be empty. A pending or failed read is not an empty one — guessing
+  // would either hide the offer from a new owner or offer a free tier to one
+  // who already connected a model.
+  const nothingConnected = s.providers.status === 'ready' && s.agents.status === 'ready'
+    && !s.providers.items.length && !s.agents.items.length;
+  // The fusion catalog is the boot read's; a page opened while it is still
+  // unanswered asks for it rather than holding the skeleton on a read that
+  // may never have started.
+  useEffect(() => {
+    if (wantsFusions && s.fusions.status === 'loading' && !s.fusions.items.length) loadFusions();
+  }, [wantsFusions, s.fusions.status, s.fusions.items.length]);
   return html`<div>
     <h2 class="text-[17px] font-semibold">Models</h2>
     <p class="text-muted text-[13px] mt-0.5">Which model does each job, by what it works with.</p>
@@ -99,7 +118,7 @@ export function Models({ arg }) {
     ${doc.status === 'error' && html`<${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${reload} />`}
     ${doc.status === 'ready' && !lists && html`<div class="flex flex-col gap-3">
       ${roles.map((role) => html`<${RoleCard} key=${role.id} role=${role} value=${doc.d.models?.[role.id]}
-        onSaved=${saved} />`)}
+        onSaved=${saved} offerPresets=${nothingConnected} />`)}
       ${tab.id === 'text' && html`<${ReadingConsent} d=${doc.d} onSaved=${saved} />`}
     </div>`}
   </div>`;
@@ -122,7 +141,7 @@ function roleFits(role, m) {
   return !role.needs || (m.inputModalities || []).includes(role.needs);
 }
 
-export function rolePicker(role, providers = [], agentList = [], value = null) {
+export function rolePicker(role, providers = [], agentList = [], value = null, fusionCatalog = { status: 'ready', items: [] }) {
   const cur = encode(value);
   const shown = (m) => !role.agents || m.listed !== false;
   const groups = providers.filter((p) => !p.broken).map((p) => ({
@@ -131,9 +150,21 @@ export function rolePicker(role, providers = [], agentList = [], value = null) {
   })).filter((g) => g.options.length);
   const agents = role.agents && agentList.length
     ? [{ label: 'Agents · ACP', options: agentList.map((a) => ({ value: 'a:' + a.id, text: a.name || a.id })) }] : [];
-  const options = [{ value: '', text: role.none }, ...agents, ...groups];
+  // A fusion binds a new thread to the fusion's lead. Only the threads role
+  // takes one, and only the catalog's own items — a list that has not read
+  // or failed offers nothing to invent.
+  const fusions = role.fusions && fusionCatalog.items?.length
+    ? [{ label: 'Fusions', options: fusionCatalog.items.map((f) => ({ value: 'f:' + f.id, text: f.name || f.id })) }] : [];
+  const options = [{ value: '', text: role.none }, ...agents, ...fusions, ...groups];
   const known = options.some((o) => o.value === cur || o.options?.some((x) => x.value === cur));
   if (!cur || known) return options;
+
+  // An assigned fusion the offered list does not hold keeps its own entry:
+  // a ready catalog proves it is gone, a loading or failed one does not.
+  if (value.fusion) {
+    const gone = fusionCatalog.status === 'ready' && !fusionCatalog.items?.some((f) => f.id === value.fusion);
+    return [...options, { value: cur, text: `${value.fusion}${gone ? ' (no longer offered)' : ''}` }];
+  }
 
   // What the role names, in the catalog's own words when the model is there:
   // a model assigned through the API still reads as itself, even when this
@@ -194,9 +225,12 @@ function ReadingConsent({ d, onSaved }) {
   </section>`;
 }
 
-// UtilityPresets offers the free-or-local connections the Utility role can
-// run on. Connecting one adds its provider through the normal new-provider
-// dialog; which model serves the role is still picked in the select above.
+// UtilityPresets is the Utility role's onboarding offer: the free or local
+// connections a new install can start on. It renders only while nothing is
+// connected (see Models) — once the owner has a provider or an agent, a free
+// tier would be a recommendation pushed at someone who already picked a
+// model. Connecting one adds its provider through the normal dialog; which
+// model serves the role is still picked in the select above.
 function UtilityPresets() {
   const [st, setSt] = useState({ status: 'loading', presets: [], error: null });
   const load = () => {
@@ -209,7 +243,7 @@ function UtilityPresets() {
   useEffect(() => { load(); }, []);
   if (st.status === 'ready' && !st.presets.length) return null;
   return html`<div class="sm:pl-11 flex flex-col gap-2">
-    <p class="text-xs text-faint">A free or local model for utility work. Connecting one adds its provider; you still pick its model here.</p>
+    <p class="text-xs text-faint">Nothing is connected yet. A free or local model is enough to start; connecting one adds its provider, and you still pick which model the Utility role uses.</p>
     ${st.status === 'loading' && html`<div class="skeleton h-9 rounded-lg"></div>`}
     ${st.status === 'error' && html`<p class="text-xs text-bad flex items-center gap-2">${st.error}
       <button type="button" class="underline" onClick=${load}>Retry</button></p>`}
@@ -224,11 +258,12 @@ function UtilityPresets() {
   </div>`;
 }
 
-function RoleCard({ role, value, onSaved }) {
+function RoleCard({ role, value, onSaved, offerPresets }) {
   const s = useStore();
   const [busy, setBusy] = useState(false);
   const cur = encode(value);
   const agentId = value?.agent || '';
+  const fusionId = value?.fusion || '';
   // A model declares the efforts it accepts; a model with no list keeps the
   // full set. The role's own choice is the thread's starting effort.
   const picked = value?.provider && value?.model
@@ -248,7 +283,7 @@ function RoleCard({ role, value, onSaved }) {
   // Only the thread-opening roles take an effort: an agent carries its own
   // among its session options, and the app's own jobs keep the model default.
   const takesEffort = !!role.effort;
-  const options = rolePicker(role, s.providers.items, s.agents.items, value);
+  const options = rolePicker(role, s.providers.items, s.agents.items, value, s.fusions);
   // What the picker actually offers, so the hint below can say which of the
   // two reasons it is: nothing to pick from, or nothing that fits this role.
   const hasProviders = s.providers.items.some((p) => !p.broken);
@@ -261,8 +296,7 @@ function RoleCard({ role, value, onSaved }) {
     const vals = rolePatch(role, next);
     try {
       const d = await api.setSettings(vals);
-      state.threadDefault = d.models?.threads || null;
-      emit();
+      applyModelSettings(d);
       onSaved(d);
       toast(`${role.title}: ${name}.`);
     } catch (e) { toast(errorText(e), 'error'); }
@@ -277,8 +311,7 @@ function RoleCard({ role, value, onSaved }) {
     setBusy(true);
     try {
       const d = await write;
-      state.threadDefault = d.models?.threads || null;
-      emit();
+      applyModelSettings(d);
       onSaved(d);
       toast(`${role.title}: effort ${v || 'provider default'}.`);
     } catch (e) { toast(errorText(e), 'error'); }
@@ -310,7 +343,7 @@ function RoleCard({ role, value, onSaved }) {
     <div class="flex flex-col sm:flex-row gap-2 sm:pl-11">
       <${Select} label=${role.title} search class="flex-1 min-w-0" value=${cur} options=${options}
         onChange=${(v) => save(decode(v), options.flatMap((o) => o.options || [o]).find((o) => o.value === v)?.text ?? v)} />
-      ${!agentId && takesEffort && html`<${Select} label=${role.title + ' effort'} class="sm:w-44" value=${effort}
+      ${!agentId && !fusionId && takesEffort && html`<${Select} label=${role.title + ' effort'} class="sm:w-44" value=${effort}
         options=${effortOptions}
         onChange=${saveEffort} />`}
       ${agentId && html`<${Select} label=${role.title + ' agent model'} class=${cx('sm:w-56', am?.status === 'loading' && 'opacity-60')}
@@ -319,17 +352,20 @@ function RoleCard({ role, value, onSaved }) {
           ...(am?.list || []).map((m) => ({ value: m.id, text: m.name || m.id }))]}
         onChange=${(m) => save({ agent: agentId, provider: '', model: m }, (am?.list || []).find((x) => x.id === m)?.name || m || 'Agent’s default model')} />`}
     </div>
-    ${role.id === 'utility' && html`<${UtilityPresets} />`}
+    ${role.id === 'utility' && offerPresets && html`<${UtilityPresets} />`}
     ${role.unassigned && !cur && html`<p class="text-xs text-warn sm:pl-11">${role.unassigned}</p>`}
     ${role.id === 'chat' && agentId && html`<p class="text-xs text-warn sm:pl-11">
       <strong>ACP permissions:</strong> For contacts other than the owner, NusaShell requires always-ask mode and answers reported requests using the contact's access policy. This can be slower. ACP agents run their own tools and can act without asking; NusaShell cannot control what they do not report.
     </p>`}
-    ${!agentId && takesEffort && effortUnsupported && html`<p class="text-xs text-warn sm:pl-11">
+    ${!agentId && !fusionId && takesEffort && effortUnsupported && html`<p class="text-xs text-warn sm:pl-11">
       ${value.model} does not declare “${effort}”, so the provider may ignore it.
       <button type="button" class="underline" onClick=${() => saveEffort('')}>Use the provider default</button>.
     </p>`}
-    ${!agentId && takesEffort && html`<p class="text-xs text-faint sm:pl-11">The effort list follows what the selected model declares. Reasoning models often do better at medium or higher.</p>`}
+    ${!agentId && !fusionId && takesEffort && html`<p class="text-xs text-faint sm:pl-11">The effort list follows what the selected model declares. Reasoning models often do better at medium or higher.</p>`}
+    ${fusionId && html`<p class="text-xs text-faint sm:pl-11">New threads start as this fusion’s lead. Its sidekick opens only when the lead first hands work off.</p>`}
     ${am?.status === 'error' && html`<p class="text-xs text-bad sm:pl-11">The agent did not list its models: ${am.error}</p>`}
+    ${role.fusions && s.fusions.status === 'error' && html`<p class="text-xs text-bad sm:pl-11">Fusions could not be loaded: ${s.fusions.error}
+      <button type="button" class="text-faint hover:text-fg" aria-label="Retry loading fusions" onClick=${() => loadFusions()}><${Icon} name="refresh" size=${12} /></button></p>`}
     ${role.options && picked && html`<${MediaOptions} media=${role.id} providerId=${value.provider} modelId=${value.model}
       value=${picked.mediaOptions} onSaved=${optionsSaved} />`}
     ${!offeredModel && !offeredAgent && (hasProviders

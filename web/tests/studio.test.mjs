@@ -132,7 +132,7 @@ test('the studio model picker renders no generation band', async () => {
   }
 });
 
-test('the generation chip carries the summary and hides for optionless speech', async () => {
+test('the generation chip carries the summary and stays for optionless speech', async () => {
   mockApi({
     'GET /api/providers/p/media-capabilities': (req) => req.url.includes('model=tts-1')
       ? { media: 'speech', status: 'ready', aggregated: false, endpoint: '', endpoints: [], options: [], providerOptions: [], unavailable: [], fetchedAt: '' }
@@ -154,12 +154,272 @@ test('the generation chip carries the summary and hides for optionless speech', 
     chat.setSelection(room, { providerId: 'p', modelId: 'tts-1', runtime: 'studio' });
     render(html`<${GenerationPicker} room=${room} />`, host);
     await sleep(60);
-    assert.equal(host.querySelector('button[aria-haspopup="dialog"]'), null, 'a speech model with no editable options has no chip');
+    const speechChip = host.querySelector('button[aria-haspopup="dialog"]');
+    assert.ok(speechChip, 'a speech room shows the chip: its panel carries the model pick');
+    assert.equal(speechChip.getAttribute('aria-label'), 'Generation: Default');
   } finally {
     render(null, host);
     host.remove();
     mockApi();
   }
+});
+
+// A catalog wide enough to tell role order from array order: 'Zed' sits
+// first in the array but last by name, 'Alpha'/'Beta' carry image, video,
+// and speech models, and 'img-b2' is never typed so only an exact id can
+// find it.
+const mediaCatalog = () => {
+  state.providers = { status: 'ready', error: null, items: [
+    { id: 'pz', name: 'Zed', models: [
+      { id: 'img-z1', name: 'Z Image', modelType: 'image' },
+    ]},
+    { id: 'pa', name: 'Alpha', models: [
+      { id: 'img-a2', name: 'A Image Two', modelType: 'image' },
+      { id: 'img-a1', name: 'A Image One', modelType: 'image', mediaOptions: { endpoint: 'e-a1', options: { q: 'a1' }, providerOptions: { 'e-a1': { seed: 1 } } } },
+      { id: 'chat-a', name: 'A Chat', modelType: 'chat' },
+    ]},
+    { id: 'pb', name: 'Beta', models: [
+      { id: 'img-b1', name: 'B Image One', modelType: 'image', mediaOptions: { endpoint: 'e-b', options: { q: 'b' }, providerOptions: { 'e-b': { seed: 2 } } } },
+      { id: 'img-b2', name: 'B Image Untyped' },
+      { id: 'vid-b1', name: 'B Video', modelType: 'video' },
+      { id: 'tts-b1', name: 'B Speech', modelType: 'speech' },
+    ]},
+  ]};
+  state.agents = { status: 'ready', error: null, items: [] };
+};
+
+test('the image role beats a stale same-type last pick', () => {
+  mediaCatalog();
+  state.modelRoles = { image: { provider: 'pb', model: 'img-b1' } };
+  state.prefs.lastModel = { runtime: 'harness', providerId: 'pa', modelId: 'img-a1', effort: 'high', upstream: '' };
+  state.threadDefault = null;
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  const sel = chat.selection(room);
+  assert.equal(sel.providerId, 'pb');
+  assert.equal(sel.modelId, 'img-b1');
+  const seed = chat.studioSeed(room, 'image');
+  assert.equal(seed.role.resolved, true);
+  assert.equal(seed.role.problem, '');
+});
+
+test('the role wins even when its provider is not first in the catalog', () => {
+  mediaCatalog();
+  state.modelRoles = { image: { provider: 'pb', model: 'img-b1' } };
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  const sel = chat.selection(room);
+  // 'pa' sorts first by name and 'pz' sits first in the array; neither may
+  // pull the seed away from the role's provider.
+  assert.equal(sel.providerId, 'pb');
+  assert.equal(sel.modelId, 'img-b1');
+});
+
+test('a role model without a declared type resolves by exact id', () => {
+  mediaCatalog();
+  state.modelRoles = { image: { provider: 'pb', model: 'img-b2' } };
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  const sel = chat.selection(room);
+  assert.equal(sel.providerId, 'pb');
+  assert.equal(sel.modelId, 'img-b2');
+  const seed = chat.studioSeed(room, 'image');
+  assert.equal(seed.role.resolved, true);
+  assert.equal(seed.role.problem, '');
+});
+
+test('a role model declared as another type stays unresolved', () => {
+  mediaCatalog();
+  state.modelRoles = { image: { provider: 'pb', model: 'vid-b1' } };
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  const sel = chat.selection(room);
+  // The deterministic fallback is the first image model in display order.
+  assert.equal(sel.providerId, 'pa');
+  assert.equal(sel.modelId, 'img-a1');
+  const seed = chat.studioSeed(room, 'image');
+  assert.equal(seed.role.resolved, false);
+  assert.equal(seed.role.problem, 'wrong_type');
+});
+
+test('an empty role falls back in display order, not array order', () => {
+  mediaCatalog();
+  state.modelRoles = {};
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  assert.equal(chat.selection(room).providerId, 'pa');
+  assert.equal(chat.selection(room).modelId, 'img-a1');
+  const seed = chat.studioSeed(room, 'image');
+  assert.equal(seed.role.assigned, false);
+  // Reversing both arrays must not move the seed.
+  state.providers.items = [...state.providers.items].reverse().map((p) => ({ ...p, models: [...p.models].reverse() }));
+  const seed2 = chat.studioSeed(room, 'image');
+  assert.equal(seed2.providerId, 'pa');
+  assert.equal(seed2.modelId, 'img-a1');
+});
+
+test('mode hopping returns to the image role, not a stale pick', () => {
+  mediaCatalog();
+  state.modelRoles = {
+    image: { provider: 'pb', model: 'img-b1' },
+    video: { provider: 'pb', model: 'vid-b1' },
+    speech: {},
+  };
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  assert.equal(chat.selection(room).modelId, 'img-b1');
+  chat.setStudioMode(room, 'video');
+  assert.equal(chat.selection(room).modelId, 'vid-b1');
+  chat.setStudioMode(room, 'image');
+  const sel = chat.selection(room);
+  assert.equal(sel.providerId, 'pb');
+  assert.equal(sel.modelId, 'img-b1');
+});
+
+test('leaving studio mode restores the agent pick without touching lastModel', () => {
+  mediaCatalog();
+  state.modelRoles = { image: { provider: 'pb', model: 'img-b1' } };
+  state.prefs.lastModel = { runtime: 'harness', providerId: 'pa', modelId: 'chat-a', effort: 'high', upstream: 'u-1' };
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  assert.equal(chat.selection(room).providerId, 'pb');
+  chat.setStudioMode(room, '');
+  const sel = chat.selection(room);
+  assert.equal(sel.runtime, 'harness');
+  assert.equal(sel.providerId, 'pa');
+  assert.equal(sel.modelId, 'chat-a');
+  assert.deepEqual(state.prefs.lastModel, { runtime: 'harness', providerId: 'pa', modelId: 'chat-a', effort: 'high', upstream: 'u-1' });
+});
+
+test('an empty studio seed inherits neither the thread default nor lastModel', () => {
+  state.providers = { status: 'ready', error: null, items: [
+    { id: 'pc', name: 'Chat Provider', models: [{ id: 'chat-1', name: 'Chat One', modelType: 'chat' }] },
+  ]};
+  state.agents = { status: 'ready', error: null, items: [] };
+  state.modelRoles = { image: {} };
+  state.threadDefault = { agent: '', provider: 'pc', model: 'chat-1', effort: 'high' };
+  state.prefs.lastModel = { runtime: 'harness', providerId: 'pc', modelId: 'chat-1', effort: 'high', upstream: '' };
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  const sel = chat.selection(room);
+  assert.equal(sel.runtime, '');
+  assert.equal(sel.providerId, '');
+  assert.equal(sel.modelId, '');
+  assert.equal(chat.submit(room, 'draw a fox'), false);
+  assert.ok(state.toasts.some((t) => t.message === 'Choose a model before sending.'), JSON.stringify(state.toasts));
+  assert.equal(ws.sent.filter((c) => c.type === 'turn.send').length, 0, 'a studio send carried the chat model');
+  chat.setStudioMode(room, '');
+  const back = chat.selection(room);
+  assert.equal(back.providerId, 'pc');
+  assert.equal(back.modelId, 'chat-1');
+});
+
+test('setStudioModel rebinds options atomically and the next send carries them', () => {
+  mediaCatalog();
+  state.modelRoles = {};
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  assert.equal(chat.selection(room).modelId, 'img-a1');
+  const b1 = state.providers.items.find((p) => p.id === 'pb').models.find((m) => m.id === 'img-b1');
+  assert.equal(chat.setStudioModel(room, 'pb', 'img-b1'), true);
+  assert.equal(chat.selection(room).providerId, 'pb');
+  assert.equal(chat.selection(room).modelId, 'img-b1');
+  assert.deepEqual(room.sel.studioOptions, { endpoint: 'e-b', options: { q: 'b' }, providerOptions: { 'e-b': { seed: 2 } } });
+  assert.notStrictEqual(room.sel.studioOptions.options, b1.mediaOptions.options);
+  assert.notStrictEqual(room.sel.studioOptions.providerOptions, b1.mediaOptions.providerOptions);
+  assert.equal(chat.setStudioModel(room, 'pb', 'gone'), false);
+  assert.equal(chat.setStudioModel(room, 'ghost', 'img-b1'), false);
+  assert.equal(chat.submit(room, 'draw a fox'), true);
+  const sent = ws.sent.find((c) => c.type === 'turn.send');
+  assert.equal(sent.payload.studio, 'image');
+  assert.equal(sent.payload.providerId, 'pb');
+  assert.equal(sent.payload.modelId, 'img-b1');
+  assert.deepEqual(sent.payload.studioOptions, { endpoint: 'e-b', options: { q: 'b' }, providerOptions: { 'e-b': { seed: 2 } } });
+});
+
+test('an existing studio room keeps its binding while the role stays resolved', () => {
+  mediaCatalog();
+  state.modelRoles = { image: { provider: 'pb', model: 'img-b1' } };
+  const room = chat.room('c_studio');
+  room.info = { runtime: 'studio', studio: 'image', providerId: 'pa', modelId: 'img-a1' };
+  const seed = chat.studioSeed(room, 'image');
+  assert.equal(seed.providerId, 'pa');
+  assert.equal(seed.modelId, 'img-a1');
+  assert.equal(seed.role.resolved, true);
+  assert.equal(seed.role.providerId, 'pb');
+  assert.equal(seed.role.modelId, 'img-b1');
+});
+
+test('setStudioModel re-picking the selected model keeps edited options', () => {
+  mediaCatalog();
+  state.modelRoles = {};
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  chat.setSelection(room, { studioOptions: { endpoint: 'custom', options: { q: 'mine' }, providerOptions: { custom: { seed: 9 } } } });
+  assert.equal(chat.setStudioModel(room, 'pa', 'img-a1'), true);
+  assert.deepEqual(room.sel.studioOptions, { endpoint: 'custom', options: { q: 'mine' }, providerOptions: { custom: { seed: 9 } } });
+  assert.equal(chat.setStudioModel(room, 'pb', 'img-b1'), true);
+  assert.deepEqual(room.sel.studioOptions, { endpoint: 'e-b', options: { q: 'b' }, providerOptions: { 'e-b': { seed: 2 } } });
+});
+
+test('the seed notice names the unresolved role until a model is picked', () => {
+  mediaCatalog();
+  state.modelRoles = { image: { provider: 'pb', model: 'gone-img' } };
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  const notice = chat.studioSeedNotice(room);
+  assert.ok(notice.includes('Settings → Models → Image points at Beta / gone-img'), notice);
+  assert.ok(notice.includes('no longer in the catalog'), notice);
+  assert.ok(notice.includes('A Image One unless you choose another model'), notice);
+  assert.equal(chat.setStudioModel(room, 'pa', 'img-a2'), true);
+  assert.equal(chat.studioSeedNotice(room), '');
+});
+
+test('the notice says wrong type and no fallback in its own words', () => {
+  mediaCatalog();
+  state.modelRoles = { image: { provider: 'pb', model: 'vid-b1' } };
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  const notice = chat.studioSeedNotice(room);
+  assert.ok(notice.includes('B Video, which is not an image model'), notice);
+  assert.ok(notice.includes('A Image One unless you choose another model'), notice);
+
+  state.providers.items = [{ id: 'pa', name: 'Alpha', models: [{ id: 'chat-a', name: 'A Chat', modelType: 'chat' }] }];
+  state.modelRoles = { video: { provider: 'ghost', model: 'vid-x' } };
+  chat.setStudioMode(room, 'video');
+  const notice2 = chat.studioSeedNotice(room);
+  assert.ok(notice2.includes('Settings → Models → Video points at ghost / vid-x'), notice2);
+  assert.ok(notice2.includes('No fallback video model is available.'), notice2);
+});
+
+test('the composer shows the seed notice in the binding line slot', () => {
+  mediaCatalog();
+  state.modelRoles = { image: { provider: 'pb', model: 'gone-img' } };
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  try {
+    render(html`<${Composer} room=${room} />`, host);
+    const line = host.querySelector('[data-binding-line]');
+    assert.ok(line, 'the notice renders in the binding line slot');
+    assert.ok(line.textContent.includes('no longer in the catalog'), line.textContent);
+    assert.ok(line.textContent.includes('unless you choose another model'), line.textContent);
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('applying a settings document updates the roles a fresh seed reads', () => {
+  mediaCatalog();
+  state.modelRoles = {};
+  chat.applyModelSettings({ models: { threads: null, image: { provider: 'pb', model: 'img-b1' } } });
+  assert.equal(state.modelRoles.image.provider, 'pb');
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  assert.equal(chat.selection(room).providerId, 'pb');
+  assert.equal(chat.selection(room).modelId, 'img-b1');
 });
 
 // Every composer mounts the generation chip, so the media read it makes must be

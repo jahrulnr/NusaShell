@@ -101,6 +101,8 @@ func main() {
 			os.Exit(admin.Password(args[1:], os.Stdin, os.Stdout, os.Stderr))
 		case "persona":
 			os.Exit(admin.Persona(args[1:], os.Stdin, os.Stdout, os.Stderr))
+		case "fusion":
+			os.Exit(admin.Fusion(args[1:], os.Stdin, os.Stdout, os.Stderr))
 		case "config":
 			os.Exit(admin.Config(args[1:], os.Stdout, os.Stderr))
 		case "conversation":
@@ -159,6 +161,7 @@ Usage:
   ` + admin.CLIName + ` agent <...>      manage external ACP agents — list/show/detect/add/set/remove
   ` + admin.CLIName + ` password         set the owner password for WebUI logins
   ` + admin.CLIName + ` persona <...>    personas in local storage — list/show/create/edit/delete/reset
+  ` + admin.CLIName + ` fusion <...>     fusion definitions in local storage — list/show/create/edit/delete
   ` + admin.CLIName + ` config <...>     inspect and patch the config file — show/path/set/unset/validate
   ` + admin.CLIName + ` python [args...] run Python; reuse a suitable host interpreter or download a private standalone runtime
   ` + admin.CLIName + ` conversation repair <id> --discard-duplicate|--commit|--finish-rewrite (offline recovery)

@@ -106,13 +106,38 @@ test('the roles that do take an effort still write one, and clear it when it can
     'models.threads.model': '',
     'models.threads.agent': 'claude',
     'models.threads.effort': '',
+    'models.threads.fusion': '',
   });
   // a model keeps whatever effort is stored; the effort select writes its own
   assert.deepEqual(rolePatch(threads, { agent: '', provider: 'p', model: 'm' }), {
     'models.threads.provider': 'p',
     'models.threads.model': 'm',
     'models.threads.agent': '',
+    'models.threads.fusion': '',
   });
+});
+
+// A fusion is the threads role's third binding: picking one writes its leaf
+// and blanks every runtime leaf in the same atomic patch, and picking any
+// runtime — or Off — clears the fusion leaf the same way.
+test('the threads picker writes a fusion atomically, and any runtime pick clears it', () => {
+  const threads = role('threads');
+  assert.deepEqual(rolePatch(threads, { fusion: 'pair', agent: '', provider: '', model: '' }), {
+    'models.threads.provider': '',
+    'models.threads.model': '',
+    'models.threads.agent': '',
+    'models.threads.effort': '',
+    'models.threads.fusion': 'pair',
+  });
+  for (const next of [
+    { agent: 'claude', provider: '', model: '', fusion: '' },
+    { agent: '', provider: 'p', model: 'm', fusion: '' },
+    { agent: '', provider: '', model: '', fusion: '' },
+  ]) {
+    assert.equal(rolePatch(threads, next)['models.threads.fusion'], '', `a runtime pick clears the fusion: ${JSON.stringify(next)}`);
+  }
+  // a role that takes no fusion writes no such leaf, whatever it is handed
+  assert.equal(rolePatch(role('chat'), { agent: '', provider: 'p', model: 'm', fusion: 'pair' })['models.chat.fusion'], undefined);
 });
 
 // One place decides which leaves a role may write, and both writers read it:
@@ -128,7 +153,7 @@ test('a role without an effort leaf writes none, from either select', async () =
   assert.equal(calls.filter((c) => c.method === 'PATCH').length, 0);
 
   const threads = role('threads');
-  assert.deepEqual(roleLeaves(threads), ['models.threads.provider', 'models.threads.model', 'models.threads.agent', 'models.threads.effort']);
+  assert.deepEqual(roleLeaves(threads), ['models.threads.provider', 'models.threads.model', 'models.threads.agent', 'models.threads.effort', 'models.threads.fusion']);
   await setRoleEffort(threads, 'high');
   assert.deepEqual(calls.at(-1).body, { values: { 'models.threads.effort': 'high' } });
   await setRoleEffort(threads, '');
@@ -165,6 +190,38 @@ test('an assigned vision model the filter leaves out still reads as itself', () 
   // the model this role names but the catalog no longer has says so
   const gone = rolePicker(role('vision'), providers, [], { provider: 'openrouter', model: 'retired' }).at(-1);
   assert.equal(gone.text, 'openrouter · retired (not found)');
+});
+
+// The threads role takes a fusion as a third binding: the picker offers the
+// catalog's own fusions under their own group, and no other role ever does.
+// An assigned fusion the offered list lost stays selectable — "(no longer
+// offered)" only once a ready catalog proves it gone, never while the list
+// is still loading or after a failed read.
+test('the threads picker offers fusions, and only the threads role', () => {
+  const catalog = { status: 'ready', items: [{ id: 'fusion_pair', name: 'Pair' }] };
+  const threads = rolePicker(role('threads'), [], [], null, catalog);
+  const group = threads.find((o) => o.label === 'Fusions');
+  assert.deepEqual(group?.options, [{ value: 'f:fusion_pair', text: 'Pair' }]);
+  assert.ok(!rolePicker(role('chat'), [], [{ id: 'a1', name: 'A1' }], null, catalog)
+    .some((o) => o.label === 'Fusions' || o.options?.some((x) => String(x.value).startsWith('f:'))),
+    'the chat role never shows a fusion choice');
+
+  // assigned but absent from a ready catalog: proven gone
+  const gone = rolePicker(role('threads'), [], [], { fusion: 'fusion_gone', agent: '', provider: '', model: '' }, catalog).at(-1);
+  assert.deepEqual(gone, { value: 'f:fusion_gone', text: 'fusion_gone (no longer offered)' });
+  // the same assignment while the catalog is unproven reads as itself —
+  // loading has read nothing yet, and a failed reload keeps the last-known
+  // items on offer without proving the assigned one gone
+  const pending = rolePicker(role('threads'), [], [], { fusion: 'fusion_gone', agent: '', provider: '', model: '' },
+    { status: 'loading', items: [], error: null }).at(-1);
+  assert.deepEqual(pending, { value: 'f:fusion_gone', text: 'fusion_gone' }, 'loading does not prove absence');
+  const stale = rolePicker(role('threads'), [], [], { fusion: 'fusion_gone', agent: '', provider: '', model: '' },
+    { status: 'error', items: catalog.items, error: 'boom' });
+  assert.deepEqual(stale.at(-1), { value: 'f:fusion_gone', text: 'fusion_gone' }, 'error does not prove absence');
+  assert.ok(stale.some((o) => o.options?.some((x) => x.value === 'f:fusion_pair')), 'the last-known items stay offered');
+  // and a catalog that never read offers nothing at all
+  assert.ok(!rolePicker(role('threads'), [], [], null, { status: 'error', items: [], error: 'boom' })
+    .some((o) => o.label === 'Fusions'), 'a failed first read invents no fusion options');
 });
 
 // Settings → Notifications: the category rows come from the server's
@@ -219,6 +276,72 @@ test('the Notifications card renders server categories and writes their leaves',
     switchButton('Sidekick and worker turns').click();
     await until(() => calls.filter((c) => c.method === 'PATCH').length === 2, 'the sidekick toggle wrote nothing');
     assert.deepEqual(calls.at(-1).body, { values: { 'notifications.sidekick': 'on' } });
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+// Settings → Providers: the dialog shows each model's provenance exactly as
+// the server sent it — owner for a hand-entered id, catalog for an import,
+// nothing for a row that never carried the flag — and a refresh names the
+// stale ids it pruned, not just a count.
+test('the provider dialog badges provenance and a refresh names what it pruned', async () => {
+  const proto = Object.getPrototypeOf(doc.createElement('div'));
+  proto.showModal = function showModal() { this.open = true; };
+  proto.close = function close() { this.open = false; };
+  doc.body.textContent = '';
+  state.sidebarOpen = false;
+  state.auth = { phase: 'ready', required: false, hasPassword: false, error: null };
+  state.projects = { items: [], status: 'ready', error: null };
+  while (state.toasts[0]) dismissToast(state.toasts[0].id);
+  state.route = { view: 'settings', section: 'providers', arg: 'or' };
+  const prov = {
+    id: 'or', name: 'OpenRouter', style: 'completion', endpoint: 'https://openrouter.ai/api/v1',
+    stream: true, keyState: 'unset',
+    models: [
+      { id: 'mine', name: 'Mine', addedBy: 'owner' },
+      { id: 'cat', name: 'Cat', addedBy: 'api' },
+      { id: 'fresh', name: 'Fresh' },
+    ],
+  };
+  state.providers = { items: [prov], status: 'ready', error: null };
+  mockApi({
+    'GET /api/skills': [404, { code: 'not_found', detail: 'no such skill' }],
+    'GET /api/providers': { data: [prov] },
+    'POST /api/providers/or/import-models': {
+      id: 'or', name: 'OpenRouter', style: 'completion', endpoint: 'https://openrouter.ai/api/v1',
+      stream: true, keySet: false, keyState: 'unset', broken: false, aggregator: '',
+      models: [
+        { id: 'cat', name: 'Cat', addedBy: 'api' },
+        { id: 'new-m', name: 'New', addedBy: 'api' },
+      ],
+      added: ['new-m'], removed: ['old-m', 'older-m'],
+    },
+    'PUT /api/providers/or': (call) => [200, { id: 'or', name: 'OpenRouter', ...call.body, added: [], removed: ['old-m'] }],
+  });
+  calls.length = 0;
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  try {
+    render(html`<${SettingsView} />`, host);
+    await until(() => [...doc.querySelectorAll('span')].some((el) => el.textContent === 'owner'), 'the provenance badges did not render');
+    const badges = [...doc.querySelectorAll('span')].map((el) => el.textContent).filter((t) => t === 'owner' || t === 'catalog');
+    assert.deepEqual(badges.sort(), ['catalog', 'owner'], 'owner and api rows badge; a row without the flag does not');
+
+    const refreshBtn = [...doc.querySelectorAll('button')].find((el) => el.textContent.includes('Refresh from provider'));
+    assert.ok(refreshBtn, 'the refresh button is missing');
+    refreshBtn.click();
+    await until(() => doc.body.textContent.includes('Removed 2 stale models: old-m, older-m'), 'the refresh note did not name the pruned ids');
+    assert.ok(doc.body.textContent.includes('Imported 1 new model.'), 'the refresh note lost the added count');
+
+    const saveBtn = [...doc.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Save');
+    assert.ok(saveBtn, 'the save button is missing');
+    saveBtn.click();
+    await until(() => calls.some((c) => c.method === 'PUT'), 'the provider was not saved');
+    await until(() => state.toasts.some((t) => t.message.includes('old-m')), 'the save toast did not name the pruned id');
+    const saved = state.toasts.find((t) => t.message.includes('old-m'));
+    assert.equal(saved.ms, 8000, 'a toast naming pruned ids stays up long enough to read them');
   } finally {
     render(null, host);
     host.remove();

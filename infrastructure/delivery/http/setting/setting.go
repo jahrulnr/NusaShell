@@ -93,6 +93,7 @@ var leaves = map[string]bool{
 	"models.threads.provider":              true,
 	"models.threads.model":                 true,
 	"models.threads.effort":                true,
+	"models.threads.fusion":                true,
 	"models.chat.agent":                    true,
 	"models.chat.provider":                 true,
 	"models.chat.model":                    true,

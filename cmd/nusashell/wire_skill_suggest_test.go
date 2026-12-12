@@ -30,9 +30,9 @@ func TestServePassesSkillSurfaceToNewHandler(t *testing.T) {
 	}
 	text := string(raw)
 	for _, want := range []string{
-		"learned := eng.skillSurface(b.Config().Skills.Improvement, home)",
+		"learned := eng.skillSurface(home)",
 		"hub.OnFinished(learned.Hook)",
-		"eng.conversations.UseEditEvidence(learned.Edits)",
+		"eng.conversations.UseEditEvidence(wireSkillObserve(eng.skillImprovementMode, hub.OnFinished, eng.convs, slog.Default()))",
 		"Skills:             learned.Page,",
 	} {
 		if !strings.Contains(text, want) {
@@ -109,6 +109,7 @@ func TestSuggestMountsThePageAndSweepsTheRoot(t *testing.T) {
 	cfg.Storage.Dir = t.TempDir()
 	cfg.Skills.Improvement = "suggest"
 	cfg.Skills.CatalogMaxBytes = intPtr(4096)
+	configPath := writeConfigForTest(t, cfg)
 	skillDir := filepath.Join(cfg.Storage.Dir, "skills", "demo")
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -121,7 +122,7 @@ func TestSuggestMountsThePageAndSweepsTheRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	workspaceRoot := t.TempDir()
-	eng, err := compose(cfg, nil, "", workspaceRoot)
+	eng, err := compose(cfg, nil, configPath, workspaceRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,14 +192,12 @@ func TestSuggestMountsThePageAndSweepsTheRoot(t *testing.T) {
 		t.Fatalf("probe with a workspace = %q %q, want the workspace root last", found["probe"], desc["probe"])
 	}
 
-	if eng.skillBudget != 4096 {
-		t.Fatalf("suggest budget = %d, want the configured 4096", eng.skillBudget)
+	if eng.skillCatalogBudget() != 4096 {
+		t.Fatalf("suggest budget = %d, want the configured 4096", eng.skillCatalogBudget())
 	}
-	surface := eng.skillSurface("suggest", workspaceRoot)
-	// The review pass learns from the turn digest, not edit evidence — Edits
-	// stays nil in suggest mode; only observe's hook records rewrites.
-	if surface.Hook == nil || surface.Edits != nil || surface.Page.Catalog == nil || surface.Page.Ownership == nil || surface.Page.Proposals == nil || surface.Page.Folders == nil || surface.Page.Decisions == nil || surface.Page.Writer == nil || surface.Page.Budget != 4096 || surface.Page.Review == nil {
-		t.Fatalf("suggest surface is missing a port: hook %v edits %v page %+v", surface.Hook != nil, surface.Edits != nil, surface.Page)
+	surface := eng.skillSurface(workspaceRoot)
+	if surface.Hook == nil || surface.Page.Catalog == nil || surface.Page.Ownership == nil || surface.Page.Proposals == nil || surface.Page.Folders == nil || surface.Page.Decisions == nil || surface.Page.Writer == nil || surface.Page.Budget == nil || surface.Page.Budget() != 4096 || surface.Page.Review == nil {
+		t.Fatalf("suggest surface is missing a port: hook %v page %+v", surface.Hook != nil, surface.Page)
 	}
 	gin.SetMode(gin.TestMode)
 	const authority = "127.0.0.1:8080"
@@ -237,9 +236,9 @@ func TestSuggestMountsThePageAndSweepsTheRoot(t *testing.T) {
 		t.Fatalf("revert through the constructor answered %d: %s", rec.Code, rec.Body)
 	}
 	for _, mode := range []string{"off", "observe"} {
-		surface := eng.skillSurface(mode, workspaceRoot)
-		if surface.Hook != nil || surface.Edits != nil {
-			t.Fatalf("%s surface carries the loop: hook %v edits %v", mode, surface.Hook != nil, surface.Edits != nil)
+		surface := eng.skillSurface(workspaceRoot)
+		if surface.Hook == nil {
+			t.Fatalf("%s surface has no finished-turn gate", mode)
 		}
 		if surface.Page.Catalog == nil || surface.Page.Writer == nil || surface.Page.Proposals == nil || surface.Page.Deletions == nil {
 			t.Fatalf("%s surface is missing the admin page: %+v", mode, surface.Page)

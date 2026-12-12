@@ -182,6 +182,30 @@ func TestValidateRejectsTypoKeys(t *testing.T) {
 	}
 }
 
+// The retired "tools" section released installs still carry in
+// config.json must not stop a load — the key is dropped before
+// decoding — while every other unknown key stays rejected.
+func TestValidateDropsRetiredToolsSection(t *testing.T) {
+	var c Config
+	if err := c.Load(testStore{}, writeConfig(t, `{"tools":{"paths":[]}}`)); err != nil {
+		t.Fatalf("retired tools section must not fail load: %v", err)
+	}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := doc["tools"]; ok {
+		t.Fatalf("loaded config still carries tools: %s", raw)
+	}
+	if _, err := Validate([]byte(`{"tools":{"paths":[]},"bogus":true}`)); err == nil {
+		t.Fatal("an unknown key alongside the retired section must still fail")
+	}
+}
+
 // storage.dir "~" expands to the user's home — otherwise
 // "dir": "~/nusashell" lands in a literal "~" directory under the CWD.
 func TestValidateExpandsHomeDir(t *testing.T) {
@@ -242,6 +266,43 @@ func TestValidateModelRoleEffort(t *testing.T) {
 	} {
 		if _, err := Validate([]byte(raw)); err == nil {
 			t.Fatalf("%s must fail validation", raw)
+		}
+	}
+}
+
+// A fusion is the threads role's third binding: it stands alone — no agent,
+// provider, model, or real effort beside it — and no other role names one.
+// "default" effort is unset, so it may sit beside a fusion.
+func TestValidateModelRoleFusion(t *testing.T) {
+	c, err := Validate([]byte(`{"models":{"threads":{"fusion":" pair "}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Models.Threads.Fusion != "pair" || !c.Models.Threads.Assigned() || c.Models.Threads.Kind() != "" {
+		t.Fatalf("threads role = %+v", c.Models.Threads)
+	}
+	if _, err := Validate([]byte(`{"models":{"threads":{"fusion":"pair","effort":"default"}}}`)); err != nil {
+		t.Fatalf("fusion with an unset effort must validate: %v", err)
+	}
+	for _, tc := range []struct {
+		raw  string
+		want []string
+	}{
+		{`{"models":{"threads":{"fusion":"pair","agent":"claude"}}}`, []string{"models.threads.fusion", "models.threads.agent"}},
+		{`{"models":{"threads":{"fusion":"pair","provider":"or"}}}`, []string{"models.threads.fusion", "models.threads.provider"}},
+		{`{"models":{"threads":{"fusion":"pair","model":"m"}}}`, []string{"models.threads.fusion", "models.threads.model"}},
+		{`{"models":{"threads":{"fusion":"pair","effort":"high"}}}`, []string{"models.threads.fusion", "models.threads.effort"}},
+		{`{"models":{"chat":{"fusion":"pair"}}}`, []string{"models.chat.fusion"}},
+		{`{"models":{"utility":{"fusion":"pair"}}}`, []string{"models.utility.fusion"}},
+	} {
+		_, err := Validate([]byte(tc.raw))
+		if err == nil {
+			t.Fatalf("%s must fail validation", tc.raw)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(apperror.As(err).Caused(), want) {
+				t.Fatalf("%s: error %q does not name %q", tc.raw, apperror.As(err).Caused(), want)
+			}
 		}
 	}
 }

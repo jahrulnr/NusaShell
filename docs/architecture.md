@@ -344,21 +344,17 @@ is reused. Each iteration:
   tools are deliberately not exposed to provider rooms. The system prompt
   teaches selection; skill metadata remains in hydration rather than being
   appended to the system prompt.
-- **Hydrate custom executable paths.** The same executed hydration phase runs
-  every enabled system-callable tool on the driver — the bundle's
-  `ToolContexts` renders them sorted by name — including the driver's
-  system-only `custom_tools` capability, which records the PATH directories
-  supplied to its terminal tools. Each record dedups against the newest live
+- **Hydrate system context.** The same executed hydration phase runs every
+  enabled system-callable tool on the driver — the bundle's `ToolContexts`
+  renders them sorted by name. Each record dedups against the newest live
   injection call under the same name and input; a tool may implement
   `job.ToolDeduper` (`DedupKey`) to normalize volatile output fields so a
   ticking timestamp never forces a re-record, and every changed record lands
-  on the pass's single system message. A `CommandEnvironment` port
-  resolves them per workspace for one-shot commands and new terminal sessions.
-  User executables remain terminal commands, with companion skills as usage
-  guidance. Private Python provisioning is lazy through the CLI interpreter
-  entrypoint; its process/network work belongs to `service/runtime`, while
-  launchers, extraction, staging, and cache publication belong to
-  `repository/runtime` through the `PythonRuntime` repository port.
+  on the pass's single system message. Private Python provisioning is lazy
+  through the CLI interpreter entrypoint; its process/network work belongs to
+  `service/runtime`, while launchers, extraction, staging, and cache
+  publication belong to `repository/runtime` through the `PythonRuntime`
+  repository port.
 - **Call the provider.** `svc.Send(ctx, conv, gw, wireModel, onEvent)` —
   one attempt. Before the loop, `conv.SetTools(driver.ToolSchemas())` reapplies
   the live tool catalog every turn because a stored conversation can
@@ -564,7 +560,7 @@ content is not duplicated), the `services` map (all four `enum.Style`
 values sharing one `coretext.Options`), the tools (`read_file`,
 `write_file`, `apply_patch`, `read_media`, `exec`, `exec_session`,
 `write_stdin`, `skills`, `read_skill`, `web_search`, `web_fetch`, plus the
-harness-side `workspace` and `custom_tools` records), `repoagent` and the
+harness-side `workspace` record), `repoagent` and the
 ACP `serviceagent.Runtime`, then `appconversation.New(…, WithAgents(…))`
 and `appagent.New`. The owner's home is the local driver's `FallbackRoot`:
 a room with no bound workspace runs its tools there, and the injected

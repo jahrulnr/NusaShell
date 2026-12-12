@@ -1177,6 +1177,15 @@ func (c Conversation) Runtime() enum.Runtime {
 	return enum.RuntimeOfBinding(c.agentID, c.studio)
 }
 
+// Unbound reports a room that has not picked its runtime yet: the state a
+// first binding fills from the caller's pick. The identifiers are read
+// together because no single one answers it — an unbound room and a
+// provider-bound one report the same runtime kind. A room that leads a
+// fusion is already bound: the fusion names its lead.
+func (c Conversation) Unbound() bool {
+	return c.agentID == "" && c.providerID == "" && c.modelID == "" && c.studio == "" && c.fusionID == ""
+}
+
 // ErrStudioRoom refuses chat-room bindings and personas on a studio room:
 // its turns call one media model directly, so no agent, fusion, sidekick
 // role, or non-default persona can own them.

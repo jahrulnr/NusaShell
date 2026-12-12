@@ -3,10 +3,11 @@ package config
 import "fmt"
 
 // SkillsConfig selects the finished-turn skill improvement loop. "off"
-// registers neither hook. "observe" logs one line per eligible finished turn
-// that shows a signal, and writes nothing else. "suggest" runs the proposal
-// pass. The mode is read once at boot, so changing it takes a restart.
-// Skills admin routes are independent of it and stay mounted in every mode.
+// leaves the finished-turn gates closed. "observe" logs one line per eligible
+// finished turn that shows a signal, and writes nothing else. "suggest" runs
+// the proposal pass. The mode is read live by the already-registered hooks,
+// so a setting change applies to the next finished turn. Skills admin routes
+// are independent of it and stay mounted in every mode.
 //
 // CatalogMaxBytes is the catalog's byte budget. The owner sets it, and an
 // explicit 0 is a real choice — "no budget", so the loop cannot learn a
@@ -81,6 +82,8 @@ func (c SkillsConfig) validate() error {
 func (c SkillReviewConfig) validate() error {
 	r := c.Model
 	switch {
+	case r.Fusion != "":
+		return fmt.Errorf("skills.review.model.fusion is only valid for models.threads")
 	case r.Agent != "" && (r.Provider != "" || r.Model != ""):
 		return fmt.Errorf("skills.review.model names both an agent and a provider/model; keep one")
 	case (r.Provider == "") != (r.Model == ""):

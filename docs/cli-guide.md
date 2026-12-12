@@ -428,6 +428,16 @@ Rules that bite:
 - `delete` also removes the canonical vault entry
   (`secret:provider/<id>/api_key`) and warns when another provider still
   references it.
+- The provider's `/models` catalog is the source of truth for `api`
+  provenance: a successful, non-empty save, catalog import, or hourly
+  refresh drops catalog-imported ids the provider stopped listing, and
+  the CLI prints the removed ids. Ids you type — `--models` entries not
+  already stored — are `owner` provenance and are never pruned; an id
+  already in the record keeps its stored provenance either way. A failed
+  or empty catalog changes nothing. Provider files written before the
+  flag existed read a missing `addedBy` as `api`, so a pre-flag
+  hand-typed id can be pruned once on the first successful refresh —
+  adding it again stores `owner`.
 
 Example — register OpenRouter with the key vaulted via stdin:
 
@@ -485,8 +495,8 @@ The config file holds tunables — never credentials — under these sections:
 | `storage.dir` | string | `"./data"` | the data directory above |
 | `log.max_lines` | int | `2000` | rotate `active.jsonl` past this many records |
 | `log.max_files` | int | `9` | cap on compressed archives (10 files including active); oldest are pruned |
-| `skills.improvement` | `"off"`/`"observe"`/`"suggest"` | `"suggest"` | Mode for the finished-turn loop only (D-37): `off` neither observes nor learns; `observe` logs one `skill_observe` line per eligible finished turn that shows a signal; `suggest` (the default, labelled *Learn* on the Skills page) applies what the loop learns at once, and the owner reverts. Skills admin routes and the Skills page stay up in every mode — choosing `off` does not hide them. Projected and writable through `GET`/`PATCH /api/settings`; an illegal value is `400` naming the key. Read at startup, so a PATCH or `config set` needs a restart before the hooks change. See [Skill improvement](skills.md) |
-| `skills.catalog_max_bytes` | int | `32768` | the skill catalog's byte budget; read at startup and used only in `suggest`. A draft or an apply that would take the catalog over it is refused. An absent leaf takes the default; an explicit `0` means no budget — the loop cannot learn a skill, and the Skills page and `skill list` say so. Negative is refused |
+| `skills.improvement` | `"off"`/`"observe"`/`"suggest"` | `"suggest"` | Mode for the finished-turn loop only (D-37): `off` neither observes nor learns; `observe` logs one `skill_observe` line per eligible finished turn that shows a signal; `suggest` (the default, labelled *Learn* on the Skills page) applies what the loop learns at once, and the owner reverts. Skills admin routes and the Skills page stay up in every mode — choosing `off` does not hide them. Projected and writable through `GET`/`PATCH /api/settings`; an illegal value is `400` naming the key. The hooks read the mode on each finished turn, so changes apply without a restart. See [Skill improvement](skills.md) |
+| `skills.catalog_max_bytes` | int | `32768` | the skill catalog's byte budget; read live for the Skills page and each `skill_manage` call. A draft or an apply that would take the catalog over it is refused. An absent leaf takes the default; an explicit `0` means no budget — the loop cannot learn a skill, and the Skills page and `skill list` say so. Negative is refused |
 | `websearch.enabled` | `"on"`/`"off"` | `"on"` | offer `web_search` and `web_fetch` to models; read live |
 | `websearch.backend` | string | `"auto"` | who serves searches: `auto` (the thread's provider when it has web search, else the metasearch), `searchwire` (always the metasearch), `provider` (the provider in `websearch.provider`), `acp` (the agent in `websearch.agent`; fetch stays on the metasearch) |
 | `websearch.provider` / `websearch.model` | string | `""` | the provider for `backend: provider`, and the model it searches through (OpenCode needs one) |
@@ -581,6 +591,87 @@ them), and `--policy ask|auto_safe|auto_all`:
 
 Log in with each agent's own CLI before first use. A running server picks
 up changes on the agent's next turn.
+
+## Managing fusions: `nusashell fusion`
+
+A *fusion* pairs a lead and one sidekick in a thread — the lead the owner
+talks to, and a persistent sidekick the lead hands work to. Each side is
+an agent or a provider model, so a pair can be agent–agent,
+model–agent, agent–model, or model–model. Like `provider` and `persona`,
+these commands work on local storage directly; no server needs to run.
+Five subcommands manage the definitions:
+
+```text
+nusashell fusion list                     every fusion: id, name, lead, sidekick, updated
+nusashell fusion show <id|name>          one fusion in full
+nusashell fusion create --name <n> [flags]   a new fusion
+nusashell fusion edit <id|name> [flags]      change fields; only the flags given move
+nusashell fusion delete <id|name> --yes      remove a fusion definition
+```
+
+Each side takes the same flag family under its own prefix —
+`--lead-agent`/`--lead-provider`/`--lead-model`/`--lead-effort`/
+`--lead-option` and the `--sidekick-` equivalents:
+
+| Flag | Meaning |
+|---|---|
+| `--agent ID` | the side runs this agent |
+| `--provider ID` | the side runs this provider |
+| `--model ID` | the side's model — the agent's reported model, or the provider's model id (a provider side needs both) |
+| `--effort E` | reasoning effort — provider sides only |
+| `--option key=value` | agent session option, repeatable — agent sides only; `--lead-option=`/`--sidekick-option=` (empty) clears that side's whole list |
+
+A side is an agent xor a provider model, never both and never neither;
+the domain refuses anything else, including effort on an agent side or
+options on a provider side. The fusion owns the sides' settings — every
+turn of a side runs with them. On `edit` an omitted flag keeps the
+stored value; pass an empty `--agent`/`--provider`/`--model`/`--effort`
+to clear one, `--lead-option=`/`--sidekick-option=` to clear a side's
+options, and `--updated-at` carries the RFC3339 version the edit is
+based on (a stale one answers `409`).
+
+These commands manage **definitions only** — they never create, link, or
+delete rooms; a room picks a fusion separately. Pairing is one level
+deep by design: a sidekick thread cannot lead a fusion. `delete` removes
+only the definition — a room on it runs on its lead alone from the
+next turn, and its sidekick thread is deleted then — that context
+belonged to the fusion.
+
+Rooms pick a fusion in the composer, and the owner can make one the
+default for new WebUI threads in Settings → Models → New threads; the
+CLI still manages definitions only.
+
+### Custom agent-option checks
+
+`nusashell persona create/edit --agent-option` and the fusion side `--option`
+flags still write local definitions; they do not require a server. When such
+a write sets options for an agent side, the CLI first asks a running server
+what that agent declares — `--addr HOST:PORT`, then `$NUSASHELL_ADDR`, then
+the configured server port. The CLI does not start or probe the agent
+offline itself. The checked picks are the effective stored list: the
+repeatable option flags plus any session picks embedded in a composite agent
+model id such as `model[fast=true]`. On `create` every agent side with picks
+is checked; on `edit` a side is checked only when its `--option`, `--agent`,
+or `--model` flag is given, so editing only a description does not
+revalidate unchanged picks.
+
+The check writes one stderr line per binding. A live pass looks like
+`agent claude options ok · live · 3 declared · 1 applied`, where `applied`
+counts the picks the declarations accept — nothing is applied to a session
+by the management write. An undeclared id warns as free/deferred intent
+(an ACP session may materialize it later); a value outside a declared enum,
+boolean, or other typed shape warns with the id, the value, and what is
+offered. The default is warning-only and the write still happens.
+
+`--require-options` is the strict opt-in: a declared value that violates
+its shape, a stored rather than live catalog, or a validation skip refuses
+the write with exit `1`, and nothing is stored. Undeclared agent ids still
+pass strict validation because they are free/deferred intent, not invalid
+values. `--no-options-check` skips the server read completely. When no
+server answers the line is `skipped(no server at …) · not validated`, never
+“invalid option”; the default write succeeds, while `--require-options`
+refuses it. These flags are mutually exclusive. `--effort` and `--upstream`
+keep their existing provider-side domain rules.
 
 ## Managing skills: `nusashell skill`
 
@@ -1004,12 +1095,9 @@ model. The current wiring (`cmd/nusashell/wire.go`) registers:
 | `web_search` | `agent` | search the web: the metasearch (Brave, Startpage, Wikipedia, GitHub, and Serper or Tavily with a key) or the provider's own search; see `websearch.*` |
 | `web_fetch` | `agent` | fetch one URL and return its readable text |
 | `workspace` | `system` | harness-side record that pins the turn's working directory into history |
-| `custom_tools` | `system` | harness-side report of custom executable directories on `PATH` |
 
 `summary` (`agent`) is offered only to the compaction request, so ordinary
-turns never see it. Custom executables on `PATH` are not tools of their own:
-the agent runs them through `exec` or `exec_session`, guided by their
-companion skills.
+turns never see it.
 
 The file tools resolve a relative path inside the workspace and accept an
 absolute path anywhere on disk (a plan under `~/.memory`, a file in

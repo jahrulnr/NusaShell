@@ -198,6 +198,22 @@ func TestModelWireStyle(t *testing.T) {
 	}
 }
 
+func TestModelAddedBy(t *testing.T) {
+	m, _ := NewModel("m")
+	if m.AddedBy() != enum.ModelOriginAPI {
+		t.Fatalf("new model must default to api provenance: %q", m.AddedBy())
+	}
+	m.SetAddedBy(enum.ModelOriginOwner)
+	if m.AddedBy() != enum.ModelOriginOwner {
+		t.Fatalf("addedBy not recorded: %q", m.AddedBy())
+	}
+	// A zero field — a record written before provenance existed — reads
+	// as api, the flag every entry of that era effectively carried.
+	if got := (Model{}).AddedBy(); got != enum.ModelOriginAPI {
+		t.Fatalf("zero addedBy must read as api: %q", got)
+	}
+}
+
 func TestModelEffort(t *testing.T) {
 	m, _ := NewModel("m")
 	if !m.Effort().IsUnset() {

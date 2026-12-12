@@ -420,3 +420,260 @@ func sendAgent(t *testing.T, d Deps, convID string) error {
 	}
 	return <-j.Result
 }
+
+// sendFresh runs the first send a room gets — convID does not exist yet —
+// with whatever provider pick the caller staged ("" = none).
+func sendFresh(t *testing.T, d Deps, convID, providerID, modelID string, opts SendOptions) error {
+	t.Helper()
+	j := &Send{Deps: d, Ctx: t.Context(), Receipt: NewPersistenceReceipt(), ProviderID: providerID, ModelID: modelID, Message: "hi", Opts: opts}
+	j.Result = make(chan error, 1)
+	j.Bind(convID, nil)
+	if err := j.Execute(t.Context()); err != nil {
+		return err
+	}
+	return <-j.Result
+}
+
+// A fresh room's first send resolves its fusion: the lead's runtime becomes
+// the room's, the fusion id is what the room stores, the lead side's effort
+// runs the turn, and no sidekick room appears — pairing is the lead's tool
+// call, not the send's.
+func TestFreshSendBindsTheFusionLeadRuntime(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	d.Fusions = fusions
+	fusionWith(t, fusions, providerSide(t, enum.EffortLow), providerSide(t, enum.Effort("")))
+	if err := sendFresh(t, d, "room", "", "", SendOptions{Fusion: "fusion_t"}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := d.Convs.Info(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.FusionID != "fusion_t" || info.ProviderID != "gw1" || info.ModelID != "m1" {
+		t.Fatalf("room = %+v, want fusion_t on gw1/m1", info)
+	}
+	if len(spy.efforts) != 1 || spy.efforts[0] != enum.EffortLow {
+		t.Fatalf("efforts = %v, want the lead side's low on the first turn", spy.efforts)
+	}
+	rooms, err := d.Convs.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rooms) != 1 || rooms[0].SidekickOf != "" {
+		t.Fatalf("rooms = %+v, want the one lead room and no sidekick", rooms)
+	}
+}
+
+// The fusion's own definition wins over a stale runtime pick in the same
+// payload: the room binds the lead's gw1/m1, not the gone provider.
+func TestFreshSendFusionWinsOverStaleRuntimePick(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	d.Fusions = fusions
+	fusionWith(t, fusions, providerSide(t, enum.EffortLow), providerSide(t, enum.Effort("")))
+	if err := sendFresh(t, d, "room", "gone", "gone", SendOptions{Fusion: "fusion_t"}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := d.Convs.Info(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.FusionID != "fusion_t" || info.ProviderID != "gw1" || info.ModelID != "m1" {
+		t.Fatalf("room = %+v, want the fusion lead's gw1/m1", info)
+	}
+}
+
+// A fusion that no longer exists is no fusion: the send falls back to the
+// explicit runtime pick and stores no dangling fusion id.
+func TestFreshSendMissingFusionFallsBackToTheRuntimePick(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	d.Fusions = &memFusions{m: map[string]*aggregate.Fusion{}}
+	if err := sendFresh(t, d, "room", "gw1", "m1", SendOptions{Fusion: "fusion_t"}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := d.Convs.Info(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.FusionID != "" || info.ProviderID != "gw1" || info.ModelID != "m1" {
+		t.Fatalf("room = %+v, want no fusion on gw1/m1", info)
+	}
+}
+
+// Missing fusion and no runtime pick leaves nothing to run on: the send
+// fails as a client error and no room is saved.
+func TestFreshSendMissingFusionWithoutRuntimeIsRefused(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	d.Fusions = &memFusions{m: map[string]*aggregate.Fusion{}}
+	err := sendFresh(t, d, "room", "", "", SendOptions{Fusion: "fusion_t"})
+	if err == nil {
+		t.Fatal("the send should fail without a runtime")
+	}
+	if code := apperror.As(err).StatusCode(); code < 400 || code >= 500 {
+		t.Fatalf("status = %d, want a client error", code)
+	}
+	if _, err := d.Convs.Info(t.Context(), "room"); apperror.As(err).StatusCode() != apperror.StatusNotFound {
+		t.Fatalf("Info err = %v, want no room saved", err)
+	}
+}
+
+// The agent branch of the same resolution: a fresh send whose fusion leads
+// with an agent binds that agent — a stale explicit agent pick in the same
+// payload does not re-bind the room afterwards — and the turn runs the
+// lead side's session options.
+func TestFreshSendBindsAnAgentFusionLead(t *testing.T) {
+	d := hydrationDeps(t, &selectionSpy{})
+	runtime := agentFusionSetup(t, &d)
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	d.Fusions = fusions
+	agentRuntime, _ := valueobject.NewAgentBinding("claude", "")
+	lead, err := valueobject.NewFusionSide(agentRuntime, "", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fusionWith(t, fusions, lead, providerSide(t, enum.Effort("")))
+	if err := sendFresh(t, d, "room", "", "", SendOptions{Fusion: "fusion_t", Agent: "gone"}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := d.Convs.Info(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.FusionID != "fusion_t" || info.AgentID != "claude" {
+		t.Fatalf("room = %+v, want fusion_t on agent claude (the stale pick lost)", info)
+	}
+	got := runtime.picks
+	if len(got) != 1 {
+		t.Fatalf("prompts = %d", len(got))
+	}
+	if v, _ := got[0].Value("mode"); v != "plan" {
+		t.Fatalf("mode = %q, want the lead side's plan", v)
+	}
+}
+
+// A pre-created room that never bound — the resident/watch rooms Ensure
+// saves before their first event — resolves its fusion on the first send
+// when an internal caller opts in: the lead's runtime and the fusion id
+// persist with the turn's ordinary save.
+func TestPrecreatedUnboundRoomResolvesFusionOnFirstBinding(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	d.Fusions = fusions
+	fusionWith(t, fusions, providerSide(t, enum.EffortLow), providerSide(t, enum.Effort("")))
+	seedRoom(t, d.Convs, "room", "hi")
+	if err := sendFresh(t, d, "room", "", "", SendOptions{Fusion: "fusion_t", FusionFirstBinding: true}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := d.Convs.Info(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.FusionID != "fusion_t" || info.ProviderID != "gw1" || info.ModelID != "m1" {
+		t.Fatalf("room = %+v, want fusion_t on gw1/m1", info)
+	}
+	if len(spy.efforts) != 1 || spy.efforts[0] != enum.EffortLow {
+		t.Fatalf("efforts = %v, want the lead side's low", spy.efforts)
+	}
+}
+
+// Without the internal opt-in the same send is an ordinary client error:
+// a public fusionId stays a new-room pick, and the stored room keeps no
+// fusion.
+func TestPrecreatedUnboundRoomKeepsFusionUnresolvedWithoutOptIn(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	d.Fusions = fusions
+	fusionWith(t, fusions, providerSide(t, enum.EffortLow), providerSide(t, enum.Effort("")))
+	seedRoom(t, d.Convs, "room", "hi")
+	err := sendFresh(t, d, "room", "", "", SendOptions{Fusion: "fusion_t"})
+	if err == nil {
+		t.Fatal("the send should fail without a runtime")
+	}
+	if code := apperror.As(err).StatusCode(); code < 400 || code >= 500 {
+		t.Fatalf("status = %d, want a client error", code)
+	}
+	info, err := d.Convs.Info(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.FusionID != "" || info.ProviderID != "" || info.ModelID != "" {
+		t.Fatalf("room = %+v, want still unbound with no fusion", info)
+	}
+}
+
+// A room that already runs keeps its binding even when an internal caller
+// marks the send FusionFirstBinding: the job re-checks the loaded room, so
+// the fusion id never lands on a bound room.
+func TestBoundRoomIgnoresFusionFirstBinding(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	d.Fusions = fusions
+	fusionWith(t, fusions, providerSide(t, enum.EffortLow), providerSide(t, enum.Effort("")))
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	conv.SetProviderID("gw1")
+	conv.SetModelID("m1")
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendFresh(t, d, "room", "", "", SendOptions{Fusion: "fusion_t", FusionFirstBinding: true}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := d.Convs.Info(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.FusionID != "" || info.ProviderID != "gw1" || info.ModelID != "m1" {
+		t.Fatalf("room = %+v, want still gw1/m1 with no fusion", info)
+	}
+}
+
+// A pre-created room whose first binding is an agent-led fusion hands the
+// in-memory fusion id to the MCP server picker: storage still shows the
+// room unbound when servers are chosen — the binding's save lands with the
+// turn — while the turn itself already leads the fusion.
+func TestPrecreatedAgentFusionFirstBindingHandsFusionToMCPServers(t *testing.T) {
+	d := hydrationDeps(t, &selectionSpy{})
+	agentFusionSetup(t, &d)
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	d.Fusions = fusions
+	agentRuntime, _ := valueobject.NewAgentBinding("claude", "")
+	lead, err := valueobject.NewFusionSide(agentRuntime, "", valueobject.ConfigSelections{{ID: "mode", Value: "plan"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fusionWith(t, fusions, lead, providerSide(t, enum.Effort("")))
+	seedRoom(t, d.Convs, "room", "hi")
+
+	var gotFusionID, storedAtCall string
+	d.MCPServers = func(ctx context.Context, convID, fusionID string) ([]dservice.MCPServer, func()) {
+		gotFusionID = fusionID
+		if info, err := d.Convs.Info(ctx, convID); err == nil {
+			storedAtCall = info.FusionID
+		}
+		return nil, nil
+	}
+	if err := sendFresh(t, d, "room", "", "", SendOptions{Fusion: "fusion_t", FusionFirstBinding: true}); err != nil {
+		t.Fatal(err)
+	}
+	if gotFusionID != "fusion_t" {
+		t.Fatalf("MCPServers fusionID = %q, want the in-memory fusion_t", gotFusionID)
+	}
+	if storedAtCall != "" {
+		t.Fatalf("stored FusionID at server pick = %q, want the room still unbound", storedAtCall)
+	}
+	info, err := d.Convs.Info(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.FusionID != "fusion_t" || info.AgentID != "claude" {
+		t.Fatalf("room = %+v, want fusion_t on agent claude", info)
+	}
+}

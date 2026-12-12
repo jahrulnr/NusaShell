@@ -11,7 +11,7 @@ import {
   CHANGE_AFTER, CHANGE_BEFORE, CHANGE_READ_FAILED, CHANGE_REVERTED, CHANGE_UNREADABLE,
   CHANGES_EMPTY, CHANGES_FAILED, CHANGES_HEADING, CHANGES_READING, CHANGES_SUB,
   DELETE_ACTION, DELETE_BUSY, DELETE_KEEP,
-  MODE_LABEL, MODE_NO_MODEL, MODE_READ_FAILED, MODE_SAVED, MODE_VALUES,
+  MODE_LABEL, MODE_NO_MODEL, MODE_READ_FAILED, MODE_UPDATED, MODE_VALUES,
   REVERT_ACTION, REVERT_KEEP, REVERT_REASON, REVERT_REASON_HINT, REVIEW_HEADING, REVIEW_OPEN_THREAD,
   REVIEW_SUB, REVIEW_SINCE, REVIEW_VIEW_CHANGE, SKILL_GONE, UNTRACKED_REASON,
   changeTitle, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deleteWaitNote, deletedNotice,
@@ -214,8 +214,7 @@ export function Skills() {
   </div>`;
 }
 
-// ModeStrip shows the saved skills.improvement value. It never claims the
-// running mode: the hook reads the leaf once at boot, so a save only stores.
+// ModeStrip shows the mode the finished-turn hooks read from live settings.
 function ModeStrip() {
   const [mode, setMode] = useState({ status: 'loading', value: '', utility: false, error: '', refused: '' });
   const [busy, setBusy] = useState(false);
@@ -256,7 +255,7 @@ function ModeStrip() {
       const doc = await api.setSetting('skills.improvement', next);
       const value = savedImprovement(doc) || next;
       setMode({ status: 'ready', value, utility: utilityAssigned(doc), error: '', refused: '' });
-      toast(MODE_SAVED);
+      toast(MODE_UPDATED);
     } catch (err) {
       setMode((m) => ({ ...m, value: prev, refused: errorText(err) }));
     } finally {
@@ -285,7 +284,6 @@ function ModeStrip() {
           onClick=${() => choose(value)}>${MODE_LABEL[value]}</button>`)}
       </div>
     </div>
-    <p class="mt-3 text-[13px] text-muted">${MODE_SAVED}</p>
     ${noModel && html`<p class="mt-2 text-[13px]">${MODE_NO_MODEL}</p>`}
     ${mode.refused && html`<p role="alert" class="mt-2 text-[13px]">${mode.refused}</p>`}
     ${saveNote && html`<p role="status" class="mt-2 text-[13px] text-muted">${saveNote}</p>`}

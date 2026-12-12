@@ -28,23 +28,31 @@ const (
 // Observer logs one skill_observe line per eligible finished turn that shows a
 // signal, and nothing for a turn without one. It reads the store and writes only
 // the log. A failed observation is logged and skipped; it never affects the turn.
+// The mode is read live on every call: only "observe" lets a turn reach the
+// store at all, so the hook the composition root always registers does no work
+// while the loop is off or suggesting.
 type Observer struct {
 	convs  drepo.Conversation
 	ev     *Evidence
 	redact func(string) string
 	log    *slog.Logger
+	mode   func() string
 }
 
 // NewObserver wires the observer. The composition root registers its Observe
-// only when skills.improvement is observe, so an off build never reaches it.
-func NewObserver(convs drepo.Conversation, ev *Evidence, redact func(string) string, log *slog.Logger) *Observer {
-	return &Observer{convs: convs, ev: ev, redact: redact, log: log}
+// in every mode — the live mode read inside Observe is the gate, so observe
+// can be enabled after boot and still see the rewrites evidence recorded.
+func NewObserver(convs drepo.Conversation, ev *Evidence, redact func(string) string, log *slog.Logger, mode func() string) *Observer {
+	return &Observer{convs: convs, ev: ev, redact: redact, log: log, mode: mode}
 }
 
 // Observe is the hub's finished hook for one turn: kind is the command that
 // opened it (send, edit, or resume), origin is where it started, and err the
 // turn's error.
 func (o *Observer) Observe(convID, kind string, origin valueobject.TurnOrigin, err error) {
+	if o.mode == nil || o.mode() != "observe" {
+		return
+	}
 	if err != nil {
 		return
 	}

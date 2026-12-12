@@ -11,7 +11,7 @@ import { ConfirmHost } from '../components/ui.js';
 import { Skills } from '../components/skills.js';
 import {
   CATALOG_FULL, CATALOG_NO_BUDGET, CHANGES_EMPTY, CHANGES_HEADING, CHANGE_AFTER, CHANGE_BEFORE, CHANGE_REVERTED,
-  DELETE_GONE, DELETE_UNKNOWN, MODE_NO_MODEL, MODE_READ_FAILED, MODE_SAVED, MODE_SENTENCE, MOVE_UNKNOWN,
+  DELETE_GONE, DELETE_UNKNOWN, MODE_NO_MODEL, MODE_READ_FAILED, MODE_UPDATED, MODE_SENTENCE, MOVE_UNKNOWN,
   REVERT_UNKNOWN, REVIEW_HEADING, REVIEW_NEVER, REVIEW_OPEN_THREAD, REVIEW_RUNNING, REVIEW_SINCE,
   REVIEW_VIEW_CHANGE, SKILL_GONE, UNTRACKED_REASON,
   catalogBudgetLine, changeTitle, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deletedNotice, modeSentence,
@@ -522,7 +522,7 @@ test('a level move that our own problem document answers with 502 is a plain fai
   assert.equal(button(doc.body, 'Reload list'), undefined, 'a reload was offered for a move the server refused');
 });
 
-test('the mode strip shows the saved value, its sentence, and the restart line', async () => {
+test('the mode strip shows the saved value and sentence without restart copy', async () => {
   skillsApi({
     'GET /api/settings': { skills: { improvement: 'suggest' }, models: { utility: { model: 'm' } } },
     'GET /api/skills': page([skill()]),
@@ -530,7 +530,8 @@ test('the mode strip shows the saved value, its sentence, and the restart line',
   mount();
 
   await until(() => doc.body.textContent.includes(MODE_SENTENCE.suggest), 'the mode sentence was missing');
-  assert.match(doc.body.textContent, new RegExp(MODE_SAVED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.equal(doc.body.textContent.includes(MODE_UPDATED), false);
+  assert.equal(doc.body.textContent.toLowerCase().includes('restart'), false);
   assert.equal(doc.body.textContent.includes(MODE_NO_MODEL), false);
   const selected = [...doc.querySelectorAll('[role="radio"]')].find((el) => el.getAttribute('aria-checked') === 'true');
   assert.equal(selected?.textContent, 'Learn');
@@ -554,7 +555,7 @@ test('an absent skills.improvement leaf hides the mode strip', async () => {
   mount();
   await until(() => rowOf('release-notes'), 'list missing');
   assert.equal(doc.body.textContent.includes('Skill improvement'), false);
-  assert.equal(doc.body.textContent.includes(MODE_SAVED), false);
+  assert.equal(doc.body.textContent.includes(MODE_UPDATED), false);
 });
 
 test('a failed settings read shows Retry and keeps the control away', async () => {
@@ -568,7 +569,7 @@ test('a failed settings read shows Retry and keeps the control away', async () =
   assert.ok(button(doc.body, 'Retry'));
 });
 
-test('choosing a mode writes skills.improvement and keeps the restart sentence', async () => {
+test('choosing a mode writes skills.improvement and reports the live update', async () => {
   let saved = 'observe';
   skillsApi({
     'GET /api/settings': () => ({ skills: { improvement: saved }, models: { utility: { model: 'm' } } }),
@@ -584,7 +585,7 @@ test('choosing a mode writes skills.improvement and keeps the restart sentence',
   await until(() => calls.some((c) => c.method === 'PATCH'), 'no settings write');
   const patch = calls.find((c) => c.method === 'PATCH');
   assert.deepEqual(patch.body, { values: { 'skills.improvement': 'suggest' } });
-  await until(() => state.toasts[0]?.message === MODE_SAVED, 'restart toast missing');
+  await until(() => state.toasts[0]?.message === MODE_UPDATED, 'mode update toast missing');
   assert.equal(doc.querySelector('[role="radiogroup"] [aria-checked="true"]')?.textContent, 'Learn');
 });
 

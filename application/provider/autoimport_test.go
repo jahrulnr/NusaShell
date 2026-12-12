@@ -1,6 +1,7 @@
 package appprovider
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -19,9 +20,14 @@ type fakeCatalog struct {
 	ids  []string
 	list []dservice.CatalogModel
 	err  error
+	// nilList answers (nil, nil) — a provider with no catalog surface.
+	nilList bool
 }
 
 func (f fakeCatalog) ListModels(_ context.Context, _ *aggregate.Provider) ([]dservice.CatalogModel, error) {
+	if f.nilList {
+		return nil, f.err
+	}
 	if f.list != nil {
 		return f.list, f.err
 	}
@@ -600,5 +606,211 @@ func TestImportModelsDropsCatalogFetchedForReplacedKey(t *testing.T) {
 		if m.ID() == "stale-model" {
 			t.Fatalf("catalog fetched with the old key merged into the rotated record: %+v", info.Models)
 		}
+	}
+}
+
+// The catalog is the source of truth: a refresh prunes api-provenance
+// entries the provider stopped listing, keeps owner-entered ones, and
+// never rewrites a flag the merge did not create.
+func TestRefreshModelsPrunesStaleAPIModels(t *testing.T) {
+	app, _, _ := newApp(t)
+	ctx := t.Context()
+	in := ProviderInput{
+		ID: "g", Style: enum.StyleCompletion, Endpoint: "https://x",
+		Models: []ModelInput{{ID: "manual"}},
+	}
+	if _, err := app.Upsert(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	app.catalog = fakeCatalog{ids: []string{"cat-a", "cat-b"}}
+	got := app.RefreshModels(ctx)
+	if len(got) != 1 || got[0].Error != "" || len(got[0].Added) != 2 || len(got[0].Removed) != 0 {
+		t.Fatalf("first refresh = %+v, want cat-a and cat-b added", got)
+	}
+
+	// The provider drops cat-b and starts listing manual too — the owner
+	// flag survives the merge, and only the stale api id is pruned. This
+	// pass is removal-only: no added ids, no metadata — it must still
+	// commit the save and announce the change.
+	app.catalog = fakeCatalog{ids: []string{"cat-a", "manual"}}
+	var events []string
+	app.OnChange(func(providerID string) { events = append(events, providerID) })
+	got = app.RefreshModels(ctx)
+	if len(got) != 1 || got[0].Error != "" || len(got[0].Added) != 0 ||
+		len(got[0].Removed) != 1 || got[0].Removed[0] != "cat-b" {
+		t.Fatalf("second refresh = %+v, want Removed [cat-b]", got)
+	}
+	if len(events) != 1 || events[0] != "g" {
+		t.Fatalf("removal-only merge must announce the committed save: %v", events)
+	}
+
+	info, err := app.Get(ctx, "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := map[string]enum.ModelOrigin{}
+	for _, m := range info.Models {
+		flags[m.ID()] = m.AddedBy()
+	}
+	want := map[string]enum.ModelOrigin{
+		"manual": enum.ModelOriginOwner,
+		"cat-a":  enum.ModelOriginAPI,
+	}
+	if len(flags) != len(want) {
+		t.Fatalf("models = %v, want exactly %v", flags, want)
+	}
+	for id, origin := range want {
+		if flags[id] != origin {
+			t.Fatalf("%s addedBy = %q, want %q", id, flags[id], origin)
+		}
+	}
+}
+
+// A provider file written before addedBy existed carries no flag — its
+// models read as api and prune like any catalog import.
+func TestRefreshModelsPrunesLegacyRecordAsAPI(t *testing.T) {
+	app, _, dir := newApp(t)
+	rec := `{"id":"g","style":"completion","endpoint":"https://x","stream":true,"models":[{"id":"old"}]}`
+	if err := os.WriteFile(dir+"/g.json", []byte(rec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.catalog = fakeCatalog{ids: []string{"new"}}
+	got := app.RefreshModels(t.Context())
+	if len(got) != 1 || got[0].Error != "" || len(got[0].Removed) != 1 ||
+		got[0].Removed[0] != "old" || len(got[0].Added) != 1 || got[0].Added[0] != "new" {
+		t.Fatalf("refresh = %+v, want Added [new] Removed [old]", got)
+	}
+	info, err := app.Get(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Models) != 1 || info.Models[0].ID() != "new" ||
+		info.Models[0].AddedBy() != enum.ModelOriginAPI {
+		t.Fatalf("models = %+v, want only api-flagged new", info.Models)
+	}
+}
+
+// A failed or empty catalog fetch, and a provider with no catalog
+// surface at all, must leave the record byte-for-byte untouched —
+// pruning is only as trustworthy as the answer it prunes against.
+func TestRefreshModelsUnsafeCatalogsLeaveRecordUntouched(t *testing.T) {
+	app, _, dir := newApp(t)
+	in := ProviderInput{
+		ID: "g", Style: enum.StyleCompletion, Endpoint: "https://x",
+		Models: []ModelInput{{ID: "a"}, {ID: "b"}},
+	}
+	if _, err := app.Upsert(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	// Seed an api-provenance entry through the real import path: owner
+	// rows a/b alone would not prove an api row survives an unsafe
+	// fetch — the prune guard is what this baseline exercises.
+	app.catalog = fakeCatalog{ids: []string{"a", "b", "c"}}
+	got := app.RefreshModels(t.Context())
+	if len(got) != 1 || got[0].Error != "" || len(got[0].Added) != 1 || got[0].Added[0] != "c" {
+		t.Fatalf("seed refresh = %+v, want Added [c]", got)
+	}
+	info, err := app.Get(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeded := false
+	for _, m := range info.Models {
+		if m.ID() == "c" {
+			seeded = true
+			if m.AddedBy() != enum.ModelOriginAPI {
+				t.Fatalf("seeded c addedBy = %q, want api", m.AddedBy())
+			}
+		}
+	}
+	if !seeded {
+		t.Fatalf("seeded c missing from provider models: %+v", info.Models)
+	}
+	path := dir + "/g.json"
+	for _, tc := range []struct {
+		name    string
+		catalog fakeCatalog
+		wantErr string
+	}{
+		{"catalog error", fakeCatalog{err: errors.New("provider unreachable")}, "provider unreachable"},
+		{"empty catalog", fakeCatalog{list: []dservice.CatalogModel{}},
+			"provider catalog returned no models; refresh skipped"},
+		{"no catalog surface", fakeCatalog{nilList: true}, ""},
+	} {
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.catalog = tc.catalog
+		got := app.RefreshModels(t.Context())
+		after, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Fatalf("%s: record changed: %s → %s", tc.name, before, after)
+		}
+		if len(got) != 1 {
+			t.Fatalf("%s: results = %+v, want one", tc.name, got)
+		}
+		if got[0].Error != tc.wantErr || len(got[0].Added) != 0 || len(got[0].Removed) != 0 {
+			t.Fatalf("%s: result = %+v, want Error %q only", tc.name, got[0], tc.wantErr)
+		}
+	}
+
+	// No catalog wired at all is the same no-op one level up:
+	// RefreshModels answers nothing and the record stays byte-identical.
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.catalog = nil
+	if got := app.RefreshModels(t.Context()); len(got) != 0 {
+		t.Fatalf("nil catalog must yield no results: %+v", got)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("nil catalog changed the record: %s → %s", before, after)
+	}
+}
+
+// ImportModels is the single-provider refresh behind the import
+// endpoint: it reports Removed the same way RefreshModels does, and a
+// removal-only pass still commits the save and announces the change.
+func TestImportModelsReportsRemoved(t *testing.T) {
+	app, _, _ := newApp(t)
+	ctx := t.Context()
+	in := ProviderInput{
+		ID: "g", Style: enum.StyleCompletion, Endpoint: "https://x",
+		Models: []ModelInput{{ID: "a"}},
+	}
+	if _, err := app.Upsert(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	app.catalog = fakeCatalog{ids: []string{"a", "b"}}
+	out, err := app.ImportModels(ctx, "g")
+	if err != nil || len(out.Added) != 1 || out.Added[0] != "b" || len(out.Removed) != 0 {
+		t.Fatalf("first import = %+v, %v", out, err)
+	}
+
+	app.catalog = fakeCatalog{ids: []string{"a"}}
+	var events []string
+	app.OnChange(func(providerID string) { events = append(events, providerID) })
+	out, err = app.ImportModels(ctx, "g")
+	if err != nil || len(out.Added) != 0 || len(out.Removed) != 1 || out.Removed[0] != "b" {
+		t.Fatalf("second import = %+v, %v, want Removed [b]", out, err)
+	}
+	if len(events) != 1 || events[0] != "g" {
+		t.Fatalf("removal-only merge must announce the committed save: %v", events)
+	}
+	info, err := app.Get(ctx, "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Models) != 1 || info.Models[0].ID() != "a" {
+		t.Fatalf("models = %+v, want only a", info.Models)
 	}
 }

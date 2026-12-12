@@ -35,6 +35,9 @@ type Rooms interface {
 	History(ctx context.Context, id string, start, end int) ([]entity.Message, error)
 	PendingApprovals(convID string) []valueobject.ApprovalRequest
 	PendingElicitations(convID string) []valueobject.Elicitation
+	// LiveActivity answers the bounded live tool-call progress of the room's
+	// active turn. It is metadata only and nil when no turn is recording.
+	LiveActivity(convID string) []appjob.LiveToolCall
 	// AnswerElicitation resolves an open request for input; a fusion lead
 	// answers its sidekick's through it (sidekick_answer).
 	AnswerElicitation(convID, id string, a valueobject.ElicitationAnswer) error
@@ -844,6 +847,10 @@ type SpawnInput struct {
 	// Origin overrides the turn's origin kind; empty stays conversation.
 	// Internal callers only.
 	Origin enum.TurnOriginKind `json:"-"`
+	// Fusion opens the room as the lead of that fusion; the first send
+	// resolves it authoritatively and any runtime fields are only fallback.
+	// Internal callers only — never decoded from a tool call.
+	Fusion string `json:"-"`
 	// Lifecycle picks the room kind: "" or "thread" opens an ordinary
 	// thread; "worker" opens an ephemeral task-scoped worker of the calling
 	// room — read-bounded, settled back exactly once.
@@ -888,14 +895,17 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 			}
 		}
 	}
-	if agent == "" && provider == "" {
+	// A fusion is itself the spawn's runtime: the first send resolves the
+	// lead, so an incomplete runtime is no refusal and the calling room's
+	// binding is not borrowed merely because the caller named none.
+	if agent == "" && provider == "" && in.Fusion == "" {
 		caller, err := a.rooms.Info(ctx, self)
 		if err != nil {
 			return nil, err
 		}
 		agent, provider, model = caller.AgentID, caller.ProviderID, caller.ModelID
 	}
-	if agent == "" && (provider == "" || model == "") {
+	if in.Fusion == "" && agent == "" && (provider == "" || model == "") {
 		return nil, apperror.New(400, "pick an agent, or a provider and a model", nil)
 	}
 	// Effort rides provider-model spawns only; an agent carries its own
@@ -923,6 +933,10 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 	isWorker := lifecycle == "worker"
 	var workerEnvelope enum.WorkerEnvelope
 	if isWorker {
+		// A worker is task-scoped and read-bounded; it cannot lead a fusion.
+		if in.Fusion != "" {
+			return nil, apperror.New(400, "a worker cannot lead a fusion", nil)
+		}
 		// The read envelope filters the harness tool surface; an agent
 		// runtime's tool set is the ACP session's and cannot be bounded
 		// this way, so v1 workers run on provider bindings only.
@@ -954,6 +968,7 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 	}
 	target = conv.ID()
 	opts.Agent = agent
+	opts.Fusion = in.Fusion
 	if isWorker {
 		opts.WorkerOf = self
 		opts.WorkerGroup = strings.TrimSpace(in.Group)

@@ -10,6 +10,7 @@ import (
 
 	appcontrol "github.com/jahrulnr/nusashell/application/control"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	appjob "github.com/jahrulnr/nusashell/application/job"
 	appproject "github.com/jahrulnr/nusashell/application/project"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -117,6 +118,7 @@ func (s stubRooms) History(context.Context, string, int, int) ([]entity.Message,
 }
 func (s stubRooms) PendingApprovals(string) []valueobject.ApprovalRequest { return nil }
 func (s stubRooms) PendingElicitations(string) []valueobject.Elicitation  { return nil }
+func (s stubRooms) LiveActivity(string) []appjob.LiveToolCall             { return nil }
 func (s stubRooms) AnswerElicitation(string, string, valueobject.ElicitationAnswer) error {
 	return nil
 }

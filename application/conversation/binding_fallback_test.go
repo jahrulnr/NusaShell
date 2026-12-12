@@ -221,6 +221,7 @@ func TestBindingFallbackRefusalsReturnOriginalFailure(t *testing.T) {
 		{"automation hard fails", config.ModelRole{Provider: "gw-fallback", Model: "m-fallback"}, valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "nightly"}},
 		{"boss event hard fails", config.ModelRole{Provider: "gw-fallback", Model: "m-fallback"}, valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: "heartbeat"}},
 		{"agent role is not a provider fallback", config.ModelRole{Agent: "fake"}, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}},
+		{"fusion role is not a provider fallback", config.ModelRole{Fusion: "pair"}, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, providers, _, _ := fallbackFixture(t, tc.role)

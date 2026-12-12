@@ -52,6 +52,9 @@ var elapsedField = regexp.MustCompile(`elapsed_ms=\d+`)
 // webTurn is the origin of a turn a person started from the web.
 var webTurn = valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
 
+// modeFunc answers a fixed skills.improvement value for the live mode gates.
+func modeFunc(mode string) func() string { return func() string { return mode } }
+
 // turnRoom is a turn of the given origin (none when origin is empty): the owner
 // line m1, a failed search, a successful search, and reply.
 func turnRoom(t *testing.T, origin string, reply entity.Message) *aggregate.Conversation {
@@ -100,7 +103,7 @@ func TestObserveLogsOnlyConversationalRuntimes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conv := boundRoom(t, tc.bind, finalReply(t, "a3", "done"))
 			var buf bytes.Buffer
-			NewObserver(&loadOnly{conv: conv}, NewEvidence(), redact.String, logTo(&buf)).Observe("room", "send", webTurn, nil)
+			NewObserver(&loadOnly{conv: conv}, NewEvidence(), redact.String, logTo(&buf), modeFunc("observe")).Observe("room", "send", webTurn, nil)
 			if got := strings.Contains(buf.String(), "msg=skill_observe"); got != tc.logs {
 				t.Fatalf("logged skill_observe = %v, want %v; log = %q", got, tc.logs, buf.String())
 			}
@@ -112,7 +115,7 @@ func TestObserveLogsOneLineInTheFixedOrder(t *testing.T) {
 	conv := turnRoom(t, "web", finalReply(t, "a3", "done"))
 	w, _ := TurnWindow(conv.Messages())
 	var buf bytes.Buffer
-	NewObserver(&loadOnly{conv: conv}, NewEvidence(), redact.String, logTo(&buf)).Observe("room", "send", webTurn, nil)
+	NewObserver(&loadOnly{conv: conv}, NewEvidence(), redact.String, logTo(&buf), modeFunc("observe")).Observe("room", "send", webTurn, nil)
 	got := elapsedField.ReplaceAllString(strings.TrimSpace(buf.String()), "elapsed_ms=N")
 	want := fmt.Sprintf(`level=INFO msg=skill_observe conv=room kind=send signals=recovered window_msgs=3 window_runes=%d owner="fix the parser" elapsed_ms=N`, utf8.RuneCountInString(w.Digest))
 	if got != want {
@@ -157,7 +160,7 @@ func TestObserveSkipsWhatIsNotAPersonsFinishedTurn(t *testing.T) {
 	} {
 		f := &loadOnly{conv: tc.conv}
 		var buf bytes.Buffer
-		NewObserver(f, NewEvidence(), redact.String, logTo(&buf)).Observe("room", "send", tc.origin, tc.err)
+		NewObserver(f, NewEvidence(), redact.String, logTo(&buf), modeFunc("observe")).Observe("room", "send", tc.origin, tc.err)
 		if tc.err != nil && f.ctx != nil {
 			t.Fatalf("%s: the store was read for a failed turn", tc.name)
 		}
@@ -172,7 +175,7 @@ func TestObserveSkipsWhatIsNotAPersonsFinishedTurn(t *testing.T) {
 func TestObserveTakesTheTurnsOriginNotARecord(t *testing.T) {
 	conv := turnRoom(t, "", finalReply(t, "a3", "done"))
 	var buf bytes.Buffer
-	NewObserver(&loadOnly{conv: conv}, NewEvidence(), redact.String, logTo(&buf)).Observe("room", "send", webTurn, nil)
+	NewObserver(&loadOnly{conv: conv}, NewEvidence(), redact.String, logTo(&buf), modeFunc("observe")).Observe("room", "send", webTurn, nil)
 	if !strings.Contains(buf.String(), "msg=skill_observe ") {
 		t.Fatalf("a web turn of a room without an origin record logged nothing: %q", buf.String())
 	}
@@ -183,7 +186,7 @@ func TestObserveTakesTheRewriteOfItsOwnAnchorOnlyOnAnEdit(t *testing.T) {
 	ev := NewEvidence()
 	ev.RecordEdit("room", "m1", "old", nil)
 	var buf bytes.Buffer
-	o := NewObserver(&loadOnly{conv: turnRoom(t, "web", finalReply(t, "a3", "done"))}, ev, redact.String, logTo(&buf))
+	o := NewObserver(&loadOnly{conv: turnRoom(t, "web", finalReply(t, "a3", "done"))}, ev, redact.String, logTo(&buf), modeFunc("observe"))
 	o.Observe("room", "send", webTurn, nil)
 	if strings.Contains(buf.String(), "owner_rewrote") {
 		t.Fatal("a send turn took an edit record")
@@ -212,7 +215,7 @@ func TestObserveMasksTheOwnerLineBeforeItClips(t *testing.T) {
 		finalReply(t, "a3", "done"),
 	)
 	var buf bytes.Buffer
-	NewObserver(&loadOnly{conv: conv}, NewEvidence(), redact.String, logTo(&buf)).Observe("room", "send", webTurn, nil)
+	NewObserver(&loadOnly{conv: conv}, NewEvidence(), redact.String, logTo(&buf), modeFunc("observe")).Observe("room", "send", webTurn, nil)
 	line := buf.String()
 	if !strings.Contains(line, "msg=skill_observe ") {
 		t.Fatalf("no line for the eligible turn: %q", line)
@@ -224,7 +227,7 @@ func TestObserveMasksTheOwnerLineBeforeItClips(t *testing.T) {
 
 func TestObserveLogsALoadFailureAndSkipsTheTurn(t *testing.T) {
 	var buf bytes.Buffer
-	NewObserver(&loadOnly{err: errors.New("store down")}, NewEvidence(), redact.String, logTo(&buf)).Observe("room", "send", webTurn, nil)
+	NewObserver(&loadOnly{err: errors.New("store down")}, NewEvidence(), redact.String, logTo(&buf), modeFunc("observe")).Observe("room", "send", webTurn, nil)
 	out := buf.String()
 	if !strings.Contains(out, "msg=skill_observe_failed") || !strings.Contains(out, "store down") || strings.Contains(out, "msg=skill_observe ") {
 		t.Fatalf("load failure logged %q", out)
@@ -234,12 +237,64 @@ func TestObserveLogsALoadFailureAndSkipsTheTurn(t *testing.T) {
 func TestObserveBoundsTheReadTo30Seconds(t *testing.T) {
 	f := &loadOnly{conv: turnRoom(t, "web", finalReply(t, "a3", "done"))}
 	var buf bytes.Buffer
-	NewObserver(f, NewEvidence(), redact.String, logTo(&buf)).Observe("room", "send", webTurn, nil)
+	NewObserver(f, NewEvidence(), redact.String, logTo(&buf), modeFunc("observe")).Observe("room", "send", webTurn, nil)
 	if f.ctx == nil {
 		t.Fatal("the store was not read")
 	}
 	deadline, ok := f.ctx.Deadline()
 	if left := time.Until(deadline); !ok || left > observeTimeout || left < observeTimeout-time.Minute {
 		t.Fatalf("read deadline in %v (set %v), want about %v", left, ok, observeTimeout)
+	}
+}
+
+// The mode gate is the first thing Observe does: off and suggest — and a
+// mode that cannot be read — never reach the store, the log, or the
+// evidence take. Only "observe" observes.
+func TestObserveOnlyObservesInObserveMode(t *testing.T) {
+	for _, mode := range []string{"off", "suggest", "", "bogus"} {
+		f := &loadOnly{conv: turnRoom(t, "web", finalReply(t, "a3", "done"))}
+		var buf bytes.Buffer
+		NewObserver(f, NewEvidence(), redact.String, logTo(&buf), modeFunc(mode)).Observe("room", "send", webTurn, nil)
+		if f.ctx != nil {
+			t.Fatalf("mode %q read the store", mode)
+		}
+		if buf.Len() != 0 {
+			t.Fatalf("mode %q logged %q", mode, buf.String())
+		}
+	}
+	f := &loadOnly{conv: turnRoom(t, "web", finalReply(t, "a3", "done"))}
+	var buf bytes.Buffer
+	NewObserver(f, NewEvidence(), redact.String, logTo(&buf), nil).Observe("room", "send", webTurn, nil)
+	if f.ctx != nil || buf.Len() != 0 {
+		t.Fatal("a nil mode gate reached the store or the log")
+	}
+}
+
+// The mode is read on every call, not at construction: an observer wired
+// while the loop is off starts observing the moment the settings file says
+// observe, and stops the moment it says anything else.
+func TestObserveFollowsTheLiveMode(t *testing.T) {
+	mode := "off"
+	f := &loadOnly{conv: turnRoom(t, "web", finalReply(t, "a3", "done"))}
+	var buf bytes.Buffer
+	o := NewObserver(f, NewEvidence(), redact.String, logTo(&buf), func() string { return mode })
+
+	o.Observe("room", "send", webTurn, nil)
+	if f.ctx != nil || buf.Len() != 0 {
+		t.Fatal("off mode reached the store or the log")
+	}
+
+	mode = "observe"
+	o.Observe("room", "send", webTurn, nil)
+	if f.ctx == nil || !strings.Contains(buf.String(), "msg=skill_observe ") {
+		t.Fatalf("observe mode did not observe: ctx=%v log=%q", f.ctx != nil, buf.String())
+	}
+
+	buf.Reset()
+	f.ctx = nil
+	mode = "suggest"
+	o.Observe("room", "send", webTurn, nil)
+	if f.ctx != nil || buf.Len() != 0 {
+		t.Fatal("suggest mode reached the store or the log")
 	}
 }

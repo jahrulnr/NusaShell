@@ -133,6 +133,10 @@ type modelInputBody struct {
 	// MediaOptions are the media model's generation defaults; absent
 	// clears them, as the document replaces the stored one.
 	MediaOptions *mediaOptionsDTO `json:"mediaOptions"`
+	// AddedBy is accepted so a read→write round-trip of the read
+	// projection does not trip the strict decoder. The server derives
+	// provenance itself — this value is never mapped into the input.
+	AddedBy string `json:"addedBy"`
 }
 
 // put replaces the whole readable document at :id — Upsert owns apiKey

@@ -52,7 +52,7 @@ func (a *App) SpawnThread(ctx context.Context, in appboard.ThreadSpawn) (appboar
 	out, err := a.Spawn(ctx, "", SpawnInput{
 		Prompt: in.Prompt, Title: in.Title, Project: in.Project,
 		Agent: in.Agent, Provider: in.Provider, Model: in.Model,
-		Effort: in.Effort, Origin: enum.TurnOriginBoard,
+		Effort: in.Effort, Origin: enum.TurnOriginBoard, Fusion: in.Fusion,
 	})
 	if err != nil {
 		return appboard.SpawnedThread{}, err

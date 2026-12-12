@@ -454,6 +454,80 @@ func TestChatsWorkspaceLeafRoundTrips(t *testing.T) {
 	}
 }
 
+// models.threads.fusion is the threads role's third binding leaf: readable
+// and writable like the runtime leaves, exclusive with them — a PATCH that
+// leaves a runtime leaf set beside it fails validation and writes nothing,
+// and the other roles' fusion leaves stay outside the whitelist.
+func TestThreadsFusionLeaf(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	threads := func() map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/settings")
+		if rec.Code != 200 {
+			t.Fatalf("GET /api/settings = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		section, _ := doc["models"].(map[string]any)["threads"].(map[string]any)
+		return section
+	}
+
+	// The empty leaf is readable before anything is set.
+	if got := threads()["fusion"]; got != "" {
+		t.Fatalf("GET models.threads.fusion = %v, want the empty default", got)
+	}
+
+	// A runtime pick and a fusion cannot share the role: setting the fusion
+	// atomically clears the runtime leaves in the same write.
+	rec := doBody(t, r, "PATCH", "/api/settings",
+		`{"values":{"models.threads.provider":"or","models.threads.model":"m","models.threads.effort":"high"}}`)
+	if rec.Code != 200 {
+		t.Fatalf("PATCH runtime = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBody(t, r, "PATCH", "/api/settings",
+		`{"values":{"models.threads.fusion":"pair","models.threads.agent":"","models.threads.provider":"","models.threads.model":"","models.threads.effort":""}}`)
+	if rec.Code != 200 {
+		t.Fatalf("PATCH fusion = %d: %s", rec.Code, rec.Body.String())
+	}
+	section := threads()
+	if section["fusion"] != "pair" || section["provider"] != "" || section["model"] != "" || section["agent"] != "" {
+		t.Fatalf("after PATCH: models.threads = %v", section)
+	}
+
+	// Fusion beside a live runtime leaf is refused by validation — the
+	// detail names the conflicting key and nothing is written.
+	rec = doBody(t, r, "PATCH", "/api/settings",
+		`{"values":{"models.threads.fusion":"pair","models.threads.provider":"or"}}`)
+	if rec.Code != 400 {
+		t.Fatalf("fusion + provider = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if detail := problemDetail(t, rec); !strings.Contains(detail, "models.threads.provider") {
+		t.Fatalf("detail = %q, want the conflicting leaf named", detail)
+	}
+	if got := threads()["provider"]; got != "" {
+		t.Fatalf("a refused write changed the role: %v", threads())
+	}
+
+	// Fusion is a threads-only leaf: the chat and utility roles refuse it
+	// before any write.
+	for _, body := range []string{
+		`{"values":{"models.chat.fusion":"pair"}}`,
+		`{"values":{"models.utility.fusion":"pair"}}`,
+	} {
+		if rec := doBody(t, r, "PATCH", "/api/settings", body); rec.Code != 400 {
+			t.Fatalf("%s: want 400, got %d", body, rec.Code)
+		}
+	}
+}
+
 // The notification leaves — the desktop and sidekick switches plus one
 // leaf per event category — are readable and writable through the same
 // settings document; a category the file never names stays absent, which

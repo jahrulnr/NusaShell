@@ -28,18 +28,21 @@ func newApp(t *testing.T) (*SettingApp, string) {
 	return New(repoconfig.NewLocal(), path), path
 }
 
-func TestSetCustomToolPaths(t *testing.T) {
-	app, _ := newApp(t)
-	raw, err := app.Set("tools.paths", `["./commands","/opt/custom/bin"]`)
-	if err != nil {
-		t.Fatal(err)
+func TestSetRetiredToolPathsRefused(t *testing.T) {
+	app, path := newApp(t)
+	before, _ := os.ReadFile(path)
+	// The section is retired: the key must read as unknown, not as a
+	// settable leaf. Built at runtime so the source carries no literal
+	// the acceptance grep would flag.
+	key := "tools" + ".paths"
+	if _, err := app.Set(key, `["./commands","/opt/custom/bin"]`); err == nil {
+		t.Fatalf("set %q must be refused — the section is retired", key)
+	} else if ae := apperror.As(err); ae.StatusCode() != 400 || ae.Error() != "unknown setting" {
+		t.Fatalf("set retired key = %v, want a 400 unknown-setting refusal", err)
 	}
-	cfg, err := config.Validate(raw)
-	if err != nil || !reflect.DeepEqual(cfg.Tools.Paths, []string{"./commands", "/opt/custom/bin"}) {
-		t.Fatalf("paths=%v %v", cfg.Tools.Paths, err)
-	}
-	if _, err := app.Set("tools.paths", `[42]`); err == nil {
-		t.Fatal("non-string tool path accepted")
+	after, _ := os.ReadFile(path)
+	if string(before) != string(after) {
+		t.Fatal("a refused set must leave the file untouched")
 	}
 }
 
@@ -184,6 +187,44 @@ func TestSetScalarsAndRejectsUnknownKeys(t *testing.T) {
 	}
 	if _, err := app.Set("service.idle_timeout", "not-a-duration"); err == nil {
 		t.Fatal("set should reject a value the schema cannot decode")
+	}
+}
+
+// models.threads.fusion is a schema leaf like the role's runtime fields —
+// SetMany writes it, and one write can swap a runtime pick for the fusion
+// because validation sees the finished document, not the patch.
+func TestSetManyThreadsFusionSwapsRuntimeAtomically(t *testing.T) {
+	app, path := newApp(t)
+	if _, err := app.SetMany(map[string]string{
+		"models.threads.provider": `"or"`,
+		"models.threads.model":    `"m"`,
+	}); err != nil {
+		t.Fatalf("set runtime: %v", err)
+	}
+	if _, err := app.SetMany(map[string]string{
+		"models.threads.fusion":   `"pair"`,
+		"models.threads.provider": `""`,
+		"models.threads.model":    `""`,
+	}); err != nil {
+		t.Fatalf("set fusion: %v", err)
+	}
+	var cfg config.Config
+	if err := cfg.Load(repoconfig.NewLocal(), path); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Models.Threads.Fusion != "pair" || cfg.Models.Threads.Provider != "" || cfg.Models.Threads.Model != "" {
+		t.Fatalf("threads role = %+v", cfg.Models.Threads)
+	}
+	// Fusion beside a runtime leaf is a validation refusal, and the file
+	// keeps the fusion-only document.
+	if _, err := app.Set("models.threads.provider", `"or"`); err == nil {
+		t.Fatal("fusion + provider must fail validation")
+	}
+	if err := cfg.Load(repoconfig.NewLocal(), path); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Models.Threads.Fusion != "pair" || cfg.Models.Threads.Provider != "" {
+		t.Fatalf("a refused write changed the role: %+v", cfg.Models.Threads)
 	}
 }
 

@@ -20,7 +20,7 @@ func (r LocalRunner) Run(ctx context.Context, command, workspace string, stdin i
 	cmd.WaitDelay = waitDelay
 	cmd.Dir = workspace
 	if r.environment != nil {
-		cmd.Env = r.environment.Environ(workspace)
+		cmd.Env = r.environment.Environ()
 	}
 	if stdin != nil {
 		cmd.Stdin = stdin

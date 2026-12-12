@@ -103,6 +103,34 @@ hides the symptom. If the design is sound and the issue is genuinely missing
 handling (for example, an unhandled error), add the necessary targeted handling
 without forcing a broader refactor.
 
+## Board tickets in this project
+
+A ticket is the work agreement another room executes cold, so it carries the
+impact, not only the surface. Every feature or bug ticket names both of these
+before it is worked:
+
+- **Blast radius** — what the change makes stale: every consumer that reads the
+  field, type, port, or record it touches (symbol or path); the `docs/api`
+  contract and OpenAPI, `docs/cli-guide.md`, the tutorial, and the shipped skill
+  under `assets/skills/` that must change in the same commit; whether a released
+  version wrote the data whose shape changes, and therefore whether a numbered
+  `migration/` entry is owed; and the runtime paths whose behavior differs
+  afterwards.
+- **Done means** — the whole set the ticket owes: code, focused tests, `docs/api`
+  + OpenAPI, the CLI or user guide, the shipped skill, one CHANGELOG bullet, a
+  migration when released data changes shape, and the end-to-end evidence. A
+  surface left unmentioned is a surface nobody completes.
+
+A change to a shared contract — a config type, a port, a schema, how a capability
+reaches a model — records its design decision on the ticket (options,
+recommendation, decision, reason) before implementation. An implementer who finds
+the design wrong comments and stops rather than improvising a second contract.
+
+`done` belongs to the reviewer: a bug or feature moves to `review` with its
+evidence, and the reviewer runs the checks itself before closing it or sending it
+back with every finding in one comment. A ticket with no reviewer — no behavior,
+or closed directly by the owner — says so.
+
 ## Git
 
 Do not commit, amend, push, tag, or cut a release. Leave the change in the

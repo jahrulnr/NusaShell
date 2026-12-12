@@ -625,3 +625,67 @@ func TestAggregatorRoundtrip(t *testing.T) {
 		t.Error("an unknown aggregator hydrated")
 	}
 }
+
+// The provenance flag round-trips: an owner entry keeps its flag through
+// save/load, and every written model carries the field explicitly —
+// api included — so a later refresh can tell catalog imports apart.
+func TestModelAddedByRoundtrip(t *testing.T) {
+	repo := newRepo(t)
+	g, _ := aggregate.NewProvider("g", "n", "https://x", enum.StyleCompletion)
+	owner, _ := entity.NewModel("manual")
+	owner.SetAddedBy(enum.ModelOriginOwner)
+	cataloged, _ := entity.NewModel("from-catalog") // api by default
+	g.SetModels([]entity.Model{owner, cataloged})
+	if err := repo.Save(t.Context(), &g); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(repo.(*ProviderRepository).file("g"))
+	if !strings.Contains(string(raw), `"addedBy": "owner"`) ||
+		!strings.Contains(string(raw), `"addedBy": "api"`) {
+		t.Fatalf("addedBy must be written for every model: %s", raw)
+	}
+	got, err := repo.Load(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]enum.ModelOrigin{
+		"manual":       enum.ModelOriginOwner,
+		"from-catalog": enum.ModelOriginAPI,
+	} {
+		m, ok := got.Model(id)
+		if !ok || m.AddedBy() != want {
+			t.Fatalf("%s addedBy = %q (found %v), want %q", id, m.AddedBy(), ok, want)
+		}
+	}
+}
+
+// A record written before the flag existed carries no addedBy — its
+// models read as api, the provenance every entry of that era had.
+func TestModelAddedByAbsentReadsAPI(t *testing.T) {
+	dir := t.TempDir()
+	rec := `{"id":"g","style":"completion","endpoint":"https://x","stream":true,"models":[{"id":"old"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "g.json"), []byte(rec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g, err := NewProviderRepository(dir, nil).Load(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := g.Model("old")
+	if !ok || m.AddedBy() != enum.ModelOriginAPI {
+		t.Fatalf("legacy model addedBy = %q (found %v), want api", m.AddedBy(), ok)
+	}
+}
+
+// An addedBy outside the known set is a corrupt record, not a value to
+// guess at — the same rule every other enum field on the record follows.
+func TestModelAddedByUnknownFailsDecode(t *testing.T) {
+	dir := t.TempDir()
+	rec := `{"id":"g","style":"completion","endpoint":"https://x","stream":true,"models":[{"id":"m","addedBy":"bogus"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "g.json"), []byte(rec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewProviderRepository(dir, nil).Load(t.Context(), "g"); err == nil {
+		t.Fatal("unknown addedBy hydrated")
+	}
+}

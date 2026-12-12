@@ -298,7 +298,12 @@ function ProviderDialog({ provider, onClose }) {
       await loadProviders();
       await loadUsage();
       const added = res.added?.length || 0;
-      toast(`Saved ${res.name || res.id}${added ? ` · imported ${added} model${added === 1 ? '' : 's'}` : ''}.`);
+      const removed = res.removed || [];
+      const msg = `Saved ${res.name || res.id}` +
+        (added ? ` · imported ${added} model${added === 1 ? '' : 's'}` : '') +
+        (removed.length ? ` · removed ${removed.length} stale model${removed.length === 1 ? '' : 's'}: ${removed.join(', ')}` : '');
+      // Pruned ids are long — hold the toast long enough to read them.
+      toast(msg + '.', 'info', removed.length ? 8000 : 3500);
       if (res.catalogError) toast('Saved, but the model catalog could not be fetched: ' + res.catalogError, 'error');
       onClose();
     } catch (e) { setErr(errorText(e)); }
@@ -311,7 +316,16 @@ function ProviderDialog({ provider, onClose }) {
       const res = await api.importModels(f.id);
       setModels(res.models);
       await loadProviders();
-      setNote(res.catalogError ? 'Catalog fetch failed: ' + res.catalogError : `Imported ${res.added.length} new model${res.added.length === 1 ? '' : 's'}.`);
+      if (res.catalogError) {
+        setNote('Catalog fetch failed: ' + res.catalogError);
+      } else {
+        const added = res.added?.length || 0;
+        const removed = res.removed || [];
+        const parts = [];
+        if (added) parts.push(`Imported ${added} new model${added === 1 ? '' : 's'}.`);
+        if (removed.length) parts.push(`Removed ${removed.length} stale model${removed.length === 1 ? '' : 's'}: ${removed.join(', ')}.`);
+        setNote(parts.length ? parts.join(' ') : 'Catalog is already up to date.');
+      }
     } catch (e) { setErr(errorText(e)); }
     setBusy('');
   };
@@ -374,7 +388,7 @@ function ProviderDialog({ provider, onClose }) {
           <span class="text-muted">Models <span class="text-faint">(${models.length})</span></span>
           ${!isNew && html`<${Button} kind="ghost" busy=${busy === 'import'} disabled=${!!busy} onClick=${refresh}><${Icon} name="refresh" size=${14} /> Refresh from provider</${Button}>`}
         </div>
-        ${note && html`<div class="text-xs text-muted">${note}</div>`}
+        ${note && html`<div class="text-xs text-muted break-words">${note}</div>`}
         ${isNew && html`<p class="text-xs text-muted">Models are imported from the provider's catalog when you save.</p>`}
         <div class="flex gap-2">
           ${models.length > 0 && html`<input class=${inputCls} value=${q} onInput=${(e) => setQ(e.target.value)} placeholder="Filter models" />`}
@@ -439,6 +453,8 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
         <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${13} class="text-faint" />
         <span class="truncate">${m.name || m.id}${m.name && m.name !== m.id && html`<span class="ml-2 text-faint font-mono text-xs">${m.id}</span>`}</span>
       </button>
+      ${m.addedBy === 'owner' && html`<span class="text-[11px] text-muted border border-line rounded px-1.5 shrink-0" title="Hand-entered">owner</span>`}
+      ${m.addedBy === 'api' && html`<span class="text-[11px] text-muted border border-line rounded px-1.5 shrink-0" title="Catalog import">catalog</span>`}
       ${m.style && m.style !== providerStyle && html`<span class="text-[11px] text-accent border border-accent/40 rounded px-1.5 shrink-0" title="Uses its own API style">${STYLE_SHORT[m.style]}</span>`}
       ${m.modelType && m.modelType !== 'text' && html`<span class="text-[11px] text-muted border border-line rounded px-1.5 shrink-0">${m.modelType}</span>`}
       ${set > 0 && html`<span class="hidden sm:inline text-[11px] text-muted border border-line rounded px-1.5 shrink-0">${set} option${set === 1 ? '' : 's'} set</span>`}

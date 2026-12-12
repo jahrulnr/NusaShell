@@ -22,10 +22,10 @@ import (
 // writer, or folders leaves every route unregistered, so a surface missing a
 // port never answers half-wired. Folders is the other workspace folders a name must be
 // free in: the page must see them, and a test that means one workspace passes
-// an explicit empty source (oneWorkspace), never nil. Budget is the catalog's
-// byte budget — validation, apply, and the page's remaining-bytes line all
-// read it. Log receives the revert failures that leave the file and the
-// database apart.
+// an explicit empty source (oneWorkspace), never nil. Budget is read for
+// each GET /skills response that reports the remaining-bytes line, so a
+// settings change is visible without a restart. Log receives the revert
+// failures that leave the file and the database apart.
 type Deps struct {
 	Catalog   drepo.Skills
 	Ownership drepo.SkillOwnership
@@ -34,7 +34,7 @@ type Deps struct {
 	Deletions drepo.SkillDeletions
 	Writer    drepo.SkillWriter
 	Log       drepo.Logger
-	Budget    int
+	Budget    func() int
 	// Folders lists the other workspace folders a name must be free in. It is
 	// required: a page that cannot see them would take a name that another
 	// workspace already holds.
@@ -59,15 +59,16 @@ func Register(api *gin.RouterGroup, d Deps) {
 		return
 	}
 	s := &server{
-		listDeps: appskill.ListDeps{Catalog: d.Catalog, Ownership: d.Ownership, Proposals: d.Proposals, Folders: d.Folders, Writer: d.Writer, Budget: d.Budget},
+		listDeps: appskill.ListDeps{Catalog: d.Catalog, Ownership: d.Ownership, Proposals: d.Proposals, Folders: d.Folders, Writer: d.Writer},
 		moveDeps: appskill.MoveDeps{Catalog: d.Catalog, Ownership: d.Ownership},
 		applyDeps: appskill.ApplyDeps{
 			Proposals: d.Proposals, Decisions: d.Decisions, Ownership: d.Ownership,
-			Catalog: d.Catalog, Writer: d.Writer, Log: d.Log, Budget: d.Budget, Folders: d.Folders,
+			Catalog: d.Catalog, Writer: d.Writer, Log: d.Log, Folders: d.Folders,
 		},
 		deleteDeps: appskill.DeleteDeps{
 			Catalog: d.Catalog, Ownership: d.Ownership, Deletions: d.Deletions, Log: d.Log,
 		},
+		budget: d.Budget,
 		review: d.Review,
 		rooms:  d.Rooms,
 	}
@@ -88,10 +89,21 @@ type server struct {
 	moveDeps   appskill.MoveDeps
 	applyDeps  appskill.ApplyDeps
 	deleteDeps appskill.DeleteDeps
-	review     drepo.SkillReviewStates
-	rooms      interface {
+	// budget is the live catalog byte budget reader for the Skills page.
+	budget func() int
+	review drepo.SkillReviewStates
+	rooms  interface {
 		Info(context.Context, string) (drepo.ConversationInfo, error)
 	}
+}
+
+// catalogBudget resolves the budget for one page request. A nil reader
+// answers 0, which the page shows as no budget set.
+func (s *server) catalogBudget() int {
+	if s.budget == nil {
+		return 0
+	}
+	return s.budget()
 }
 
 // row is the wire shape of one Skills-page line: the catalog entry the
@@ -176,7 +188,9 @@ type reviewRoomProgress struct {
 // holds; the transport does not page it, because the catalog is bounded by
 // the byte budget the loop enforces. Reading the page writes nothing.
 func (s *server) list(c *gin.Context) {
-	page, err := appskill.List(c.Request.Context(), s.listDeps, c.Query("workspace"))
+	deps := s.listDeps
+	deps.Budget = s.catalogBudget()
+	page, err := appskill.List(c.Request.Context(), deps, c.Query("workspace"))
 	if err != nil {
 		transport.RespondError(c, err)
 		return
@@ -464,7 +478,8 @@ func (s *server) revert(c *gin.Context) {
 	if !transport.DecodeJSON(c, &body) {
 		return
 	}
-	err := appskill.Revert(c.Request.Context(), s.applyDeps, appskill.RevertInput{
+	deps := s.applyDeps
+	err := appskill.Revert(c.Request.Context(), deps, appskill.RevertInput{
 		ID: id, Reason: body.Reason, Workspace: c.Query("workspace"), Now: time.Now(),
 	})
 	if err != nil {

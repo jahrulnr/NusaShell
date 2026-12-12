@@ -122,6 +122,11 @@ func TestParseRoundtripsRemaining(t *testing.T) {
 			t.Fatalf("ModelType %q roundtrip failed", v)
 		}
 	}
+	for _, v := range []ModelOrigin{ModelOriginOwner, ModelOriginAPI} {
+		if got, f := ParseModelOrigin(v.String()); !f || got != v {
+			t.Fatalf("ModelOrigin %q roundtrip failed", v)
+		}
+	}
 	for _, v := range []Modality{ModalityText, ModalityImage, ModalityAudio, ModalityVideo, ModalityFile} {
 		if got, f := ParseModality(v.String()); !f || got != v {
 			t.Fatalf("Modality %q roundtrip failed", v)

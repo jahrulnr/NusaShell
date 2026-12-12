@@ -16,7 +16,7 @@ func TestSkillsImprovementDefaultsSuggestAndIsSettable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"skills":{"improvement":"suggest","catalog_max_bytes":32768,"review":{"model":{"agent":"","provider":"","model":""},"cadence":15,"max_iterations":12,"budget_percent":60}}`) {
+	if !strings.Contains(string(raw), `"skills":{"improvement":"suggest","catalog_max_bytes":32768,"review":{"model":{"agent":"","provider":"","model":"","fusion":""},"cadence":15,"max_iterations":12,"budget_percent":60}}`) {
 		t.Fatalf("defaults do not carry the documented skills defaults: %s", raw)
 	}
 }
@@ -128,6 +128,7 @@ func TestSkillsReviewDefaultsAndModelShapes(t *testing.T) {
 		{"both", `{"skills":{"review":{"model":{"agent":"claude","provider":"openrouter","model":"qwen"}}}}`, false},
 		{"provider alone", `{"skills":{"review":{"model":{"provider":"openrouter"}}}}`, false},
 		{"model alone", `{"skills":{"review":{"model":{"model":"qwen"}}}}`, false},
+		{"fusion", `{"skills":{"review":{"model":{"fusion":"pair"}}}}`, false},
 	} {
 		if _, err := Validate([]byte(tc.json)); (err == nil) != tc.ok {
 			t.Fatalf("%s: accepted = %v, want %v (err %v)", tc.name, err == nil, tc.ok, err)

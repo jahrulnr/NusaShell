@@ -26,31 +26,82 @@ func (f *failingConversations) Load(context.Context, string) (*aggregate.Convers
 	return nil, errors.New("store down")
 }
 
-func TestWireSkillObserveOffRegistersNothing(t *testing.T) {
-	hooks := 0
-	edits := wireSkillObserve("off", func(func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact)) {
-		hooks++
-	}, nil, nil)
-	if edits != nil || hooks != 0 {
-		t.Fatalf("off: edit evidence %v and %d finished hooks; want neither", edits, hooks)
+// The observe hook registers in every mode — the live mode read inside the
+// observer is the gate. Off still returns the edit evidence, so a later
+// switch to observe sees the rewrites recorded while it was off; the hook
+// itself does nothing until the mode says observe.
+func TestWireSkillObserveRegistersTheHookInEveryMode(t *testing.T) {
+	for _, mode := range []string{"off", "observe", "suggest"} {
+		var hooks []func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact)
+		store := &failingConversations{}
+		var buf bytes.Buffer
+		edits := wireSkillObserve(func() string { return mode }, func(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact)) {
+			hooks = append(hooks, fn)
+		}, store, slog.New(slog.NewTextHandler(&buf, nil)))
+		if edits == nil || len(hooks) != 1 {
+			t.Fatalf("%s: edit evidence %v and %d finished hooks; want evidence and one hook", mode, edits, len(hooks))
+		}
+		hooks[0]("room", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
+		wantLoads := 0
+		if mode == "observe" {
+			wantLoads = 1
+		}
+		if store.loads != wantLoads {
+			t.Fatalf("%s: the hook read the room %d times, want %d", mode, store.loads, wantLoads)
+		}
 	}
 }
 
-func TestWireSkillObserveRegistersOneHookThatLogsOnce(t *testing.T) {
+func TestWireSkillObserveOffDoesNoWork(t *testing.T) {
 	var hooks []func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact)
 	store := &failingConversations{}
 	var buf bytes.Buffer
-	edits := wireSkillObserve("observe", func(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact)) {
+	edits := wireSkillObserve(func() string { return "off" }, func(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact)) {
 		hooks = append(hooks, fn)
 	}, store, slog.New(slog.NewTextHandler(&buf, nil)))
 	if edits == nil || len(hooks) != 1 {
-		t.Fatalf("observe: edit evidence %v and %d finished hooks; want evidence and one hook", edits, len(hooks))
+		t.Fatalf("off: edit evidence %v and %d finished hooks; want evidence and one hook", edits, len(hooks))
 	}
 	hooks[0]("room", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
+	if store.loads != 0 {
+		t.Fatalf("off read the room %d times, want none", store.loads)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("off logged %q, want silence", buf.String())
+	}
+}
+
+func TestWireSkillObserveFollowsTheLiveMode(t *testing.T) {
+	mode := "off"
+	var hooks []func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact)
+	store := &failingConversations{}
+	var buf bytes.Buffer
+	wireSkillObserve(func() string { return mode }, func(fn func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, _ valueobject.TurnFact)) {
+		hooks = append(hooks, fn)
+	}, store, slog.New(slog.NewTextHandler(&buf, nil)))
+	if len(hooks) != 1 {
+		t.Fatalf("registered %d finished hooks, want one", len(hooks))
+	}
+	fire := func() {
+		hooks[0]("room", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})
+	}
+
+	fire()
+	if store.loads != 0 || buf.Len() != 0 {
+		t.Fatalf("off: loads=%d log=%q, want neither", store.loads, buf.String())
+	}
+	mode = "observe"
+	fire()
 	if store.loads != 1 {
-		t.Fatalf("the hook read the room %d times, want once", store.loads)
+		t.Fatalf("observe: the hook read the room %d times, want once", store.loads)
 	}
 	if out := buf.String(); strings.Count(out, "\n") != 1 || !strings.Contains(out, "msg=skill_observe_failed conv=room") {
 		t.Fatalf("the hook logged %q, want one skill_observe_failed line", out)
+	}
+	mode = "suggest"
+	buf.Reset()
+	fire()
+	if store.loads != 1 || buf.Len() != 0 {
+		t.Fatalf("suggest: loads=%d log=%q, want neither", store.loads, buf.String())
 	}
 }

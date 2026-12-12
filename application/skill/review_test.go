@@ -268,8 +268,9 @@ func (f reviewCalls) List(_ context.Context, q drepo.ModelCallQuery) ([]valueobj
 	return out, nil
 }
 
-// reviewDeps wires a pass over the fakes; cadence is the trigger knob. The
-// state port is the interface so a test can swap in the real store.
+// reviewDeps wires a pass over the fakes; cadence is the trigger knob and
+// mode answers "suggest" unless a test swaps it. The state port is the
+// interface so a test can swap in the real store.
 func reviewDeps(convs *reviewConvs, states drepo.SkillReviewStates, launch ReviewLauncher, cadence func() int) ReviewDeps {
 	return ReviewDeps{
 		Convs:        convs,
@@ -281,6 +282,7 @@ func reviewDeps(convs *reviewConvs, states drepo.SkillReviewStates, launch Revie
 		Resolve:      func(context.Context) (string, string, error) { return "prov", "model", nil },
 		Instructions: "Review {{scope}} after {{iterations}} calls.\n{{evidence}}",
 		Cadence:      cadence,
+		Mode:         modeFunc("suggest"),
 		Now:          func() time.Time { return time.Now() },
 	}
 }
@@ -1302,4 +1304,102 @@ func TestReviewPassLogsTheOutcomeLine(t *testing.T) {
 	st := waitPass(t, states, "conv:"+conv.ID())
 
 	waitLine(t, &buf, "skill_review", "conv="+st.RoomID, "calls=", "result="+reviewResultNone)
+}
+
+// The mode gate is the trigger's first statement — above all
+// AddRoomIterations — so a turn finished while the loop is off leaves no
+// count behind: switching suggest back on cannot fire a pass on work the
+// loop was never allowed to see.
+func TestReviewTriggerModeGatePrecedesCounting(t *testing.T) {
+	convs, states := newReviewConvs(), newReviewStates()
+	launch := &reviewLaunch{convs: convs, states: states}
+	now := time.Now()
+	conv := workRoom(t, "", "", 3, now)
+	convs.add(conv)
+	scope := "conv:" + conv.ID()
+	ctx := context.Background()
+
+	mode := "off"
+	deps := reviewDeps(convs, states, launch.launch, func() int { return 5 })
+	deps.Mode = func() string { return mode }
+
+	// Off: the finished turn counts nothing and launches nothing.
+	ReviewTrigger(ctx, deps, conv.ID(), webTurn)
+	if _, ok, _ := states.RoomIterations(ctx, scope, conv.ID()); ok {
+		t.Fatal("off mode wrote a room counter")
+	}
+	if len(states.rows) != 0 || launch.count() != 0 {
+		t.Fatalf("off mode wrote state or launched: rows=%d launches=%d", len(states.rows), launch.count())
+	}
+
+	// Suggest: the same finished turn now counts toward the cadence.
+	mode = "suggest"
+	ReviewTrigger(ctx, deps, conv.ID(), webTurn)
+	room, ok, err := states.RoomIterations(ctx, scope, conv.ID())
+	if err != nil || !ok || room.Iterations != 3 {
+		t.Fatalf("suggest mode counter = %+v ok=%v err=%v, want 3", room, ok, err)
+	}
+
+	// Off again: the next turn's five calls must not accrue. Counted, they
+	// would carry the scope to 8 — over the cadence of 5 — and the
+	// re-enabled trigger below would launch a pass on stale work.
+	mode = "off"
+	owner := newMsg(t, "m9", enum.RoleUser, "more work")
+	owner.SetCreatedAt(now.Add(time.Minute))
+	conv.Append(owner)
+	for i := 0; i < 5; i++ {
+		m := callRound(t, fmt.Sprintf("b%d", i), "search", "hits", false)
+		m.SetCreatedAt(now.Add(time.Minute))
+		conv.Append(m)
+	}
+	reply := finalReply(t, "z2", "done again")
+	reply.SetCreatedAt(now.Add(time.Minute))
+	conv.Append(reply)
+	ReviewTrigger(ctx, deps, conv.ID(), webTurn)
+	room, _, _ = states.RoomIterations(ctx, scope, conv.ID())
+	if room.Iterations != 3 {
+		t.Fatalf("off turn accrued: iterations = %d, want the earlier 3 untouched", room.Iterations)
+	}
+	if st := states.row(scope); st.LastPassAt != (time.Time{}) || st.LastResult != "" {
+		t.Fatalf("off turn ran a pass: %+v", st)
+	}
+
+	// Re-enabled, only the turns finished under suggest count: one new
+	// call lands the counter at 4 — under cadence, no pass, no backlog.
+	mode = "suggest"
+	owner2 := newMsg(t, "m10", enum.RoleUser, "once more")
+	owner2.SetCreatedAt(now.Add(2 * time.Minute))
+	conv.Append(owner2)
+	call := callRound(t, "c1", "search", "hits", false)
+	call.SetCreatedAt(now.Add(2 * time.Minute))
+	conv.Append(call)
+	reply2 := finalReply(t, "z3", "done once more")
+	reply2.SetCreatedAt(now.Add(2 * time.Minute))
+	conv.Append(reply2)
+	ReviewTrigger(ctx, deps, conv.ID(), webTurn)
+	room, _, _ = states.RoomIterations(ctx, scope, conv.ID())
+	if room.Iterations != 4 {
+		t.Fatalf("iterations after re-enable = %d, want 4 — off turns left no backlog", room.Iterations)
+	}
+	if launch.count() != 0 {
+		t.Fatalf("launched %d passes on re-enable, want none under cadence", launch.count())
+	}
+}
+
+// A deps without a mode reader fails closed: nil is not suggest.
+func TestReviewTriggerNilModeFailsClosed(t *testing.T) {
+	convs, states := newReviewConvs(), newReviewStates()
+	launch := &reviewLaunch{convs: convs, states: states}
+	conv := workRoom(t, "", "", 50, time.Now())
+	convs.add(conv)
+	deps := reviewDeps(convs, states, launch.launch, cadence15)
+	deps.Mode = nil
+
+	ReviewTrigger(context.Background(), deps, conv.ID(), webTurn)
+	if launch.count() != 0 || len(states.rows) != 0 {
+		t.Fatal("a nil mode ran the pass")
+	}
+	if _, ok, _ := states.RoomIterations(context.Background(), "conv:"+conv.ID(), conv.ID()); ok {
+		t.Fatal("a nil mode wrote a room counter")
+	}
 }

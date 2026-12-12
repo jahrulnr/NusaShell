@@ -2,6 +2,7 @@ package appprovider
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -18,11 +19,14 @@ import (
 const catalogListTimeout = 15 * time.Second
 
 // AutoImportResult reports one provider's refresh outcome to the caller's
-// diagnostics sink. Added lists newly imported model ids; Error carries a
-// per-provider failure — one bad credential never aborts the pass.
+// diagnostics sink. Added lists newly imported model ids; Removed lists
+// the api-provenance ids the catalog stopped listing and the merge
+// pruned; Error carries a per-provider failure — one bad credential
+// never aborts the pass.
 type AutoImportResult struct {
 	Provider string   `json:"provider"`
 	Added    []string `json:"added,omitempty"`
+	Removed  []string `json:"removed,omitempty"`
 	Error    string   `json:"error,omitempty"`
 }
 
@@ -81,10 +85,11 @@ func (app *ProviderApp) RefreshModels(ctx context.Context) []AutoImportResult {
 			continue // corrupt record — nothing safe to merge into
 		}
 		r := AutoImportResult{Provider: snap.Provider.ID()}
-		if added, changed, err := app.importModels(ctx, snap.Provider.ID()); err != nil {
+		if added, removed, changed, err := app.importModels(ctx, snap.Provider.ID()); err != nil {
 			r.Error = err.Error()
 		} else {
 			r.Added = added
+			r.Removed = removed
 			if changed {
 				app.changed(snap.Provider.ID())
 			}
@@ -104,7 +109,7 @@ func (app *ProviderApp) ImportModels(ctx context.Context, id string) (UpsertOutc
 	if app.catalog == nil {
 		return UpsertOutcome{}, apperror.NewInternalError("model import unavailable", nil)
 	}
-	added, changed, err := app.importModels(ctx, id)
+	added, removed, changed, err := app.importModels(ctx, id)
 	if err != nil {
 		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
 			return UpsertOutcome{}, err
@@ -114,50 +119,64 @@ func (app *ProviderApp) ImportModels(ctx context.Context, id string) (UpsertOutc
 	if changed {
 		app.changed(id)
 	}
-	return UpsertOutcome{Added: added}, nil
+	return UpsertOutcome{Added: added, Removed: removed}, nil
 }
 
 // importModels fetches the provider catalog for one provider and merges it
 // into the record: unknown ids append, known ids backfill the metadata
-// fields they leave unknown. The provider call happens outside mu (network
-// latency must not serialize management ops); the inspect→merge→save window
-// holds it so a concurrent Upsert can't clobber the merged set. The merged
-// record goes through Save, which writes apiKey verbatim — safe only
-// because Inspect's snapshot carries the raw ref, never resolved material.
+// fields they leave unknown, and api-provenance entries the catalog
+// stopped listing are pruned — the catalog is the source of truth for
+// what the provider can serve. Owner-entered entries are never pruned,
+// and an owner entry that does appear in the catalog keeps its flag.
+// The provider call happens outside mu (network latency must not
+// serialize management ops); the inspect→merge→save window holds it so a
+// concurrent Upsert can't clobber the merged set. The merged record goes
+// through Save, which writes apiKey verbatim — safe only because
+// Inspect's snapshot carries the raw ref, never resolved material.
 // changed is true only when that merge committed a save; every error or
 // skipped merge answers false.
-func (app *ProviderApp) importModels(ctx context.Context, id string) (added []string, changed bool, err error) {
+func (app *ProviderApp) importModels(ctx context.Context, id string) (added, removed []string, changed bool, err error) {
 	// The ref is the stored credential identity. Load resolves it, so a
 	// later compare of Provider.ApiKey alone cannot see that the record
 	// still names the same "secret:" slot.
 	before, err := app.providers.Inspect(ctx, id)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	loaded, err := app.providers.Load(ctx, id)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	listCtx, cancel := context.WithTimeout(ctx, catalogListTimeout)
 	catalog, err := app.catalog.ListModels(listCtx, loaded)
 	cancel()
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
+	}
+	// nil means the provider exposes no catalog surface at all — there
+	// is nothing to merge and, critically, nothing to prune against.
+	if catalog == nil {
+		return nil, nil, false, nil
+	}
+	// An empty catalog is "the provider answered with nothing", not
+	// "every model is gone" — pruning on it would wipe the record.
+	if len(catalog) == 0 {
+		return nil, nil, false, errors.New("provider catalog returned no models; refresh skipped")
 	}
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	snap, err := app.providers.Inspect(ctx, id)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	if snap.Provider == nil {
-		return nil, false, nil // became unreadable between list and merge — skip
+		return nil, nil, false, nil // became unreadable between list and merge — skip
 	}
 	// Resolved material catches a rotation that keeps the same secret
 	// ref: the vault value changed, the stored "secret:" string did not.
 	now, err := app.providers.Load(ctx, id)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	// The catalog was fetched against the record as it was — an Upsert
 	// that replaced the endpoint, the style, or the credential since is
@@ -165,12 +184,16 @@ func (app *ProviderApp) importModels(ctx context.Context, id string) (added []st
 	// provider they cannot serve.
 	if snap.Provider.Endpoint() != loaded.Endpoint() || snap.Provider.Style() != loaded.Style() ||
 		snap.ApiKeyRef != before.ApiKeyRef || now.ApiKey() != loaded.ApiKey() {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	models := snap.Provider.Models()
 	index := make(map[string]int, len(models))
 	for i, m := range models {
 		index[m.ID()] = i
+	}
+	listed := make(map[string]bool, len(catalog))
+	for _, cm := range catalog {
+		listed[cm.ID] = true
 	}
 	merged := false
 	for _, cm := range catalog {
@@ -190,8 +213,24 @@ func (app *ProviderApp) importModels(ctx context.Context, id string) (added []st
 		index[cm.ID] = len(models) - 1
 		merged = true
 	}
+	// The catalog is the source of truth: an api entry the provider
+	// stopped listing can never be sent, so the record drops it. Owner
+	// entries are exempt — the owner added them deliberately — and an
+	// entry present in the catalog keeps whatever flag it already has.
+	kept := make([]entity.Model, 0, len(models))
+	for _, m := range models {
+		if !listed[m.ID()] && m.AddedBy() == enum.ModelOriginAPI {
+			removed = append(removed, m.ID())
+			continue
+		}
+		kept = append(kept, m)
+	}
+	models = kept
+	if len(removed) > 0 {
+		merged = true
+	}
 	if !merged {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	snap.Provider.SetModels(models)
 	// Inspect hydrates with an empty apiKey — the record's credential field
@@ -200,9 +239,9 @@ func (app *ProviderApp) importModels(ctx context.Context, id string) (added []st
 	// Load's resolved material, which Save would persist as plaintext.
 	snap.Provider.SetApiKey(snap.ApiKeyRef)
 	if err := app.providers.Save(ctx, snap.Provider); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
-	return added, true, nil
+	return added, removed, true, nil
 }
 
 // applyCatalogModel backfills provider-declared metadata onto a stored

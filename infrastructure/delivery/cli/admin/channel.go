@@ -93,10 +93,10 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var (
 		enabled, readReceipts, sendTyping, raw, tokenStdin, full bool
 		policy, to, text, file, caption                          string
-		thread                                                     string
-		cursor, chat, sender                                       string
-		id, outPath                                                string
-		retention, pacing, queueCap, limit, page                   int
+		thread                                                   string
+		cursor, chat, sender                                     string
+		id, outPath                                              string
+		retention, pacing, queueCap, limit, page                 int
 	)
 	switch op {
 	case "set":

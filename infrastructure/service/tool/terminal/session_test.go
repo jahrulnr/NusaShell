@@ -733,8 +733,7 @@ type gatingEnv struct {
 	release chan struct{}
 }
 
-func (e *gatingEnv) ToolPaths(string) []string { return nil }
-func (e *gatingEnv) Environ(string) []string {
+func (e *gatingEnv) Environ() []string {
 	close(e.entered)
 	<-e.release
 	return nil

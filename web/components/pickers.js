@@ -7,7 +7,7 @@
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { state, useStore } from '../lib/store.js';
 import { api } from '../lib/api.js';
-import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, studioKind, studioOutputDir } from '../lib/chat.js';
+import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, setStudioModel, studioKind, studioOutputDir } from '../lib/chat.js';
 import { groupCatalogModels, modelRowId, shortModelName } from '../lib/models.js';
 import { Icon } from './icons.js';
 import { AgentOptionsNotice } from './agentbar.js';
@@ -265,7 +265,9 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
               : (sel.runtime === (studio ? 'studio' : 'harness')) && grp.id === sel.providerId && selShort === m.id);
             const pick = grp.kind === 'agent'
               ? () => choose({ runtime: 'agent', agentId: grp.id, providerId: '', modelId: m.id, effort: 'default', upstream: '' })
-              : () => choose({ runtime: studio ? 'studio' : 'harness', agentId: '', providerId: grp.id, modelId: m.id, effort: 'default', upstream: '' });
+              : studio
+                ? () => setStudioModel(room, grp.id, m.id)
+                : () => choose({ runtime: 'harness', agentId: '', providerId: grp.id, modelId: m.id, effort: 'default', upstream: '' });
             return html`<button key=${m.id || 'default'} type="button" onClick=${pick}
               class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover', active && 'bg-hover')}>
               <span class="flex-1 truncate">${m.name || m.id}</span>
@@ -317,9 +319,10 @@ export function ModelPicker({ room, value, onPick, simple = false, placement = '
   const useFallback = () => {
     const pv = info.bindingFallback;
     if (!pv) return;
-    choose(pv.agentId
+    if (studio && !pv.agentId) setStudioModel(room, pv.providerId, pv.modelId);
+    else choose(pv.agentId
       ? { runtime: 'agent', agentId: pv.agentId, providerId: '', modelId: '', effort: 'default', upstream: '' }
-      : { runtime: studio ? 'studio' : 'harness', agentId: '', providerId: pv.providerId, modelId: pv.modelId, effort: 'default', upstream: '' });
+      : { runtime: 'harness', agentId: '', providerId: pv.providerId, modelId: pv.modelId, effort: 'default', upstream: '' });
     setOpen(false);
   };
   const chosen = sel.runtime === 'agent' || !!((sel.runtime === 'harness' || sel.runtime === 'studio') && sel.modelId);

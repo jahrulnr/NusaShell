@@ -34,6 +34,9 @@ type fakeRooms struct {
 	// each one answered, by id.
 	questions map[string][]valueobject.Elicitation
 	answers   map[string]valueobject.ElicitationAnswer
+	// activity is each room's live tool-call record, as the job layer keeps
+	// it for the room's active turn.
+	activity map[string][]appjob.LiveToolCall
 	// histErr makes one room's history unreadable.
 	histErr map[string]error
 	// env is where the target's workspace runs; the zero value is "", which the
@@ -120,6 +123,12 @@ func (f *fakeRooms) PendingElicitations(convID string) []valueobject.Elicitation
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.questions[convID]
+}
+
+func (f *fakeRooms) LiveActivity(convID string) []appjob.LiveToolCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]appjob.LiveToolCall(nil), f.activity[convID]...)
 }
 
 // AnswerElicitation records the answer and closes the question, like the
@@ -675,6 +684,43 @@ func TestSpawnThreadBoardOrigin(t *testing.T) {
 		t.Fatalf("unlabelled spawn err = %v", err)
 	}
 	<-turns.runs
+}
+
+// A board spawn may carry the owner's fusion default instead of a runtime:
+// self is empty so no caller inheritance is consulted, an incomplete
+// runtime is no refusal, and the first send resolves the lead — the spawn
+// only has to carry the id.
+func TestSpawnThreadFusionCarriesNoRuntime(t *testing.T) {
+	app, _, turns := setup(t)
+	ctx := context.Background()
+	turns.spawnLabel = "newbie"
+
+	spawned, err := app.SpawnThread(ctx, appboard.ThreadSpawn{
+		Prompt: "You have been assigned ticket #1: Work", Title: "Board #1: Work",
+		Project: "Site", Fusion: "fusion_pair",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spawned.Label != "newbie" {
+		t.Fatalf("spawned = %+v", spawned)
+	}
+	r := <-turns.runs
+	if r.opts.Fusion != "fusion_pair" || r.agent != "" || r.provider != "" || r.model != "" {
+		t.Fatalf("fusion spawn ran %+v", r)
+	}
+	if r.origin.Kind != enum.TurnOriginBoard || r.relay != nil {
+		t.Fatalf("fusion spawn origin/relay = %+v / %+v", r.origin, r.relay)
+	}
+}
+
+// A worker is task-scoped and read-bounded; it cannot lead a fusion, so the
+// combination refuses before a room exists.
+func TestSpawnWorkerRefusesFusion(t *testing.T) {
+	app, _, _ := setup(t)
+	if _, err := spawnWorker(t, app, SpawnInput{Prompt: "x", Fusion: "fusion_pair"}); err == nil || !strings.Contains(err.Error(), "fusion") {
+		t.Fatalf("fusion worker err = %v", err)
+	}
 }
 
 func TestRelayHeadNeverEchoesAPromptTitle(t *testing.T) {

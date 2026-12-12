@@ -8,12 +8,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	apppersona "github.com/jahrulnr/nusashell/application/persona"
 	cliterm "github.com/jahrulnr/nusashell/infrastructure/delivery/cli/term"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repopersona "github.com/jahrulnr/nusashell/infrastructure/repository/persona"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
@@ -39,6 +41,11 @@ Content flags (create/edit):
   --effort E --upstream U                  provider-model picks
   --agent-option key=value                 agent session option (repeatable)
   --updated-at RFC3339                     version an edit is based on
+
+Custom-option checks (create/edit): a running server is asked what the agent
+declares; warnings still write, --require-options refuses instead, and
+--no-options-check skips the check. --addr HOST:PORT overrides the configured
+server address.
 
 <id|name> resolves by exact id, then case-insensitive name.
 `
@@ -71,7 +78,8 @@ func Persona(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.Usage = func() { fmt.Fprint(stderr, personaUsage) }
 	var asJSON, yes *bool
 	var name, icon, description, instructions, instructionsFile *string
-	var agent, provider, model, effort, upstream, updatedAt *string
+	var agent, provider, model, effort, upstream, updatedAt, addr *string
+	var requireOptions, noOptionsCheck *bool
 	var options valueobject.ConfigSelections
 	switch op {
 	case "list", "show":
@@ -88,6 +96,9 @@ func Persona(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		effort = fs.String("effort", "", "reasoning effort for a provider model")
 		upstream = fs.String("upstream", "", "aggregator upstream for a provider model")
 		updatedAt = fs.String("updated-at", "", "RFC3339 version the edit is based on")
+		addr = fs.String("addr", "", "running server address for custom-option checks")
+		requireOptions = fs.Bool("require-options", false, "refuse the write unless live validation finds no invalid option pick")
+		noOptionsCheck = fs.Bool("no-options-check", false, "skip custom-option validation")
 		fs.Func("agent-option", "agent session option pick key=value (repeatable)", func(s string) error {
 			k, v, ok := strings.Cut(s, "=")
 			if !ok || k == "" {
@@ -135,6 +146,10 @@ func Persona(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		if op == "create" && !visited["name"] {
 			fmt.Fprintln(stderr, CLIName+": persona create needs --name")
+			return 2
+		}
+		if *requireOptions && *noOptionsCheck {
+			fmt.Fprintln(stderr, CLIName+": --require-options and --no-options-check are mutually exclusive")
 			return 2
 		}
 	}
@@ -213,11 +228,15 @@ func Persona(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 0
 	case "create":
-		v, err := app.Create(ctx, apppersona.Input{
+		in := apppersona.Input{
 			Name: *name, Icon: *icon, Description: *description, Instructions: instrText,
 			AgentID: *agent, ProviderID: *provider, ModelID: *model,
 			Effort: *effort, Upstream: *upstream, AgentOptions: options,
-		})
+		}
+		if !*noOptionsCheck && !optionsCheck(stderr, *addr, *requireOptions, personaOptionsTargets(in, true)...) {
+			return 1
+		}
+		v, err := app.Create(ctx, in)
 		if err != nil {
 			printErr(stderr, err)
 			return 1
@@ -264,6 +283,10 @@ func Persona(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			case "updated-at":
 				in.UpdatedAt = updatedAtTime
 			}
+		}
+		if !*noOptionsCheck && !optionsCheck(stderr, *addr, *requireOptions,
+			personaOptionsTargets(in, visited["agent-option"] || visited["agent"] || visited["model"])...) {
+			return 1
 		}
 		updated, err := app.Update(ctx, v.ID, in)
 		if err != nil {
@@ -328,6 +351,27 @@ func openPersonas(stderr io.Writer) (*apppersona.App, func(), int) {
 	}, 0
 }
 
+// personaOptionsTargets names the agent binding whose options this write
+// sets. An edit that leaves the agent binding and its option list untouched
+// does not revalidate stored picks — its contract is that omitted flags do
+// not move.
+func personaOptionsTargets(in apppersona.Input, setting bool) []optionsTarget {
+	if !setting {
+		return nil
+	}
+	id := strings.TrimSpace(in.AgentID)
+	if id == "" {
+		return nil
+	}
+	// A composite agent model carries session picks in its brackets. Validate
+	// them together with the explicit list: different room paths apply those
+	// two sources in different orders, so every stored value is intent the
+	// agent may see.
+	_, embedded := valueobject.ParseAgentModelID(strings.TrimSpace(in.ModelID))
+	picks := append(slices.Clone(embedded), in.AgentOptions...)
+	return []optionsTarget{agentOptionsTarget("agent "+id, id, picks)}
+}
+
 // resolvePersona finds one persona by exact id, then by case-insensitive
 // name over the stored list — there is no Get on the app's read side.
 func resolvePersona(ctx context.Context, app *apppersona.App, ref string) (apppersona.View, error) {
@@ -383,7 +427,7 @@ func personaSource(v apppersona.View) string {
 // personaModel renders the suggested binding the way `model` names one:
 // agent:<id>[/<reported model>] or <provider>/<model>; — when none.
 func personaModel(v apppersona.View) string {
-	if v.AgentID != "" {
+	if enum.RuntimeOfBinding(v.AgentID, "") == enum.RuntimeAgent {
 		if v.ModelID != "" {
 			return "agent:" + v.AgentID + "/" + v.ModelID
 		}

@@ -252,7 +252,7 @@ func (d Deps) askOwner(ctx context.Context, convID string, last *entity.Message,
 	// compositions without a broker or event stream — so it resolves
 	// unattended on the spot, blocking flag notwithstanding: there is
 	// nobody to wait for either way.
-	noSurface := d.Elicitations == nil || onEvent == nil || origin.Kind == enum.TurnOriginAutomation
+	noSurface := d.Elicitations == nil || !hasAnswerSurface(ctx, onEvent != nil) || origin.Kind == enum.TurnOriginAutomation
 	if !blocking && !noSurface {
 		// Park the question and answer at once: the card's part lands
 		// when the resolution settles — possibly after this turn —

@@ -45,6 +45,18 @@ type serverClient struct {
 	http  *http.Client
 }
 
+// noServerError marks the dial failure that means no server is listening at
+// all. Its message stays the owner-facing one server-backed commands have
+// always printed; the type lets optional callers treat "no server" as a
+// state instead of matching that sentence.
+type noServerError struct {
+	addr string
+}
+
+func (e *noServerError) Error() string {
+	return fmt.Sprintf("no %s server answers at %s — start it with `%s serve`, or pass --addr", ProductName, e.addr, CLIName)
+}
+
 // dialServer finds the server: addr when given, else $NUSASHELL_ADDR,
 // else the configured port on a loopback name the server accepts.
 func dialServer(ctx context.Context, addr string) (*serverClient, error) {
@@ -73,7 +85,7 @@ func dialServer(ctx context.Context, addr string) (*serverClient, error) {
 	}
 	if err := s.call(ctx, http.MethodGet, "/api/auth/status", nil, nil, &status); err != nil {
 		if _, ok := errors.AsType[*net.OpError](err); ok {
-			return nil, fmt.Errorf("no %s server answers at %s — start it with `%s serve`, or pass --addr", ProductName, addr, CLIName)
+			return nil, &noServerError{addr: addr}
 		}
 		return nil, err
 	}

@@ -161,6 +161,7 @@ func New(
 			// no agent runtime registered, so the broker is not an
 			// agent-only collaborator.
 			Elicitations: appjob.NewElicitations(appjob.OwnerAnswerTimeout),
+			LiveActivity: appjob.NewLiveActivity(),
 		},
 		workers:         map[string]*worker.Worker{},
 		turning:         map[string]int{},
@@ -376,9 +377,12 @@ func (app *ConversationApp) DeleteApprovalRule(ctx context.Context, convID, id s
 	return deps.ApprovalRules.Delete(ctx, convID, id)
 }
 
-// UseMCPServers sets the tool servers an agent gets in each room. The
-// release func, when non-nil, ends any scoped grant the call minted.
-func (app *ConversationApp) UseMCPServers(fn func(ctx context.Context, convID string) ([]dservice.MCPServer, func())) {
+// UseMCPServers sets the tool servers an agent gets in each room. fusionID
+// is the fusion the room leads on this turn per the in-memory aggregate —
+// it can precede the first save of a pre-created unbound room using
+// FusionFirstBinding. The release func, when non-nil, ends any scoped grant
+// the call minted.
+func (app *ConversationApp) UseMCPServers(fn func(ctx context.Context, convID, fusionID string) ([]dservice.MCPServer, func())) {
 	app.mu.Lock()
 	app.deps.MCPServers = fn
 	app.mu.Unlock()

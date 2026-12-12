@@ -93,6 +93,9 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 	}
 	// A turn no socket admitted still has an audience — its room.
 	onEvent, sealLive, liveID := liveTurn(d, convID, "resume", j.Opts.Origin, j.OnEvent)
+	// LiveActivity's fanout makes onEvent non-nil without an answer surface;
+	// the context records the pre-fanout verdict for ask_owner.
+	ctx = withAnswerSurface(ctx, j.OnEvent != nil || liveID != "")
 	defer func() { sealLive(false, err) }()
 	factTurnID := j.Opts.LiveTurn
 	if factTurnID == "" {

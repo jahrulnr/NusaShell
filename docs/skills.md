@@ -8,12 +8,12 @@ Skills are procedures or manuals, and memories are facts. A skill holds the meth
 
 ## Modes
 
-The mode is read once, at startup, so a change takes effect after a restart. `skills.improvement` is a projected settings leaf: `GET /api/settings` shows it, and `PATCH /api/settings` with `{"values":{"skills.improvement":"…"}}` stores it. Only `off`, `observe`, and `suggest` are accepted; any other value is `400` `invalid_argument` and `detail` names `skills.improvement`. The PATCH response does not mean the running hooks have switched — restart first. The modes are exclusive: `suggest` does not also write the `skill_observe` line.
+The finished-turn hooks read the mode from live settings, so a change applies on the next finished turn without a restart. `skills.improvement` is a projected settings leaf: `GET /api/settings` shows it, and `PATCH /api/settings` with `{"values":{"skills.improvement":"…"}}` stores it. Only `off`, `observe`, and `suggest` are accepted; any other value is `400` `invalid_argument` and `detail` names `skills.improvement`. The modes are exclusive: `suggest` does not also write the `skill_observe` line.
 
 The Skills **admin routes are always mounted** (D-37), in every mode. Mode gates only the finished-turn loop: browsing the catalog, moving a level, deleting a learned skill, and reading or reverting an applied change do not depend on it.
 
-- `off` registers no finished-turn hook: no `skill_observe` line and no candidate pass, so nothing new is learned. The Skills page and its routes stay up; applied changes can still be read and reverted.
-- `observe` registers one finished-turn hook. It writes one log line when a turn passes the gate below and at least one signal fires, and nothing else: no skill file and no model call. The rewrite evidence behind `owner_rewrote` lives in memory for the life of the process.
+- `off` leaves the finished-turn gates closed: no `skill_observe` line and no candidate pass, so nothing new is learned. The Skills page and its routes stay up; applied changes can still be read and reverted.
+- `observe` writes one log line when a turn passes the gate below and at least one signal fires, and nothing else: no skill file and no model call. The rewrite evidence behind `owner_rewrote` lives in memory for the life of the process.
 - `suggest` adds the candidate pass on each eligible finished turn. The pass may apply one change. One pass is in flight per room, so a second finish of that room waits for the first. Two rooms finishing together both run; the store refuses a second pending change of the same skill name.
 
 When the server wires the skill ports (independent of mode):
@@ -21,6 +21,10 @@ When the server wires the skill ports (independent of mode):
 - A change store and an ownership store, both in the database. Who may change a learned skill, and the digest of its file, stay in the database rather than in the file.
 - The Skills admin routes below.
 - The learned root `<storage.dir>/skills` (a sibling of `builtin-skills`) is created at boot only in `suggest`, and lazily when an apply writes a skill. In `off` or `observe`, a missing root means an empty learned catalog; a root that already exists is still swept in every mode. Learned skills live only in that root.
+
+NusaShell installs built-in skills under `<storage.dir>/builtin-skills` at
+startup. `ai-provider-integration` teaches agents to integrate a provider
+API or an ACP agent into the application they are building.
 
 ## Skills admin
 
@@ -48,7 +52,7 @@ A revert holds the skill's name for the change's operation for 30 days: the pass
 
 ### What the Skills page does
 
-The Skills page (Settings → Skills) shows the active mode from settings (and that a restart is needed after a change) and lists the catalog with levels, moves levels, and deletes a learned skill after one confirm. Under the skill count it shows the catalog's byte budget as the server reports it — `used` of `limit` bytes with what is left for the loop to learn with, or that no budget is set. Its Changes section lists `GET /api/skill-changes`: each change with what it did, why, and when; opening one shows the file it wrote beside the file it replaced; Revert asks for an optional reason and sends it. A change that cannot be reverted shows `revertBlock` instead of the button.
+The Skills page (Settings → Skills) shows the current mode from settings and lists the catalog with levels, moves levels, and deletes a learned skill after one confirm. Under the skill count it shows the catalog's byte budget as the server reports it — `used` of `limit` bytes with what is left for the loop to learn with, or that no budget is set. Its Changes section lists `GET /api/skill-changes`: each change with what it did, why, and when; opening one shows the file it wrote beside the file it replaced; Revert asks for an optional reason and sends it. A change that cannot be reverted shows `revertBlock` instead of the button.
 
 The request and response shapes are in `docs/api/contract.md` and `docs/api/openapi.yaml`.
 
@@ -60,21 +64,21 @@ A change is stored as pending and applied in the same pass. One whose apply is r
 
 ## Turn it on
 
-Improvement defaults to `suggest`. To observe only, set the mode and restart the server:
+Improvement defaults to `suggest`. To observe only, set the mode:
 
 ```text
 nusashell config set skills.improvement observe
 ```
 
-Or patch the same leaf through Settings (`skills.improvement`), then restart. To have the loop learn again after `off` or `observe`, set `suggest` and restart:
+Or patch the same leaf through Settings (`skills.improvement`). To have the loop learn again after `off` or `observe`, set `suggest`:
 
 ```text
 nusashell config set skills.improvement suggest
 ```
 
-`suggest` also reads `skills.catalog_max_bytes` (default `32768` when the leaf is absent; an explicit `0` means no budget), the catalog's byte budget: the sum of each counted skill's `len(name)+len(description)`. It is not a whole-`SKILL.md` size cap (body size stays the domain body rule). A draft or an apply that would take the catalog over it is refused. That leaf is not projected to the settings document.
+The Skills page reads `skills.catalog_max_bytes` when it loads, and `skill_manage` re-reads it on every call (default `32768` when the leaf is absent; an explicit `0` means no budget). It is the catalog's byte budget: the sum of each counted skill's `len(name)+len(description)`. It is not a whole-`SKILL.md` size cap (body size stays the domain body rule). A draft or an apply that would take the catalog over it is refused. That leaf is not projected to the settings document.
 
-To stop learning and observe lines, run `nusashell config set skills.improvement off` and restart. The page remains.
+To stop learning and observe lines, run `nusashell config set skills.improvement off`. The page remains.
 
 ## CLI
 

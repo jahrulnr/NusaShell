@@ -500,7 +500,11 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int) 
 				out["status"] = "running"
 				out["waitedSeconds"] = waited
 				out["windowSeconds"] = int(waitWindow.Seconds())
-				out["next"] = fmt.Sprintf("The sidekick is still working (waited %ds of this call). Call sidekick_wait again to keep waiting — the work continues; do not restart the handoff, do not redo its work.", waited)
+				if out["activity"] == "no_tool_calls_yet" {
+					out["next"] = fmt.Sprintf("The sidekick is still working (waited %ds of this call). No tool calls have been observed yet; empty recentToolCalls means no observed tool activity, not a stall. Call sidekick_wait again to keep waiting — the work continues; do not restart the handoff, do not redo its work.", waited)
+				} else {
+					out["next"] = fmt.Sprintf("The sidekick is still working (waited %ds of this call). Call sidekick_wait again to keep waiting — the work continues; do not restart the handoff, do not redo its work.", waited)
+				}
 			}
 			return out, err
 		}
@@ -600,6 +604,39 @@ type toolEntry struct {
 	Status      string `json:"status"` // "pending" | "completed" | "failed"
 }
 
+// toolObservation pairs a call's id — needed to merge the stored history with
+// the job layer's live record — with the entry the payload carries. The id
+// itself never reaches the answer.
+type toolObservation struct {
+	id    string
+	entry toolEntry
+}
+
+// mergeToolActivity folds stored history and the live record into one list:
+// history is primary, a live entry with the same call id overwrites it in
+// place with the newer status and metadata, and live-only calls append in
+// observation order. The answer keeps at most the last 12.
+func mergeToolActivity(history, live []toolObservation) []toolEntry {
+	out := make([]toolEntry, 0, len(history)+len(live))
+	at := make(map[string]int, len(history)+len(live))
+	for _, h := range history {
+		at[h.id] = len(out)
+		out = append(out, h.entry)
+	}
+	for _, l := range live {
+		if i, ok := at[l.id]; ok {
+			out[i] = l.entry
+			continue
+		}
+		at[l.id] = len(out)
+		out = append(out, l.entry)
+	}
+	if len(out) > 12 {
+		out = out[len(out)-12:]
+	}
+	return out
+}
+
 // toolStatus is the call's lifecycle word — the same vocabulary the HTTP
 // history DTO uses, so a lead and the owner read one status set.
 func toolStatus(c entity.ToolCall) string {
@@ -637,7 +674,7 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 			break
 		}
 	}
-	final, reportSeq, tools := "", 0, []toolEntry{}
+	final, reportSeq, tools := "", 0, []toolObservation{}
 	for i := from; i < len(hist); i++ {
 		m := hist[i]
 		if m.Role() != enum.RoleAssistant {
@@ -647,14 +684,20 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 			final, reportSeq = text, start+i
 		}
 		for _, c := range m.ToolCalls() {
-			tools = append(tools, toolEntry{Name: c.Name(), Description: c.Activity(), Status: toolStatus(c)})
+			tools = append(tools, toolObservation{id: c.ID(), entry: toolEntry{
+				Name: c.Name(), Description: c.Activity(), Status: toolStatus(c),
+			}})
 		}
 	}
 	out := map[string]any{"sidekick": a.thread(ctx, self, info)}
-	if len(tools) > 12 {
-		tools = tools[len(tools)-12:]
-	}
 	if done {
+		calls := make([]toolEntry, 0, len(tools))
+		for _, t := range tools {
+			calls = append(calls, t.entry)
+		}
+		if len(calls) > 12 {
+			calls = calls[len(calls)-12:]
+		}
 		status := "completed"
 		switch info.Terminal {
 		case "failed":
@@ -664,7 +707,7 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 			status = "stopped"
 		}
 		out["status"] = status
-		out["toolCalls"] = tools
+		out["toolCalls"] = calls
 		if final == "" {
 			out["report"] = "The sidekick's turn ended without a written report (" + status + "). Read its thread for what it did, or send a new brief."
 			return out, nil
@@ -704,7 +747,23 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 		return out, nil
 	}
 	out["status"] = "running"
-	out["recentToolCalls"] = tools
+	// The live record carries what the turn has called so far — an agent
+	// runtime only persists its tool calls when the turn ends, so history
+	// alone would show nothing while it works. History stays primary: a live
+	// entry refreshes a stored call's status in place, and calls the runtime
+	// has not persisted yet append after it.
+	live := make([]toolObservation, 0, 12)
+	for _, l := range a.rooms.LiveActivity(sideID) {
+		live = append(live, toolObservation{id: l.ID, entry: toolEntry{
+			Name: l.Name, Description: l.Description, Status: l.Status,
+		}})
+	}
+	recent := mergeToolActivity(tools, live)
+	out["recentToolCalls"] = recent
+	out["activity"] = "tool_calls_observed"
+	if len(recent) == 0 {
+		out["activity"] = "no_tool_calls_yet"
+	}
 	if final != "" {
 		out["latest"] = cut(final, 2000)
 	}

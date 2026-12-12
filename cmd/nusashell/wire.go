@@ -77,7 +77,6 @@ import (
 	servicenetwork "github.com/jahrulnr/nusashell/infrastructure/service/network"
 	"github.com/jahrulnr/nusashell/infrastructure/service/password"
 	serviceplugin "github.com/jahrulnr/nusashell/infrastructure/service/plugin"
-	toolcustom "github.com/jahrulnr/nusashell/infrastructure/service/tool/custom"
 	toolfile "github.com/jahrulnr/nusashell/infrastructure/service/tool/file"
 	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
 	toolmedia "github.com/jahrulnr/nusashell/infrastructure/service/tool/media"
@@ -153,10 +152,6 @@ type engine struct {
 	skills drepo.Skills
 	// skillResources reads supporting text files through the same catalog.
 	skillResources drepo.SkillResources
-	// skillBudget is the catalog byte budget, copied from
-	// skills.catalog_max_bytes. Pending proposals stay decidable in every
-	// mode, so accepts read it whatever the loop mode is.
-	skillBudget int
 	// skillWriter is the learned-skill write port an accept or delete goes
 	// through. Compose refuses a catalog that cannot write, because pending
 	// proposals stay decidable in every mode.
@@ -218,11 +213,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	if err := reporuntime.PrepareLaunchers(filepath.Join(dir, "runtimes"), executable); err != nil {
 		return nil, err
 	}
-	commandEnv := toolexec.LocalEnvironment{Home: home, Storage: dir, Paths: cfg.Tools.Paths}
-	customTools, err := toolcustom.NewTool(commandEnv)
-	if err != nil {
-		return nil, err
-	}
+	commandEnv := toolexec.LocalEnvironment{Storage: dir}
 	builtinDir := filepath.Join(dir, "builtin-skills")
 	if err := reposkill.InstallBuiltins(builtinDir, toolskill.Builtins()); err != nil {
 		return nil, err
@@ -366,7 +357,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		_ = db.Close()
 		return nil, err
 	}
-	for _, tool := range []dservice.Tool{searchFiles, writeFile, patchFile, execTool, execSession, writeStdin, workspaceRecord, projectContext, skills, readSkill, customTools, updatePlan} {
+	for _, tool := range []dservice.Tool{searchFiles, writeFile, patchFile, execTool, execSession, writeStdin, workspaceRecord, projectContext, skills, readSkill, updatePlan} {
 		tools[tool.Schema().Name()] = tool
 	}
 	// Finish or restore any learned-skill delete a crash interrupted before
@@ -657,15 +648,58 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		err := c.Load(repoconfig.NewLocal(), configPath)
 		return c, err
 	}))
-	// Accepts re-check the catalog budget in every mode: pending proposals
-	// stay decidable after the loop is switched off.
-	skillBudget := cfg.Skills.CatalogBudget()
+	eng := &engine{
+		conversations: conversations,
+		contacts:      contacts,
+		decision:      decision,
+		calls:         calls,
+		telemetry: apptelemetry.New(apptelemetry.Options{
+			Calls: calls, Convs: convs, Logs: logger, Ring: serverLogRing,
+			StorageDir: dir, Version: version,
+		}),
+		profile:        appprofile.New(profiles, profiles.Dir()),
+		convs:          convs,
+		projects:       appproject.New(projectRepo, workspaceStore, conversations),
+		projectRepo:    projectRepo,
+		personas:       apppersona.New(personaRepo),
+		personaRepo:    personaRepo,
+		fusions:        appfusion.New(fusionRepo),
+		fusionRepo:     fusionRepo,
+		agents:         appagent.New(agentRepo, agentRuntime, serviceagent.Detector{}, slog.Default()),
+		agentRuntime:   agentRuntime,
+		auth:           auth,
+		db:             db,
+		storageDir:     dir,
+		uploads:        uploads,
+		picks:          picks,
+		logger:         logger,
+		tools:          tools,
+		toolOutputs:    toolOutputs,
+		mcpTools:       mcpTools,
+		planEvents:     planEvents,
+		agentRepo:      agentRepo,
+		providerRepo:   providers,
+		agentCatalog:   agentRepo,
+		skills:         skillStore,
+		skillResources: skillStore,
+		skillWriter:    skillWriter,
+		memory:         memory,
+		boardRepo:      repoboard.New(db),
+		boardFiles:     boardFiles,
+		webSearch:      webSearch,
+		plugins:        pluginApp,
+		media:          mediaModels,
+		configStore:    repoconfig.NewLocal(),
+		configPath:     configPath,
+	}
 	// skill_manage is the review pass's only write tool. It is registered
 	// in the shared catalog but exists only inside a bound tool allowlist —
 	// the review room's resolver above is what names it, so no other room's
 	// turns offer or run it. Every call it takes becomes a validated
 	// proposal applied through the same lifecycle an accepted suggestion
-	// uses; the tool itself never writes a file.
+	// uses; the tool itself never writes a file. The catalog budget is read
+	// live on every call, so a Settings change reaches the next manage call
+	// without a restart.
 	skillProposals := reposkill.NewProposals(db)
 	skillOwnership := reposkill.NewOwnership(db)
 	skillDecisions := reposkill.NewDecisions(db)
@@ -677,7 +711,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			Ownership: skillOwnership,
 			Decisions: skillDecisions,
 			Writer:    skillWriter,
-			Budget:    skillBudget,
+			Budget:    eng.skillCatalogBudget(),
 			Folders:   appskill.FolderSources{Conversations: convs, Projects: projectRepo, Fallback: home},
 		}, appskill.ManageInput{
 			Action:      in.Action,
@@ -714,55 +748,11 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		_ = db.Close()
 		return nil, err
 	}
-	tools["skill_manage"] = skillManage
+	eng.tools["skill_manage"] = skillManage
 	// A session the agent opted in to report ends here: its exit becomes a record
 	// the room reads, and — while idle and under the cap — a turn that reads it.
 	terminals.OnExit(conversations.OnCompletion)
-	return &engine{
-		conversations: conversations,
-		contacts:      contacts,
-		decision:      decision,
-		calls:         calls,
-		telemetry: apptelemetry.New(apptelemetry.Options{
-			Calls: calls, Convs: convs, Logs: logger, Ring: serverLogRing,
-			StorageDir: dir, Version: version,
-		}),
-		profile:        appprofile.New(profiles, profiles.Dir()),
-		convs:          convs,
-		projects:       appproject.New(projectRepo, workspaceStore, conversations),
-		projectRepo:    projectRepo,
-		personas:       apppersona.New(personaRepo),
-		personaRepo:    personaRepo,
-		fusions:        appfusion.New(fusionRepo),
-		fusionRepo:     fusionRepo,
-		agents:         appagent.New(agentRepo, agentRuntime, serviceagent.Detector{}, slog.Default()),
-		agentRuntime:   agentRuntime,
-		auth:           auth,
-		db:             db,
-		storageDir:     dir,
-		uploads:        uploads,
-		picks:          picks,
-		logger:         logger,
-		tools:          tools,
-		toolOutputs:    toolOutputs,
-		mcpTools:       mcpTools,
-		planEvents:     planEvents,
-		agentRepo:      agentRepo,
-		providerRepo:   providers,
-		agentCatalog:   agentRepo,
-		skills:         skillStore,
-		skillResources: skillStore,
-		skillBudget:    skillBudget,
-		skillWriter:    skillWriter,
-		memory:         memory,
-		boardRepo:      repoboard.New(db),
-		boardFiles:     boardFiles,
-		webSearch:      webSearch,
-		plugins:        pluginApp,
-		media:          mediaModels,
-		configStore:    repoconfig.NewLocal(),
-		configPath:     configPath,
-	}, nil
+	return eng, nil
 }
 
 // localEnvironment bundles the host-machine driver: the workspace repo,

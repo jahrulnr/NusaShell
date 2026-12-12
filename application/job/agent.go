@@ -211,7 +211,7 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	var servers []dservice.MCPServer
 	var releaseMCP func()
 	if d.MCPServers != nil {
-		servers, releaseMCP = d.MCPServers(ctx, convID)
+		servers, releaseMCP = d.MCPServers(ctx, convID, conv.FusionID())
 	}
 	if releaseMCP != nil {
 		defer releaseMCP()

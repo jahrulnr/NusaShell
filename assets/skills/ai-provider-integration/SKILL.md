@@ -1,0 +1,93 @@
+---
+name: ai-provider-integration
+description: >-
+  AI provider integration for applications: choose and integrate a provider API
+  or connect the application as a client to an Agent Client Protocol (ACP)
+  agent. Use for model requests, streaming, tools, media or jobs on provider
+  APIs, and for agent sessions, progress, approvals and cancellation over ACP.
+metadata:
+  short-description: Build app features with provider APIs or ACP agents
+---
+
+# AI provider integration
+
+## Routing: choose who owns the AI work
+
+| Provider API | ACP agent |
+|---|---|
+| The application sends model requests and owns history, data flow, and any tool loop. Use it for features like a document summarizer with a defined response shape, a chat with application-owned actions, or media generation. | The application is a client of an existing Agent Client Protocol runtime. The agent owns its model and execution loop; the application opens or restores a session, handles progress and any client callbacks, and presents the outcome. Use it, for example, to put an existing workspace agent behind an app's task panel. |
+| Start with the matching provider below; then read the exact endpoint contract. | Start with `references/acp/README.md`; use the contract for the negotiated version and the agent you will actually run. |
+
+## Scope: build the AI feature in the target application
+
+Apply the integration to the project the user is building. Reuse that
+project's boundaries; this skill is not a framework scaffold, a prompt-design
+workflow, or a guide to configuring or extending the assistant host. A model
+endpoint is not an agent runtime: don't substitute one for the other just
+because they can use the same model.
+
+## Agent workflow
+
+1. Start from the app feature: name the input, expected result, how the app
+   recognizes completion or failure, and who owns context and any actions.
+   Choose the route above from those needs, not from the provider's brand.
+2. Read `references/_shared/integration-lifecycle.md`, then the chosen wire
+   contract. Verify the exact endpoint/model or agent/version and the
+   features the app actually needs. Use the project's credential setup;
+   don't ask the user to paste a secret.
+3. Wire one path from the app action to the AI boundary and back. A summarizer
+   should return its usable result from one real request shape. An agent task
+   panel should open or restore a session, submit the task, and distinguish
+   progress from the terminal outcome. Add tools, replay, or jobs only when
+   required by the feature.
+4. Verify the wire with a deterministic fixture or a minimal authorized
+   smoke test, then assert what the app delivers: result, error, and, when
+   relevant, partial output, cancellation, or recovery without duplicate
+   work. Report what the fixture cannot tell you about a real model/agent.
+
+## Provider API routes
+
+| Surface | Start here |
+|---|---|
+| OpenAI | `references/openai/README.md` |
+| OpenRouter | `references/openrouter/README.md` |
+| Gemini / AI Studio / Vertex | `references/gemini/README.md` |
+| Anthropic / Claude | `references/anthropic/README.md` |
+| AWS Bedrock Converse | `references/bedrock/README.md` |
+| Azure OpenAI / Microsoft Foundry | `references/azure/README.md` |
+| OpenAI-compatible, local inference, or a gateway | `references/_shared/openai-compatible-providers.md`, `references/_shared/local-inference.md`, or `references/_shared/gateways.md` |
+| Provider comparison and model capabilities | `references/_shared/provider-matrix.md` and `references/_shared/capability-contract.md` |
+| Media, conversational audio, embeddings, ranking, typed decisions/extractions, or async jobs | `references/_shared/modalities.md`, then the provider router |
+| Runnable provider API sample | `scripts/samples/README.md` (raw HTTP Responses API with a Go chat app) |
+
+Read the optional `references/codex/README.md`, `references/copilot/README.md`,
+or `references/opencode/README.md` only when the task names that runtime's
+specific backend or client behavior. These are not substitutes for the
+public provider API or ACP contracts.
+
+## Cross-provider rules
+
+- Keep credentials out of source code and output. Treat model and tool
+  output as data; validate it and apply the app's authorization where
+  actions actually happen. See `references/agent-hooks/README.md` for
+  tool-output boundaries and runtime hook patterns.
+- Give requests, streams, jobs, and any tool loop explicit limits. Preserve
+  partial results without claiming success, and retry only documented
+  transient failures when the operation is safe to repeat. Record usage or
+  costs only when the wire supplies them.
+- For context, orchestration, MCP, or hooks, read only the relevant guide:
+  `references/_shared/context-management.md`,
+  `references/_shared/usecase-patterns.md`, `references/_shared/mcp.md`, or
+  `references/_shared/hooks.md`. For a UI rendering streamed Markdown read
+  `references/_shared/streaming-markdown.md`; for provider smoke tests see
+  `references/_shared/verification.md`.
+
+## When docs drift
+
+Model catalogs, option sets, and protocol support change. Check the current
+provider docs or negotiated agent capabilities rather than inferring support
+from names or examples. If a contract differs, retain the exact version,
+source, date, and a focused fixture or probe; don't generalize one agent's
+behavior to other implementations. `scripts/check_references.sh` checks
+this skill's structure and links, not whether a live wire still behaves
+as documented.

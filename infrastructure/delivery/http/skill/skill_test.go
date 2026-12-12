@@ -54,6 +54,11 @@ func skillsRouter(t *testing.T, home, nusashell, builtin string) (*gin.Engine, *
 
 func skillsRouterBudget(t *testing.T, home, nusashell, builtin string, budget int) (*gin.Engine, *sql.DB) {
 	t.Helper()
+	return skillsRouterBudgetReader(t, home, nusashell, builtin, func() int { return budget })
+}
+
+func skillsRouterBudgetReader(t *testing.T, home, nusashell, builtin string, budget func() int) (*gin.Engine, *sql.DB) {
+	t.Helper()
 	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "n.db"), migration.Files)
 	if err != nil {
 		t.Fatal(err)
@@ -404,5 +409,34 @@ func TestSkillsPageReportsTheCatalogBudget(t *testing.T) {
 	r, _ = skillsRouterBudget(t, home, nusashell, t.TempDir(), 0)
 	if got := budgetOf(t, get(t, r, "/api/skills")); got.Limit != 0 || got.Remaining != 0 {
 		t.Errorf("an unset budget answered %+v, want limit 0 and remaining 0", got)
+	}
+}
+
+func TestSkillsPageReadsTheBudgetForEachRequest(t *testing.T) {
+	limit := 1000
+	calls := 0
+	r, _ := skillsRouterBudgetReader(t, t.TempDir(), t.TempDir(), t.TempDir(), func() int {
+		calls++
+		return limit
+	})
+	budgetOf := func(t *testing.T, rec *httptest.ResponseRecorder) int {
+		t.Helper()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("the page answered %d: %s", rec.Code, rec.Body)
+		}
+		var doc struct {
+			Budget pageBudget `json:"budget"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc.Budget.Limit
+	}
+	if got := budgetOf(t, get(t, r, "/api/skills")); got != 1000 || calls != 1 {
+		t.Fatalf("first page budget = %d after %d reads, want 1000 after one", got, calls)
+	}
+	limit = 4096
+	if got := budgetOf(t, get(t, r, "/api/skills")); got != 4096 || calls != 2 {
+		t.Fatalf("second page budget = %d after %d reads, want 4096 after two", got, calls)
 	}
 }

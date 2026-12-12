@@ -43,13 +43,15 @@ type ThreadInfo interface {
 	List(ctx context.Context) ([]drepo.ConversationInfo, error)
 }
 
-// ThreadRoute is the runtime a new project room starts on: an agent, or a
-// provider and model, with the effort a provider-model room begins with.
+// ThreadRoute is what a new project room starts on: an agent, a provider
+// and model, or — for the owner's models.threads route — a fusion the
+// first send resolves, with the effort a provider-model room begins with.
 type ThreadRoute struct {
 	Agent    string
 	Provider string
 	Model    string
 	Effort   enum.Effort
+	Fusion   string
 }
 
 // ThreadSpawn is one new-agent assignment's spawn request. Prompt and Title
@@ -62,6 +64,7 @@ type ThreadSpawn struct {
 	Provider string
 	Model    string
 	Effort   enum.Effort
+	Fusion   string
 }
 
 // SpawnedThread is the admitted room a spawn produced. Label is the room's
@@ -87,7 +90,8 @@ type Options struct {
 	// Spawner opens the room an assignee "new" names; nil disables it.
 	Spawner ThreadSpawner
 	// ThreadRoute is the owner's live default thread runtime (the
-	// models.threads role), read on each new-agent assignment.
+	// models.threads role — agent, provider+model, or fusion), read on
+	// each new-agent assignment.
 	ThreadRoute func() (ThreadRoute, error)
 }
 
@@ -647,9 +651,12 @@ func (a *App) Create(ctx context.Context, projectID string, by valueobject.Board
 
 // newAgentRoute resolves the runtime a "new" assignee spawns on, before the
 // ticket mutates: a calling thread inherits its own room's runtime, the
-// owner takes the live models.threads route. Either shape is valid — an
-// agent, or a provider with a model; the agent wins when both exist, as it
-// does in control.Spawn.
+// owner takes the live models.threads route — which may name a fusion the
+// spawned room's first send resolves. Either shape is valid — an agent, a
+// provider with a model, or a fusion; the agent wins when both exist, as it
+// does in control.Spawn. A thread actor inherits only its room's runtime:
+// a fusion is a pairing choice, not part of runtime inheritance, so the
+// room's FusionID is deliberately not copied.
 func (a *App) newAgentRoute(ctx context.Context, by valueobject.BoardActor) (ThreadRoute, error) {
 	if a.spawner == nil {
 		return ThreadRoute{}, apperror.New(503, "new-agent assignment is unavailable", nil)
@@ -677,7 +684,7 @@ func (a *App) newAgentRoute(ctx context.Context, by valueobject.BoardActor) (Thr
 	default:
 		return ThreadRoute{}, apperror.New(400, "new-agent assignment needs an owner or thread actor", nil)
 	}
-	if route.Agent == "" && (route.Provider == "" || route.Model == "") {
+	if route.Agent == "" && route.Fusion == "" && (route.Provider == "" || route.Model == "") {
 		if by.IsOwner() {
 			return ThreadRoute{}, apperror.New(409, "assign a default thread model in Settings → Models before assigning to a new agent", nil)
 		}
@@ -706,6 +713,7 @@ func (a *App) assignNewAgent(ctx context.Context, projectID string, by valueobje
 	spawned, err := a.spawner.SpawnThread(ctx, ThreadSpawn{
 		Prompt: prompt.String(), Title: title, Project: projectID,
 		Agent: route.Agent, Provider: route.Provider, Model: route.Model, Effort: route.Effort,
+		Fusion: route.Fusion,
 	})
 	if err != nil {
 		return newAgentFailed(t, err), nil

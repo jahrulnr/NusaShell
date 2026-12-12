@@ -134,12 +134,16 @@ func TestListProviders(t *testing.T) {
 	}
 }
 
-// PUT answers the projection plus the import outcome — `added` is
-// always present, `catalogError` absent when the merge succeeded.
+// PUT answers the projection plus the import outcome — `added` and
+// `removed` are always present, `catalogError` absent when the merge
+// succeeded.
 func TestPutProviderCarriesImportOutcome(t *testing.T) {
 	r := router(Deps{
-		Reads:  &fakeReader{infos: []appprovider.ProviderInfo{{ID: "or", Endpoint: "https://x"}}},
-		Writes: &fakeWriter{outcome: appprovider.UpsertOutcome{Added: []string{"m2"}}},
+		Reads: &fakeReader{infos: []appprovider.ProviderInfo{{ID: "or", Endpoint: "https://x"}}},
+		Writes: &fakeWriter{outcome: appprovider.UpsertOutcome{
+			Added:   []string{"m2"},
+			Removed: []string{"m0"},
+		}},
 	})
 	rec := doJSON(r, "PUT", "/api/providers/or",
 		`{"name":"OR","style":"completion","endpoint":"https://x","models":[{"id":"m1"}]}`)
@@ -153,6 +157,10 @@ func TestPutProviderCarriesImportOutcome(t *testing.T) {
 	added, ok := doc["added"].([]any)
 	if !ok || len(added) != 1 || added[0] != "m2" {
 		t.Fatalf("added = %v, want [m2]", doc["added"])
+	}
+	removed, ok := doc["removed"].([]any)
+	if !ok || len(removed) != 1 || removed[0] != "m0" {
+		t.Fatalf("removed = %v, want [m0]", doc["removed"])
 	}
 	if _, present := doc["catalogError"]; present {
 		t.Fatal("catalogError must be omitted when empty")
@@ -186,6 +194,9 @@ func TestPutProviderCatalogErrorStill200(t *testing.T) {
 	}
 	if added, ok := doc["added"].([]any); !ok || len(added) != 0 {
 		t.Fatalf("added must serialize as an empty array: %v", doc["added"])
+	}
+	if removed, ok := doc["removed"].([]any); !ok || len(removed) != 0 {
+		t.Fatalf("removed must serialize as an empty array: %v", doc["removed"])
 	}
 	if models, ok := doc["models"].([]any); !ok || len(models) != 1 {
 		t.Fatalf("stored models must ride along: %v", doc["models"])
@@ -235,11 +246,14 @@ func TestModelStyleRoundTrip(t *testing.T) {
 }
 
 // The refresh endpoint answers the same write shape — here the merged
-// id.
+// and pruned ids.
 func TestImportModelsRoute(t *testing.T) {
 	r := router(Deps{
-		Reads:  &fakeReader{infos: []appprovider.ProviderInfo{{ID: "or", Endpoint: "https://x"}}},
-		Writes: &fakeWriter{importOutcome: appprovider.UpsertOutcome{Added: []string{"m3"}}},
+		Reads: &fakeReader{infos: []appprovider.ProviderInfo{{ID: "or", Endpoint: "https://x"}}},
+		Writes: &fakeWriter{importOutcome: appprovider.UpsertOutcome{
+			Added:   []string{"m3"},
+			Removed: []string{"m1"},
+		}},
 	})
 	rec := do(r, "POST", "/api/providers/or/import-models")
 	if rec.Code != 200 {
@@ -249,8 +263,53 @@ func TestImportModelsRoute(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if added, ok := doc["added"].([]any); !ok || len(added) != 1 || added[0] != "m3" {
+	added, ok := doc["added"].([]any)
+	if !ok || len(added) != 1 || added[0] != "m3" {
 		t.Fatalf("added = %v, want [m3]", doc["added"])
+	}
+	removed, ok := doc["removed"].([]any)
+	if !ok || len(removed) != 1 || removed[0] != "m1" {
+		t.Fatalf("removed = %v, want [m1]", doc["removed"])
+	}
+}
+
+// addedBy is read-only: the projection carries each model's provenance,
+// and a client echoing it back in a PUT is tolerated by the strict
+// decoder but never becomes input — ModelInput has no field for it, so
+// the server derives the flag itself.
+func TestModelAddedByReadOnlyRoundTrip(t *testing.T) {
+	owner, err := entity.NewModel("manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.SetAddedBy(enum.ModelOriginOwner)
+	cataloged, err := entity.NewModel("from-catalog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &fakeWriter{}
+	r := router(Deps{
+		Reads: &fakeReader{infos: []appprovider.ProviderInfo{
+			{ID: "g", Endpoint: "https://x", Models: []entity.Model{owner, cataloged}},
+		}},
+		Writes: w,
+	})
+	rec := doJSON(r, "PUT", "/api/providers/g",
+		`{"name":"G","style":"completion","endpoint":"https://x","models":[{"id":"manual","addedBy":"owner"},{"id":"from-catalog","addedBy":"api"}]}`)
+	if rec.Code != 200 {
+		t.Fatalf("addedBy in the write body must be tolerated: %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(w.lastInput.Models) != 2 {
+		t.Fatalf("models must parse: %+v", w.lastInput.Models)
+	}
+	var doc struct {
+		Models []map[string]any `json:"models"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Models[0]["addedBy"] != "owner" || doc.Models[1]["addedBy"] != "api" {
+		t.Fatalf("addedBy must project per model: %v", doc.Models)
 	}
 }
 

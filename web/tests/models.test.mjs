@@ -1,5 +1,5 @@
 // B-133: composite catalog ids collapse to one short-id row; effort splits out.
-import { mockApi, sleep } from './env.mjs';
+import { calls, mockApi, sleep } from './env.mjs';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseCompositeModelId, shortModelName, groupCatalogModels, modelRowId } from '../lib/models.js';
@@ -102,10 +102,9 @@ const until = async (ok, message, ms = 1000) => {
 let host;
 
 beforeEach(() => {
-  state.providers = {
-    items: [{ id: 'or', name: 'OpenRouter', models: [{ id: 'chat', name: 'Chat', modelType: 'text' }] }],
-    status: 'ready', error: null,
-  };
+  // A fresh install: nothing connected, the only state the Utility card
+  // offers the free or local presets in.
+  state.providers = { items: [], status: 'ready', error: null };
   state.agents = { items: [], status: 'ready', error: null };
   state.agentModels = {};
   resetModelPresets();
@@ -129,12 +128,12 @@ const modelsApi = (presets) => mockApi({
   'GET /api/model-presets': presets,
 });
 
-test('the utility card offers the connection presets, and no other role does', async () => {
+test('a fresh install sees the connection presets on the utility card, and no other role does', async () => {
   modelsApi({ data: PRESETS });
   mountModels();
   await until(() => doc.body.textContent.includes('Google AI Studio'), 'the presets never rendered');
 
-  assert.equal((doc.body.textContent.match(/A free or local model for utility work/g) || []).length, 1, 'the preset block renders once — inside the utility card only');
+  assert.equal((doc.body.textContent.match(/A free or local model is enough to start/g) || []).length, 1, 'the preset block renders once — inside the utility card only');
 
   const utility = [...doc.querySelectorAll('section')].find((s) => s.textContent.includes('Small jobs for the app'));
   assert.ok(utility, 'the utility card is missing');
@@ -150,6 +149,42 @@ test('the utility card offers the connection presets, and no other role does', a
     '#/settings/providers/new?preset=gemini-studio',
     '#/settings/providers/new?preset=ollama',
   ].sort());
+});
+
+test('one provider hides the offer, and no preset request is made', async () => {
+  modelsApi({ data: PRESETS });
+  state.providers = {
+    items: [{ id: 'or', name: 'OpenRouter', models: [{ id: 'chat', name: 'Chat', modelType: 'text' }] }],
+    status: 'ready', error: null,
+  };
+  mountModels();
+  await until(() => doc.body.textContent.includes('Small jobs for the app'), 'the utility card never rendered');
+  await sleep(50); // let a preset read, if one happened, settle before asserting it did not
+
+  assert.ok(!doc.body.textContent.includes('A free or local model'), 'a configured install is not offered free models');
+  assert.ok(!doc.body.textContent.includes('Google AI Studio'));
+  assert.equal(calls.filter((c) => c.url === '/api/model-presets').length, 0, 'the presets are not even fetched');
+});
+
+test('an agent alone hides the offer too', async () => {
+  modelsApi({ data: PRESETS });
+  state.agents = { items: [{ id: 'claude', name: 'Claude' }], status: 'ready', error: null };
+  mountModels();
+  await until(() => doc.body.textContent.includes('Small jobs for the app'), 'the utility card never rendered');
+  await sleep(50);
+
+  assert.ok(!doc.body.textContent.includes('Google AI Studio'), 'an ACP agent counts as connected');
+});
+
+test('a provider list that failed to read does not offer free models', async () => {
+  modelsApi({ data: PRESETS });
+  // Unknown is not empty: a failed read must not be read as "nothing connected".
+  state.providers = { items: [], status: 'error', error: 'providers down' };
+  mountModels();
+  await until(() => doc.body.textContent.includes('Small jobs for the app'), 'the utility card never rendered');
+  await sleep(50);
+
+  assert.ok(!doc.body.textContent.includes('Google AI Studio'), 'a failed provider read hides the offer');
 });
 
 test('a failed preset read shows one line and leaves the picker alone', async () => {

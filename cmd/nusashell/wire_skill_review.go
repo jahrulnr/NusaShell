@@ -34,9 +34,35 @@ func (e *engine) skillReview(fallback string) appskill.ReviewDeps {
 		Resolve:      e.resolveReviewModel,
 		Instructions: prompt.UserPrompt("skill-review"),
 		Cadence:      e.reviewCadence,
+		Mode:         e.skillImprovementMode,
 		Now:          time.Now,
 		Log:          slog.Default(),
 	}
+}
+
+// skillImprovementMode reads skills.improvement from the live settings on
+// every finished turn's gate — a Settings change reaches the next turn
+// without a restart. An unreadable file answers "off": the loop stays
+// closed rather than guessing at a mode.
+func (e *engine) skillImprovementMode() string {
+	c, err := e.liveConfig()
+	if err != nil {
+		return "off"
+	}
+	return c.Skills.Improvement
+}
+
+// skillCatalogBudget reads skills.catalog_max_bytes from the live settings
+// on every check — a skill_manage call and the page's budget line both
+// see the current value without a restart. An unreadable file answers 0,
+// which the budget rules treat as "no budget set" and refuse writes with;
+// it never means unlimited.
+func (e *engine) skillCatalogBudget() int {
+	c, err := e.liveConfig()
+	if err != nil {
+		return 0
+	}
+	return c.Skills.CatalogBudget()
 }
 
 // reviewCadence reads the pass cadence from live config on every trigger —

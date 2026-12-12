@@ -354,18 +354,16 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			}
 		}()
 	})
-	if edits := wireSkillObserve(b.Config().Skills.Improvement, hub.OnFinished, eng.convs, slog.Default()); edits != nil {
-		eng.conversations.UseEditEvidence(edits)
-	}
-	// The page and decision routes mount in every mode; only the candidate
-	// pass is suggest's. Observe's hook is registered above.
-	learned := eng.skillSurface(b.Config().Skills.Improvement, home)
-	if learned.Hook != nil {
-		hub.OnFinished(learned.Hook)
-	}
-	if learned.Edits != nil {
-		eng.conversations.UseEditEvidence(learned.Edits)
-	}
+	// Skill improvement's finished-turn hooks are wired in every mode: each
+	// gate reads skills.improvement live, so a Settings change applies to
+	// the next finished turn without a restart. The edit evidence is
+	// recorded whatever the mode, so enabling observe later still sees the
+	// rewrites that happened while it was off.
+	eng.conversations.UseEditEvidence(wireSkillObserve(eng.skillImprovementMode, hub.OnFinished, eng.convs, slog.Default()))
+	// The page, decision routes, and review hook mount in every mode; the
+	// live mode read inside each gate decides what a finished turn does.
+	learned := eng.skillSurface(home)
+	hub.OnFinished(learned.Hook)
 	eng.conversations.OnDeleted(chats.ForgetRoom)
 	// A deleted thread takes its own memories with it; a deleted project's
 	// are archived, since deleting a project can be undone.
@@ -508,7 +506,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 				return appboard.ThreadRoute{}, err
 			}
 			r := c.Models.Threads
-			return appboard.ThreadRoute{Agent: r.Agent, Provider: r.Provider, Model: r.Model, Effort: r.Effort}, nil
+			return appboard.ThreadRoute{Agent: r.Agent, Provider: r.Provider, Model: r.Model, Effort: r.Effort, Fusion: r.Fusion}, nil
 		},
 	})
 	boardApp.OnChange(hub.BoardChanged)
@@ -591,7 +589,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	} else {
 		slog.Warn("agents get no built-in tools: this binary's path is unknown", "error", err)
 	}
-	eng.conversations.UseMCPServers(func(ctx context.Context, convID string) ([]dservice.MCPServer, func()) {
+	eng.conversations.UseMCPServers(func(ctx context.Context, convID, fusionID string) ([]dservice.MCPServer, func()) {
 		rules, scoped := dservice.ContactAccessFrom(ctx)
 		restricted := scoped && !rules.Unrestricted()
 		var out []dservice.MCPServer
@@ -613,8 +611,10 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			out = launch.For(convID)
 			// The fusion server is attached while the thread leads a fusion
 			// and detached once it does not: a changed server list reopens
-			// the agent's session with the new set.
-			if info, err := eng.conversations.Info(context.Background(), convID); err == nil && info.FusionID != "" {
+			// the agent's session with the new set. fusionID is the turn's
+			// in-memory binding — on a pre-created room's first turn it can
+			// name a fusion storage has not saved yet.
+			if fusionID != "" {
 				out = append(out, launch.Server(convID, deliverymcp.FusionServer))
 			}
 		}
@@ -702,7 +702,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 				return appboss.Route{}
 			}
 			r := c.Models.Threads
-			return appboss.Route{Agent: r.Agent, Provider: r.Provider, Model: r.Model}
+			return appboss.Route{Agent: r.Agent, Provider: r.Provider, Model: r.Model, Fusion: r.Fusion}
 		},
 		Log: slog.Default(),
 	})

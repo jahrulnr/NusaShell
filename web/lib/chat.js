@@ -749,17 +749,24 @@ export async function loadChannelRooms() {
   if (c.status !== before.status || c.total !== before.total || c.items !== before.items || c.error !== before.error) emit();
 }
 
+// applyModelSettings writes the models section of a settings document into
+// the store — the new-thread default and every role assignment (image,
+// video, speech, …) — so a save in Settings → Models reaches studio seeding
+// in the same session, not only on the next load.
+export function applyModelSettings(d) {
+  const next = d?.models?.threads || null;
+  const roles = d?.models || null;
+  if (same(state.threadDefault, next) && same(state.modelRoles, roles)) return;
+  state.threadDefault = next;
+  state.modelRoles = roles;
+  emit();
+}
+
 // loadThreadDefault reads what a new thread starts on (Settings → Models →
 // New threads); unset leaves the last model picked in this browser.
 async function loadThreadDefault() {
   try {
-    const d = await api.settings();
-    const next = d.models?.threads || null;
-    const roles = d.models || null;
-    if (same(state.threadDefault, next) && same(state.modelRoles, roles)) return;
-    state.threadDefault = next;
-    state.modelRoles = roles;
-    emit();
+    applyModelSettings(await api.settings());
   } catch { /* the last pick in this browser still applies */ }
 }
 
@@ -1297,12 +1304,17 @@ export async function fetchContext(r, { keepLive = false, force = false } = {}) 
 // selection resolves what the next command runs with: explicit composer
 // choice, else the room's binding, else — for a thread not started — the
 // owner's default for new threads, else the last model the user picked.
+// A studio room does not inherit those agent/harness defaults: its seed or
+// binding is the only legitimate source, so an empty seed stays empty and
+// the send refuses rather than borrowing a chat model a generation call
+// cannot run.
 // A choice is either an API provider or an agent; both carry a
 // modelId. upstream pins the backend behind an aggregator provider.
 const knownKind = (x) => (x?.runtime === 'agent' || x?.runtime === 'harness' || x?.runtime === 'studio' ? x.runtime : '');
 
 export function selection(r) {
-  const p = state.prefs.lastModel || {};
+  const studio = studioKind(r);
+  const p = studio ? {} : state.prefs.lastModel || {};
   // A room carries its own model, effort, and upstream pin: they are stored
   // with it, so they are what the picker shows after a reload or a restart.
   // A pick parked on the record (pending) applies to the next turn — it is
@@ -1329,10 +1341,18 @@ export function selection(r) {
     effort: pend?.effort ?? (parked || bound).effort,
     upstream: pend?.upstream ?? (parked || bound).upstream,
   };
-  const t = !r.id && state.threadDefault;
+  const t = !r.id && !studio && state.threadDefault;
+  // A threads default naming a fusion binds the fresh room to the fusion's
+  // lead when this client knows it. One it cannot see — the catalog still
+  // loading, a failed read, or a fusion deleted since — invents no runtime:
+  // the direct settings and the browser's last pick stay the fallback, and
+  // the room still carries the id so the server decides what it becomes on
+  // the first send.
+  const tf = t?.fusion ? state.fusions.items.find((x) => x.id === t.fusion) : null;
   // The threads default is a settings binding, constructed from the settings
   // fields. A room's kind is never read off an identifier.
-  const fallback = t?.agent ? { runtime: 'agent', agentId: t.agent, modelId: t.model }
+  const fallback = tf ? fusionLead(tf)
+    : t?.agent ? { runtime: 'agent', agentId: t.agent, modelId: t.model }
     : t?.provider && t?.model ? { runtime: 'harness', providerId: t.provider, modelId: t.model, effort: t.effort || 'default' } : null;
   const picked = knownKind(r.sel) ? r.sel : null;
   const base = picked || stored || fallback || (knownKind(p) ? p : {});
@@ -1350,8 +1370,10 @@ export function selection(r) {
     // owner picked.
     personaId: r.sel.personaId ?? pend?.personaId ?? info?.personaId ?? (r.id ? 'default' : state.prefs.lastPersona || 'default'),
     // The fusion the room leads: a pick in flight, else one parked for the
-    // next turn ("" there means leaving it), else the room's own.
-    fusionId: r.sel.fusionId ?? pend?.fusionId ?? info?.fusionId ?? '',
+    // next turn ("" there means leaving it), else the room's own — and for a
+    // thread not started yet, the threads default's fusion, which the
+    // server resolves authoritatively on the first send.
+    fusionId: r.sel.fusionId ?? pend?.fusionId ?? info?.fusionId ?? (!r.id && t?.fusion ? t.fusion : ''),
   };
 }
 
@@ -1400,10 +1422,68 @@ export function studioParams(r) {
   };
 }
 
-// setStudioMode switches the fresh room's medium and seeds its model. The
-// current model survives when it already serves the medium; otherwise the
-// role assigned in Settings → Models wins, then the first catalog model of
-// the type. Params survive a mode switch; options follow the chosen model.
+// studioByName orders catalog entries for studio surfaces — the seed's
+// fallback and the generation panel's model list — by display name, then
+// id, so neither ever depends on the order the catalog happened to send.
+export const studioByName = (a, b) => {
+  const an = String(a?.name || a?.id || '').toLowerCase();
+  const bn = String(b?.name || b?.id || '').toLowerCase();
+  return an.localeCompare(bn) || String(a?.id || '').localeCompare(String(b?.id || ''));
+};
+
+// studioSeed resolves the model a studio room of `kind` runs. The role
+// assigned in Settings → Models is always resolved first — matched by exact
+// provider and model id, where a declared modelType only vetoes (absent
+// accepts, a different one rejects) — so role reports its own outcome even
+// when it does not win the seed. An existing studio room of that kind then
+// keeps the model it is bound to; anything else — a fresh room's mode pill
+// above all — takes the role's pick. A role that is unset or no longer
+// resolves falls back to the first catalog model of exactly that type in
+// studioByName order — never an untyped model guessed to be a media one.
+export function studioSeed(r, kind) {
+  const providers = state.providers.items || [];
+  const role = state.modelRoles?.[kind] || null;
+  const seed = {
+    providerId: '', modelId: '', model: null,
+    role: {
+      assigned: !!(role && (role.provider || role.model)),
+      providerId: role?.provider || '', modelId: role?.model || '',
+      provider: null, model: null, problem: '', resolved: false,
+    },
+  };
+  if (seed.role.assigned) {
+    const provider = providers.find((p) => p.id === role.provider) || null;
+    seed.role.provider = provider;
+    const model = provider ? (provider.models || []).find((m) => m.id === role.model) || null : null;
+    seed.role.model = model;
+    if (!provider) seed.role.problem = 'missing_provider';
+    else if (!model) seed.role.problem = 'missing_model';
+    else if (model.modelType && model.modelType !== kind) seed.role.problem = 'wrong_type';
+    else seed.role.resolved = true;
+  }
+  const info = r?.info;
+  if (r?.id && info?.runtime === 'studio' && info.studio === kind && info.providerId && info.modelId) {
+    const p = providers.find((x) => x.id === info.providerId);
+    const m = p && (p.models || []).find((x) => x.id === info.modelId);
+    if (p && m) { seed.providerId = p.id; seed.modelId = m.id; seed.model = m; return seed; }
+  }
+  if (seed.role.resolved) {
+    seed.providerId = seed.role.provider.id;
+    seed.modelId = seed.role.model.id;
+    seed.model = seed.role.model;
+    return seed;
+  }
+  for (const p of [...providers].sort(studioByName)) {
+    const m = (p.models || []).filter((x) => x.modelType === kind).sort(studioByName)[0];
+    if (m) { seed.providerId = p.id; seed.modelId = m.id; seed.model = m; break; }
+  }
+  return seed;
+}
+
+// setStudioMode switches the fresh room's medium and seeds its model from
+// studioSeed: the Settings role first, a deterministic catalog fallback
+// when the role is unset or no longer resolves. Params survive a mode
+// switch; options follow the chosen model.
 export function setStudioMode(r, kind) {
   kind = ['image', 'video', 'speech'].includes(kind) ? kind : '';
   r.studio = kind;
@@ -1412,24 +1492,57 @@ export function setStudioMode(r, kind) {
     emit();
     return;
   }
-  const cur = selection(r);
-  const curModel = state.providers.items.find((p) => p.id === cur.providerId)?.models.find((m) => m.id === cur.modelId);
-  let providerId = '', modelId = '', model = null;
-  if (curModel?.modelType === kind) {
-    providerId = cur.providerId; modelId = cur.modelId; model = curModel;
-  } else {
-    const role = state.modelRoles?.[kind];
-    for (const p of state.providers.items) {
-      const wanted = role?.provider === p.id && role?.model ? p.models.find((m) => m.id === role.model && m.modelType === kind) : null;
-      const found = wanted || p.models.find((m) => m.modelType === kind);
-      if (found) { providerId = p.id; modelId = found.id; model = found; break; }
-    }
-  }
+  const seed = studioSeed(r, kind);
   setSelection(r, {
-    runtime: providerId && modelId ? 'studio' : '', agentId: '', providerId, modelId,
+    runtime: seed.providerId && seed.modelId ? 'studio' : '', agentId: '', providerId: seed.providerId, modelId: seed.modelId,
     effort: 'default', upstream: '', fusionId: '', personaId: 'default',
-    studioOptions: model ? cloneMediaOptions(model.mediaOptions) : undefined,
+    studioOptions: cloneMediaOptions(seed.model?.mediaOptions),
   });
+}
+
+// setStudioModel is the one writer for an explicit studio model pick: the
+// binding and, when the pick actually moves onto that binding, the new
+// model's own media options ride one patch, so a stale endpoint or option
+// set can never leak onto a model it was not saved for — while re-picking
+// the model already selected keeps the options the owner edited.
+export function setStudioModel(r, providerId, modelId) {
+  const p = (state.providers.items || []).find((x) => x.id === providerId);
+  const model = p && (p.models || []).find((m) => m.id === modelId);
+  if (!p || !model) return false;
+  const cur = selection(r);
+  const moving = cur.runtime !== 'studio' || cur.providerId !== providerId || cur.modelId !== modelId;
+  setSelection(r, {
+    runtime: 'studio', agentId: '', providerId, modelId,
+    effort: 'default', upstream: '', fusionId: '',
+    ...(moving ? { studioOptions: cloneMediaOptions(model.mediaOptions) } : {}),
+  });
+  return true;
+}
+
+// studioSeedNotice is the composer line for a fresh studio room whose
+// Settings role cannot be resolved: the seed fell back to another model (or
+// found none), and the owner learns it before generating, not after. It
+// belongs to the seed alone — the moment the staged pick moves off it, a
+// manual model choice included, the line is gone.
+export function studioSeedNotice(room) {
+  const kind = studioKind(room);
+  if (!room || room.id || !kind) return '';
+  const seed = studioSeed(room, kind);
+  const role = seed.role;
+  if (!role.assigned || role.resolved) return '';
+  const sel = room.sel || {};
+  if ((sel.providerId || '') !== seed.providerId || (sel.modelId || '') !== seed.modelId) return '';
+  const title = kind === 'image' ? 'Image' : kind === 'video' ? 'Video' : 'Speech';
+  const providerName = role.provider ? role.provider.name || role.provider.id : role.providerId;
+  const modelName = role.model ? role.model.name || role.model.id : role.modelId;
+  const pointed = modelName ? `${providerName} / ${modelName}` : providerName;
+  const problem = role.problem === 'wrong_type'
+    ? `is not ${kind === 'image' ? 'an image' : `a ${kind}`} model`
+    : 'is no longer in the catalog';
+  const tail = seed.model
+    ? ` This thread will use ${seed.model.name || seed.modelId} unless you choose another model.`
+    : ` No fallback ${kind} model is available.`;
+  return `Settings → Models → ${title} points at ${pointed}, which ${problem}.${tail}`;
 }
 
 export function setSelection(r, patch) {
@@ -2024,7 +2137,10 @@ function messagePayload({ text, references = [], files = [], recording = null })
 function sendNow(r, message) {
   const { text } = message;
   const s = selection(r);
-  if (!r.id && !(s.runtime === 'agent' ? s.agentId : s.providerId && s.modelId)) {
+  // A fresh room needs no complete runtime when it carries a fusion: the
+  // server resolves the fusion's lead itself, and whatever runtime the
+  // client could name rides along as the fallback.
+  if (!r.id && !s.fusionId && !(s.runtime === 'agent' ? s.agentId : s.providerId && s.modelId)) {
     toast('Choose a model before sending.', 'error');
     return false;
   }

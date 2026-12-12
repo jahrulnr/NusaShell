@@ -22,7 +22,6 @@ type Config struct {
 	Agents        AgentsConfig        `json:"agents"`
 	Storage       StorageConfig       `json:"storage"`
 	Log           LogConfig           `json:"log"`
-	Tools         ToolsConfig         `json:"tools"`
 	Models        ModelsConfig        `json:"models"`
 	Media         MediaConfig         `json:"media"`
 	Notifications NotificationsConfig `json:"notifications"`
@@ -45,7 +44,6 @@ func (c *Config) Normalize() {
 	c.Agents.Normalize()
 	c.Storage.Normalize()
 	c.Log.Normalize()
-	c.Tools.Normalize()
 	c.Models.Normalize()
 	c.Media.Normalize()
 	c.Notifications.Normalize()
@@ -132,6 +130,9 @@ func validate(raw []byte, strict bool) (Config, error) {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return Config{}, apperror.NewInternalError("config load failed", fmt.Errorf("config document must be a JSON object"))
 	}
+	if strict {
+		raw = dropRetiredSections(raw)
+	}
 	var fresh Config
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if strict {
@@ -179,6 +180,41 @@ func validate(raw []byte, strict bool) (Config, error) {
 		return Config{}, apperror.NewInternalError("config load failed", err)
 	}
 	return fresh, nil
+}
+
+// retiredSections names top-level config sections released installs may
+// still carry in config.json after the feature that owned them was removed.
+// Released daemons already wrote "tools":{"paths":[]}; the section is gone
+// and nothing reads it, but config.json is owner-edited and outside the SQL
+// migration path — strict-decoding that dead key would stop those daemons
+// from booting. Dropping it before the strict decode keeps every other
+// unknown key rejected.
+var retiredSections = []string{"tools"}
+
+// dropRetiredSections removes retired top-level keys from a config
+// document ahead of strict decoding. A document that does not unmarshal as
+// a JSON object is returned untouched so the decoder's own syntax and
+// trailing-data errors still surface.
+func dropRetiredSections(raw []byte) []byte {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return raw
+	}
+	changed := false
+	for _, key := range retiredSections {
+		if _, ok := doc[key]; ok {
+			delete(doc, key)
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 // ApplyDefaults fills zero-valued fields from their `default` struct tag,

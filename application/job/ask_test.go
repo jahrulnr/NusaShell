@@ -261,10 +261,14 @@ func TestAskOwnerInvalidInput(t *testing.T) {
 // snapshots the messages it was handed, so tests assert exactly what the
 // model would read at that step.
 type askFlowSvc struct {
-	mu        sync.Mutex
-	calls     int
-	respond   []func(conv *aggregate.Conversation)
-	gates     map[int]chan struct{}
+	mu      sync.Mutex
+	calls   int
+	respond []func(conv *aggregate.Conversation)
+	gates   map[int]chan struct{}
+	// entered signals that call n's request is in flight: the turn's
+	// boundaries before it already ran. A test that needs "the last
+	// boundary has passed" waits here instead of racing the scheduler.
+	entered   map[int]chan struct{}
 	snapshots [][]entity.Message
 }
 
@@ -274,6 +278,9 @@ func (s *askFlowSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *
 	s.calls++
 	s.snapshots = append(s.snapshots, append([]entity.Message(nil), conv.Messages()...))
 	s.mu.Unlock()
+	if ch, ok := s.entered[n]; ok {
+		close(ch)
+	}
 	if g, ok := s.gates[n]; ok {
 		select {
 		case <-g:
@@ -654,13 +661,15 @@ func TestAskOwnerNonBlockingLateResolutionRidesNextTurn(t *testing.T) {
 	d, repo, broker := askDeps(t, time.Minute)
 	conv := seedRoom(t, repo, "room", "hi")
 	release := make(chan struct{})
+	finalCall := make(chan struct{})
 	svc1 := &askFlowSvc{
 		respond: []func(*aggregate.Conversation){
 			func(conv *aggregate.Conversation) {
 				conv.Append(assistantWith(t, "asking", mustCall(t, "call_1", dservice.ToolAskOwner, nonBlockAskInput)))
 			},
 		},
-		gates: map[int]chan struct{}{1: release},
+		gates:   map[int]chan struct{}{1: release},
+		entered: map[int]chan struct{}{1: finalCall},
 	}
 	events := make(chan string, 64)
 	onEvent := func(ev event.TurnEvent) { events <- ev.Kind().String() }
@@ -669,8 +678,14 @@ func TestAskOwnerNonBlockingLateResolutionRidesNextTurn(t *testing.T) {
 		done <- d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc1, onEvent, nil, valueobject.TurnOrigin{})
 	}()
 	pending := waitPendingAsk(t, broker, "room")
-	// Answer while the gated final call still runs: no boundary remains
-	// in this turn, but the answer beats endTurn.
+	// Answer only once the gated final call is in flight: its boundary has
+	// already passed, whatever the scheduler does with the answer, so the
+	// "late" state under test is established rather than hoped for.
+	select {
+	case <-finalCall:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the final provider call never started")
+	}
 	if err := broker.Answer("room", pending.ID(), valueobject.ElicitationAnswer{
 		Action: "accept", Content: json.RawMessage(`{"selected":["b"]}`),
 	}); err != nil {

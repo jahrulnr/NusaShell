@@ -12,9 +12,12 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 )
 
-func personaSandbox(t *testing.T) {
+// storeSandbox gives a CLI command an isolated HOME + config + storage
+// dir, the way personaSandbox did for personas — shared by every offline
+// admin command's tests.
+func storeSandbox(t *testing.T, prefix string) {
 	t.Helper()
-	base, err := os.MkdirTemp("/var/tmp", "persona-cli-")
+	base, err := os.MkdirTemp("/var/tmp", prefix)
 	if err != nil {
 		t.Skipf("certified /var/tmp is unavailable: %v", err)
 	}
@@ -87,7 +90,7 @@ func listPersonas(t *testing.T) []apppersona.View {
 }
 
 func TestPersonaCreateListShow(t *testing.T) {
-	personaSandbox(t)
+	storeSandbox(t, "persona-cli-")
 	created := createPersona(t, "--name", "Release Scribe", "--description", "writes release notes",
 		"--instructions", "Keep notes short.", "--provider", "gw", "--model", "m1")
 
@@ -117,7 +120,7 @@ func TestPersonaCreateListShow(t *testing.T) {
 }
 
 func TestPersonaEditChangesOnlyGivenFields(t *testing.T) {
-	personaSandbox(t)
+	storeSandbox(t, "persona-cli-")
 	before := createPersona(t, "--name", "Editor", "--description", "old",
 		"--instructions", "body", "--provider", "gw", "--model", "m1", "--effort", "high")
 
@@ -142,7 +145,7 @@ func TestPersonaEditChangesOnlyGivenFields(t *testing.T) {
 }
 
 func TestPersonaDeleteRequiresYes(t *testing.T) {
-	personaSandbox(t)
+	storeSandbox(t, "persona-cli-")
 	created := createPersona(t, "--name", "Doomed", "--description", "x")
 
 	code, _, errs := runPersona("delete", created.ID)
@@ -171,7 +174,7 @@ func TestPersonaDeleteRequiresYes(t *testing.T) {
 }
 
 func TestPersonaRefusesAgentAndProvider(t *testing.T) {
-	personaSandbox(t)
+	storeSandbox(t, "persona-cli-")
 	code, _, errs := runPersona("create", "--name", "X", "--agent", "a", "--provider", "p", "--model", "m")
 	if code != 1 {
 		t.Fatalf("code=%d stderr=%q", code, errs)
@@ -182,7 +185,7 @@ func TestPersonaRefusesAgentAndProvider(t *testing.T) {
 }
 
 func TestPersonaEditStaleUpdatedAt(t *testing.T) {
-	personaSandbox(t)
+	storeSandbox(t, "persona-cli-")
 	created := createPersona(t, "--name", "Stale", "--description", "x")
 	code, _, errs := runPersona("edit", created.ID, "--description", "y", "--updated-at", "2000-01-01T00:00:00Z")
 	if code != 1 {
@@ -194,7 +197,7 @@ func TestPersonaEditStaleUpdatedAt(t *testing.T) {
 }
 
 func TestPersonaResetRestoresBuiltin(t *testing.T) {
-	personaSandbox(t)
+	storeSandbox(t, "persona-cli-")
 	before := showPersona(t, "default")
 	code, _, errs := runPersona("edit", "default", "--description", "rewritten")
 	if code != 0 {
@@ -212,6 +215,41 @@ func TestPersonaResetRestoresBuiltin(t *testing.T) {
 	got, _ := json.Marshal(after)
 	if string(want) != string(got) {
 		t.Fatalf("reset did not restore the shipped view:\nbefore %s\nafter  %s", want, got)
+	}
+}
+
+// personaModel's binding shape is what `show` prints: an agent suggestion
+// renders agent:<id>[/<model>], a provider one <provider>/<model>, and no
+// binding an em dash. The kind comes from the domain's binding derivation,
+// not from testing the agent id for emptiness.
+func TestPersonaShowRendersSuggestedBinding(t *testing.T) {
+	storeSandbox(t, "persona-cli-")
+
+	agent := createPersona(t, "--name", "Agent Scribe", "--agent", "claude", "--model", "opus")
+	code, out, errs := runPersona("show", agent.ID)
+	if code != 0 {
+		t.Fatalf("show agent persona: code=%d stderr=%q", code, errs)
+	}
+	if !strings.Contains(out, "model:") || !strings.Contains(out, "agent:claude/opus") {
+		t.Fatalf("agent binding render = %q", out)
+	}
+
+	prov := createPersona(t, "--name", "Provider Scribe", "--provider", "gw", "--model", "m1")
+	code, out, errs = runPersona("show", prov.ID)
+	if code != 0 {
+		t.Fatalf("show provider persona: code=%d stderr=%q", code, errs)
+	}
+	if !strings.Contains(out, "model:") || !strings.Contains(out, "gw/m1") {
+		t.Fatalf("provider binding render = %q", out)
+	}
+
+	plain := createPersona(t, "--name", "Plain Scribe", "--description", "x")
+	code, out, errs = runPersona("show", plain.ID)
+	if code != 0 {
+		t.Fatalf("show plain persona: code=%d stderr=%q", code, errs)
+	}
+	if !strings.Contains(out, "model:") || !strings.Contains(out, "—") {
+		t.Fatalf("unbound render = %q", out)
 	}
 }
 

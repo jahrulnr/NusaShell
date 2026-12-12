@@ -297,9 +297,10 @@ type App struct {
 	deliverDrain    sync.Mutex
 }
 
-// Route is a runtime binding: an agent, or a provider and model.
+// Route is a runtime binding: an agent, a provider and model, or a fusion
+// the event turn's send resolves authoritatively.
 type Route struct {
-	Agent, Provider, Model string
+	Agent, Provider, Model, Fusion string
 }
 
 // Deps wires the app.
@@ -311,8 +312,9 @@ type Deps struct {
 	Sender   Sender
 	Alerts   Alerts
 	Settings func() (config.BossConfig, error)
-	// Route is the owner's default for new threads (models.threads). An
-	// event turn on a room nobody bound yet runs on it, and binds it.
+	// Route is the owner's default for new threads (models.threads — agent,
+	// provider+model, or fusion). An event turn on a room nobody bound yet
+	// runs on it, and binds it.
 	Route func() Route
 	// State keeps what must outlive the process: deliveries in flight,
 	// incidents, the heartbeat's last run, and the run marker.
@@ -1154,13 +1156,15 @@ func (a *App) deliver(ctx context.Context, id string, ev valueobject.SystemEvent
 	}
 	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: ev.Source}
 	// A room nobody bound yet — the owner has not talked to NusaBoss — runs
-	// on the owner's default for new threads, and keeps it.
+	// on the owner's default for new threads, and keeps it. firstBinding is
+	// also what lets a fusion route resolve on the pre-created room.
 	var rt Route
 	info, infoErr := a.rooms.Info(ctx, id)
-	if infoErr == nil && info.Kind().UsesProviderRoute() && info.ProviderID == "" && a.route != nil {
+	firstBinding := infoErr == nil && info.Kind().UsesProviderRoute() && info.ProviderID == ""
+	if firstBinding && a.route != nil {
 		rt = a.route()
 	}
-	if rt.Agent == "" && rt.Provider == "" && !a.boundOrDefault(ctx, id) {
+	if rt.Agent == "" && rt.Provider == "" && rt.Fusion == "" && !a.boundOrDefault(ctx, id) {
 		return "", apperror.New(409, "NusaBoss has no model yet — pick one in its thread or set a default for new threads", nil)
 	}
 	if !a.busy(id) {
@@ -1184,7 +1188,7 @@ func (a *App) deliver(ctx context.Context, id string, ev valueobject.SystemEvent
 		go func() {
 			ctx := context.WithoutCancel(ctx)
 			opened, _, err := a.runner.Run(ctx, id, rt.Provider, rt.Model, body, nil,
-				appjob.SendOptions{Origin: origin, AcceptedRecord: record, Agent: rt.Agent}, nil)
+				appjob.SendOptions{Origin: origin, AcceptedRecord: record, Agent: rt.Agent, Fusion: rt.Fusion, FusionFirstBinding: firstBinding}, nil)
 			switch {
 			case err == nil:
 			case opened == "" && apperror.As(err).StatusCode() != 503:
@@ -1216,7 +1220,7 @@ func (a *App) deliver(ctx context.Context, id string, ev valueobject.SystemEvent
 		}
 		record = rec
 	}
-	if _, err := a.inbox.Enqueue(ctx, id, rt.Provider, rt.Model, body, nil, appjob.SendOptions{Origin: origin, Event: &ev, AcceptedRecord: record, Agent: rt.Agent}); err != nil {
+	if _, err := a.inbox.Enqueue(ctx, id, rt.Provider, rt.Model, body, nil, appjob.SendOptions{Origin: origin, Event: &ev, AcceptedRecord: record, Agent: rt.Agent, Fusion: rt.Fusion, FusionFirstBinding: firstBinding}); err != nil {
 		return "", err
 	}
 	return "queued", nil

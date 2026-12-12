@@ -65,12 +65,20 @@ type ReviewLaunch struct {
 type ReviewLauncher func(ctx context.Context, req ReviewLaunch) (roomID string, err error)
 
 // ReviewDeps are the ports the review pass sequences through. Launch,
-// Resolve, State, Convs, and Projects are required; Calls, Instructions,
-// Cadence, and Log degrade to zero values — a nil Cadence disables the pass.
+// Resolve, State, Convs, Projects, and Mode are required; Calls,
+// Instructions, Cadence, and Log degrade to zero values — a nil Cadence or
+// Mode disables the pass.
+// Mode is read live on every trigger: only "suggest" lets a finished turn
+// count toward a pass, and a nil or unreadable mode fails closed.
 type ReviewDeps struct {
 	Convs    drepo.Conversation
 	Projects drepo.Project
 	State    drepo.SkillReviewStates
+	// Mode answers skills.improvement as the settings file holds it now.
+	// The trigger returns before any read or count unless it is "suggest",
+	// so a mode switched off mid-run stops the next turn, not just the next
+	// boot.
+	Mode func() string
 	// Calls is the telemetry store the log line's token sums read; nil logs zeros.
 	Calls drepo.ModelCalls
 	// Fallback is the workspace a review room takes when neither its project
@@ -150,15 +158,21 @@ func (d ReviewDeps) cadence() int {
 	return d.Cadence()
 }
 
-// ReviewTrigger is the finished-turn hook's entry: it gates like the
-// candidate pass did — a conversational room, a finished eligible web turn —
-// then adds the turn's own tool iterations to its source room's counter.
-// Under cadence it stops; at cadence it claims the scope's one in-flight
-// slot and runs the pass beside the hook. A review room's own turns never
-// reach the count: its turns are event-origin, and RoomScope refuses them
-// outright. Counting is per room — one room's finish writes only its own
-// counter, so rooms in one project cannot overwrite each other's progress.
+// ReviewTrigger is the finished-turn hook's entry: the live mode gates
+// first — only suggest counts a turn — then the usual gates apply: a
+// conversational room, a finished eligible web turn. Under cadence it
+// stops; at cadence it claims the scope's one in-flight slot and runs the
+// pass beside the hook. A review room's own turns never reach the count:
+// its turns are event-origin, and RoomScope refuses them outright. Counting
+// is per room — one room's finish writes only its own counter, so rooms in
+// one project cannot overwrite each other's progress.
 func ReviewTrigger(ctx context.Context, deps ReviewDeps, convID string, origin valueobject.TurnOrigin) {
+	// The mode check precedes everything, above all AddRoomIterations:
+	// turns finished while the loop is off must not accrue a backlog that
+	// fires as one huge pass the moment suggest is switched back on.
+	if deps.Mode == nil || deps.Mode() != "suggest" {
+		return
+	}
 	cadence := deps.cadence()
 	if cadence <= 0 || deps.State == nil || deps.Convs == nil || deps.Launch == nil || deps.Resolve == nil {
 		return

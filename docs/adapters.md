@@ -564,7 +564,6 @@ backpressure the tool, and chunks are never persisted.
 | `workspace` | `tool/workspace` | Harness-side hydration record — `ToolPermissionSystem`, pins the turn's working directory into history as a completed call |
 | `skills` | `tool/skill` | `ToolPermissionGeneral`: discovery is automatically recorded as hydration and can also be called by the agent to refresh the catalog |
 | `read_skill` | `tool/skill` | Agent-callable full SKILL.md read by catalog name, using the turn's selected workspace |
-| `custom_tools` | `tool/custom` | System-only hydration of executable directories used by both terminal execution paths |
 | `memory` | `tool/memory` | System-only hydration of the memory index the thread sees (global, its project's, its own); re-recorded only when it changes |
 | `memory_save`, `memory_recall`, `memory_mark`, `memory_forget` | built-in `memory` MCP server (`delivery/mcp/memory.go`) | Write, read/search, verify or flag stale, and forget memories; ACP agents get the same server as `save`/`recall`/`mark`/`forget` |
 | `summary` | `tool/summary` | Compaction checkpoint contract — injected into `Deps`; its schema rides every room's catalog so turn and fold send the same tools array, and only the fold executes it |
@@ -604,65 +603,27 @@ roots, so the
 contact rule engine treats it like the other ambient-privilege built-ins and
 fails closed.
 
-Composition embeds and atomically installs `skill-creator`, `tool-creator`,
+Composition embeds and atomically installs `skill-creator`,
 `nusashell`, `coding-workflow`, and `playrole` into the application-owned
 builtin root.
 Shipped files are refreshed from the binary on startup; user customizations
 belong in global or workspace roots. The source trees are
-`assets/skills/skill-creator/`, `assets/skills/tool-creator/`,
+`assets/skills/skill-creator/`,
 `assets/skills/nusashell/`, `assets/skills/coding-workflow/`, and
 `assets/skills/playrole/`; nested
 scripts, references, templates, icons, and licenses are embedded and
 materialized with each skill.
-The terminal environment provides custom executable paths and a lazy Python
-runtime as described below.
+The command environment provides a lazy Python runtime as described below.
 
-### Custom executables and Python
+### Python runtime
 
-Custom tools are ordinary commands executed through `exec` or `exec_session`.
-There is no per-command manifest, Go registration, or provider `tools[]` entry.
-Their companion skills describe selection, arguments, outputs, and dependencies.
-The `custom_tools` hydration record advertises directories in PATH order:
-
-1. `<workspace>/.agents/tools/bin/`
-2. `~/.agents/tools/bin/`
-3. `tools.paths`, in configured order (relative paths resolve against the workspace;
-   `~/` expands against the user's home)
-4. `<storage.dir>/tools/bin/`
-5. `<storage.dir>/runtimes/bin/` contains managed `python` and `python3` launchers
-6. The inherited host PATH
-
-`LocalEnvironment` builds an environment for each command's workspace. Both
-`LocalRunner` and `SessionStore` receive it through the `CommandEnvironment`
-port, so one-shot exec, session pipes, and PTY share path resolution. It does
-not mutate the daemon environment. Sessions retain the environment selected
-when they were opened. New executables in existing directories are immediately
-available; configuration changes take effect when the engine is restarted.
-
-For example, configure additional paths with:
-
-```sh
-nusashell config set tools.paths '["./commands/bin","~/shared-tools/bin"]'
-```
-
-Place native binaries or executable wrappers in a PATH directory, and keep
-supporting resources in the tool's own directory. On Unix, an executable Python
-script can use `#!/usr/bin/env python3`; on Windows, use a native executable or
-a `.cmd` wrapper. Invocation keeps the active workspace as cwd. The shipped
-`tool-creator` skill explains the layout and companion skill contract.
-
-Create and validate a workspace tool with the bundled helper scripts:
-
-```sh
-python3 <tool-creator-directory>/scripts/init_tool.py json-echo
-python3 <tool-creator-directory>/scripts/validate_tool.py json-echo
-```
-
-Use `--scope global` for the user-wide roots, or pass `--tools-dir` and
-`--skills-dir` for explicit locations. The initializer creates a Python
-launcher, an implementation/resource directory, and a companion skill; it
-does not overwrite existing targets. The validator checks local references
-and runs `--help` plus a JSON probe.
+`LocalEnvironment` is passed through the `CommandEnvironment` port to both
+`LocalRunner` and `SessionStore`, so one-shot exec, session pipes, and PTYs
+share one environment; it does not mutate the daemon environment. The
+command cwd is still selected per command or session, but it is no longer
+part of PATH construction. PATH starts with `<storage.dir>/runtimes/bin` —
+the managed `python` and `python3` launchers — followed by the inherited
+host PATH. Sessions retain the environment captured when they were opened.
 
 The managed launchers invoke `nusashell python [args...]`. This command probes
 host interpreters first: Python >=3.11 and <4 with functioning SSL, SQLite,
@@ -683,8 +644,7 @@ lazy: shell, Node, and native binaries remain usable without Python or network
 access. A valid cached Python works offline. The feature does not install Node,
 Go, third-party Python packages, or ML weights. `NUSASHELL_RUNTIME_DIR`, set in
 the child environment, points launchers at the engine's runtime store.
-The `tool-creator` helpers use only Python's standard library. The
-`skill-creator` frontmatter scripts use the bundled pure-Python PyYAML 6.0.1
+The `skill-creator` frontmatter scripts use the bundled pure-Python PyYAML 6.0.1
 modules and license; they do not require system PyYAML or a pip install.
 
 The `web_*` tools are thin adapters over `github.com/jahrulnr/searchwire`

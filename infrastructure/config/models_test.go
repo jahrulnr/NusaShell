@@ -18,6 +18,7 @@ func TestModelRoleKind(t *testing.T) {
 		"provider model": {ModelRole{Provider: "opencode", Model: "deepseek-v4.1-flash"}, enum.RuntimeHarness},
 		"provider only":  {ModelRole{Provider: "opencode"}, ""},
 		"model only":     {ModelRole{Model: "deepseek-v4.1-flash"}, ""},
+		"fusion only":    {ModelRole{Fusion: "pair"}, ""},
 		"none":           {ModelRole{Effort: enum.EffortMax}, ""},
 	} {
 		if got := tc.role.Kind(); got != tc.want {

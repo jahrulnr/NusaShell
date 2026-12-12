@@ -131,7 +131,6 @@ func TestRestrictedToolAllowedGateTable(t *testing.T) {
 		"exec":           false, // unsandboxed local exec never delegates
 		"exec_session":   false,
 		"skills":         false,
-		"custom_tools":   false,
 		"transcribe":     false, // media generation accepts host paths
 		"media_models":   false,
 		"project_denied": false,

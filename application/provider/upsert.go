@@ -24,8 +24,9 @@ import (
 // After the record commits, the provider catalog merges into it — the
 // same merge the hourly auto-import runs — so a save never waits a tick
 // for its models. The import's result is the UpsertOutcome: merged ids
-// in Added, a fetch/merge failure in CatalogError. catalog == nil skips
-// the import entirely. The failure can never be an Upsert error: the
+// in Added, api-provenance ids the catalog dropped in Removed, a
+// fetch/merge failure in CatalogError. catalog == nil skips the import
+// entirely. The failure can never be an Upsert error: the
 // record is already written, and an error would have transports retry
 // a write that succeeded. The change notice goes out either way — even
 // when the merge failed, the committed record's key, endpoint, or catalog
@@ -38,14 +39,14 @@ func (app *ProviderApp) Upsert(ctx context.Context, in ProviderInput) (UpsertOut
 		app.changed(in.ID)
 		return UpsertOutcome{}, nil
 	}
-	added, _, err := app.importModels(ctx, in.ID)
+	added, removed, _, err := app.importModels(ctx, in.ID)
 	// The record is committed either way — its key, endpoint, or catalog is
 	// what a picker renders, so one notice goes out even when the merge failed.
 	app.changed(in.ID)
 	if err != nil {
 		return UpsertOutcome{CatalogError: err.Error()}, nil
 	}
-	return UpsertOutcome{Added: added}, nil
+	return UpsertOutcome{Added: added, Removed: removed}, nil
 }
 
 // write is the record half of Upsert — the whole-document replace plus
@@ -92,13 +93,19 @@ func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
 		seen[m.ID()] = true
 		models = append(models, m)
 	}
-	// The stored snapshot drives three things: the key ref on keep, the
-	// canonical vault cleanup below, and the server-owned hidden
-	// optionalContent each surviving model carries. Transports never see
-	// optionalContent, so a full replace would otherwise drop it — a
-	// model whose id survives keeps its stored map when the input omits
-	// the field (nil), an explicit map overrides, a dropped id loses it
-	// with the record.
+	// The stored snapshot drives four things: the key ref on keep, the
+	// canonical vault cleanup below, the server-owned hidden
+	// optionalContent each surviving model carries, and each surviving
+	// model's provenance flag. Transports never see optionalContent, so
+	// a full replace would otherwise drop it — a model whose id survives
+	// keeps its stored map when the input omits the field (nil), an
+	// explicit map overrides, a dropped id loses it with the record.
+	//
+	// Provenance is server-derived the same way: client input carries
+	// no provenance authority. An id already in the record keeps its
+	// stored flag — resaving the document must not promote catalog imports
+	// to owner (the prune would never run) nor demote owner entries —
+	// while a genuinely new id is owner-entered.
 	//
 	// 404 is a first registration — nothing stored; Inspect tolerates a
 	// corrupt record too (empty ref, nil provider), so Upsert repairs a
@@ -107,6 +114,7 @@ func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
 	defer app.mu.Unlock()
 	var oldRef string
 	storedOC := map[string]map[string]string{}
+	storedAddedBy := map[string]enum.ModelOrigin{}
 	snap, err := app.providers.Inspect(ctx, in.ID)
 	switch {
 	case err == nil:
@@ -116,6 +124,7 @@ func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
 				if oc := sm.OptionalContent(); oc != nil {
 					storedOC[sm.ID()] = oc
 				}
+				storedAddedBy[sm.ID()] = sm.AddedBy()
 			}
 		}
 	case apperror.As(err).StatusCode() == apperror.StatusNotFound:
@@ -127,6 +136,11 @@ func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
 			for k, v := range storedOC[models[i].ID()] {
 				models[i].SetOptionalContent(k, v)
 			}
+		}
+		if origin, ok := storedAddedBy[models[i].ID()]; ok {
+			models[i].SetAddedBy(origin)
+		} else {
+			models[i].SetAddedBy(enum.ModelOriginOwner)
 		}
 	}
 	prov.SetModels(models)

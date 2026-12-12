@@ -61,7 +61,7 @@ func TestSkillsPageShowsPerRoomReviewProgress(t *testing.T) {
 		Decisions: reposkill.NewDecisions(db),
 		Deletions: reposkill.NewDeletions(db, catalog),
 		Writer:    catalog,
-		Budget:    32768,
+		Budget:    func() int { return 32768 },
 		Folders:   oneWorkspace{},
 		Review:    states,
 		Rooms: reviewRoomsFake{infos: map[string]drepo.ConversationInfo{

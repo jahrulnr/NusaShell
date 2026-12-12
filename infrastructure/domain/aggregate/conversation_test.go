@@ -629,3 +629,33 @@ func TestOrdinaryRoomReplayUnchangedByWatchRule(t *testing.T) {
 		t.Fatalf("ordinary room replay = %d messages, want both", got)
 	}
 }
+
+// The emptiness a first binding answers: every pick that can bind a room
+// clears it, and a fusion-only room is already bound.
+func TestUnboundReadsTheWholeBinding(t *testing.T) {
+	fresh, _ := NewConversation("")
+	if !fresh.Unbound() {
+		t.Fatal("a fresh room reports bound")
+	}
+	fusion, _ := NewConversation("")
+	if err := fusion.SetFusion("fusion_x"); err != nil {
+		t.Fatal(err)
+	}
+	agent, _ := NewConversation("")
+	if err := agent.BindAgent("claude"); err != nil {
+		t.Fatal(err)
+	}
+	provider, _ := NewConversation("")
+	provider.SetProviderID("prov")
+	provider.SetModelID("m1")
+	studio, _ := NewConversation("")
+	if err := studio.SetStudio(enum.ModelTypeImage); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []*Conversation{agent, provider, studio, fusion} {
+		if c.Unbound() {
+			t.Fatalf("a bound room reports unbound: agent=%q provider=%q model=%q studio=%q fusion=%q",
+				c.AgentID(), c.ProviderID(), c.ModelID(), c.Studio(), c.FusionID())
+		}
+	}
+}

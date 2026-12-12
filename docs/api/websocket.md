@@ -116,7 +116,8 @@ Common envelope fields:
   When absent the server mints a `c_<base32>` domain id *immediately*,
   before the job is scheduled — `turn.opened` always names the room.
 - `payload.providerId`, `payload.modelId` — optional overrides. On a brand-new
-  conversation both are required (nothing is bound yet — a missing
+  harness room both are required unless another new-room binding resolves
+  the runtime — `payload.agentId` or `payload.fusionId` (a missing
   binding surfaces as `turn.failed` `400` when the job runs); on an
   existing one `""`/absent reuses the stored binding. A successful turn
   re-binds the overrides to the room.
@@ -156,10 +157,14 @@ Common envelope fields:
   suggested model is not applied here — the turn runs the model the payload
   names, which a client picking a persona sets to that suggestion.
 - `payload.fusionId` — optional, new rooms only: the fusion the room leads.
-  The turn runs the runtime the payload names, which a client picking a
-  fusion sets to the fusion's lead; the room then gets the sidekick tools.
-  Existing rooms join or leave a fusion with `PATCH /api/conversations/{id}`
-  `{fusionId}`.
+  The server resolves the fusion authoritatively at the first send: a live
+  fusion's lead binding wins over the payload's runtime fields, which serve
+  only as fallback; a fusion that no longer exists is cleared before the
+  room is saved and the explicit runtime fallback runs — without a usable
+  fallback the turn fails as an ordinary `turn.failed`, never on a
+  dangling stored fusion. Creating the room does not create the sidekick
+  room. Existing rooms join or leave a fusion with
+  `PATCH /api/conversations/{id}` `{fusionId}`.
 - `payload.projectId` — optional, new rooms only: opens the room inside that
   project (`400` for an unknown id). A room in a project works in the
   project's primary folder; agents also get its other folders. Existing

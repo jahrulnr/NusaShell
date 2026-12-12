@@ -17,6 +17,11 @@ import (
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 )
 
+// workspaceContextText is the extra system tool's fixture output. It must
+// differ from the workspace pin's own "workspace changed to …" line so the
+// provider-side check can tell the hydration record apart from the pin.
+const workspaceContextText = `{"root":"/workspace","entries":["go.mod","cmd"]}`
+
 type skillDiscovery struct {
 	schema          valueobject.ToolSchema
 	text, workspace string
@@ -59,11 +64,11 @@ func TestRunTurnHydratesSkillsAndRefreshesChanges(t *testing.T) {
 	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir()), Config: config.ConversationConfig{MaxTurnStep: 4}}
 	conv := seedRoom(t, d.Convs, "skills-room", "go")
 	driver, discovery := skillsDriver(t)
-	customSchema, err := valueobject.NewToolSchema("custom_tools", "paths", nil, true, enum.ToolPermissionSystem)
+	workspaceSchema, err := valueobject.NewToolSchema("workspace", "workspace", nil, true, enum.ToolPermissionSystem)
 	if err != nil {
 		t.Fatal(err)
 	}
-	driver.Tools["custom_tools"] = &skillDiscovery{schema: customSchema, text: `{"paths":["/workspace/.agents/tools/bin"]}`}
+	driver.Tools["workspace"] = &skillDiscovery{schema: workspaceSchema, text: workspaceContextText}
 	svc := &skillsSeeingService{t: t}
 	for turn := range 3 {
 		if turn > 0 {
@@ -168,16 +173,16 @@ func (s *skillsSeeingService) Send(_ context.Context, conv *aggregate.Conversati
 	if len(skillRecords(conv)) == 0 {
 		s.t.Fatal("provider called without skills hydration")
 	}
-	customPaths := false
+	workspaceSeen := false
 	for _, msg := range conv.Messages() {
 		for _, call := range msg.ToolCalls() {
-			if call.Name() == "custom_tools" && call.Type() == enum.TooltypeInjection && call.HasOutput() && strings.Contains(call.Output(), "/workspace/.agents/tools/bin") {
-				customPaths = true
+			if call.Name() == "workspace" && call.Type() == enum.TooltypeInjection && call.HasOutput() && call.Output() == workspaceContextText {
+				workspaceSeen = true
 			}
 		}
 	}
-	if !customPaths {
-		s.t.Fatal("provider called without executable PATH hydration")
+	if !workspaceSeen {
+		s.t.Fatal("provider called without workspace hydration")
 	}
 	for _, msg := range conv.Messages() {
 		for _, call := range msg.ToolCalls() {

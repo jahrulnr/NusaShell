@@ -18,6 +18,10 @@ Both sides need a model or agent that is already set up: [connect a provider](co
 
 Open the model picker in the composer. Your fusions are listed at the top, under **NusaShell Fusion**. Pick one, and the thread runs on the fusion's lead. The picker shows both sides, and the chip shows the fusion's name.
 
+To make a fusion the default for new threads, pick it in **Settings → Models → New threads**. That choice is exclusive with the agent, provider+model, and effort picks there because the fusion owns its sides' runtimes and efforts; choosing one side clears the other. A new thread then starts as that fusion's lead, while the sidekick still opens only on the first handoff. Chat channels and the task roles do not take a fusion.
+
+If that fusion is deleted after becoming the default, Settings keeps its id marked **(no longer offered)** rather than pretending it still exists. A fresh thread no longer binds it: the server clears the missing fusion before saving the room and runs the plain runtime the send carried; without a usable runtime the send fails as an ordinary validation error, never as a dangling fusion.
+
 Then work with the lead as usual. When the lead decides part of the work should go to the sidekick, it writes a brief and hands it off:
 
 - **The first handoff opens the sidekick.** It is a separate thread in the same project, folders, and environment, with its own context window.

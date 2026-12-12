@@ -4,7 +4,8 @@
 // here writes the provider catalog.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
-import { selection, setSelection, studioKind, studioModel, studioOptions, studioParams } from '../lib/chat.js';
+import { useStore } from '../lib/store.js';
+import { selection, setSelection, setStudioModel, studioByName, studioKind, studioModel, studioOptions, studioParams, studioSeed } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { cx, Button, Select, Spinner, Popover, usePopoverOpen, usePopoverTrigger } from './ui.js';
 import { OptionControl } from './media-options.js';
@@ -213,11 +214,56 @@ export function generationSummary(kind, params, options) {
   return parts.length ? parts.join(' · ') : 'Default';
 }
 
+// StudioModelSelect is the generation panel's first section: every catalog
+// model of the room's medium, grouped by provider — plus the Settings
+// role's own pick, marked, even when the catalog never typed it (id-exact
+// resolution accepts an untyped model, so the list must too). A pick goes
+// through setStudioModel, which rebinds model and options in one patch.
+function StudioModelSelect({ room, kind }) {
+  const s = useStore();
+  const sel = selection(room);
+  const role = studioSeed(room, kind).role;
+  const rolePick = role.assigned && role.resolved ? { providerId: role.providerId, modelId: role.modelId } : null;
+  const groups = [];
+  let flat = 0;
+  for (const p of [...(s.providers.items || [])].sort(studioByName)) {
+    if (p.broken) continue;
+    const models = (p.models || []).filter((m) => m.modelType === kind);
+    if (rolePick && p.id === rolePick.providerId) {
+      const rm = (p.models || []).find((m) => m.id === rolePick.modelId);
+      if (rm && (!rm.modelType || rm.modelType === kind) && !models.some((m) => m.id === rm.id)) models.push(rm);
+    }
+    if (!models.length) continue;
+    models.sort(studioByName);
+    flat += models.length;
+    groups.push({
+      label: p.name || p.id,
+      options: models.map((m) => ({
+        value: p.id + '\n' + m.id,
+        text: (m.name || m.id) + (rolePick && p.id === rolePick.providerId && m.id === rolePick.modelId ? ' · from Settings' : ''),
+      })),
+    });
+  }
+  const value = sel.providerId && sel.modelId ? sel.providerId + '\n' + sel.modelId : '';
+  // A pick the list does not offer — the thread default leaking onto an
+  // unseeded room — still reads as itself rather than as the first row.
+  if (value && !groups.some((g) => g.options.some((o) => o.value === value))) {
+    const m = studioModel(room);
+    const pname = (s.providers.items || []).find((p) => p.id === sel.providerId);
+    groups.push({ label: 'Current', options: [{ value, text: `${pname?.name || sel.providerId} / ${m?.name || sel.modelId} · current` }] });
+  }
+  return html`<div class="flex flex-col gap-2">
+    <div class=${titleCls}>Model</div>
+    <${Select} dense search=${flat > 8} label="Model" class="min-w-0!" value=${value} options=${groups}
+      onChange=${(v) => { const [providerId, modelId] = v.split('\n'); setStudioModel(room, providerId, modelId); }} />
+  </div>`;
+}
+
 // GenerationPicker is the studio room's generation chip: a compact summary in
-// the composer row, opening the params and the capability-checked options in
-// one panel. The model picker only picks the model; everything the request
-// carries beyond it lives here. Speech offers no params, so its chip exists
-// only when the model reports editable options at all.
+// the composer row, opening the model pick, the params, and the
+// capability-checked options in one panel. Everything the request carries
+// beyond the model lives here. The chip stands for any studio room with a
+// model — speech included, whose panel may hold only the model pick.
 export function GenerationPicker({ room }) {
   const kind = studioKind(room);
   const model = studioModel(room);
@@ -229,9 +275,6 @@ export function GenerationPicker({ room }) {
   const [open, setOpen] = usePopoverOpen(!!model);
   const press = usePopoverTrigger(open, setOpen);
   if (!kind || !model) return null;
-  // A speech chip with nothing to edit would be a dead panel: no params, and
-  // the model reports no options. Until the read answers, it is simply absent.
-  if (kind === 'speech' && !(capsState.caps && capsState.caps.options && capsState.caps.options.length > 0)) return null;
   const summary = generationSummary(kind, studioParams(room), mo);
   return html`<div class="relative min-w-0">
     <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-haspopup="dialog" aria-expanded=${open}
@@ -242,6 +285,7 @@ export function GenerationPicker({ room }) {
     </button>
     <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="top-start" label="Generation" class="sm:w-[420px]">
       <div class="flex flex-col gap-4 px-3 py-3">
+        <${StudioModelSelect} room=${room} kind=${kind} />
         <${StudioParams} room=${room} kind=${kind} />
         <${StudioOptions} room=${room} kind=${kind} capsState=${capsState} />
       </div>

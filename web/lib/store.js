@@ -37,7 +37,7 @@ export const state = {
   mintingRoom: null,
   projectEdit: null,           // project in the editor, { isNew: true }, or null
   agentModels: {},             // agentId -> { status, list, error }
-  threadDefault: null,         // models.threads: { agent, provider, model } a new thread starts on
+  threadDefault: null,         // models.threads: { agent, provider, model, fusion } a new thread starts on
   modelRoles: null,              // settings models document: role assignments such as image/video/speech
   rooms: {},                   // conversationId (or fresh key) -> Room
   update: null,

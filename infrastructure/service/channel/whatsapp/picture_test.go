@@ -156,7 +156,9 @@ func TestPictureFileWhatsAppErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		lc := &fakeLookup{loggedIn: true, groupInfo: tc.group, groupErr: tc.groupEr,
-			picFn: func(types.JID, *whatsmeow.GetProfilePictureParams) (*types.ProfilePictureInfo, error) { return nil, tc.picErr }}
+			picFn: func(types.JID, *whatsmeow.GetProfilePictureParams) (*types.ProfilePictureInfo, error) {
+				return nil, tc.picErr
+			}}
 		_, err := testLookupChannel().pictureFile(ctx, lc, tc.jid, false)
 		if apperror.As(err).StatusCode() != tc.want {
 			t.Fatalf("%s: status = %d err = %v, want %d", tc.name, apperror.As(err).StatusCode(), err, tc.want)

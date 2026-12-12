@@ -919,7 +919,7 @@ func TestAppendToolContextsRecordsEachCallOnOneMessage(t *testing.T) {
 	driver := &contextScript{contexts: []ToolContext{
 		{Name: "runtime_context", Input: `{"path":"/ws"}`, Output: `{"currentDate":"2026-01-01T00:00:00Z"}`},
 		{Name: "skills", Input: `{"path":"/ws"}`, Output: "catalog"},
-		{Name: "custom_tools", Input: `{"path":"/ws"}`, Output: "paths"},
+		{Name: "workspace", Input: `{"path":"/ws"}`, Output: "paths"},
 	}}
 	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, driver, ""); err != nil {
 		t.Fatal(err)
@@ -939,7 +939,7 @@ func TestAppendToolContextsRecordsEachCallOnOneMessage(t *testing.T) {
 	for i, want := range []struct{ name, input, output string }{
 		{"runtime_context", `{"path":"/ws"}`, `{"currentDate":"2026-01-01T00:00:00Z"}`},
 		{"skills", `{"path":"/ws"}`, "catalog"},
-		{"custom_tools", `{"path":"/ws"}`, "paths"},
+		{"workspace", `{"path":"/ws"}`, "paths"},
 	} {
 		call := calls[i]
 		if call.Name() != want.name {
@@ -1036,8 +1036,8 @@ func TestAppendToolContextsReRecordsOnlyChanged(t *testing.T) {
 	pass := func(skills, pathsA, pathsB string) error {
 		return d.appendToolContexts(t.Context(), conv.ID(), conv, &contextScript{contexts: []ToolContext{
 			{Name: "skills", Input: `{"path":"/ws"}`, Output: skills},
-			{Name: "custom_tools", Input: `{"path":"/ws/a"}`, Output: pathsA},
-			{Name: "custom_tools", Input: `{"path":"/ws/b"}`, Output: pathsB},
+			{Name: "workspace", Input: `{"path":"/ws/a"}`, Output: pathsA},
+			{Name: "workspace", Input: `{"path":"/ws/b"}`, Output: pathsB},
 		}}, "")
 	}
 	if err := pass("catalog", "bin-a", "bin-b"); err != nil {
@@ -1054,8 +1054,8 @@ func TestAppendToolContextsReRecordsOnlyChanged(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("re-recorded calls = %d, want 1", len(calls))
 	}
-	if calls[0].Name() != "custom_tools" || calls[0].Input() != `{"path":"/ws/b"}` {
-		t.Fatalf("re-recorded %s %s, want custom_tools /ws/b", calls[0].Name(), calls[0].Input())
+	if calls[0].Name() != "workspace" || calls[0].Input() != `{"path":"/ws/b"}` {
+		t.Fatalf("re-recorded %s %s, want workspace /ws/b", calls[0].Name(), calls[0].Input())
 	}
 
 	// Nothing changed at all → no new message.

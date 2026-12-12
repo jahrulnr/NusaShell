@@ -313,10 +313,10 @@ func TestChannelGroupPictureUsage(t *testing.T) {
 	for _, args := range [][]string{
 		{"telegram", "group", "120363@g.us"},
 		{"telegram", "picture", "--chat", "1"},
-		{"whatsapp", "picture"},                    // no --chat
+		{"whatsapp", "picture"},                     // no --chat
 		{"whatsapp", "picture", "--chat", "1", "x"}, // stray positional
-		{"whatsapp", "group"},                      // no JID
-		{"whatsapp", "group", "a", "b"},            // two JIDs
+		{"whatsapp", "group"},                       // no JID
+		{"whatsapp", "group", "a", "b"},             // two JIDs
 	} {
 		var out, errb bytes.Buffer
 		if code := Channel(args, strings.NewReader(""), &out, &errb); code != 2 {

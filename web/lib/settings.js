@@ -38,22 +38,24 @@ export function roleLeaves(role) {
   const leaves = [`models.${role.id}.provider`, `models.${role.id}.model`];
   if (role.agents) leaves.push(`models.${role.id}.agent`);
   if (role.effort) leaves.push(`models.${role.id}.effort`);
+  if (role.fusions) leaves.push(`models.${role.id}.fusion`);
   return leaves;
 }
 
 // rolePatch is what a model picker writes for its role: a provider and a
-// model, an agent for the roles that take one, and an effort only for the
-// roles that have one — an agent carries its own, and a role with no model
-// cannot keep one.
+// model, an agent for the roles that take one, a fusion for the role that
+// takes one, and an effort only for the roles that have one — an agent or a
+// fusion carries its own, and a role with no model cannot keep one.
 export function rolePatch(role, next) {
   const leaves = roleLeaves(role);
   const vals = {};
   if (leaves.includes(`models.${role.id}.provider`)) vals[`models.${role.id}.provider`] = next.provider || '';
   if (leaves.includes(`models.${role.id}.model`)) vals[`models.${role.id}.model`] = next.model || '';
   if (leaves.includes(`models.${role.id}.agent`)) vals[`models.${role.id}.agent`] = next.agent || '';
-  if (leaves.includes(`models.${role.id}.effort`) && (next.agent || !next.provider || !next.model)) {
+  if (leaves.includes(`models.${role.id}.effort`) && (next.agent || next.fusion || !next.provider || !next.model)) {
     vals[`models.${role.id}.effort`] = '';
   }
+  if (leaves.includes(`models.${role.id}.fusion`)) vals[`models.${role.id}.fusion`] = next.fusion || '';
   return vals;
 }
 

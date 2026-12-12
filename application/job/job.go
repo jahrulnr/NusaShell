@@ -87,8 +87,12 @@ type ContactAccess interface {
 }
 
 type Deps struct {
-	// TurnSurface journals a turn no socket admitted. Nil runs it blind.
+	// TurnSurface journals a turn no socket admitted. Nil leaves the turn
+	// without a journal — LiveActivity may still be watching it.
 	TurnSurface TurnSurface
+	// LiveActivity retains the bounded tool-call progress of each live turn for
+	// cross-thread readers. Nil disables that record.
+	LiveActivity *LiveActivity
 	// Completions is the pending-completion store a wake reads and clears. Nil
 	// disables wakes; the records still land on a natural turn.
 	Completions Completions
@@ -182,13 +186,17 @@ type Deps struct {
 	// OnCompacted runs after a compaction is saved, with the messages it
 	// sealed. It must not block: the turn is waiting.
 	OnCompacted func(convID string, sealed []entity.Message)
-	// EditEvidence hears each owner rewrite. Nil — skills.improvement off —
-	// means Edit captures nothing; the mode is read at boot.
+	// EditEvidence hears owner rewrites for the live observe gate. Nil means
+	// rewrite evidence is not captured; the mode gate itself is read by the
+	// finished-turn hook.
 	EditEvidence EditEvidence
-	// MCPServers are the tool servers an agent gets in a room; the release
-	// func, when non-nil, ends any scoped grant the call minted and must
-	// run when the turn that took the servers returns. Nil means none.
-	MCPServers func(ctx context.Context, convID string) ([]dservice.MCPServer, func())
+	// MCPServers are the tool servers an agent gets in a room; fusionID is
+	// the fusion the room leads on this turn per the in-memory aggregate —
+	// it can precede the first save of a pre-created unbound room using
+	// FusionFirstBinding. The release func, when non-nil, ends any scoped
+	// grant the call minted and must run when the turn that took the
+	// servers returns. Nil means none.
+	MCPServers func(ctx context.Context, convID, fusionID string) ([]dservice.MCPServer, func())
 	// ApprovalRules remember rooms' "always allow" answers; nil keeps
 	// none.
 	ApprovalRules drepo.ApprovalRule

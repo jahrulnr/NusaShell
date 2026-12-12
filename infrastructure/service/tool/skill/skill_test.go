@@ -29,10 +29,6 @@ func TestBuiltinSupportFilesEmbedAndInstall(t *testing.T) {
 		"skill-creator/scripts/vendor/PyYAML-LICENSE",
 		"skill-creator/scripts/vendor/yaml/__init__.py",
 		"skill-creator/scripts/vendor/yaml/parser.py",
-		"tool-creator/SKILL.md",
-		"tool-creator/scripts/init_tool.py",
-		"tool-creator/scripts/validate_tool.py",
-		"tool-creator/templates/main.py.tmpl",
 		"nusashell/SKILL.md",
 		"coding-workflow/SKILL.md",
 		"board/SKILL.md",
@@ -105,7 +101,7 @@ func TestBuiltinCatalogAndReadThroughTools(t *testing.T) {
 	if err := json.Unmarshal([]byte(result.Text), &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Skills) != 7 || len(catalog.Diagnostics) != 0 {
+	if len(catalog.Skills) != 9 || len(catalog.Diagnostics) != 0 {
 		t.Fatalf("builtins = %+v", catalog)
 	}
 	readTool, err := NewReadSkillTool(store)

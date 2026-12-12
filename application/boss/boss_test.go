@@ -334,6 +334,50 @@ func TestIdleEventStartsATurnOnTheAcceptedLine(t *testing.T) {
 	}
 }
 
+// The owner's threads default may name a fusion: an event on the still
+// unbound resident room carries the id into the turn's send options — the
+// first send resolves the lead, so no agent or provider is invented here.
+func TestFusionRouteDeliversEventTurn(t *testing.T) {
+	r := newRig(t)
+	r.app.route = func() Route { return Route{Fusion: "fusion_pair"} }
+	how, err := r.app.Deliver(context.Background(), valueobject.NewSystemEvent("disk.data", "disk", enum.EventUrgent, "Disk full"), "detail")
+	if err != nil || how != "turn" {
+		t.Fatalf("Deliver = %q, %v; want turn", how, err)
+	}
+	opts := <-r.runner.runs
+	if opts.Fusion != "fusion_pair" || opts.Agent != "" {
+		t.Fatalf("run opts = %+v; want the fusion and no agent", opts)
+	}
+	if !opts.FusionFirstBinding {
+		t.Fatal("the unbound resident room's send did not opt into first binding")
+	}
+}
+
+// An empty route on the still-unbound resident room keeps the refusal: the
+// event fails before any line is accepted or any turn starts.
+func TestEmptyRouteRefusesUnboundRoom(t *testing.T) {
+	r := newRig(t)
+	r.app.route = func() Route { return Route{} }
+	how, err := r.app.Deliver(context.Background(), valueobject.NewSystemEvent("k", "disk", enum.EventUrgent, "u"), "b")
+	if how != "" {
+		t.Fatalf("Deliver = %q, want no delivery", how)
+	}
+	if ae := apperror.As(err); ae.StatusCode() != 409 {
+		t.Fatalf("err = %v, want the no-model 409", err)
+	}
+	select {
+	case <-r.runner.runs:
+		t.Fatal("a refused event started a turn")
+	default:
+	}
+	r.inbox.mu.Lock()
+	accepted := len(r.inbox.accepted)
+	r.inbox.mu.Unlock()
+	if accepted != 0 {
+		t.Fatalf("a refused event recorded %d lines", accepted)
+	}
+}
+
 func TestBusyRoomDropsHeartbeatSteersUrgentQueuesRoutine(t *testing.T) {
 	r := newRig(t)
 	r.runner.busy = true

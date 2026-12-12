@@ -3,54 +3,51 @@ package toolexec
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
 
-func TestToolPathsResolveWorkspaceAndPreserveParentEnvironment(t *testing.T) {
-	home, storage, workspace := t.TempDir(), t.TempDir(), t.TempDir()
-	e := LocalEnvironment{Home: home, Storage: storage, Paths: []string{"local tools", "~/shared/bin", "", "local tools"}}
-	want := []string{filepath.Join(workspace, ".agents/tools/bin"), filepath.Join(home, ".agents/tools/bin"), filepath.Join(workspace, "local tools"), filepath.Join(home, "shared/bin"), filepath.Join(storage, "tools/bin")}
-	if got := e.ToolPaths(workspace); !reflect.DeepEqual(got, want) {
-		t.Fatalf("paths=%v, want %v", got, want)
-	}
+func TestEnvironPrefixesManagedRuntimeAndKeepsHostPath(t *testing.T) {
+	storage := t.TempDir()
+	e := LocalEnvironment{Storage: storage}
 	t.Setenv("PATH", "/parent/bin")
 	t.Setenv("NUSASHELL_RUNTIME_DIR", "/stale")
 	t.Setenv("CUSTOM_VALUE", "kept")
 	values := map[string]string{}
-	for _, kv := range e.Environ(workspace) {
+	for _, kv := range e.Environ() {
 		key, value, _ := strings.Cut(kv, "=")
 		if _, seen := values[key]; seen {
 			t.Fatalf("duplicate env key %q", key)
 		}
 		values[key] = value
 	}
-	path := strings.Join(append(append(want, filepath.Join(storage, "runtimes/bin")), "/parent/bin"), string(os.PathListSeparator))
-	if values["PATH"] != path || values["CUSTOM_VALUE"] != "kept" || values["NUSASHELL_RUNTIME_DIR"] != filepath.Join(storage, "runtimes") {
-		t.Fatalf("environment=%v", values)
+	runtimeBin := filepath.Join(storage, "runtimes", "bin")
+	wantPath := runtimeBin + string(os.PathListSeparator) + "/parent/bin"
+	if values["PATH"] != wantPath {
+		t.Fatalf("PATH = %q, want %q", values["PATH"], wantPath)
+	}
+	if values["CUSTOM_VALUE"] != "kept" {
+		t.Fatalf("unrelated parent env lost: %v", values)
+	}
+	if values["NUSASHELL_RUNTIME_DIR"] != filepath.Join(storage, "runtimes") {
+		t.Fatalf("NUSASHELL_RUNTIME_DIR = %q, want the storage-rooted runtime dir", values["NUSASHELL_RUNTIME_DIR"])
 	}
 	if os.Getenv("PATH") != "/parent/bin" {
 		t.Fatal("daemon PATH was mutated")
 	}
-	other := e.ToolPaths(t.TempDir())
-	if other[0] == want[0] || other[2] == want[2] {
-		t.Fatal("workspace-specific paths stuck to previous room")
-	}
 }
 
-func TestToolPathsSkipUnresolvableHomeAndStorage(t *testing.T) {
-	workspace := t.TempDir()
-	e := LocalEnvironment{Paths: []string{"~", "~/shared/bin"}}
-	got := e.ToolPaths(workspace)
-	want := []string{filepath.Join(workspace, ".agents/tools/bin")}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("paths=%v, want %v", got, want)
-	}
-	for _, kv := range e.Environ(workspace) {
-		key, _, _ := strings.Cut(kv, "=")
+func TestEnvironEmptyStorageEmitsNoRuntimeDir(t *testing.T) {
+	e := LocalEnvironment{}
+	t.Setenv("PATH", "/parent/bin")
+	t.Setenv("NUSASHELL_RUNTIME_DIR", "/stale")
+	for _, kv := range e.Environ() {
+		key, value, _ := strings.Cut(kv, "=")
 		if key == "NUSASHELL_RUNTIME_DIR" {
-			t.Fatal("empty storage must not emit a relative runtime dir")
+			t.Fatal("empty storage must not emit a runtime dir")
+		}
+		if key == "PATH" && value != "/parent/bin" {
+			t.Fatalf("PATH = %q, want the inherited host PATH untouched", value)
 		}
 	}
 }

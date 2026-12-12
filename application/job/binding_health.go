@@ -69,13 +69,13 @@ func (s BindingSnapshot) Status(info drepo.ConversationInfo) enum.BindingStatus 
 }
 
 // Preview answers the configured role that would cover an interactive send,
-// or nil. A role naming an agent is the other runtime kind for a harness
-// problem, so it is not a cover; missing_agent never previews at all.
+// or nil. A role naming an agent or a fusion is the other runtime kind for a
+// harness problem, so it is not a cover; missing_agent never previews at all.
 func (s BindingSnapshot) Preview(status enum.BindingStatus, roleName string, role config.ModelRole) *valueobject.BindingFallbackPreview {
 	if status != enum.BindingMissingProvider && status != enum.BindingMissingModel {
 		return nil
 	}
-	if !role.Assigned() || role.Agent != "" {
+	if !role.Assigned() || role.Agent != "" || role.Fusion != "" || role.Provider == "" || role.Model == "" {
 		return nil
 	}
 	row, ok := s.providers[role.Provider]

@@ -120,9 +120,15 @@ type SendOptions struct {
 	// Persona is the persona a new room starts on; "" = the default one. An
 	// existing room switches through its own metadata.
 	Persona string
-	// Fusion is the fusion a new room leads; "" = none. The caller already
-	// bound the room's runtime to the fusion's lead.
+	// Fusion is the fusion a new room leads; "" = none. A fresh room's
+	// runtime resolves to the fusion's lead; the explicit runtime picks
+	// apply only when the fusion no longer exists.
 	Fusion string
+	// FusionFirstBinding permits Fusion to resolve on a pre-created room
+	// that still has no runtime binding — the resident/watch rooms Ensure
+	// saves before their first event. Internal callers only; a public
+	// fusionId remains a new-room pick.
+	FusionFirstBinding bool
 	// SidekickOf opens the new room as the persistent sidekick of that lead
 	// room. An existing room ignores it.
 	SidekickOf string
@@ -317,6 +323,9 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 	// A turn no socket admitted still has an audience — its room. The seal runs
 	// on every exit, so a failed turn closes its journal too.
 	onEvent, sealLive, liveID := liveTurn(d, convID, "send", j.Opts.Origin, j.OnEvent)
+	// LiveActivity's fanout makes onEvent non-nil without an answer surface;
+	// the context records the pre-fanout verdict for ask_owner.
+	ctx = withAnswerSurface(ctx, j.OnEvent != nil || liveID != "")
 	persisted := false
 	defer func() { sealLive(persisted, err) }()
 	// The finished-turn fact publishes before the seal above it in the defer
@@ -422,6 +431,46 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if j.Opts.StudioParams != nil && conv.Studio() != "" {
 			if err := conv.SetStudioParams(*j.Opts.StudioParams); err != nil {
 				return apperror.New(400, "invalid studio params", err)
+			}
+		}
+		// A room's first binding resolves its fusion here — the first send
+		// of a fresh room, or the first binding of a pre-created room an
+		// internal caller marked FusionFirstBinding — before the runtime
+		// picker below and the executor pick after it: the fusion's lead is
+		// the room's runtime, and the explicit picks are only the fallback
+		// for a fusion that no longer exists. The loaded room's own binding
+		// is re-checked, so a stale route cannot move a room that already
+		// runs onto a fusion.
+		firstBinding := fresh
+		if !firstBinding && j.Opts.FusionFirstBinding {
+			firstBinding = conv.Unbound()
+		}
+		if firstBinding && j.Opts.Fusion != "" {
+			if d.Fusions == nil {
+				return apperror.New(503, "fusions unavailable", nil)
+			}
+			f, err := d.Fusions.Get(ctx, j.Opts.Fusion)
+			switch {
+			case err == nil:
+				// The room leads the fusion before its runtime resolves, so
+				// the first turn already runs the lead side's settings.
+				if err := conv.SetFusion(j.Opts.Fusion); err != nil {
+					return apperror.New(400, "invalid fusion", err)
+				}
+				if err := BindRuntime(ctx, d, conv, f.Lead().Binding()); err != nil {
+					return err
+				}
+				// The fusion owns the room's runtime; explicit runtime fields are only
+				// fallback for a fusion that no longer exists.
+				j.Opts.Agent = ""
+				j.ProviderID = ""
+				j.ModelID = ""
+			case apperror.As(err).StatusCode() == apperror.StatusNotFound:
+				// A deleted fusion is no fusion. Keep the explicit runtime pick as the
+				// room's fallback and do not persist a dangling fusion id.
+				j.Opts.Fusion = ""
+			default:
+				return err
 			}
 		}
 		// The picker names either an agent or a provider; naming one

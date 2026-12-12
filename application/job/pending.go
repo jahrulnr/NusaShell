@@ -257,17 +257,36 @@ func clearConsumedPending(ctx context.Context, d Deps, convID string, consumedAt
 // one — a socket admitted turn carries the journal the hub opened — and the
 // live-turn surface's when it has none. The seal it answers runs on every exit,
 // including a failed turn: a journal left open holds a pool slot and its watchers
-// wait for a terminal that never comes. Without a surface both answers are
-// passthroughs, which is the CLI's composition. The third answer is the turn's
-// id — "" for a socket-admitted turn, whose id the job already holds as
-// opts.LiveTurn, and for a refused open, which leaves nothing to attach to.
+// wait for a terminal that never comes. A wired LiveActivity then wraps whatever
+// handler exists — or stands alone when none does: the tracker is a real
+// subscriber, not journal capacity that may be refused, so even a turn with no
+// surface and no socket handler comes back non-nil and its tool calls stay
+// readable while it runs. The third answer is the turn's id — "" for a
+// socket-admitted turn, whose id the job already holds as opts.LiveTurn, and
+// whenever no surface opened one: the activity record never mints an id.
 func liveTurn(d Deps, convID, kind string, origin valueobject.TurnOrigin, onEvent event.TurnEventHandler) (event.TurnEventHandler, func(persisted bool, err error), string) {
-	if onEvent != nil || d.TurnSurface == nil {
-		return onEvent, func(bool, error) {}, ""
+	handler := onEvent
+	seal := func(bool, error) {}
+	turnID := ""
+	if onEvent == nil && d.TurnSurface != nil {
+		if h, s, id := d.TurnSurface.Open(convID, kind, origin); h != nil {
+			handler, seal, turnID = h, s, id
+		}
 	}
-	handler, seal, turnID := d.TurnSurface.Open(convID, kind, origin)
-	if handler == nil {
-		return onEvent, func(bool, error) {}, ""
+	if d.LiveActivity != nil {
+		observe, end := d.LiveActivity.begin(convID)
+		downstream := handler
+		handler = func(ev event.TurnEvent) {
+			observe(ev)
+			if downstream != nil {
+				downstream(ev)
+			}
+		}
+		innerSeal := seal
+		seal = func(persisted bool, err error) {
+			end()
+			innerSeal(persisted, err)
+		}
 	}
 	return handler, seal, turnID
 }

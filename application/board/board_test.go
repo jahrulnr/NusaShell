@@ -966,6 +966,32 @@ func TestCreateNewAgentSpawnsRoomAndAssignsLabel(t *testing.T) {
 	}
 }
 
+// The owner route may name a fusion instead of a runtime: assignee "new"
+// validates on the fusion alone — no provider/model is required — and the
+// spawn carries the id through for the room's first send to resolve.
+func TestCreateNewAgentSpawnsFusionLead(t *testing.T) {
+	spawner := &fakeSpawner{thread: SpawnedThread{ID: "c_new", Label: "newbie", Title: "Board #1: Spawn me"}}
+	route := func() (ThreadRoute, error) { return ThreadRoute{Fusion: "fusion_pair"}, nil }
+	fx := setupBoardOptions(t, Options{Spawner: spawner, ThreadRoute: route})
+	ctx := context.Background()
+
+	v, err := fx.app.Create(ctx, "p_1", valueobject.OwnerActor(), CreateInput{Title: "Spawn me", Assignee: "new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.NewAgentError != "" || v.Assignee == nil || v.Assignee.ID != "c_new" {
+		t.Fatalf("create view = %+v", v)
+	}
+	calls := spawner.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("spawn calls = %d, want 1", len(calls))
+	}
+	in := calls[0]
+	if in.Fusion != "fusion_pair" || in.Agent != "" || in.Provider != "" || in.Model != "" {
+		t.Fatalf("spawn input = %+v, want the fusion alone", in)
+	}
+}
+
 // A project thread assigning "new" inherits its own room's runtime and
 // effort; the owner route is not consulted.
 func TestUpdateNewAgentInheritsThreadRuntime(t *testing.T) {

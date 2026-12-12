@@ -86,6 +86,17 @@ function mount(projectId = 'p1') {
   return host;
 }
 
+// until waits for what the pane renders next instead of guessing how long
+// it takes: a fixed pause loses the race when the whole suite loads the
+// machine.
+async function until(what, ok) {
+  for (let i = 0; i < 400; i++) {
+    if (ok()) return;
+    await sleep(5);
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
 test('the list renders rows with kind, ref, title, priority, and the second line', async () => {
   mockApi({
     'GET /api/projects/p1/tickets': { tickets: [ticket()], total: 1, counts: { live: 1, archived: 0, unread: 1, byStatus: { in_progress: 1 } } },
@@ -93,7 +104,7 @@ test('the list renders rows with kind, ref, title, priority, and the second line
   });
   state.projectThreads = { p1: [] };
   const host = mount();
-  await sleep(20);
+  await until('the ticket row', () => host.querySelector('[data-ticket-row]'));
   const text = host.textContent;
   assert.ok(text.includes('Fix the login redirect'), 'row title renders');
   assert.ok(text.includes('#1'), 'row ref renders');
@@ -113,7 +124,7 @@ test('a canceled ticket renders its preset count and pill', async () => {
   });
   state.projectThreads = { p1: [] };
   const host = mount();
-  await sleep(20);
+  await until('the canceled row', () => host.querySelector('[data-ticket-row]'));
   const preset = [...host.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Canceled'));
   assert.ok(preset, 'the Canceled preset renders');
   assert.ok(preset.textContent.includes('1'), 'the preset count renders');
@@ -128,7 +139,7 @@ test('an empty board invites the first ticket', async () => {
     'GET /api/projects/p1/conversations': [],
   });
   const host = mount();
-  await sleep(20);
+  await until('the empty board copy', () => host.textContent.includes('No tickets yet'));
   assert.ok(host.textContent.includes('No tickets yet'), 'empty state renders');
   host.remove();
 });
@@ -139,14 +150,13 @@ test('a filtered empty result offers to clear the filters', async () => {
     'GET /api/projects/p1/conversations': [],
   });
   const host = mount();
-  await sleep(20);
   // The default open preset matches nothing here only when counts disagree;
   // the list is empty either way, but the "no match" copy needs a narrowing —
   // the done preset is one.
   const done = [...host.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Done'));
   assert.ok(done, 'the Done preset renders');
   done.click();
-  await sleep(20);
+  await until('the no-match copy', () => host.textContent.includes('No tickets match these filters'));
   assert.ok(host.textContent.includes('No tickets match these filters'), 'no-match copy renders');
   host.remove();
 });
@@ -157,13 +167,14 @@ test('an open preset whose work is all closed says so, not "no tickets yet"', as
     'GET /api/projects/p1/conversations': [],
   });
   const host = mount();
-  await sleep(20);
+  await until('the closed-board copy', () => host.textContent.includes('Nothing is open'));
   assert.ok(host.textContent.includes('Nothing is open'), 'the closed-board copy renders');
   assert.equal(host.textContent.includes('No tickets yet'), false, 'a closed board is not an empty one');
   const showAll = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Show all');
   assert.ok(showAll, 'Show all is offered');
   showAll.click();
-  await sleep(20);
+  await until('the All preset', () => [...host.querySelectorAll('[role=radio]')]
+    .find((b) => b.textContent.trim() === 'All')?.getAttribute('aria-checked') === 'true');
   assert.equal(host.textContent.includes('Nothing is open'), false, 'switching to All leaves the closed-board copy');
   host.remove();
 });
@@ -173,7 +184,7 @@ test('without a project the pane explains itself', async () => {
   const host = doc.createElement('div');
   doc.body.appendChild(host);
   render(html`<${BoardPane} projectId=${''} room=${{ id: 'c1', info: {} }} />`, host);
-  await sleep(5);
+  await until('the not-available state', () => host.textContent.includes('The board belongs to projects'));
   assert.ok(host.textContent.includes('The board belongs to projects'), 'not-available state renders');
   host.remove();
 });

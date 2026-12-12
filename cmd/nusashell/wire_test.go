@@ -79,7 +79,7 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	for _, schema := range schemas {
 		permissions[schema.Name()] = schema.Permission()
 	}
-	if permissions["skills"] != enum.ToolPermissionGeneral || permissions["read_skill"] != enum.ToolPermissionAgent || permissions["custom_tools"] != enum.ToolPermissionSystem {
+	if permissions["skills"] != enum.ToolPermissionGeneral || permissions["read_skill"] != enum.ToolPermissionAgent {
 		t.Fatalf("skills not registered: %v", permissions)
 	}
 	if permissions["update_plan"] != enum.ToolPermissionAgent {
@@ -88,7 +88,7 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	if permissions["project_context"] != enum.ToolPermissionSystem {
 		t.Fatalf("project_context not registered system-only: %v", permissions)
 	}
-	for _, name := range []string{"skill-creator", "tool-creator", "nusashell", "coding-workflow", "playrole"} {
+	for _, name := range []string{"skill-creator", "nusashell", "coding-workflow", "playrole", "ai-provider-integration"} {
 		if _, err := os.Stat(filepath.Join(cfg.Storage.Dir, "builtin-skills", name, "SKILL.md")); err != nil {
 			t.Fatal(err)
 		}
@@ -96,16 +96,9 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cfg.Storage.Dir, "skills")); !os.IsNotExist(err) {
 		t.Fatalf("off created the learned skill root: %v", err)
 	}
-	if eng.skillBudget != cfg.Skills.CatalogBudget() {
-		t.Fatalf("off lost the accept budget: %d", eng.skillBudget)
-	}
-	off := eng.skillSurface("off", "/srv/root")
-	if off.Hook != nil || off.Edits != nil || off.Page.Catalog == nil || off.Page.Ownership == nil || off.Page.Proposals == nil || off.Page.Decisions == nil || off.Page.Deletions == nil || off.Page.Writer == nil || off.Page.Budget != cfg.Skills.CatalogBudget() {
-		t.Fatalf("off surface = %+v, want the admin page without the loop", off)
-	}
-	observed := eng.skillSurface("observe", "/srv/root")
-	if observed.Hook != nil || observed.Edits != nil || observed.Page.Catalog == nil {
-		t.Fatalf("observe surface = %+v, want the admin page without the suggest loop", observed)
+	off := eng.skillSurface("/srv/root")
+	if off.Hook == nil || off.Page.Catalog == nil || off.Page.Ownership == nil || off.Page.Proposals == nil || off.Page.Decisions == nil || off.Page.Deletions == nil || off.Page.Writer == nil || off.Page.Budget == nil {
+		t.Fatalf("off surface = %+v, want the always-mounted admin page and finished-turn gate", off)
 	}
 	launcher := "python3"
 	if runtime.GOOS == "windows" {
@@ -131,18 +124,32 @@ func TestExplicitZeroBudgetReachesTheSurface(t *testing.T) {
 		t.Fatalf("explicit zero normalized to %d, want 0 (no budget)", cfg.Skills.CatalogBudget())
 	}
 	cfg.Storage.Dir = t.TempDir()
-	eng, err := compose(cfg, nil, "", t.TempDir())
+	configPath := writeConfigForTest(t, cfg)
+	eng, err := compose(cfg, nil, configPath, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { eng.conversations.Shutdown(t.Context()); eng.logger.Close() })
-	if eng.skillBudget != 0 {
-		t.Fatalf("engine budget = %d, want the explicit 0", eng.skillBudget)
+	surface := eng.skillSurface("/srv/root")
+	if surface.Page.Budget == nil {
+		t.Fatal("admin page has no live budget reader")
 	}
-	surface := eng.skillSurface("off", "/srv/root")
-	if surface.Page.Budget != 0 {
-		t.Fatalf("admin page budget = %d, want the explicit 0, not the default", surface.Page.Budget)
+	if got := surface.Page.Budget(); got != 0 {
+		t.Fatalf("admin page budget = %d, want fail-closed 0", got)
 	}
+}
+
+func writeConfigForTest(t *testing.T, cfg config.Config) string {
+	t.Helper()
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // The owner profile lives beside the config file, and every harness thread

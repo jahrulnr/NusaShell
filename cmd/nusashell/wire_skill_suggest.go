@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"sync"
 
-	appjob "github.com/jahrulnr/nusashell/application/job"
 	appskill "github.com/jahrulnr/nusashell/application/skill"
 	httpskill "github.com/jahrulnr/nusashell/infrastructure/delivery/http/skill"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -45,17 +44,18 @@ func learnedWriter(catalog drepo.Skills) (drepo.SkillWriter, error) {
 	return writer, nil
 }
 
-// skillSurface wires the Skills admin surface in every mode. Mode gates
-// only the finished-turn loop: suggest additionally records owner rewrites
-// and runs one candidate pass per finished turn. Observe keeps the hook
-// wireSkillObserve registers; this function does not add one.
+// skillSurface wires the Skills admin surface and the finished-turn review
+// hook in every mode. The hook is always registered: the live mode read
+// inside ReviewTrigger is the gate, so suggest switched on after boot starts
+// counting the next finished turn without a restart. The page's budget is
+// read live for each response; skill_manage reads the same setting when each
+// call runs.
 type skillSurface struct {
-	Page  httpskill.Deps
-	Hook  func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact)
-	Edits appjob.EditEvidence
+	Page httpskill.Deps
+	Hook func(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact)
 }
 
-func (e *engine) skillSurface(mode, fallback string) skillSurface {
+func (e *engine) skillSurface(fallback string) skillSurface {
 	if e == nil {
 		return skillSurface{}
 	}
@@ -64,10 +64,8 @@ func (e *engine) skillSurface(mode, fallback string) skillSurface {
 	ownership := reposkill.NewOwnership(e.db)
 	decisions := reposkill.NewDecisions(e.db)
 	deletions := reposkill.NewDeletions(e.db, e.skillWriter)
-	// One figure for the pass and for an accept. Pending proposals stay
-	// decidable in every mode, so the budget is read at compose whatever the
-	// loop mode is.
-	budget := e.skillBudget
+	// Pending proposals stay decidable in every mode, so the page and
+	// skill_manage read the budget live whatever the loop mode is.
 	surface := skillSurface{Page: httpskill.Deps{
 		Catalog:   e.skills,
 		Ownership: ownership,
@@ -76,18 +74,15 @@ func (e *engine) skillSurface(mode, fallback string) skillSurface {
 		Deletions: deletions,
 		Writer:    e.skillWriter,
 		Folders:   places,
-		Budget:    budget,
+		Budget:    e.skillCatalogBudget,
 		Log:       e.logger,
 		Review:    reposkill.NewReviewStates(e.db),
 		Rooms:     e.convs,
 	}}
-	if mode != "suggest" {
-		return surface
-	}
-	// Suggest mode's finished-turn loop is the review pass: it counts each
-	// room's tool iterations since the scope's last pass and, at cadence,
-	// launches the review room's bounded turn. The one-shot candidate pass
-	// it replaced is unwired — the review agent is the learner now.
+	// The finished-turn loop is the review pass: it counts each room's tool
+	// iterations since the scope's last pass and, at cadence, launches the
+	// review room's bounded turn. ReviewTrigger's live mode read decides
+	// whether a turn counts at all — this hook runs in every mode.
 	review := e.skillReview(fallback)
 	pass := &skillPass{run: func(convID, kind string, origin valueobject.TurnOrigin) {
 		appskill.ReviewTrigger(context.Background(), review, convID, origin)

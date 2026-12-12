@@ -513,10 +513,18 @@ provider's), the generation parameters (`temperature`, `topP`, `topK`,
 `contextWindow`, `outputLimit`, `maxImages`, `name`, `canonical`, `aliasOf`,
 `supportedEfforts`, `pricing` with per-million `inputPerM`/`outputPerM`/
 `cacheReadPerM`/`cacheWritePerM`, `inputModalities`, `outputModalities`,
-`optionalContent`). Numeric parameters serialize as pointers' values and
-are `omitempty` — unset means "don't send", not zero. Hydration again goes
-through constructors and setters with strict enum parsing, so a catalog
-entry round-trips losslessly or fails loudly.
+`optionalContent`, `addedBy`). Numeric parameters serialize as pointers'
+values and are `omitempty` — unset means "don't send", not zero.
+`addedBy` is the provenance flag — `owner` for a hand-entered entry,
+`api` for one the provider catalog imported. Encoding always writes the
+resolved value, so a record written before the field existed reads it as
+`api`; that matches import-filled catalogs but also makes a hand-entered
+pre-flag id eligible for pruning on the first successful refresh (the
+removal is reported like any other), and typing it again stores `owner`.
+The next save stores the flag explicitly; an unrecognized value fails
+decode like any other enum. Hydration again goes through constructors
+and setters with strict enum parsing, so a catalog entry round-trips
+losslessly or fails loudly.
 
 ### Credentials are references, never plaintext
 

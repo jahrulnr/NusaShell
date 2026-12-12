@@ -21,12 +21,13 @@ nusashell serve status
 nusashell config path
 nusashell provider list
 nusashell agent list
+nusashell fusion list
 nusashell channel list
 nusashell automation list
 nusashell browser status
 ```
 
-`channel`, `automation`, `model`, and `conversations` talk to the running server over its loopback API; they need the server up. `provider`, `agent`, `config`, `browser`, and `serve` read or write local state directly. `--addr HOST:PORT` selects the server, else `$NUSASHELL_ADDR`, else the configured port. Where a command accepts `--json`, prefer it when you need to parse the result.
+`channel`, `automation`, `model`, and `conversations` talk to the running server over its loopback API; they need the server up. `provider`, `agent`, `persona`, `fusion`, `config`, `browser`, and `serve` read or write local state directly; persona/fusion writes still work without a server, but setting custom agent options asks the server for a validation catalog unless `--no-options-check` is passed. `--addr HOST:PORT` selects the server, else `$NUSASHELL_ADDR`, else the configured port. Where a command accepts `--json`, prefer it when you need to parse the result.
 
 Never print API keys, bot tokens, or other secret values. Provider and agent records store references (`env:NAME` or a vault reference), not the key itself.
 
@@ -46,6 +47,8 @@ When the endpoint is the owner's own OmniRoute or 9router, declare it with `--ag
 
 A thread binds a provider/model; `nusashell model <thread> <provider>/<model>` rebinds it. The split is at the first `/`.
 
+The provider's `/models` catalog is the source of truth for what it serves: saving a provider and the hourly refresh merge it into the record (the WebUI's "Refresh from provider" runs the same merge on demand). Imported entries are `api`-provenance; entries added by hand are `owner`. A successful, non-empty catalog fetch prunes stale `api` entries and reports them; `owner` entries always stay, and a failed or empty catalog changes nothing.
+
 ## ACP agents
 
 ```sh
@@ -57,6 +60,20 @@ nusashell agent remove <id>
 ```
 
 The agent CLI must be installed and signed in for the same user that runs NusaShell. Approval policies are `ask`, `auto_safe`, and `auto_all`. `--env NAME=VALUE` vaults a value, `env:VAR` reads the server's environment, and `--auto-start` keeps the process resident. Changes apply on the agent's next turn.
+
+## Fusions
+
+```sh
+nusashell fusion list
+nusashell fusion show <id|name>
+nusashell fusion create --name <n> --lead-agent <id> --lead-model <m> --sidekick-provider <id> --sidekick-model <m>
+nusashell fusion edit <id|name> [flags]
+nusashell fusion delete <id|name> --yes
+```
+
+A fusion pairs a lead and one sidekick in a thread. Each side takes the same flag family under its `--lead-` or `--sidekick-` prefix: an agent (`--agent`, `--model` its reported model, repeatable `--option key=value` session picks — empty `--option=` clears the side's list) or a provider model (`--provider` + `--model`, `--effort`) — never both, never neither. These commands manage the definitions only: they never create, link, or delete rooms, and pairing is one level deep — a sidekick thread cannot lead a fusion. `create` and `delete` touch only the stored definition; a room on a deleted fusion runs on its lead alone from the next turn, and its sidekick thread is deleted then — that context belonged to the fusion.
+
+When setting persona/fusion agent session options, use the shared check rather than guessing ids: the CLI asks the running server what the agent declares and prints one stderr line per binding. The checked picks include both repeatable `--option` flags and session picks embedded in a composite agent model id (`model[fast=true]`). Warnings still write; an undeclared agent id is free/deferred intent, while an enum/boolean value the declaration rejects names the id, value, and offered values. Pass `--require-options` only when a non-live check or an invalid declared value must refuse the write (undeclared agent ids still pass); pass `--no-options-check` in CI or when the server is intentionally down. On `edit`, only a side whose `--option`, `--agent`, or `--model` flag is given is checked — unchanged stored options are not revalidated.
 
 ## Thread browser
 
