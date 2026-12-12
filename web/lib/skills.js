@@ -170,6 +170,84 @@ export function deleteFailure(err) {
   return { kind: 'refused', message: errorText(err) || 'The delete did not go through.' };
 }
 
+// The learned-library reset: one danger action for the whole nusashell
+// root. The summary is the server's own count — discoverable learned
+// directories, stored proposal rows, and whether anything remains to
+// remove — never the client's effective list, which hides shadowed skills
+// and history-only libraries.
+export const RESET_ACTION = 'Reset skills';
+export const RESET_KEEP = 'Keep';
+export const RESET_BUSY = 'Resetting…';
+export const RESET_STILL = 'Still resetting. The library may already be empty.';
+export const RESET_UNKNOWN = 'The result is not known: the server did not answer, so the reset may or may not have run. Reload the list and changes to see.';
+export const RESET_EMPTY = 'The learned library is already empty.';
+export const RESET_TITLE = 'Reset the learned library?';
+export const RESET_RELOAD = 'Reload list and changes';
+
+const countWord = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// resetSummaryReady is the one rule for "the page may offer the reset":
+// the server sent a summary of the shape the contract names. Anything
+// else — an older server, a failed read — leaves the action disabled.
+export function resetSummaryReady(summary) {
+  return !!summary
+    && typeof summary.learnedSkills === 'number'
+    && typeof summary.proposals === 'number'
+    && typeof summary.available === 'boolean';
+}
+
+// resetStripNote is the one muted line beside the action: what a reset
+// would remove while the summary says there is something, or that the
+// library is already empty.
+export function resetStripNote(summary) {
+  if (!resetSummaryReady(summary)) return '';
+  if (summary.available !== true) return RESET_EMPTY;
+  const skills = countWord(summary.learnedSkills, 'learned skill', 'learned skills');
+  const proposals = countWord(summary.proposals, 'stored proposal', 'stored proposals');
+  return `${skills} and ${proposals} would be removed.`;
+}
+
+// resetConfirmBody names the actual counts and what survives: the
+// permanence is the point of the dialog, and the preserved roots are the
+// reassurance.
+export function resetConfirmBody(summary) {
+  const skills = countWord(summary?.learnedSkills ?? 0, 'learned skill', 'learned skills');
+  const proposals = countWord(summary?.proposals ?? 0, 'stored proposal', 'stored proposals');
+  return `This permanently removes the ${skills} in the learned library — its archive included — and the ${proposals}, pending and decided alike. Skills from your own folders, built-ins, plugins, and workspaces are untouched, and a name one of them holds simply becomes visible again. This cannot be undone.`;
+}
+
+// resetNotice is the success toast, counted from the server's answer —
+// never from what the page showed.
+export function resetNotice(result) {
+  const skills = countWord(result?.removedSkills ?? 0, 'skill', 'skills');
+  const proposals = countWord(result?.removedProposals ?? 0, 'proposal', 'proposals');
+  return `Reset the learned library: ${skills} and ${proposals} removed.`;
+}
+
+export function resetWaitNote(elapsedMs) {
+  if (elapsedMs < 10000) return '';
+  return RESET_STILL;
+}
+
+// A reset with no answer — or any 5xx, including our own problem document:
+// the repository can report a committed wipe whose file cleanup is still
+// pending — has an unknown outcome. The wipe may have run, and a retry is
+// safe, but the page must not pretend to know. Any other refusal keeps the
+// server's own sentence in the dialog.
+export function resetUnknown(err) {
+  if (!(err instanceof ApiError)) return false;
+  if (err.status === 0) return true;
+  return err.status >= 500;
+}
+
+export function resetFailure(err) {
+  if (resetUnknown(err)) {
+    const detail = err.problem ? errorText(err) : '';
+    return { kind: 'unknown', message: detail ? `${RESET_UNKNOWN} ${detail}` : RESET_UNKNOWN };
+  }
+  return { kind: 'refused', message: errorText(err) || 'The reset did not go through.' };
+}
+
 // The catalog budget line. Every number is the server's: used is what the rows
 // on this page count, remaining what is left. A page whose server sends no
 // budget renders no line — the client never invents catalog policy.

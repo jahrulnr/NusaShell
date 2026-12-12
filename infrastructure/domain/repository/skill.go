@@ -349,3 +349,43 @@ type SkillWriter interface {
 type SkillDeletions interface {
 	DeleteLearned(ctx context.Context, ownership *aggregate.SkillOwnership, retirement *aggregate.SkillProposalRetirement, expectDigest string) error
 }
+
+// SkillResetResult is what a learned-library reset removed: the discoverable
+// skill directories the quarantine held, and every proposal row the decision
+// transaction deleted — pending, applying, and decided alike.
+type SkillResetResult struct {
+	RemovedSkills    int `json:"removedSkills"`
+	RemovedProposals int `json:"removedProposals"`
+}
+
+// SkillResetSummary is what a reset would remove, for the confirm dialog.
+// LearnedSkills counts the discoverable skill directories directly in the
+// learned root — unfiltered by shadowing, because the reset takes the whole
+// root — not the effective catalog. Proposals counts every stored proposal
+// row. Available is true while anything remains to remove: residual
+// ownership or proposal rows, learned-root debris such as .archive, or an
+// interrupted wipe's quarantine — so a history-only library still offers
+// the reset that empties it.
+type SkillResetSummary struct {
+	LearnedSkills int  `json:"learnedSkills"`
+	Proposals     int  `json:"proposals"`
+	Available     bool `json:"available"`
+}
+
+// SkillResets is the learned library's whole-reset port. ResetLearned wipes
+// the nusashell root and every stored proposal and nusashell ownership row
+// as one roll-forward decision: the root is renamed to a reserved hidden
+// quarantine — the intent marker — the database deletes commit, and only
+// then are the quarantined bytes removed permanently. A failure after the
+// rename leaves the marker, ordinary writes fail closed on
+// CheckResetPending until a retry or boot recovery settles it, and
+// ResetSummary still answers so the owner can retry. ResetSummary and
+// CheckResetPending write nothing.
+type SkillResets interface {
+	ResetLearned(ctx context.Context) (SkillResetResult, error)
+	ResetSummary(ctx context.Context) (SkillResetSummary, error)
+	// CheckResetPending fails while an interrupted wipe's quarantine marker
+	// exists — the state ordinary library writes must refuse rather than
+	// race the settlement.
+	CheckResetPending(ctx context.Context) error
+}

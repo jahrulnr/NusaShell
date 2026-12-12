@@ -18,6 +18,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
+	repoproject "github.com/jahrulnr/nusashell/infrastructure/repository/project"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
 )
@@ -36,7 +37,11 @@ func routerWithDB(t *testing.T) (*gin.Engine, *sql.DB) {
 	t.Cleanup(func() { db.Close() })
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	Register(r.Group("/api"), appmemory.New(appmemory.Deps{Memories: repomemory.New(db), Proposals: repomemory.NewProposals(db), Redact: func(s string) string { return s }}))
+	memRepo := repomemory.New(db)
+	Register(r.Group("/api"), appmemory.New(appmemory.Deps{
+		Memories: memRepo, Resets: memRepo, Projects: repoproject.New(db), Proposals: repomemory.NewProposals(db),
+		Redact: func(s string) string { return s },
+	}))
 	return r, db
 }
 
@@ -123,5 +128,100 @@ func TestSuggestionReview(t *testing.T) {
 	}
 	if w := do(r, http.MethodGet, "/api/memory-suggestions?status=maybe", ""); w.Code != 400 {
 		t.Fatalf("bad status %d", w.Code)
+	}
+}
+
+func TestResetEndpoints(t *testing.T) {
+	r, db := routerWithDB(t)
+	ctx := context.Background()
+	p, err := aggregate.NewProject("p_1", "Alpha", []string{"/tmp/p_1"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repoproject.New(db).Create(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if w := do(r, http.MethodPost, "/api/memories", `{"scope":"global","type":"user","name":"editor","description":"d","body":"b"}`); w.Code != 201 {
+		t.Fatalf("global create %d %s", w.Code, w.Body)
+	}
+	if w := do(r, http.MethodPost, "/api/memories", `{"scope":"project:p_1","type":"project","name":"stack","description":"d","body":"b"}`); w.Code != 201 {
+		t.Fatalf("project create %d %s", w.Code, w.Body)
+	}
+	projScope, err := valueobject.ProjectMemoryScope("p_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prop, err := aggregate.NewMemoryProposal("", aggregate.MemoryProposalInput{
+		ConversationID: "c_1", MessageID: "m_1", Op: enum.MemoryProposalAdd, Scope: projScope,
+		Type: enum.MemoryTypeUser, Name: "prop-one", Description: "d", Body: "b", Evidence: "e",
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repomemory.NewProposals(db).Add(ctx, prop); err != nil {
+		t.Fatal(err)
+	}
+
+	w := do(r, http.MethodGet, "/api/memories/reset-summary", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"memories":2`) ||
+		!strings.Contains(w.Body.String(), `"suggestions":1`) ||
+		!strings.Contains(w.Body.String(), `"id":"p_1"`) || !strings.Contains(w.Body.String(), `"name":"Alpha"`) {
+		t.Fatalf("summary %d %s", w.Code, w.Body)
+	}
+
+	for path, want := range map[string]int{
+		"/api/memories":                                       http.StatusBadRequest,
+		"/api/memories?scope=bogus":                           http.StatusBadRequest,
+		"/api/memories?scope=all&project=p_1":                 http.StatusBadRequest,
+		"/api/memories?scope=all&project=":                    http.StatusBadRequest,
+		"/api/memories?scope=all&scope=all":                   http.StatusBadRequest,
+		"/api/memories?scope=project&project=p_1&project=p_1": http.StatusBadRequest,
+		"/api/memories?scope=project":                         http.StatusBadRequest,
+		"/api/memories?scope=project&project=bad/x":           http.StatusBadRequest,
+		"/api/memories?scope=project&project=p_404":           http.StatusNotFound,
+	} {
+		if w := do(r, http.MethodDelete, path, ""); w.Code != want {
+			t.Fatalf("DELETE %s = %d, want %d (%s)", path, w.Code, want, w.Body)
+		}
+	}
+
+	// A malformed escape survives URL parsing but fails the strict query
+	// parse — it is a 400, never a silently dropped parameter.
+	req := httptest.NewRequest(http.MethodDelete, "/api/memories", nil)
+	req.URL.RawQuery = "scope=%zz"
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("malformed escape = %d, want 400 (%s)", w.Code, w.Body)
+	}
+
+	w = do(r, http.MethodDelete, "/api/memories?scope=project&project=p_1", "")
+	if w.Code != 200 {
+		t.Fatalf("project reset %d %s", w.Code, w.Body)
+	}
+	var res appmemory.ResetResult
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Scope != "project:p_1" || res.MemoriesRemoved != 1 || res.SuggestionsCleared != 1 {
+		t.Fatalf("project reset = %+v", res)
+	}
+	if w := do(r, http.MethodGet, "/api/memories", ""); !strings.Contains(w.Body.String(), `"total":1`) {
+		t.Fatalf("list after project reset: %s", w.Body)
+	}
+
+	w = do(r, http.MethodDelete, "/api/memories?scope=all", "")
+	if w.Code != 200 {
+		t.Fatalf("reset all %d %s", w.Code, w.Body)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Scope != "all" || res.MemoriesRemoved != 1 || res.SuggestionsCleared != 0 {
+		t.Fatalf("reset all = %+v", res)
+	}
+	w = do(r, http.MethodGet, "/api/memories/reset-summary", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"memories":0`) || !strings.Contains(w.Body.String(), `"projects":[]`) {
+		t.Fatalf("summary after reset %d %s", w.Code, w.Body)
 	}
 }

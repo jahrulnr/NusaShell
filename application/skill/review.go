@@ -97,9 +97,10 @@ type ReviewDeps struct {
 	Instructions string
 	// Cadence answers how many tool iterations pass between reviews, read
 	// live so a Settings change reaches the next trigger. <= 0 disables
-	// the pass. The pass's own turn budgets — step cap and compaction
-	// threshold — are not here: they bind per room through the turn jobs'
-	// TurnLimits resolver, the same mechanism as the tool allowlist.
+	// the pass. The pass's compaction threshold is not here: it binds per
+	// room through the turn jobs' TurnLimits resolver, the same mechanism
+	// as the tool allowlist — the step cap is the shared
+	// conversation.max_turn_steps every turn runs under.
 	Cadence func() int
 	Now     func() time.Time
 	Log     *slog.Logger

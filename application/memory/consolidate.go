@@ -441,7 +441,7 @@ func (a *App) DecideProposal(ctx context.Context, id, action string, edit *Propo
 			if err := target.MarkStale(reason, now); err != nil {
 				return ProposalView{}, apperror.New(400, err.Error(), nil)
 			}
-			if err := a.repo.Save(ctx, target); err != nil {
+			if err := a.repo.Update(ctx, target); err != nil {
 				return ProposalView{}, err
 			}
 			memoryID = target.ID()

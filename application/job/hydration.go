@@ -26,11 +26,16 @@ import (
 // tree is mapped once. A root the gate refuses — the fallback home, or one
 // without a project marker — renders no one-shot record at all; a
 // provisional render is never persisted, so the record is dropped and the
-// slot stays open for the next step. Every other record keeps value dedup
-// against the newest live injection call carrying the same name and input
-// — comparing Dedup-normalized output when the record declares a
-// normalizer — so volatile churn writes nothing and a fold that sealed a
-// record restores it. Every kept record lands as its own
+// slot stays open for the next step. A record whose producer declares a
+// delta keeps a baseline instead: while a comparable baseline for this
+// binding stands in the live tail, only the tool's change notice —
+// persisted under a name no callable tool owns — lands, and nothing lands
+// when nothing the model reads changed; a missing or incomparable baseline
+// re-records the full render as the new baseline. Every other record keeps
+// value dedup against the newest live injection call carrying the same
+// name and input — comparing Dedup-normalized output when the record
+// declares a normalizer — so volatile churn writes nothing and a fold
+// that sealed a record restores it. Every kept record lands as its own
 // TooltypeInjection call on a single system message.
 func (d Deps) appendToolContexts(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, root string) error {
 	// One backward pass anchors every slot: the newest output per
@@ -113,6 +118,23 @@ func (d Deps) appendToolContexts(ctx context.Context, convID string, conv *aggre
 		// gated root, whatever the driver chose to render.
 		if record.Once && (filled[record.Name] || gated) {
 			continue
+		}
+		// A delta record diffs against the baseline the live tail already
+		// carries for this binding: comparable means the tool's notice —
+		// or nothing — replaces the full render; incomparable falls
+		// through so the full record becomes the new baseline.
+		if record.Delta != nil {
+			if baseline, ok := latest[record.Name+"\x00"+record.Input]; ok {
+				notice, changed, comparable := record.Delta(baseline, record.Output)
+				if comparable {
+					noticeKey := record.DeltaName + "\x00" + record.Input
+					_, announced := latest[noticeKey]
+					if !changed && !announced {
+						continue
+					}
+					record = ToolContext{Name: record.DeltaName, Input: record.Input, Output: notice}
+				}
+			}
 		}
 		dedup := record.Dedup
 		if dedup == nil {

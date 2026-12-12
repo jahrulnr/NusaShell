@@ -145,6 +145,17 @@ delete is final). Deleting a project archives its memories, since a
 project delete can be undone; restoring the project restores exactly the
 memories its deletion archived.
 
+**Reset.** Settings → Memory's danger action clears memory for good,
+one scope at a time or all of it: `DELETE /api/memories?scope=project&project=<id>`
+or `?scope=all` removes the memories and the suggestions of that scope in
+one transaction — live and archived rows, suggestions waiting or decided,
+each cleared by its own scope (a stray suggestion pointing into the scope
+from outside goes with it through the database's own cascade). The reply names the scope
+and the counts removed; `GET /api/memories/reset-summary` says what a
+reset would take before the owner confirms, naming each existing project
+that holds data (a suggestion-only project lists). Memory turned off does
+not block it — clearing is how the owner empties what the feature stored.
+
 **Consolidate (off the hot path).** When a thread compacts, the part it
 seals is about to leave the model's context. Right after the compaction is
 saved, the utility model (Settings → Models) reads that part beside the
@@ -203,7 +214,7 @@ query answers the index, and their session prompt tells them to start there.
 | Rerank | `application/media.Rerank` on the rerank role, adapter `core/rerank`, gated by `memory.rerank`; a recall's shortlist is reordered only when both are set |
 | Model runtime | hydration tool `tool/memory` + the `memory_*` tools from the built-in MCP catalog |
 | Agents | the built-in `memory` MCP server through the relay; `agent-session.md` tells them to `recall` first |
-| Owner | `GET/POST /api/memories`, `PUT/DELETE /api/memories/:id`, `POST /api/memories/:id/actions` (`verify`, `stale`, `archive`, `restore`); `GET /api/memory-suggestions?status=pending\|decided`, `POST /api/memory-suggestions/:id/actions` (`accept` with optional `edit`, `dismiss`); `PATCH /api/conversations/:id` `memoryOff`; Settings → Memory (Memories / Suggested) |
+| Owner | `GET/POST /api/memories`, `PUT/DELETE /api/memories/:id`, `POST /api/memories/:id/actions` (`verify`, `stale`, `archive`, `restore`); `DELETE /api/memories?scope=…` + `GET /api/memories/reset-summary` (bulk reset); `GET /api/memory-suggestions?status=pending\|decided`, `POST /api/memory-suggestions/:id/actions` (`accept` with optional `edit`, `dismiss`); `PATCH /api/conversations/:id` `memoryOff`; Settings → Memory (Memories / Suggested) |
 
 ## Safety
 

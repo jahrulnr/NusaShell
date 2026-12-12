@@ -24,6 +24,7 @@ import (
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 	toolproject "github.com/jahrulnr/nusashell/infrastructure/service/tool/project"
+	toolskill "github.com/jahrulnr/nusashell/infrastructure/service/tool/skill"
 	toolsummary "github.com/jahrulnr/nusashell/infrastructure/service/tool/summary"
 )
 
@@ -1285,5 +1286,412 @@ func TestProjectContextNotReinjectedWhenOnlyCountsChange(t *testing.T) {
 	}
 	if got := len(projectRecords(conv)); got != 2 {
 		t.Fatalf("an edited AGENTS.md did not re-record — records = %d, want 2", got)
+	}
+}
+
+// scriptedSkillsStore is a drepo.Skills whose catalog a test mutates
+// between hydration passes — the real SkillsTool reads it on every pass.
+type scriptedSkillsStore struct{ catalog drepo.SkillCatalog }
+
+func (s *scriptedSkillsStore) List(context.Context, string) (drepo.SkillCatalog, error) {
+	return s.catalog, nil
+}
+func (s *scriptedSkillsStore) ListAcross(context.Context, string, []string) (drepo.SkillCatalog, map[string]string, error) {
+	return s.catalog, nil, nil
+}
+func (s *scriptedSkillsStore) Read(context.Context, string, string) (drepo.Skill, string, error) {
+	return drepo.Skill{}, "", errors.New("read not scripted")
+}
+
+// skillsDeltaDriver wires the real skills tool — DeltaHydration included —
+// as the driver's only tool.
+func skillsDeltaDriver(t *testing.T, store *scriptedSkillsStore) EnvironmentBundle {
+	t.Helper()
+	tool, err := toolskill.NewSkillsTool(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return EnvironmentBundle{Tools: map[string]dservice.Tool{"skills": tool}}
+}
+
+func deltaSkill(name string) drepo.Skill {
+	return drepo.Skill{
+		Name:        name,
+		Description: "does " + name,
+		Path:        "/skills/" + name + "/SKILL.md",
+		Source:      "builtin",
+		Digest:      "d-" + name,
+	}
+}
+
+func deltaCatalog(names ...string) drepo.SkillCatalog {
+	skills := make([]drepo.Skill, 0, len(names))
+	for _, name := range names {
+		skills = append(skills, deltaSkill(name))
+	}
+	return drepo.SkillCatalog{Skills: skills}
+}
+
+// skillsChangedRecords lists the skills_changed delta notices in the live
+// tail — the records a DeltaHydration producer persists instead of the
+// full catalog while a baseline stands.
+func skillsChangedRecords(conv *aggregate.Conversation) []entity.ToolCall {
+	var calls []entity.ToolCall
+	for _, msg := range conv.Messages() {
+		for _, call := range msg.ToolCalls() {
+			if call.Type() == enum.TooltypeInjection && call.Name() == "skills_changed" {
+				calls = append(calls, call)
+			}
+		}
+	}
+	return calls
+}
+
+// seedSkillsRecord writes a skills injection record by hand — the shape an
+// older build or a failed render left in the tail — so a test can prove it
+// still anchors the delta baseline.
+func seedSkillsRecord(t *testing.T, conv *aggregate.Conversation, convs drepo.Conversation, input, output string) {
+	t.Helper()
+	msg, err := entity.NewMessage(enum.RoleSystem, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := valueobject.NewID("call", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := entity.NewToolCall(id.String(), "skills", input, enum.TooltypeInjection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.SetStoredOutput(output, "")
+	if err := msg.AddToolCall(call); err != nil {
+		t.Fatal(err)
+	}
+	conv.Append(msg)
+	if _, err := convs.AppendMessage(t.Context(), conv.ID(), msg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The delta cadence end to end: the first pass writes the full catalog,
+// an unchanged or digest-only render writes nothing, a real change lands
+// one cumulative skills_changed notice, a second change replaces it, and
+// reverting to the baseline writes one empty-lists notice before the slot
+// goes quiet again.
+func TestSkillsDeltaHydrationLifecycle(t *testing.T) {
+	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	conv := seedRoom(t, d.Convs, "delta-room", "go")
+	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha", "beta")}
+	driver := skillsDeltaDriver(t, store)
+	pass := func() {
+		t.Helper()
+		if err := d.appendToolContexts(t.Context(), conv.ID(), conv, driver, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts := func() (full, notices int) {
+		return len(skillRecords(conv)), len(skillsChangedRecords(conv))
+	}
+
+	// First step: no baseline in the live tail — the full record lands.
+	pass()
+	if full, notices := counts(); full != 1 || notices != 0 {
+		t.Fatalf("first pass = %d full %d notices, want 1/0", full, notices)
+	}
+
+	// Unchanged next step writes nothing.
+	pass()
+	if full, notices := counts(); full != 1 || notices != 0 {
+		t.Fatalf("unchanged pass = %d full %d notices, want 1/0", full, notices)
+	}
+
+	// A digest-only change is invisible to the model — nothing at all.
+	store.catalog.Skills[0].Digest = "d-alpha-v2"
+	pass()
+	if full, notices := counts(); full != 1 || notices != 0 {
+		t.Fatalf("digest-only pass = %d full %d notices, want 1/0", full, notices)
+	}
+
+	// An added skill lands one notice and no second full record.
+	store.catalog.Skills = append(store.catalog.Skills, deltaSkill("gamma"))
+	pass()
+	if full, notices := counts(); full != 1 || notices != 1 {
+		t.Fatalf("add pass = %d full %d notices, want 1/1", full, notices)
+	}
+
+	// The same state next step writes nothing — the notice dedups.
+	pass()
+	if full, notices := counts(); full != 1 || notices != 1 {
+		t.Fatalf("repeat pass = %d full %d notices, want 1/1", full, notices)
+	}
+
+	// A second change writes a cumulative notice against the baseline:
+	// both added skills are named, not just the newest.
+	store.catalog.Skills = append(store.catalog.Skills, deltaSkill("delta"))
+	pass()
+	if full, notices := counts(); full != 1 || notices != 2 {
+		t.Fatalf("second change = %d full %d notices, want 1/2", full, notices)
+	}
+	var notice struct {
+		Added []struct {
+			Name string `json:"name"`
+		} `json:"added"`
+	}
+	if err := json.Unmarshal([]byte(skillsChangedRecords(conv)[1].Output()), &notice); err != nil {
+		t.Fatal(err)
+	}
+	if len(notice.Added) != 2 || notice.Added[0].Name != "delta" || notice.Added[1].Name != "gamma" {
+		t.Fatalf("cumulative notice added = %+v, want delta+gamma sorted", notice.Added)
+	}
+
+	// Reverting to the baseline writes one empty-lists notice — the model
+	// is told the earlier change is gone — then the slot goes quiet.
+	store.catalog = deltaCatalog("alpha", "beta")
+	pass()
+	if full, notices := counts(); full != 1 || notices != 3 {
+		t.Fatalf("revert pass = %d full %d notices, want 1/3", full, notices)
+	}
+	var reverted struct {
+		Added   []any `json:"added"`
+		Changed []any `json:"changed"`
+		Removed []any `json:"removed"`
+	}
+	if err := json.Unmarshal([]byte(skillsChangedRecords(conv)[2].Output()), &reverted); err != nil {
+		t.Fatal(err)
+	}
+	if len(reverted.Added) != 0 || len(reverted.Changed) != 0 || len(reverted.Removed) != 0 {
+		t.Fatalf("revert notice = %+v, want empty lists", reverted)
+	}
+	pass()
+	if full, notices := counts(); full != 1 || notices != 3 {
+		t.Fatalf("post-revert pass = %d full %d notices, want 1/3", full, notices)
+	}
+}
+
+// A baseline sealed by compaction is gone from the live tail, so the next
+// pass has nothing to diff against and writes the full catalog again —
+// the new record becomes the baseline.
+func TestSkillsDeltaHydrationSealedBaselineRerecords(t *testing.T) {
+	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	conv := seedRoom(t, d.Convs, "delta-fold", "go")
+	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
+	driver := skillsDeltaDriver(t, store)
+	pass := func() {
+		t.Helper()
+		if err := d.appendToolContexts(t.Context(), conv.ID(), conv, driver, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	if got := len(skillRecords(conv)); got != 1 {
+		t.Fatalf("first pass records = %d, want 1", got)
+	}
+
+	// Fold the whole live tail into a checkpoint: the baseline is sealed.
+	summary, err := entity.NewMessage(enum.RoleUser, "checkpoint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.Compact(summary, len(conv.Messages()), nil)
+	if got := len(skillRecords(conv)); got != 0 {
+		t.Fatalf("sealed tail still carries %d skills records", got)
+	}
+
+	pass()
+	records := skillRecords(conv)
+	if len(records) != 1 {
+		t.Fatalf("post-fold records = %d, want the fresh full catalog", len(records))
+	}
+	var catalog drepo.SkillCatalog
+	if err := json.Unmarshal([]byte(records[0].Output()), &catalog); err != nil || len(catalog.Skills) != 1 {
+		t.Fatalf("post-fold record is not a full catalog: %v", err)
+	}
+	if got := len(skillsChangedRecords(conv)); got != 0 {
+		t.Fatalf("post-fold notices = %d, want 0", got)
+	}
+}
+
+// The baseline is scoped to the binding by the record's input: a rebind
+// renders under a new input with no baseline, so the full catalog lands
+// for the new workspace even while the old binding's notice stands.
+func TestSkillsDeltaHydrationRebindRerecords(t *testing.T) {
+	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	conv := seedRoom(t, d.Convs, "delta-rebind", "go")
+	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
+	driver := skillsDeltaDriver(t, store)
+	pass := func(dir string) {
+		t.Helper()
+		ctx := dservice.WithWorkspaceDir(t.Context(), dir)
+		if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pass("/ws/a")
+	store.catalog.Skills = append(store.catalog.Skills, deltaSkill("beta"))
+	pass("/ws/a")
+	if got := len(skillRecords(conv)); got != 1 || len(skillsChangedRecords(conv)) != 1 {
+		t.Fatalf("binding A = %d full %d notices, want 1/1", len(skillRecords(conv)), len(skillsChangedRecords(conv)))
+	}
+
+	// The rebind has no baseline for its input: full record, and the old
+	// binding's notice neither suppresses nor diffs into it.
+	pass("/ws/b")
+	records := skillRecords(conv)
+	if len(records) != 2 {
+		t.Fatalf("post-rebind records = %d, want 2", len(records))
+	}
+	var input struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(records[1].Input()), &input); err != nil || input.Path != "/ws/b" {
+		t.Fatalf("rebind record input = %q", records[1].Input())
+	}
+	var catalog drepo.SkillCatalog
+	if err := json.Unmarshal([]byte(records[1].Output()), &catalog); err != nil || len(catalog.Skills) != 2 {
+		t.Fatalf("rebind record is not the full catalog: %v", err)
+	}
+	if got := len(skillsChangedRecords(conv)); got != 1 {
+		t.Fatalf("notices = %d, want still 1 — the rebind wrote no delta", got)
+	}
+}
+
+// A baseline the tool cannot parse — an error render, an unknown shape —
+// is incomparable: the pass falls back to the full record, which becomes
+// the new baseline the next pass diffs against.
+func TestSkillsDeltaHydrationIncomparableBaselineRerecords(t *testing.T) {
+	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	conv := seedRoom(t, d.Convs, "delta-error", "go")
+	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
+	driver := skillsDeltaDriver(t, store)
+	ctx := dservice.WithWorkspaceDir(t.Context(), "/ws")
+	seedSkillsRecord(t, conv, d.Convs, `{"path":"/ws"}`, "error: discovery failed")
+
+	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, "/ws"); err != nil {
+		t.Fatal(err)
+	}
+	records := skillRecords(conv)
+	if len(records) != 2 {
+		t.Fatalf("records = %d, want the error baseline plus the fresh full catalog", len(records))
+	}
+	var catalog drepo.SkillCatalog
+	if err := json.Unmarshal([]byte(records[1].Output()), &catalog); err != nil || len(catalog.Skills) != 1 {
+		t.Fatalf("recovery record is not a full catalog: %v", err)
+	}
+	if got := len(skillsChangedRecords(conv)); got != 0 {
+		t.Fatalf("notices = %d, want 0", got)
+	}
+
+	// The fresh record is the baseline now: an unchanged pass writes nothing.
+	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, "/ws"); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(skillRecords(conv)); got != 2 {
+		t.Fatalf("post-recovery records = %d, want 2 — the new baseline must hold", got)
+	}
+}
+
+// A skills record already in the live tail — however it got there — is the
+// baseline: an unchanged catalog writes no duplicate full record, and a
+// change lands a notice, never a second catalog.
+func TestSkillsDeltaHydrationExistingRecordIsBaseline(t *testing.T) {
+	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	conv := seedRoom(t, d.Convs, "delta-existing", "go")
+	catalog := deltaCatalog("alpha", "beta")
+	store := &scriptedSkillsStore{catalog: catalog}
+	driver := skillsDeltaDriver(t, store)
+	ctx := dservice.WithWorkspaceDir(t.Context(), "/ws")
+
+	raw, err := json.MarshalIndent(catalog, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedSkillsRecord(t, conv, d.Convs, `{"path":"/ws"}`, string(raw))
+
+	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, "/ws"); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(skillRecords(conv)); got != 1 {
+		t.Fatalf("unchanged pass records = %d, want the seeded baseline only", got)
+	}
+
+	store.catalog.Skills = append(store.catalog.Skills, deltaSkill("gamma"))
+	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, "/ws"); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(skillRecords(conv)); got != 1 || len(skillsChangedRecords(conv)) != 1 {
+		t.Fatalf("changed pass = %d full %d notices, want 1/1", len(skillRecords(conv)), len(skillsChangedRecords(conv)))
+	}
+}
+
+// The @loon sequence replayed on one live tail: 46 skills, then the exact
+// mix of digest-only edits and additions that used to re-send the whole
+// catalog. The counts are the contract — one full record for the whole
+// tail, and one notice per pass that added skills.
+func TestSkillsDeltaHydrationLoonReplay(t *testing.T) {
+	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	conv := seedRoom(t, d.Convs, "delta-replay", "go")
+	store := &scriptedSkillsStore{}
+	driver := skillsDeltaDriver(t, store)
+
+	next := 0
+	add := func(n int) {
+		for ; n > 0; n-- {
+			store.catalog.Skills = append(store.catalog.Skills, deltaSkill(fmt.Sprintf("skill-%02d", next)))
+			next++
+		}
+	}
+	redigest := func(n int) {
+		for i := 0; i < n && i < len(store.catalog.Skills); i++ {
+			store.catalog.Skills[i].Digest += "+"
+		}
+	}
+	pass := func() {
+		t.Helper()
+		if err := d.appendToolContexts(t.Context(), conv.ID(), conv, driver, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for i := 0; i < 46; i++ {
+		add(1)
+	}
+	pass() // 1. initial catalog — the one full record
+
+	redigest(2)
+	pass() // 2. digest change on 2 — nothing
+
+	add(7)
+	redigest(3)
+	pass() // 3. add 7 + digest — notice 1
+
+	redigest(2)
+	pass() // 4. digest — nothing
+
+	add(1)
+	pass() // 5. add 1 — notice 2
+	add(1)
+	pass() // 6. add 1 — notice 3
+
+	redigest(4)
+	pass() // 7. digest — nothing
+	redigest(4)
+	pass() // 8. digest — nothing
+	redigest(4)
+	pass() // 9. digest — nothing
+
+	add(1)
+	redigest(1)
+	pass() // 10. add 1 + digest — notice 4
+
+	redigest(1)
+	pass() // 11. digest — nothing
+
+	if got := len(skillRecords(conv)); got != 1 {
+		t.Fatalf("full skills records = %d, want exactly 1", got)
+	}
+	if got := len(skillsChangedRecords(conv)); got != 4 {
+		t.Fatalf("skills_changed notices = %d, want 4 — one per pass that added skills", got)
 	}
 }

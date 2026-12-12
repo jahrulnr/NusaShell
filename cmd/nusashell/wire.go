@@ -159,6 +159,12 @@ type engine struct {
 	// skillPasses binds each running review pass's source-window facts for
 	// skill_manage; the review deps and the manage tool share it.
 	skillPasses *appskill.ReviewPasses
+	// skillResets is the learned library's whole-reset port, and
+	// skillLibrary the write gate every learned-skill write phase runs
+	// under — the Skills page, skill_manage, and any future candidate pass
+	// share the one instance so a reset serializes against all of them.
+	skillResets  drepo.SkillResets
+	skillLibrary *appskill.LibraryWrites
 	// uploads and picks keep what the owner attaches to a message: files,
 	// and marks made on a thread's live page.
 	uploads drepo.Uploads
@@ -363,9 +369,21 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	for _, tool := range []dservice.Tool{searchFiles, writeFile, patchFile, execTool, execSession, writeStdin, workspaceRecord, projectContext, skills, readSkill, updatePlan} {
 		tools[tool.Schema().Name()] = tool
 	}
+	// The learned library's reset and per-skill delete share one adapter:
+	// it knows the learned root the whole-root quarantine renames beside.
+	skillDeletes := reposkill.NewDeletionsAt(db, skillWriter, nusaRoot)
+	// A library reset interrupted mid-wipe leaves its quarantine marker.
+	// Settle it before the per-skill and manifest recoveries read the
+	// catalog, so they see the world the reset left — never the one it
+	// found. The live root suggest mode may already have recreated empty
+	// is not touched; only the marker is finished.
+	if err := skillDeletes.RecoverReset(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("recover interrupted skill reset: %w", err)
+	}
 	// Finish or restore any learned-skill delete a crash interrupted before
 	// traffic can read the catalog. The ownership row is the committed truth.
-	if err := reposkill.NewDeletions(db, skillWriter).RecoverDeletes(context.Background()); err != nil {
+	if err := skillDeletes.RecoverDeletes(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("recover interrupted skill deletes: %w", err)
 	}
@@ -559,8 +577,10 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		}
 		return live.Memory
 	}
+	projectRepo := repoproject.New(db)
+	memoryRepo := repomemory.New(db)
 	memory := appmemory.New(appmemory.Deps{
-		Memories: repomemory.New(db), Proposals: repomemory.NewProposals(db), Rooms: convs, Embed: mediaModels, Rerank: mediaModels,
+		Memories: memoryRepo, Resets: memoryRepo, Projects: projectRepo, Proposals: repomemory.NewProposals(db), Rooms: convs, Embed: mediaModels, Rerank: mediaModels,
 		Redact:        redact.String,
 		Enabled:       func() bool { return liveMemory().On() },
 		Consolidation: func() string { return liveMemory().Consolidation },
@@ -609,7 +629,6 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	}
 	webSearch.UseAgents(agentRepo, agentRuntime, wsDir)
 
-	projectRepo := repoproject.New(db)
 	personaRepo := repopersona.New(db)
 	fusionRepo := repofusion.New(db)
 	// Contacts resolve and quota channel turns inside the conversation app;
@@ -644,9 +663,9 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// every other room stays unbound. skill_manage is allowlist-only, so
 	// naming the room here is also what makes the tool reachable at all.
 	conversations.UseToolAllowlist(reviewToolAllowlister())
-	// A review room's turns run under the pass budgets — the same rooms the
-	// allowlist names, resolved live so a Settings change lands on the next
-	// pass without a restart.
+	// A review room's turns run under the pass's compaction budget — the
+	// same rooms the allowlist names, resolved live so a Settings change
+	// lands on the next pass without a restart.
 	conversations.UseTurnLimits(reviewTurnLimiter(func() (config.Config, error) {
 		var c config.Config
 		err := c.Load(repoconfig.NewLocal(), configPath)
@@ -689,6 +708,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		skillResources: skillStore,
 		skillWriter:    skillWriter,
 		skillPasses:    skillPasses,
+		skillResets:    skillDeletes,
+		skillLibrary:   appskill.NewLibraryWrites(skillDeletes),
 		memory:         memory,
 		boardRepo:      repoboard.New(db),
 		boardFiles:     boardFiles,
@@ -720,6 +741,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			Writer:    skillWriter,
 			Budget:    eng.skillCatalogBudget(),
 			Folders:   appskill.FolderSources{Conversations: convs, Projects: projectRepo, Fallback: home},
+			Library:   eng.skillLibrary,
 		}, appskill.ManageInput{
 			Action:      in.Action,
 			Kind:        in.Kind,

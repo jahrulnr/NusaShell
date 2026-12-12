@@ -249,8 +249,10 @@ observed is a known-but-not-agent-callable tool. Injection calls on any
 other carrier (legacy user-role records) still fold to inline text.
 
 The `skills` catalog follows a dual-use `ToolPermissionGeneral` contract: the
-application refreshes and persists its result as an injection before provider
-calls, while the agent may call it to refresh the catalog on demand.
+application persists its result as an injection before provider calls —
+the full catalog while the live tail carries no baseline for the binding,
+and `skills_changed` delta notices while one stands — while the agent may
+call it when that catalog is missing from context.
 `read_skill` remains agent-only and loads selected bodies by catalog name;
 neither tool requires a new message role or provenance type.
 `repository.Skills` exposes the effective catalog and full source reads;

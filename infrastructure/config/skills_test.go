@@ -16,7 +16,7 @@ func TestSkillsImprovementDefaultsSuggestAndIsSettable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"skills":{"improvement":"suggest","catalog_max_bytes":32768,"review":{"model":{"agent":"","provider":"","model":"","fusion":""},"cadence":15,"max_iterations":12,"budget_percent":60}}`) {
+	if !strings.Contains(string(raw), `"skills":{"improvement":"suggest","catalog_max_bytes":32768,"review":{"model":{"agent":"","provider":"","model":"","fusion":""},"cadence":15,"budget_percent":60}}`) {
 		t.Fatalf("defaults do not carry the documented skills defaults: %s", raw)
 	}
 }
@@ -95,16 +95,16 @@ func TestSkillsCatalogBudgetMethod(t *testing.T) {
 }
 
 // The review leaves are the pass's surface: an empty model falls back to
-// the utility role, and cadence, iterations, and budget window carry their
-// documented defaults until the owner sets them.
+// the utility role, and cadence and budget window carry their documented
+// defaults until the owner sets them.
 func TestSkillsReviewDefaultsAndModelShapes(t *testing.T) {
 	cfg, err := Validate([]byte(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := cfg.Skills.Review
-	if r.Cadence == nil || *r.Cadence != 15 || r.MaxIterations != 12 || r.BudgetPercent != 60 {
-		t.Fatalf("review defaults = %+v, want cadence 15, iterations 12, budget 60", r)
+	if r.Cadence == nil || *r.Cadence != 15 || r.BudgetPercent != 60 {
+		t.Fatalf("review defaults = %+v, want cadence 15, budget 60", r)
 	}
 	// An explicit 0 is the owner's off switch — it must survive normalization
 	// rather than collapse into the default like an absent leaf would.
@@ -149,9 +149,6 @@ func TestSkillsReviewKnobsValidate(t *testing.T) {
 		{"cadence zero", `{"skills":{"review":{"cadence":0}}}`, true},
 		{"cadence set", `{"skills":{"review":{"cadence":30}}}`, true},
 		{"cadence negative", `{"skills":{"review":{"cadence":-1}}}`, false},
-		{"iterations zero", `{"skills":{"review":{"max_iterations":0}}}`, true},
-		{"iterations set", `{"skills":{"review":{"max_iterations":20}}}`, true},
-		{"iterations negative", `{"skills":{"review":{"max_iterations":-2}}}`, false},
 		{"budget zero", `{"skills":{"review":{"budget_percent":0}}}`, true},
 		{"budget full", `{"skills":{"review":{"budget_percent":100}}}`, true},
 		{"budget over", `{"skills":{"review":{"budget_percent":101}}}`, false},

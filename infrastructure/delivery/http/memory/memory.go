@@ -5,6 +5,7 @@ package memory
 
 import (
 	"context"
+	"net/url"
 
 	"github.com/gin-gonic/gin"
 
@@ -21,6 +22,8 @@ type Service interface {
 	Delete(ctx context.Context, id string) error
 	Proposals(ctx context.Context, status string, limit int) ([]appmemory.ProposalView, int, error)
 	DecideProposal(ctx context.Context, id, action string, edit *appmemory.ProposalEdit) (appmemory.ProposalView, error)
+	Reset(ctx context.Context, scope, project string) (appmemory.ResetResult, error)
+	ResetSummary(ctx context.Context) (appmemory.ResetSummary, error)
 }
 
 // Register mounts the routes under /api. A nil service registers nothing.
@@ -34,6 +37,8 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.PUT("/memories/:id", s.update)
 	api.POST("/memories/:id/actions", s.act)
 	api.DELETE("/memories/:id", s.delete)
+	api.DELETE("/memories", s.reset)
+	api.GET("/memories/reset-summary", s.resetSummary)
 	api.GET("/memory-suggestions", s.proposals)
 	api.POST("/memory-suggestions/:id/actions", s.decide)
 }
@@ -120,6 +125,53 @@ func (s *server) delete(c *gin.Context) {
 		return
 	}
 	c.Status(204)
+}
+
+// reset clears one project's memories and suggestions, or every scope's.
+// The query is parsed strictly at the edge: a malformed escape, a repeated
+// scope or project, or "project" beside scope=all — even an empty
+// project= — is a 400 here, because c.Query cannot tell an absent
+// parameter from an empty one and would silently read the second as the
+// first.
+func (s *server) reset(c *gin.Context) {
+	q, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		transport.WriteProblem(c, 400, "invalid_argument", "the reset query could not be parsed")
+		return
+	}
+	scopes, projects := q["scope"], q["project"]
+	if len(scopes) > 1 || len(projects) > 1 {
+		transport.WriteProblem(c, 400, "invalid_argument", "scope and project may each appear once")
+		return
+	}
+	scope, project := "", ""
+	if len(scopes) == 1 {
+		scope = scopes[0]
+	}
+	projectSet := len(projects) == 1
+	if projectSet {
+		project = projects[0]
+	}
+	if scope == "all" && projectSet {
+		transport.WriteProblem(c, 400, "invalid_argument", `scope "all" takes no project`)
+		return
+	}
+	res, err := s.svc.Reset(c.Request.Context(), scope, project)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, res)
+}
+
+// resetSummary answers what a reset would remove, for the confirm dialog.
+func (s *server) resetSummary(c *gin.Context) {
+	sum, err := s.svc.ResetSummary(c.Request.Context())
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, sum)
 }
 
 // proposals answers one page of suggestions — "pending" (the default) or

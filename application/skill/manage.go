@@ -32,6 +32,10 @@ type ManageDeps struct {
 	Writer    drepo.SkillWriter
 	Budget    int
 	Folders   SkillFolders
+	// Library is the shared write gate: admission, apply, and retirement
+	// run inside one locked section so a library reset cannot interleave.
+	// Nil runs ungated.
+	Library *LibraryWrites
 }
 
 // Manage actions. Create writes a new learned skill; patch rewrites
@@ -188,10 +192,7 @@ func Manage(ctx context.Context, deps ManageDeps, in ManageInput) (ManageResult,
 			}
 		}
 	}
-	if err := deps.Proposals.Add(ctx, p); err != nil {
-		return ManageResult{}, apperror.New(409, "the store refused the change: "+err.Error(), err)
-	}
-	if err := Apply(ctx, ApplyDeps{
+	applyDeps := ApplyDeps{
 		Proposals: deps.Proposals,
 		Decisions: deps.Decisions,
 		Ownership: deps.Ownership,
@@ -199,18 +200,30 @@ func Manage(ctx context.Context, deps ManageDeps, in ManageInput) (ManageResult,
 		Writer:    deps.Writer,
 		Budget:    deps.Budget,
 		Folders:   deps.Folders,
-	}, p, in.Workspace, in.Now); err != nil {
-		// The row must not linger pending: a retry of the same name would hit
-		// the store's one-open-proposal rule, and a create's leftover file is
-		// this call's to release, exactly as the candidate pass does. A row
-		// already applying is mid-write — its pre-image is durable and startup
-		// recovery settles it — so it is never retired from here.
-		if p.Status() == enum.SkillProposalPending {
-			if rerr := retireManageLeftover(ctx, deps, in.Workspace, p, in.Now); rerr != nil {
-				return ManageResult{}, rerr
-			}
+	}
+	// Admission, apply, and retirement are one write phase under the library
+	// gate: a reset cannot interleave between the stored row and its file.
+	writeErr := deps.Library.Run(ctx, func(ctx context.Context) error {
+		if err := deps.Proposals.Add(ctx, p); err != nil {
+			return apperror.New(409, "the store refused the change: "+err.Error(), err)
 		}
-		return ManageResult{}, err
+		if err := Apply(ctx, applyDeps, p, in.Workspace, in.Now); err != nil {
+			// The row must not linger pending: a retry of the same name would hit
+			// the store's one-open-proposal rule, and a create's leftover file is
+			// this call's to release, exactly as the candidate pass does. A row
+			// already applying is mid-write — its pre-image is durable and startup
+			// recovery settles it — so it is never retired from here.
+			if p.Status() == enum.SkillProposalPending {
+				if rerr := retireManageLeftover(ctx, deps, in.Workspace, p, in.Now); rerr != nil {
+					return rerr
+				}
+			}
+			return err
+		}
+		return nil
+	})
+	if writeErr != nil {
+		return ManageResult{}, writeErr
 	}
 	return ManageResult{Applied: true, ChangeID: p.ID(), Digest: p.AcceptedDigest(), Notes: res.Notes}, nil
 }

@@ -329,12 +329,19 @@ is reused. Each iteration:
   sessions do not read NusaShell history.
 - **Hydrate skills.** The selected environment registers `skills` with
   `ToolPermissionGeneral`: the discovery phase executes it with the turn's
-  workspace context before calling the provider, and the agent may call it to
-  refresh the catalog. Its exact catalog result (or error) is persisted as a
-  completed injection call on a system-role message. An unchanged
-  catalog/workspace pair is not repeated in the live tail; changes, removals,
-  workspace switches, and compaction that seals the last record cause a fresh
-  record. Discovery runs before every provider step, including retries after
+  workspace context before calling the provider, and the agent may call it
+  when the catalog is missing from context. The full catalog result (or
+  error) is persisted as a completed injection call on a system-role
+  message while the live tail carries no baseline for the binding — at a
+  conversation's start, after compaction seals the last record, and on a
+  workspace rebind. While that baseline stands, the tool's own diff decides
+  what lands: a catalog change persists a small `skills_changed` notice —
+  a name no callable tool owns — listing the skills added, changed, or
+  removed since the baseline, and a body-only edit (the digest field)
+  announces nothing. An unchanged catalog/workspace pair is not repeated
+  in the live tail; workspace switches and compaction that seals the last
+  record cause a fresh record. Discovery runs before every provider step,
+  including retries after
   compaction. `read_skill` loads selected bodies on demand in a provider
   room. ACP rooms receive the builtin, learned, and plugin slice of that
   catalog through the read-only `skill` MCP server (`list`, `read`,

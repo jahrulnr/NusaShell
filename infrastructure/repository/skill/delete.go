@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -20,12 +21,27 @@ import (
 type Deletions struct {
 	db     *sql.DB
 	writer drepo.SkillWriter
+	// root is the dedicated learned-skill root the library reset
+	// quarantines. Empty means the per-skill delete path only: the reset
+	// methods refuse rather than guess a path.
+	root string
+	// unsynced records a reset whose quarantine removal could not be synced
+	// to disk: the marker may resurrect on power loss and replay the wipe
+	// over whatever the library holds by then, so writes fail closed until
+	// a retried reset confirms the removal durable.
+	unsynced atomic.Bool
 }
 
 // NewDeletions wires the deletion adapter to the learned-skill writer it
 // coordinates with.
 func NewDeletions(db *sql.DB, writer drepo.SkillWriter) *Deletions {
 	return &Deletions{db: db, writer: writer}
+}
+
+// NewDeletionsAt additionally binds the learned root the library reset
+// quarantines — the same path the writer's nusashell root names.
+func NewDeletionsAt(db *sql.DB, writer drepo.SkillWriter, learnedRoot string) *Deletions {
+	return &Deletions{db: db, writer: writer, root: learnedRoot}
 }
 
 // DeleteLearned removes the ownership row and retires every still-pending

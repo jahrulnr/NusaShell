@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	appskill "github.com/jahrulnr/nusashell/application/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -66,16 +67,22 @@ func skillsRouterBudgetReader(t *testing.T, home, nusashell, builtin string, bud
 	t.Cleanup(func() { db.Close() })
 	r := gin.New()
 	catalog := reposkill.NewLocal(home, nusashell, builtin, nil)
+	// One deletions adapter serves the per-skill delete, the whole-library
+	// reset, and the pending check the shared write gate asks — the same
+	// composition wire.go builds.
+	deletions := reposkill.NewDeletionsAt(db, catalog, nusashell)
 	Register(r.Group("/api"), Deps{
 		Catalog:   catalog,
 		Ownership: reposkill.NewOwnership(db),
 		Proposals: reposkill.NewProposals(db),
 		Decisions: reposkill.NewDecisions(db),
-		Deletions: reposkill.NewDeletions(db, catalog),
+		Deletions: deletions,
+		Resets:    deletions,
 		Writer:    catalog,
 		Resources: catalog,
 		Budget:    budget,
 		Folders:   oneWorkspace{},
+		Library:   appskill.NewLibraryWrites(deletions),
 	})
 	return r, db
 }
@@ -358,15 +365,17 @@ func TestRegisterNeedsEveryPort(t *testing.T) {
 		Proposals: reposkill.NewProposals(db),
 		Decisions: reposkill.NewDecisions(db),
 		Deletions: reposkill.NewDeletions(db, catalog),
+		Resets:    reposkill.NewDeletionsAt(db, catalog, t.TempDir()),
 		Writer:    catalog,
 		Resources: catalog,
 		Folders:   oneWorkspace{},
 	}
-	noDecisions, noWriter, noResources := whole, whole, whole
+	noDecisions, noWriter, noResources, noResets := whole, whole, whole, whole
 	noDecisions.Decisions = nil
 	noWriter.Writer = nil
 	noResources.Resources = nil
-	for name, d := range map[string]Deps{"decisions": noDecisions, "writer": noWriter, "resources": noResources} {
+	noResets.Resets = nil
+	for name, d := range map[string]Deps{"decisions": noDecisions, "writer": noWriter, "resources": noResources, "resets": noResets} {
 		r := gin.New()
 		Register(r.Group("/api"), d)
 		for _, path := range []string{"/api/skills", "/api/skill-changes"} {

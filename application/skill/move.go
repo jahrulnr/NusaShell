@@ -13,10 +13,12 @@ import (
 // the owner is looking at, and the ownership store to read the row and
 // persist the decision. A move never writes the file — ownership is a
 // permission, and rewriting the body to change one would lose the owner's
-// text.
+// text. Library is the shared write gate the whole read-decide-write runs
+// under, so a library reset cannot interleave; nil runs ungated.
 type MoveDeps struct {
 	Catalog   repository.Skills
 	Ownership repository.SkillOwnership
+	Library   *LibraryWrites
 }
 
 // MoveInput is one owner decision from the Skills page. Digest is the disk
@@ -36,6 +38,15 @@ type MoveInput struct {
 // both name the exact bytes the owner saw, so a hand-edited skill can be
 // handed back while a stale page cannot unlock or revoke anything.
 func MoveLevel(ctx context.Context, deps MoveDeps, in MoveInput) error {
+	// The whole read-decide-write is one library write phase: a reset that
+	// interleaved between the catalog read and the row save would leave an
+	// ownership row for a file the wipe already took.
+	return deps.Library.Run(ctx, func(ctx context.Context) error {
+		return moveLevel(ctx, deps, in)
+	})
+}
+
+func moveLevel(ctx context.Context, deps MoveDeps, in MoveInput) error {
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return apperror.New(400, "a level move names its skill", nil)

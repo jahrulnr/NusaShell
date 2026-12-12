@@ -6491,6 +6491,47 @@ paths:
                 code: "route_not_mounted"
                 detail: "no such route"
         "500": { $ref: "#/components/responses/Internal" }
+    delete:
+      operationId: resetLearnedSkills
+      tags: [skills]
+      summary: Reset the learned skill library
+      description: |
+        Wipes the whole learned library as one roll-forward decision: every
+        discoverable skill directory in the nusashell root — `.archive`
+        included — and every stored proposal and nusashell ownership row,
+        pending and decided alike. The root is renamed to a reserved hidden
+        quarantine before the database deletes commit, so an interrupted
+        wipe leaves a marker that fails ordinary library writes closed
+        (`409`) until a retry or the next boot settles it; the summary on
+        `GET /api/skills` still reports what remains while the marker
+        stands. Owner, builtin, plugin, and workspace roots are never
+        touched, so a name another root holds simply becomes visible
+        again. The answer is what the wipe removed. A second reset on an
+        already-empty library is a no-op.
+      responses:
+        "200":
+          description: What the reset removed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SkillResetResult" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404":
+          description: |
+            These routes are not mounted. `code` is `route_not_mounted`.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "500":
+          description: |
+            The wipe was interrupted mid-flight — for example the database
+            decision could not be confirmed or the quarantined files could
+            not be removed. The quarantine marker stands, so the reset is
+            safe to retry and boot recovery finishes it; the summary keeps
+            reporting what remains. Ordinary library writes answer `409`
+            while that marker stands.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
   /api/skills/{name}:
     delete:
       operationId: deleteSkill
@@ -6797,6 +6838,51 @@ paths:
                   data: { type: array, items: { $ref: "#/components/schemas/Memory" } }
                   page: { $ref: "#/components/schemas/Page" }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    delete:
+      operationId: resetMemories
+      tags: [memory]
+      summary: Reset memories
+      description: |
+        Permanently deletes memories and suggestions — every scope's with
+        `scope=all`, or one project's with `scope=project&project=<id>`.
+        Counts cover live and archived rows and suggestions in every
+        state; suggestions clear by their own scope, and the `target_id`
+        foreign key's cascade removes a stray suggestion pointing into
+        it.
+        `project` beside `all`, a missing or malformed branch or id, is
+        `400`; an unknown or deleted project is `404`. Memory turned off
+        does not block the reset.
+      parameters:
+        - { name: scope, in: query, required: true, schema: { type: string, enum: [all, project] } }
+        - { name: project, in: query, schema: { type: string }, description: "Required with `scope=project`; refused with `all`." }
+      responses:
+        "200":
+          description: What the reset removed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MemoryResetResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/memories/reset-summary:
+    get:
+      operationId: memoryResetSummary
+      tags: [memory]
+      summary: What a memory reset would remove
+      description: |
+        Exact counts over every status for the reset confirm dialog, whatever
+        the list filters show. `projects` names each existing project that
+        holds memories or suggestions — a suggestion-only project lists; a
+        project scope whose project is gone counts in the totals but cannot
+        be named.
+      responses:
+        "200":
+          description: The counts.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MemoryResetSummary" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
   /api/memories/{memoryId}:
@@ -7245,7 +7331,7 @@ components:
             is this sentence. It does not say who edited the file.
     SkillPage:
       type: object
-      required: [data, diagnostics, budget, review]
+      required: [data, diagnostics, budget, reset, review]
       properties:
         data:
           type: array
@@ -7254,6 +7340,8 @@ components:
           type: array
           items: { type: string }
           description: The catalog's own diagnostics, then one line for each ownership row whose file no longer reads as a skill.
+        reset:
+          $ref: "#/components/schemas/SkillResetSummary"
         budget:
           type: object
           required: [limit, used, remaining]
@@ -7405,6 +7493,36 @@ components:
         digest:
           type: string
           description: The file digest the page showed.
+    SkillResetSummary:
+      type: object
+      required: [learnedSkills, proposals, available]
+      properties:
+        learnedSkills:
+          type: integer
+          description: |
+            Discoverable skill directories counted directly in the learned
+            root — unfiltered by shadowing, because the reset takes the
+            whole root — not the effective catalog rows.
+        proposals:
+          type: integer
+          description: Every stored skill proposal row, pending, applying, and decided alike.
+        available:
+          type: boolean
+          description: |
+            True while a reset has something to remove: residual ownership
+            or proposal rows, learned-root debris such as `.archive`, or an
+            interrupted wipe's quarantine marker — so a history-only
+            library still offers the reset that empties it.
+    SkillResetResult:
+      type: object
+      required: [removedSkills, removedProposals]
+      properties:
+        removedSkills:
+          type: integer
+          description: The discoverable skill directories the quarantine held.
+        removedProposals:
+          type: integer
+          description: Every proposal row the decision transaction deleted.
     SkillDeleteBody:
       type: object
       required: [digest]
@@ -10904,6 +11022,35 @@ components:
         recalledAt: { type: string, format: date-time }
         recalls: { type: integer }
         archivedAt: { type: string, format: date-time }
+    MemoryResetResult:
+      type: object
+      required: [scope, memoriesRemoved, suggestionsCleared]
+      properties:
+        scope:
+          type: string
+          description: "`all`, or `project:<id>` naming the project whose data was cleared."
+        memoriesRemoved: { type: integer }
+        suggestionsCleared: { type: integer }
+    MemoryResetSummary:
+      type: object
+      required: [memories, suggestions, projects]
+      properties:
+        memories:
+          type: integer
+          description: Every memory in every scope and status.
+        suggestions:
+          type: integer
+          description: Every memory suggestion in every state.
+        projects:
+          type: array
+          items:
+            type: object
+            required: [id, name, memories, suggestions]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              memories: { type: integer }
+              suggestions: { type: integer }
     WebSearchAgentOption:
       type: object
       required: [id, name]

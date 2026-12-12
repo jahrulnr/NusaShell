@@ -8,6 +8,11 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, askConfirm } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
+import {
+  RESET_ACTION, RESET_CANCEL, RESET_CONFIRM, RESET_EMPTY, RESET_LOADING, RESET_NO_PROJECTS, RESET_PROJECT_GONE,
+  RESET_RELOAD, RESET_TITLE, RESET_ZONE, RESET_ZONE_DESC,
+  resetBody, resetCountsLine, resetFailure, resetNotice,
+} from '../lib/memory.js';
 import { Icon } from './icons.js';
 import { cx, Button, Dialog, ErrorBlock, Select, Spinner, Toggle, relTime } from './ui.js';
 
@@ -63,6 +68,8 @@ export function Memory() {
   const [limit, setLimit] = useState(PAGE);
   const [open, setOpen] = useState(null);
   const [editing, setEditing] = useState(null);
+  const [suggestionsKey, setSuggestionsKey] = useState(0);
+  const [resetKey, setResetKey] = useState(0);
   const seq = useRef(0);
 
   const settled = (d) => ({ status: 'ready', on: d?.memory?.enabled !== 'off', suggest: d?.memory?.consolidation !== 'off', utility: !!d?.models?.utility?.model,
@@ -88,6 +95,16 @@ export function Memory() {
   };
   useEffect(() => { load(); }, [f.q, f.type, f.status, f.scope, limit]);
   useEffect(() => { setLimit(PAGE); }, [f.q, f.type, f.status, f.scope]);
+
+  // One refresh for every in-page change — a save, an archive, a delete,
+  // a decision, a reset — so the lists, the pending badge, and the reset
+  // summary's readiness all re-read together.
+  const refresh = () => {
+    load(true);
+    setSuggestionsKey((k) => k + 1);
+    setResetKey((k) => k + 1);
+    api.memorySuggestions({ limit: 1 }).then((r) => setPending(r.pending), () => {});
+  };
 
   const toggle = async (on) => {
     setEnabled((x) => ({ ...x, busy: true }));
@@ -167,7 +184,7 @@ export function Memory() {
       <${Segmented} label="Show" value=${view} onChange=${setView} options=${[['memories', 'Memories'],
         ['suggested', html`Suggested${pending > 0 && html`<span class="min-w-4 h-4 px-1 rounded-full bg-accent text-accent-fg text-[10px] leading-4 tabular-nums">${pending}</span>`}`]]} />
     </div>
-    ${view === 'suggested' ? html`<${Suggestions} onPending=${setPending} />` : html`<div>
+    ${view === 'suggested' ? html`<${Suggestions} onPending=${setPending} reloadKey=${suggestionsKey} onChanged=${refresh} />` : html`<div>
 
     <div class="flex flex-col sm:flex-row gap-2 mb-3">
       <label class="relative flex-1 min-w-0">
@@ -206,13 +223,14 @@ export function Memory() {
 
     <div class=${cx('flex flex-col gap-2', list.status === 'refreshing' && 'opacity-70')}>
       ${list.items.map((m) => html`<${MemoryRow} key=${m.id} m=${m} open=${open === m.id}
-        onToggle=${() => setOpen(open === m.id ? null : m.id)} onEdit=${() => setEditing(m)} onChanged=${() => load(true)} />`)}
+        onToggle=${() => setOpen(open === m.id ? null : m.id)} onEdit=${() => setEditing(m)} onChanged=${refresh} />`)}
     </div>
     ${list.hasMore && list.status !== 'loading' && html`<div class="flex justify-center mt-4">
       <${Button} busy=${list.status === 'refreshing'} onClick=${() => setLimit(limit + PAGE)}>Show more</${Button}>
     </div>`}
     </div>`}
-    <${MemoryDialog} key=${editing ? editing.id || 'new' : 'closed'} memory=${editing} onClose=${() => setEditing(null)} onSaved=${() => load(true)} />
+    <${MemoryReset} onChanged=${refresh} refreshKey=${resetKey} />
+    <${MemoryDialog} key=${editing ? editing.id || 'new' : 'closed'} memory=${editing} onClose=${() => setEditing(null)} onSaved=${refresh} />
   </div>`;
 }
 
@@ -338,8 +356,10 @@ const OPS = {
 };
 
 // Suggestions lists what compacted threads suggested remembering, for the
-// owner to accept, edit and accept, or dismiss.
-function Suggestions({ onPending }) {
+// owner to accept, edit and accept, or dismiss. reloadKey re-reads the list
+// after a reset emptied it; onChanged lets the page refresh what a decision
+// changed.
+function Suggestions({ onPending, reloadKey, onChanged }) {
   const [status, setStatus] = useState('pending');
   const [list, setList] = useState({ status: 'loading', items: [], error: '' });
   const seq = useRef(0);
@@ -357,7 +377,7 @@ function Suggestions({ onPending }) {
       else setList({ status: 'error', items: [], error: errorText(e) });
     }
   };
-  useEffect(() => { load(); }, [status]);
+  useEffect(() => { load(); }, [status, reloadKey]);
 
   return html`<div>
     <div class="flex items-center justify-between gap-3 mb-3">
@@ -374,7 +394,7 @@ function Suggestions({ onPending }) {
         : 'Suggestions you accept or dismiss are kept here for 30 days.'}</p>
     </div>`}
     <div class="flex flex-col gap-2">
-      ${list.items.map((p) => html`<${SuggestionCard} key=${p.id} p=${p} onDecided=${() => load(true)} />`)}
+      ${list.items.map((p) => html`<${SuggestionCard} key=${p.id} p=${p} onDecided=${() => { load(true); onChanged?.(); }} />`)}
     </div>
   </div>`;
 }
@@ -462,5 +482,126 @@ function SuggestionCard({ p, onDecided }) {
         </div>`
         : html`<div class="text-xs text-faint">${p.status === 'accepted' ? 'Accepted' : 'Dismissed'} ${relTime(p.decidedAt)}</div>`}
     </div>
+  </div>`;
+}
+
+// MemoryReset is the danger action under both tabs: it clears one project's
+// memories and suggestions, or every scope's, after a dialog that names the
+// counts. The summary is the server's — every status, whatever the filters —
+// and it re-reads after every in-page change, so the action's enabled state
+// never describes rows that are already gone. The narrow branch is the
+// default and "everything" takes an explicit click: a project intent never
+// becomes a global one by itself, and a project that leaves the summary
+// disables the confirm until another is chosen. A reset that gets no answer
+// keeps the dialog open and offers a reload; it is never replayed
+// automatically.
+function MemoryReset({ onChanged, refreshKey }) {
+  const [open, setOpen] = useState(false);
+  const [sum, setSum] = useState({ status: 'loading', data: null, error: '' });
+  const [pending, setPending] = useState(false);
+  const seq = useRef(0);
+  // scope null is not chosen yet: the project branch is the default, and
+  // everything else takes an explicit click. A click pins the choice until
+  // the dialog closes.
+  const [scope, setScope] = useState(null);
+  const [project, setProject] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [fault, setFault] = useState('');
+  const [unknown, setUnknown] = useState(false);
+
+  const load = async () => {
+    const mine = ++seq.current;
+    setPending(true);
+    try {
+      const d = await api.memoryResetSummary();
+      if (mine !== seq.current) return;
+      setSum({ status: 'ready', data: d, error: '' });
+      // The first project is the default pick; a chosen id is kept even
+      // when it leaves the summary — the dialog then asks for another.
+      setProject((cur) => {
+        const list = d.projects || [];
+        if (list.some((p) => p.id === cur)) return cur;
+        return cur === '' ? (list[0]?.id || '') : cur;
+      });
+    } catch (e) {
+      if (mine !== seq.current) return;
+      setSum((x) => ({ ...x, status: 'error', error: errorText(e) }));
+    } finally {
+      if (mine === seq.current) setPending(false);
+    }
+  };
+  useEffect(() => { load(); }, [refreshKey]);
+
+  const projects = sum.data?.projects || [];
+  const total = (sum.data?.memories || 0) + (sum.data?.suggestions || 0);
+  const empty = sum.status === 'ready' && total === 0;
+  const ready = sum.status === 'ready' && !pending;
+
+  const openDialog = () => {
+    setFault(''); setUnknown(false); setScope(null);
+    setOpen(true);
+    load();
+  };
+  // The project branch is the default; everything else needs a click, so a
+  // project intent can never widen to all scopes on its own.
+  const effScope = scope ?? 'project';
+  const target = effScope === 'project' ? projects.find((p) => p.id === project) : null;
+  const projectMissing = effScope === 'project' && projects.length > 0 && project !== '' && !target;
+  const noProjects = effScope === 'project' && projects.length === 0;
+  const allCounts = resetCountsLine({ memories: sum.data?.memories || 0, suggestions: sum.data?.suggestions || 0 });
+  const nothing = effScope === 'all' ? empty : !!target && target.memories === 0 && target.suggestions === 0;
+  const canConfirm = ready && !busy && !unknown && !nothing && !projectMissing && !noProjects && (effScope === 'all' || !!target);
+  // Inputs freeze while a reset is in flight or its outcome is unknown.
+  const frozen = busy || unknown;
+
+  const reload = () => { onChanged(); load(); };
+  const confirm = async () => {
+    if (!canConfirm) return;
+    setBusy(true); setFault(''); setUnknown(false);
+    try {
+      const res = await api.resetMemories(effScope === 'project' ? { scope: 'project', project } : { scope: 'all' });
+      setOpen(false);
+      toast(resetNotice(res, target?.name));
+      reload();
+    } catch (err) {
+      const f = resetFailure(err);
+      setFault(f.message);
+      if (f.kind === 'unknown') setUnknown(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return html`<div class="mt-6 rounded-xl border border-bad/30 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center gap-3">
+    <div class="flex-1 min-w-0">
+      <div class="text-[13px] font-medium">${RESET_ZONE}</div>
+      <div class="text-xs text-muted mt-0.5">${RESET_ZONE_DESC}</div>
+      ${sum.status === 'error' && html`<div class="mt-2"><${ErrorBlock} title="Could not read what would be reset" message=${sum.error} onRetry=${load} /></div>`}
+    </div>
+    <${Button} kind="danger" class="shrink-0" disabled=${sum.status !== 'ready' || pending || empty} onClick=${openDialog}>${RESET_ACTION}</${Button}>
+    ${open && html`<${Dialog} open=${true} onClose=${() => !busy && setOpen(false)} title=${RESET_TITLE}
+      footer=${html`<${Button} kind="ghost" disabled=${busy} onClick=${() => setOpen(false)}>${RESET_CANCEL}</${Button}>
+        <${Button} kind="danger" busy=${busy} disabled=${!canConfirm} onClick=${confirm}>${RESET_CONFIRM}</${Button}>`}>
+      <div class="flex flex-col gap-4">
+        ${sum.status === 'loading' && html`<div class="flex items-center gap-2 text-[13px] text-muted"><${Spinner} size=${13} /> ${RESET_LOADING}</div>`}
+        ${sum.status === 'error' && html`<${ErrorBlock} title="Could not read what would be reset" message=${sum.error} onRetry=${load} />`}
+        ${sum.status === 'ready' && html`
+          <${Segmented} label="Reset" value=${effScope} onChange=${setScope} disabled=${frozen}
+            options=${[['project', 'This project'], ['all', 'Everything (all scopes)']]} />
+          ${effScope === 'project' && html`
+            ${projects.length > 0 && html`<${Select} label="Project" value=${project} onChange=${setProject} disabled=${frozen}
+              options=${projects.map((p) => ({ value: p.id, text: `${p.name} — ${resetCountsLine(p)}` }))} />`}
+            ${noProjects && html`<p class="text-[13px] text-muted">${RESET_NO_PROJECTS}</p>`}
+            ${projectMissing && html`<p class="text-[13px] text-muted">${RESET_PROJECT_GONE}</p>`}
+            ${!noProjects && !projectMissing && target && html`<p class="text-[13px] text-muted">${resetBody('project', target.name, resetCountsLine(target))}</p>`}
+            ${nothing && html`<p class="text-[13px] text-muted">${RESET_EMPTY}</p>`}`}
+          ${effScope === 'all' && html`
+            <p class="text-[13px] text-muted">${resetBody('all', '', allCounts)}</p>
+            ${empty && html`<p class="text-[13px] text-muted">${RESET_EMPTY}</p>`}`}
+        `}
+        ${fault && html`<p role="alert" class="text-[13px] text-bad">${fault}</p>`}
+        ${unknown && html`<div><${Button} kind="ghost" disabled=${busy} onClick=${() => { setOpen(false); reload(); }}>${RESET_RELOAD}</${Button}></div>`}
+      </div>
+    </${Dialog}>`}
   </div>`;
 }

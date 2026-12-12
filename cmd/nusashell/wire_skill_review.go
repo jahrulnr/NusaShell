@@ -20,7 +20,7 @@ import (
 // skillReview assembles the review pass's ports. The state rows and
 // telemetry are the same stores the Skills page and Manage use; the
 // launch is a real room turn — event origin, review model binding — and
-// the room's own turn budgets resolve through Deps.TurnLimits, the same
+// the room's compaction budget resolves through Deps.TurnLimits, the same
 // per-room mechanism the tool allowlist uses.
 func (e *engine) skillReview(fallback string) appskill.ReviewDeps {
 	return appskill.ReviewDeps{
@@ -142,10 +142,10 @@ func reviewToolAllowlister() func(conv *aggregate.Conversation) ([]string, bool)
 }
 
 // reviewTurnLimiter is the production Deps.TurnLimits resolver: a review
-// room's turns run under the configured pass budgets — max_iterations as
-// the step cap, budget_percent as the compaction threshold — read live so
-// a Settings change reaches the next pass. Every other room stays unbound
-// and runs the shared config.
+// room's turns run under the pass's compaction budget — budget_percent,
+// read live so a Settings change reaches the next pass — while the step
+// cap stays the shared conversation.max_turn_steps every turn uses.
+// Every other room stays unbound and runs the shared config.
 func reviewTurnLimiter(live func() (config.Config, error)) func(conv *aggregate.Conversation) (dservice.TurnLimits, bool) {
 	return func(conv *aggregate.Conversation) (dservice.TurnLimits, bool) {
 		if conv == nil || conv.ReviewOf() == "" {
@@ -156,7 +156,6 @@ func reviewTurnLimiter(live func() (config.Config, error)) func(conv *aggregate.
 			return dservice.TurnLimits{}, false
 		}
 		return dservice.TurnLimits{
-			MaxSteps:         c.Skills.Review.MaxIterations,
 			CompactBudgetPct: c.Skills.Review.BudgetPercent,
 		}, true
 	}

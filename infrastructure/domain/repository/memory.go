@@ -34,6 +34,9 @@ type MemoryHit struct {
 type Memories interface {
 	// Save upserts by id. Changing a memory's text drops its embedding.
 	Save(ctx context.Context, m *aggregate.Memory) error
+	// Update rewrites a row that exists; a gone row is not found, so a
+	// stale in-memory copy cannot resurrect it. Same write rules as Save.
+	Update(ctx context.Context, m *aggregate.Memory) error
 	Get(ctx context.Context, id string) (*aggregate.Memory, error)
 	// FindByName answers the live memory of that name in the scope.
 	FindByName(ctx context.Context, scope valueobject.MemoryScope, name string) (*aggregate.Memory, error)
@@ -50,6 +53,26 @@ type Memories interface {
 	// Embeddings answers the vectors model made for the live memories of
 	// the scopes, by memory id; memories without one are absent.
 	Embeddings(ctx context.Context, model string, scopes []valueobject.MemoryScope) (map[string][]float32, error)
+}
+
+// MemoryResetCounts is what one scope's reset removes: every memory row —
+// live, stale, or archived — and every suggestion in it, pending or
+// decided.
+type MemoryResetCounts struct {
+	Memories    int64
+	Suggestions int64
+}
+
+// MemoryResets clears memories and the suggestions that point at them.
+// Storage deletes rows directly; which scopes a caller may reset, and
+// whether a named project exists, is application policy.
+type MemoryResets interface {
+	// Reset deletes every memory and suggestion of the scope; a nil scope
+	// is everything. The answer counts what the reset removed.
+	Reset(ctx context.Context, scope *valueobject.MemoryScope) (MemoryResetCounts, error)
+	// ResetCounts counts what each scope's reset would remove, keyed by
+	// scope — every scope holding a row, without a cap.
+	ResetCounts(ctx context.Context) (map[valueobject.MemoryScope]MemoryResetCounts, error)
 }
 
 // MemoryProposalKey is what makes two suggestions the same suggestion.

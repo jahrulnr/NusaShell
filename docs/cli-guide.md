@@ -1136,7 +1136,7 @@ model. The current wiring (`cmd/nusashell/wire.go`) registers:
 | `exec` | `agent` | run a shell command, merged stdout/stderr — **unsandboxed** |
 | `exec_session` | `agent` | open a persistent terminal session — returns output or a session id |
 | `write_stdin` | `agent` | write to / poll a session opened by `exec_session` |
-| `skills` | `general` | report the skills available to the bound workspace; hydrated before provider calls, callable to refresh the catalog |
+| `skills` | `general` | report the skills available to the bound workspace; the full catalog is hydrated at a conversation's start, after compaction, or on a workspace rebind and later changes arrive as `skills_changed` notices — call it when that catalog is missing from context |
 | `read_skill` | `agent` | read the full `SKILL.md` of a listed skill by name |
 | `web_search` | `agent` | search the web: the metasearch (Brave, Startpage, Wikipedia, GitHub, and Serper or Tavily with a key) or the provider's own search; see `websearch.*` |
 | `web_fetch` | `agent` | fetch one URL and return its readable text |

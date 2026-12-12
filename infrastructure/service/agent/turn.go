@@ -1211,9 +1211,16 @@ func finishReason(stop string) enum.FinishReason {
 }
 
 // usage reads the optional token accounting a prompt result may carry.
-// Agents report an inclusive input total with a cached subset.
+// ACP's Usage does not say whether inputTokens includes the cache counters,
+// and agents differ: claude-agent-acp and codex-acp report uncached input
+// (totalTokens = input + cachedRead + cachedWrite + output), Devin an
+// inclusive input with its cached subset (totalTokens = input + output).
+// totalTokens — "the sum of all token types" — tells the layouts apart; with
+// no total to check, an input smaller than its cache counters can only be the
+// uncached part.
 func usage(raw json.RawMessage) valueobject.Usage {
 	var u struct {
+		TotalTokens       int `json:"totalTokens"`
 		InputTokens       int `json:"inputTokens"`
 		OutputTokens      int `json:"outputTokens"`
 		CachedReadTokens  int `json:"cachedReadTokens"`
@@ -1222,7 +1229,12 @@ func usage(raw json.RawMessage) valueobject.Usage {
 	if len(raw) == 0 || json.Unmarshal(raw, &u) != nil {
 		return valueobject.Usage{}
 	}
-	v, err := valueobject.NewUsageFromTotal(u.InputTokens, u.CachedReadTokens, u.CachedWriteTokens, u.OutputTokens)
+	cached := u.CachedReadTokens + u.CachedWriteTokens
+	build := valueobject.NewUsageFromTotal
+	if u.InputTokens < cached || (u.TotalTokens > 0 && u.TotalTokens == u.InputTokens+cached+u.OutputTokens) {
+		build = valueobject.NewUsage
+	}
+	v, err := build(u.InputTokens, u.CachedReadTokens, u.CachedWriteTokens, u.OutputTokens)
 	if err != nil {
 		return valueobject.Usage{}
 	}

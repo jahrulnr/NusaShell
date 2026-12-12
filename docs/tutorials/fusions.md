@@ -30,7 +30,7 @@ Then work with the lead as usual. When the lead decides part of the work should 
 - **The lead can hand off without waiting.** A brief sent with `wait: false` returns as soon as the sidekick has it, so the lead can do independent work in the meantime, then wait for the report before it answers you.
 - **The lead waits without a time limit, and without spending.** While the sidekick works, the lead's turn is parked on the handoff: it makes no requests, so it neither pays for polling nor second-guesses the sidekick by checking its work. You can still talk to it — a message you send while it waits ends the wait; the lead answers you and then waits again. The wait also ends when the sidekick needs your permission, so the lead can tell you where. With an ACP agent as the lead, the agent's own MCP client may cut a very long wait short; the lead then simply waits again.
 - **Stopping the lead stops the handoff.** If you stop the lead's turn while it waits on the sidekick, the sidekick's work stops too. Its context stays for the next handoff.
-- **The lead can redirect or stop the sidekick.** A new brief sent while the sidekick works is folded in as an update. Stopping keeps its context for the next handoff.
+- **The lead can redirect or stop the sidekick.** A brief sent while the sidekick works is folded in as an update to the work in flight, so the lead uses it to redirect, not to queue the next task: it hands work over one task at a time and briefs the next after reviewing the report. Stopping keeps its context for the next handoff.
 
 ## Follow the sidekick
 
@@ -55,7 +55,7 @@ The lead gets four tools, `sidekick`, `sidekick_wait`, `sidekick_answer`, and `s
 
 When the sidekick asks a question with its own ask tool, the lead's wait ends with the question. The lead answers what is within its brief with `sidekick_answer`, and brings you what needs your decision. You can also answer it yourself in the sidekick thread; the first answer counts, and an answer from the lead is marked as the lead's. A permission the sidekick asks for is always yours.
 
-Both sides also get role instructions. The lead's cover when to delegate, what a brief must contain (the goal, the settled plan, files not to touch, how to verify, what evidence to return), and how to review a report. The sidekick's cover following the lead's plan, verifying its own work, and reporting with evidence. Only briefs and reports pass between the two; each keeps its own context.
+Both sides also get role instructions. The lead's cover when to delegate, what a brief must contain (the goal, the settled plan, files not to touch, how to verify, what evidence to return), how to hand work over one chapter at a time, and how to review a report. Rendered evidence is split the same way: the sidekick builds, runs, and captures the screenshots; the lead judges them. The sidekick's cover following the lead's plan, verifying its own work, and reporting with evidence. Only briefs and reports pass between the two; each keeps its own context.
 
 ## Related guides
 

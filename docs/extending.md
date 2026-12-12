@@ -241,8 +241,10 @@ tool.
    `tool/skill` demonstrates a dual-use executed hydration tool: the
    environment registers `skills` as `ToolPermissionGeneral`, so
    `application/job/hydration.go` invokes it before provider calls and the
-   agent can also call it to refresh the catalog. The hydration result is
-   recorded exactly. Its repository owns discovery across builtin, global,
+   agent can also call it when the catalog is missing from context. The
+   tool implements `job.DeltaHydration`: the full catalog is recorded while
+   the live tail carries no baseline for the binding, and later changes
+   persist as `skills_changed` notices instead. Its repository owns discovery across builtin, global,
    and workspace roots. A separate `read_skill` agent tool loads the selected
    source in the model runtime. An ACP agent instead receives the read-only
    built-in `skill` MCP server: `list` for catalog discovery, `read` for the

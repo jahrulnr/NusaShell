@@ -206,6 +206,55 @@ func TestValidateDropsRetiredToolsSection(t *testing.T) {
 	}
 }
 
+// The retired skills.review.max_iterations leaf — the review pass's own
+// step cap, gone now that review rooms run under conversation.max_turn_steps
+// — must not stop a load either, while the review section's live keys and
+// the shared step cap decode untouched. Load never rewrites the file, so
+// the leaf stays on disk until the owner's next `config set` prunes it.
+func TestLoadDropsRetiredReviewMaxIterations(t *testing.T) {
+	path := writeConfig(t, `{"conversation":{"max_turn_steps":40},"skills":{"review":{"max_iterations":12,"cadence":9,"budget_percent":55}}}`)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c Config
+	if err := c.Load(testStore{}, path); err != nil {
+		t.Fatalf("retired review leaf must not fail load: %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("Load rewrote the config file — the retired leaf must be dropped in memory only")
+	}
+	if c.Conversation.MaxTurnStep != 40 {
+		t.Fatalf("shared max_turn_steps = %d, want the file's 40", c.Conversation.MaxTurnStep)
+	}
+	r := c.Skills.Review
+	if r.Cadence == nil || *r.Cadence != 9 || r.BudgetPercent != 55 {
+		t.Fatalf("review siblings = %+v, want cadence 9 and budget 55 kept", r)
+	}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "max_iterations") {
+		t.Fatalf("loaded config still carries max_iterations: %s", raw)
+	}
+	// Only the exact retired path is dropped: a near-miss leaf or any
+	// other unknown key inside review still fails the strict decode.
+	for _, body := range []string{
+		`{"skills":{"review":{"max_iterations":12,"bogus":1}}}`,
+		`{"skills":{"review":{"max_iterations2":12}}}`,
+		`{"skills":{"review2":{"max_iterations":12}}}`,
+	} {
+		if _, err := Validate([]byte(body)); err == nil {
+			t.Fatalf("%s must fail — only skills.review.max_iterations is retired", body)
+		}
+	}
+}
+
 // storage.dir "~" expands to the user's home — otherwise
 // "dir": "~/nusashell" lands in a literal "~" directory under the CWD.
 func TestValidateExpandsHomeDir(t *testing.T) {

@@ -123,6 +123,45 @@ func TestAgentTelemetryExactUsageWins(t *testing.T) {
 	}
 }
 
+// A prompt result's usage lands as uncached input whichever layout the agent
+// reports. The payloads are what each agent sent for a two-word answer
+// (claude-agent-acp 0.101.0, codex-acp 2.14.1, Devin 3000.17.16): the first
+// two report uncached input beside the cache counters, Devin an inclusive
+// input with its cached subset. Read the wrong way, a disjoint report has
+// cache counters above its input and was dropped as zero usage.
+func TestAgentUsageReadsEitherCacheLayout(t *testing.T) {
+	cases := []struct {
+		name                     string
+		raw                      string
+		input, read, write, outp int
+	}{
+		{"claude disjoint", `{"inputTokens":2,"outputTokens":4,"cachedReadTokens":9076,"cachedWriteTokens":11465,"totalTokens":20547}`, 2, 9076, 11465, 4},
+		{"codex disjoint", `{"totalTokens":18001,"inputTokens":5279,"cachedReadTokens":12672,"cachedWriteTokens":0,"outputTokens":50,"thoughtTokens":43}`, 5279, 12672, 0, 50},
+		{"codex disjoint, input above cache", `{"totalTokens":1600,"inputTokens":1000,"cachedReadTokens":500,"outputTokens":100}`, 1000, 500, 0, 100},
+		{"devin inclusive", `{"totalTokens":17774,"inputTokens":17746,"outputTokens":28,"cachedReadTokens":10624}`, 7122, 10624, 0, 28},
+		{"no total, input below cache", `{"inputTokens":3,"outputTokens":7,"cachedReadTokens":4000}`, 3, 4000, 0, 7},
+		{"no total, inclusive", `{"inputTokens":5000,"outputTokens":7,"cachedReadTokens":4000}`, 1000, 4000, 0, 7},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var events []event.TurnEvent
+			sink := newTelemetrySink(&events)
+			finishTelemetry(t, sink, &events, acp.PromptResult{StopReason: "end_turn", Usage: json.RawMessage(tc.raw)})
+			var got valueobject.Usage
+			for _, ev := range events {
+				if ev.Kind() == enum.TurnEventFinished {
+					got = ev.Usage()
+				}
+			}
+			if got.InputTokens() != tc.input || got.CacheReadTokens() != tc.read || got.CacheWriteTokens() != tc.write || got.OutputTokens() != tc.outp {
+				t.Fatalf("usage = in %d read %d write %d out %d, want in %d read %d write %d out %d",
+					got.InputTokens(), got.CacheReadTokens(), got.CacheWriteTokens(), got.OutputTokens(),
+					tc.input, tc.read, tc.write, tc.outp)
+			}
+		})
+	}
+}
+
 // Speed needs a first and a last text update. One update is a count without a
 // measurable span.
 func TestAgentTelemetryOneTextUpdateHasNoSpan(t *testing.T) {

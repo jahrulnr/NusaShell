@@ -22,9 +22,11 @@ import {
   SKILL_RAW, SKILL_SELECT_HINT, SKILL_TREE_EMPTY, SKILL_TREE_TRUNCATED,
   SKILLS_CLEAR_FILTER, SKILLS_NO_MATCH, SKILLS_SEARCH, SKILLS_SEARCH_PLACEHOLDER,
   buildSkillTree, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deleteWaitNote, deletedNotice,
-  catalogBudgetLine, filterSkills, findSkillNode, frontmatterRows, modeSaveNote, modeSentence, noteSkillsRoute, previewKind, reviewLine,
+  catalogBudgetLine, filterSkills, findSkillNode, frontmatterRows, modeSaveNote, modeSentence, noteSkillsRoute, previewKind, resetConfirmBody,
+  resetFailure, resetNotice, resetStripNote, resetSummaryReady, resetWaitNote, reviewLine,
   revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement, skillBodyText,
   skillDeletable, skillGroups, skillLabel, skillMovable, skillMoveFailure, skillMoveUnknown, skillRouteMissing, sourceLabel, utilityAssigned, workspaceChoices,
+  RESET_ACTION, RESET_BUSY, RESET_KEEP, RESET_RELOAD, RESET_TITLE,
 } from '../lib/skills.js';
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
@@ -32,7 +34,7 @@ const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px]
 export function Skills() {
   const s = useStore();
   const [workspace, setWorkspace] = useState('');
-  const [list, setList] = useState({ status: 'loading', items: [], diagnostics: [], budget: null, review: [], error: '' });
+  const [list, setList] = useState({ status: 'loading', items: [], diagnostics: [], budget: null, review: [], reset: null, error: '' });
   // The browse state is client-side only: the search text, the source chip
   // (a group key, '' for all), the collapsed groups, and the selected skill
   // the detail pane reads.
@@ -77,6 +79,7 @@ export function Skills() {
         diagnostics: Array.isArray(r.diagnostics) ? r.diagnostics : [],
         budget: r?.budget ?? null,
         review: Array.isArray(r.review) ? r.review : [],
+        reset: r?.reset ?? null,
         error: '',
       });
       return true;
@@ -172,6 +175,17 @@ export function Skills() {
       setUnknown(false);
     }
   };
+  // A finished reset or a reload offer reads the list and the changes
+  // again: the summary the reset action gates on is part of the list
+  // answer, and the wipe retired every proposal the Changes section lists.
+  const reloadAll = async () => {
+    setChangesRev((n) => n + 1);
+    await load(true);
+  };
+  const resetDone = async (result) => {
+    toast(resetNotice(result));
+    await reloadAll();
+  };
 
   const choices = workspaceChoices(s.projects.items);
   if (workspace && !choices.some((opt) => opt.value === workspace)) choices.push({ value: workspace, text: workspace });
@@ -263,6 +277,10 @@ export function Skills() {
                       onGone=${(name) => {
                         setList((l) => ({ ...l, items: l.items.filter((r) => r.name !== name) }));
                         setChangesRev((n) => n + 1);
+                        // The quiet read refreshes the reset summary the
+                        // library action gates on — the deleted skill and
+                        // its retired proposals are part of that count.
+                        load(true);
                       }}
                       onReload=${() => load(true)} />`)}
                   </ul>`}
@@ -279,6 +297,8 @@ export function Skills() {
             </div>`}
       </div>
     </div>`}
+
+    <${SkillLibraryReset} summary=${list.reset} onDone=${resetDone} onReload=${reloadAll} />
 
     ${session && html`<${MoveDialog} key=${session.name} session=${session} live=${live} fault=${fault} unknown=${unknown} busy=${busy}
       onClose=${() => !busy && setSession(null)} onSave=${save} onReload=${reloadAfterUnknown} />`}
@@ -898,4 +918,69 @@ function RevertDialog({ row, workspace, onClose, onDone, onStale }) {
       ${fault && html`<p ref=${faultRef} tabIndex=${-1} role="alert" class="mt-3 text-[13px]">${fault}</p>`}
     </form>
   </${Dialog}>`;
+}
+
+// SkillLibraryReset is the page's one danger action for the whole learned
+// library. It reads the server's reset summary off the list answer — never
+// the client's effective rows — and stays disabled until that summary says
+// a reset has something to remove. A confirmed wipe toasts the counts the
+// server returned and re-reads the list and the changes; an answer that
+// never came keeps the dialog open with the reload offer, because the wipe
+// may have committed.
+function SkillLibraryReset({ summary, onDone, onReload }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [waited, setWaited] = useState(0);
+  const [fault, setFault] = useState('');
+  const [unknown, setUnknown] = useState(false);
+
+  useEffect(() => {
+    if (!busy) { setWaited(0); return; }
+    const start = Date.now();
+    const timer = setInterval(() => setWaited(Date.now() - start), 200);
+    return () => clearInterval(timer);
+  }, [busy]);
+
+  const ready = resetSummaryReady(summary);
+  const available = ready && summary.available === true;
+  const note = resetStripNote(summary);
+
+  const confirm = async () => {
+    if (busy || unknown || !available) return;
+    setBusy(true);
+    setFault('');
+    setUnknown(false);
+    try {
+      const result = await api.resetSkills();
+      setOpen(false);
+      onDone?.(result);
+    } catch (err) {
+      const outcome = resetFailure(err);
+      setFault(outcome.message);
+      if (outcome.kind === 'unknown') setUnknown(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const label = busy ? RESET_BUSY : RESET_ACTION;
+  const still = resetWaitNote(busy ? waited : 0);
+  return html`<div class="mt-6 rounded-xl border border-line bg-panel px-4 py-3.5">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div class="min-w-0">
+        <p class="text-[13px] font-medium">Learned library</p>
+        ${note && html`<p class="mt-0.5 text-xs text-faint">${note}</p>`}
+      </div>
+      <${Button} kind="danger" class="w-full sm:w-auto shrink-0" disabled=${!available || busy}
+        onClick=${() => { setFault(''); setUnknown(false); setOpen(true); }}>${RESET_ACTION}</${Button}>
+    </div>
+    ${open && html`<${Dialog} open=${true} onClose=${() => !busy && setOpen(false)} title=${RESET_TITLE}
+      footer=${html`<${Button} kind="ghost" disabled=${busy} onClick=${() => setOpen(false)}>${RESET_KEEP}</${Button}>
+        <${Button} kind="danger" busy=${busy} disabled=${busy || unknown || !available} onClick=${confirm}>${label}</${Button}>`}>
+      <p class="text-[13px] text-muted">${resetConfirmBody(summary)}</p>
+      ${fault && html`<p role="alert" class="mt-3 text-[13px]">${fault}</p>`}
+      ${still && html`<p role="status" class="mt-3 text-[13px] text-muted">${still}</p>`}
+      ${unknown && html`<div class="mt-2"><${Button} kind="ghost" disabled=${busy} onClick=${async () => { setOpen(false); await onReload?.(); }}>${RESET_RELOAD}</${Button}></div>`}
+    </${Dialog}>`}
+  </div>`;
 }

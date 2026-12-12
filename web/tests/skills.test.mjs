@@ -12,10 +12,12 @@ import { Skills } from '../components/skills.js';
 import {
   CATALOG_FULL, CATALOG_NO_BUDGET, CHANGES_EMPTY, CHANGES_HEADING, CHANGE_AFTER, CHANGE_BEFORE, CHANGE_REVERTED,
   DELETE_GONE, DELETE_UNKNOWN, MODE_NO_MODEL, MODE_READ_FAILED, MODE_UPDATED, MODE_SENTENCE, MOVE_UNKNOWN,
+  RESET_ACTION, RESET_EMPTY, RESET_TITLE, RESET_UNKNOWN,
   REVERT_UNKNOWN, REVIEW_HEADING, REVIEW_NEVER, REVIEW_OPEN_THREAD, REVIEW_RUNNING, REVIEW_SINCE,
   REVIEW_VIEW_CHANGE, SKILL_GONE, UNTRACKED_REASON,
   buildSkillTree, catalogBudgetLine, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deletedNotice,
-  filterSkills, findSkillNode, frontmatterRows, modeSentence, previewKind, resetSkillsRoute, reviewLine, reviewResultText,
+  filterSkills, findSkillNode, frontmatterRows, modeSentence, previewKind, resetConfirmBody, resetFailure, resetNotice,
+  resetSkillsRoute, resetStripNote, resetSummaryReady, resetUnknown, reviewLine, reviewResultText,
   revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement, skillBodyText, skillGroups, skillMatches,
   skillDeletable, skillLabel, skillMovable, skillMoveFailure, skillsRouteState, utilityAssigned, workspaceChoices,
 } from '../lib/skills.js';
@@ -40,7 +42,10 @@ const page = (items, extra = {}) => ({
   diagnostics: extra.diagnostics ?? [],
   ...(extra.budget !== undefined ? { budget: extra.budget } : {}),
   ...(extra.review !== undefined ? { review: extra.review } : {}),
+  ...(extra.reset !== undefined ? { reset: extra.reset } : {}),
 });
+
+const resetSummary = (over = {}) => ({ learnedSkills: 2, proposals: 3, available: true, ...over });
 
 const until = async (ok, message, ms = 1000) => {
   const end = Date.now() + ms;
@@ -628,9 +633,10 @@ test('Delete asks once, names both losses, and removes the row on 204', async ()
 });
 
 test('a 404 delete treats the skill as already gone', async () => {
+  let gone = false;
   skillsApi({
-    'GET /api/skills': page([skill()]),
-    'DELETE /api/skills/': [404, { code: 'not_found', detail: 'unknown' }],
+    'GET /api/skills': () => page(gone ? [] : [skill()]),
+    'DELETE /api/skills/': () => { gone = true; return [404, { code: 'not_found', detail: 'unknown' }]; },
   });
   mount();
   await until(() => rowOf('release-notes') && button(rowOf('release-notes'), 'Delete'), 'Delete missing');
@@ -1157,4 +1163,139 @@ test('a detail read that fails for another reason offers Retry in the pane', asy
   rowOf('release-notes').querySelector('button').click();
   await until(() => doc.body.textContent.includes('Could not read this skill.') && doc.body.textContent.includes('the catalog could not be read'), 'the detail error did not render');
   assert.ok(button(doc.body, 'Retry'), 'the detail error offered no retry');
+});
+
+// ---- the learned-library reset ----
+
+test('the reset summary gate: ready and available only', () => {
+  assert.equal(resetSummaryReady(null), false);
+  assert.equal(resetSummaryReady({}), false);
+  assert.equal(resetSummaryReady({ learnedSkills: 1, proposals: 0 }), false);
+  assert.equal(resetSummaryReady(resetSummary()), true);
+  assert.equal(resetStripNote(null), '');
+  assert.equal(resetStripNote(resetSummary({ available: false, learnedSkills: 0, proposals: 0 })), RESET_EMPTY);
+  assert.equal(resetStripNote(resetSummary()), '2 learned skills and 3 stored proposals would be removed.');
+  assert.equal(resetStripNote(resetSummary({ learnedSkills: 1, proposals: 1 })), '1 learned skill and 1 stored proposal would be removed.');
+  assert.match(resetConfirmBody(resetSummary()), /2 learned skills/);
+  assert.match(resetConfirmBody(resetSummary()), /3 stored proposals/);
+  assert.match(resetConfirmBody(resetSummary()), /cannot be undone/);
+  assert.equal(resetNotice({ removedSkills: 2, removedProposals: 3 }), 'Reset the learned library: 2 skills and 3 proposals removed.');
+  assert.equal(resetNotice({ removedSkills: 1, removedProposals: 0 }), 'Reset the learned library: 1 skill and 0 proposals removed.');
+  assert.equal(resetFailure(new ApiError(0, 'network', 'down')).kind, 'unknown');
+  assert.equal(resetFailure(new ApiError(400, 'invalid_argument', 'no', true)).kind, 'refused');
+  assert.equal(resetFailure(new ApiError(400, 'invalid_argument', 'no', true)).message, 'no');
+  // Any 5xx is unknown — a repo 500 can report a committed wipe whose file
+  // cleanup is still pending — and the server's own sentence rides along.
+  assert.equal(resetUnknown(new ApiError(500, 'internal', 'x', true)), true);
+  assert.equal(resetUnknown(new ApiError(502, 'bad_gateway', 'gw', true)), true);
+  assert.equal(resetUnknown(new ApiError(409, 'conflict', 'settling', true)), false);
+  const five = resetFailure(new ApiError(500, 'internal', 'the reset was recorded, but cleanup is pending', true));
+  assert.equal(five.kind, 'unknown');
+  assert.ok(five.message.includes('the reset was recorded, but cleanup is pending'), 'the server detail was dropped');
+  assert.equal(resetFailure(new ApiError(502, 'bad_gateway', 'gw', true)).kind, 'unknown');
+  assert.equal(resetFailure(new ApiError(503, 'unavailable', 'later', false)).kind, 'unknown');
+  assert.equal(resetFailure(new ApiError(409, 'conflict', 'settling', true)).kind, 'refused');
+});
+
+test('the reset action stays disabled until the summary offers it', async () => {
+  skillsApi({ 'GET /api/skills': page([skill()], { reset: resetSummary({ available: false, learnedSkills: 0, proposals: 0 }) }) });
+  mount();
+  await until(() => doc.body.textContent.includes('release-notes'), 'the list did not render');
+  const action = button(doc.body, RESET_ACTION);
+  assert.ok(action, 'the reset action did not render');
+  assert.equal(action.hasAttribute('disabled'), true, 'an empty library still offered the reset');
+  assert.ok(doc.body.textContent.includes(RESET_EMPTY), 'the empty note did not render');
+});
+
+test('no reset summary at all leaves the action disabled', async () => {
+  skillsApi({ 'GET /api/skills': page([skill()]) });
+  mount();
+  await until(() => doc.body.textContent.includes('release-notes'), 'the list did not render');
+  const action = button(doc.body, RESET_ACTION);
+  assert.ok(action, 'the reset action did not render');
+  assert.equal(action.hasAttribute('disabled'), true, 'a missing summary offered the reset');
+});
+
+test('a confirmed reset sends the collection delete, toasts the server counts, and re-reads', async () => {
+  let wiped = false;
+  skillsApi({
+    'GET /api/skills': () => page(wiped ? [] : [skill()], { reset: wiped ? resetSummary({ available: false, learnedSkills: 0, proposals: 0 }) : resetSummary() }),
+    'GET /api/skill-changes': { data: [] },
+    'DELETE /api/skills': () => { wiped = true; return [200, { removedSkills: 2, removedProposals: 3 }]; },
+  });
+  mount();
+  await until(() => button(doc.body, RESET_ACTION) && !button(doc.body, RESET_ACTION).hasAttribute('disabled'), 'the reset action stayed disabled');
+  assert.ok(doc.body.textContent.includes('2 learned skills and 3 stored proposals would be removed.'));
+  button(doc.body, RESET_ACTION).click();
+  await until(() => doc.body.textContent.includes(RESET_TITLE), 'the confirm dialog did not open');
+  assert.match(doc.body.textContent, /permanently removes the 2 learned skills/);
+  assert.match(doc.body.textContent, /3 stored proposals, pending and decided alike/);
+  assert.match(doc.body.textContent, /cannot be undone/);
+  const getsBefore = calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/skills')).length;
+  dialogButton(RESET_ACTION).click();
+  await until(() => calls.some((c) => c.method === 'DELETE' && c.url === '/api/skills'), 'the reset was not sent');
+  const del = calls.find((c) => c.method === 'DELETE' && c.url === '/api/skills');
+  assert.equal(del.body, undefined, 'the collection reset sent a body');
+  await until(() => state.toasts.some((t) => t.message === 'Reset the learned library: 2 skills and 3 proposals removed.'), 'the counts toast is missing');
+  await until(() => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/skills')).length > getsBefore, 'the list was not re-read');
+  await until(() => !doc.body.textContent.includes('release-notes'), 'the wiped skill stayed listed');
+  await until(() => button(doc.body, RESET_ACTION)?.hasAttribute('disabled'), 'the reset stayed offered on an empty library');
+});
+
+test('a reset with no answer keeps the dialog open and offers the reload, never a replay', async () => {
+  let deletes = 0;
+  skillsApi({
+    'GET /api/skills': page([skill()], { reset: resetSummary() }),
+    'DELETE /api/skills': () => { deletes += 1; throw new TypeError('Failed to fetch'); },
+  });
+  mount();
+  await until(() => button(doc.body, RESET_ACTION) && !button(doc.body, RESET_ACTION).hasAttribute('disabled'), 'the reset action stayed disabled');
+  button(doc.body, RESET_ACTION).click();
+  await until(() => dialogButton(RESET_ACTION), 'the confirm dialog did not open');
+  dialogButton(RESET_ACTION).click();
+  await until(() => doc.body.textContent.includes(RESET_UNKNOWN), 'the unknown outcome was not stated');
+  assert.equal(deletes, 1, 'the reset was replayed');
+  const confirmBtn = dialogButton(RESET_ACTION);
+  assert.equal(confirmBtn.hasAttribute('disabled'), true, 'confirm stayed armed after an unknown outcome');
+  confirmBtn.click();
+  await sleep(20);
+  assert.equal(deletes, 1, 'confirm replayed the reset after an unknown outcome');
+  assert.ok(button(doc.body, 'Reload list and changes'), 'the reload was not offered');
+  assert.equal(state.toasts.some((t) => t.kind === 'error'), false, 'an unknown outcome was toasted as an error');
+  // The reload offer re-reads the list and the changes, then closes.
+  button(doc.body, 'Reload list and changes').click();
+  await until(() => !doc.body.textContent.includes(RESET_TITLE), 'the dialog stayed open after the reload offer');
+  assert.equal(deletes, 1, 'the reload offer sent another reset');
+});
+
+test('a refused reset keeps the dialog with the server sentence', async () => {
+  skillsApi({
+    'GET /api/skills': page([skill()], { reset: resetSummary() }),
+    'DELETE /api/skills': [409, { code: 'conflict', detail: 'a learned-skill reset is being settled; the library is unavailable until it finishes or the server restarts' }],
+  });
+  mount();
+  await until(() => button(doc.body, RESET_ACTION) && !button(doc.body, RESET_ACTION).hasAttribute('disabled'), 'the reset action stayed disabled');
+  button(doc.body, RESET_ACTION).click();
+  await until(() => dialogButton(RESET_ACTION), 'the confirm dialog did not open');
+  dialogButton(RESET_ACTION).click();
+  await until(() => doc.body.textContent.includes('a learned-skill reset is being settled'), 'the refusal was not shown');
+  assert.ok(doc.body.textContent.includes(RESET_TITLE), 'the dialog closed on a refusal');
+  assert.equal(state.toasts.some((t) => t.kind === 'error'), false, 'a refused reset was toasted');
+});
+
+test('a per-row delete re-reads the list so the reset summary stays true', async () => {
+  let deleted = false;
+  skillsApi({
+    'GET /api/skills': () => page(deleted ? [] : [skill()], { reset: deleted ? resetSummary({ available: false, learnedSkills: 0, proposals: 0 }) : resetSummary({ learnedSkills: 1, proposals: 0 }) }),
+    'DELETE /api/skills/': () => { deleted = true; return [204, null]; },
+  });
+  mount();
+  await until(() => rowOf('release-notes') && button(rowOf('release-notes'), 'Delete'), 'Delete missing');
+  await until(() => !button(doc.body, RESET_ACTION).hasAttribute('disabled'), 'the reset stayed disabled with a live library');
+  button(rowOf('release-notes'), 'Delete').click();
+  await until(() => dialogButton('Delete'), 'the delete confirm did not open');
+  dialogButton('Delete').click();
+  await until(() => deleted && !rowOf('release-notes'), 'the row did not leave');
+  await until(() => button(doc.body, RESET_ACTION)?.hasAttribute('disabled'), 'the reset summary did not refresh after the delete');
+  assert.ok(doc.body.textContent.includes(RESET_EMPTY), 'the empty note did not follow the delete');
 });

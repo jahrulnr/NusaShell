@@ -85,6 +85,12 @@ type CandidateDeps struct {
 	// Writer renders a pending create's document, so the pass can tell the
 	// loop's own leftover from a collision. Nil means no file is read that way.
 	Writer drepo.SkillWriter
+	// Library is the shared write gate the pass's write phases run under —
+	// the early leftover retirement and the late store-and-apply. It is
+	// never held across the model call or the review above: those are the
+	// caller's concern, and the lock only ever covers store and filesystem
+	// writes. Nil runs ungated.
+	Library *LibraryWrites
 }
 
 // CandidateInput is one finished turn the gate judged worth a pass. Messages
@@ -149,8 +155,15 @@ func Candidate(ctx context.Context, deps CandidateDeps, in CandidateInput) Candi
 	}
 	// Nothing waits for the owner: a pending row is a change an earlier pass
 	// admitted and stopped before applying. Retiring it first frees its name
-	// and archives a create's leftover file.
-	leftovers, err := retireLeftovers(ctx, deps, in.Workspace, in.Now)
+	// and archives a create's leftover file. The retirement is a library
+	// write phase under the shared gate — it refuses while a reset's marker
+	// stands rather than racing the settlement.
+	leftovers := 0
+	err := deps.Library.Run(ctx, func(ctx context.Context) error {
+		var err error
+		leftovers, err = retireLeftovers(ctx, deps, in.Workspace, in.Now)
+		return err
+	})
 	if err != nil {
 		return outcome(CandidateUnavailable, "err", err.Error())
 	}
@@ -279,31 +292,47 @@ func Candidate(ctx context.Context, deps CandidateDeps, in CandidateInput) Candi
 			}
 		}
 	}
-	if err := deps.Proposals.Add(ctx, p); err != nil {
-		// Another pass storing the same name first is the only refusal left —
-		// validation already answered everything else.
-		return outcome(CandidateRejected, "why", "the store refused it", "retired", leftovers)
-	}
-	// The change is applied at once; the owner reverts it if it is wrong. A
-	// refused apply leaves the stored row pending, so it is retired with the
-	// refusal as its cause — read again, because a failed commit may have
-	// moved the in-memory copy past pending.
-	if err := Apply(ctx, ApplyDeps{
-		Proposals: deps.Proposals,
-		Decisions: deps.Decisions,
-		Ownership: deps.Ownership,
-		Catalog:   deps.Catalog,
-		Writer:    deps.Writer,
-		Budget:    deps.Budget,
-		Folders:   deps.Folders,
-	}, p, in.Workspace, in.Now); err != nil {
-		cause := apperror.As(err).Error()
-		if _, rerr := retireLeftovers(ctx, deps, in.Workspace, in.Now); rerr != nil {
-			return outcome(CandidateUnavailable, "err", rerr.Error(), "apply", cause)
+	// The store-and-apply is the pass's late write phase under the shared
+	// gate. The model and review calls above ran outside it, so a reset may
+	// have settled since the turn was read — the pending check answers
+	// whether the library still stands before the row and its file are
+	// written, and the gate keeps a reset from interleaving between them.
+	var final CandidateOutcome
+	gateErr := deps.Library.Run(ctx, func(ctx context.Context) error {
+		if err := deps.Proposals.Add(ctx, p); err != nil {
+			// Another pass storing the same name first is the only refusal
+			// left — validation already answered everything else.
+			final = outcome(CandidateRejected, "why", "the store refused it", "retired", leftovers)
+			return nil
 		}
-		return outcome(CandidateRefused, "name", draft.Name, "op", draft.Op, "why", cause)
+		// The change is applied at once; the owner reverts it if it is
+		// wrong. A refused apply leaves the stored row pending, so it is
+		// retired with the refusal as its cause — read again, because a
+		// failed commit may have moved the in-memory copy past pending.
+		if err := Apply(ctx, ApplyDeps{
+			Proposals: deps.Proposals,
+			Decisions: deps.Decisions,
+			Ownership: deps.Ownership,
+			Catalog:   deps.Catalog,
+			Writer:    deps.Writer,
+			Budget:    deps.Budget,
+			Folders:   deps.Folders,
+		}, p, in.Workspace, in.Now); err != nil {
+			cause := apperror.As(err).Error()
+			if _, rerr := retireLeftovers(ctx, deps, in.Workspace, in.Now); rerr != nil {
+				final = outcome(CandidateUnavailable, "err", rerr.Error(), "apply", cause)
+				return nil
+			}
+			final = outcome(CandidateRefused, "name", draft.Name, "op", draft.Op, "why", cause)
+			return nil
+		}
+		final = outcome(CandidateApplied, "name", draft.Name, "op", draft.Op, "retired", leftovers, "repaired", repaired)
+		return nil
+	})
+	if gateErr != nil {
+		return outcome(CandidateUnavailable, "err", gateErr.Error(), "retired", leftovers)
 	}
-	return outcome(CandidateApplied, "name", draft.Name, "op", draft.Op, "retired", leftovers, "repaired", repaired)
+	return final
 }
 
 // leftoverCause is the retirement cause of a change a pass admitted and did

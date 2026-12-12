@@ -206,6 +206,10 @@ export const api = {
   updateMemory: (mid, doc) => request('PUT', `/api/memories/${id(mid)}`, { body: doc }),
   memoryAction: (mid, action, reason) => request('POST', `/api/memories/${id(mid)}/actions`, { body: { action, reason } }),
   deleteMemory: (mid) => request('DELETE', `/api/memories/${id(mid)}`),
+  // resetMemories clears one project's memories and suggestions, or every
+  // scope's: { scope: 'all' } or { scope: 'project', project: <id> }.
+  resetMemories: (f) => request('DELETE', '/api/memories' + q(f || {})),
+  memoryResetSummary: () => request('GET', '/api/memories/reset-summary'),
   memorySuggestions: (f) => request('GET', '/api/memory-suggestions' + q(f || {})),
   decideMemorySuggestion: (sid, action, edit) => request('POST', `/api/memory-suggestions/${id(sid)}/actions`, { body: { action, edit } }),
   // skills reads the Skills page for one workspace root (none: the owner's
@@ -228,6 +232,10 @@ export const api = {
   // page showed — the same witness as a level move.
   deleteSkill: (name, { workspace = '', digest }) =>
     request('DELETE', `/api/skills/${id(name)}` + q({ workspace }), { body: { digest } }),
+  // resetSkills wipes the whole learned library — every learned skill
+  // directory and every stored proposal — as one server-side decision.
+  // The answer is what it removed: { removedSkills, removedProposals }.
+  resetSkills: () => request('DELETE', '/api/skills'),
   // skillChanges lists the changes the loop applied, standing or reverted,
   // newest first; skillChange is one with the file it wrote and the one it
   // replaced. Reading writes nothing. revertSkillChange undoes one: the reason

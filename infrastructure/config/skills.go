@@ -20,7 +20,7 @@ type SkillsConfig struct {
 	Improvement     string `json:"improvement" default:"suggest"`
 	CatalogMaxBytes *int   `json:"catalog_max_bytes"`
 	// Review is the skill review pass's surface: its model, cadence, and
-	// per-pass budgets. The finished-turn hook reads it in suggest mode.
+	// compaction budget. The finished-turn hook reads it in suggest mode.
 	Review SkillReviewConfig `json:"review"`
 }
 
@@ -42,15 +42,15 @@ func (c SkillsConfig) CatalogBudget() int {
 // names an agent, or a provider with a model; empty falls back to the
 // utility role when the pass resolves it. Cadence is how many tool
 // iterations pass between reviews; 0 disables the pass entirely.
-// MaxIterations bounds one pass's turn steps. BudgetPercent is the share
-// of the model's context window one pass may spend before it compacts.
+// BudgetPercent is the share of the model's context window one pass may
+// spend before it compacts. A pass's turn steps are not a knob here: the
+// room runs under the shared conversation.max_turn_steps like every turn.
 type SkillReviewConfig struct {
 	Model ModelRole `json:"model"`
 	// Cadence is a pointer because the owner can set it to 0 — the pass
 	// fully off — and an int leaf cannot tell explicit 0 from absent: the
 	// defaults pass would rewrite it to 15. Nil takes the default.
 	Cadence       *int `json:"cadence"`
-	MaxIterations int  `json:"max_iterations" default:"12"`
 	BudgetPercent int  `json:"budget_percent" default:"60"`
 }
 
@@ -91,9 +91,6 @@ func (c SkillReviewConfig) validate() error {
 	}
 	if c.Cadence == nil || *c.Cadence < 0 {
 		return fmt.Errorf("skills.review.cadence must not be negative, got %v", c.Cadence)
-	}
-	if c.MaxIterations <= 0 {
-		return fmt.Errorf("skills.review.max_iterations must be positive, got %d", c.MaxIterations)
 	}
 	if c.BudgetPercent <= 0 || c.BudgetPercent > 100 {
 		return fmt.Errorf("skills.review.budget_percent must be between 1 and 100, got %d", c.BudgetPercent)

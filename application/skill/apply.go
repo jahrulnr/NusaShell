@@ -28,6 +28,10 @@ type ApplyDeps struct {
 	// Folders lists the other workspace folders a create's name must be free
 	// in. Nil means the workspace is the only one.
 	Folders SkillFolders
+	// Library is the shared write gate Revert runs its whole read-decide-
+	// write under. Apply never takes it — its callers already hold the
+	// lock, and the gate is not reentrant. Nil runs ungated.
+	Library *LibraryWrites
 }
 
 // Apply writes one admitted change to the library at agent level in three
@@ -343,6 +347,16 @@ type RevertInput struct {
 // revert a 409 that names why, and nothing is written. When the file moved but
 // the revert could not be recorded, the 500 says so and the failure is logged.
 func Revert(ctx context.Context, deps ApplyDeps, in RevertInput) error {
+	// The whole read-decide-write is one library write phase: a reset that
+	// interleaved between the catalog read and the decision's commit would
+	// leave the wipe's result and this revert's result fighting over rows
+	// and files neither side saw whole.
+	return deps.Library.Run(ctx, func(ctx context.Context) error {
+		return revert(ctx, deps, in)
+	})
+}
+
+func revert(ctx context.Context, deps ApplyDeps, in RevertInput) error {
 	if in.Now.IsZero() {
 		return apperror.New(400, "a revert carries when it was made", nil)
 	}

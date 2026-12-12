@@ -118,6 +118,45 @@ func TestListRanksAndFilters(t *testing.T) {
 	}
 }
 
+func TestUpdateRewritesOnlyExistingRows(t *testing.T) {
+	r, ctx := open(t), context.Background()
+	now := time.UnixMilli(1_800_000_000_000)
+	global := valueobject.GlobalMemoryScope()
+	m := memory(t, global, enum.MemoryTypeUser, "editor", "Owner uses Helix", "b", now)
+	if err := r.Save(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetEmbedding(ctx, m.ID(), "e1", []float32{1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	// A lifecycle write keeps the embedding.
+	m.Recalled(now.Add(time.Minute))
+	if err := r.Update(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.Embeddings(ctx, "e1", nil); len(got[m.ID()]) != 2 {
+		t.Fatal("a recall dropped the embedding")
+	}
+	// A text rewrite drops it.
+	_ = m.Revise("Owner uses Neovim", "b", enum.MemorySourceOwner, "", now.Add(2*time.Minute))
+	if err := r.Update(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.Embeddings(ctx, "e1", nil); len(got) != 0 {
+		t.Fatal("a rewrite kept the old embedding")
+	}
+	// A gone row is not found — Update cannot resurrect what a reset removed.
+	if err := r.Delete(ctx, m.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Update(ctx, m); status(err) != 404 {
+		t.Fatalf("update of a deleted row: %v", err)
+	}
+	if _, err := r.Get(ctx, m.ID()); status(err) != 404 {
+		t.Fatalf("update resurrected the row: %v", err)
+	}
+}
+
 func TestEmbeddingsFollowText(t *testing.T) {
 	r, ctx := open(t), context.Background()
 	now := time.UnixMilli(1_800_000_000_000)

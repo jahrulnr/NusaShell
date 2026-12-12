@@ -36,6 +36,7 @@ func previewRouter(t *testing.T, home, nusashell, builtin string, plugins func(c
 		Proposals: reposkill.NewProposals(db),
 		Decisions: reposkill.NewDecisions(db),
 		Deletions: reposkill.NewDeletions(db, catalog),
+		Resets:    reposkill.NewDeletionsAt(db, catalog, nusashell),
 		Writer:    catalog,
 		Resources: catalog,
 		Budget:    func() int { return 32768 },

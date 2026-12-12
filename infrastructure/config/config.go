@@ -7,6 +7,7 @@ import (
 	"io"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -130,7 +131,7 @@ func validate(raw []byte, strict bool) (Config, error) {
 		return Config{}, apperror.NewInternalError("config load failed", fmt.Errorf("config document must be a JSON object"))
 	}
 	if strict {
-		raw = dropRetiredSections(raw)
+		raw = dropRetiredKeys(raw)
 	}
 	var fresh Config
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -181,30 +182,31 @@ func validate(raw []byte, strict bool) (Config, error) {
 	return fresh, nil
 }
 
-// retiredSections names top-level config sections released installs may
-// still carry in config.json after the feature that owned them was removed.
-// Released daemons already wrote "tools":{"paths":[]}; the section is gone
-// and nothing reads it, but config.json is owner-edited and outside the SQL
-// migration path — strict-decoding that dead key would stop those daemons
-// from booting. Dropping it before the strict decode keeps every other
-// unknown key rejected.
-var retiredSections = []string{"tools"}
+// retiredKeys names config keys a config.json may still carry after the
+// feature that owned them was removed, as dotted paths from the document
+// root. "tools" is the released-install case: daemons already wrote
+// "tools":{"paths":[]}, the section is gone and nothing reads it, but
+// config.json is owner-edited and outside the SQL migration path —
+// strict-decoding that dead key would stop those daemons from booting.
+// skills.review.max_iterations never shipped — it only ever existed on
+// rolling development builds, whose owners' files can still carry it —
+// and it capped one review pass's steps while ordinary turns run under
+// conversation.max_turn_steps. Dropping the keys before the strict decode
+// keeps every other unknown key rejected.
+var retiredKeys = []string{"tools", "skills.review.max_iterations"}
 
-// dropRetiredSections removes retired top-level keys from a config
-// document ahead of strict decoding. A document that does not unmarshal as
-// a JSON object is returned untouched so the decoder's own syntax and
-// trailing-data errors still surface.
-func dropRetiredSections(raw []byte) []byte {
+// dropRetiredKeys removes retired keys from a config document ahead of
+// strict decoding. A document that does not unmarshal as a JSON object is
+// returned untouched so the decoder's own syntax and trailing-data errors
+// still surface.
+func dropRetiredKeys(raw []byte) []byte {
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return raw
 	}
 	changed := false
-	for _, key := range retiredSections {
-		if _, ok := doc[key]; ok {
-			delete(doc, key)
-			changed = true
-		}
+	for _, key := range retiredKeys {
+		changed = dropKeyPath(doc, strings.Split(key, ".")) || changed
 	}
 	if !changed {
 		return raw
@@ -214,6 +216,37 @@ func dropRetiredSections(raw []byte) []byte {
 		return raw
 	}
 	return out
+}
+
+// dropKeyPath deletes the leaf at path inside doc, re-marshaling each
+// ancestor object it walks through. It reports whether a key was removed;
+// a path that cannot be walked — a scalar where a section should be — is
+// left alone so the strict decoder rejects it as before.
+func dropKeyPath(doc map[string]json.RawMessage, path []string) bool {
+	if len(path) == 1 {
+		if _, ok := doc[path[0]]; !ok {
+			return false
+		}
+		delete(doc, path[0])
+		return true
+	}
+	raw, ok := doc[path[0]]
+	if !ok {
+		return false
+	}
+	var nested map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &nested); err != nil {
+		return false
+	}
+	if !dropKeyPath(nested, path[1:]) {
+		return false
+	}
+	out, err := json.Marshal(nested)
+	if err != nil {
+		return false
+	}
+	doc[path[0]] = out
+	return true
 }
 
 // ApplyDefaults fills zero-valued fields from their `default` struct tag,

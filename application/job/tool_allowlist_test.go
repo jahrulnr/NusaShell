@@ -196,9 +196,9 @@ func (s *loopService) Send(_ context.Context, conv *aggregate.Conversation, _ *a
 	return nil
 }
 
-// A room the TurnLimits resolver binds runs under its budgets: the review
-// room's max_iterations caps the loop where the shared config would allow
-// more steps, and an unbound room keeps the configured cap.
+// A room the TurnLimits resolver binds runs under its budgets: a bound
+// MaxSteps caps the loop where the shared config would allow more steps,
+// and an unbound room keeps the configured cap.
 func TestRunTurnTurnLimitsCapsTheLoop(t *testing.T) {
 	newDeps := func(limits func(*aggregate.Conversation) (dservice.TurnLimits, bool)) Deps {
 		return Deps{

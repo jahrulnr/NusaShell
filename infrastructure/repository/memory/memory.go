@@ -51,6 +51,38 @@ func (r *Repository) Save(ctx context.Context, m *aggregate.Memory) error {
 		m.ID(), m.Scope().String(), string(m.Type()), m.Name(), m.Description(), m.Body(), string(m.Source()), m.Origin(),
 		ms(m.CreatedAt()), ms(m.UpdatedAt()), ms(m.VerifiedAt()), ms(m.RecalledAt()), m.Recalls(),
 		string(m.Status()), m.Reason(), ms(m.ArchivedAt()))
+	if err != nil {
+		return memoryWriteErr(err, m)
+	}
+	return nil
+}
+
+// Update rewrites the row of an id that exists; a gone row is not found,
+// so a stale in-memory copy cannot resurrect what a reset removed.
+func (r *Repository) Update(ctx context.Context, m *aggregate.Memory) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE memories SET
+		scope = ?, type = ?, name = ?, description = ?, body = ?, source = ?, origin = ?,
+		embedding = CASE WHEN description = ? AND body = ? AND name = ?
+			THEN embedding ELSE NULL END,
+		embedding_model = CASE WHEN description = ? AND body = ? AND name = ?
+			THEN embedding_model ELSE '' END,
+		updated_at = ?, verified_at = ?, recalled_at = ?, recalls = ?,
+		status = ?, reason = ?, archived_at = ?
+		WHERE id = ?`,
+		m.Scope().String(), string(m.Type()), m.Name(), m.Description(), m.Body(), string(m.Source()), m.Origin(),
+		m.Description(), m.Body(), m.Name(), m.Description(), m.Body(), m.Name(),
+		ms(m.UpdatedAt()), ms(m.VerifiedAt()), ms(m.RecalledAt()), m.Recalls(),
+		string(m.Status()), m.Reason(), ms(m.ArchivedAt()), m.ID())
+	if err != nil {
+		return memoryWriteErr(err, m)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return apperror.New(404, "memory not found", nil)
+	}
+	return nil
+}
+
+func memoryWriteErr(err error, m *aggregate.Memory) error {
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed") {
 		return apperror.New(409, "a memory named "+m.Name()+" already exists in "+m.Scope().String(), err)
 	}

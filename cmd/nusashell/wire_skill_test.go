@@ -110,13 +110,14 @@ func TestWireSkillObserveFollowsTheLiveMode(t *testing.T) {
 }
 
 // The review room's surface binds by the room's own mark: a conversation
-// carrying reviewOf gets the read-and-manage tool set and the pass budgets;
-// every other room — and a nil one — stays unbound.
+// carrying reviewOf gets the read-and-manage tool set and the pass's
+// compaction budget; every other room — and a nil one — stays unbound.
+// The step cap is no override: review turns run under the shared
+// conversation.max_turn_steps like every other turn.
 func TestReviewResolversBindOnlyMarkedRooms(t *testing.T) {
 	allow := reviewToolAllowlister()
 	live := func() (config.Config, error) {
 		var c config.Config
-		c.Skills.Review.MaxIterations = 7
 		c.Skills.Review.BudgetPercent = 42
 		return c, nil
 	}
@@ -137,8 +138,8 @@ func TestReviewResolversBindOnlyMarkedRooms(t *testing.T) {
 	if !ok || !slices.Equal(names, dservice.ReviewRoomTools) {
 		t.Fatalf("allowlist for a review room = %v ok=%v, want ReviewRoomTools", names, ok)
 	}
-	if l, ok := limits(review); !ok || l.MaxSteps != 7 || l.CompactBudgetPct != 42 {
-		t.Fatalf("turn limits for a review room = %+v ok=%v, want the configured budgets", l, ok)
+	if l, ok := limits(review); !ok || l.MaxSteps != 0 || l.CompactBudgetPct != 42 {
+		t.Fatalf("turn limits for a review room = %+v ok=%v, want only the compaction budget bound", l, ok)
 	}
 	if _, ok := allow(plain); ok {
 		t.Fatal("an ordinary room got the review allowlist")

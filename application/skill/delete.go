@@ -28,6 +28,9 @@ type DeleteDeps struct {
 	Ownership repository.SkillOwnership
 	Deletions repository.SkillDeletions
 	Log       repository.Logger
+	// Library is the shared write gate the whole read-decide-write runs
+	// under, so a library reset cannot interleave; nil runs ungated.
+	Library *LibraryWrites
 }
 
 // DeleteLearned deletes a learned skill after the contract's vocabulary:
@@ -40,6 +43,16 @@ type DeleteDeps struct {
 // the store adapter makes the row, retirements, and file removal one
 // decision.
 func DeleteLearned(ctx context.Context, deps DeleteDeps, in DeleteInput) error {
+	// The whole read-decide-write is one library write phase: a reset that
+	// interleaved between the catalog read and the deletion's commit would
+	// leave the wipe's result and this delete's result fighting over rows
+	// and files neither side saw whole.
+	return deps.Library.Run(ctx, func(ctx context.Context) error {
+		return deleteLearned(ctx, deps, in)
+	})
+}
+
+func deleteLearned(ctx context.Context, deps DeleteDeps, in DeleteInput) error {
 	if in.Name == "" {
 		return apperror.New(400, "a delete names its skill", nil)
 	}

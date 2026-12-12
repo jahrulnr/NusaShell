@@ -72,7 +72,13 @@ type Redactor func(string) string
 type Deps struct {
 	Memories  drepo.Memories
 	Proposals drepo.MemoryProposals
-	Rooms     Rooms
+	// Resets and Projects serve the owner's reset: Resets clears scopes,
+	// Projects validates and names them. Nil Resets leaves Reset and
+	// ResetSummary unserved; nil Projects refuses a project reset, and a
+	// summary holding project-scoped rows fails rather than guess names.
+	Resets   drepo.MemoryResets
+	Projects drepo.Project
+	Rooms    Rooms
 	// Embed may be nil: search is full text alone. Rerank may be nil: a
 	// recall keeps the search order.
 	Embed  Embedder
@@ -89,6 +95,8 @@ type Deps struct {
 type App struct {
 	repo          drepo.Memories
 	proposals     drepo.MemoryProposals
+	resets        drepo.MemoryResets
+	projects      drepo.Project
 	rooms         Rooms
 	embed         Embedder
 	rerank        Reranker
@@ -112,7 +120,7 @@ func New(d Deps) *App {
 	if d.Consolidation == nil {
 		d.Consolidation = func() string { return "off" }
 	}
-	return &App{repo: d.Memories, proposals: d.Proposals, rooms: d.Rooms, embed: d.Embed, rerank: d.Rerank, redact: d.Redact,
+	return &App{repo: d.Memories, proposals: d.Proposals, resets: d.Resets, projects: d.Projects, rooms: d.Rooms, embed: d.Embed, rerank: d.Rerank, redact: d.Redact,
 		enabled: d.Enabled, consolidation: d.Consolidation, now: time.Now, log: d.Log}
 }
 
@@ -331,7 +339,13 @@ func (a *App) write(ctx context.Context, scope valueobject.MemoryScope, t enum.M
 			}
 		}
 	}
-	if err := a.repo.Save(ctx, m); err != nil {
+	var err error
+	if created {
+		err = a.repo.Save(ctx, m)
+	} else {
+		err = a.repo.Update(ctx, m)
+	}
+	if err != nil {
 		return nil, false, err
 	}
 	a.embedOne(ctx, m)
@@ -471,7 +485,9 @@ func (a *App) Recall(ctx context.Context, convID string, in RecallInput) (Recall
 
 func (a *App) recalled(ctx context.Context, m *aggregate.Memory) View {
 	m.Recalled(a.now())
-	if err := a.repo.Save(ctx, m); err != nil {
+	// The row may be gone — a reset landed while the search ran. The
+	// snapshot still answers, but nothing may reinsert it.
+	if err := a.repo.Update(ctx, m); err != nil && apperror.As(err).StatusCode() != 404 {
 		a.log.Warn("memory: could not record a recall", "memory", m.ID(), "err", err)
 	}
 	return a.view(m)
@@ -632,7 +648,7 @@ func (a *App) Mark(ctx context.Context, convID, name, scope, state, reason strin
 	default:
 		return View{}, apperror.New(400, `state must be "verified" or "stale"`, nil)
 	}
-	if err := a.repo.Save(ctx, m); err != nil {
+	if err := a.repo.Update(ctx, m); err != nil {
 		return View{}, err
 	}
 	return a.view(m), nil
@@ -655,7 +671,7 @@ func (a *App) Forget(ctx context.Context, convID, name, scope, reason string) (V
 	if err := m.Archive(reason, a.now()); err != nil {
 		return View{}, apperror.New(400, err.Error(), nil)
 	}
-	if err := a.repo.Save(ctx, m); err != nil {
+	if err := a.repo.Update(ctx, m); err != nil {
 		return View{}, err
 	}
 	return a.view(m), nil
@@ -870,7 +886,7 @@ func (a *App) Act(ctx context.Context, id, action, reason string) (View, error) 
 	if err != nil {
 		return View{}, apperror.New(400, err.Error(), nil)
 	}
-	if err := a.repo.Save(ctx, m); err != nil {
+	if err := a.repo.Update(ctx, m); err != nil {
 		return View{}, err
 	}
 	return a.view(m), nil
@@ -935,7 +951,7 @@ func (a *App) ForgetProject(ctx context.Context, projectID string) error {
 			errs = append(errs, err)
 			continue
 		}
-		errs = append(errs, a.repo.Save(ctx, h.Memory))
+		errs = append(errs, a.repo.Update(ctx, h.Memory))
 	}
 	return errors.Join(errs...)
 }
@@ -960,7 +976,7 @@ func (a *App) RestoreProject(ctx context.Context, projectID string) error {
 			errs = append(errs, err)
 			continue
 		}
-		errs = append(errs, a.repo.Save(ctx, h.Memory))
+		errs = append(errs, a.repo.Update(ctx, h.Memory))
 	}
 	return errors.Join(errs...)
 }

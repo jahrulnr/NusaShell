@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // reranker records what a recall sends it and answers with answer.
@@ -204,6 +207,46 @@ func TestRecallRerankIsBoundedInTime(t *testing.T) {
 	}
 	if rr.calls != 1 || rr.within <= 0 || rr.within > rerankTimeout {
 		t.Fatalf("calls %d, time left %v; want one call with at most %v", rr.calls, rr.within, rerankTimeout)
+	}
+}
+
+// A memory deleted while a recall's rerank runs is not written back: the
+// answer still carries the snapshot it read, but the row stays gone.
+func TestRecallDoesNotResurrectADeletedMemory(t *testing.T) {
+	ctx := context.Background()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	rr := &reranker{answer: func(docs []string) ([]float64, error) {
+		once.Do(func() { close(entered) })
+		<-release
+		return scoreBy(nil)(docs)
+	}}
+	app := shortlistApp(t, rr)
+	m, err := app.repo.FindByName(ctx, valueobject.GlobalMemoryScope(), "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		res RecallResult
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		res, err := app.Recall(ctx, "c_web", RecallInput{Query: "deploy"})
+		done <- outcome{res, err}
+	}()
+	<-entered
+	if err := app.repo.Delete(ctx, m.ID()); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	got := <-done
+	if got.err != nil || !slices.Contains(names(got.res), "alpha") {
+		t.Fatalf("recall = %v %v", names(got.res), got.err)
+	}
+	if _, err := app.repo.Get(ctx, m.ID()); code(err) != 404 {
+		t.Fatalf("deleted memory resurrected: %v", err)
 	}
 }
 

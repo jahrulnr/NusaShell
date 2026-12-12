@@ -59,6 +59,9 @@ type ToolContext struct {
 	Input  string
 	Output string
 	Dedup  func(string) string
+	// Delta and DeltaName carry a DeltaHydration declaration; see there.
+	Delta     func(baseline, current string) (notice string, changed, ok bool)
+	DeltaName string
 	// Once marks a record the application writes at most once per live
 	// tail — orientation, not a claim about the tree. Presence alone
 	// skips it; only a fold, a clear, or a rebind re-opens the slot.
@@ -85,6 +88,25 @@ type ToolDeduper interface {
 // The tool declares; the application owns the cadence.
 type OneShotHydration interface {
 	OneShotHydration() bool
+}
+
+// DeltaHydration is the optional contract a tool implements when its
+// pre-call record is a baseline the model keeps for the live tail. The
+// application writes the full render only while the live tail carries no
+// baseline for this binding (first chat, after a fold, after a rebind);
+// while one stands it persists only what changed since it, under
+// DeltaRecordName — a name no callable tool owns, so the model never reads
+// the notice as its own call to the tool. The tool owns the diff format;
+// the application owns the cadence.
+type DeltaHydration interface {
+	// HydrationDelta compares the baseline output with this render. ok is
+	// false when the two cannot be compared (an error text, an unknown
+	// shape): the application then writes the full render as a new
+	// baseline. changed reports whether anything the model reads differs;
+	// notice is the rendered change document, cumulative against the
+	// baseline, rendered even when changed is false.
+	HydrationDelta(baseline, current string) (notice string, changed, ok bool)
+	DeltaRecordName() string
 }
 
 // ProvisionalHydration is the optional contract a tool implements when
@@ -186,10 +208,11 @@ func (b EnvironmentBundle) DeferredTools() []dservice.Tool {
 // errors still returns a record — its output carries the error text, the
 // same evidence the model would see from a failed call. A tool
 // implementing ToolDeduper attaches its normalizer; a tool implementing
-// OneShotHydration or ProvisionalHydration marks its record so the job
-// can apply the cadence it owns. A name in skip is not executed: the
-// application already carries (or ruled out) that slot, and rendering it
-// would still pay the probe and any build the record exists to avoid.
+// OneShotHydration, ProvisionalHydration, or DeltaHydration marks its
+// record so the job can apply the cadence it owns. A name in skip is not
+// executed: the application already carries (or ruled out) that slot, and
+// rendering it would still pay the probe and any build the record exists
+// to avoid.
 func (b EnvironmentBundle) ToolContexts(ctx context.Context, skip map[string]bool) ([]ToolContext, error) {
 	names := make([]string, 0, len(b.Tools))
 	for name, tool := range b.Tools {
@@ -240,6 +263,10 @@ func (b EnvironmentBundle) ToolContexts(ctx context.Context, skip map[string]boo
 		}
 		if oneShot, ok := tool.(OneShotHydration); ok && oneShot.OneShotHydration() {
 			record.Once = true
+		}
+		if delta, ok := tool.(DeltaHydration); ok {
+			record.Delta = delta.HydrationDelta
+			record.DeltaName = delta.DeltaRecordName()
 		}
 		if provisional, ok := tool.(ProvisionalHydration); ok && provisional.ProvisionalHydration(result.Text) {
 			record.Provisional = true

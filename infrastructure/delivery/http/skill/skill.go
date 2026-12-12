@@ -20,25 +20,33 @@ import (
 
 // Deps are the ports the Skills page reads, moves, and reverts through. Every
 // one is required: a nil catalog, ownership, proposals, decisions, deletions,
-// writer, or folders leaves every route unregistered, so a surface missing a
-// port never answers half-wired. Folders is the other workspace folders a name must be
-// free in: the page must see them, and a test that means one workspace passes
-// an explicit empty source (oneWorkspace), never nil. Budget is read for
-// each GET /skills response that reports the remaining-bytes line, so a
-// settings change is visible without a restart. Log receives the revert
-// failures that leave the file and the database apart.
+// resets, writer, or folders leaves every route unregistered, so a surface
+// missing a port never answers half-wired. Folders is the other workspace
+// folders a name must be free in: the page must see them, and a test that
+// means one workspace passes an explicit empty source (oneWorkspace), never
+// nil. Budget is read for each GET /skills response that reports the
+// remaining-bytes line, so a settings change is visible without a restart.
+// Log receives the revert and reset outcomes that leave files and database
+// apart. Library is the shared write gate every use case's write phase runs
+// under; nil runs ungated, which only tests do.
 type Deps struct {
 	Catalog   drepo.Skills
 	Ownership drepo.SkillOwnership
 	Proposals drepo.SkillProposals
 	Decisions drepo.SkillDecisions
 	Deletions drepo.SkillDeletions
-	Writer    drepo.SkillWriter
+	// Resets is the learned library's whole-reset port: the GET page's
+	// reset summary and the DELETE collection's wipe.
+	Resets drepo.SkillResets
+	Writer drepo.SkillWriter
 	// Resources lists a skill's directory tree and reads one supporting
 	// file for the preview's per-file read.
 	Resources drepo.SkillResources
 	Log       drepo.Logger
 	Budget    func() int
+	// Library serializes the learned library's write phases and refuses
+	// them while a reset's quarantine marker stands. Nil runs ungated.
+	Library *appskill.LibraryWrites
 	// Folders lists the other workspace folders a name must be free in. It is
 	// required: a page that cannot see them would take a name that another
 	// workspace already holds.
@@ -59,7 +67,7 @@ type Deps struct {
 // selects the workspace skill root the catalog joins — empty means no
 // workspace root, which is a page of the other three roots.
 func Register(api *gin.RouterGroup, d Deps) {
-	if d.Catalog == nil || d.Ownership == nil || d.Proposals == nil || d.Decisions == nil || d.Deletions == nil || d.Writer == nil || d.Folders == nil || d.Resources == nil {
+	if d.Catalog == nil || d.Ownership == nil || d.Proposals == nil || d.Decisions == nil || d.Deletions == nil || d.Resets == nil || d.Writer == nil || d.Folders == nil || d.Resources == nil {
 		return
 	}
 	s := &server{
@@ -68,22 +76,28 @@ func Register(api *gin.RouterGroup, d Deps) {
 			ListDeps:  appskill.ListDeps{Catalog: d.Catalog, Ownership: d.Ownership, Proposals: d.Proposals, Folders: d.Folders, Writer: d.Writer},
 			Resources: d.Resources,
 		},
-		moveDeps: appskill.MoveDeps{Catalog: d.Catalog, Ownership: d.Ownership},
+		moveDeps: appskill.MoveDeps{Catalog: d.Catalog, Ownership: d.Ownership, Library: d.Library},
 		applyDeps: appskill.ApplyDeps{
 			Proposals: d.Proposals, Decisions: d.Decisions, Ownership: d.Ownership,
 			Catalog: d.Catalog, Writer: d.Writer, Log: d.Log, Folders: d.Folders,
+			Library: d.Library,
 		},
 		deleteDeps: appskill.DeleteDeps{
 			Catalog: d.Catalog, Ownership: d.Ownership, Deletions: d.Deletions, Log: d.Log,
+			Library: d.Library,
 		},
-		budget: d.Budget,
-		review: d.Review,
-		rooms:  d.Rooms,
+		resets:  d.Resets,
+		library: d.Library,
+		log:     d.Log,
+		budget:  d.Budget,
+		review:  d.Review,
+		rooms:   d.Rooms,
 	}
 	// The changes are not under /skills. A literal "changes" segment there
 	// would win over :name in gin, so a learned skill named changes could not
 	// be moved by level. Their own prefix keeps the level route whole.
 	api.GET("/skills", s.list)
+	api.DELETE("/skills", s.reset)
 	api.GET("/skills/:name", s.readSkill)
 	api.GET("/skills/:name/files/*path", s.readSkillFile)
 	api.POST("/skills/:name/level", s.move)
@@ -99,6 +113,11 @@ type server struct {
 	moveDeps   appskill.MoveDeps
 	applyDeps  appskill.ApplyDeps
 	deleteDeps appskill.DeleteDeps
+	// resets is the learned library's whole-reset port; library is the
+	// shared write gate its wipe and every other write phase run under.
+	resets  drepo.SkillResets
+	library *appskill.LibraryWrites
+	log     drepo.Logger
 	// budget is the live catalog byte budget reader for the Skills page.
 	budget func() int
 	review drepo.SkillReviewStates
@@ -151,13 +170,14 @@ type pageBudget struct {
 }
 
 // skillsPage is the GET /api/skills answer: every row, the diagnostics, the
-// catalog's byte budget as the rows shown leave it, and each review scope's
-// last pass.
+// catalog's byte budget as the rows shown leave it, what a learned-library
+// reset would remove, and each review scope's last pass.
 type skillsPage struct {
-	Data        []row        `json:"data"`
-	Diagnostics []string     `json:"diagnostics"`
-	Budget      pageBudget   `json:"budget"`
-	Review      []reviewPass `json:"review"`
+	Data        []row                   `json:"data"`
+	Diagnostics []string                `json:"diagnostics"`
+	Budget      pageBudget              `json:"budget"`
+	Reset       drepo.SkillResetSummary `json:"reset"`
+	Review      []reviewPass            `json:"review"`
 }
 
 // reviewPass is one scope's review cadence row on the wire: when the last
@@ -225,6 +245,11 @@ func (s *server) list(c *gin.Context) {
 		diagnostics = []string{}
 	}
 	review := s.reviewRows(c)
+	reset, err := s.resets.ResetSummary(c.Request.Context())
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
 	c.JSON(200, skillsPage{
 		Data:        rows,
 		Diagnostics: diagnostics,
@@ -233,8 +258,30 @@ func (s *server) list(c *gin.Context) {
 			Used:      page.Catalog.Used,
 			Remaining: page.Catalog.Remaining,
 		},
+		Reset:  reset,
 		Review: review,
 	})
+}
+
+// reset wipes the whole learned library: every discoverable skill directory
+// in the nusashell root — .archive included — and every stored proposal and
+// nusashell ownership row, pending and decided alike, as one roll-forward
+// decision. Owner, builtin, plugin, and workspace roots are never touched,
+// so a name another root holds simply becomes visible again. The answer is
+// what the wipe removed; a reset interrupted mid-flight answers 500 and
+// stays retryable — the summary on the next page load still reports what
+// remains.
+func (s *server) reset(c *gin.Context) {
+	result, err := appskill.ResetLearned(c.Request.Context(), appskill.ResetDeps{
+		Resets:  s.resets,
+		Library: s.library,
+		Log:     s.log,
+	})
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, result)
 }
 
 // reviewRows projects the cadence state for the page. A scope that never
