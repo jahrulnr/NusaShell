@@ -129,11 +129,16 @@ func TestInstructionsRoundTripThroughCreateUpdateAndRestore(t *testing.T) {
 		t.Fatalf("stored instructions = %q, %v", stored.Instructions, err)
 	}
 
+	edit := func(instructions string, pinned bool, readAt time.Time) (View, error) {
+		name, folders := "Site", []string{dir}
+		return app.Edit(ctx, created.ID, EditPatch{Name: &name, Folders: &folders, Instructions: &instructions, Pinned: &pinned, ReadAt: &readAt})
+	}
+
 	// A stale readAt keeps its 409, instructions or not.
-	if _, err := app.Update(ctx, created.ID, "Site", []string{dir}, "newer", true, created.UpdatedAt.Add(-time.Second)); apperror.As(err).StatusCode() != 409 {
+	if _, err := edit("newer", true, created.UpdatedAt.Add(-time.Second)); apperror.As(err).StatusCode() != 409 {
 		t.Fatalf("stale edit err = %v, want 409", err)
 	}
-	updated, err := app.Update(ctx, created.ID, "Site", []string{dir}, "newer", false, created.UpdatedAt)
+	updated, err := edit("newer", false, created.UpdatedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +148,7 @@ func TestInstructionsRoundTripThroughCreateUpdateAndRestore(t *testing.T) {
 	if stored, err := app.Get(ctx, created.ID); err != nil || stored.Instructions != "newer" {
 		t.Fatalf("after edit stored instructions = %q, %v", stored.Instructions, err)
 	}
-	cleared, err := app.Update(ctx, created.ID, "Site", []string{dir}, "", false, updated.UpdatedAt)
+	cleared, err := edit("", false, updated.UpdatedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +176,7 @@ func TestInstructionsRoundTripThroughCreateUpdateAndRestore(t *testing.T) {
 		!strings.Contains(err.Error(), "project instructions exceed 16 KiB") {
 		t.Fatalf("over-cap create err = %v, want a 400 naming the cap", err)
 	}
-	if _, err := app.Update(ctx, created.ID, "Site", []string{dir}, long, false, back.UpdatedAt); apperror.As(err).StatusCode() != 400 {
+	if _, err := edit(long, false, back.UpdatedAt); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("over-cap update err = %v, want 400", err)
 	}
 	if _, _, err := app.Restore(ctx, created.ID+"_x", "Big", []string{dir}, long, false, nil); apperror.As(err).StatusCode() != 400 {

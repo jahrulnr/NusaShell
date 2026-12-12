@@ -1260,4 +1260,160 @@ func TestUpdateNoopIsRefused(t *testing.T) {
 	}
 }
 
+// Watch and unwatch are owner-side bookkeeping: each commits the watcher
+// set change and its one socket nudge, but never ticket activity, a wake,
+// or a seen mark — for the thread added, the thread removed, or any other.
+func TestWatcherChangesAreSilent(t *testing.T) {
+	fx := setupBoard(t)
+	fx.app.wakeDelay = time.Hour
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Silent watchers")
+	if err := fx.app.Watch(ctx, "p_1", "c_b", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	before, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var nudges [][2]string
+	fx.app.OnChange(func(projectID, ticketID string) {
+		mu.Lock()
+		nudges = append(nudges, [2]string{projectID, ticketID})
+		mu.Unlock()
+	})
+	pendingLen := func() int {
+		fx.app.wakeMu.Lock()
+		defer fx.app.wakeMu.Unlock()
+		return len(fx.app.pending)
+	}
+	steps := []struct {
+		name  string
+		call  func() error
+		watch []string
+	}{
+		{"watch", func() error { return fx.app.Watch(ctx, "p_1", "c_a", v.Ref) }, []string{"c_a", "c_b"}},
+		{"unwatch", func() error { return fx.app.Unwatch(ctx, "p_1", "c_a", v.Ref) }, []string{"c_b"}},
+	}
+	wantNudges := 0
+	for _, step := range steps {
+		if err := step.call(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		after, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(after.Ticket, before.Ticket) || !reflect.DeepEqual(after.Comments, before.Comments) || !reflect.DeepEqual(after.Activity, before.Activity) {
+			t.Fatalf("%s changed the ticket record", step.name)
+		}
+		if len(after.Watchers) != len(step.watch) {
+			t.Fatalf("%s watchers = %v, want %v", step.name, after.Watchers, step.watch)
+		}
+		for _, id := range step.watch {
+			if !slices.Contains(after.Watchers, id) {
+				t.Fatalf("%s watchers = %v, want %v", step.name, after.Watchers, step.watch)
+			}
+		}
+		wantNudges++
+		mu.Lock()
+		gotNudges := slices.Clone(nudges)
+		mu.Unlock()
+		if len(gotNudges) != wantNudges {
+			t.Fatalf("%s change nudges = %v, want %d", step.name, gotNudges, wantNudges)
+		}
+		for _, n := range gotNudges {
+			if n != [2]string{"p_1", v.ID} {
+				t.Fatalf("%s nudge = %v, want (p_1, %s)", step.name, n, v.ID)
+			}
+		}
+		if got := pendingLen(); got != 0 {
+			t.Fatalf("%s left %d pending wakes", step.name, got)
+		}
+		if calls := fx.waker.snapshot(); len(calls) != 0 {
+			t.Fatalf("%s woke a thread: %+v", step.name, calls)
+		}
+	}
+}
+
+// Owner-initiated removal must reach stale watches without a live project
+// membership check.
+func TestStaleWatchCanBeRemoved(t *testing.T) {
+	fx := setupBoard(t)
+	fx.app.wakeDelay = time.Hour
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Stale watch")
+	now := time.Now()
+	if err := fx.repo.Watch(ctx, v.ID, "c_other", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.repo.Watch(ctx, v.ID, "c_missing", now); err != nil {
+		t.Fatal(err)
+	}
+	for _, conv := range []string{"c_other", "c_missing"} {
+		if err := fx.app.Unwatch(ctx, "p_1", conv, v.Ref); err != nil {
+			t.Fatalf("unwatch %s: %v", conv, err)
+		}
+	}
+	if err := fx.app.Watch(ctx, "p_1", "c_other", v.Ref); status(err) != 409 {
+		t.Fatalf("watch by other project status=%d err=%v", status(err), err)
+	}
+	if err := fx.app.Watch(ctx, "p_1", "c_missing", v.Ref); status(err) != 404 {
+		t.Fatalf("watch by missing thread status=%d err=%v", status(err), err)
+	}
+	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Watchers) != 0 {
+		t.Fatalf("watchers = %v, want none", detail.Watchers)
+	}
+	// The same ticket under another project's scope is still not found.
+	if err := fx.app.Unwatch(ctx, "p_2", "c_other", v.ID); status(err) != 404 {
+		t.Fatalf("cross-project unwatch status=%d err=%v", status(err), err)
+	}
+}
+
+// Removing a watcher never cancels a wake already batched for an earlier
+// edit, and the edits after the removal reach nobody.
+func TestRemovingWatcherKeepsAlreadyBatchedWake(t *testing.T) {
+	fx := setupBoard(t)
+	fx.app.wakeDelay = time.Hour
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Batched wake")
+	if err := fx.app.Watch(ctx, "p_1", "c_a", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	before := "Before removal"
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Title: &before}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.app.Unwatch(ctx, "p_1", "c_a", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	after := "After removal"
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Title: &after}); err != nil {
+		t.Fatal(err)
+	}
+	fx.app.wakeMu.Lock()
+	batch := fx.app.pending["c_a"]
+	if batch == nil || batch.timer == nil {
+		fx.app.wakeMu.Unlock()
+		t.Fatal("the earlier edit left no batched wake for c_a")
+	}
+	stopped := batch.timer.Stop()
+	fx.app.wakeMu.Unlock()
+	if !stopped {
+		t.Fatal("the batched wake's timer already fired")
+	}
+	fx.app.flushWake("c_a")
+	calls := fx.waker.snapshot()
+	if len(calls) != 1 || calls[0].convID != "c_a" {
+		t.Fatalf("wake calls = %+v, want one delivery to c_a", calls)
+	}
+	if !strings.Contains(calls[0].text, "Before removal") || strings.Contains(calls[0].text, "After removal") {
+		t.Fatalf("wake text =\n%s", calls[0].text)
+	}
+}
+
 func ptrStr(s string) *string { return &s }

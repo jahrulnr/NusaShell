@@ -49,6 +49,8 @@ A thread binds a provider/model; `nusashell model <thread> <provider>/<model>` r
 
 The provider's `/models` catalog is the source of truth for what it serves: saving a provider and the hourly refresh merge it into the record (the WebUI's "Refresh from provider" runs the same merge on demand). Imported entries are `api`-provenance; entries added by hand are `owner`. A successful, non-empty catalog fetch prunes stale `api` entries and reports them; `owner` entries always stay, and a failed or empty catalog changes nothing.
 
+On a fresh install, Settings → Models → Utility offers an OpenRouter connection preset. One key reaches many models, and the free tier is rate-limited. In the provider model list or a Settings → Models role picker, use **Free models only** to find entries with a declared zero rate card. An undeclared price is not free. Connecting the provider does not assign a model to a role.
+
 ## ACP agents
 
 ```sh
@@ -81,7 +83,7 @@ When setting persona/fusion agent session options, use the shared check rather t
 
 ## Projects and workspaces
 
-A project groups threads and supplies their workspace: the first folder is the working directory, additional folders are reachable by absolute path. A thread outside a project can bind its own workspace from the composer. The workspace binds file tools, terminal execution, and the `workspace` context record. Use the sidebar's project controls or the thread's project menu; project membership is metadata, not a copy of the files. When the owner asks a thread to create one, `conversation_create_project` binds existing folders (the first primary) without creating directories or moving the calling thread; shell-only agents can use `nusashell conversations create-project <folder...>`.
+A project groups threads and supplies their workspace: the first folder is the working directory, additional folders are reachable by absolute path. A thread outside a project can bind its own workspace from the composer. The workspace binds file tools, terminal execution, and the `workspace` context record. Use the sidebar's project controls or the thread's project menu; project membership is metadata, not a copy of the files. When the owner asks a thread to create one, `conversation_create_project` binds existing folders (the first primary) without creating directories or moving the calling thread; shell-only agents can use `nusashell conversations create-project <folder...>`. When the owner asks to edit a project, the resident thread can call `conversation_edit_project` with the project id and only the name and/or folders to change. The first supplied folder is primary, and the tool does not change files on disk. The resident thread can also delete a project with `conversation_delete_project` when the owner asks: only the record goes, the folders on disk and the project's threads stay (the threads are released), and the WebUI's Undo only covers a delete made in the WebUI.
 
 ## Chat channels
 

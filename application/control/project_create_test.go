@@ -23,7 +23,15 @@ func (f *fakeProjectCreator) Create(_ context.Context, name string, folders []st
 	return f.view, f.err
 }
 
-func newCreateProjectApp(t *testing.T, creator ProjectCreator) *App {
+func (f *fakeProjectCreator) Edit(context.Context, string, appproject.EditPatch) (appproject.View, error) {
+	return appproject.View{}, apperror.New(503, "project editing is unavailable", nil)
+}
+
+func (f *fakeProjectCreator) Delete(context.Context, string) ([]string, error) {
+	return nil, apperror.New(503, "project deletion is unavailable", nil)
+}
+
+func newCreateProjectApp(t *testing.T, creator ProjectWriter) *App {
 	t.Helper()
 	_, rooms, turns := setup(t)
 	return New(context.Background(), rooms, turns, nil, &fakeQueue{}, &fakeSteers{}, nil, fakeProjects{}, creator, nil, nil, nil, nil, nil)

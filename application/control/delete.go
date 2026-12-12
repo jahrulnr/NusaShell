@@ -23,10 +23,10 @@ type RoomDeleter interface {
 	DeleteReport(ctx context.Context, conversationID string, requireIdle bool) (appconversation.DeleteReport, error)
 }
 
-// IsResident reports whether the calling thread is the resident
-// assistant — the only room allowed to delete others. An unknown or
-// empty caller reads as non-resident; only a real lookup failure is an
-// error, so the MCP tool filter never hides tools on a transient miss.
+// IsResident reports whether the calling thread is the resident assistant.
+// An unknown or empty caller reads as non-resident; only a real lookup
+// failure is an error, so the MCP tool filter never hides tools on a
+// transient miss.
 func (a *App) IsResident(ctx context.Context, self string) (bool, error) {
 	if strings.TrimSpace(self) == "" {
 		return false, nil

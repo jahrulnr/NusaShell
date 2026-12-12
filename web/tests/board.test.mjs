@@ -5,7 +5,7 @@ import { installDOM, doc } from './dom.mjs';
 installDOM();
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mockApi, sleep } from './env.mjs';
+import { calls, mockApi, sleep } from './env.mjs';
 import { filterQuery, defaultFilters, statusGroups, activeFilterChips, onBoardChanged, boardChanged } from '../lib/board.js';
 
 test('filterQuery omits every default', () => {
@@ -187,4 +187,162 @@ test('without a project the pane explains itself', async () => {
   await until('the not-available state', () => host.textContent.includes('The board belongs to projects'));
   assert.ok(host.textContent.includes('The board belongs to projects'), 'not-available state renders');
   host.remove();
+});
+
+// ---------- ticket watchers ----------
+
+const detailDoc = (watchers, over = {}) => ({
+  ticket: ticket({ ownerUnread: false, ...over }),
+  comments: [], activity: [], watchers,
+});
+
+const LIST_EMPTY = { tickets: [], total: 0, counts: { live: 0, archived: 0, unread: 0, byStatus: {} } };
+
+function mountTicket(open = { ref: 1, at: 1 }) {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BoardPane} projectId="p1" open=${open} />`, host);
+  return host;
+}
+
+const unmount = (host) => { render(null, host); host.remove(); };
+
+// The DOM shim splits selectors on whitespace, so an aria-label holding a
+// space can never sit inside a selector — find by exact label in JS instead.
+const pickerEl = (host) => [...host.querySelectorAll('select')].find((s) => s.getAttribute('aria-label') === 'Add watcher');
+const removeBtn = (host, name) => [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Remove watcher ' + name);
+const hasRemove = (host) => [...host.querySelectorAll('button')].some((b) => (b.getAttribute('aria-label') || '').startsWith('Remove watcher '));
+
+const FOX = { id: 'c_a', label: 'fox', title: 'Fox room' };
+const BEAR = { id: 'c_b', label: 'bear', title: 'Bear room' };
+
+test('watcher controls use confirmed detail and restrict the picker to unwatched threads', async () => {
+  state.projectThreads = { p1: [FOX, BEAR] };
+  let detailReads = 0;
+  const heldReads = [];
+  mockApi({
+    // The detail route must precede the list prefix: /tickets/1 starts with /tickets.
+    'GET /api/projects/p1/tickets/1': () => {
+      detailReads++;
+      if (detailReads === 1) return detailDoc(['c_a']);
+      // Every later read stays in flight: the watcher answers are the
+      // confirmed detail, so nothing here waits on a socket-driven reload.
+      return new Promise((resolve) => heldReads.push(resolve));
+    },
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'POST /api/projects/p1/tickets/tk_1/watch': (call) => detailDoc(call.body.threadId === 'c_b' ? ['c_a', 'c_b'] : ['c_a']),
+    'DELETE /api/projects/p1/tickets/tk_1/watch': (call) => {
+      const thread = new URL(call.url, 'http://x').searchParams.get('thread');
+      return detailDoc(thread === 'c_a' ? ['c_b'] : []);
+    },
+  });
+  const host = mountTicket();
+  await until('the watcher chips', () => host.textContent.includes('Watched by'));
+  assert.ok(removeBtn(host, '@fox'), 'the watching thread gets a remove control');
+
+  const picker = () => pickerEl(host);
+  await until('the watcher picker data', () => picker()?._slim?.data?.length);
+  const values = picker()._slim.data.filter((o) => !o.placeholder).map((o) => o.value);
+  assert.deepEqual(values, ['c_b'], 'the picker offers only threads not already watching');
+
+  picker()._slim.events.beforeChange([{ value: 'c_b' }]);
+  await until('the confirmed second watcher', () => removeBtn(host, '@bear'));
+  const post = calls.find((c) => c.method === 'POST' && c.url === '/api/projects/p1/tickets/tk_1/watch');
+  assert.deepEqual(post?.body, { threadId: 'c_b' }, 'the add sends the picked thread id');
+  assert.ok(removeBtn(host, '@fox'), 'the first watcher keeps its chip');
+
+  removeBtn(host, '@fox').click();
+  await until('one watcher left', () => !removeBtn(host, '@fox'));
+  const delA = calls.find((c) => c.method === 'DELETE' && c.url === '/api/projects/p1/tickets/tk_1/watch?thread=c_a');
+  assert.ok(delA, 'the remove sends the watcher id as the thread query');
+
+  removeBtn(host, '@bear').click();
+  await until('the empty watcher copy', () => host.textContent.includes('No thread watches this ticket'));
+  const delB = calls.find((c) => c.method === 'DELETE' && c.url === '/api/projects/p1/tickets/tk_1/watch?thread=c_b');
+  assert.ok(delB, 'the second remove reaches the same route');
+  assert.ok(detailReads >= 2, 'each confirmed write asked for a fresh read, still unanswered');
+  for (const resolve of heldReads) resolve(detailDoc([]));
+  unmount(host);
+});
+
+test('archived ticket shows watchers without editing controls', async () => {
+  state.projectThreads = { p1: [FOX, BEAR] };
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => detailDoc(['c_a'], { archived: true, archivedAt: new Date().toISOString() }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+  });
+  const host = mountTicket();
+  await until('the watcher chip', () => host.textContent.includes('Watched by'));
+  assert.ok(host.textContent.includes('@fox'), 'the watcher name still renders');
+  assert.equal(hasRemove(host), false, 'an archived ticket offers no remove control');
+  assert.equal(pickerEl(host), undefined, 'an archived ticket offers no picker');
+  unmount(host);
+});
+
+test('watcher picker includes eligible threads beyond the sidebar page', async () => {
+  const page = Array.from({ length: 100 }, (_, i) => ({ id: 'c_' + i, label: 't' + i, title: 'Thread ' + i }));
+  page[0] = { id: 'c_w', label: 'watched', title: 'Watched thread' };
+  state.projectThreads = { p1: page };
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => detailDoc(['c_w']),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/conversations?offset=0&limit=100&projectId=p1': {
+      data: [{ id: 'c_arrived', label: 'arrived', title: 'Arrived thread' }, ...page.slice(0, -1)],
+      page: { hasMore: true },
+    },
+    'GET /api/conversations?offset=100&limit=100&projectId=p1': {
+      data: [page.at(-1), { id: 'c_last', label: 'last', title: 'Last thread' }],
+      page: { hasMore: false },
+    },
+  });
+  const host = mountTicket();
+  const picker = () => pickerEl(host);
+  await until('the paged thread option', () => picker()?._slim?.data?.some((o) => o.value === 'c_last'));
+  const values = picker()._slim.data.map((o) => o.value);
+  assert.ok(values.includes('c_arrived'), 'a thread that moved into the fresh first page is pickable');
+  assert.ok(values.includes('c_last'), 'a thread past the sidebar page is pickable');
+  assert.equal(values.includes('c_w'), false, 'the watching thread is not offered again');
+  assert.ok(host.textContent.includes('@watched'), 'the watcher chip names its thread');
+  unmount(host);
+});
+
+test('a failed watcher write keeps the chips and frees the controls for a retry', async () => {
+  state.projectThreads = { p1: [FOX, BEAR] };
+  let watchers = ['c_a'];
+  let fail = true;
+  let hold = null;
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => detailDoc(watchers),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'DELETE /api/projects/p1/tickets/tk_1/watch': (call) => {
+      const answer = () => {
+        if (fail) return [500, { code: 'boom', detail: 'no' }];
+        const thread = new URL(call.url, 'http://x').searchParams.get('thread');
+        watchers = thread === 'c_a' ? [] : ['c_a'];
+        return detailDoc(watchers);
+      };
+      if (hold) { const h = hold; hold = null; return h.then(answer); }
+      return answer();
+    },
+  });
+  const host = mountTicket();
+  await until('the watcher chip', () => removeBtn(host, '@fox'));
+  const removes = () => calls.filter((c) => c.method === 'DELETE' && c.url.startsWith('/api/projects/p1/tickets/tk_1/watch'));
+
+  let release;
+  hold = new Promise((resolve) => { release = resolve; });
+  const chip = () => removeBtn(host, '@fox');
+  chip().click();
+  chip().click();
+  await until('the watcher write is pending', () => host.textContent.includes('Saving watchers'));
+  assert.equal(removes().length, 1, 'a second click while the write is in flight sends nothing');
+  release();
+  await until('the failed write settles', () => !host.textContent.includes('Saving watchers'));
+  assert.ok(chip(), 'a refused remove keeps the watcher chip');
+
+  fail = false;
+  chip().click();
+  await until('the retried remove lands', () => host.textContent.includes('No thread watches this ticket'));
+  assert.equal(removes().length, 2, 'the retry sends one more remove');
+  unmount(host);
 });

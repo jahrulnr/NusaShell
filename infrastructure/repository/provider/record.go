@@ -70,10 +70,17 @@ type mediaOptionsRecord struct {
 }
 
 type pricingRecord struct {
+	// Declared marks a rate card the writer saw published — released
+	// writers omitted all-zero cards, so an unmarked zero card is not a
+	// declaration and may still be backfilled from the catalog.
+	Declared       bool    `json:"declared,omitempty"`
 	InputPerM      float64 `json:"inputPerM"`
 	OutputPerM     float64 `json:"outputPerM"`
 	CacheReadPerM  float64 `json:"cacheReadPerM"`
 	CacheWritePerM float64 `json:"cacheWritePerM"`
+	// OtherCharges marks a declared rate outside the four token fields —
+	// the amount is not kept, only that the card charges for something.
+	OtherCharges bool `json:"otherCharges,omitempty"`
 }
 
 func encodeProvider(g *aggregate.Provider) providerRecord {
@@ -120,12 +127,14 @@ func encodeProvider(g *aggregate.Provider) providerRecord {
 				Endpoint: mo.Endpoint(), Options: mo.Values(), ProviderOptions: mo.ProviderOptions(),
 			}
 		}
-		if p := m.Pricing(); p != (valueobject.Pricing{}) {
+		if p := m.Pricing(); p.Declared() {
 			mr.Pricing = &pricingRecord{
+				Declared:       true,
 				InputPerM:      p.InputPerM(),
 				OutputPerM:     p.OutputPerM(),
 				CacheReadPerM:  p.CacheReadPerM(),
 				CacheWritePerM: p.CacheWritePerM(),
+				OtherCharges:   p.HasOtherCharges(),
 			}
 		}
 		for _, mod := range m.InputModalities() {
@@ -271,9 +280,10 @@ func decodeProvider(rec providerRecord, apiKey string) (*aggregate.Provider, err
 		if len(mr.PromptCacheTTL) > 0 {
 			m.SetPromptCacheDeclared(append([]string(nil), mr.PromptCacheTTL...))
 		}
-		if mr.Pricing != nil {
-			p, err := valueobject.NewPricing(mr.Pricing.InputPerM, mr.Pricing.OutputPerM,
-				mr.Pricing.CacheReadPerM, mr.Pricing.CacheWritePerM)
+		// Released writers omitted all-zero cards. An unmarked zero card is
+		// not a declaration; keep the nonzero rates older records did store.
+		if r := mr.Pricing; r != nil && (r.Declared || r.InputPerM != 0 || r.OutputPerM != 0 || r.CacheReadPerM != 0 || r.CacheWritePerM != 0) {
+			p, err := valueobject.NewPricing(r.InputPerM, r.OutputPerM, r.CacheReadPerM, r.CacheWritePerM, r.OtherCharges)
 			if err != nil {
 				return nil, fmt.Errorf("provider %q: model %q pricing: %w", rec.ID, mr.ID, err)
 			}

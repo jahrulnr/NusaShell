@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
@@ -51,10 +52,14 @@ func TestRoomsWorkInTheirProjectFolders(t *testing.T) {
 	}
 
 	// A stale edit is refused; a fresh one swaps the primary folder.
-	if _, err := pa.Update(ctx, p.ID, "renamed", []string{extra}, "", true, p.UpdatedAt.Add(-1)); apperror.As(err).StatusCode() != 409 {
+	edit := func(readAt time.Time) (appproject.View, error) {
+		name, folders, instructions, pinned := "renamed", []string{extra}, "", true
+		return pa.Edit(ctx, p.ID, appproject.EditPatch{Name: &name, Folders: &folders, Instructions: &instructions, Pinned: &pinned, ReadAt: &readAt})
+	}
+	if _, err := edit(p.UpdatedAt.Add(-1)); apperror.As(err).StatusCode() != 409 {
 		t.Fatalf("stale edit err = %v, want 409", err)
 	}
-	p2, err := pa.Update(ctx, p.ID, "renamed", []string{extra}, "", true, p.UpdatedAt)
+	p2, err := edit(p.UpdatedAt)
 	if err != nil {
 		t.Fatal(err)
 	}

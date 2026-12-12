@@ -1,8 +1,8 @@
 // Package appcontrol lets one thread work with the others and their projects:
 // list and read threads, wait for one to change, send it a prompt, stop it,
-// open a new one, or create a project future threads can join. Every call is
-// made on behalf of a caller thread (self), which can read itself but not
-// drive itself.
+// open a new one, or create and edit projects future threads can join. Every
+// call is made on behalf of a caller thread (self), which can read itself but
+// not drive itself.
 package appcontrol
 
 import (
@@ -75,11 +75,14 @@ type Turns interface {
 	ActiveTurn(conversationID string) (turnID, kind string, ok bool)
 }
 
-// ProjectCreator creates a project through the project management use case.
-// The project aggregate and its application own folder validation; control
-// only coordinates the cross-thread call and its activity record.
-type ProjectCreator interface {
+// ProjectWriter creates, edits, and deletes projects through the project use
+// case. The project aggregate and its application own folder validation and
+// the room release; control only coordinates the cross-thread call and its
+// activity record.
+type ProjectWriter interface {
 	Create(ctx context.Context, name string, folders []string, instructions string, pinned bool) (appproject.View, error)
+	Edit(ctx context.Context, id string, patch appproject.EditPatch) (appproject.View, error)
+	Delete(ctx context.Context, id string) ([]string, error)
 }
 
 // Steers carries a prompt into a room's running turn. It answers whether a live
@@ -141,12 +144,12 @@ type App struct {
 	steers  Steers
 	// uploads stores a copy for a target whose filesystem this sender cannot
 	// address; nil refuses that form instead of half-sending it.
-	uploads        drepo.Uploads
-	projects       drepo.Project
-	projectCreator ProjectCreator
-	chats          Chats
-	outputs        drepo.ToolOutput
-	log            *slog.Logger
+	uploads       drepo.Uploads
+	projects      drepo.Project
+	projectWriter ProjectWriter
+	chats         Chats
+	outputs       drepo.ToolOutput
+	log           *slog.Logger
 	// models is the catalog the server negotiated with each agent. Spawn
 	// refuses a named model that is not on that list. Nil means the catalog
 	// is not wired, and a named model is refused rather than stored.
@@ -196,7 +199,7 @@ type ModelCatalog interface {
 	Catalog(ctx context.Context, agentID string) (drepo.AgentCatalog, error)
 }
 
-func New(ctx context.Context, rooms Rooms, turns Turns, deleter RoomDeleter, queue Queue, steers Steers, uploads drepo.Uploads, projects drepo.Project, projectCreator ProjectCreator, chats Chats, outputs drepo.ToolOutput, log *slog.Logger, models ModelCatalog, personas drepo.Persona, workers ...WorkerCaps) *App {
+func New(ctx context.Context, rooms Rooms, turns Turns, deleter RoomDeleter, queue Queue, steers Steers, uploads drepo.Uploads, projects drepo.Project, projectWriter ProjectWriter, chats Chats, outputs drepo.ToolOutput, log *slog.Logger, models ModelCatalog, personas drepo.Persona, workers ...WorkerCaps) *App {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -204,7 +207,7 @@ func New(ctx context.Context, rooms Rooms, turns Turns, deleter RoomDeleter, que
 	if len(workers) > 0 {
 		caps = workers[0]
 	}
-	return &App{rooms: rooms, turns: turns, deleter: deleter, queue: queue, steers: steers, uploads: uploads, projects: projects, projectCreator: projectCreator, chats: chats, outputs: outputs,
+	return &App{rooms: rooms, turns: turns, deleter: deleter, queue: queue, steers: steers, uploads: uploads, projects: projects, projectWriter: projectWriter, chats: chats, outputs: outputs,
 		log: log.With("component", "control"), ctx: ctx, reported: map[string]time.Time{}, models: models, personas: personas, workers: caps}
 }
 
@@ -377,10 +380,10 @@ type CreateProjectInput struct {
 func (a *App) CreateProject(ctx context.Context, self string, in CreateProjectInput) (out appproject.View, err error) {
 	target := ""
 	defer func(start time.Time) { a.note(self, "create_project", target, start, err) }(time.Now())
-	if a.projectCreator == nil {
+	if a.projectWriter == nil {
 		return appproject.View{}, apperror.New(503, "project creation is unavailable", nil)
 	}
-	out, err = a.projectCreator.Create(ctx, in.Name, in.Folders, "", in.Pinned)
+	out, err = a.projectWriter.Create(ctx, in.Name, in.Folders, "", in.Pinned)
 	if err != nil {
 		return appproject.View{}, err
 	}

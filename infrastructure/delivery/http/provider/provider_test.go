@@ -3,8 +3,11 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -15,6 +18,8 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
+	"github.com/jahrulnr/nusashell/infrastructure/service/core/text/catalog"
 )
 
 // fakes satisfy the consumer-defined interfaces, not the app.
@@ -382,5 +387,200 @@ func TestDeleteProviderSurvivesRequestCancellation(t *testing.T) {
 	}
 	if w.deleteCtxErr != nil {
 		t.Fatalf("delete ran on the request's canceled context: %v", w.deleteCtxErr)
+	}
+}
+
+// The catalog's raw rate map survives the whole path: a declared all-zero
+// card reads free:true with a non-nil zero pricing, a charge outside the
+// four token fields keeps otherCharges, and a missing, empty, or invalid
+// card stays undeclared — no pricing key, free:false. A read→write
+// round-trip of those stored states preserves each.
+func TestProviderCatalogPricingSurvivesSaveAndRead(t *testing.T) {
+	// catalogEmpty makes the upstream answer an empty catalog, so the
+	// rewrite below cannot re-derive a pricing state a broken write lost.
+	var catalogEmpty atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/models" {
+			t.Errorf("unexpected catalog path %q", r.URL.Path)
+		}
+		if catalogEmpty.Load() {
+			_, _ = w.Write([]byte(`{"data":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"fixture/free","pricing":{"prompt":"0","completion":"0","request":"0","discount":"0.1"}},
+			{"id":"fixture/other-charge","pricing":{"prompt":"0","completion":"0","request":"0.01"}},
+			{"id":"fixture/paid","pricing":{"prompt":"0.001"}},
+			{"id":"fixture/paid-with-unknown-addon","pricing":{"prompt":"0.001","image":"-1"}},
+			{"id":"fixture/zero-with-unknown-addon","pricing":{"prompt":"0","completion":"0","image":"-1"}},
+			{"id":"fixture/unknown"},
+			{"id":"fixture/empty","pricing":{}},
+			{"id":"fixture/invalid","pricing":{"prompt":"not-a-number"}}
+		]}`))
+	}))
+	defer upstream.Close()
+
+	app := appprovider.New(repoprovider.NewProviderRepository(t.TempDir(), nil), nil, catalog.New(nil))
+	r := router(Deps{Reads: app, Writes: app})
+
+	rec := doJSON(r, "PUT", "/api/providers/fx",
+		`{"name":"FX","style":"completion","stream":false,"endpoint":"`+upstream.URL+`","models":[]}`)
+	if rec.Code != 200 {
+		t.Fatalf("put = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	type want struct {
+		free         bool
+		pricing      bool // a pricing object is present
+		zeroCard     bool // a declared card with all four token rates zero
+		otherCharges bool
+		inputPerM    float64
+	}
+	wants := map[string]want{
+		"fixture/free":                    {free: true, pricing: true, zeroCard: true},
+		"fixture/other-charge":            {pricing: true, otherCharges: true},
+		"fixture/paid":                    {pricing: true, inputPerM: 1000},
+		"fixture/paid-with-unknown-addon": {pricing: true, inputPerM: 1000},
+		"fixture/zero-with-unknown-addon": {},
+		"fixture/unknown":                 {},
+		"fixture/empty":                   {},
+		"fixture/invalid":                 {},
+	}
+	readModels := func(t *testing.T) []map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/providers/fx")
+		if rec.Code != 200 {
+			t.Fatalf("get = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc struct {
+			Models []map[string]any `json:"models"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc.Models
+	}
+	assertPricing := func(t *testing.T, models []map[string]any) {
+		t.Helper()
+		if len(models) != len(wants) {
+			t.Fatalf("models = %v", models)
+		}
+		byID := map[string]map[string]any{}
+		for _, m := range models {
+			byID[m["id"].(string)] = m
+		}
+		for id, w := range wants {
+			m, ok := byID[id]
+			if !ok {
+				t.Fatalf("model %s missing: %v", id, models)
+			}
+			if m["free"] != w.free {
+				t.Fatalf("%s free = %v, want %v", id, m["free"], w.free)
+			}
+			pr, present := m["pricing"]
+			if present != w.pricing {
+				t.Fatalf("%s pricing present = %v, want %v: %v", id, present, w.pricing, m)
+			}
+			if !present {
+				continue
+			}
+			pm, ok := pr.(map[string]any)
+			if !ok {
+				t.Fatalf("%s pricing is not an object: %v", id, pr)
+			}
+			if pm["inputPerMillionUsd"] != w.inputPerM {
+				t.Fatalf("%s inputPerMillionUsd = %v, want %v", id, pm["inputPerMillionUsd"], w.inputPerM)
+			}
+			if w.zeroCard {
+				for _, k := range []string{"inputPerMillionUsd", "outputPerMillionUsd",
+					"cacheReadPerMillionUsd", "cacheWritePerMillionUsd"} {
+					if pm[k] != float64(0) {
+						t.Fatalf("%s %s = %v, want a zero rate card", id, k, pm[k])
+					}
+				}
+			}
+			if (pm["otherCharges"] == true) != w.otherCharges {
+				t.Fatalf("%s otherCharges = %v, want %v", id, pm["otherCharges"], w.otherCharges)
+			}
+		}
+	}
+	models := readModels(t)
+	assertPricing(t, models)
+
+	// A read→write round-trip: each stored model goes back as id+pricing
+	// only, and every declared state — zero card, other charge, paid rate —
+	// must survive unchanged while the undeclared ones stay undeclared.
+	var writeModels []map[string]any
+	for _, m := range models {
+		wm := map[string]any{"id": m["id"]}
+		if pr, ok := m["pricing"]; ok {
+			wm["pricing"] = pr
+		}
+		writeModels = append(writeModels, wm)
+	}
+	body, err := json.Marshal(map[string]any{
+		"name": "FX", "style": "completion", "stream": false,
+		"endpoint": upstream.URL, "models": writeModels,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogEmpty.Store(true)
+	rec = doJSON(r, "PUT", "/api/providers/fx", string(body))
+	if rec.Code != 200 {
+		t.Fatalf("rewrite = %d: %s", rec.Code, rec.Body.String())
+	}
+	assertPricing(t, readModels(t))
+}
+
+// A pricing object on write is a declaration and must carry all four
+// token rates: {} or a partial card is a 400 that writes nothing, while
+// an omitted or null pricing stays undeclared and a full card — even an
+// all-zero one — declares.
+func TestProviderRejectsIncompletePricingCard(t *testing.T) {
+	w := &fakeWriter{}
+	r := router(Deps{Reads: &fakeReader{}, Writes: w})
+	for _, tc := range []struct {
+		name    string
+		pricing string
+	}{
+		{"empty object", `"pricing":{}`},
+		{"partial card", `"pricing":{"inputPerMillionUsd":0,"outputPerMillionUsd":0}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := `{"name":"Bad","style":"completion","stream":false,"endpoint":"https://x","models":[{"id":"fixture/bad",` + tc.pricing + `}]}`
+			rec := doJSON(r, "PUT", "/api/providers/bad", doc)
+			if rec.Code != 400 {
+				t.Fatalf("put = %d: %s", rec.Code, rec.Body.String())
+			}
+			// The wire detail is the public "invalid model"; the cause
+			// names the model and the rule it broke.
+			var body upsertBody
+			if err := json.Unmarshal([]byte(doc), &body); err != nil {
+				t.Fatal(err)
+			}
+			_, err := body.toInput("bad")
+			if err == nil {
+				t.Fatal("toInput accepted an incomplete pricing card")
+			}
+			cause := errors.Unwrap(err)
+			if cause == nil || !strings.Contains(cause.Error(), "fixture/bad") ||
+				!strings.Contains(cause.Error(), "pricing must include all four token rates") {
+				t.Fatalf("cause does not name the model and the rule: %v", err)
+			}
+		})
+	}
+	if len(w.lastInput.Models) != 0 {
+		t.Fatalf("rejected writes still reached Upsert: %+v", w.lastInput.Models)
+	}
+
+	// null and absent are not declarations — the same model writes fine.
+	rec := doJSON(r, "PUT", "/api/providers/good",
+		`{"name":"Good","style":"completion","stream":false,"endpoint":"https://x","models":[{"id":"fixture/undeclared","pricing":null},{"id":"fixture/absent"}]}`)
+	if rec.Code != 200 {
+		t.Fatalf("put undeclared = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(w.lastInput.Models) != 2 || w.lastInput.Models[0].Pricing != nil || w.lastInput.Models[1].Pricing != nil {
+		t.Fatalf("undeclared pricing became a card: %+v", w.lastInput.Models)
 	}
 }

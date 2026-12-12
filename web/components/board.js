@@ -5,9 +5,9 @@
 // through their board tools, and `board.changed` socket frames keep every
 // open pane current without a poll.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { api, errorText } from '../lib/api.js';
+import { api, errorText, ticketRef } from '../lib/api.js';
 import { state, useStore, emit, toast, askConfirm, setPref, currentRoomId } from '../lib/store.js';
-import { loadProjectThreads } from '../lib/chat.js';
+import { loadProjectThreads, PROJECT_THREADS } from '../lib/chat.js';
 import { onBoardChanged, ticketCandidate, filterQuery, activeFilterChips, defaultFilters, STATUS, KIND, PRIORITY, STATUS_ORDER, KIND_ORDER, PRIORITY_ORDER } from '../lib/board.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { setDrag } from '../lib/dnd.js';
@@ -59,7 +59,12 @@ function useThreads(pid) {
 
 // ---------- the pane root ----------
 
-export function BoardPane({ projectId, open }) {
+// normalizeTicketRef folds the spellings one ticket answers to — '#7',
+// '7', '0007' — into the list's canonical number, so a transcript shortcut
+// and an open detail compare equal however either side wrote the ref.
+const normalizeTicketRef = (ref) => ticketRef(ref).replace(/^0+(?=\d+$)/, '');
+
+export function BoardPane({ projectId, open, room }) {
   useStore();
   const [view, setView] = useState({ name: 'list' });
   const [filters, setFilters] = useState(defaultFilters);
@@ -93,7 +98,24 @@ export function BoardPane({ projectId, open }) {
     }
   };
 
+  const back = () => {
+    detailRef.current = '';
+    dgen.current++;
+    setView({ name: 'list' });
+  };
+  // forgetTicket retires every pointer at a ticket that is gone: the
+  // transcript shortcut that opened it and the detail view itself.
+  const forgetTicket = (ref) => {
+    const gone = normalizeTicketRef(ref);
+    if (room?.boardOpen && normalizeTicketRef(room.boardOpen.ref) === gone) {
+      delete room.boardOpen;
+      emit();
+    }
+    if (detailRef.current === gone) back();
+  };
+
   const loadDetail = async (ref, { quiet = false } = {}) => {
+    if (detailRef.current !== ref) return;
     const n = ++dgen.current;
     if (!quiet) setDetail((d) => ({ status: 'loading', ref, data: d.ref === ref ? d.data : null, error: null }));
     try {
@@ -101,13 +123,28 @@ export function BoardPane({ projectId, open }) {
       if (n === dgen.current) setDetail({ status: 'ready', ref, data: res, error: null });
     } catch (e) {
       if (n !== dgen.current) return;
+      // A deleted ticket is not an error to retry: forget every pointer
+      // at it and show the list it belongs to again.
+      if (e.code === 'not_found') {
+        forgetTicket(ref);
+        toast('This ticket no longer exists.');
+        if (!quiet) loadList({ quiet: true });
+        return;
+      }
       if (quiet) { toast('Could not refresh the ticket: ' + errorText(e), 'error'); return; }
       setDetail({ status: 'error', ref, data: null, error: errorText(e) });
     }
   };
 
-  const openTicket = (ref) => { detailRef.current = String(ref).replace(/^#/, ''); setView({ name: 'ticket', ref: detailRef.current }); };
-  const back = () => setView({ name: 'list' });
+  const openTicket = (ref) => {
+    const wanted = normalizeTicketRef(ref);
+    if (detailRef.current !== wanted) {
+      dgen.current++;
+      detailRef.current = wanted;
+      setDetail({ status: 'loading', ref: wanted, data: null, error: null });
+    }
+    setView({ name: 'ticket', ref: wanted });
+  };
 
   // A "#N" link in a message asks the pane to open that ticket — each new
   // open stamp opens it again, even the same ref twice.
@@ -116,7 +153,7 @@ export function BoardPane({ projectId, open }) {
   // The initial list load and every filter change. The search input debounces
   // itself; other filter writes land at once.
   useEffect(() => { if (projectId) loadList(); }, [projectId, JSON.stringify(filterQuery(filters))]);
-  useEffect(() => () => { gen.current++; dgen.current++; }, []);
+  useEffect(() => () => { detailRef.current = ''; gen.current++; dgen.current++; }, []);
 
   // Opening a ticket loads it owner-seen.
   useEffect(() => { if (view.name === 'ticket') loadDetail(view.ref); }, [view.name, view.ref]);
@@ -127,7 +164,7 @@ export function BoardPane({ projectId, open }) {
   useEffect(() => onBoardChanged((p) => {
     if (p.projectId !== projectId) return;
     loadList({ quiet: true });
-    if (detailRef.current && p.ticketId && detail.data?.ticket?.id === p.ticketId) loadDetail(detailRef.current, { quiet: true });
+    if (detailRef.current && detail.ref === detailRef.current && p.ticketId && detail.data?.ticket?.id === p.ticketId) loadDetail(detailRef.current, { quiet: true });
   }), [projectId, detail.data?.ticket?.id]);
 
   // Pane-scoped keys: Escape walks back, '/' focuses the search.
@@ -138,7 +175,21 @@ export function BoardPane({ projectId, open }) {
     }
   };
 
-  const mutateDetail = (data) => setDetail((d) => ({ ...d, data }));
+  // Optimistic field edits and rollbacks leave the watcher list and timeline intact.
+  const mutateTicket = (ticket) => setDetail((d) => d.data?.ticket.id === ticket.id
+    ? { ...d, data: { ...d.data, ticket } } : d);
+
+  const changeWatch = async (ticketId, threadId, add) => {
+    const ref = detailRef.current;
+    const updated = await (add ? api.watchTicket : api.unwatchTicket)(projectId, ticketId, threadId);
+    if (!ref || ref !== detailRef.current) return;
+    // Paint the confirmed watchers without replacing an unrelated ticket edit.
+    setDetail((d) => d.ref === ref && d.data?.ticket.id === updated.ticket.id
+      ? { ...d, data: { ...d.data, watchers: updated.watchers } } : d);
+    // A socket read may already be in flight. Start a fresh one so an older
+    // response can't regress the watchers or swallow concurrent field edits.
+    loadDetail(ref, { quiet: true });
+  };
 
   if (!projectId) {
     return html`<div class="flex-1 flex flex-col items-center justify-center gap-2 p-6 text-center">
@@ -151,12 +202,12 @@ export function BoardPane({ projectId, open }) {
     ${view.name === 'list' && html`<${ListPane}
       list=${list} filters=${filters} setFilters=${setFilters} refreshing=${refreshing}
       reload=${loadList} onOpen=${openTicket} onNew=${() => setView({ name: 'new' })}
-      threads=${threads} projectId=${projectId} />`}
+      threads=${threads} projectId=${projectId} onDeleted=${forgetTicket} />`}
     ${view.name === 'ticket' && html`<${TicketPane} key=${view.ref}
       detail=${detail} projectId=${projectId} threads=${threads}
       reload=${() => loadDetail(view.ref)} reloadQuiet=${() => loadDetail(view.ref, { quiet: true })}
-      mutateDetail=${mutateDetail} reloadList=${() => loadList({ quiet: true })}
-      onBack=${back} onDeleted=${() => { back(); loadList({ quiet: true }); }} />`}
+      mutateTicket=${mutateTicket} changeWatch=${changeWatch} reloadList=${() => loadList({ quiet: true })}
+      onBack=${back} onDeleted=${(ref) => { forgetTicket(ref); loadList({ quiet: true }); }} />`}
     ${view.name === 'new' && html`<${NewTicket}
       projectId=${projectId} threads=${threads} onCancel=${back}
       onCreated=${(t) => { loadList({ quiet: true }); openTicket(t.number); }} />`}
@@ -207,7 +258,7 @@ function presetCounts(counts) {
   };
 }
 
-function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew, threads, projectId }) {
+function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew, threads, projectId, onDeleted }) {
   const [selected, setSelected] = useState([]);
   const [filterOpen, setFilterOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -282,7 +333,7 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
           if (what === 'status') await api.updateTicket(projectId, ref, { status: value });
           else if (what === 'archive') await api.archiveTicket(projectId, ref);
           else if (what === 'restore') await api.restoreTicket(projectId, ref);
-          else if (what === 'delete') await api.deleteTicket(projectId, ref);
+          else if (what === 'delete') { await api.deleteTicket(projectId, ref); onDeleted(ref); }
           done++;
         } catch { failed++; }
       }
@@ -508,20 +559,19 @@ function FilterPopover({ open, onClose, filters, set, threads }) {
 // slow write; newAgentError on it is a committed write's partial failure —
 // the ticket changed but the new agent's room never came up — so it warns
 // rather than rolls back.
-function patchTicket(projectId, ref, data, mutateDetail, reloadQuiet, reloadList, patch) {
-  const before = data;
-  mutateDetail({ ...data, ticket: { ...data.ticket, ...optimisticFields(patch) } });
-  return api.updateTicket(projectId, ref, patch).then((t) => {
-    if (t?.newAgentError) toast(t.newAgentError, 'warning');
+function patchTicket(projectId, ref, t, mutateTicket, reloadQuiet, reloadList, patch) {
+  mutateTicket({ ...t, ...optimisticFields(patch) });
+  return api.updateTicket(projectId, ref, patch).then((saved) => {
+    if (saved?.newAgentError) toast(saved.newAgentError, 'warning');
     reloadQuiet();
     reloadList();
     // The spawned room may postdate the project thread list — refresh it so
     // the assignee picker can name who just joined (also covers a spawn that
     // committed but failed to assign).
     if (patch.assignee === 'new') loadProjectThreads(projectId);
-    return t;
+    return saved;
   }, (e) => {
-    mutateDetail(before);
+    mutateTicket(t);
     toast('Could not save: ' + errorText(e), 'error');
     return null;
   });
@@ -543,7 +593,7 @@ function optimisticFields(patch) {
   return out;
 }
 
-function TicketPane({ detail, projectId, threads, reload, reloadQuiet, mutateDetail, reloadList, onBack, onDeleted }) {
+function TicketPane({ detail, projectId, threads, reload, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted }) {
   const scrollRef = useRef();
   if (detail.status === 'loading' && !detail.data) {
     return html`<div class="flex-1 flex items-center justify-center gap-2 text-muted text-[13px]"><${Spinner} size=${14} /> Loading the ticket…</div>`;
@@ -556,11 +606,11 @@ function TicketPane({ detail, projectId, threads, reload, reloadQuiet, mutateDet
   }
   if (!detail.data) return null;
   return html`<${TicketBody} key=${detail.data.ticket.id} detail=${detail.data} projectId=${projectId} threads=${threads}
-    reloadQuiet=${reloadQuiet} mutateDetail=${mutateDetail} reloadList=${reloadList}
+    reloadQuiet=${reloadQuiet} mutateTicket=${mutateTicket} changeWatch=${changeWatch} reloadList=${reloadList}
     onBack=${onBack} onDeleted=${onDeleted} scrollRef=${scrollRef} />`;
 }
 
-function TicketBody({ detail, projectId, threads, reloadQuiet, mutateDetail, reloadList, onBack, onDeleted }) {
+function TicketBody({ detail, projectId, threads, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted }) {
   const t = detail.ticket;
   const archived = t.archived;
   const [menuOpen, setMenuOpen] = useState(false);
@@ -573,7 +623,7 @@ function TicketBody({ detail, projectId, threads, reloadQuiet, mutateDetail, rel
   // so the select stays disabled and says so until the write answers. The
   // seq keeps a second pick from clearing the first one's pending state.
   const patch = (p) => {
-    const done = patchTicket(projectId, t.number, detail, mutateDetail, reloadQuiet, reloadList, p);
+    const done = patchTicket(projectId, t.number, t, mutateTicket, reloadQuiet, reloadList, p);
     if (p.assignee !== 'new') return done;
     const seq = ++spawnSeq.current;
     setNewAgent(true);
@@ -593,7 +643,7 @@ function TicketBody({ detail, projectId, threads, reloadQuiet, mutateDetail, rel
     try {
       await api.deleteTicket(projectId, t.number);
       toast(`${t.ref} deleted`, 'success');
-      onDeleted();
+      onDeleted(t.number);
     } catch (e) {
       setBusy(false);
       toast('Could not delete: ' + errorText(e), 'error');
@@ -639,7 +689,7 @@ function TicketBody({ detail, projectId, threads, reloadQuiet, mutateDetail, rel
       <div class="px-3 pt-2.5 pb-3 flex flex-col gap-3">
         <${TitleLine} t=${t} readonly=${readonly} patch=${patch} editing=${editingTitle} setEditing=${setEditingTitle} />
         <${FieldsGrid} t=${t} readonly=${readonly} patch=${patch} threads=${threads} newAgent=${newAgent} />
-        <${MetaLine} t=${t} detail=${detail} threads=${threads} />
+        <${MetaLine} t=${t} watchers=${detail.watchers} threads=${threads} projectId=${projectId} readonly=${readonly} changeWatch=${changeWatch} />
         <${Description} t=${t} projectId=${projectId} readonly=${readonly} patch=${patch} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />
         <${Timeline} detail=${detail} projectId=${projectId} t=${t} threads=${threads} />
       </div>
@@ -749,13 +799,81 @@ function LabelsEditor({ labels, readonly, onSave }) {
   </div>`;
 }
 
-function MetaLine({ t, detail, threads }) {
-  const names = (detail.watchers || []).map((id) => threadName(threads.find((x) => x.id === id)));
-  return html`<div class="text-[11.5px] text-faint flex flex-wrap gap-x-1.5 gap-y-0.5">
-    <span>Reported by ${t.reporter?.kind === 'owner' ? 'you' : actorName(t.reporter)}</span>
-    <span>· created ${relTime(t.createdAt)}</span>
-    <span>· updated ${relTime(t.updatedAt)}</span>
-    ${names.length > 0 && html`<span>· Watched by ${names.join(', ')}</span>`}
+function MetaLine({ t, watchers, threads, projectId, readonly, changeWatch }) {
+  return html`<div class="text-[11.5px] text-faint flex flex-col gap-1">
+    <div class="flex flex-wrap gap-x-1.5 gap-y-0.5">
+      <span>Reported by ${t.reporter?.kind === 'owner' ? 'you' : actorName(t.reporter)}</span>
+      <span>· created ${relTime(t.createdAt)}</span>
+      <span>· updated ${relTime(t.updatedAt)}</span>
+    </div>
+    <${TicketWatchers} ticketId=${t.id} watchers=${watchers || []} threads=${threads} projectId=${projectId} readonly=${readonly} changeWatch=${changeWatch} />
+  </div>`;
+}
+
+// The owner edits watches here; the chips change only when the server confirms.
+function TicketWatchers({ ticketId, watchers, threads, projectId, readonly, changeWatch }) {
+  const pending = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [more, setMore] = useState(null);
+  const [retry, setRetry] = useState(0);
+  const firstPage = !readonly && threads.length === PROJECT_THREADS ? threads : null;
+  useEffect(() => {
+    if (!firstPage) return;
+    let active = true;
+    // The sidebar stops at one page. Read all pages from the same fresh scan:
+    // combining cached page one with live offsets can skip a reordered thread.
+    const load = async () => {
+      const all = [];
+      for (let offset = 0; ; ) {
+        const { data, page } = await api.conversations(offset, PROJECT_THREADS, { projectId });
+        if (!active) return;
+        all.push(...data);
+        if (!page.hasMore || !data.length) break;
+        offset += data.length;
+      }
+      setMore({ firstPage, threads: all, error: '' });
+    };
+    load().catch((e) => {
+      if (active) setMore({ firstPage, threads: null, error: errorText(e) });
+    });
+    return () => { active = false; };
+  }, [firstPage, projectId, retry]);
+  const rest = firstPage && more?.firstPage === firstPage ? more : null;
+  const byID = new Map((rest?.threads ?? threads).map((t) => [t.id, t]));
+  const watching = new Set(watchers);
+  const choices = [...byID.values()].filter((t) => !watching.has(t.id))
+    .map((t) => ({ value: t.id, text: threadName(t) }));
+  const update = async (threadId, add) => {
+    if (readonly || pending.current) return;
+    pending.current = true;
+    setSaving(true);
+    try {
+      await changeWatch(ticketId, threadId, add);
+    } catch (e) {
+      toast('Could not ' + (add ? 'add' : 'remove') + ' watcher: ' + errorText(e), 'error');
+    } finally {
+      pending.current = false;
+      setSaving(false);
+    }
+  };
+  return html`<div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1" aria-label="Ticket watchers" role="group" aria-busy=${saving}>
+    ${watchers.length ? html`<span>Watched by</span>` : html`<span>No thread watches this ticket — a change will not wake anyone.</span>`}
+    ${watchers.map((id) => {
+      const name = byID.has(id) ? threadName(byID.get(id)) : id;
+      const label = 'Remove watcher ' + name;
+      return html`<span key=${id} class="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-full bg-hover pl-2 pr-1 py-0.5 text-muted">
+        <span class="min-w-0 [overflow-wrap:anywhere]">${name}</span>
+        ${!readonly && html`<button type="button" class="inline-grid size-6 shrink-0 place-items-center rounded-full hover:text-bad focus-visible:text-bad disabled:opacity-40"
+          aria-label=${label} title=${label} disabled=${saving} onClick=${() => update(id, false)}><${Icon} name="x" size=${12} /></button>`}
+      </span>`;
+    })}
+    ${!readonly && html`<${Select} dense search deferSelection label="Add watcher" class="w-32 max-w-full"
+      value="" options=${[{ value: '', text: 'Add watcher', placeholder: true }, ...choices]}
+      disabled=${saving || !choices.length} onChange=${(id) => update(id, true)} />`}
+    ${saving && html`<span role="status">Saving watchers...</span>`}
+    ${firstPage && !rest && html`<span role="status">Loading more threads...</span>`}
+    ${rest?.error && html`<span class="text-bad">Could not load more threads: ${rest.error}
+      <button type="button" class="underline" onClick=${() => { setMore(null); setRetry((n) => n + 1); }}>Retry</button></span>`}
   </div>`;
 }
 

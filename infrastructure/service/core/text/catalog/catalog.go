@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -52,12 +53,10 @@ type catalogEntry struct {
 	Reasoning *struct {
 		SupportedEfforts []string `json:"supported_efforts"`
 	} `json:"reasoning"`
-	Pricing *struct {
-		Prompt          string `json:"prompt"`
-		Completion      string `json:"completion"`
-		InputCacheRead  string `json:"input_cache_read"`
-		InputCacheWrite string `json:"input_cache_write"`
-	} `json:"pricing"`
+	// pricing is the provider's raw rate map — rates arrive as strings in
+	// arbitrary units and names beyond the four token fields (request,
+	// image, …), so catalogPricing reads it whole rather than naming fields.
+	Pricing map[string]json.RawMessage `json:"pricing"`
 
 	// models.dev-shaped entries (opencode zen/go): a model kind, MIME-typed
 	// modality lists, token limits, and reasoning efforts under capabilities.
@@ -211,12 +210,7 @@ func (e catalogEntry) toCatalogModel() dservice.CatalogModel {
 			m.SupportedEfforts = append(m.SupportedEfforts, eff)
 		}
 	}
-	if e.Pricing != nil {
-		if p, ok := perTokenPricing(e.Pricing.Prompt, e.Pricing.Completion,
-			e.Pricing.InputCacheRead, e.Pricing.InputCacheWrite); ok {
-			m.Pricing = &p
-		}
-	}
+	m.Pricing = catalogPricing(e.Pricing)
 	return m
 }
 
@@ -249,27 +243,59 @@ func typeFromID(id string) enum.ModelType {
 	return ""
 }
 
-// perTokenPricing converts a provider's USD-per-token strings into the
-// per-1M rate card. A provided rate that fails to parse drops the whole
-// pricing block — a zeroed-out card would read as "free", not "unknown".
-func perTokenPricing(prompt, completion, cacheRead, cacheWrite string) (valueobject.Pricing, bool) {
-	at := func(s string) float64 {
-		f, err := strconv.ParseFloat(s, 64)
-		if err != nil {
-			return 0
+// catalogPricing keeps usable token rates even when an additional rate
+// cannot be read. An unknown additional rate blocks a free verdict.
+func catalogPricing(rates map[string]json.RawMessage) *valueobject.Pricing {
+	var input, output, cacheRead, cacheWrite float64
+	var declared, otherCharges, unknownOtherRates bool
+	for name, raw := range rates {
+		if name == "discount" || string(raw) == "null" {
+			continue
 		}
-		return f * 1_000_000
-	}
-	for _, s := range []string{prompt, completion, cacheRead, cacheWrite} {
+		s := string(raw)
+		if len(raw) > 0 && raw[0] == '"' {
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return nil
+			}
+		}
 		if s == "" {
 			continue
 		}
-		if _, err := strconv.ParseFloat(s, 64); err != nil {
-			return valueobject.Pricing{}, false
+		rate, err := strconv.ParseFloat(s, 64)
+		valid := err == nil && rate >= 0 && !math.IsNaN(rate) && !math.IsInf(rate, 0)
+		switch name {
+		case "prompt", "completion", "input_cache_read", "input_cache_write":
+			if !valid {
+				return nil
+			}
+			declared = true
+			switch name {
+			case "prompt":
+				input = rate
+			case "completion":
+				output = rate
+			case "input_cache_read":
+				cacheRead = rate
+			case "input_cache_write":
+				cacheWrite = rate
+			}
+		default:
+			if !valid {
+				unknownOtherRates = true
+				continue
+			}
+			declared = true
+			otherCharges = otherCharges || rate > 0
 		}
 	}
-	p, err := valueobject.NewPricing(at(prompt), at(completion), at(cacheRead), at(cacheWrite))
-	return p, err == nil
+	if !declared || (unknownOtherRates && !otherCharges && input == 0 && output == 0 && cacheRead == 0 && cacheWrite == 0) {
+		return nil
+	}
+	p, err := valueobject.NewPricing(input*1_000_000, output*1_000_000, cacheRead*1_000_000, cacheWrite*1_000_000, otherCharges)
+	if err != nil {
+		return nil
+	}
+	return &p
 }
 
 // ListModels reads every page of the provider catalog. Existing provider

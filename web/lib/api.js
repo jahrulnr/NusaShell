@@ -139,6 +139,8 @@ export const api = {
   createTicket: (pid, doc) => request('POST', `/api/projects/${id(pid)}/tickets`, { body: doc }),
   ticket: (pid, ref, opts = {}) => request('GET', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}` + q({ seen: opts.seen ? 1 : undefined })),
   updateTicket: (pid, ref, patch) => request('PATCH', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}`, { body: patch }),
+  watchTicket: (pid, ref, threadId) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/watch`, { body: { threadId } }),
+  unwatchTicket: (pid, ref, threadId) => request('DELETE', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/watch` + q({ thread: threadId })),
   // commentTicket sends multipart form data: a body field plus repeatable
   // files. FormData must not carry a manual Content-Type — the browser's
   // boundary is the contract.

@@ -36,6 +36,8 @@ func Register(api *gin.RouterGroup, d Deps) {
 	api.POST("/projects/:id/tickets", s.project(s.create))
 	api.GET("/projects/:id/tickets/:ref", s.project(s.get))
 	api.PATCH("/projects/:id/tickets/:ref", s.project(s.update))
+	api.POST("/projects/:id/tickets/:ref/watch", s.project(s.watch))
+	api.DELETE("/projects/:id/tickets/:ref/watch", s.project(s.watch))
 	api.POST("/projects/:id/tickets/:ref/comments", s.project(s.comment))
 	api.POST("/projects/:id/tickets/:ref/archive", s.project(s.archive))
 	api.POST("/projects/:id/tickets/:ref/restore", s.project(s.restore))
@@ -205,12 +207,43 @@ func (s *server) create(c *gin.Context, projectID string) {
 }
 
 func (s *server) get(c *gin.Context, projectID string) {
-	out, err := s.board.Get(c.Request.Context(), projectID, c.Param("ref"), c.Query("seen") == "1" || c.Query("seen") == "true")
+	s.writeDetail(c, projectID, c.Query("seen") == "1" || c.Query("seen") == "true")
+}
+
+func (s *server) writeDetail(c *gin.Context, projectID string, seen bool) {
+	out, err := s.board.Get(c.Request.Context(), projectID, c.Param("ref"), seen)
 	if err != nil {
 		transport.RespondError(c, err)
 		return
 	}
+	if out.Watchers == nil {
+		out.Watchers = []string{}
+	}
 	c.JSON(200, stripPaths(out))
+}
+
+func (s *server) watch(c *gin.Context, projectID string) {
+	set := s.board.Unwatch
+	field, threadID := "thread", c.Query("thread")
+	if c.Request.Method == http.MethodPost {
+		var body struct {
+			ThreadID string `json:"threadId"`
+		}
+		if !transport.DecodeJSON(c, &body) {
+			return
+		}
+		set = s.board.Watch
+		field, threadID = "threadId", body.ThreadID
+	}
+	if strings.TrimSpace(threadID) == "" || valueobject.ValidID(threadID) != nil {
+		transport.WriteProblem(c, 400, "invalid_argument", field+" must be a non-empty thread id")
+		return
+	}
+	if err := set(c.Request.Context(), projectID, threadID, c.Param("ref")); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.writeDetail(c, projectID, false)
 }
 
 func (s *server) update(c *gin.Context, projectID string) {

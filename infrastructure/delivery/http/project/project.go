@@ -18,8 +18,7 @@ type Service interface {
 	List(ctx context.Context) ([]appproject.View, error)
 	Get(ctx context.Context, id string) (appproject.View, error)
 	Create(ctx context.Context, name string, folders []string, instructions string, pinned bool) (appproject.View, error)
-	Update(ctx context.Context, id, name string, folders []string, instructions string, pinned bool, readAt time.Time) (appproject.View, error)
-	SetPinned(ctx context.Context, id string, pinned bool) (appproject.View, error)
+	Edit(ctx context.Context, id string, patch appproject.EditPatch) (appproject.View, error)
 	Delete(ctx context.Context, id string) ([]string, error)
 	Restore(ctx context.Context, id, name string, folders []string, instructions string, pinned bool, roomIDs []string) (appproject.View, []string, error)
 }
@@ -104,7 +103,13 @@ func (s *server) update(c *gin.Context) {
 		transport.WriteProblem(c, 400, "invalid_argument", "updatedAt from the project you edited is required")
 		return
 	}
-	v, err := s.svc.Update(c.Request.Context(), id, body.Name, body.Folders, body.Instructions, body.Pinned, *body.UpdatedAt)
+	v, err := s.svc.Edit(c.Request.Context(), id, appproject.EditPatch{
+		Name:         &body.Name,
+		Folders:      &body.Folders,
+		Instructions: &body.Instructions,
+		Pinned:       &body.Pinned,
+		ReadAt:       body.UpdatedAt,
+	})
 	if err != nil {
 		transport.RespondError(c, err)
 		return
@@ -127,7 +132,7 @@ func (s *server) pin(c *gin.Context) {
 		transport.WriteProblem(c, 400, "invalid_argument", "pinned is required")
 		return
 	}
-	v, err := s.svc.SetPinned(c.Request.Context(), id, *body.Pinned)
+	v, err := s.svc.Edit(c.Request.Context(), id, appproject.EditPatch{Pinned: body.Pinned})
 	if err != nil {
 		transport.RespondError(c, err)
 		return

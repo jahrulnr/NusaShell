@@ -131,7 +131,10 @@ func InputFromInfo(info ProviderInfo) ProviderInput {
 		Aggregator: info.Aggregator,
 	}
 	for _, m := range info.Models {
-		pricing := m.Pricing()
+		var pricing *valueobject.Pricing
+		if p := m.Pricing(); p.Declared() {
+			pricing = &p
+		}
 		in.Models = append(in.Models, ModelInput{
 			ID:               m.ID(),
 			Temperature:      m.Temperature(),
@@ -146,7 +149,7 @@ func InputFromInfo(info ProviderInfo) ProviderInput {
 			ModelType:        m.ModelType(),
 			Style:            m.Style(),
 			ContextWindow:    m.ContextWindow(),
-			Pricing:          &pricing,
+			Pricing:          pricing,
 			InputModalities:  m.InputModalities(),
 			OutputModalities: m.OutputModalities(),
 			OptionalContent:  m.OptionalContent(),

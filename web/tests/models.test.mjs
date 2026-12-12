@@ -78,9 +78,68 @@ test('the guard role offers provider models only, with no agent and no effort', 
   assert.deepEqual(rolePatch(guard, { provider: 'or', model: 'fast' }), { 'models.guard.provider': 'or', 'models.guard.model': 'fast' });
 });
 
+// A declared zero rate card is the only thing the picker calls free:
+// paid and undeclared models carry no suffix, the free filter offers
+// declared-free models only, and a current binding stays selectable.
+test('rolePicker marks declared-free models and filters to them', async () => {
+  const { ROLES, rolePicker } = await import('../components/models.js');
+  const utility = ROLES.find((r) => r.id === 'utility');
+  const threads = ROLES.find((r) => r.id === 'threads');
+  const providers = [{ id: 'or', name: 'OpenRouter', models: [
+    { id: 'free-one', name: 'Free One', modelType: 'text', free: true },
+    { id: 'paid-one', name: 'Paid One', modelType: 'text', free: false },
+    { id: 'unknown-one', name: 'Unknown One', modelType: 'text' },
+  ] }];
+  const flat = (options) => options.flatMap((o) => o.options || [o]);
+
+  const all = flat(rolePicker(utility, providers, [], null));
+  const text = Object.fromEntries(all.filter((o) => String(o.value).startsWith('p:')).map((o) => [o.value, o.text]));
+  assert.equal(text['p:or\nfree-one'], 'Free One · Free');
+  assert.equal(text['p:or\npaid-one'], 'Paid One', 'a declared non-free card carries no suffix');
+  assert.equal(text['p:or\nunknown-one'], 'Unknown One', 'an undeclared price is not free');
+
+  const free = flat(rolePicker(utility, providers, [], null, { status: 'ready', items: [] }, true));
+  const freeValues = free.map((o) => o.value);
+  assert.ok(freeValues.includes('p:or\nfree-one'), 'the declared-free model stays offered');
+  assert.ok(!freeValues.includes('p:or\npaid-one'), 'paid models leave the free filter');
+  assert.ok(!freeValues.includes('p:or\nunknown-one'), 'undeclared models leave the free filter');
+
+  // A current paid binding is not dropped by the filter and is not
+  // relabeled free.
+  const kept = flat(rolePicker(utility, providers, [], { provider: 'or', model: 'paid-one' }, { status: 'ready', items: [] }, true));
+  const keptEntry = kept.find((o) => o.value === 'p:or\npaid-one');
+  assert.ok(keptEntry, 'the current paid model must stay selectable');
+  assert.equal(keptEntry.text, 'OpenRouter · Paid One');
+
+  // Agents and fusions have no free API rate card: the filter offers
+  // models only, while an assigned agent keeps its own entry.
+  const agentProviders = [{ id: 'or', name: 'OpenRouter', models: [
+    { id: 'free-one', name: 'Free One', modelType: 'text', free: true }] }];
+  const filtered = flat(rolePicker(threads, agentProviders,
+    [{ id: 'ag', name: 'Agent' }], null, { status: 'ready', items: [{ id: 'fu', name: 'Fusion' }] }, true));
+  assert.ok(!filtered.some((o) => String(o.value).startsWith('a:') || String(o.value).startsWith('f:')),
+    'agents and fusions are not free-filtered in');
+  const agentKept = flat(rolePicker(threads, agentProviders,
+    [{ id: 'ag', name: 'Agent' }], { agent: 'ag', provider: '', model: '', fusion: '' },
+    { status: 'ready', items: [] }, true));
+  assert.ok(agentKept.some((o) => o.value === 'a:ag' && o.text === 'Agent'), 'an assigned agent stays selectable');
+
+  // A current fusion binding survives the free filter under its catalog
+  // name, not its raw id.
+  const fusionKept = flat(rolePicker(threads, agentProviders, [],
+    { agent: '', provider: '', model: '', fusion: 'fu' },
+    { status: 'ready', items: [{ id: 'fu', name: 'Fusion' }] }, true));
+  const fusionEntry = fusionKept.find((o) => o.value === 'f:fu');
+  assert.ok(fusionEntry, 'the current fusion stays selectable under the free filter');
+  assert.equal(fusionEntry.text, 'Fusion');
+});
+
 // ---------- the Utility card's connection presets ----------
 
 const PRESETS = [
+  { id: 'openrouter', title: 'OpenRouter', why: 'One API key reaches many models. OpenRouter offers a free tier with rate limits.',
+    endpoint: 'https://openrouter.ai/api/v1', style: 'completion',
+    needsKey: true, local: false, custom: false },
   { id: 'gemini-studio', title: 'Google AI Studio', why: 'A free API key from Google AI Studio.',
     endpoint: 'https://generativelanguage.googleapis.com/v1beta', style: 'generatecontent',
     needsKey: true, local: false, custom: false },
@@ -137,15 +196,18 @@ test('a fresh install sees the connection presets on the utility card, and no ot
 
   const utility = [...doc.querySelectorAll('section')].find((s) => s.textContent.includes('Small jobs for the app'));
   assert.ok(utility, 'the utility card is missing');
-  for (const title of ['Google AI Studio', 'Ollama (this machine)', 'Any OpenAI-compatible host']) {
+  for (const title of ['OpenRouter', 'Google AI Studio', 'Ollama (this machine)', 'Any OpenAI-compatible host']) {
     assert.ok(utility.textContent.includes(title), `the preset ${title} sits inside the utility card`);
   }
   const others = [...doc.querySelectorAll('section')].filter((s) => s !== utility);
-  assert.ok(!others.some((s) => s.textContent.includes('Google AI Studio')), 'no other role card shows the presets');
+  // "OpenRouter" alone is ambiguous — the guard card's own description names
+  // it — so the preset's why-line is the unique marker.
+  assert.ok(!others.some((s) => s.textContent.includes('One API key reaches many models')), 'no other role card shows the presets');
 
   const links = [...utility.querySelectorAll('a')].filter((a) => a.textContent.trim() === 'Connect');
   assert.deepEqual(links.map((a) => a.getAttribute('href')).sort(), [
     '#/settings/providers/new',
+    '#/settings/providers/new?preset=openrouter',
     '#/settings/providers/new?preset=gemini-studio',
     '#/settings/providers/new?preset=ollama',
   ].sort());
@@ -207,4 +269,34 @@ test('an empty preset list renders no block at all', async () => {
   assert.ok(!doc.body.textContent.includes('A free or local model'), 'no intro without presets');
   assert.ok(!doc.body.textContent.includes('Google AI Studio'));
   assert.ok(doc.querySelector('select[aria-label="Utility"]'), 'the picker is untouched');
+});
+
+// ---------- the free-models filter on a role card ----------
+
+test('the free filter empties a role with no declared-free model, writes nothing, and toggles back', async () => {
+  modelsApi({ data: [] });
+  state.providers = {
+    items: [{ id: 'or', name: 'OpenRouter', models: [
+      { id: 'm1', name: 'Model One', modelType: 'text' }, // no free flag: undeclared
+    ] }],
+    status: 'ready', error: null,
+  };
+  mountModels();
+  await until(() => doc.body.textContent.includes('Small jobs for the app'), 'the utility card never rendered');
+
+  const utilityNow = () => [...doc.querySelectorAll('section')].find((s) => s.textContent.includes('Small jobs for the app'));
+  const freeBoxNow = () => [...utilityNow().querySelectorAll('button')].find((b) => b.textContent.includes('Free models only'));
+  const utility = utilityNow();
+  const freeBox = freeBoxNow();
+  assert.ok(freeBox, 'the utility card has no free-models checkbox');
+  assert.ok(!utility.textContent.includes('No connected provider declares a free model'), 'no empty note before filtering');
+
+  freeBox.click();
+  await until(() => utilityNow().textContent.includes('No connected provider declares a free model for this role.'),
+    'the free-empty note never rendered');
+  assert.equal(calls.filter((c) => c.method === 'PATCH' && c.url === '/api/settings').length, 0,
+    'the filter is a view state — it must not write settings');
+  freeBoxNow().click();
+  await until(() => !utilityNow().textContent.includes('No connected provider declares a free model'),
+    'the empty note survived toggling the filter off');
 });

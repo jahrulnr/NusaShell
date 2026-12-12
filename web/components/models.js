@@ -8,7 +8,7 @@ import { readingConsent, rolePatch, setReadingConsent, setRoleEffort, useSetting
 import { applyModelSettings, loadAgentModels, loadFusions, setProviderModelOptions, navigate } from '../lib/chat.js';
 import { modelPresets, presetHref } from '../lib/modelpresets.js';
 import { Icon } from './icons.js';
-import { cx, ErrorBlock, Select, Spinner, TabIntro, Tabs, Toggle } from './ui.js';
+import { Checkbox, cx, ErrorBlock, Select, Spinner, TabIntro, Tabs, Toggle } from './ui.js';
 import { MediaOptions } from './media-options.js';
 
 // tab is the Models tab a role sits on; options marks a media role whose
@@ -134,6 +134,9 @@ export function Models({ arg }) {
 // keeps its own name here: "(not found)" is for a model the catalog no longer
 // lists, not for one this select filters out.
 const KIND = (m) => m.modelType || '';
+// A model the server marks free says so in the picker; anything else —
+// paid or undeclared — carries no suffix, since absence is not a price.
+const roleModelLabel = (m) => (m.name || m.id) + (m.free === true ? ' · Free' : '');
 function roleFits(role, m) {
   const text = role.kinds.includes('text');
   const kind = role.kinds.includes(KIND(m)) || (text && !KIND(m));
@@ -141,19 +144,21 @@ function roleFits(role, m) {
   return !role.needs || (m.inputModalities || []).includes(role.needs);
 }
 
-export function rolePicker(role, providers = [], agentList = [], value = null, fusionCatalog = { status: 'ready', items: [] }) {
+export function rolePicker(role, providers = [], agentList = [], value = null, fusionCatalog = { status: 'ready', items: [] }, freeOnly = false) {
   const cur = encode(value);
-  const shown = (m) => !role.agents || m.listed !== false;
+  const shown = (m) => (!role.agents || m.listed !== false) && (!freeOnly || m.free === true);
   const groups = providers.filter((p) => !p.broken).map((p) => ({
     label: `${p.name || p.id} · API`,
-    options: p.models.filter((m) => shown(m) && roleFits(role, m)).map((m) => ({ value: `p:${p.id}\n${m.id}`, text: m.name || m.id })),
+    options: p.models.filter((m) => shown(m) && roleFits(role, m)).map((m) => ({ value: `p:${p.id}\n${m.id}`, text: roleModelLabel(m) })),
   })).filter((g) => g.options.length);
-  const agents = role.agents && agentList.length
+  // Agents and fusions have no declared free API rate card, so the free
+  // filter offers models only — a current binding still stays selectable.
+  const agents = !freeOnly && role.agents && agentList.length
     ? [{ label: 'Agents · ACP', options: agentList.map((a) => ({ value: 'a:' + a.id, text: a.name || a.id })) }] : [];
   // A fusion binds a new thread to the fusion's lead. Only the threads role
   // takes one, and only the catalog's own items — a list that has not read
   // or failed offers nothing to invent.
-  const fusions = role.fusions && fusionCatalog.items?.length
+  const fusions = !freeOnly && role.fusions && fusionCatalog.items?.length
     ? [{ label: 'Fusions', options: fusionCatalog.items.map((f) => ({ value: 'f:' + f.id, text: f.name || f.id })) }] : [];
   const options = [{ value: '', text: role.none }, ...agents, ...fusions, ...groups];
   const known = options.some((o) => o.value === cur || o.options?.some((x) => x.value === cur));
@@ -162,15 +167,24 @@ export function rolePicker(role, providers = [], agentList = [], value = null, f
   // An assigned fusion the offered list does not hold keeps its own entry:
   // a ready catalog proves it is gone, a loading or failed one does not.
   if (value.fusion) {
-    const gone = fusionCatalog.status === 'ready' && !fusionCatalog.items?.some((f) => f.id === value.fusion);
-    return [...options, { value: cur, text: `${value.fusion}${gone ? ' (no longer offered)' : ''}` }];
+    const fusion = fusionCatalog.items?.find((f) => f.id === value.fusion);
+    const gone = fusionCatalog.status === 'ready' && !fusion;
+    return [...options, { value: cur, text: `${fusion?.name || value.fusion}${gone ? ' (no longer offered)' : ''}` }];
+  }
+
+  // The free filter hides the agent list, but an assigned agent keeps its
+  // own entry rather than vanishing from the select.
+  if (value.agent && freeOnly) {
+    const agent = agentList.find((a) => a.id === value.agent);
+    if (agent) return [...options, { value: cur, text: agent.name || agent.id }];
   }
 
   // What the role names, in the catalog's own words when the model is there:
   // a model assigned through the API still reads as itself, even when this
   // select is not the place to pick it.
-  const found = providers.find((p) => p.id === value.provider)?.models.find((m) => m.id === value.model);
-  const text = value.agent || `${found ? (providers.find((p) => p.id === value.provider)?.name || value.provider) : value.provider} · ${found ? (found.name || found.id) : value.model}`;
+  const provider = providers.find((p) => p.id === value.provider);
+  const found = provider?.models.find((m) => m.id === value.model);
+  const text = value.agent || `${found ? (provider?.name || value.provider) : value.provider} · ${found ? roleModelLabel(found) : value.model}`;
   return [...options, { value: cur, text: found ? text : `${text} (not found)` }];
 }
 
@@ -261,6 +275,7 @@ function UtilityPresets() {
 function RoleCard({ role, value, onSaved, offerPresets }) {
   const s = useStore();
   const [busy, setBusy] = useState(false);
+  const [freeOnly, setFreeOnly] = useState(false);
   const cur = encode(value);
   const agentId = value?.agent || '';
   const fusionId = value?.fusion || '';
@@ -283,7 +298,7 @@ function RoleCard({ role, value, onSaved, offerPresets }) {
   // Only the thread-opening roles take an effort: an agent carries its own
   // among its session options, and the app's own jobs keep the model default.
   const takesEffort = !!role.effort;
-  const options = rolePicker(role, s.providers.items, s.agents.items, value, s.fusions);
+  const options = rolePicker(role, s.providers.items, s.agents.items, value, s.fusions, freeOnly);
   // What the picker actually offers, so the hint below can say which of the
   // two reasons it is: nothing to pick from, or nothing that fits this role.
   const hasProviders = s.providers.items.some((p) => !p.broken);
@@ -352,6 +367,7 @@ function RoleCard({ role, value, onSaved, offerPresets }) {
           ...(am?.list || []).map((m) => ({ value: m.id, text: m.name || m.id }))]}
         onChange=${(m) => save({ agent: agentId, provider: '', model: m }, (am?.list || []).find((x) => x.id === m)?.name || m || 'Agent’s default model')} />`}
     </div>
+    ${hasProviders && html`<div class="sm:pl-11"><${Checkbox} checked=${freeOnly} onChange=${setFreeOnly} class="text-xs text-muted">Free models only</${Checkbox}></div>`}
     ${role.id === 'utility' && offerPresets && html`<${UtilityPresets} />`}
     ${role.unassigned && !cur && html`<p class="text-xs text-warn sm:pl-11">${role.unassigned}</p>`}
     ${role.id === 'chat' && agentId && html`<p class="text-xs text-warn sm:pl-11">
@@ -368,10 +384,12 @@ function RoleCard({ role, value, onSaved, offerPresets }) {
       <button type="button" class="text-faint hover:text-fg" aria-label="Retry loading fusions" onClick=${() => loadFusions()}><${Icon} name="refresh" size=${12} /></button></p>`}
     ${role.options && picked && html`<${MediaOptions} media=${role.id} providerId=${value.provider} modelId=${value.model}
       value=${picked.mediaOptions} onSaved=${optionsSaved} />`}
-    ${!offeredModel && !offeredAgent && (hasProviders
-      ? role.needs
-        ? html`<p class="text-xs text-faint sm:pl-11">No model in this catalog takes an ${role.needs}. A provider’s catalog says what each model can read; the ones that can will appear here.</p>`
-        : html`<p class="text-xs text-faint sm:pl-11">No model is marked as ${role.kinds[0]}. A provider’s catalog marks them when it can; otherwise set a model’s type under <a href="#/settings/providers" class="underline">Providers</a>.</p>`
-      : html`<p class="text-xs text-faint sm:pl-11">Add a provider${role.agents ? ' or an agent' : ''} to choose one.</p>`)}
+    ${!offeredModel && (freeOnly || !offeredAgent) && (freeOnly && hasProviders
+      ? html`<p role="status" class="text-xs text-faint sm:pl-11">No connected provider declares a free model for this role.</p>`
+      : hasProviders
+        ? role.needs
+          ? html`<p class="text-xs text-faint sm:pl-11">No model in this catalog takes an ${role.needs}. A provider’s catalog says what each model can read; the ones that can will appear here.</p>`
+          : html`<p class="text-xs text-faint sm:pl-11">No model is marked as ${role.kinds[0]}. A provider’s catalog marks them when it can; otherwise set a model’s type under <a href="#/settings/providers" class="underline">Providers</a>.</p>`
+        : html`<p class="text-xs text-faint sm:pl-11">Add a provider${role.agents ? ' or an agent' : ''} to choose one.</p>`)}
   </section>`;
 }

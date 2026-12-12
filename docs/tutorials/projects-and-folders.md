@@ -19,9 +19,15 @@ The project folders become the workspace for conversations in that project. The 
 
 You can also choose a project or working directory when starting a conversation. A conversation outside a project can still use its own working directory.
 
+For a change requested by the owner, the resident NusaBoss thread can use `conversation_edit_project` to rename a project or replace its list of existing folders. It changes the binding, not files on disk. It can also delete a project with `conversation_delete_project`: only the project record goes, the folders on disk and the project's threads stay (the threads are released from the project), and the WebUI's Undo only covers a delete made in the WebUI.
+
 ## Keep the sidebar useful
 
 Pin important projects or conversations, collapse project groups you are not using, and search for a conversation from the sidebar. These changes organize the conversation list without changing the underlying files.
+
+## Manage ticket watchers
+
+Open **Board** in a project conversation, then open a ticket. Use **Add watcher** to choose a project thread or remove a watcher from its chip. These actions do not wake threads. Assigning a ticket to a thread later will add its watch again. See [Watching and waking](../board.md#watching-and-waking).
 
 ## Related guides
 

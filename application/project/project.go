@@ -7,11 +7,11 @@ package appproject
 import (
 	"context"
 	"errors"
-	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"slices"
 	"sync"
 	"time"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -151,45 +151,55 @@ func (a *ProjectApp) Create(ctx context.Context, name string, folders []string, 
 	return view(*p), nil
 }
 
-// Update is a full edit of name, folders, instructions, and pin. readAt is
-// the updatedAt the edit was based on; a project saved since is refused
-// (409) so one tab cannot silently undo another's folder change.
-func (a *ProjectApp) Update(ctx context.Context, id, name string, folders []string, instructions string, pinned bool, readAt time.Time) (View, error) {
-	roots, err := a.resolve(folders)
-	if err != nil {
-		return View{}, err
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	p, err := a.projects.Get(ctx, id)
-	if err != nil {
-		return View{}, err
-	}
-	if err := p.SetFolders(roots); err != nil {
-		return View{}, apperror.New(400, "invalid project", err)
-	}
-	if err := p.SetInstructions(instructions); err != nil {
-		return View{}, apperror.New(400, "invalid project: "+err.Error(), err)
-	}
-	p.Rename(name)
-	p.SetPinned(pinned)
-	p.Touch(a.now())
-	if err := a.projects.Update(ctx, p, readAt); err != nil {
-		return View{}, err
-	}
-	return view(*p), nil
+// EditPatch changes only non-nil fields. ReadAt is the revision of a full
+// edit; without it the patch is applied to the revision loaded under the lock.
+type EditPatch struct {
+	Name         *string
+	Folders      *[]string
+	Instructions *string
+	Pinned       *bool
+	ReadAt       *time.Time
 }
 
-// SetPinned pins or unpins without a full edit.
-func (a *ProjectApp) SetPinned(ctx context.Context, id string, pinned bool) (View, error) {
+// Edit merges submitted fields and saves only against the expected revision.
+func (a *ProjectApp) Edit(ctx context.Context, id string, patch EditPatch) (View, error) {
+	var roots []string
+	if patch.Folders != nil {
+		var err error
+		roots, err = a.resolve(*patch.Folders)
+		if err != nil {
+			return View{}, err
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	p, err := a.projects.Get(ctx, id)
 	if err != nil {
 		return View{}, err
 	}
+	if patch.Name == nil && patch.Folders == nil && patch.Instructions == nil && patch.Pinned == nil {
+		return view(*p), nil
+	}
 	readAt := p.UpdatedAt()
-	p.SetPinned(pinned)
+	if patch.ReadAt != nil {
+		readAt = *patch.ReadAt
+	}
+	if patch.Folders != nil {
+		if err := p.SetFolders(roots); err != nil {
+			return View{}, apperror.New(400, "invalid project", err)
+		}
+	}
+	if patch.Instructions != nil {
+		if err := p.SetInstructions(*patch.Instructions); err != nil {
+			return View{}, apperror.New(400, "invalid project: "+err.Error(), err)
+		}
+	}
+	if patch.Name != nil {
+		p.Rename(*patch.Name)
+	}
+	if patch.Pinned != nil {
+		p.SetPinned(*patch.Pinned)
+	}
 	p.Touch(a.now())
 	if err := a.projects.Update(ctx, p, readAt); err != nil {
 		return View{}, err

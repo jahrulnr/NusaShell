@@ -264,7 +264,7 @@ function Providers({ arg }) {
 }
 
 function stripModel(m) {
-  const { listed, ...rest } = m;
+  const { listed, free, ...rest } = m;
   // An empty or unknown token is not a declaration. Absent clears it.
   if (rest.promptCacheTtl !== '5m' && rest.promptCacheTtl !== '1h') delete rest.promptCacheTtl;
   return rest;
@@ -279,6 +279,7 @@ function ProviderDialog({ provider, onClose }) {
   }));
   const [models, setModels] = useState(provider?.models || []);
   const [q, setQ] = useState('');
+  const [freeOnly, setFreeOnly] = useState(false);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
@@ -343,7 +344,8 @@ function ProviderDialog({ provider, onClose }) {
   };
 
   const needle = q.trim().toLowerCase();
-  const shown = models.filter((m) => !needle || m.id.toLowerCase().includes(needle) || (m.name || '').toLowerCase().includes(needle));
+  const freeModels = freeOnly ? models.filter((m) => m.free === true) : models;
+  const shown = freeModels.filter((m) => !needle || m.id.toLowerCase().includes(needle) || (m.name || '').toLowerCase().includes(needle));
   const [kl, kc] = KEY_STATE[provider?.keyState] || KEY_STATE.unset;
 
   return html`<${Dialog} open=${open} onClose=${() => !busy && onClose()} title=${isNew ? 'Add provider' : `Edit ${provider?.name || provider?.id || ''}`}
@@ -392,13 +394,14 @@ function ProviderDialog({ provider, onClose }) {
         ${isNew && html`<p class="text-xs text-muted">Models are imported from the provider's catalog when you save.</p>`}
         <div class="flex gap-2">
           ${models.length > 0 && html`<input class=${inputCls} value=${q} onInput=${(e) => setQ(e.target.value)} placeholder="Filter models" />`}
-          <${AddModel} models=${models} onAdd=${(id) => { setModels([...models, { id }]); setQ(id); }} />
+          <${AddModel} models=${models} onAdd=${(id) => { setModels([...models, { id }]); setFreeOnly(false); setQ(id); }} />
         </div>
+        ${models.length > 0 && html`<${Checkbox} checked=${freeOnly} onChange=${setFreeOnly} class="text-xs text-muted">Free models only</${Checkbox}>`}
         ${models.length > 0 && html`<div class="rounded-lg border border-line max-h-[26rem] overflow-y-auto divide-y divide-line has-[[data-model-toggle][aria-expanded=true]]:max-h-none has-[[data-model-toggle][aria-expanded=true]]:overflow-visible">
           ${shown.map((m) => html`<${ModelRow} key=${m.id} model=${m} providerStyle=${f.style}
             onChange=${(next) => setModels(models.map((x) => (x === m ? next : x)))}
             onRemove=${() => setModels(models.filter((x) => x !== m))} />`)}
-          ${!shown.length && html`<div class="px-3 py-2 text-faint">No model matches.</div>`}
+          ${!shown.length && html`<div class="px-3 py-2 text-faint">${freeOnly && !freeModels.length ? 'This provider declares no free models.' : 'No model matches.'}</div>`}
         </div>`}
         ${models.length > 0 && html`<p class="text-xs text-faint">Model changes apply when you save the provider. A media model's options are set in Models.</p>`}
       </div>
@@ -453,6 +456,7 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
         <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${13} class="text-faint" />
         <span class="truncate">${m.name || m.id}${m.name && m.name !== m.id && html`<span class="ml-2 text-faint font-mono text-xs">${m.id}</span>`}</span>
       </button>
+      ${m.free === true && html`<span class="text-[11px] text-ok border border-ok/40 rounded px-1.5 shrink-0" title="Declared zero rate card">Free</span>`}
       ${m.addedBy === 'owner' && html`<span class="text-[11px] text-muted border border-line rounded px-1.5 shrink-0" title="Hand-entered">owner</span>`}
       ${m.addedBy === 'api' && html`<span class="text-[11px] text-muted border border-line rounded px-1.5 shrink-0" title="Catalog import">catalog</span>`}
       ${m.style && m.style !== providerStyle && html`<span class="text-[11px] text-accent border border-accent/40 rounded px-1.5 shrink-0" title="Uses its own API style">${STYLE_SHORT[m.style]}</span>`}

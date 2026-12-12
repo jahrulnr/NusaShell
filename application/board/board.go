@@ -1176,12 +1176,15 @@ func (a *App) Unwatch(ctx context.Context, projectID, convID, ref string) error 
 }
 
 func (a *App) watch(ctx context.Context, projectID, convID, ref string, watch bool) error {
-	info, err := a.convs.Info(ctx, convID)
-	if err != nil {
-		return err
-	}
-	if info.ProjectID != projectID {
-		return apperror.New(409, "the watching thread is not in this project", nil)
+	// A stale watch must be removable even if the thread left the project.
+	if watch {
+		info, err := a.convs.Info(ctx, convID)
+		if err != nil {
+			return err
+		}
+		if info.ProjectID != projectID {
+			return apperror.New(409, "the watching thread is not in this project", nil)
+		}
 	}
 	a.mu.Lock()
 	committed := false

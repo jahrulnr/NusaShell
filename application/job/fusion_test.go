@@ -78,13 +78,16 @@ func mustSchema(t *testing.T, name string) valueobject.ToolSchema {
 	return s
 }
 
-// conversation_delete reaches the model only in the resident room: the
-// static catalog offers it to every probe, so RoomTools is what keeps it
+// conversation_delete, conversation_edit_project, and
+// conversation_delete_project reach the model only in the resident room: the
+// static catalog offers them to every probe, so RoomTools is what keeps them
 // out of ordinary rooms' call surface.
-func TestRoomToolsHidesConversationDeleteFromNonResidents(t *testing.T) {
+func TestRoomToolsHidesResidentProjectAndThreadTools(t *testing.T) {
 	driver := EnvironmentBundle{Tools: map[string]dservice.Tool{
-		"read_file":            quickTool{mustSchema(t, "read_file")},
-		conversationDeleteTool: quickTool{mustSchema(t, conversationDeleteTool)},
+		"read_file":                   quickTool{mustSchema(t, "read_file")},
+		conversationDeleteTool:        quickTool{mustSchema(t, conversationDeleteTool)},
+		conversationEditProjectTool:   quickTool{mustSchema(t, conversationEditProjectTool)},
+		conversationDeleteProjectTool: quickTool{mustSchema(t, conversationDeleteProjectTool)},
 	}}
 	names := func(conv *aggregate.Conversation) []string {
 		var out []string
@@ -93,19 +96,21 @@ func TestRoomToolsHidesConversationDeleteFromNonResidents(t *testing.T) {
 		}
 		return out
 	}
+	gated := []string{conversationDeleteTool, conversationEditProjectTool, conversationDeleteProjectTool}
 	plain, _ := aggregate.NewConversation("")
 	for _, name := range names(plain) {
-		if name == conversationDeleteTool {
-			t.Fatalf("non-resident room offered %s: %v", conversationDeleteTool, names(plain))
+		if slices.Contains(gated, name) {
+			t.Fatalf("non-resident room offered %s: %v", name, names(plain))
 		}
+	}
+	if !slices.Contains(names(plain), "read_file") {
+		t.Fatalf("non-resident room lost read_file: %v", names(plain))
 	}
 	resident, _ := aggregate.NewConversation("")
 	resident.SetResident(true)
-	found := false
-	for _, name := range names(resident) {
-		found = found || name == conversationDeleteTool
-	}
-	if !found {
-		t.Fatalf("resident room lost %s: %v", conversationDeleteTool, names(resident))
+	for _, name := range gated {
+		if !slices.Contains(names(resident), name) {
+			t.Fatalf("resident room lost %s: %v", name, names(resident))
+		}
 	}
 }

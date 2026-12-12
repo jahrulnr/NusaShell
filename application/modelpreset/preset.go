@@ -26,6 +26,11 @@ type Preset struct {
 func List() []Preset {
 	return []Preset{
 		{
+			ID: "openrouter", Title: "OpenRouter",
+			Why:      "One API key reaches many models. OpenRouter offers a free tier with rate limits.",
+			Endpoint: "https://openrouter.ai/api/v1", Style: enum.StyleCompletion, NeedsKey: true, Local: false,
+		},
+		{
 			ID: "gemini-studio", Title: "Google AI Studio",
 			Why:      "A free API key from Google AI Studio. The free tier is rate-limited, not unlimited.",
 			Endpoint: "https://generativelanguage.googleapis.com/v1beta", Style: enum.StyleGenerateContent, NeedsKey: true,

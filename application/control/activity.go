@@ -51,7 +51,7 @@ func (a *App) note(caller, tool, target string, start time.Time, err error) {
 }
 
 // Activity returns entries newest-first, filtered by caller and/or target id.
-// A target is usually a thread; create_project names the project it created.
+// A target is usually a thread; create_project and edit_project name a project.
 func (a *App) Activity(f ActivityFilter) []ActivityEntry {
 	a.mu.Lock()
 	defer a.mu.Unlock()

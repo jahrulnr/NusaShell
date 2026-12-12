@@ -32,6 +32,14 @@ func (s *createProjectStub) Create(_ context.Context, name string, folders []str
 	return appproject.View{ID: "p_new", Name: name, Folders: folders, Instructions: instructions, Pinned: pinned, CreatedAt: at, UpdatedAt: at}, nil
 }
 
+func (s *createProjectStub) Edit(context.Context, string, appproject.EditPatch) (appproject.View, error) {
+	return appproject.View{}, apperror.New(503, "project editing is unavailable", nil)
+}
+
+func (s *createProjectStub) Delete(context.Context, string) ([]string, error) {
+	return nil, apperror.New(503, "project deletion is unavailable", nil)
+}
+
 func conversationCatalogForCreateProject(creator *createProjectStub) Catalog {
 	app := appcontrol.New(context.Background(), nil, nil, nil, nil, nil, nil, nil, creator, nil, nil, nil, nil, nil)
 	return Conversation(app)

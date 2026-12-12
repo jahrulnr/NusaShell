@@ -14,6 +14,10 @@ type pricingDTO struct {
 	OutputPerMillionUsd     float64 `json:"outputPerMillionUsd"`
 	CacheReadPerMillionUsd  float64 `json:"cacheReadPerMillionUsd"`
 	CacheWritePerMillionUsd float64 `json:"cacheWritePerMillionUsd"`
+	// OtherCharges marks a declared rate outside the four token fields —
+	// present only when the card charges for something else, so a model
+	// that is not free for token reasons alone still says so.
+	OtherCharges bool `json:"otherCharges,omitempty"`
 }
 
 // modelDTO is the readable catalog entry — optionalContent is
@@ -33,12 +37,17 @@ type modelDTO struct {
 	// Listed marks the entries the chat picker offers — the shared
 	// ModelListedInPicker floor, so every client surface applies the
 	// same rule. Management views still show the full catalog.
-	Listed           bool       `json:"listed"`
-	Style            string     `json:"style,omitempty"`
-	ContextWindow    int        `json:"contextWindow"`
-	Pricing          pricingDTO `json:"pricing"`
-	InputModalities  []string   `json:"inputModalities,omitempty"`
-	OutputModalities []string   `json:"outputModalities,omitempty"`
+	Listed        bool   `json:"listed"`
+	Style         string `json:"style,omitempty"`
+	ContextWindow int    `json:"contextWindow"`
+	// Pricing is the declared rate card — absent when the provider never
+	// published one, so "no price" reads as unknown rather than free.
+	Pricing *pricingDTO `json:"pricing,omitempty"`
+	// Free is true only for a declared rate card with no charges at all —
+	// read-only, derived from Pricing, never writable.
+	Free             bool     `json:"free"`
+	InputModalities  []string `json:"inputModalities,omitempty"`
+	OutputModalities []string `json:"outputModalities,omitempty"`
 
 	// Catalog-declared metadata, as imported or written.
 	Name             string   `json:"name,omitempty"`
@@ -89,12 +98,16 @@ func toModel(m entity.Model) modelDTO {
 		MaxImages:        m.MaxImages(),
 		MediaOptions:     toMediaOptions(m.MediaOptions()),
 		AddedBy:          m.AddedBy().String(),
-		Pricing: pricingDTO{
+		Free:             p.IsFree(),
+	}
+	if p.Declared() {
+		out.Pricing = &pricingDTO{
 			InputPerMillionUsd:      p.InputPerM(),
 			OutputPerMillionUsd:     p.OutputPerM(),
 			CacheReadPerMillionUsd:  p.CacheReadPerM(),
 			CacheWritePerMillionUsd: p.CacheWritePerM(),
-		},
+			OtherCharges:            p.HasOtherCharges(),
+		}
 	}
 	// "Unset ≠ zero": absent effort never serializes as a value — same
 	// for a style override, which only exists as an explicit pin.

@@ -1015,7 +1015,8 @@ and on the model it brings when you name no `--agent` or `--provider`. `send`
 does not wait for the reply; follow it with `wait`. `export` writes JSONL into
 the calling thread's tool-output folder and prints the path. `read` cuts long text;
 `read --seq N` answers that one message whole, with each tool call's input
-and output.
+and output. Project edit and delete are available through the resident conversation's
+MCP `edit_project` and `delete_project` tools; there is no corresponding CLI command.
 
 ## Conversations
 

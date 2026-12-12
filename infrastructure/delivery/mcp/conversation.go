@@ -10,7 +10,7 @@ import (
 )
 
 // Conversation is the "conversation" server: list, read, wait on, send to,
-// stop, and open threads; inspect and create projects; and list personas.
+// stop, and open threads; inspect, create, and edit projects; and list personas.
 func Conversation(app *appcontrol.App) Catalog {
 	thread := str("Thread id, or its @label")
 	return Catalog{
@@ -37,6 +37,23 @@ func Conversation(app *appcontrol.App) Catalog {
 					},
 					"pinned": flag("Pin the project to the top"),
 				}, "folders")},
+			{Name: "edit_project", Description: oneLine(`Edit a project by its id. Only the resident conversation may call this tool.
+				Change the name and/or replace the working folders; omitted fields stay unchanged.
+				Every supplied folder must already exist; the first is primary. Folder contents are not changed.`),
+				InputSchema: schema(map[string]any{
+					"id":   str("Project id from projects, not a project name"),
+					"name": str("New project name; empty uses the primary folder's basename"),
+					"folders": map[string]any{"type": "array", "minItems": 1,
+						"description": "Absolute paths of existing directories; the first is primary",
+						"items":       map[string]any{"type": "string"}},
+				}, "id")},
+			{Name: "delete_project", Description: oneLine(`Delete a project record by its id. Only the resident conversation may call this tool.
+				Only the record is removed: the folders on disk and their files are untouched, and the project's threads stay,
+				released from it. The answer names the released thread ids. The WebUI's Undo exists only for a delete made
+				there — a delete from here cannot be undone from the WebUI, so tell the owner what was deleted.`),
+				InputSchema: schema(map[string]any{
+					"id": str("Project id from projects, not a project name"),
+				}, "id")},
 			{Name: "personas", ReadOnly: true, Description: oneLine(`List the personas a spawned thread can run: id, name, what it is for, and
 				the model it brings (agent or provider, model, and the picks riding it), if any. Pass one to spawn as persona.`),
 				InputSchema: schema(map[string]any{"query": str("Match persona names and descriptions")})},
@@ -116,9 +133,10 @@ func Conversation(app *appcontrol.App) Catalog {
 					"force":  map[string]any{"type": "boolean", "default": false, "description": "Interrupt the thread's running turn and delete anyway"},
 				}, "thread")},
 		},
-		// delete is resident-only: the relay's list hides it from every
-		// other room, and the call itself is gated in the use case, so a
-		// stale tool list cannot reach it either.
+		// delete, delete_project, and edit_project are resident-only: the
+		// relay's list hides them from every other room, and the calls
+		// themselves are gated in the use case, so a stale tool list cannot
+		// reach them either.
 		FilterTools: func(ctx context.Context, self string, tools []mcp.Tool) ([]mcp.Tool, error) {
 			resident, err := app.IsResident(ctx, self)
 			if err != nil {
@@ -129,7 +147,7 @@ func Conversation(app *appcontrol.App) Catalog {
 			}
 			out := make([]mcp.Tool, 0, len(tools))
 			for _, t := range tools {
-				if t.Name != "delete" {
+				if t.Name != "delete" && t.Name != "delete_project" && t.Name != "edit_project" {
 					out = append(out, t)
 				}
 			}
@@ -157,6 +175,18 @@ func Conversation(app *appcontrol.App) Catalog {
 					return mcp.Result{}, err
 				}
 				return jsonResult(app.CreateProject(ctx, self, in))
+			case "edit_project":
+				var in appcontrol.EditProjectInput
+				if err := decode(args, &in); err != nil {
+					return mcp.Result{}, err
+				}
+				return jsonResult(app.EditProject(ctx, self, in))
+			case "delete_project":
+				var in appcontrol.DeleteProjectInput
+				if err := decode(args, &in); err != nil {
+					return mcp.Result{}, err
+				}
+				return jsonResult(app.DeleteProject(ctx, self, in))
 			case "personas":
 				var in struct {
 					Query string `json:"query"`

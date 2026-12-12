@@ -42,6 +42,14 @@ wake, not ten. A thread never wakes itself: its own changes are already in
 its context. The owner's unread marks come from the same stream, so the
 board answers "what happened while I was away" for both.
 
+In the ticket detail, use **Add watcher** to pick a project thread, or click
+**Remove watcher** on a watcher's chip to take it off. Adding or removing a
+watch does not create ticket activity or wake any thread. Removing a watch
+does not cancel a wake already batched for an earlier edit. It is not a
+permanent opt-out: a later assignment to that thread can add the watch
+again. Threads using `board_watch` or `board_unwatch` still change only
+their own watch.
+
 ## When a thread is deleted
 
 Deleting a thread drops its watches and clears its assignee claim on every

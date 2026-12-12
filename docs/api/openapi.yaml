@@ -414,8 +414,10 @@ paths:
         The newest entries of the bounded ring (500) recording which
         thread called which `conversation` MCP tool — metadata only:
         caller, tool, target, outcome (`ok`|`error`), duration. Message
-        text and tool arguments are never logged. A `target` that never
-        resolved to a thread id is empty (as is `list`'s).
+        text and tool arguments are never logged. A target is a thread id
+        or the project id an edit_project or delete_project call named (and
+        a successful create_project created). It is empty when the call
+        named none.
       parameters:
         - name: caller
           in: query
@@ -424,7 +426,7 @@ paths:
         - name: target
           in: query
           schema: { type: string }
-          description: Only entries aimed at this thread.
+          description: Only entries aimed at this thread or project.
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 500, default: 50 }
@@ -768,7 +770,9 @@ paths:
         Static app knowledge, not owner state — nothing here reads or
         writes a record. A preset names a provider connection (an endpoint
         and a wire style), never a model id: which models a provider serves
-        is that provider's catalog's answer. `custom` entries carry no
+        is that provider's catalog's answer. The list opens with
+        OpenRouter — one API key reaches many models, and the free tier is
+        rate-limited. `custom` entries carry no
         endpoint and open the empty provider form; `local` marks a provider
         on this machine; `needsKey` says the owner must supply a credential.
         The browser offers these on the Utility card only while the install
@@ -788,6 +792,14 @@ paths:
                     items: { $ref: "#/components/schemas/ModelPreset" }
               example:
                 data:
+                  - id: "openrouter"
+                    title: "OpenRouter"
+                    why: "One API key reaches many models. OpenRouter offers a free tier with rate limits."
+                    endpoint: "https://openrouter.ai/api/v1"
+                    style: "completion"
+                    needsKey: true
+                    local: false
+                    custom: false
                   - id: "gemini-studio"
                     title: "Google AI Studio"
                     why: "A free API key from Google AI Studio. The free tier is rate-limited, not unlimited."
@@ -862,6 +874,7 @@ paths:
                         inputModalities: ["text", "image"]
                         outputModalities: ["text"]
                         pricing: { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0, cacheReadPerMillionUsd: 0.125, cacheWritePerMillionUsd: 0 }
+                        free: false
                   - id: "corp-llm"
                     name: ""
                     style: "messages"
@@ -1974,6 +1987,55 @@ paths:
           content:
             application/octet-stream:
               schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/projects/{projectId}/tickets/{ref}/watch:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: ref, in: path, required: true, schema: { type: string, minLength: 1 }, description: Ticket number or ticket id. }
+    post:
+      operationId: watchTicket
+      tags: [board]
+      summary: Add a ticket watcher
+      description: The thread must be in the project. An existing watch is unchanged. The operation does not mark the ticket seen, record activity, or wake threads.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [threadId]
+              properties:
+                threadId: { type: string, minLength: 1 }
+              additionalProperties: false
+      responses:
+        "200":
+          description: The refreshed ticket detail.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketDetail" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+    delete:
+      operationId: unwatchTicket
+      tags: [board]
+      summary: Remove a ticket watcher
+      description: The thread need not still exist or belong to the project. An absent watch is a no-op and returns 200 with the refreshed detail. The operation does not mark the ticket seen, record activity, or wake threads.
+      parameters:
+        - { name: thread, in: query, required: true, schema: { type: string, minLength: 1 } }
+      responses:
+        "200":
+          description: The refreshed ticket detail.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketDetail" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -9013,7 +9075,7 @@ components:
 
     Model:
       type: object
-      required: [id, promptCacheTtl, addedBy]
+      required: [id, promptCacheTtl, addedBy, free]
       description: |
         One catalog entry. Generation parameters that are unset are simply
         absent — "absent" means "don't send" and lets the provider default
@@ -9078,7 +9140,17 @@ components:
             `""` means not declared. `5m` or `1h` declares that one token.
             No catalog importer fills the field yet — a declaration is
             manual until one does.
-        pricing: { $ref: "#/components/schemas/Pricing" }
+        pricing:
+          $ref: "#/components/schemas/Pricing"
+          description: |
+            The declared rate card — absent when the provider never
+            published one, so "no price" reads as unknown rather than
+            free. A declared all-zero card is present and reads
+            `free: true`.
+        free:
+          type: boolean
+          readOnly: true
+          description: True only for a declared zero rate card with no other charges.
         inputModalities:
           type: array
           items: { $ref: "#/components/schemas/Modality" }
@@ -9288,12 +9360,23 @@ components:
     Pricing:
       type: object
       required: [inputPerMillionUsd, outputPerMillionUsd, cacheReadPerMillionUsd, cacheWritePerMillionUsd]
-      description: Per-1M-token USD rate card — informational catalog metadata, never authoritative for billing.
+      description: |
+        Per-1M-token USD rate card — informational catalog metadata, never
+        authoritative for billing. On write the object declares the card:
+        omitting `pricing` on the model leaves the price undeclared
+        (unknown, not free), while an all-zero object without other
+        charges declares free — it does not unset.
       properties:
         inputPerMillionUsd: { type: number, minimum: 0 }
         outputPerMillionUsd: { type: number, minimum: 0 }
         cacheReadPerMillionUsd: { type: number, minimum: 0 }
         cacheWritePerMillionUsd: { type: number, minimum: 0 }
+        otherCharges:
+          type: boolean
+          description: |
+            The card declares a charge outside the four token fields —
+            present only when true; the amount is not part of the
+            contract.
       additionalProperties: false
 
     Aggregator:
@@ -9714,7 +9797,7 @@ components:
         ticket: { $ref: "#/components/schemas/Ticket" }
         comments: { type: array, items: { $ref: "#/components/schemas/TicketComment" } }
         activity: { type: array, items: { $ref: "#/components/schemas/TicketActivity" }, description: Comment activity is not listed; the comment cards are the record. }
-        watchers: { type: array, items: { type: string }, description: Thread ids woken when the ticket changes. }
+        watchers: { type: array, items: { type: string }, description: Thread IDs watching the ticket. Empty when no threads watch it. }
     TicketCounts:
       type: object
       required: [live, archived, unread, byStatus]

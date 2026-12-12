@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	appboard "github.com/jahrulnr/nusashell/application/board"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoboard "github.com/jahrulnr/nusashell/infrastructure/repository/board"
 	repoproject "github.com/jahrulnr/nusashell/infrastructure/repository/project"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
@@ -24,10 +26,10 @@ import (
 	"github.com/jahrulnr/nusashell/migration"
 )
 
-type httpBoardRooms struct{}
+type httpBoardRooms map[string]drepo.ConversationInfo
 
-func (httpBoardRooms) Info(context.Context, string) (drepo.ConversationInfo, error) {
-	return drepo.ConversationInfo{}, nil
+func (r httpBoardRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
+	return r[id], nil
 }
 func (httpBoardRooms) List(context.Context) ([]drepo.ConversationInfo, error) { return nil, nil }
 
@@ -44,6 +46,7 @@ type boardHTTPFixture struct {
 	handler   *gin.Engine
 	projectID string
 	spawner   *boardHTTPSpawner
+	app       *appboard.App
 }
 
 func setupBoardHTTP(t *testing.T) boardHTTPFixture {
@@ -67,7 +70,10 @@ func setupBoardHTTP(t *testing.T) boardHTTPFixture {
 		t.Fatal(err)
 	}
 	spawner := &boardHTTPSpawner{}
-	app := appboard.New(repoboard.New(db), httpBoardRooms{}, files, nil, appboard.Options{
+	app := appboard.New(repoboard.New(db), httpBoardRooms{
+		"c_here":  {ID: "c_here", ProjectID: project.ID()},
+		"c_other": {ID: "c_other", ProjectID: "p_elsewhere"},
+	}, files, nil, appboard.Options{
 		Spawner: spawner,
 		ThreadRoute: func() (appboard.ThreadRoute, error) {
 			return appboard.ThreadRoute{Provider: "prov", Model: "m1"}, nil
@@ -77,7 +83,7 @@ func setupBoardHTTP(t *testing.T) boardHTTPFixture {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	Register(r.Group("/api"), Deps{Board: app, Projects: projects})
-	return boardHTTPFixture{handler: r, projectID: project.ID(), spawner: spawner}
+	return boardHTTPFixture{handler: r, projectID: project.ID(), spawner: spawner, app: app}
 }
 
 func doBoardRequest(t *testing.T, h *gin.Engine, method, path, contentType string, body *bytes.Reader) *httptest.ResponseRecorder {
@@ -312,5 +318,109 @@ func TestBoardHTTPNewAgentAssignee(t *testing.T) {
 	rec = doBoardRequest(t, fx.handler, "GET", base+"?assignee=new", "", nil)
 	if rec.Code != 200 || strings.Contains(rec.Body.String(), `"total":1`) {
 		t.Fatalf("filter by new = %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// The owner adds and removes ticket watchers over HTTP: both routes answer
+// the refreshed detail, adding a thread outside the project is a 409, a
+// malformed thread id a 400, and neither route marks the ticket seen.
+func TestBoardHTTPWatchers(t *testing.T) {
+	fx := setupBoardHTTP(t)
+	ctx := context.Background()
+	// A thread-filed ticket starts owner-unread, so a watch write that
+	// touched the seen mark would show up in every answer below.
+	created, err := fx.app.Create(ctx, fx.projectID, valueobject.ThreadActor("c_a", "fox", "Fox room"), appboard.CreateInput{Title: "Watch me"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/projects/" + fx.projectID + "/tickets/" + strings.TrimPrefix(created.Ref, "#")
+	watch := base + "/watch"
+	type detail struct {
+		Ticket struct {
+			ID          string `json:"id"`
+			OwnerUnread bool   `json:"ownerUnread"`
+		} `json:"ticket"`
+		Comments []json.RawMessage `json:"comments"`
+		Activity []struct {
+			Kind string `json:"kind"`
+		} `json:"activity"`
+		Watchers []string `json:"watchers"`
+	}
+	check := func(rec *httptest.ResponseRecorder, want []string) detail {
+		t.Helper()
+		if rec.Code != 200 {
+			t.Fatalf("%d: %s", rec.Code, rec.Body.String())
+		}
+		var d detail
+		if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
+			t.Fatal(err)
+		}
+		if d.Ticket.ID != created.ID {
+			t.Fatalf("ticket id = %q, want %q", d.Ticket.ID, created.ID)
+		}
+		if d.Comments == nil || d.Activity == nil || d.Watchers == nil {
+			t.Fatalf("detail fields missing: %s", rec.Body.String())
+		}
+		if !slices.Equal(d.Watchers, want) {
+			t.Fatalf("watchers = %v, want %v", d.Watchers, want)
+		}
+		if !d.Ticket.OwnerUnread {
+			t.Fatal("a watch write marked the ticket seen")
+		}
+		return d
+	}
+
+	rec := doBoardRequest(t, fx.handler, "POST", watch, "application/json", bytes.NewReader([]byte(`{"threadId":"c_here"}`)))
+	d := check(rec, []string{"c_here"})
+	if len(d.Activity) != 1 || d.Activity[0].Kind != "created" {
+		t.Fatalf("activity = %+v, want the original created entry", d.Activity)
+	}
+	// Idempotent: the same watch again does not duplicate.
+	rec = doBoardRequest(t, fx.handler, "POST", watch, "application/json", bytes.NewReader([]byte(`{"threadId":"c_here"}`)))
+	check(rec, []string{"c_here"})
+	// A thread outside the project cannot be added.
+	rec = doBoardRequest(t, fx.handler, "POST", watch, "application/json", bytes.NewReader([]byte(`{"threadId":"c_other"}`)))
+	if rec.Code != 409 {
+		t.Fatalf("other-project watch %d: %s", rec.Code, rec.Body.String())
+	}
+	// Empty, blank, and unknown fields are all 400s.
+	for _, body := range []string{`{}`, `{"threadId":""}`, `{"threadId":"  "}`, `{"threadIdx":"c_here"}`} {
+		rec = doBoardRequest(t, fx.handler, "POST", watch, "application/json", bytes.NewReader([]byte(body)))
+		if rec.Code != 400 {
+			t.Fatalf("POST body %s → %d: %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	rec = doBoardRequest(t, fx.handler, "POST", watch, "text/plain", bytes.NewReader([]byte(`{"threadId":"c_here"}`)))
+	if rec.Code != 400 {
+		t.Fatalf("POST text/plain %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Removal is by query, idempotent, and answers the same detail shape.
+	rec = doBoardRequest(t, fx.handler, "DELETE", watch+"?thread=c_here", "", nil)
+	check(rec, []string{})
+	rec = doBoardRequest(t, fx.handler, "DELETE", watch+"?thread=c_here", "", nil)
+	check(rec, []string{})
+	for _, suffix := range []string{"", "?thread=", "?thread=%20%20"} {
+		rec = doBoardRequest(t, fx.handler, "DELETE", watch+suffix, "", nil)
+		if rec.Code != 400 {
+			t.Fatalf("DELETE %q → %d: %s", suffix, rec.Code, rec.Body.String())
+		}
+	}
+
+	// A plain read still reports the ticket unread: no watch write marked it.
+	rec = doBoardRequest(t, fx.handler, "GET", base, "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("detail %d: %s", rec.Code, rec.Body.String())
+	}
+	var plain struct {
+		Ticket struct {
+			OwnerUnread bool `json:"ownerUnread"`
+		} `json:"ticket"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &plain); err != nil {
+		t.Fatal(err)
+	}
+	if !plain.Ticket.OwnerUnread {
+		t.Fatal("watch writes cleared owner-unread")
 	}
 }

@@ -113,6 +113,12 @@ func TestProjectHTTPInstructionsRoundTripAndCap(t *testing.T) {
 		t.Fatalf("updated instructions = %v", updated["instructions"])
 	}
 
+	// Replaying the same body still carries the pre-edit revision: 409.
+	rec = doProjectRequest(t, handler, "PUT", "/api/projects/"+id, string(body))
+	if rec.Code != 409 {
+		t.Fatalf("replayed update %d: %s", rec.Code, rec.Body.String())
+	}
+
 	// A body without the field is still a project with none.
 	body, err = json.Marshal(map[string]any{
 		"name": "Site", "folders": []string{dir}, "updatedAt": updated["updatedAt"],

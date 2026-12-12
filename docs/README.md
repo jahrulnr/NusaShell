@@ -10,6 +10,7 @@ Start with the [NusaShell Guide](index.md) for installation and task-based tutor
 - [Domain model](domain-model.md) — conversations, providers, agents, tools, and invariants.
 - [Adapters](adapters.md) — provider protocols and available tools.
 - [Persistence](persistence.md) — conversation files, settings, and local storage.
+- [Risk surfaces](risk-surfaces.md) — the disclosure inventory: every choice that can weaken safety, privacy, or cost, and the sentence that states its consequence.
 - [Extending NusaShell](extending.md) — adding a provider adapter or tool.
 - [WebSocket protocol](api/websocket.md) — frames and streaming conversation events.
 

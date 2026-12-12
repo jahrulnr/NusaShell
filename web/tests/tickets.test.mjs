@@ -1,9 +1,9 @@
 // "#N" in a message links to the board ticket it names: the project's ticket
 // index pages live and archived numbers, rendered prose links only the ones
 // that exist, and a click opens the room's board pane on that ticket.
-import { calls, mockApi, sockets } from './env.mjs';
+import { calls, mockApi, sockets, sleep as keepAliveSleep } from './env.mjs';
 import { doc, installDOM, Ev } from './dom.mjs';
-import { before, beforeEach, test } from 'node:test';
+import { afterEach, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 installDOM();
@@ -51,6 +51,11 @@ beforeEach(() => {
   ws.sent.length = 0;
   calls.length = 0;
   chat.navigate('#/');
+});
+
+afterEach(() => {
+  state.confirm?.resolve(false);
+  state.confirm = null;
 });
 
 test('the index loads live and archived numbers and links only those', async () => {
@@ -250,5 +255,227 @@ test('emptying the description sends clear body, not an empty string', async () 
     [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Save').click();
     await sleep(30);
     assert.deepEqual(patches().at(-1)?.body, { clear: ['body'] }, 'the emptied description leaves through clear');
+  } finally { unmount(host); }
+});
+
+// ---------- deleted tickets: every pointer to them dies with them ----------
+
+const waitFor = async (done, message) => {
+  for (let i = 0; i < 100; i++) {
+    if (done()) return;
+    await keepAliveSleep(10);
+  }
+  assert.fail(message);
+};
+const confirmDelete = async () => {
+  await waitFor(() => state.confirm?.confirm === 'Delete', 'the confirmation never opened');
+  const { resolve } = state.confirm;
+  state.confirm = null;
+  resolve(true);
+};
+
+const delTicket = (n) => updTicket({ id: 'tk_' + n, number: n, ref: '#' + n, title: 'Ticket ' + n });
+const delPane = (pid, r) => mount(html`<${BoardPane} projectId=${pid} open=${r.boardOpen} room=${r} />`);
+const delRoom = (pid, ref) => ({ id: 'c_' + pid, info: { projectId: pid }, boardOpen: ref ? { ref, at: 1 } : undefined });
+const rowButton = (host, ref) => [...host.querySelectorAll('[data-ticket-row]')].find((el) => el.getAttribute('data-ticket-row') === ref);
+const clickDeleteItem = async (host) => {
+  byAria(host, 'button', 'Ticket actions').click();
+  await waitFor(() => [...host.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Delete'), 'the actions menu never opened');
+  [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Delete').click();
+};
+const detailCalls = (pid, n) => calls.filter((c) => c.method === 'GET' && c.url.includes(`/api/projects/${pid}/tickets/${n}?seen=1`));
+
+// delBoard answers a three-ticket project whose live set the test shrinks
+// through the delete routes; failDelete makes that ref's DELETE answer 500.
+const delBoard = (pid, { failDelete = new Set() } = {}) => {
+  const live = new Set([1, 2, 3]);
+  const rows = [delTicket(1), delTicket(2), delTicket(3)];
+  const gone = () => [404, { code: 'not_found', detail: 'gone' }];
+  const detail = (n) => () => (live.has(n) ? updDetail(rows[n - 1]) : gone());
+  const routes = {};
+  for (const n of [1, 2, 3]) routes[`GET /api/projects/${pid}/tickets/${n}`] = detail(n);
+  for (const n of [1, 2, 3]) {
+    routes[`DELETE /api/projects/${pid}/tickets/${n}`] = () => {
+      if (failDelete.has(n)) return [500, { code: 'http_500', detail: 'boom' }];
+      live.delete(n);
+      return [204, null];
+    };
+  }
+  routes[`GET /api/projects/${pid}/tickets`] = () => ({
+    tickets: rows.filter((t) => live.has(t.number)), total: live.size, counts: null,
+  });
+  return { live, routes };
+};
+
+test('deleting the ticket a transcript link opened forgets the link', async () => {
+  const { routes } = delBoard('pda');
+  mockApi(routes);
+  state.projectThreads = { pda: [] };
+  const r = delRoom('pda', '0001'); // the transcript writes '#'-less, zero-padded refs
+  const host = delPane('pda', r);
+  try {
+    await waitFor(() => byAria(host, 'button', 'Ticket actions'), 'ticket #1 never opened');
+    await clickDeleteItem(host);
+    await confirmDelete();
+    await waitFor(() => rowButton(host, '#2') && !byAria(host, 'button', 'Ticket actions'), 'the list never came back');
+    assert.equal(r.boardOpen, undefined, 'the transcript shortcut survived the delete');
+    const seen = detailCalls('pda', 1).length;
+    assert.ok(seen >= 1, 'the detail was never fetched');
+    unmount(host);
+    const host2 = delPane('pda', r); // remount: boardOpen is gone, so the list stays
+    try {
+      await waitFor(() => rowButton(host2, '#2'), 'the list did not survive the remount');
+      assert.equal(detailCalls('pda', 1).length, seen, 'reopening the pane refetched the deleted ticket');
+    } finally { unmount(host2); }
+  } finally { unmount(host); }
+});
+
+test('deleting a different ticket keeps the transcript shortcut', async () => {
+  const { routes } = delBoard('pdb');
+  mockApi(routes);
+  state.projectThreads = { pdb: [] };
+  const r = delRoom('pdb', '2');
+  const host = delPane('pdb', r);
+  try {
+    await waitFor(() => byAria(host, 'button', 'Ticket actions'), 'ticket #2 never opened');
+    byAria(host, 'button', 'Back to the list').click();
+    await waitFor(() => rowButton(host, '#1'), 'the list never rendered');
+    rowButton(host, '#1').click();
+    await waitFor(() => byAria(host, 'button', 'Ticket actions'), 'ticket #1 never opened from the list');
+    await clickDeleteItem(host);
+    await confirmDelete();
+    await waitFor(() => rowButton(host, '#2') && !byAria(host, 'button', 'Ticket actions'), 'the list never came back');
+    assert.equal(r.boardOpen?.ref, '2', 'deleting #1 cleared the shortcut to #2');
+  } finally { unmount(host); }
+});
+
+test('bulk delete clears only the shortcut of a ticket it removed', async () => {
+  const { routes } = delBoard('pdc', { failDelete: new Set([2]) });
+  mockApi(routes);
+  state.projectThreads = { pdc: [] };
+  const r = delRoom('pdc', '1');
+  const host = delPane('pdc', r);
+  try {
+    await waitFor(() => byAria(host, 'button', 'Ticket actions'), 'ticket #1 never opened');
+    byAria(host, 'button', 'Back to the list').click();
+    await waitFor(() => rowButton(host, '#1'), 'the list never rendered');
+    byAria(host, 'button', 'Select #1').click();
+    await waitFor(() => byAria(host, 'button', 'Select #1')?.getAttribute('aria-checked') === 'true', 'selection did not render');
+    byAria(host, 'button', 'Select #2').click();
+    await waitFor(() => byAria(host, 'button', 'Delete selected'), 'the bulk bar never appeared');
+    byAria(host, 'button', 'Delete selected').click();
+    await confirmDelete();
+    await waitFor(() => r.boardOpen === undefined && !rowButton(host, '#1'), 'the deleted row and shortcut stayed');
+    assert.ok(rowButton(host, '#2'), 'the failed delete removed its row anyway');
+    rowButton(host, '#3').click();
+    await waitFor(() => byAria(host, 'button', 'Ticket actions'), 'ticket #3 did not open after the bulk delete');
+  } finally { unmount(host); }
+});
+
+test('bulk delete keeps the shortcut of a ticket it failed to remove', async () => {
+  const { routes } = delBoard('pdd', { failDelete: new Set([2]) });
+  mockApi(routes);
+  state.projectThreads = { pdd: [] };
+  const r = delRoom('pdd', '2');
+  const host = delPane('pdd', r);
+  try {
+    await waitFor(() => byAria(host, 'button', 'Ticket actions'), 'ticket #2 never opened');
+    byAria(host, 'button', 'Back to the list').click();
+    await waitFor(() => rowButton(host, '#1'), 'the list never rendered');
+    byAria(host, 'button', 'Select #1').click();
+    await waitFor(() => byAria(host, 'button', 'Select #1')?.getAttribute('aria-checked') === 'true', 'selection did not render');
+    byAria(host, 'button', 'Select #2').click();
+    await waitFor(() => byAria(host, 'button', 'Delete selected'), 'the bulk bar never appeared');
+    byAria(host, 'button', 'Delete selected').click();
+    await confirmDelete();
+    await waitFor(() => !rowButton(host, '#1') && rowButton(host, '#2'), 'the list did not settle after the mixed delete');
+    assert.equal(r.boardOpen?.ref, '2', 'the failed delete cleared the shortcut to #2');
+  } finally { unmount(host); }
+});
+
+test('a ticket gone before it opens returns to the list, not an error', async () => {
+  mockApi({
+    'GET /api/projects/pde/tickets/1': [404, { code: 'not_found', detail: 'gone' }],
+    'GET /api/projects/pde/tickets': { tickets: [delTicket(2)], total: 1, counts: null },
+  });
+  state.projectThreads = { pde: [] };
+  const r = delRoom('pde', '0001');
+  const host = delPane('pde', r);
+  try {
+    await waitFor(() => rowButton(host, '#2'), 'the list never replaced the missing ticket');
+    assert.ok(state.toasts.some((t) => t.message === 'This ticket no longer exists.'), 'no gone-toast');
+    assert.equal(r.boardOpen, undefined, 'the shortcut to the missing ticket stayed');
+    assert.ok(!host.textContent.includes('Could not load'), 'a deleted ticket rendered a retryable error');
+  } finally { unmount(host); }
+});
+
+test('a ticket deleted elsewhere returns to the list on the board frame', async () => {
+  let gone = false;
+  mockApi({
+    'GET /api/projects/pdf/tickets/1': () => (gone ? [404, { code: 'not_found', detail: 'gone' }] : updDetail(delTicket(1))),
+    'GET /api/projects/pdf/tickets': { tickets: [delTicket(2)], total: 1, counts: null },
+  });
+  state.projectThreads = { pdf: [] };
+  const r = delRoom('pdf', '1');
+  const host = delPane('pdf', r);
+  try {
+    await waitFor(() => byAria(host, 'button', 'Ticket actions'), 'ticket #1 never opened');
+    gone = true;
+    ws.serve({ type: 'board.changed', payload: { projectId: 'pdf', ticketId: 'tk_1' } });
+    await waitFor(() => rowButton(host, '#2') && !byAria(host, 'button', 'Ticket actions'), 'the list never came back after the remote delete');
+    assert.ok(state.toasts.some((t) => t.message === 'This ticket no longer exists.'), 'no gone-toast');
+    assert.equal(r.boardOpen, undefined, 'the shortcut to the remotely deleted ticket stayed');
+    assert.ok(!host.textContent.includes('Could not load'), 'a deleted ticket rendered a retryable error');
+  } finally { unmount(host); }
+});
+
+test('a ticket that fails to load keeps its error, shortcut, and retry', async () => {
+  let ok = false;
+  mockApi({
+    'GET /api/projects/pdg/tickets/1': () => (ok ? updDetail(delTicket(1)) : [500, { code: 'http_500', detail: 'boom' }]),
+    'GET /api/projects/pdg/tickets': { tickets: [delTicket(2)], total: 1, counts: null },
+  });
+  state.projectThreads = { pdg: [] };
+  const r = delRoom('pdg', '1');
+  const host = delPane('pdg', r);
+  const retryButton = () => [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Retry');
+  try {
+    await waitFor(() => retryButton(), 'the error block never rendered');
+    assert.ok(host.textContent.includes('Could not load the ticket'), 'the wrong error rendered');
+    assert.equal(r.boardOpen?.ref, '1', 'a transient failure cleared the shortcut');
+    ok = true;
+    retryButton().click();
+    await waitFor(() => byAria(host, 'button', 'Ticket actions'), 'retry never loaded the ticket');
+  } finally { unmount(host); }
+});
+
+test('a late refresh for the previous ticket cannot replace the active detail', async () => {
+  const { routes } = delBoard('pdr');
+  let finish;
+  routes['PATCH /api/projects/pdr/tickets/1'] = () => new Promise((resolve) => {
+    finish = () => resolve(delTicket(1));
+  });
+  routes['GET /api/projects/pdr/conversations'] = [];
+  mockApi(routes);
+  state.projectThreads = { pdr: [] };
+  const r = delRoom('pdr', '1');
+  const host = delPane('pdr', r);
+  const listCalls = () => calls.filter((c) => c.method === 'GET' && c.url.includes('/api/projects/pdr/tickets') && !c.url.includes('/tickets/'));
+  try {
+    await waitFor(() => byAria(host, 'button', 'Ticket actions'), 'ticket #1 never opened');
+    await waitFor(() => byAria(host, 'button', 'Remove label auth'), 'the label chip never rendered');
+    byAria(host, 'button', 'Remove label auth').click();
+    await waitFor(() => finish, 'the label patch never fired');
+    byAria(host, 'button', 'Back to the list').click();
+    await waitFor(() => rowButton(host, '#2'), 'the list never rendered');
+    rowButton(host, '#2').click();
+    await waitFor(() => byAria(host, 'button', 'Ticket actions') && host.textContent.includes('Ticket 2'), 'ticket #2 never opened');
+    const detail1 = detailCalls('pdr', 1).length;
+    const lists = listCalls().length;
+    finish();
+    await waitFor(() => listCalls().length > lists, 'the post-patch list reload never ran');
+    await keepAliveSleep(30); // let a stray stale fetch land before judging
+    assert.equal(detailCalls('pdr', 1).length, detail1, 'the stale refresh refetched ticket #1');
+    assert.ok(host.textContent.includes('Ticket 2') && byAria(host, 'button', 'Ticket actions'), 'the previous ticket replaced the active detail');
   } finally { unmount(host); }
 });

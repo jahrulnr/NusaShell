@@ -422,8 +422,9 @@ export function selectResync(el, ss, value, options) {
   if (el._value === value && el._data === data) return false;
   el._data = data;
   el._value = value;
-  // An entry with options is a labelled group of them.
-  const opt = (o) => ({ value: o.value, text: o.text, selected: o.value === value });
+  // An entry with options is a labelled group of them. A placeholder option
+  // keeps its flag so slim-select can show it as the empty choice's text.
+  const opt = (o) => ({ value: o.value, text: o.text, selected: o.value === value, ...(o.placeholder ? { placeholder: true } : {}) });
   ss.setData(options.map((o) => (o.options ? { label: o.label, options: o.options.map(opt) } : opt(o))));
   return true;
 }

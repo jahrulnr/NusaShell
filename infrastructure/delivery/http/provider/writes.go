@@ -88,10 +88,19 @@ func (b *upsertBody) toInput(id string) (appprovider.ProviderInput, error) {
 			}
 			mi.MediaOptions = mo
 		}
-		if mb.Pricing != nil {
+		if r := mb.Pricing; r != nil {
+			// A pricing object is a declaration: it must carry all four
+			// token rates. An omitted or null object stays undeclared;
+			// {} is a declaration attempt, not an empty card.
+			if r.InputPerMillionUsd == nil || r.OutputPerMillionUsd == nil ||
+				r.CacheReadPerMillionUsd == nil || r.CacheWritePerMillionUsd == nil {
+				return in, apperror.New(400, "invalid model",
+					errors.New("model "+mb.ID+": pricing must include all four token rates"))
+			}
 			p, err := valueobject.NewPricing(
-				mb.Pricing.InputPerMillionUsd, mb.Pricing.OutputPerMillionUsd,
-				mb.Pricing.CacheReadPerMillionUsd, mb.Pricing.CacheWritePerMillionUsd)
+				*r.InputPerMillionUsd, *r.OutputPerMillionUsd,
+				*r.CacheReadPerMillionUsd, *r.CacheWritePerMillionUsd,
+				r.OtherCharges)
 			if err != nil {
 				return in, apperror.New(400, "invalid model",
 					errors.New("model "+mb.ID+": "+err.Error()))
@@ -104,28 +113,28 @@ func (b *upsertBody) toInput(id string) (appprovider.ProviderInput, error) {
 }
 
 type modelInputBody struct {
-	ID               string      `json:"id"`
-	Temperature      *float64    `json:"temperature"`
-	TopP             *float64    `json:"topP"`
-	TopK             *int        `json:"topK"`
-	MaxOutputTokens  *int        `json:"maxOutputTokens"`
-	PresencePenalty  *float64    `json:"presencePenalty"`
-	FrequencyPenalty *float64    `json:"frequencyPenalty"`
-	Seed             *int64      `json:"seed"`
-	StopSequences    []string    `json:"stopSequences"`
-	Effort           string      `json:"effort"`
-	ModelType        string      `json:"modelType"`
-	Style            string      `json:"style"`
-	ContextWindow    int         `json:"contextWindow"`
-	Pricing          *pricingDTO `json:"pricing"`
-	InputModalities  []string    `json:"inputModalities"`
-	OutputModalities []string    `json:"outputModalities"`
-	Name             string      `json:"name"`
-	Canonical        string      `json:"canonical"`
-	AliasOf          string      `json:"aliasOf"`
-	OutputLimit      int         `json:"outputLimit"`
-	MaxImages        int         `json:"maxImages"`
-	SupportedEfforts []string    `json:"supportedEfforts"`
+	ID               string            `json:"id"`
+	Temperature      *float64          `json:"temperature"`
+	TopP             *float64          `json:"topP"`
+	TopK             *int              `json:"topK"`
+	MaxOutputTokens  *int              `json:"maxOutputTokens"`
+	PresencePenalty  *float64          `json:"presencePenalty"`
+	FrequencyPenalty *float64          `json:"frequencyPenalty"`
+	Seed             *int64            `json:"seed"`
+	StopSequences    []string          `json:"stopSequences"`
+	Effort           string            `json:"effort"`
+	ModelType        string            `json:"modelType"`
+	Style            string            `json:"style"`
+	ContextWindow    int               `json:"contextWindow"`
+	Pricing          *pricingInputBody `json:"pricing"`
+	InputModalities  []string          `json:"inputModalities"`
+	OutputModalities []string          `json:"outputModalities"`
+	Name             string            `json:"name"`
+	Canonical        string            `json:"canonical"`
+	AliasOf          string            `json:"aliasOf"`
+	OutputLimit      int               `json:"outputLimit"`
+	MaxImages        int               `json:"maxImages"`
+	SupportedEfforts []string          `json:"supportedEfforts"`
 	// PromptCacheTtl is capabilities.prompt_cache.ttl for this model: one token,
 	// "" or absent to clear. A pointer tells "absent" from "clear" the way apiKey
 	// does, though both end in the same place — a PUT replaces the document.
@@ -137,6 +146,17 @@ type modelInputBody struct {
 	// projection does not trip the strict decoder. The server derives
 	// provenance itself — this value is never mapped into the input.
 	AddedBy string `json:"addedBy"`
+}
+
+// pricingInputBody is the write shape of a declared rate card: pointers
+// tell "absent" from "zero", so {} cannot masquerade as an all-zero
+// declaration. OtherCharges is a bool — false and absent agree.
+type pricingInputBody struct {
+	InputPerMillionUsd      *float64 `json:"inputPerMillionUsd"`
+	OutputPerMillionUsd     *float64 `json:"outputPerMillionUsd"`
+	CacheReadPerMillionUsd  *float64 `json:"cacheReadPerMillionUsd"`
+	CacheWritePerMillionUsd *float64 `json:"cacheWritePerMillionUsd"`
+	OtherCharges            bool     `json:"otherCharges"`
 }
 
 // put replaces the whole readable document at :id — Upsert owns apiKey

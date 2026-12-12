@@ -99,6 +99,90 @@ func TestListModelsCompletionMetadata(t *testing.T) {
 	}
 }
 
+// catalogPricing reads the provider's raw rate map whole: the four token
+// fields feed the rate card and an unreadable one makes the card unknown,
+// while an unreadable rate outside them only blocks a free verdict — a
+// card with known paid rates keeps them. A discount is metadata, not a
+// rate, and a missing or empty card is unknown — never "free".
+func TestCatalogPricing(t *testing.T) {
+	rates := func(kv map[string]any) map[string]json.RawMessage {
+		out := map[string]json.RawMessage{}
+		for k, v := range kv {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[k] = raw
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		rates                             map[string]json.RawMessage
+		want                              bool // a card is declared
+		free, otherCharges                bool
+		input, output, cacheRead, cacheWr float64
+	}{
+		"missing":             {rates: nil},
+		"empty":               {rates: rates(map[string]any{})},
+		"discount only":       {rates: rates(map[string]any{"discount": "0.5"})},
+		"null fields":         {rates: rates(map[string]any{"prompt": nil, "completion": nil})},
+		"quoted null literal": {rates: rates(map[string]any{"prompt": "null"})},
+		"bad rate":            {rates: rates(map[string]any{"prompt": "not-a-number"})},
+		"negative rate":       {rates: rates(map[string]any{"prompt": "-1"})},
+		"non-scalar rate":     {rates: rates(map[string]any{"prompt": map[string]any{"x": 1}})},
+		"empty string rate":   {rates: rates(map[string]any{"prompt": ""})},
+		// An unreadable rate outside the token fields cannot prove a card
+		// free, but it does not erase rates that are known.
+		"invalid other alone":       {rates: rates(map[string]any{"image": "-1"})},
+		"zero tokens invalid other": {rates: rates(map[string]any{"prompt": "0", "completion": "0", "image": "-1"})},
+		"declared zero": {
+			rates: rates(map[string]any{"prompt": "0", "completion": "0", "request": "0", "discount": "0.1"}),
+			want:  true, free: true,
+		},
+		"other charge": {
+			rates: rates(map[string]any{"prompt": "0", "completion": "0", "request": "0.01"}),
+			want:  true, otherCharges: true,
+		},
+		"zero other charge": {
+			rates: rates(map[string]any{"prompt": "0", "request": "0"}),
+			want:  true, free: true,
+		},
+		"token rates": {
+			rates: rates(map[string]any{"prompt": "0.0000028", "completion": "0.0000088",
+				"input_cache_read": "0.00000056", "input_cache_write": "0.0000035"}),
+			want: true, input: 2.8, output: 8.8, cacheRead: 0.56, cacheWr: 3.5,
+		},
+		"bare number": {rates: rates(map[string]any{"prompt": 0}), want: true, free: true},
+		"paid tokens invalid other": {
+			rates: rates(map[string]any{"prompt": "0.001", "image": "-1"}),
+			want:  true, input: 1000,
+		},
+		"charged other invalid other": {
+			rates: rates(map[string]any{"request": "0.01", "image": "-1"}),
+			want:  true, otherCharges: true,
+		},
+	} {
+		p := catalogPricing(tc.rates)
+		if !tc.want {
+			if p != nil {
+				t.Errorf("%s: want unknown, got %+v", name, p)
+			}
+			continue
+		}
+		if p == nil {
+			t.Errorf("%s: want a declared card, got nil", name)
+			continue
+		}
+		if !p.Declared() || p.IsFree() != tc.free || p.HasOtherCharges() != tc.otherCharges ||
+			p.InputPerM() != tc.input || p.OutputPerM() != tc.output ||
+			p.CacheReadPerM() != tc.cacheRead || p.CacheWritePerM() != tc.cacheWr {
+			t.Errorf("%s: got declared=%v free=%v other=%v in=%v out=%v cache=%v/%v",
+				name, p.Declared(), p.IsFree(), p.HasOtherCharges(),
+				p.InputPerM(), p.OutputPerM(), p.CacheReadPerM(), p.CacheWritePerM())
+		}
+	}
+}
+
 // opencode's zen/go catalogs use the models.dev shape: a model kind,
 // MIME-typed modality lists, token limits, and reasoning efforts under
 // capabilities. The kind and modalities are what keep decision, image,

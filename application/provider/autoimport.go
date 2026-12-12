@@ -8,7 +8,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -318,7 +317,7 @@ func applyCatalogModel(m *entity.Model, cm dservice.CatalogModel, provStyle enum
 		m.SetPromptCacheDeclared(cm.PromptCacheTTL)
 		changed = true
 	}
-	if m.Pricing() == (valueobject.Pricing{}) && cm.Pricing != nil {
+	if !m.Pricing().Declared() && cm.Pricing != nil {
 		m.SetPricing(*cm.Pricing)
 		changed = true
 	}

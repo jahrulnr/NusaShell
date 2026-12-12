@@ -63,7 +63,7 @@ func pricedModel(t *testing.T) entity.Model {
 		t.Fatal(err)
 	}
 	// $3 / $15 / $0.30 / $3.75 per 1M — input, output, cache read, cache write.
-	pricing, err := valueobject.NewPricing(3, 15, 0.30, 3.75)
+	pricing, err := valueobject.NewPricing(3, 15, 0.30, 3.75, false)
 	if err != nil {
 		t.Fatal(err)
 	}

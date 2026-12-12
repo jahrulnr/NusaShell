@@ -50,7 +50,7 @@ func TestSaveLoadRoundtrip(t *testing.T) {
 	m.SetOutputLimit(32_000)
 	m.SetSupportedEfforts([]enum.Effort{enum.EffortLow, enum.EffortMax})
 	m.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
-	p, _ := valueobject.NewPricing(15, 75, 1.5, 18.75)
+	p, _ := valueobject.NewPricing(15, 75, 1.5, 18.75, false)
 	m.SetPricing(p)
 	m.SetOptionalContent("openrouter.provider_order", "anthropic")
 	g.SetModels([]entity.Model{m})
@@ -480,6 +480,75 @@ func TestLoadRejectsOrNormalizesNegativeResourceLimits(t *testing.T) {
 	if m.ContextWindow() < 0 || m.OutputLimit() < 0 || m.MaxImages() < 0 {
 		t.Fatalf("loaded negative limits: context=%d output=%d images=%d",
 			m.ContextWindow(), m.OutputLimit(), m.MaxImages())
+	}
+}
+
+// A stored pricing block is a declaration only when the writer marked it
+// declared or it carries a nonzero rate: released writers omitted all-zero
+// cards, so an unmarked zero block is not a declaration — it reads as
+// unknown and the catalog merge may still backfill it. A marked zero card
+// round-trips declared and free.
+func TestPricingRecordDeclaresZeroExplicitly(t *testing.T) {
+	dir := t.TempDir()
+	rec := `{"id":"g","style":"completion","endpoint":"https://x","stream":true,"models":[
+		{"id":"absent"},
+		{"id":"unmarked-zero","pricing":{"inputPerM":0,"outputPerM":0,"cacheReadPerM":0,"cacheWritePerM":0}},
+		{"id":"legacy-positive","pricing":{"inputPerM":15,"outputPerM":75,"cacheReadPerM":1.5,"cacheWritePerM":18.75}},
+		{"id":"marked-zero","pricing":{"declared":true,"inputPerM":0,"outputPerM":0,"cacheReadPerM":0,"cacheWritePerM":0}}
+	]}`
+	if err := os.WriteFile(filepath.Join(dir, "g.json"), []byte(rec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g, err := NewProviderRepository(dir, nil).Load(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := func(id string) entity.Model {
+		t.Helper()
+		m, ok := g.Model(id)
+		if !ok {
+			t.Fatalf("model %q missing after load", id)
+		}
+		return m
+	}
+	for _, id := range []string{"absent", "unmarked-zero"} {
+		p := model(id).Pricing()
+		if p.Declared() || p.IsFree() {
+			t.Fatalf("%s: want undeclared and not free, got Declared=%v IsFree=%v", id, p.Declared(), p.IsFree())
+		}
+	}
+	legacy := model("legacy-positive").Pricing()
+	if !legacy.Declared() || legacy.IsFree() || legacy.InputPerM() != 15 || legacy.OutputPerM() != 75 {
+		t.Fatalf("legacy card must keep its declared rates: %+v", legacy)
+	}
+	marked := model("marked-zero").Pricing()
+	if !marked.Declared() || !marked.IsFree() {
+		t.Fatalf("marked zero must be declared and free: %+v", marked)
+	}
+
+	// Re-encoding writes the marker back on declared cards and serializes
+	// no pricing at all for undeclared ones.
+	enc := encodeProvider(g)
+	pricingOf := func(id string) *pricingRecord {
+		t.Helper()
+		for _, mr := range enc.Models {
+			if mr.ID == id {
+				return mr.Pricing
+			}
+		}
+		t.Fatalf("encoded model %q missing", id)
+		return nil
+	}
+	if pr := pricingOf("marked-zero"); pr == nil || !pr.Declared || pr.InputPerM != 0 || pr.OtherCharges {
+		t.Fatalf("marked zero must re-encode its declaration: %+v", pr)
+	}
+	if pr := pricingOf("legacy-positive"); pr == nil || !pr.Declared || pr.InputPerM != 15 {
+		t.Fatalf("legacy card must re-encode declared with its rates: %+v", pr)
+	}
+	for _, id := range []string{"absent", "unmarked-zero"} {
+		if pr := pricingOf(id); pr != nil {
+			t.Fatalf("%s must not serialize pricing: %+v", id, pr)
+		}
 	}
 }
 

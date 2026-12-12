@@ -125,6 +125,8 @@ before relying on that combination.
 | `links.details` | Path to the endpoints listing |
 | `reasoning`, `benchmarks`, `is_open_weight`, `hugging_face_id`, `default_parameters` | Extra metadata when present |
 
+For free discovery, check all declared rates, not just prompt and completion: a model can declare zero token rates and a charge for requests, images, or other units. A missing rate card is unknown. A discount is not a rate. Do not infer price from a model id.
+
 ### Endpoint (high-signal)
 
 | Field | Meaning |
