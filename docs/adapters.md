@@ -181,13 +181,13 @@ system never sees them.
 message followed by `tool`-role messages when it carries executed calls.
 Three details matter:
 
-- **Injection vs origin calls.** Calls of `enum.TooltypeInjection` are
-  application-originated hydration. On a `RoleSystem` record (the workspace
-  and origin pins) they encode as the completed `tool_calls` + `tool` pair
-  they record — the harness ran them on the model's behalf — so observed
-  evidence rides at tool-output trust rather than inside an instruction turn.
-  On any other carrier (legacy user-role records) they fold into the message
-  text instead, and their output attachments are never encoded.
+- **Origin vs delegated calls.** Calls of `enum.TooltypeOrigin` are
+  model-originated and encode as real `tool_calls` plus `tool`-role
+  results. `enum.TooltypeDelegated` calls — work an external ACP agent
+  ran inside its own turn — never claim a model call slot. Harness
+  context never rides a call at all: standing sections live in the
+  system prompt and per-step records are user-role `harness` lines
+  wrapped in `<system-reminder>`, encoded as plain user text.
 - **Tool output attachments ride a synthetic user message.** The
   chat-completions `tool` role is text-only, so media a call produced is sent
   as an openclaw-style follow-up user message labeling the call it came from.
@@ -432,11 +432,11 @@ The wire is role-alternated `contents` of typed parts (`user`/`model` only —
   `generatecontent.parts` — stores signed and thought parts verbatim with
   `{"refill":"text"}`/`{"refill":"functionCall"}` placeholders; a verbatim
   signed call still consumes its domain call slot so refills stay aligned.
-- **Injected evidence.** Injection calls are application-originated and
-  carry no provider signature — an unsigned replayed `functionCall` is a
-  guaranteed 400 on this wire, so hydration records fold into turn text
-  with the untrusted-evidence tag like every other injection carrier;
-  output is never dropped.
+- **Only model-origin calls become `functionCall`.** A call the model did
+  not make carries no provider signature — an unsigned replayed
+  `functionCall` is a guaranteed 400 on this wire, so harness reminders
+  encode as user-role text and calls on non-assistant carriers never
+  fabricate a call part; output is never dropped.
 - **Family-aware thinking.** `generationConfig.thinkingConfig` maps effort
   by model family: `gemini-3` ids take `thinkingLevel` (clamped to `high`),
   `gemini-2.5` takes `includeThoughts` alone (invented budgets get

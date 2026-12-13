@@ -338,7 +338,7 @@ func (studioExec) snapshot(conv *aggregate.Conversation, askedProvider, askedMod
 
 func (e studioExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conversation, driver EnvironmentDriver, sealed bool, _, _ string, onEvent event.TurnEventHandler) error {
 	convID := j.ConvID()
-	if err := d.Convs.RewriteFrom(ctx, convID, j.MsgID, j.Content); err != nil {
+	if err := d.Convs.RewriteFrom(ctx, convID, j.MsgID, j.Input); err != nil {
 		return err
 	}
 	if sealed {

@@ -859,7 +859,7 @@ func TestNonAssistantCallNeverEmitsFunctionCall(t *testing.T) {
 
 	conv := newConv(t)
 	sys, _ := entity.NewMessage(enum.RoleSystem, "")
-	call, _ := entity.NewToolCall("call_ws", "workspace", `{"path":"/srv/ws"}`, enum.TooltypeDelegated)
+	call, _ := entity.NewToolCall("call_ws", "project_context", `{"path":"/srv/ws"}`, enum.TooltypeDelegated)
 	call.SetStoredOutput("workspace changed to /srv/ws", "")
 	sys.AddToolCall(call)
 	conv.Append(sys)

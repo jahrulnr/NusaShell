@@ -394,9 +394,9 @@ func TestContactAccessDeniesHydration(t *testing.T) {
 	contacts := &fakeContactAccess{adm: admittedContact(contactRules(dir))}
 	d := contactJobDeps(t, svc, contacts, dir)
 	bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
-	// "workspace" is a classified read tool — allowed by read_workspace.
-	// "mystery_probe" is unclassified — fails closed.
-	bundle.Tools["workspace"] = mkTool("workspace", &allowedRan)
+	// "project_context" is a classified read tool — allowed by
+	// read_workspace. "mystery_probe" is unclassified — fails closed.
+	bundle.Tools["project_context"] = mkTool("project_context", &allowedRan)
 	bundle.Tools["mystery_probe"] = mkTool("mystery_probe", &deniedRan)
 	d.Environments[enum.EnvironmentLocal] = bundle
 

@@ -342,6 +342,19 @@ paths:
             page meta is `offset: 0`, `limit` = `total` = the row count,
             `hasMore: false`. The sidebar's Channels section reads exactly this
             set. Any other value is `400` `invalid_argument`.
+        - name: workerOf
+          in: query
+          schema: { type: string }
+          description: |
+            A room id answers **the complete set, not a page**: every worker
+            room that room spawned, decorated like list rows — the parent's
+            Workers tab. `offset`/`limit` do not apply (`400`
+            `invalid_argument`), and combining it with `projectId` or
+            `channelLinked` is `400` `invalid_argument`; the page meta is
+            `offset: 0`, `limit` = `total` = the row count, `hasMore: false`.
+            An empty value is absent — the ordinary list, which omits a
+            worker whose parent still exists (an orphaned worker lists as an
+            ordinary row).
       responses:
         "200":
           description: One page of conversation projections.

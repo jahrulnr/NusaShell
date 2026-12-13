@@ -589,9 +589,9 @@ test('an edit or a retry in an agent thread carries no agent, a send does', asyn
   await sleep(40);
   const r = state.rooms.c_ag;
 
-  assert.equal(chat.editMessage(r, r.messages[0], 'first, reworded'), true);
+  assert.equal(chat.editMessage(r, r.messages[0], { ...chat.storedEditBody(r.messages[0]), text: 'first, reworded' }), true);
   const edit = ws.sent.findLast((c) => c.type === 'turn.edit');
-  assert.deepEqual(edit.payload, { messageId: 'm1', content: 'first, reworded' });
+  assert.deepEqual(edit.payload, { messageId: 'm1', content: 'first, reworded', keepAttachments: [0] });
   assert.equal(r.pendingOpen.attachments[0].name, 'note.pdf');
   assert.equal(r.pendingOpen.annotations[0].pickId, 'p1');
   assert.equal(r.pendingOpen.recording.id, 'rec1');
@@ -616,7 +616,7 @@ test('an edit in a provider thread still carries the picker\'s model and effort'
   chat.navigate('#/c/c_pv');
   await sleep(40);
   const r = state.rooms.c_pv;
-  assert.equal(chat.editMessage(r, r.messages[0], 'reworded'), true);
+  assert.equal(chat.editMessage(r, r.messages[0], { text: 'reworded', keep: [] }), true);
   const edit = ws.sent.findLast((c) => c.type === 'turn.edit');
   assert.deepEqual([edit.payload.providerId, edit.payload.modelId, edit.payload.effort], ['p', 'm', 'default']);
   assert.equal('agentId' in edit.payload, false);

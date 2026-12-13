@@ -37,7 +37,7 @@ func NewSkillsTool(store drepo.Skills) (dservice.Tool, error) {
 	if store == nil {
 		return nil, errors.New("skills repository is required")
 	}
-	schema, err := valueobject.NewToolSchema("skills", "Reports the available skills for the bound workspace. The catalog is part of the room's system context and later changes arrive as system reminders; call this only when that catalog is missing from context.", json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Optional workspace context; execution uses the workspace bound by the harness"}}}`), true, enum.ToolPermissionGeneral, valueobject.ReadOnly())
+	schema, err := valueobject.NewToolSchema("skills", "Lists the skills available for the bound workspace, one line each. The same list is in your system prompt and changes arrive as reminders; call this only when you need the current list.", json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Optional workspace context; execution uses the workspace bound by the harness"}}}`), true, enum.ToolPermissionGeneral, valueobject.ReadOnly())
 	if err != nil {
 		return nil, err
 	}
@@ -63,11 +63,7 @@ func (tool *SkillsTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservi
 	if err != nil {
 		return dservice.ToolResult{}, err
 	}
-	text, err := appskill.RenderCatalog(catalog)
-	if err != nil {
-		return dservice.ToolResult{}, err
-	}
-	return dservice.ToolResult{Text: text}, nil
+	return dservice.ToolResult{Text: appskill.RenderCatalog(catalog)}, nil
 }
 
 // skillsChangedRecord is the name a catalog delta persists under — no

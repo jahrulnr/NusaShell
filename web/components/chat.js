@@ -1,6 +1,6 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, state, emit, toast } from '../lib/store.js';
-import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navigate, annotateRoom, watching, rowWorkTitle, rowStatus, isBossRoom, personaOf, setStudioMode, studioKind } from '../lib/chat.js';
+import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navigate, annotateRoom, watching, rowWorkTitle, rowStatus, isBossRoom, personaOf, setStudioMode, setStudioKindDraft, studioKind } from '../lib/chat.js';
 import { BossStrip } from './boss.js';
 import { useCommands } from '../lib/commands.js';
 import { Icon, Logo } from './icons.js';
@@ -150,6 +150,7 @@ export function ChatView({ id }) {
     <${Header} room=${r} browser=${browser} pane=${pane} setPane=${setPane} />
     ${isBossRoom({ id: r.id, ...r.info }) && html`<${BossStrip} room=${r} />`}
     ${r.info?.sidekickOf && html`<${SidekickStrip} />`}
+    ${r.info?.workerOf && html`<${WorkerStrip} workerOf=${r.info.workerOf} />`}
     ${r.infoStatus === 'error' && html`<div class="px-4 pt-3"><${ErrorBlock} title="Could not load thread details" message=${r.infoError} onRetry=${() => openRoom(r.id)} /></div>`}
     <div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto">
       <div class="mx-auto w-full max-w-3xl px-4 sm:px-6">
@@ -188,6 +189,22 @@ function SidekickStrip() {
       <span class="sm:hidden">Sidekick thread — what you type here goes to the sidekick, not the lead.</span>
       <span class="hidden sm:inline">${full}</span>
     </span>
+  </div>`;
+}
+
+// WorkerStrip marks an ephemeral worker thread: the parent's prompt is its
+// task, its tools are read-only, and the final reply returns to the parent —
+// which is why the thread list leaves it out and the parent's Workers tab
+// carries it instead.
+function WorkerStrip({ workerOf }) {
+  const full = "Read-only worker. Its parent's prompt is its task, and its final reply returns to the parent thread.";
+  return html`<div class="flex items-start sm:items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-0 sm:h-9 border-b border-line bg-raised text-[12px] shrink-0">
+    <${Icon} name="bot" size=${13} class="text-accent shrink-0 mt-0.5 sm:mt-0" />
+    <span class="flex-1 min-w-0 text-muted leading-snug sm:truncate" title=${full}>
+      <span class="sm:hidden">Read-only worker — its reply returns to the parent.</span>
+      <span class="hidden sm:inline">${full}</span>
+    </span>
+    <a href=${'#/c/' + encodeURIComponent(workerOf)} class="shrink-0 text-accent hover:underline">Parent thread</a>
   </div>`;
 }
 
@@ -263,7 +280,11 @@ export function HomeView() {
             ${!r.sideOf && html`<div class="flex justify-center mb-5">
               <div role="radiogroup" aria-label="Thread type" class="inline-flex items-center rounded-full border border-line bg-raised p-0.5 shadow-sm">
                 ${modes.map((m) => html`<button key=${m.id || 'agent'} type="button" role="radio" aria-checked=${kind === m.id}
-                  onClick=${() => setStudioMode(r, m.id)}
+                  onClick=${() => {
+                    const cleared = setStudioKindDraft(r, studioKind(r), m.id);
+                    setStudioMode(r, m.id);
+                    if (cleared) toast(cleared, 'info');
+                  }}
                   class=${'h-7 px-3.5 rounded-full text-[13px] transition-colors ' + (kind === m.id ? 'bg-accent text-accent-fg font-medium' : 'text-muted hover:text-fg')}>${m.label}</button>`)}
               </div>
             </div>`}

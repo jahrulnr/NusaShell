@@ -6,7 +6,7 @@
 // then the next prompt, not the ordinary queue. Stop is always its own control.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, emit, toast } from '../lib/store.js';
-import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, resumeHeldInputs, cancelHeldInputs, attachFiles, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, fusionPeerState, studioKind, studioModel, studioSeedNotice } from '../lib/chat.js';
+import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, resumeHeldInputs, cancelHeldInputs, attachFiles, attachWorkspaceFile, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, fusionPeerState, studioKind, studioModel, studioSeedNotice } from '../lib/chat.js';
 import { openPreview } from './preview.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
@@ -16,7 +16,10 @@ import { GenerationPicker } from './studio.js';
 import { AgentOptions } from './agentbar.js';
 import { PersonaPicker } from './personas.js';
 import { useReferenceChoices, ReferenceMenu } from './references.js';
+import { StudioReferences } from './studio-references.js';
+import { placeParams } from '../lib/place.js';
 import { referenceTrigger, reconcileReferences, liveReferences, referenceLabel, insertReference } from '../lib/references.js';
+import { intakeFor, mediaKindOf } from '../lib/studio-intake.js';
 import { readDrag, dragKind, DRAG_KINDS } from '../lib/dnd.js';
 import { useCommands, parseCommand, isNativeCommand, commandBusyLabel, firstEnabled, stepRow } from '../lib/commands.js';
 import { bindingSentence, catalogChecked, isAgentGone, isBindingBroken } from '../lib/binding.js';
@@ -26,6 +29,17 @@ const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 // What the overlay says a drop does. A drag's data is unreadable until the drop,
 // so the line names the kind of selection, not the thread or file it carries.
 const DROP_LINE = { files: 'Drop files to attach', conversation: 'Drop to mention', project: 'Drop to mention', file: 'Drop to reference', folder: 'Drop to reference', ticket: 'Drop to reference' };
+
+// dropLine is what the overlay says a drop does. A studio room names its
+// references — a frame, a soundtrack, text only — while a chat room keeps
+// the selection kinds DROP_LINE already names.
+const dropLine = (room, kind) => {
+  const studio = studioKind(room);
+  if (studio === 'image') return 'Drop images to use as references';
+  if (studio === 'video') return 'Drop a frame, or audio for the soundtrack';
+  if (studio === 'speech') return 'Speech takes text only';
+  return DROP_LINE[kind] || '';
+};
 
 // CommandReceipt is the command as it runs: what it is doing, and — after two
 // seconds — how long it has been doing it. The raw line is not echoed: the
@@ -312,6 +326,17 @@ export function Composer({ room }) {
   const fresh = !r.id;
   const studio = studioKind(r);
   const mediaModel = studio ? studioModel(r) : null;
+  const mediaInputs = mediaModel?.inputModalities || [];
+  // A studio room's files are references, not chips: they render in the
+  // StudioReferences strip, and the chip row keeps only marks and a
+  // recording. held counts the image files already in the draft — the
+  // video studio's two-frame cap reads it.
+  const studioFiles = studio ? r.files.filter((f) => !f.pickId) : [];
+  const chipFiles = studio ? r.files.filter((f) => f.pickId) : r.files;
+  const canAttach = !studio || (studio === 'image' && mediaInputs.includes('image')) || studio === 'video';
+  const intakeState = () => ({ inputs: mediaInputs, held: r.files.filter((f) => !f.pickId && mediaKindOf(f.mediaType || f.name) === 'image').length });
+  const studioHint = studio && canAttach && !studioFiles.length && (studio === 'image' || studio === 'video')
+    ? (studio === 'image' ? 'Drop images here to use them as references.' : 'Drop a first frame, a last frame, or audio for the soundtrack.') : '';
   const ta = useRef();
   const measure = useRef();
   const [, bump] = useState(0);
@@ -516,10 +541,26 @@ export function Composer({ room }) {
   const onDrop = (e) => {
     setDrop('');
     const c = readDrag(e.dataTransfer);
-    if (c) { e.preventDefault(); dropReference(c); return; }
-    if (!e.dataTransfer?.files?.length) return;
+    if (c) {
+      e.preventDefault();
+      // intakeFor routes the drop: a studio room attaches the file kinds
+      // its medium takes, refuses the rest, and still takes mentions.
+      const verdict = intakeFor(r, { kind: c.kind, name: c.name, path: c.id }, intakeState());
+      if (verdict.action === 'attach') attachWorkspaceFile(r, { name: c.name, path: c.id, size: 0 }, placeParams(r));
+      else if (verdict.action === 'reference') dropReference(c);
+      else toast(verdict.message, 'info');
+      return;
+    }
+    const files = [...(e.dataTransfer?.files || [])];
+    if (!files.length) return;
     e.preventDefault();
-    attachFiles(r, [...e.dataTransfer.files]);
+    // One intake verdict per file, recomputed as chips land: a video
+    // studio's two-image cap counts the files this same drop attached.
+    for (const file of files) {
+      const verdict = intakeFor(r, { kind: 'files', mediaType: file.type, name: file.name }, intakeState());
+      if (verdict.action === 'attach') attachFiles(r, [file]);
+      else if (verdict.action === 'refuse') toast(verdict.message, 'info');
+    }
   };
   const onPaste = (e) => {
     const files = [...(e.clipboardData?.files || [])];
@@ -596,11 +637,12 @@ export function Composer({ room }) {
       onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDrop(''); }}
       onDrop=${onDrop}
       class=${cx('relative rounded-2xl border border-line bg-raised shadow-sm focus-within:border-[color-mix(in_srgb,var(--accent)_45%,var(--line))] transition-colors', (r.steers.length || (r.inputItems?.length || 0)) && 'rounded-t-xl', drop && 'border-accent')}>
-      ${drop && html`<div class="absolute inset-0 z-10 rounded-[inherit] bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] border-2 border-dashed border-accent flex items-center justify-center text-sm text-accent pointer-events-none">${DROP_LINE[drop]}</div>`}
+      ${drop && html`<div class="absolute inset-0 z-10 rounded-[inherit] bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] border-2 border-dashed border-accent flex items-center justify-center text-sm text-accent pointer-events-none">${dropLine(r, drop)}</div>`}
       ${r.quotes.length > 0 && html`<div class="flex flex-col gap-1.5 px-3 pt-2.5">
         ${r.quotes.map((q) => html`<${QuoteChip} key=${q.key} room=${r} q=${q} />`)}
       </div>`}
-      ${(r.files.length > 0 || r.recording) && html`<div class="flex flex-wrap gap-1.5 px-3 pt-2.5">
+      ${studio && studioFiles.length > 0 && html`<${StudioReferences} room=${r} files=${studioFiles} kind=${studio} />`}
+      ${(chipFiles.length > 0 || r.recording) && html`<div class="flex flex-wrap gap-1.5 px-3 pt-2.5">
         ${r.recording && html`<span title=${'Browser recording ' + r.recording.id}
           class="inline-flex items-center gap-1.5 h-9 max-w-60 pl-1 pr-1 rounded-lg border border-line bg-panel text-xs">
           <span class="size-7 inline-flex items-center justify-center text-muted"><${Icon} name="video" size=${14} /></span>
@@ -611,7 +653,7 @@ export function Composer({ room }) {
           <button type="button" aria-label="Remove recording" onClick=${() => { r.recording = null; bump((n) => n + 1); emit(); }}
             class="size-6 shrink-0 inline-flex items-center justify-center rounded text-faint hover:text-fg hover:bg-hover"><${Icon} name="x" size=${12} /></button>
         </span>`}
-        ${r.files.map((f) => {
+        ${chipFiles.map((f) => {
           const thumb = f.pickId
             ? html`<span class="size-7 inline-flex items-center justify-center"><${Marker} n=${f.marker} /></span>`
             : f.mediaType?.startsWith('image/') && f.preview
@@ -643,6 +685,7 @@ export function Composer({ room }) {
       ${r.command && (r.command.phase === 'failed'
         ? html`<${CommandFailure} room=${r} field=${ta} />`
         : html`<${CommandReceipt} command=${r.command} />`)}
+      ${studioHint && html`<p class="px-3 pb-1 text-xs text-faint">${studioHint}</p>`}
       <textarea ref=${ta} rows=${1} value=${r.draft} placeholder=${placeholder} aria-label="Message"
         role="combobox" aria-autocomplete="list" aria-expanded=${!!(open && (matches.length || choices.message))}
         aria-controls="reference-menu" aria-activedescendant=${open && matches.length ? 'ref-opt-' + Math.min(active, matches.length - 1) : undefined}
@@ -668,9 +711,10 @@ export function Composer({ room }) {
       <div class="flex items-center gap-1 px-2 pb-2 pt-1">
         <input ref=${fileInput} type="file" multiple class="hidden" accept=${studio === 'image' ? 'image/*' : studio === 'video' ? 'image/*,audio/*' : undefined}
           onChange=${(e) => { attachFiles(r, [...e.target.files]); e.target.value = ''; }} />
-        ${(!studio || (studio === 'image' && (mediaModel?.inputModalities || []).includes('image')) || studio === 'video') && html`
+        ${canAttach && html`
         <button type="button" onClick=${() => fileInput.current?.click()}
-          title=${studio === 'image' ? 'Reference images' : studio === 'video' ? 'First frame, last frame, or soundtrack' : 'Attach files'} aria-label="Attach files"
+          title=${studio === 'image' ? 'Add reference images' : studio === 'video' ? 'Add a first frame, a last frame, or audio' : 'Attach files'}
+          aria-label=${studio === 'image' ? 'Add reference images' : studio === 'video' ? 'Add a first frame, a last frame, or audio' : 'Attach files'}
           class="size-8 shrink-0 inline-flex items-center justify-center rounded-lg text-muted hover:text-fg hover:bg-hover"><${Icon} name="paperclip" size=${16} /></button>`}
         ${!fresh && !studio && html`<${PersonaPicker} room=${r} />`}
         <${ModelPicker} room=${r} />

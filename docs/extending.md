@@ -127,11 +127,10 @@ verbatim).
      modality the bound model doesn't accept degrades to a text placeholder
      through `model.AcceptsInput` — never silently dropped.
    - Tool calls the model originated decode as `entity.NewToolCall(id, name,
-     args, enum.TooltypeOrigin)`; `enum.TooltypeInjection` entries are
-     application-supplied hydration — on a `RoleSystem` carrier they emit
-     as the completed call + result pair they record; on any other carrier
-     they fold into text instead (see how `encodeMessage` separates the
-     two).
+     args, enum.TooltypeOrigin)`; `enum.TooltypeDelegated` entries are
+     calls an external agent ran inside its own turn. Harness context —
+     the committed head and `<system-reminder>` lines — never rides a
+     tool call (see how `encodeMessage` maps messages and reminders).
    - Usage normalization goes through `valueobject.NewUsage` (disjoint
      counters) or `valueobject.NewUsageFromTotal` (inclusive total plus a
      cached subset). `decodeUsage` uses the latter because this wire's
@@ -233,18 +232,17 @@ tool.
    conversation is `CallableByAgent()`, and a denied or unregistered call
    records `error: tool not permitted` / `error: unknown tool <name>` as its
    output. Your tool never re-checks permission; it executes. The
-   canonical `ToolPermissionSystem` example is `tool/workspace` — a
-   schema-only record tool: the turn writes its completed injection call
-   to pin the working directory, and registration in `Tools` makes the
-   name resolve while keeping it off the provider's tool list.
+   canonical `ToolPermissionSystem` examples are `tool/project` and
+   `tool/owner` — schemas the environment executes during the hydration
+   phase, so registration in `Tools` makes the name resolve for the
+   harness while `CallableByAgent()` keeps it off the provider's tool
+   list; their renders reach the model as harness reminders.
 
-   `tool/skill` demonstrates a dual-use executed hydration tool: the
-   environment registers `skills` as `ToolPermissionGeneral`, so
-   `application/job/hydration.go` invokes it before provider calls and the
-   agent can also call it when the catalog is missing from context. The
-   tool implements `job.DeltaHydration`: the full catalog is recorded while
-   the live tail carries no baseline for the binding, and later changes
-   persist as `skills_changed` notices instead. Its repository owns discovery across builtin, global,
+   `tool/skill` demonstrates a dual-use catalog tool: the environment
+   registers `skills` as `ToolPermissionGeneral`, so the committed head's
+   skills section carries its compact render and the agent can also call
+   it when the catalog is missing from context; catalog changes reach the
+   model as line-based delta reminders. Its repository owns discovery across builtin, global,
    and workspace roots. A separate `read_skill` agent tool loads the selected
    source in the model runtime. An ACP agent instead receives the read-only
    built-in `skill` MCP server: `list` for catalog discovery, `read` for the

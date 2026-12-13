@@ -18,6 +18,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -27,8 +28,8 @@ func TestTurnEditLifecycle(t *testing.T) {
 		fn: func(context.Context, string, string, string, string, event.TurnEventHandler) (appconversation.SendResult, error) {
 			return appconversation.SendResult{UserMessagePersisted: true}, nil
 		},
-		efn: func(_ context.Context, _, _, _, msgID, content string, _ appjob.SendOptions, onEvent event.TurnEventHandler) error {
-			gotMsg, gotContent = msgID, content
+		efn: func(_ context.Context, _, _, _, msgID string, in valueobject.UserInput, _ *[]int, _ appjob.SendOptions, onEvent event.TurnEventHandler) error {
+			gotMsg, gotContent = msgID, in.Text
 			onEvent(event.NewDeltaEvent("regenerated"))
 			return nil
 		},
@@ -73,7 +74,7 @@ func TestTurnEditFailed(t *testing.T) {
 		fn: func(context.Context, string, string, string, string, event.TurnEventHandler) (appconversation.SendResult, error) {
 			return appconversation.SendResult{UserMessagePersisted: true}, nil
 		},
-		efn: func(context.Context, string, string, string, string, string, appjob.SendOptions, event.TurnEventHandler) error {
+		efn: func(context.Context, string, string, string, string, valueobject.UserInput, *[]int, appjob.SendOptions, event.TurnEventHandler) error {
 			return apperror.NewNotFoundError("message m_gone", nil)
 		},
 	})

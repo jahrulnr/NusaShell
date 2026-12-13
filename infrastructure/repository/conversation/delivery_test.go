@@ -51,7 +51,7 @@ func TestRecordDelivery(t *testing.T) {
 		t.Fatal("the patch landed on another message")
 	}
 	// Rewriting the later line re-encodes the kept one with its delivery.
-	if err := repo.RewriteFrom(ctx, "c1", ids[1], "u2*"); err != nil {
+	if err := repo.RewriteFrom(ctx, "c1", ids[1], valueobject.UserInput{Text: "u2*"}); err != nil {
 		t.Fatal(err)
 	}
 	if all, _ = repo.LoadAt(ctx, "c1", 0, 0); all[0].Receipt() != valueobject.ReceiptRead || len(all[0].SentFiles()) != 1 {
@@ -99,7 +99,7 @@ func TestRecordDeliveryFailure(t *testing.T) {
 	if n := len(all[1].DeliveryFailures()); n != 0 {
 		t.Fatal("the failure landed on another message")
 	}
-	if err := repo.RewriteFrom(ctx, "c1", ids[1], "u2*"); err != nil {
+	if err := repo.RewriteFrom(ctx, "c1", ids[1], valueobject.UserInput{Text: "u2*"}); err != nil {
 		t.Fatal(err)
 	}
 	if all, _ = repo.LoadAt(ctx, "c1", 0, 0); len(all[0].DeliveryFailures()) != 2 || all[0].DeliveryFailures()[0].Reason != "blocked" {

@@ -69,7 +69,8 @@ type Sender interface {
 		message string, attachments []valueobject.Attachment,
 		opts appjob.SendOptions,
 		onEvent event.TurnEventHandler) (appconversation.SendResult, error)
-	Edit(ctx context.Context, convID, providerID, modelID, msgID, content string,
+	Edit(ctx context.Context, convID, providerID, modelID, msgID string,
+		in valueobject.UserInput, keep *[]int,
 		opts appjob.SendOptions,
 		onEvent event.TurnEventHandler) error
 	Resume(ctx context.Context, convID, providerID, modelID string,
@@ -160,6 +161,11 @@ type turn struct {
 	providerID, modelID, msgID, content string
 	attachments                         []valueobject.Attachment
 	opts                                appjob.SendOptions
+	// editInput is the resolved turn.edit body — text, references, and
+	// uploads; keepAttachments selects the stored file attachments that
+	// ride along (nil keeps them all).
+	editInput       valueobject.UserInput
+	keepAttachments *[]int
 
 	seq          int
 	frames       []journaledFrame
@@ -541,8 +547,8 @@ func (h *Hub) turnSend(c *conn, cmd command) {
 	})
 }
 
-// resolveMessageInput decodes the user-input body shared by turn.send
-// and turn.steer into a domain UserInput: reference spans are validated
+// resolveMessageInput decodes the user-input body shared by turn.send,
+// turn.steer, and turn.edit into a domain UserInput: reference spans are validated
 // against the text, uploads resolve to attachments, and annotation
 // picks resolve to annotations plus screenshot attachments. Errors are
 // reported on the issuing socket and ok=false; upload/annotation reads
@@ -576,6 +582,31 @@ func (h *Hub) turnEdit(c *conn, cmd command) {
 		c.push(errorFrame(cmd.RequestID, "invalid_argument", "turn.edit requires a valid payload.messageId"))
 		return
 	}
+	// keepAttachments entries must be distinct non-negative integers —
+	// non-integers already failed the strict decode. Whether an index
+	// names a file the message holds is a turn failure, not syntax.
+	if payload.KeepAttachments != nil {
+		seen := make(map[int]struct{}, len(*payload.KeepAttachments))
+		for _, idx := range *payload.KeepAttachments {
+			if idx < 0 {
+				c.push(errorFrame(cmd.RequestID, "invalid_argument", "turn.edit payload.keepAttachments entries must be non-negative"))
+				return
+			}
+			if _, dup := seen[idx]; dup {
+				c.push(errorFrame(cmd.RequestID, "invalid_argument", "turn.edit payload.keepAttachments entries must be distinct"))
+				return
+			}
+			seen[idx] = struct{}{}
+		}
+	}
+	keeps, uploads := 0, len(payload.Uploads)
+	if payload.KeepAttachments != nil {
+		keeps = len(*payload.KeepAttachments)
+	}
+	if strings.TrimSpace(payload.Content) == "" && keeps == 0 && uploads == 0 {
+		c.push(errorFrame(cmd.RequestID, "invalid_argument", "turn.edit needs content, kept attachments, or uploads"))
+		return
+	}
 	opts, ok := turnSelection(c, cmd, payload.Effort, payload.Upstream, payload.Workspace)
 	if !ok {
 		return
@@ -583,9 +614,17 @@ func (h *Hub) turnEdit(c *conn, cmd command) {
 	if !studioSelection(c, cmd, "", payload.StudioOptions, payload.StudioParams, &opts) {
 		return
 	}
+	in, ok := h.resolveMessageInput(c, cmd, convID, messageInputPayload{
+		Content:    payload.Content,
+		References: payload.References,
+		Uploads:    payload.Uploads,
+	})
+	if !ok {
+		return
+	}
 	h.admitAndRun(c, cmd.RequestID, convID, turn{
 		kind: turnEdit, providerID: payload.ProviderID, modelID: payload.ModelID,
-		msgID: payload.MessageID, content: payload.Content, opts: opts,
+		msgID: payload.MessageID, editInput: in, keepAttachments: payload.KeepAttachments, opts: opts,
 	})
 }
 
@@ -774,7 +813,7 @@ func (h *Hub) runTurn(t *turn) {
 		receipt, err = h.sender.Send(t.turnCtx, t.conversationID, t.providerID, t.modelID, t.content, t.attachments, t.opts, onEvent)
 		persisted = receipt.UserMessagePersisted
 	case turnEdit:
-		err = h.sender.Edit(t.turnCtx, t.conversationID, t.providerID, t.modelID, t.msgID, t.content, t.opts, onEvent)
+		err = h.sender.Edit(t.turnCtx, t.conversationID, t.providerID, t.modelID, t.msgID, t.editInput, t.keepAttachments, t.opts, onEvent)
 	case turnResume:
 		err = h.sender.Resume(t.turnCtx, t.conversationID, t.providerID, t.modelID, t.opts, onEvent)
 	}

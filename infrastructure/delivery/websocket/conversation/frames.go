@@ -68,20 +68,26 @@ type (
 	messageInputPayload = turninput.MessageInputPayload
 )
 
-// editPayload carries the same optional per-turn selections as
-// sendPayload — a rewrite re-runs the turn under the picker's current
-// choice, not necessarily the binding the prior turn used. "" keeps
-// the stored binding; environment never crosses on an edit.
+// editPayload carries the whole replacement body turn.send's input
+// fields name — text, references, kept file attachments, new uploads —
+// plus the same optional per-turn selections as sendPayload: a rewrite
+// re-runs the turn under the picker's current choice, not necessarily
+// the binding the prior turn used. "" keeps the stored binding;
+// environment never crosses on an edit. Annotations and recordings are
+// not part of an edit — they stay with the message as stored.
 type editPayload struct {
-	MessageID     string              `json:"messageId"`
-	Content       string              `json:"content"`
-	ProviderID    string              `json:"providerId,omitempty"`
-	ModelID       string              `json:"modelId,omitempty"`
-	Effort        string              `json:"effort,omitempty"`
-	Upstream      string              `json:"upstream,omitempty"`
-	Workspace     string              `json:"workspace,omitempty"`
-	StudioOptions *mediacodec.Options `json:"studioOptions,omitempty"`
-	StudioParams  *mediacodec.Params  `json:"studioParams,omitempty"`
+	MessageID       string                       `json:"messageId"`
+	Content         string                       `json:"content"`
+	References      []turninput.ReferencePayload `json:"references,omitempty"`
+	KeepAttachments *[]int                       `json:"keepAttachments,omitempty"`
+	Uploads         []string                     `json:"uploads,omitempty"`
+	ProviderID      string                       `json:"providerId,omitempty"`
+	ModelID         string                       `json:"modelId,omitempty"`
+	Effort          string                       `json:"effort,omitempty"`
+	Upstream        string                       `json:"upstream,omitempty"`
+	Workspace       string                       `json:"workspace,omitempty"`
+	StudioOptions   *mediacodec.Options          `json:"studioOptions,omitempty"`
+	StudioParams    *mediacodec.Params           `json:"studioParams,omitempty"`
 }
 
 // resumePayload carries the same optional per-turn selections as

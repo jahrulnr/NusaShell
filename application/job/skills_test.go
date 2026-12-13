@@ -15,9 +15,6 @@ import (
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 )
 
-// workspaceContextText is the extra system tool's fixture output.
-const workspaceContextText = `{"root":"/workspace","entries":["go.mod","cmd"]}`
-
 type skillDiscovery struct {
 	schema          valueobject.ToolSchema
 	text, workspace string
@@ -56,11 +53,6 @@ func TestRunTurnCarriesSkillsCatalogInTheHead(t *testing.T) {
 	}
 	conv := seedRoom(t, d.Convs, "skills-room", "go")
 	driver, _ := skillsDriver(t)
-	workspaceSchema, err := valueobject.NewToolSchema("workspace", "workspace", nil, true, enum.ToolPermissionSystem)
-	if err != nil {
-		t.Fatal(err)
-	}
-	driver.Tools["workspace"] = &skillDiscovery{schema: workspaceSchema, text: workspaceContextText}
 	svc := &skillsSeeingService{t: t}
 	for turn := range 3 {
 		if turn > 0 {
@@ -94,7 +86,7 @@ func TestRunTurnCarriesSkillsCatalogInTheHead(t *testing.T) {
 	if !stored.HeadCommitted() {
 		t.Fatal("the committed head did not persist")
 	}
-	requireAnnounced(t, stored, headSkills, `"name": "late"`)
+	requireAnnounced(t, stored, headSkills, "- late [builtin]")
 }
 
 func TestAgentCanCallSkillsCatalogAfterHydration(t *testing.T) {
@@ -166,14 +158,11 @@ func (s *skillsSeeingService) Send(_ context.Context, conv *aggregate.Conversati
 	if !conv.HeadCommitted() {
 		s.t.Fatal("provider called before the head committed")
 	}
-	if !strings.Contains(conv.SystemPrompt(), `"name": "fixture"`) {
+	if !strings.Contains(conv.SystemPrompt(), "- fixture [builtin]") {
 		s.t.Fatal("provider called without the skills catalog in the head")
 	}
 	if got := recordReminders(conv, "skills"); len(got) != 0 {
 		s.t.Fatal("skills catalog still arrives as a context reminder")
-	}
-	if len(recordReminders(conv, "workspace")) == 0 {
-		s.t.Fatal("provider called without the workspace context reminder")
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
@@ -215,7 +204,7 @@ func TestSkillsHeadSurvivesCompaction(t *testing.T) {
 			if conv.HeadCommitted() {
 				t.Fatal("the fold kept the committed head — the next turn must recommit")
 			}
-			if !strings.Contains(conv.SystemPrompt(), `"name": "fixture"`) {
+			if !strings.Contains(conv.SystemPrompt(), "- fixture [builtin]") {
 				t.Fatal("the post-fold prompt lost the catalog the committed head carried")
 			}
 			stored, err := d.Convs.Load(t.Context(), conv.ID())
@@ -238,7 +227,7 @@ func (s *skillsFoldService) Send(ctx context.Context, conv *aggregate.Conversati
 	if isFoldRequest(conv) {
 		return s.inner.Send(ctx, conv, prov, model, emit)
 	}
-	if !strings.Contains(conv.SystemPrompt(), `"name": "fixture"`) {
+	if !strings.Contains(conv.SystemPrompt(), "- fixture [builtin]") {
 		s.t.Fatal("provider cannot see catalog after compaction")
 	}
 	return s.inner.Send(ctx, conv, prov, model, emit)

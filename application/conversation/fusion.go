@@ -16,12 +16,6 @@ func (app *ConversationApp) Sidekick(ctx context.Context, leadID string) (drepo.
 	return app.depsSnapshot().Convs.Sidekick(ctx, leadID)
 }
 
-// Workers answers the ephemeral worker rooms parentID spawned, in spawn
-// order — the indexed lookup, never a scan of every room.
-func (app *ConversationApp) Workers(ctx context.Context, parentID string) ([]drepo.ConversationInfo, error) {
-	return app.depsSnapshot().Convs.Workers(ctx, parentID)
-}
-
 // LiveActivity answers the bounded live tool-call progress of the room's active turn.
 func (app *ConversationApp) LiveActivity(convID string) []appjob.LiveToolCall {
 	activity := app.depsSnapshot().LiveActivity

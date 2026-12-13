@@ -236,25 +236,19 @@ a fusion lead. It is never stored, never replayed, and never read by tool
 execution.
 
 `ttype` distinguishes `TooltypeOrigin` calls — originated by the model and
-executed by the application — from `TooltypeInjection` calls, which are
-hydration entries the application inserts (announcements, subagent
-results). The distinction is load-bearing on the wire: the completion
-adapter encodes origin calls as real `tool_calls`. Injection calls on a
-system-role record (the workspace and origin pins) encode as the completed
-call + result pair they record — the harness ran them on the model's behalf —
-so observed evidence rides at tool-output trust. The pin's `workspace`
-name resolves against a real `ToolPermissionSystem` schema registered
-with the room's tool catalog (`tool/workspace`), so the call the model
-observed is a known-but-not-agent-callable tool. Injection calls on any
-other carrier (legacy user-role records) still fold to inline text.
+executed by the application — from `TooltypeDelegated` calls, which an
+external ACP agent ran inside its own turn. Context the harness supplies —
+the committed system head's standing sections and the per-step records —
+never rides a tool call: it lives in the system prompt or in user-role
+`harness` lines wrapped in `<system-reminder>`, so the model cannot
+mistake it for a call it made or a result it received.
 
-The `skills` catalog follows a dual-use `ToolPermissionGeneral` contract: the
-application persists its result as an injection before provider calls —
-the full catalog while the live tail carries no baseline for the binding,
-and `skills_changed` delta notices while one stands — while the agent may
-call it when that catalog is missing from context.
-`read_skill` remains agent-only and loads selected bodies by catalog name;
-neither tool requires a new message role or provenance type.
+The `skills` catalog renders as one compact line per skill — name,
+source, and a single-line description — shared by the committed head's
+skills section and the `skills` tool's answer. The agent may call `skills`
+when the catalog is missing from context; `read_skill` remains agent-only
+and loads selected bodies by catalog name. Neither tool requires a new
+message role or provenance type.
 `repository.Skills` exposes the effective catalog and full source reads;
 filesystem layout and YAML parsing belong to its repository implementation.
 
@@ -376,7 +370,7 @@ adapter.
 | `Role` | `system`, `user`, `developer`, `assistant` | Message authorship |
 | `Style` | `completion`, `responses`, `messages`, `generatecontent` | Wire paradigm; the provider owns it and the app keys adapters on it |
 | `Aggregator` | `""`, `omniroute`, `9router` | Self-hosted aggregator a provider declares; adapters key its media and web surfaces on it |
-| `Tooltype` | `injection`, `origin`, `delegated` | App-injected hydration call, model-originated call, or a call an external ACP agent ran inside its own turn (name is its tool name or ACP kind; title and kind ride beside it) |
+| `Tooltype` | `origin`, `delegated` | Model-originated call, or a call an external ACP agent ran inside its own turn (name is its tool name or ACP kind; title and kind ride beside it) |
 | `TurnOriginKind` | `web`, `channel`, `automation`, `conversation` | Where a turn started; carried per turn, never in the system prompt |
 | `LLMUserType` | `origin`, `system` | Real user input vs system payload (compaction checkpoints are `system`) |
 | `ToolPermission` | `system`, `agent`, `general` | Who may invoke a `ToolSchema` |
@@ -462,8 +456,8 @@ readers may surface a ref but never the resolved value.
 `channel`, an `automation`, or another `conversation`. `Normalized()` trims
 the optional name and rejects the zero value and unknown kinds; `Description()`
 renders the one-line form the model reads. It is per-turn context, not
-conversation state — the API runtime records it as an `origin` injection call
-and the agent runtime sends it ahead of the prompt.
+conversation state — the API runtime records it as an `origin` context
+record and the agent runtime sends it ahead of the prompt.
 
 **Support types.** `Workspace` (`workspace.go`) is a canonical
 slash-separated workspace-relative path — platform-neutral because the

@@ -468,11 +468,7 @@ func encodeMessage(m entity.Message) messageRecord {
 			SHA256:    a.SHA256(),
 		})
 	}
-	for _, ref := range m.References() {
-		r.References = append(r.References, referenceRecord{
-			Kind: ref.Kind().String(), ID: ref.ID(), Label: ref.Label(), Start: ref.Start(), End: ref.End(),
-		})
-	}
+	r.References = encodeReferences(m.References())
 	for _, an := range m.Annotations() {
 		r.Annotations = append(r.Annotations, annotationRecord{Marker: an.Marker, Comment: an.Comment, Screenshot: an.Screenshot, Descriptor: an.Descriptor})
 	}
@@ -485,6 +481,16 @@ func encodeMessage(m entity.Message) messageRecord {
 		r.DeliveryFailures = append(r.DeliveryFailures, deliveryFailureRecord{Channel: f.Channel, Chat: f.Chat, Reason: f.Reason})
 	}
 	return r
+}
+
+func encodeReferences(refs []valueobject.Reference) []referenceRecord {
+	var out []referenceRecord
+	for _, ref := range refs {
+		out = append(out, referenceRecord{
+			Kind: ref.Kind().String(), ID: ref.ID(), Label: ref.Label(), Start: ref.Start(), End: ref.End(),
+		})
+	}
+	return out
 }
 
 func encodeAttachments(atts []valueobject.Attachment) []attachmentRecord {
@@ -538,7 +544,9 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 		m.SetUserType(ut)
 	}
 	if r.Relay != nil {
-		m.SetRelay(valueobject.NewRelay(r.Relay.ID, r.Relay.Label, r.Relay.Title))
+		relay := valueobject.NewRelay(r.Relay.ID, r.Relay.Label, r.Relay.Title)
+		relay.Worker = r.Relay.Worker
+		m.SetRelay(relay)
 	}
 	if r.Event != nil {
 		m.SetEvent(valueobject.NewSystemEvent(r.Event.Key, r.Event.Source, enum.EventSeverity(r.Event.Severity), r.Event.Title))

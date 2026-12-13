@@ -403,7 +403,7 @@ func TestEditKeepsCommittedWorkspaceHead(t *testing.T) {
 	}
 	headBefore := before.Head()
 
-	j := &Edit{Deps: d, MsgID: before.Messages()[0].ID(), Content: "edited"}
+	j := &Edit{Deps: d, MsgID: before.Messages()[0].ID(), Input: valueobject.UserInput{Text: "edited"}}
 	j.Bind("room", nil)
 	if err := j.Execute(t.Context()); err != nil {
 		t.Fatal(err)
@@ -474,14 +474,14 @@ func (s *dirProbeSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *a
 	return nil
 }
 
-// wsImitator scripts the model imitating the hydration call it observed.
-type wsImitator struct{ calls atomic.Int32 }
+// sysImitator scripts the model imitating the hydration call it observed.
+type sysImitator struct{ calls atomic.Int32 }
 
-func (s *wsImitator) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *sysImitator) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
 	var m entity.Message
 	if s.calls.Add(1) == 1 {
-		m, _ = entity.NewMessage(enum.RoleAssistant, "checking the workspace")
-		tc, err := entity.NewToolCall("call_1", "workspace", `{"path":"/somewhere"}`, enum.TooltypeOrigin)
+		m, _ = entity.NewMessage(enum.RoleAssistant, "checking the context")
+		tc, err := entity.NewToolCall("call_1", "project_context", `{"path":"/somewhere"}`, enum.TooltypeOrigin)
 		if err != nil {
 			return err
 		}
@@ -495,29 +495,29 @@ func (s *wsImitator) Send(_ context.Context, conv *aggregate.Conversation, _ *ag
 	return nil
 }
 
-// A model that imitates the workspace pin it observed gets the permission
-// gate, not the executor: the call name resolves in the catalog but
-// ToolPermissionSystem keeps it out of the agent's reach.
-func TestWorkspaceImitationDeniedByPermissionGate(t *testing.T) {
+// A model that imitates a system hydration call it observed gets the
+// permission gate, not the executor: the call name resolves in the
+// catalog but ToolPermissionSystem keeps it out of the agent's reach.
+func TestSystemContextImitationDeniedByPermissionGate(t *testing.T) {
 	d := Deps{
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
 	}
-	wsSchema, _ := valueobject.NewToolSchema("workspace", "hydration record", nil, true, enum.ToolPermissionSystem)
+	wsSchema, _ := valueobject.NewToolSchema("project_context", "hydration record", nil, true, enum.ToolPermissionSystem)
 	driver := EnvironmentBundle{
 		DefaultRoot: "/ws",
-		Tools:       map[string]dservice.Tool{"workspace": &dirProbe{schema: wsSchema}},
+		Tools:       map[string]dservice.Tool{"project_context": &dirProbe{schema: wsSchema}},
 	}
 	conv := seedRoom(t, d.Convs, "room", "go")
-	if err := d.runTurn(t.Context(), "room", conv, driver, nil, entity.Model{}, &wsImitator{}, nil, nil, valueobject.TurnOrigin{}); err != nil {
+	if err := d.runTurn(t.Context(), "room", conv, driver, nil, entity.Model{}, &sysImitator{}, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
 	var denied bool
 	for _, m := range msgs {
 		for _, tc := range m.ToolCalls() {
-			if tc.Name() == "workspace" && tc.Type() == enum.TooltypeOrigin {
+			if tc.Name() == "project_context" && tc.Type() == enum.TooltypeOrigin {
 				denied = true
 				if tc.Output() != "error: tool not permitted" {
 					t.Fatalf("imitated call output = %q, want the permission denial", tc.Output())
@@ -526,7 +526,7 @@ func TestWorkspaceImitationDeniedByPermissionGate(t *testing.T) {
 		}
 	}
 	if !denied {
-		t.Fatal("imitated workspace call missing from history")
+		t.Fatal("imitated project_context call missing from history")
 	}
 }
 
@@ -975,6 +975,71 @@ func TestRunTurnRecordsOriginAndDedups(t *testing.T) {
 	}
 }
 
+// A read-envelope worker room announces what it is once: the worker context
+// record names its parent and the read boundary, and the fixed baseline
+// means later turns add nothing. An ordinary room announces none.
+func TestRunTurnAnnouncesWorkerContextOnce(t *testing.T) {
+	d := Deps{
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+	}
+	conv, err := aggregate.NewConversation("room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.SetWorker("c_parent", "audit", enum.WorkerEnvelopeRead, false); err != nil {
+		t.Fatal(err)
+	}
+	user, err := entity.NewMessage(enum.RoleUser, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.Append(user)
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Convs.AppendMessage(t.Context(), "room", user); err != nil {
+		t.Fatal(err)
+	}
+	driver := EnvironmentBundle{DefaultRoot: "/work"}
+	turn := func(convID string, conv *aggregate.Conversation, text string) {
+		t.Helper()
+		u, err := entity.NewMessage(enum.RoleUser, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conv.Append(u)
+		if _, err := d.Convs.AppendMessage(t.Context(), convID, u); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.runTurn(t.Context(), convID, conv, driver, nil, entity.Model{}, doneSvc{}, nil, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	want := `Context record "worker":` + "\n\n" + "this room is a read-only worker of thread c_parent. Its tools are read operations only: no write, exec, spawn, send, generate, or browser action is offered here, and neither tool_load nor mcp_search can add one. Carry out the task from the parent with these tools; your final reply returns to the parent automatically. When a step needs a tool this room lacks, skip it and say so in that reply instead of searching for it."
+	turn("room", conv, "task one")
+	got := recordReminders(conv, "worker")
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("worker reminders = %v, want exactly the record text", got)
+	}
+	if baseline := conv.Announced()["worker"]; baseline != `{"workerOf":"c_parent","envelope":"read"}` {
+		t.Fatalf("announced worker = %q", baseline)
+	}
+	turn("room", conv, "task two")
+	if got := recordReminders(conv, "worker"); len(got) != 1 {
+		t.Fatalf("worker reminders after second turn = %d, want 1", len(got))
+	}
+
+	// An ordinary room announces no worker record.
+	plain := seedRoom(t, d.Convs, "plain", "hi")
+	turn("plain", plain, "again")
+	if got := recordReminders(plain, "worker"); len(got) != 0 {
+		t.Fatalf("ordinary room worker reminders = %v, want none", got)
+	}
+}
+
 // contextScript is an EnvironmentDriver whose ToolContexts returns a
 // scripted record set — it exercises the job's append contract without a
 // real hydrator. Like the real bundle it honors the skip set: a denied or
@@ -1008,7 +1073,7 @@ func TestAppendToolContextsRecordsEachCallOnOneMessage(t *testing.T) {
 	driver := &contextScript{contexts: []ToolContext{
 		{Name: "runtime_context", Input: `{"path":"/ws"}`, Output: `{"currentDate":"2026-01-01T00:00:00Z"}`},
 		{Name: "skills", Input: `{"path":"/ws"}`, Output: "catalog"},
-		{Name: "workspace", Input: `{"path":"/ws"}`, Output: "paths"},
+		{Name: "project_context", Input: `{"path":"/ws"}`, Output: "paths"},
 	}}
 	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, driver); err != nil {
 		t.Fatal(err)
@@ -1028,8 +1093,8 @@ func TestAppendToolContextsRecordsEachCallOnOneMessage(t *testing.T) {
 	if got := recordReminders(conv, "runtime_context"); len(got) != 1 || !strings.Contains(got[0], `"currentDate":"2026-01-01T00:00:00Z"`) {
 		t.Fatalf("runtime_context reminders = %v", got)
 	}
-	if got := recordReminders(conv, "workspace"); len(got) != 1 || !strings.Contains(got[0], "paths") {
-		t.Fatalf("workspace reminders = %v", got)
+	if got := recordReminders(conv, "project_context"); len(got) != 1 || !strings.Contains(got[0], "paths") {
+		t.Fatalf("project_context reminders = %v", got)
 	}
 	if got := recordReminders(conv, "skills"); len(got) != 0 {
 		t.Fatalf("skills reminders = %v, want none — the catalog rides the head", got)
@@ -1037,7 +1102,7 @@ func TestAppendToolContextsRecordsEachCallOnOneMessage(t *testing.T) {
 	// The announced baselines key on name+input and hold the full render.
 	for _, want := range []struct{ key, output string }{
 		{"runtime_context\x00{\"path\":\"/ws\"}", `{"currentDate":"2026-01-01T00:00:00Z"}`},
-		{"workspace\x00{\"path\":\"/ws\"}", "paths"},
+		{"project_context\x00{\"path\":\"/ws\"}", "paths"},
 	} {
 		if got := conv.Announced()[want.key]; got != want.output {
 			t.Fatalf("announced[%q] = %q, want %q", want.key, got, want.output)
@@ -1051,7 +1116,7 @@ func TestAppendToolContextsRecordsEachCallOnOneMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := conv.Announced()["workspace\x00{\"path\":\"/ws\"}"]; stored.Announced()["workspace\x00{\"path\":\"/ws\"}"] != got {
+	if got := conv.Announced()["project_context\x00{\"path\":\"/ws\"}"]; stored.Announced()["project_context\x00{\"path\":\"/ws\"}"] != got {
 		t.Fatal("the announced baselines did not persist")
 	}
 }
@@ -1126,8 +1191,8 @@ func TestAppendToolContextsReRecordsOnlyChanged(t *testing.T) {
 	pass := func(skills, pathsA, pathsB string) error {
 		return d.appendToolContexts(t.Context(), conv.ID(), conv, &contextScript{contexts: []ToolContext{
 			{Name: "skills", Input: `{"path":"/ws"}`, Output: skills},
-			{Name: "workspace", Input: `{"path":"/ws/a"}`, Output: pathsA},
-			{Name: "workspace", Input: `{"path":"/ws/b"}`, Output: pathsB},
+			{Name: "project_context", Input: `{"path":"/ws/a"}`, Output: pathsA},
+			{Name: "project_context", Input: `{"path":"/ws/b"}`, Output: pathsB},
 		}})
 	}
 	if err := pass("catalog", "bin-a", "bin-b"); err != nil {
@@ -1140,15 +1205,15 @@ func TestAppendToolContextsReRecordsOnlyChanged(t *testing.T) {
 	if len(msgs) != 4 {
 		t.Fatalf("history = %d messages, want 4 — user line plus three reminders", len(msgs))
 	}
-	got := recordReminders(conv, "workspace")
+	got := recordReminders(conv, "project_context")
 	if len(got) != 3 {
-		t.Fatalf("workspace reminders = %d, want 3", len(got))
+		t.Fatalf("project_context reminders = %d, want 3", len(got))
 	}
 	if !strings.Contains(got[2], "bin-b v2") {
 		t.Fatalf("re-announced reminder = %q, want the /ws/b render", got[2])
 	}
 	// The two bindings announce independently: /ws/a still cites bin-a.
-	if baseline := conv.Announced()["workspace\x00{\"path\":\"/ws/a\"}"]; baseline != "bin-a" {
+	if baseline := conv.Announced()["project_context\x00{\"path\":\"/ws/a\"}"]; baseline != "bin-a" {
 		t.Fatalf("announced /ws/a baseline = %q, want bin-a", baseline)
 	}
 
@@ -1268,18 +1333,18 @@ func TestBundleToolContextsRunsSystemToolsSorted(t *testing.T) {
 	}
 }
 
-// With a project carrying extra folders, the workspace tool's context
+// With a project carrying extra folders, a hydration record's context
 // input still names path+folders, and the committed head's workspace
-// section cites them in the same sentence the retired pin used to write.
+// section cites them in the same sentence.
 func TestBundleToolContextsExtraFoldersReachTheHead(t *testing.T) {
 	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "go")
-	schema, err := valueobject.NewToolSchema("workspace", "stub", nil, true, enum.ToolPermissionSystem)
+	schema, err := valueobject.NewToolSchema("project_context", "stub", nil, true, enum.ToolPermissionSystem)
 	if err != nil {
 		t.Fatal(err)
 	}
 	driver := EnvironmentBundle{Tools: map[string]dservice.Tool{
-		"workspace": &skillDiscovery{schema: schema, text: "pinned"},
+		"project_context": &skillDiscovery{schema: schema, text: "pinned"},
 	}}
 	ctx := dservice.WithWorkspaceDir(t.Context(), "/ws")
 	ctx = dservice.WithExtraFolders(ctx, []string{"/ws/other"})
@@ -1442,8 +1507,10 @@ func skillsHeadDriver(t *testing.T) EnvironmentBundle {
 	}
 }
 
-// skillsNotice decodes the delta notice inside the newest harness
-// reminder — the JSON document a changed skills section carries.
+// skillsNotice extracts the delta groups from the newest harness
+// reminder — the line notice a changed skills section carries. It
+// answers the names each group lists: full lines for Added/Changed
+// ("- name [source]: …"), bare names for Removed.
 func skillsNotice(t *testing.T, conv *aggregate.Conversation) (added, changed, removed []string) {
 	t.Helper()
 	reminders := headReminders(conv)
@@ -1451,30 +1518,34 @@ func skillsNotice(t *testing.T, conv *aggregate.Conversation) (added, changed, r
 		t.Fatal("no head reminders to decode")
 	}
 	body := reminders[len(reminders)-1]
-	start := strings.Index(body, "{")
-	end := strings.LastIndex(body, "}")
-	if start < 0 || end <= start {
-		t.Fatalf("reminder carries no JSON notice: %q", body)
+	if !strings.Contains(body, "The skills list changed.") {
+		t.Fatalf("reminder carries no skills delta notice: %q", body)
 	}
-	var doc struct {
-		Added []struct {
-			Name string `json:"name"`
-		} `json:"added"`
-		Changed []struct {
-			Name string `json:"name"`
-		} `json:"changed"`
-		Removed []string `json:"removed"`
+	section := ""
+	for _, line := range strings.Split(body, "\n") {
+		switch {
+		case strings.HasPrefix(line, "Added:"):
+			section = "added"
+		case strings.HasPrefix(line, "Changed:"):
+			section = "changed"
+		case strings.HasPrefix(line, "Removed:"):
+			section = "removed"
+		case strings.HasPrefix(line, "- ") && section != "":
+			entry := strings.TrimPrefix(line, "- ")
+			if i := strings.IndexByte(entry, ' '); i >= 0 {
+				entry = entry[:i]
+			}
+			switch section {
+			case "added":
+				added = append(added, entry)
+			case "changed":
+				changed = append(changed, entry)
+			case "removed":
+				removed = append(removed, entry)
+			}
+		}
 	}
-	if err := json.Unmarshal([]byte(body[start:end+1]), &doc); err != nil {
-		t.Fatalf("notice JSON: %v\n%s", err, body)
-	}
-	for _, e := range doc.Added {
-		added = append(added, e.Name)
-	}
-	for _, e := range doc.Changed {
-		changed = append(changed, e.Name)
-	}
-	return added, changed, doc.Removed
+	return added, changed, removed
 }
 
 // The skills delta cadence on the committed head: the first pass commits
@@ -1490,7 +1561,7 @@ func TestSkillsHeadDeltaLifecycle(t *testing.T) {
 
 	// Commit: the catalog joins the head, announced = its text, silent.
 	conv := headPass(t, d, "skills-head", driver)
-	requireAnnounced(t, conv, headSkills, `"name": "alpha"`)
+	requireAnnounced(t, conv, headSkills, "- alpha [builtin]")
 	if got := len(headReminders(conv)); got != 0 {
 		t.Fatalf("commit reminders = %d, want 0", got)
 	}
@@ -1501,14 +1572,16 @@ func TestSkillsHeadDeltaLifecycle(t *testing.T) {
 		t.Fatalf("unchanged pass reminders = %d, want 0", got)
 	}
 
-	// A digest-only change is invisible to the model — nothing lands, and
-	// the announced baseline keeps the text the model was actually told.
+	// A digest-only change is invisible to the model — the render does
+	// not carry it, so the text is identical, nothing lands, and the
+	// announced baseline keeps the text the model was actually told.
+	baseline := conv.Announced()[headSkills]
 	store.catalog.Skills[0].Digest = "d-alpha-v2"
 	conv = headPass(t, d, "skills-head", driver)
 	if got := len(headReminders(conv)); got != 0 {
 		t.Fatalf("digest-only pass reminders = %d, want 0", got)
 	}
-	if !strings.Contains(conv.Announced()[headSkills], `"digest": "d-alpha"`) {
+	if conv.Announced()[headSkills] != baseline {
 		t.Fatal("digest-only churn moved the announced baseline")
 	}
 
@@ -1522,7 +1595,7 @@ func TestSkillsHeadDeltaLifecycle(t *testing.T) {
 	if len(added) != 1 || added[0] != "gamma" || len(changed) != 0 || len(removed) != 0 {
 		t.Fatalf("add notice = +%v ~%v -%v, want +[gamma]", added, changed, removed)
 	}
-	requireAnnounced(t, conv, headSkills, `"name": "gamma"`)
+	requireAnnounced(t, conv, headSkills, "- gamma [builtin]")
 
 	// The baseline advanced: a second change reports only what this pass
 	// added — the announced text is the diff's baseline, not the commit's.
@@ -1564,7 +1637,7 @@ func TestSkillsHeadIncomparableBaselineAnnouncesFullCatalog(t *testing.T) {
 	driver := skillsHeadDriver(t)
 
 	conv := headPass(t, d, "skills-incomparable", driver)
-	requireAnnounced(t, conv, headSkills, `"name": "alpha"`)
+	requireAnnounced(t, conv, headSkills, "- alpha [builtin]")
 
 	// Corrupt the baseline the way a foreign write or an old shape would.
 	conv.Announce(headSkills, "error: discovery failed")
@@ -1576,10 +1649,10 @@ func TestSkillsHeadIncomparableBaselineAnnouncesFullCatalog(t *testing.T) {
 		t.Fatalf("incomparable pass reminders = %d, want 1", got)
 	}
 	reminder := headReminders(conv)[0]
-	if !strings.Contains(reminder, `"skills":`) || strings.Contains(reminder, `"note":`) {
+	if !strings.Contains(reminder, "Skills you can use.") || strings.Contains(reminder, "The skills list changed.") {
 		t.Fatalf("incomparable reminder is not the full catalog render: %q", reminder)
 	}
-	requireAnnounced(t, conv, headSkills, `"name": "alpha"`)
+	requireAnnounced(t, conv, headSkills, "- alpha [builtin]")
 
 	// The fresh baseline holds: an unchanged pass announces nothing.
 	conv = headPass(t, d, "skills-incomparable", driver)
@@ -1599,7 +1672,7 @@ func TestSkillsHeadCatalogFailureKeepsBaseline(t *testing.T) {
 	driver := skillsHeadDriver(t)
 
 	conv := headPass(t, d, "skills-failure", driver)
-	requireAnnounced(t, conv, headSkills, `"name": "alpha"`)
+	requireAnnounced(t, conv, headSkills, "- alpha [builtin]")
 	baseline := conv.Announced()[headSkills]
 
 	store.err = errors.New("discovery failed")
@@ -1666,7 +1739,7 @@ func TestSkillsHeadRebindDiffsTheCatalog(t *testing.T) {
 	driver := skillsHeadDriver(t)
 
 	conv = headPass(t, d, "skills-rebind", driver)
-	requireAnnounced(t, conv, headSkills, `"name": "alpha"`)
+	requireAnnounced(t, conv, headSkills, "- alpha [builtin]")
 	requireAnnounced(t, conv, headWorkspace, "workspace changed to /ws/a")
 
 	loaded, err := d.Convs.Load(t.Context(), "skills-rebind")
@@ -1689,21 +1762,10 @@ func TestSkillsHeadRebindDiffsTheCatalog(t *testing.T) {
 	if !strings.Contains(reminders[1], `Head section "workspace"`) || !strings.Contains(reminders[1], "/ws/b") {
 		t.Fatalf("second reminder = %q, want the workspace rebind", reminders[1])
 	}
-	// The skills notice is the first reminder: diff its JSON directly.
-	body := reminders[0]
-	start := strings.Index(body, "{")
-	end := strings.LastIndex(body, "}")
-	var notice struct {
-		Added []struct {
-			Name string `json:"name"`
-		} `json:"added"`
+	// The skills notice is the first reminder: it names the added line.
+	if !strings.Contains(reminders[0], "\nAdded:\n- beta [builtin]: does beta") {
+		t.Fatalf("rebind skills notice lacks the beta line:\n%s", reminders[0])
 	}
-	if err := json.Unmarshal([]byte(body[start:end+1]), &notice); err != nil {
-		t.Fatal(err)
-	}
-	if len(notice.Added) != 1 || notice.Added[0].Name != "beta" {
-		t.Fatalf("rebind skills notice added = %+v, want [beta]", notice.Added)
-	}
-	requireAnnounced(t, conv, headSkills, `"name": "beta"`)
+	requireAnnounced(t, conv, headSkills, "- beta [builtin]")
 	requireAnnounced(t, conv, headWorkspace, "workspace changed to /ws/b")
 }

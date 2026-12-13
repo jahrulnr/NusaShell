@@ -141,7 +141,7 @@ func TestCommittedHeadDeliversSectionsAndStaysFrozen(t *testing.T) {
 	if !conv.HeadCommitted() {
 		t.Fatal("turn 1 did not commit the head")
 	}
-	requireAnnounced(t, conv, headSkills, `"name": "alpha"`)
+	requireAnnounced(t, conv, headSkills, "- alpha [builtin]")
 	requireAnnounced(t, conv, headWorkspace, "workspace changed to /ws")
 	if len(svc.calls) != 1 {
 		t.Fatalf("provider calls = %d, want 1", len(svc.calls))
@@ -170,11 +170,11 @@ func TestCommittedHeadDeliversSectionsAndStaysFrozen(t *testing.T) {
 	if len(reminders) != 1 {
 		t.Fatalf("reminders = %d, want exactly 1:\n%v", len(reminders), reminders)
 	}
-	if !strings.Contains(reminders[0], "<system-reminder>") || !strings.Contains(reminders[0], `Head section "skills"`) || !strings.Contains(reminders[0], `"beta"`) {
+	if !strings.Contains(reminders[0], "<system-reminder>") || !strings.Contains(reminders[0], `Head section "skills"`) || !strings.Contains(reminders[0], "- beta [builtin]") {
 		t.Fatalf("skills reminder = %q", reminders[0])
 	}
 	// The baseline advanced to the announced text; the head string did not.
-	requireAnnounced(t, conv, headSkills, `"name": "beta"`)
+	requireAnnounced(t, conv, headSkills, "- beta [builtin]")
 	if conv.Head() != head1 {
 		t.Fatal("the committed head string was rewritten — it must never change")
 	}
@@ -188,6 +188,50 @@ func TestCommittedHeadDeliversSectionsAndStaysFrozen(t *testing.T) {
 	}
 	if got := len(headReminders(conv)); got != 1 {
 		t.Fatalf("reminders after quiet turn = %d, want still 1", got)
+	}
+}
+
+// The workspace section announces under its own name only: the retired
+// workspace tool's per-step record — keyed "workspace\x00{...}" beside
+// the section — is gone, while a surviving system tool still records
+// under its own name. The compact catalog carries no digest and no JSON
+// shape into the prompt.
+func TestHeadAnnouncesWorkspaceSectionWithoutToolRecord(t *testing.T) {
+	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
+	d, driver := headDeps(t, store)
+	schema, err := valueobject.NewToolSchema("project_context", "context", nil, true, enum.ToolPermissionSystem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver.Tools["project_context"] = &skillDiscovery{schema: schema, text: "project text"}
+	seedRoom(t, d.Convs, "announced-room", "seed")
+	svc := &headRecordingSvc{}
+
+	conv := sendOn(t, t.Context(), d, "announced-room", "first", driver, svc)
+	if !conv.HeadCommitted() {
+		t.Fatal("turn 1 did not commit the head")
+	}
+	announced := conv.Announced()
+	if _, ok := announced[headWorkspace]; !ok {
+		t.Fatalf("announced lacks the workspace section: %v", announced)
+	}
+	foundRecord := false
+	for key := range announced {
+		if strings.HasPrefix(key, headWorkspace+"\x00") {
+			t.Fatalf("announced carries a workspace tool record key %q", key)
+		}
+		if strings.HasPrefix(key, "project_context\x00") {
+			foundRecord = true
+		}
+	}
+	if !foundRecord {
+		t.Fatal("the surviving system tool's record never announced — the check above proves nothing")
+	}
+	prompt := svc.calls[0].prompt
+	for _, banned := range []string{"digest", `"skills": [`} {
+		if strings.Contains(prompt, banned) {
+			t.Fatalf("system prompt leaks %q", banned)
+		}
 	}
 }
 
@@ -274,7 +318,7 @@ func TestFoldRebuildsHeadWithoutAnnouncements(t *testing.T) {
 	if !conv.HeadCommitted() {
 		t.Fatal("post-fold turn did not recommit the head")
 	}
-	requireAnnounced(t, conv, headSkills, `"name": "alpha"`)
+	requireAnnounced(t, conv, headSkills, "- alpha [builtin]")
 	requireAnnounced(t, conv, headWorkspace, "workspace changed to /ws")
 	if got := len(headReminders(conv)); got != 0 {
 		t.Fatalf("post-fold reminders = %d, want 0 — the rebuilt head announces nothing", got)
@@ -310,7 +354,7 @@ func TestConfinedTurnBypassesTheCommittedHead(t *testing.T) {
 	// skills reminder in the shared history.
 	conv := sendOn(t, t.Context(), d, "confined-room", "one", driver, svc)
 	requireAnnounced(t, conv, headProject, "Owner-only project text.")
-	requireAnnounced(t, conv, headSkills, `"name": "alpha"`)
+	requireAnnounced(t, conv, headSkills, "- alpha [builtin]")
 	requireAnnounced(t, conv, headWorkspace, "workspace changed to /ws")
 
 	store.catalog.Skills = append(store.catalog.Skills, deltaSkill("beta"))
@@ -332,7 +376,7 @@ func TestConfinedTurnBypassesTheCommittedHead(t *testing.T) {
 	ctx := dservice.WithContactAccess(t.Context(), rules)
 	conv = sendOn(t, ctx, d, "confined-room", "confined", driver, svc)
 	prompt := svc.calls[2].prompt
-	for _, banned := range []string{"Owner-only project text.", "# Skills", "# Workspace", "workspace changed to /ws", `"name": "alpha"`} {
+	for _, banned := range []string{"Owner-only project text.", "# Skills", "# Workspace", "workspace changed to /ws", "- alpha [builtin]"} {
 		if strings.Contains(prompt, banned) {
 			t.Fatalf("confined prompt leaked %q:\n%s", banned, prompt)
 		}

@@ -60,7 +60,7 @@ func TestEditHandsTheReplacedTailOverBeforeTheRewrite(t *testing.T) {
 	target := before.Messages()[0].ID()
 	rec := &editLog{store: d.Convs}
 	d.EditEvidence = rec
-	j := &Edit{Deps: d, MsgID: target, Content: "edited"}
+	j := &Edit{Deps: d, MsgID: target, Input: valueobject.UserInput{Text: "edited"}}
 	j.Bind("room", nil)
 	if err := j.Execute(t.Context()); err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestStudioEditRecordsNoSkillEvidence(t *testing.T) {
 	}
 	rec := &editLog{store: f.deps.Convs}
 	f.deps.EditEvidence = rec
-	edit := &Edit{Deps: f.deps, Ctx: t.Context(), MsgID: conv.Messages()[0].ID(), Content: "second", ProviderID: "gw1", ModelID: "img", Opts: SendOptions{StudioParams: &params}}
+	edit := &Edit{Deps: f.deps, Ctx: t.Context(), MsgID: conv.Messages()[0].ID(), Input: valueobject.UserInput{Text: "second"}, ProviderID: "gw1", ModelID: "img", Opts: SendOptions{StudioParams: &params}}
 	edit.Result = make(chan error, 1)
 	edit.Bind("studio", nil)
 	if err := edit.Execute(t.Context()); err != nil {
@@ -136,7 +136,7 @@ func TestEditDiscardsItsRewriteWhenTheEditFails(t *testing.T) {
 	target := before.Messages()[0].ID()
 	rec := &editLog{store: d.Convs}
 	d.EditEvidence = rec
-	j := &Edit{Deps: d, MsgID: target, Content: "edited", ProviderID: "no-such-provider"}
+	j := &Edit{Deps: d, MsgID: target, Input: valueobject.UserInput{Text: "edited"}, ProviderID: "no-such-provider"}
 	j.Bind("room", nil)
 	if err := j.Execute(t.Context()); err == nil {
 		t.Fatal("an edit to a provider the room does not have succeeded")

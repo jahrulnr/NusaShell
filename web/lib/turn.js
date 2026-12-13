@@ -870,13 +870,20 @@ export function foldGhosts(items) {
   return out;
 }
 
-// group folds consecutive reasoning/tool items into one activity item so
-// the transcript reads as prose with collapsible "work" between.
+// A context note is data the model read between messages, so it folds into
+// the work group like a tool call. A harness line that is an owner question
+// resolution stays its own row — the owner must see it.
+const foldsAsWork = (it) => it.kind === 'reasoning' || it.kind === 'tool'
+  || (it.kind === 'note' && !(it.msg?.userType === 'harness' && ownerResolution(it.msg.content)));
+
+// group folds consecutive reasoning, tool, and context-note items into one
+// activity item so the transcript reads as prose with collapsible "work"
+// between.
 export function group(items) {
   const out = [];
   let cur = null;
   for (const it of items) {
-    if (it.kind === 'reasoning' || it.kind === 'tool') {
+    if (foldsAsWork(it)) {
       if (!cur) { cur = { id: 'g:' + it.id, kind: 'activity', items: [] }; out.push(cur); }
       cur.items.push(it);
     } else {

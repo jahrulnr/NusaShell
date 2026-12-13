@@ -97,11 +97,11 @@ func (d Deps) syncSystemHead(ctx context.Context, convID string, conv *aggregate
 		}
 		body := s.text
 		if s.name == headSkills && ok {
-			// The catalog diffs on the fields the model reads, so a
-			// digest-only render is no news: the baseline keeps the last
-			// announced text and the next real change still diffs against
-			// what the model was actually told. An incomparable baseline
-			// announces the full render as the new one.
+			// The catalog diffs line by line on what the render carries,
+			// so a field the model never reads cannot produce a notice:
+			// the baseline keeps the last announced text and the next
+			// real change still diffs against what the model was told.
+			// An incomparable baseline announces the full render.
 			if notice, deltaChanged, comparable := skill.CatalogDelta(prior, s.text); comparable {
 				if !deltaChanged {
 					continue
@@ -198,11 +198,11 @@ func (d Deps) headSections(ctx context.Context, conv *aggregate.Conversation, dr
 	return sections, failed, nil
 }
 
-// headSkillsSection renders the skills catalog as the JSON the skills tool
-// reports, or "" when the section does not apply to this view — no store
-// wired, the turn's access denies the catalog tool, or a confined turn
-// with no workspace root. A catalog that cannot be listed or rendered is
-// not an absent section: it is reported in failed so the announced
+// headSkillsSection renders the skills catalog as the compact lines the
+// skills tool reports, or "" when the section does not apply to this
+// view — no store wired, the turn's access denies the catalog tool, or a
+// confined turn with no workspace root. A catalog that cannot be listed
+// is not an absent section: it is reported in failed so the announced
 // baseline survives the transient error.
 func (d Deps) headSkillsSection(ctx context.Context, driver EnvironmentDriver) (headSection, map[string]bool, error) {
 	if d.Skills == nil || !headSkillsVisible(ctx, driver) {
@@ -212,11 +212,7 @@ func (d Deps) headSkillsSection(ctx context.Context, driver EnvironmentDriver) (
 	if err != nil {
 		return headSection{}, map[string]bool{headSkills: true}, nil
 	}
-	text, err := skill.RenderCatalog(catalog)
-	if err != nil {
-		return headSection{}, map[string]bool{headSkills: true}, nil
-	}
-	return headSection{headSkills, text}, nil, nil
+	return headSection{headSkills, skill.RenderCatalog(catalog)}, nil, nil
 }
 
 // headSkillsVisible is the catalog's audience gate, the same verdict the

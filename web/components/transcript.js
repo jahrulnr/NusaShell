@@ -8,11 +8,14 @@ import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
 import { ElicitationCard } from './elicitation.js';
-import { referencesFromStored } from '../lib/references.js';
+import { referencesFromStored, reconcileReferences } from '../lib/references.js';
+import { intakeFor, mediaKindOf } from '../lib/studio-intake.js';
+import { newRequestId } from '../lib/socket.js';
+import { StudioReferences } from './studio-references.js';
 import { mentionIndex } from '../lib/mentions.js';
 import { ticketIndex } from '../lib/tickets.js';
 import { paneProjectId } from './sidepane.js';
-import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, workingBlind, isBossRoom, applyRoomInfo } from '../lib/chat.js';
+import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, workingBlind, isBossRoom, applyRoomInfo, storedEditBody, fileAttachments, keptFileChip, buildEditBody, uploadInto, studioModel, studioKind, referenceAction, useAsReference } from '../lib/chat.js';
 import { BossIntro } from './boss.js';
 import { emit, state, toast, useStore } from '../lib/store.js';
 import { openPreview, openFileLink } from './preview.js';
@@ -415,6 +418,128 @@ function Annotations({ list }) {
   </div>`;
 }
 
+// EditSheet is the rewrite card a user message opens into: the text, the
+// references riding in it, and the files it carries — the stored ones
+// kept by index, new ones uploaded into the draft's own added list.
+// Nothing touches the room's files; Save sends buildEditBody's
+// replacement and Cancel drops the draft.
+function EditSheet({ room, msg, text, onClose }) {
+  const [draft, setDraft] = useState(() => ({
+    text,
+    refs: referencesFromStored(msg.content, msg.references),
+    kept: fileAttachments(msg).map((_, i) => i),
+    added: [],
+  }));
+  // added is a mutable list — uploads settle into it in place, the way
+  // r.files does — so its array identity must survive every setDraft.
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const editRef = useRef();
+  const fileInput = useRef();
+  const bump = () => setDraft((d) => ({ ...d }));
+  const stored = fileAttachments(msg);
+  const studio = studioKind(room);
+  const agentRoom = selection(room).runtime === 'agent';
+  // The room takes new files the way the composer does: a speech studio
+  // none, an image studio only when its model reads images, a video
+  // studio frames and audio, any other room everything.
+  const mediaInputs = studioModel(room)?.inputModalities || [];
+  const canAdd = !studio || studio === 'video' || (studio === 'image' && mediaInputs.includes('image'));
+  // held counts every image the edited message would carry — kept stored
+  // files plus the draft's added ones — for the video cap.
+  const heldImages = (d, exclude) => {
+    const kept = new Set(d.kept);
+    const n = stored.reduce((sum, a, i) => sum + (kept.has(i) && mediaKindOf(a.mediaType || a.name) === 'image' ? 1 : 0), 0);
+    return n + d.added.filter((f) => f !== exclude && mediaKindOf(f.mediaType || f.name) === 'image').length;
+  };
+  const intakeNow = (exclude) => ({ inputs: studioModel(room)?.inputModalities || [], held: heldImages(draftRef.current, exclude) });
+  const dropFile = (f) => {
+    if (f.kept !== undefined) {
+      setDraft((d) => ({ ...d, kept: d.kept.filter((i) => i !== f.kept) }));
+      return;
+    }
+    f.abort?.();
+    if (f.preview) URL.revokeObjectURL(f.preview);
+    const i = draftRef.current.added.indexOf(f);
+    if (i >= 0) draftRef.current.added.splice(i, 1);
+    bump();
+  };
+  const addFiles = (list) => {
+    for (const file of list) {
+      const verdict = intakeFor(room, { kind: 'files', mediaType: file.type, name: file.name }, intakeNow());
+      if (verdict.action === 'refuse') { toast(verdict.message, 'info'); continue; }
+      if (verdict.action !== 'attach') continue;
+      const f = { key: newRequestId(), name: file.name || 'file', size: file.size, mediaType: file.type, preview: URL.createObjectURL(file), status: 'uploading' };
+      draftRef.current.added.push(f);
+      bump();
+      uploadInto(draftRef.current.added, f, (signal) => api.upload(file, signal), () => ({}), (done) => {
+        if (!studio) return;
+        const v = intakeFor(room, { kind: 'files', mediaType: done.mediaType, name: done.name }, intakeNow(done));
+        if (v.action === 'refuse') { dropFile(done); toast(v.message, 'info'); }
+      });
+    }
+  };
+  // The files row is the kept stored files in their kept order, then the
+  // added ones — the same order the edit sends them in.
+  const sheetFiles = [
+    ...[...draft.kept].sort((a, b) => a - b).map((i) => keptFileChip(stored[i], i)).filter(Boolean),
+    ...draft.added,
+  ];
+  const annList = msg.annotations;
+  const rec = msg.recording;
+  const pending = draft.added.some((f) => f.status === 'uploading' || f.status === 'error');
+  const body = pending ? null : buildEditBody(msg, draft);
+  const save = () => { if (body && editMessage(room, msg, body)) onClose(); };
+  return html`<div class="w-full max-w-[85%] rounded-2xl border border-line bg-raised p-2"
+    onDragOver=${(e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); }}
+    onDrop=${(e) => {
+      const files = [...(e.dataTransfer?.files || [])];
+      if (!files.length) return;
+      e.preventDefault();
+      addFiles(files);
+    }}>
+    ${(sheetFiles.length > 0 || canAdd) && html`<div>
+      ${sheetFiles.length > 0 && html`<${StudioReferences} room=${room} files=${sheetFiles} kind=${studio} onRemove=${dropFile} />`}
+      ${canAdd && html`<div class=${cx('flex items-center gap-2 px-3 pb-1', !sheetFiles.length && 'pt-1')}>
+        <input ref=${fileInput} type="file" multiple class="hidden"
+          onChange=${(e) => { addFiles([...e.target.files]); e.target.value = ''; }} />
+        <button type="button" onClick=${() => fileInput.current?.click()}
+          aria-label="Add files to this message" title="Add files to this message"
+          class="inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs text-muted hover:text-fg hover:bg-hover">
+          <${Icon} name="paperclip" size=${12} />Add
+        </button>
+      </div>`}
+    </div>`}
+    ${(annList?.length || rec) && html`<div class="flex flex-col items-start gap-1 px-3 pb-1">
+      <${Annotations} list=${annList} />
+      ${rec && html`<span class="inline-flex items-center gap-1.5 h-7 pl-2 pr-2.5 rounded-lg border border-line bg-panel text-[11px] text-muted" title=${'Browser recording ' + rec.id}>
+        <${Icon} name="video" size=${12} /> Browser recording · ${rec.status || 'unknown'}
+      </span>`}
+      <span class="text-xs text-faint">Marks and recording stay with this message.</span>
+    </div>`}
+    ${studio && canAdd && html`<p class="px-3 pb-1 text-xs text-faint">Drop files here to add them.</p>`}
+    <textarea class="w-full min-h-20 resize-y bg-transparent outline-none px-2 py-1.5 text-[14px]" value=${draft.text} autofocus
+      onBeforeInput=${(e) => { editRef.current = { start: e.target.selectionStart, end: e.target.selectionEnd, type: e.inputType || '' }; }}
+      onInput=${(e) => {
+        const before = editRef.current || {};
+        editRef.current = null;
+        setDraft((d) => ({ ...d, refs: reconcileReferences(d.text, e.target.value, d.refs, before.start, before.end, before.type), text: e.target.value }));
+      }}
+      onKeyDown=${(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) save(); if (e.key === 'Escape') onClose(); }}></textarea>
+    <div class="flex items-center justify-between gap-2 px-1">
+      <span class="text-xs text-faint">${studio
+        ? 'Regenerates with these references and settings. Later messages are replaced.'
+        : agentRoom
+          ? 'Later messages are replaced and the agent starts a new session with a recap. File changes it made after this message stay.'
+          : 'Regenerates from here — later messages are replaced.'}</span>
+      <div class="flex gap-2">
+        <${Button} kind="ghost" onClick=${onClose}>Cancel</${Button}>
+        <${Button} kind="primary" onClick=${save} disabled=${!body}>Send</${Button}>
+      </div>
+    </div>
+  </div>`;
+}
+
 // UserMessage draws one prompt: the owner's own words as a right-hand bubble,
 // or another thread's — a relay, the fusion lead's brief — as a block headed
 // by who sent it. origin is the provenance the line carries (lib/turn.js
@@ -422,7 +547,6 @@ function Annotations({ list }) {
 // the text is always the sender's words alone, rendered literally.
 function UserMessage({ room, msg, text, refs, files, annotations, recording, pending, steer, enter = false, origin = {} }) {
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(text);
   // Where this message's uploads belong, and whether it is the owner's to
   // rewrite: the server marks a prompt from another thread (userType 'relay'),
   // and lib/turn.js says what that means for the layout.
@@ -432,37 +556,12 @@ function UserMessage({ room, msg, text, refs, files, annotations, recording, pen
   // folded into the turn that already consumed it, and the bubble drawn from
   // the journal never offers an edit.
   const canEdit = msg && !steer && own && !isBusy(room);
-  const agentRoom = selection(room).runtime === 'agent';
   const rec = recording || msg?.recording;
   const attList = files ? files.filter((f) => !f.pickId) : msg?.attachments;
   const annList = annotations || (files ? files.filter((f) => f.pickId) : msg?.annotations);
   const hasExtras = !!(attList?.length || annList?.length || rec);
   if (editing) {
-    const save = () => { if (editMessage(room, msg, draft)) setEditing(false); };
-    return html`<div class="flex justify-end">
-      <div class="w-full max-w-[85%] rounded-2xl border border-line bg-raised p-2">
-        ${hasExtras && html`<div class="flex flex-col items-start gap-1 px-1 pb-1">
-          <${Attachments} room=${room} list=${attList} start />
-          <${Annotations} list=${annList} />
-          ${rec && html`<span class="inline-flex items-center gap-1.5 h-7 pl-2 pr-2.5 rounded-lg border border-line bg-panel text-[11px] text-muted" title=${'Browser recording ' + rec.id}>
-            <${Icon} name="video" size=${12} /> Browser recording · ${rec.status || 'unknown'}
-          </span>`}
-          <span class="text-xs text-faint">Attachments stay with this message.</span>
-        </div>`}
-        <textarea class="w-full min-h-20 resize-y bg-transparent outline-none px-2 py-1.5 text-[14px]" value=${draft} autofocus
-          onInput=${(e) => setDraft(e.target.value)}
-          onKeyDown=${(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) save(); if (e.key === 'Escape') setEditing(false); }}></textarea>
-        <div class="flex items-center justify-between gap-2 px-1">
-          <span class="text-xs text-faint">${agentRoom
-            ? 'Later messages are replaced and the agent starts a new session with a recap. File changes it made after this message stay.'
-            : 'Regenerates from here — later messages are replaced.'}</span>
-          <div class="flex gap-2">
-            <${Button} kind="ghost" onClick=${() => setEditing(false)}>Cancel</${Button}>
-            <${Button} kind="primary" onClick=${save} disabled=${!draft.trim()}>Send</${Button}>
-          </div>
-        </div>
-      </div>
-    </div>`;
+    return html`<div class="flex justify-end"><${EditSheet} room=${room} msg=${msg} text=${text} onClose=${() => setEditing(false)} /></div>`;
   }
   // Another thread's prompt is a block headed by its sender: a relay names
   // the thread, the lead's brief says which handoff it is. A chat message is
@@ -509,11 +608,22 @@ function UserMessage({ room, msg, text, refs, files, annotations, recording, pen
     </span>`}
     <div class="flex gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
       <${CopyButton} text=${text} label="Copy message" />
-      ${canEdit && html`<button type="button" title="Edit and regenerate" aria-label="Edit and regenerate" onClick=${() => { setDraft(text); setEditing(true); }}
+      ${canEdit && html`<button type="button" title="Edit and regenerate" aria-label="Edit and regenerate" onClick=${() => setEditing(true)}
         class="inline-flex items-center justify-center size-7 rounded-md text-faint hover:text-fg hover:bg-hover"><${Icon} name="pencil" size=${14} /></button>`}
     </div>
   </div>`;
 }
+
+// mediaAction is the slot a reply's media gets under it: a studio room's
+// generated file offers "Use as reference" / "Use as first frame" when
+// referenceAction says its stored file can feed the draft. Everywhere
+// else the slot is empty and the media renders as it always has.
+const mediaAction = (r) => (a) => {
+  const act = referenceAction(r, a);
+  return act ? html`<button type="button" title=${act.label} aria-label=${act.label}
+    onClick=${() => useAsReference(r, a)}
+    class="text-xs text-muted hover:text-fg">${act.label}</button>` : null;
+};
 
 function Thoughts({ room, item, live }) {
   const [open, setOpen] = useOpen(item.id);
@@ -529,17 +639,30 @@ function Thoughts({ room, item, live }) {
   </div>`;
 }
 
+// ContextNote is one context note the model read: folded, body one click away.
+function ContextNote({ item }) {
+  return html`<details class="text-[13px] text-muted">
+    <summary class="cursor-pointer py-1">Context note</summary>
+    <pre class="rawtext mt-1">${reminderBody(item.msg.content)}</pre>
+  </details>`;
+}
+
 function Activity({ room, item, live, cwd }) {
   const [open, setOpen] = useOpen(item.id);
   const tools = item.items.filter((x) => x.kind === 'tool');
-  if (!tools.length) return item.items.map((x) => html`<${Thoughts} key=${x.id} room=${room} item=${x} live=${live} />`);
+  const notes = item.items.filter((x) => x.kind === 'note');
+  if (!tools.length && !notes.length) return item.items.map((x) => html`<${Thoughts} key=${x.id} room=${room} item=${x} live=${live} />`);
   // The same value the rows read decides the count: a failure is an exit, a
   // signal, or a failed call; a timeout is its own number. A stop and a cancel
   // are deliberate and are not counted against the group.
   const endings = tools.map(toolEnding);
   const failed = endings.filter((e) => e.kind === 'exit' || e.kind === 'signal' || e.kind === 'failed').length;
   const timedOut = endings.filter((e) => e.kind === 'timeout').length;
-  const label = live ? `Working · ${tools.length} ${tools.length === 1 ? 'step' : 'steps'}` : `Used ${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}`;
+  const noteText = notes.length === 1 ? '1 context note' : `${notes.length} context notes`;
+  const toolText = !tools.length ? ''
+    : live ? `Working · ${tools.length} ${tools.length === 1 ? 'step' : 'steps'}` : `Used ${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}`;
+  const label = toolText && notes.length ? `${toolText} · ${noteText}`
+    : toolText || (notes.length === 1 ? 'Context note' : noteText);
   const tail = !open && live ? item.items.slice(-1) : [];
   // What the tools showed the model stays in view while the run is folded.
   const media = open ? [] : tools.flatMap((t) => t.attachments || []);
@@ -556,7 +679,9 @@ function Activity({ room, item, live, cwd }) {
     ${(open || tail.length > 0) && html`<div class="ml-[7px] pl-4 border-l border-line flex flex-col">
       ${(open ? item.items : tail).map((x) => x.kind === 'tool'
         ? html`<${ToolRow} key=${x.id} room=${room} item=${x} cwd=${cwd} />`
-        : html`<${Thoughts} key=${x.id} room=${room} item=${x} live=${live && x === item.items[item.items.length - 1]} />`)}
+        : x.kind === 'note'
+          ? html`<${ContextNote} key=${x.id} item=${x} />`
+          : html`<${Thoughts} key=${x.id} room=${room} item=${x} live=${live && x === item.items[item.items.length - 1]} />`)}
     </div>`}
   </div>`;
 }
@@ -986,10 +1111,7 @@ export function Transcript({ room, scroller }) {
         // same resolution row, while any other harness text stays a note.
         const res = it.msg.userType === 'harness' ? ownerResolution(it.msg.content) : null;
         if (res) return html`<${HarnessResolution} key=${it.id} res=${res} />`;
-        return html`<details key=${it.id} class="text-[13px] text-muted">
-          <summary class="cursor-pointer py-1">Context note</summary>
-          <pre class="rawtext mt-1">${reminderBody(it.msg.content)}</pre>
-        </details>`;
+        return html`<${ContextNote} key=${it.id} item=${it} />`;
       }
       // A compaction checkpoint marks where earlier history was sealed: a
       // thin rule naming it, not a bubble — the summary it kept stays one
@@ -1042,7 +1164,7 @@ export function Transcript({ room, scroller }) {
       case 'approval': return html`<${ApprovalCard} key=${it.id} room=${r} seg=${it} />`;
       case 'elicitation': return html`<${ElicitationCard} key=${it.id} room=${r} seg=${it} />`;
       case 'plan': return html`<${PlanCard} key=${it.id} entries=${it.entries} />`;
-      case 'media': return html`<${Attachments} key=${it.id} room=${r} list=${it.attachments} start />`;
+      case 'media': return html`<${Attachments} key=${it.id} room=${r} list=${it.attachments} start actions=${mediaAction(r)} />`;
       case 'delivery': return html`<${Delivery} key=${it.id} room=${r} item=${it} />`;
       default: return null;
     }
@@ -1064,7 +1186,7 @@ export function Transcript({ room, scroller }) {
   const lastUser = [...r.messages].reverse().find((m) => m.role === 'user');
   const lastAnswer = lastUser && [...r.messages].reverse().find((m) => m.role === 'assistant' && new Date(m.at || 0) >= new Date(lastUser.at || 0));
   const canRegenerate = r.info?.runtime === 'studio' && !!lastUser && !!lastAnswer && !isBusy(r) && !r.live && !r.pendingOpen;
-  const regenerate = () => editMessage(r, lastUser, lastUser.content);
+  const regenerate = () => editMessage(r, lastUser, storedEditBody(lastUser));
   return html`<div class="flex flex-col gap-4 py-6">
     ${r.hist.more && html`<div ref=${sentinel} aria-busy=${r.hist.loadingEarlier ? 'true' : 'false'} aria-label="Earlier messages">
       ${r.hist.earlierError

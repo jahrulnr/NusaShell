@@ -29,7 +29,7 @@ import (
 //
 // Late tool-output patches can never resurrect a dropped suffix: they are
 // appended records, and the calls they targeted are simply gone.
-func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID, content string) error {
+func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID string, in valueobject.UserInput) error {
 	if err := validID(convID); err != nil {
 		return err
 	}
@@ -55,7 +55,7 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID,
 	}
 
 	// The common case: the target still lives in the tail.
-	if cut, found, err := rewriteCut(activeLines, msgID, content); err != nil {
+	if cut, found, err := rewriteCut(activeLines, msgID, in); err != nil {
 		return err
 	} else if found {
 		if err := writeFileAtomic(active, joinLines(cut), 0o600); err != nil {
@@ -86,7 +86,7 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID,
 		if err != nil {
 			return err
 		}
-		cut, found, err := rewriteCut(segLines, msgID, content)
+		cut, found, err := rewriteCut(segLines, msgID, in)
 		if err != nil {
 			return err
 		}
@@ -201,11 +201,13 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID,
 }
 
 // rewriteCut finds msgID among message lines and returns the stream cut
-// right after it, with the target's content patched in place. Non-message
-// lines keep their position — a tool_output patch preceding the cut still
-// applies. found=false means the id isn't in this stream at all. A patch
-// without a retained call is ignored when the stream is read.
-func rewriteCut(lines [][]byte, msgID, content string) (cut [][]byte, found bool, err error) {
+// right after it, with the target's text, references, and attachments
+// patched in place — annotations, recording, and provenance stay as
+// stored. Non-message lines keep their position — a tool_output patch
+// preceding the cut still applies. found=false means the id isn't in this
+// stream at all. A patch without a retained call is ignored when the
+// stream is read.
+func rewriteCut(lines [][]byte, msgID string, in valueobject.UserInput) (cut [][]byte, found bool, err error) {
 	for i, l := range lines {
 		var lr lineRecord
 		if err := json.Unmarshal(l, &lr); err != nil {
@@ -218,8 +220,9 @@ func rewriteCut(lines [][]byte, msgID, content string) (cut [][]byte, found bool
 			return nil, false, apperror.New(400, "only user messages are editable",
 				fmt.Errorf("message %s has role %s userType %s", msgID, lr.Data.Role, lr.Data.UserType))
 		}
-		lr.Data.Content = content
-		lr.Data.References = nil
+		lr.Data.Content = in.Text
+		lr.Data.References = encodeReferences(in.References)
+		lr.Data.Attachments = encodeAttachments(in.Attachments)
 		patched, err := json.Marshal(lr)
 		if err != nil {
 			return nil, false, err

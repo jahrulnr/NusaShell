@@ -306,7 +306,7 @@ func TestEditRescuesLateSteerAndSealsMailbox(t *testing.T) {
 	job.Deps = d
 	job.Ctx = t.Context()
 	job.MsgID = conv.Messages()[0].ID()
-	job.Content = "edited"
+	job.Input = valueobject.UserInput{Text: "edited"}
 	job.Bind("room", nil)
 	svc.box = &job.steers
 	if err := job.Execute(t.Context()); err != nil {

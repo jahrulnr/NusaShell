@@ -1,6 +1,7 @@
 package repoconversation
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -94,5 +95,60 @@ func TestChatActorRoundTrip(t *testing.T) {
 	// The actor never renders: the head the model reads is unchanged.
 	if head := msgs[0].Chat().Head(); strings.Contains(head, "ana-alt") || strings.Contains(head, "chat-9") {
 		t.Fatalf("actor leaked into head %q", head)
+	}
+}
+
+// A worker relay's flag is part of the stored provenance: the parent's task
+// prompt reloads still marked, while an ordinary relay — whose record never
+// wrote the field — reads back clear.
+func TestRelayWorkerFlagRoundTrips(t *testing.T) {
+	dir := t.TempDir()
+	repo := NewConversationRepository(dir)
+	room := newConv(t, "c_relayworker")
+	if err := repo.Save(t.Context(), room); err != nil {
+		t.Fatal(err)
+	}
+	worker := valueobject.NewRelay("c_parent", "lead", "Lead")
+	worker.Worker = true
+	task, err := entity.NewUserMessage(valueobject.UserInput{Text: "scan it"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.SetUserType(enum.LLMUserTypeRelay)
+	task.SetRelay(worker)
+	line, err := entity.NewUserMessage(valueobject.UserInput{Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line.SetUserType(enum.LLMUserTypeRelay)
+	line.SetRelay(valueobject.NewRelay("c_other", "", "Other"))
+	for _, m := range []entity.Message{task, line} {
+		if _, err := repo.AppendMessage(t.Context(), room.ID(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loaded, err := NewConversationRepository(dir).Load(t.Context(), room.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := loaded.Messages()
+	if len(msgs) != 2 {
+		t.Fatalf("history = %d messages, want 2", len(msgs))
+	}
+	if r := msgs[0].Relay(); !r.Worker || r.ID != "c_parent" {
+		t.Fatalf("worker relay = %+v, want Worker set on c_parent", r)
+	}
+	if r := msgs[1].Relay(); r.Worker {
+		t.Fatalf("plain relay = %+v, want Worker clear", r)
+	}
+	// The flag is omitted when false, so the stored shape of an ordinary
+	// relay is unchanged — a record written before the field existed decodes
+	// to the same zero value.
+	raw, err := json.Marshal(relayOf(valueobject.NewRelay("c_old", "l", "t")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "worker") {
+		t.Fatalf("ordinary relay record carries the flag: %s", raw)
 	}
 }

@@ -100,6 +100,17 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	if off.Hook == nil || off.Page.Catalog == nil || off.Page.Ownership == nil || off.Page.Proposals == nil || off.Page.Decisions == nil || off.Page.Deletions == nil || off.Page.Writer == nil || off.Page.Budget == nil {
 		t.Fatalf("off surface = %+v, want the always-mounted admin page and finished-turn gate", off)
 	}
+	const mediaGeneration = "media-generation"
+	entry, _, err := off.Page.Catalog.Read(t.Context(), "", mediaGeneration)
+	if err != nil || entry.Source != "builtin" {
+		t.Fatalf("read %s = %+v, %v; want a builtin skill", mediaGeneration, entry, err)
+	}
+	for _, reference := range []string{"photography", "commercial-visuals", "photo-editing", "illustration-and-diagrams", "video", "music", "nusashell-tools"} {
+		path := "references/" + reference + ".md"
+		if text, err := off.Page.Resources.ReadResource(t.Context(), "", mediaGeneration, path); err != nil || strings.TrimSpace(text) == "" {
+			t.Fatalf("read %s/%s = %q, %v; want a nonempty reference", mediaGeneration, path, text, err)
+		}
+	}
 	launcher := "python3"
 	if runtime.GOOS == "windows" {
 		launcher += ".cmd"

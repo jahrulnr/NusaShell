@@ -441,6 +441,9 @@ func subagentKeys(all map[string]string) map[string]string {
 func steerOriginOf(ev event.TurnEvent) steerOrigin {
 	o := steerOrigin{UserType: ev.SteerUserType().String()}
 	if r := ev.SteerRelay(); r.ID != "" {
+		// The wire relay is {id, label, title}; the worker flag only shapes
+		// the head a model reads and stays off the frame.
+		r.Worker = false
 		o.Relay = &r
 	}
 	if e := ev.SteerEvent(); e.Set() {

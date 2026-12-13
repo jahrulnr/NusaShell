@@ -30,7 +30,8 @@ type stubSender struct {
 	fn func(ctx context.Context, convID, providerID, modelID, message string,
 		onEvent event.TurnEventHandler) (appconversation.SendResult, error)
 	optsFn func(appjob.SendOptions)
-	efn    func(ctx context.Context, convID, providerID, modelID, msgID, content string,
+	efn    func(ctx context.Context, convID, providerID, modelID, msgID string,
+		in valueobject.UserInput, keep *[]int,
 		opts appjob.SendOptions, onEvent event.TurnEventHandler) error
 	rfn func(ctx context.Context, convID, providerID, modelID string,
 		opts appjob.SendOptions, onEvent event.TurnEventHandler) error
@@ -65,12 +66,13 @@ func TestTurnSendPassesEnvironmentSelection(t *testing.T) {
 	}
 }
 
-func (s stubSender) Edit(ctx context.Context, convID, providerID, modelID, msgID, content string,
+func (s stubSender) Edit(ctx context.Context, convID, providerID, modelID, msgID string,
+	in valueobject.UserInput, keep *[]int,
 	opts appjob.SendOptions, onEvent event.TurnEventHandler) error {
 	if s.efn == nil {
 		return apperror.New(400, "no edit scripted", nil)
 	}
-	return s.efn(ctx, convID, providerID, modelID, msgID, content, opts, onEvent)
+	return s.efn(ctx, convID, providerID, modelID, msgID, in, keep, opts, onEvent)
 }
 
 func (s stubSender) Resume(ctx context.Context, convID, providerID, modelID string,
@@ -90,8 +92,8 @@ func TestTurnEditPassesSelection(t *testing.T) {
 		fn: func(context.Context, string, string, string, string, event.TurnEventHandler) (appconversation.SendResult, error) {
 			return appconversation.SendResult{UserMessagePersisted: true}, nil
 		},
-		efn: func(_ context.Context, _, providerID, modelID, _, _ string,
-			opts appjob.SendOptions, _ event.TurnEventHandler) error {
+		efn: func(_ context.Context, _, providerID, modelID, _ string,
+			_ valueobject.UserInput, _ *[]int, opts appjob.SendOptions, _ event.TurnEventHandler) error {
 			gotProviderID, gotModel, gotOpts = providerID, modelID, opts
 			return nil
 		},
@@ -107,6 +109,51 @@ func TestTurnEditPassesSelection(t *testing.T) {
 		gotOpts.Effort != enum.EffortHigh || gotOpts.Upstream != "or-fast" || gotOpts.Workspace != "/remote/project" ||
 		gotOpts.Origin.Kind != enum.TurnOriginWeb {
 		t.Fatalf("forwarded selection = %q %q %+v", gotProviderID, gotModel, gotOpts)
+	}
+}
+
+// turn.edit resolves the whole replacement body like turn.send — text,
+// references, uploads — and forwards keepAttachments as absent-vs-present:
+// missing keeps every stored file, [] drops them all, [0] keeps one.
+func TestTurnEditResolvesBodyAndKeep(t *testing.T) {
+	var gotIn valueobject.UserInput
+	var gotKeep *[]int
+	h := newHub(t, stubSender{
+		fn: func(context.Context, string, string, string, string, event.TurnEventHandler) (appconversation.SendResult, error) {
+			return appconversation.SendResult{UserMessagePersisted: true}, nil
+		},
+		efn: func(_ context.Context, _, _, _, _ string, in valueobject.UserInput, keep *[]int, _ appjob.SendOptions, _ event.TurnEventHandler) error {
+			gotIn, gotKeep = in, keep
+			return nil
+		},
+	})
+	ws := dial(t, h)
+	run := func(cmd string) {
+		t.Helper()
+		sendCommand(t, ws, cmd)
+		for f := readFrame(t, ws); f.Type != "turn.completed"; f = readFrame(t, ws) {
+			if f.Type == "error" || f.Type == "turn.failed" {
+				t.Fatalf("turn rejected: %+v", f)
+			}
+		}
+	}
+
+	run(`{"type":"turn.edit","requestId":"e1","conversationId":"c_1","payload":{"messageId":"m_1","content":"see cache.go","references":[{"kind":"file","id":"/p/cache.go","label":"cache.go","start":4,"end":12}],"keepAttachments":[0]}}`)
+	if gotIn.Text != "see cache.go" || len(gotIn.References) != 1 || gotIn.References[0].ID() != "/p/cache.go" {
+		t.Fatalf("resolved input = %+v", gotIn)
+	}
+	if gotKeep == nil || len(*gotKeep) != 1 || (*gotKeep)[0] != 0 {
+		t.Fatalf("keep = %v, want [0]", gotKeep)
+	}
+
+	run(`{"type":"turn.edit","requestId":"e2","conversationId":"c_1","payload":{"messageId":"m_1","content":"x","keepAttachments":[]}}`)
+	if gotKeep == nil || len(*gotKeep) != 0 {
+		t.Fatalf("empty keep = %v, want present-but-empty", gotKeep)
+	}
+
+	run(`{"type":"turn.edit","requestId":"e3","conversationId":"c_1","payload":{"messageId":"m_1","content":"x"}}`)
+	if gotKeep != nil {
+		t.Fatalf("absent keep = %v, want nil", *gotKeep)
 	}
 }
 
@@ -498,6 +545,12 @@ func TestTurnSendValidation(t *testing.T) {
 		{"edit missing convId", `{"type":"turn.edit","requestId":"r","payload":{"messageId":"m_1","content":"x"}}`, "invalid_argument", "r"},
 		{"edit with environment", `{"type":"turn.edit","requestId":"r","conversationId":"c_1","payload":{"messageId":"m_1","content":"x","environment":"local"}}`, "invalid_argument", "r"},
 		{"edit bad msgId", `{"type":"turn.edit","requestId":"r","conversationId":"c_1","payload":{"messageId":"a/b","content":"x"}}`, "invalid_argument", "r"},
+		{"edit keepAttachments negative", `{"type":"turn.edit","requestId":"r","conversationId":"c_1","payload":{"messageId":"m_1","content":"x","keepAttachments":[-1]}}`, "invalid_argument", "r"},
+		{"edit keepAttachments duplicate", `{"type":"turn.edit","requestId":"r","conversationId":"c_1","payload":{"messageId":"m_1","content":"x","keepAttachments":[0,0]}}`, "invalid_argument", "r"},
+		{"edit keepAttachments string", `{"type":"turn.edit","requestId":"r","conversationId":"c_1","payload":{"messageId":"m_1","content":"x","keepAttachments":["0"]}}`, "invalid_argument", "r"},
+		{"edit keepAttachments float", `{"type":"turn.edit","requestId":"r","conversationId":"c_1","payload":{"messageId":"m_1","content":"x","keepAttachments":[0.5]}}`, "invalid_argument", "r"},
+		{"edit empty content", `{"type":"turn.edit","requestId":"r","conversationId":"c_1","payload":{"messageId":"m_1","content":""}}`, "invalid_argument", "r"},
+		{"edit blank content empty keep", `{"type":"turn.edit","requestId":"r","conversationId":"c_1","payload":{"messageId":"m_1","content":"   ","keepAttachments":[]}}`, "invalid_argument", "r"},
 		{"resume missing convId", `{"type":"turn.resume","requestId":"r","payload":{}}`, "invalid_argument", "r"},
 		{"resume with environment", `{"type":"turn.resume","requestId":"r","conversationId":"c_1","payload":{"environment":"local"}}`, "invalid_argument", "r"},
 		{"cancel missing convId", `{"type":"turn.cancel","requestId":"r","turnId":"t_1"}`, "invalid_argument", "r"},
@@ -584,9 +637,10 @@ func TestTurnFailedClassification(t *testing.T) {
 	}
 }
 
-// Empty content is not an envelope error — the turn is admitted and the
-// use case's 400 lands as turn.failed/invalid_argument (the app owns the
-// submittable rule for both send and edit).
+// Empty content is not an envelope error on send — the turn is admitted
+// and the use case's 400 lands as turn.failed/invalid_argument (the app
+// owns the submittable rule). turn.edit's empty body is different: with
+// no kept files and no uploads it is a decode rejection, covered below.
 func TestEmptyContentRunsAsFailedTurn(t *testing.T) {
 	bad := apperror.New(400, "empty message", fmt.Errorf("no content"))
 	h := newHub(t, stubSender{
@@ -594,7 +648,7 @@ func TestEmptyContentRunsAsFailedTurn(t *testing.T) {
 			_ event.TurnEventHandler) (appconversation.SendResult, error) {
 			return appconversation.SendResult{ConversationID: convID}, bad
 		},
-		efn: func(_ context.Context, _, _, _, _, _ string, _ appjob.SendOptions, _ event.TurnEventHandler) error {
+		efn: func(_ context.Context, _, _, _, _ string, _ valueobject.UserInput, _ *[]int, _ appjob.SendOptions, _ event.TurnEventHandler) error {
 			return bad
 		},
 	})
@@ -603,7 +657,6 @@ func TestEmptyContentRunsAsFailedTurn(t *testing.T) {
 	for _, cmd := range []string{
 		`{"type":"turn.send","requestId":"r","payload":{"content":""}}`,
 		`{"type":"turn.send","requestId":"r","payload":{"content":"   "}}`,
-		`{"type":"turn.edit","requestId":"r","conversationId":"c_1","payload":{"messageId":"m_1","content":""}}`,
 	} {
 		sendCommand(t, ws, cmd)
 		var f frame
@@ -1072,7 +1125,7 @@ func TestActiveTurnEditKind(t *testing.T) {
 		fn: func(context.Context, string, string, string, string, event.TurnEventHandler) (appconversation.SendResult, error) {
 			return appconversation.SendResult{UserMessagePersisted: true}, nil
 		},
-		efn: func(ctx context.Context, _, _, _, _, _ string, _ appjob.SendOptions, _ event.TurnEventHandler) error {
+		efn: func(ctx context.Context, _, _, _, _ string, _ valueobject.UserInput, _ *[]int, _ appjob.SendOptions, _ event.TurnEventHandler) error {
 			select {
 			case <-release:
 				return nil

@@ -33,6 +33,21 @@ type messagePage struct {
 }
 
 func (s *server) list(c *gin.Context) {
+	// workerOf answers the complete set of one room's worker rooms — the
+	// parent's Workers tab — so it pages like channelLinked: offset, limit,
+	// projectId, and channelLinked do not combine with it. An empty value
+	// is absent.
+	workersOf := c.Query("workerOf")
+	if workersOf != "" {
+		if c.Query("offset") != "" || c.Query("limit") != "" {
+			transport.WriteProblem(c, 400, "invalid_argument", "workerOf answers every worker of the room; offset and limit do not apply")
+			return
+		}
+		if c.Query("projectId") != "" || c.Query("channelLinked") != "" {
+			transport.WriteProblem(c, 400, "invalid_argument", "workerOf cannot be combined with projectId or channelLinked")
+			return
+		}
+	}
 	// channelLinked=true answers the complete set of chat-linked rooms in one
 	// response — the sidebar's Channels section must never depend on a page —
 	// so offset and limit do not apply to it.
@@ -52,7 +67,13 @@ func (s *server) list(c *gin.Context) {
 	if !ok {
 		return
 	}
-	infos, err := s.reads.List(c.Request.Context())
+	var infos []drepo.ConversationInfo
+	var err error
+	if workersOf != "" {
+		infos, err = s.reads.Workers(c.Request.Context(), workersOf)
+	} else {
+		infos, err = s.reads.List(c.Request.Context())
+	}
 	if err != nil {
 		transport.RespondError(c, err)
 		return
@@ -64,11 +85,17 @@ func (s *server) list(c *gin.Context) {
 	}
 	total := len(infos)
 	var page []drepo.ConversationInfo
-	if linked == "true" {
+	switch {
+	case workersOf != "":
+		// Workers already answers the complete set.
+		page = infos
+		total = len(page)
+		offset, limit = 0, total
+	case linked == "true":
 		page = slices.DeleteFunc(infos, func(i drepo.ConversationInfo) bool { return len(i.ChatLinks) == 0 })
 		total = len(page)
 		offset, limit = 0, total
-	} else {
+	default:
 		page = transport.SlicePage(infos, offset, limit)
 	}
 	out := conversationPage{

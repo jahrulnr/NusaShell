@@ -119,9 +119,10 @@ func (app *ConversationApp) CanCompact(ctx context.Context, id string) (bool, er
 
 // List returns conversation projections ordered by recent activity. A
 // fusion's sidekick room is not one of the owner's threads: it is reached
-// through its lead, so it is not listed. A skill review room is machinery
-// the same way — each pass opens its own, reached from the Skills page and
-// Telemetry by id, never from the thread list.
+// through its lead, so it is not listed. A worker room of a living parent
+// is the same — reached from the parent's Workers tab. A skill review room
+// is machinery the same way — each pass opens its own, reached from the
+// Skills page and Telemetry by id, never from the thread list.
 func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo, error) {
 	app.refreshConfig()
 	deps := app.depsSnapshot()
@@ -147,26 +148,63 @@ func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo,
 		if r.WatchOf != "" && roomExists[r.WatchOf] {
 			return true
 		}
+		// A worker whose parent still exists is reached from the parent's
+		// Workers tab, never from the thread list. One whose parent is gone
+		// is an orphan and surfaces as an ordinary row, like a sidekick's.
+		if r.WorkerOf != "" && roomExists[r.WorkerOf] {
+			return true
+		}
 		// A review room belongs to no lead and no resident — the mark on
 		// the room itself is the whole rule, so it never surfaces, orphaned
 		// or not.
 		return r.ReviewOf != ""
 	})
-	// One link read answers both the binding-health test and each row's
-	// chats — the sidebar's Channels section is never a per-room query.
+	if err := app.decorateRows(ctx, deps, rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// Workers answers every worker room of one parent — the complete set, in the
+// list's order, decorated like list rows. An unknown or workerless parent
+// answers an empty set.
+func (app *ConversationApp) Workers(ctx context.Context, parentID string) ([]drepo.ConversationInfo, error) {
+	if parentID == "" {
+		return nil, nil
+	}
+	app.refreshConfig()
+	deps := app.depsSnapshot()
+	rows, err := deps.Convs.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows = slices.DeleteFunc(rows, func(r drepo.ConversationInfo) bool {
+		return r.WorkerOf != parentID
+	})
+	if err := app.decorateRows(ctx, deps, rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// decorateRows is shared by List and Workers: one link read answers both
+// the binding-health test and each row's chats — never a per-room query —
+// and every row resolves its projected tool directory.
+func (app *ConversationApp) decorateRows(ctx context.Context, deps appjob.Deps, rows []drepo.ConversationInfo) error {
 	var links []aggregate.ChannelLink
+	var err error
 	if app.channelLinks != nil {
 		if links, err = app.channelLinks.List(ctx); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if err := decorateBindingHealth(ctx, deps, rows, links); err != nil {
-		return nil, err
+		return err
 	}
 	for i := range rows {
 		resolveCwd(&rows[i], deps)
 	}
-	return rows, nil
+	return nil
 }
 
 // resolveCwd fills the projected tool directory: the bound workspace, or

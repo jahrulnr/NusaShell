@@ -253,6 +253,46 @@ test('group folds consecutive work into one activity item', () => {
   assert.equal(out[1].items.length, 2);
 });
 
+// The resolution record web/tests/elicitation.test.mjs exercises: a harness
+// line that answers an owner question, which keeps its own row.
+const RESOLUTION_LINE = JSON.stringify({
+  type: 'owner_question_resolution', questionId: 'q1', outcome: 'answered',
+  action: 'accept', resolvedBy: 'owner', answer: { selected: ['red'], custom: 'green-ish' },
+});
+const harnessNote = (id, content) => ({ id, kind: 'note', msg: { userType: 'harness', content } });
+
+test('group folds consecutive context notes in with tools', () => {
+  const n1 = harnessNote('n1', 'first note');
+  const n2 = harnessNote('n2', 'second note');
+  const t1 = { id: 't1', kind: 'tool' };
+  const n3 = harnessNote('n3', 'third note');
+  const x = { id: 'x', kind: 'text', text: 'done' };
+  const out = group([n1, n2, t1, n3, x]);
+  assert.deepEqual(out.map((i) => i.kind), ['activity', 'text']);
+  assert.deepEqual(out[0].items.map((i) => i.id), ['n1', 'n2', 't1', 'n3']);
+  assert.equal(out[1], x);
+});
+
+test('group keeps an owner-question resolution line out of the work row', () => {
+  const r = harnessNote('r', RESOLUTION_LINE);
+  const t1 = { id: 't1', kind: 'tool' };
+  const out = group([r, t1]);
+  assert.deepEqual(out.map((i) => i.kind), ['note', 'activity']);
+  assert.equal(out[0], r, 'the resolution keeps its own row');
+  assert.deepEqual(out[1].items.map((i) => i.id), ['t1']);
+});
+
+test('group closes a work run around a message and opens a new one after it', () => {
+  const n1 = harnessNote('n1', 'before');
+  const x = { id: 'x', kind: 'text', text: 'between' };
+  const n2 = harnessNote('n2', 'after');
+  const out = group([n1, x, n2]);
+  assert.deepEqual(out.map((i) => i.kind), ['activity', 'text', 'activity']);
+  assert.deepEqual(out[0].items.map((i) => i.id), ['n1']);
+  assert.equal(out[1], x);
+  assert.deepEqual(out[2].items.map((i) => i.id), ['n2']);
+});
+
 // A chat line's sender, quote, and missing files are its record, never a head
 // in the text: the body is what the sender typed.
 test('a chat line carries its sender and quote as a record', () => {

@@ -354,13 +354,14 @@ type Conversation interface {
 
 	// RewriteFrom is the edit primitive — the persistence counterpart of
 	// Conversation.RewriteFrom. It locates a user message anywhere in
-	// history, rewrites its content, and discards every message recorded
-	// after it. A target in the live tail truncates active.jsonl. A target
-	// in a sealed segment promotes that segment — plus every earlier one —
-	// back into active.jsonl so the model regains the full context of that
-	// era; later segments and the old active tail are deleted. Not found when the
-	// id is nowhere in history, invalid when it belongs to a non-user message.
-	RewriteFrom(ctx context.Context, convID, msgID, content string) error
+	// history, rewrites its text, references, and attachments from in,
+	// and discards every message recorded after it. A target in the live
+	// tail truncates active.jsonl. A target in a sealed segment promotes
+	// that segment — plus every earlier one — back into active.jsonl so
+	// the model regains the full context of that era; later segments and
+	// the old active tail are deleted. Not found when the id is nowhere in
+	// history, invalid when it belongs to a non-user message.
+	RewriteFrom(ctx context.Context, convID, msgID string, in valueobject.UserInput) error
 
 	// SavePendingSelection parks the room's runtime and session-option picks
 	// for its next turn, merging with whatever already waits there: the last

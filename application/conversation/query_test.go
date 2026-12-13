@@ -88,3 +88,114 @@ func TestListHidesReviewRooms(t *testing.T) {
 		t.Fatalf("List = %+v, want only the ordinary room", list)
 	}
 }
+
+// A worker whose parent still exists is reached from the parent's Workers
+// tab, never the thread list; one whose parent is gone is an orphan and
+// surfaces as an ordinary row, like a sidekick's.
+func TestListHidesWorkersOfLivingParents(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	ctx := t.Context()
+	save := func(id string, setWorker func(*aggregate.Conversation) error) {
+		conv, err := aggregate.NewConversation(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if setWorker != nil {
+			if err := setWorker(conv); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := app.deps.Convs.Save(ctx, conv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("c_parent", nil)
+	save("c_worker", func(c *aggregate.Conversation) error {
+		return c.SetWorker("c_parent", "", enum.WorkerEnvelopeRead, false)
+	})
+	save("c_orphan", func(c *aggregate.Conversation) error {
+		return c.SetWorker("c_gone", "", enum.WorkerEnvelopeRead, false)
+	})
+	save("c_plain", nil)
+
+	ids := func() map[string]bool {
+		list, err := app.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, row := range list {
+			out[row.ID] = true
+		}
+		return out
+	}
+	got := ids()
+	if got["c_worker"] {
+		t.Fatal("a living parent's worker listed as a thread")
+	}
+	for _, want := range []string{"c_parent", "c_orphan", "c_plain"} {
+		if !got[want] {
+			t.Fatalf("List lacks %s: %v", want, got)
+		}
+	}
+
+	// The parent deleted, its worker is an orphan and lists like any room.
+	if err := app.deps.Convs.Delete(ctx, "c_parent"); err != nil {
+		t.Fatal(err)
+	}
+	if !ids()["c_worker"] {
+		t.Fatal("an orphaned worker stayed hidden after its parent was deleted")
+	}
+}
+
+// Workers answers exactly the parent's worker set — never another parent's
+// workers or ordinary rooms — and an unknown parent answers an empty set.
+func TestWorkersAnswersTheParentsSet(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	ctx := t.Context()
+	save := func(id, parent string) {
+		conv, err := aggregate.NewConversation(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if parent != "" {
+			if err := conv.SetWorker(parent, "", enum.WorkerEnvelopeRead, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := app.deps.Convs.Save(ctx, conv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("c_parent", "")
+	save("w_one", "c_parent")
+	save("w_two", "c_parent")
+	save("w_other", "c_other")
+	save("c_plain", "")
+
+	rows, err := app.Workers(ctx, "c_parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, row := range rows {
+		got[row.ID] = true
+	}
+	if len(rows) != 2 || !got["w_one"] || !got["w_two"] {
+		t.Fatalf("Workers(c_parent) = %+v, want exactly w_one and w_two", rows)
+	}
+	for _, row := range rows {
+		if row.WorkerOf != "c_parent" {
+			t.Fatalf("worker row %+v names parent %q", row, row.WorkerOf)
+		}
+	}
+
+	rows, err = app.Workers(ctx, "c_missing")
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("Workers(c_missing) = %+v, %v — want an empty set, no error", rows, err)
+	}
+	rows, err = app.Workers(ctx, "")
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("Workers(\"\") = %+v, %v — want an empty set, no error", rows, err)
+	}
+}

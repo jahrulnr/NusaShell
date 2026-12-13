@@ -10,6 +10,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -28,7 +29,7 @@ func TestResumeKeepsPriorToolResults(t *testing.T) {
 	userID := seed.Messages()[0].ID()
 	// Rebuild as a mid-tool failure: keep the user line, append an
 	// assistant that already answered a tool call.
-	if err := app.deps.Convs.RewriteFrom(t.Context(), "room", userID, "inspect cache.go"); err != nil {
+	if err := app.deps.Convs.RewriteFrom(t.Context(), "room", userID, valueobject.UserInput{Text: "inspect cache.go"}); err != nil {
 		t.Fatal(err)
 	}
 	asst, err := entity.NewMessage(enum.RoleAssistant, "reading")

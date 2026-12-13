@@ -18,6 +18,9 @@ type Relay struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 	Title string `json:"title"`
+	// Worker marks a prompt from the recipient worker room's own parent:
+	// the worker's task, whose answer returns through the settlement.
+	Worker bool `json:"worker,omitempty"`
 }
 
 // relayNameRunes bounds the sender's name inside the head — the display bound a
@@ -26,7 +29,7 @@ const relayNameRunes = 80
 
 // relayMarkers are the head's own bracket markers. A title carrying one was
 // itself relayed; it must not travel another hop.
-var relayMarkers = []string{"[From thread", "[From another thread", "[Your answer here"}
+var relayMarkers = []string{"[From thread", "[From another thread", "[Your answer here", "[Task from parent thread", "[You are this thread's worker"}
 
 // NewRelay takes the sender's identity at write time and normalizes it: a title
 // that was itself a relayed head sheds those blocks, every newline folds into
@@ -85,6 +88,10 @@ func (r Relay) Display() string {
 func (r Relay) Head() string {
 	if r.ID == "" {
 		return "[From another thread]\n\n"
+	}
+	if r.Worker {
+		return "[Task from parent thread " + r.Display() + " (" + r.ID + ")]\n" +
+			"[You are this thread's worker: this prompt is your task, to carry out with the tools this room has. Your final reply reaches that thread automatically when your turn ends — do not send it.]\n\n"
 	}
 	return "[From thread " + r.Display() + " (" + r.ID + ")]\n" +
 		"[Your answer here does not reach that thread. If it needs a reply, send one to " + r.ID + " with the conversation MCP tool send.]\n\n"

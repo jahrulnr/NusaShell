@@ -143,7 +143,7 @@ func (harnessExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Co
 		}
 		workspace = root
 	}
-	if err := d.Convs.RewriteFrom(ctx, convID, j.MsgID, j.Content); err != nil {
+	if err := d.Convs.RewriteFrom(ctx, convID, j.MsgID, j.Input); err != nil {
 		return err
 	}
 	if sealed {
@@ -246,7 +246,7 @@ func (agentExec) snapshot(conv *aggregate.Conversation, _, askedModel string) Ac
 
 func (agentExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conversation, driver EnvironmentDriver, sealed bool, prevAgent, prevSession string, onEvent event.TurnEventHandler) error {
 	convID := j.ConvID()
-	if err := d.Convs.RewriteFrom(ctx, convID, j.MsgID, j.Content); err != nil {
+	if err := d.Convs.RewriteFrom(ctx, convID, j.MsgID, j.Input); err != nil {
 		return err
 	}
 	if sealed {

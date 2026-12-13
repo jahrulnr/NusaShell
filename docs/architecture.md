@@ -306,58 +306,44 @@ is reused. Each iteration:
   CompactBudgetPct)`. The budget is computed per call so a mid-session
   model switch applies immediately. At most one compaction per turn; a
   tail that still overflows after folding is "the provider's call."
-- **Pin the workspace behind editable input.** One directory rules a
-  turn — `TurnWorkspace` resolves the room's bound workspace, else the
-  driver's `FallbackRoot()` — and `runTurn` binds it into
-  `dservice.WithWorkspaceDir` for file tools and the `exec` cwd. When
-  the latest history message is editable (the submitted line or a folded
-  steer), `runTurn` appends a workspace context record before the call:
-  a system-role message — a mid-conversation system turn, not the
-  system prompt — with no text and one injection-typed `workspace`
-  tool call — `{"path":…}` input, stored output citing the active path,
-  `(unset)` when neither source supplies one. It persists like any
-  message; adapters replay it as untrusted evidence alongside tool
-  results; the system prompt never carries it.
+- **Bind one workspace per turn.** `TurnWorkspace` resolves the room's
+  bound workspace, else the driver's `FallbackRoot()`, and `runTurn`
+  binds it into `dservice.WithWorkspaceDir` for file tools and the `exec`
+  cwd. The same resolution feeds the committed head's workspace section —
+  the directory the model sees is the one the tools obey, and a rebind
+  reaches it as a section-change reminder, never a rewritten prompt.
 - **Record where the turn came from.** `SendOptions.Origin` carries the
   web/channel/automation/thread source through Send, Edit, and Resume;
-  `runTurn` appends an injection-typed `origin` record before the provider
-  call, next to the workspace pin. The origin lives in per-turn history,
-  never in the system prompt, so the cached prompt prefix does not change
-  with the transport. The same origin already in the live tail is not
-  repeated; a different origin, or one sealed by compaction, records again.
-  ACP agents receive the same value as a prompt context block, since their
-  sessions do not read NusaShell history.
-- **Hydrate skills.** The selected environment registers `skills` with
-  `ToolPermissionGeneral`: the discovery phase executes it with the turn's
-  workspace context before calling the provider, and the agent may call it
-  when the catalog is missing from context. The full catalog result (or
-  error) is persisted as a completed injection call on a system-role
-  message while the live tail carries no baseline for the binding — at a
-  conversation's start, after compaction seals the last record, and on a
-  workspace rebind. While that baseline stands, the tool's own diff decides
-  what lands: a catalog change persists a small `skills_changed` notice —
-  a name no callable tool owns — listing the skills added, changed, or
-  removed since the baseline, and a body-only edit (the digest field)
-  announces nothing. An unchanged catalog/workspace pair is not repeated
-  in the live tail; workspace switches and compaction that seals the last
-  record cause a fresh record. Discovery runs before every provider step,
-  including retries after
-  compaction. `read_skill` loads selected bodies on demand in a provider
-  room. ACP rooms receive the builtin, learned, and plugin slice of that
-  catalog through the read-only `skill` MCP server (`list`, `read`,
-  `read_resource`), scoped to the thread's effective workspace — the
-  harness already exposes the workspace and global roots itself, and
-  hidden names answer as unknown; the duplicate MCP wrapper
-  tools are deliberately not exposed to provider rooms. The system prompt
-  teaches selection; skill metadata remains in hydration rather than being
-  appended to the system prompt.
+  `runTurn` announces it as a harness reminder before the provider call.
+  The origin lives in per-turn history, never in the system prompt, so
+  the cached prompt prefix does not change with the transport. The same
+  origin already announced is not repeated; a different origin, or one
+  sealed by compaction, records again. ACP agents receive the same value
+  as a prompt context block, since their sessions do not read NusaShell
+  history.
+- **Carry the skills catalog in the head.** The committed system head's
+  skills section renders the effective catalog as one compact line per
+  skill — name, source, single-line description — the same text the
+  `skills` tool answers when the agent calls it. A catalog change lands
+  as one harness reminder carrying a line-based delta (added, changed,
+  removed skills), diffed against the announced baseline; fields the
+  render does not carry cannot produce a notice. `read_skill` loads
+  selected bodies on demand in a provider room. ACP rooms receive the
+  builtin, learned, and plugin slice of that catalog through the
+  read-only `skill` MCP server (`list`, `read`, `read_resource`), scoped
+  to the thread's effective workspace — the harness already exposes the
+  workspace and global roots itself, and hidden names answer as unknown;
+  the duplicate MCP wrapper tools are deliberately not exposed to
+  provider rooms. The system prompt teaches selection; skill metadata
+  stays in the head section rather than being appended per step.
 - **Hydrate system context.** The same executed hydration phase runs every
   enabled system-callable tool on the driver — the bundle's `ToolContexts`
-  renders them sorted by name. Each record dedups against the newest live
-  injection call under the same name and input; a tool may implement
+  renders them sorted by name. Each record dedups against its announced
+  baseline under the same name and input; a tool may implement
   `job.ToolDeduper` (`DedupKey`) to normalize volatile output fields so a
-  ticking timestamp never forces a re-record, and every changed record lands
-  on the pass's single system message. Private Python provisioning is lazy
+  ticking timestamp never forces a re-record, a `job.DeltaHydration`
+  producer sends only its own notice while a baseline stands, and every
+  changed record lands as one harness reminder. Private Python provisioning is lazy
   through the CLI interpreter entrypoint; its process/network work belongs to
   `service/runtime`, while launchers, extraction, staging, and cache
   publication belong to `repository/runtime` through the `PythonRuntime`
@@ -416,10 +402,9 @@ endpoint) takes effect without touching the service.
 
 `encodeRequest` maps domain state onto the OpenAI-shaped body: system
 prompt to a system message, messages through `encodeMessage` (model-origin
-calls become `tool_calls` plus `tool` role messages; injection calls on a
-system-role record emit as the completed call + result pair they record —
-observed evidence at tool-output trust — while injection calls on any
-other carrier fold into text; output media ride
+calls become `tool_calls` plus `tool` role messages; harness reminders —
+user-role lines wrapped in `<system-reminder>` — encode as user text;
+output media ride
 a synthetic user message after the tool block because the tool role is
 text-only), only `CallableByAgent` schemas reach the wire, pointer-based
 generation params omit themselves when unset, and `optionalContent` keys

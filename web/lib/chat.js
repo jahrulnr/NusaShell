@@ -2,7 +2,7 @@
 // Components read `state` and call these functions; nothing else talks to
 // the socket.
 import { state, emit, toast, dismissToast, askConfirm, setPref, same } from './store.js';
-import { api, errorText, ApiError } from './api.js';
+import { api, errorText, ApiError, placeFileURL } from './api.js';
 import { TurnSocket, newRequestId } from './socket.js';
 import { newTurn, applyFrame, snapshotSegments, isPrompt, roomSubjects, shortHandle, STEER_INPUT } from './turn.js';
 import { forgetQueued, resetQueued, setQueued, queuedFor, queuedNote } from './queued.js';
@@ -12,6 +12,13 @@ import { loadView, startViews } from './views.js';
 import { boardChanged } from './board.js';
 import { TAB_IDS } from './telemetry.js';
 import { TAB_IDS as LB_TAB_IDS, DEFAULT_TAB as LB_DEFAULT_TAB } from './leaderboard.js';
+import { intakeFor, mediaKindOf, studioKind } from './studio-intake.js';
+import { placeParams } from './place.js';
+
+// studioKind lives in studio-intake.js with the intake rules that read it;
+// it is re-exported here because the room's studio medium is a chat
+// concern well beyond intake.
+export { studioKind };
 
 const HISTORY_PAGE = 60;
 const FRESH = 'new';
@@ -88,11 +95,16 @@ function blankRoom(key, id) {
     // loadAgentOptions). A room without an id keeps the agent's own probe here
     // and stages the pick on `sel`.
     agentOptions: { status: 'idle', list: [], error: null, at: 0, key: '', failures: 0, toastId: null },
+    // workers is the parent room's worker set for the side pane's Workers
+    // tab: the rows GET /api/conversations?workerOf= answers, decorated
+    // like list rows. status walks idle → loading → ready/error; items
+    // stay through a refresh so the tab never blanks on a reload.
+    workers: { status: 'idle', items: [], error: '' },
     // Load bookkeeping: *At stamps a successful read, *Stale marks what
     // a broadcast said changed while the room was out of view, *Flight
     // holds the running fetch so concurrent triggers share it.
-    infoAt: 0, histAt: 0, ctxAt: 0,
-    infoStale: true, histStale: true, ctxStale: true,
+    infoAt: 0, histAt: 0, ctxAt: 0, workersAt: 0,
+    infoStale: true, histStale: true, ctxStale: true, workersStale: true,
   };
 }
 
@@ -1093,6 +1105,9 @@ export async function openRoom(id) {
   loadView(r);
   // The command catalog is the room's: another room has another set.
   loadCommands(r);
+  // The Workers tab's set rides the open too — deduped and stale-gated
+  // inside loadWorkers, so a revisit inside the freshness window is free.
+  loadWorkers(r);
   if (r.live) { loadInfo(r); loadInputs(r); return; }
   await Promise.all([loadInfo(r), loadHistory(r)]);
   if (r.info?.activeTurnId && !r.live) watch(r, r.info.activeTurnId, r.info.activeTurnKind, -1);
@@ -1172,6 +1187,43 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
   })();
   r.infoFlight = flight;
   try { await flight; } finally { if (r.infoFlight === flight) r.infoFlight = null; }
+}
+
+// loadWorkers reads the room's worker set for the side pane's Workers tab —
+// workerOf answers the complete set in list order, so there is no paging.
+// Dedupe mirrors loadInfo: a trigger mid-flight queues one follow-up, and a
+// ready set nobody marked stale skips the request. Items stay through a
+// refresh so the tab keeps its rows while they reload; only a first load
+// or a failure leaves it empty.
+export async function loadWorkers(r) {
+  if (r.workersFlight) {
+    if (r.workersStale) r.workersAgain = true;
+    return r.workersFlight;
+  }
+  if (!r.workersStale && r.workers.status === 'ready') return;
+  const flight = (async () => {
+    do {
+      r.workersAgain = false;
+      r.workers.status = 'loading';
+      emit();
+      try {
+        const items = await api.workers(r.id);
+        if (state.rooms[r.id] !== r) return;
+        r.workers.items = items;
+        r.workers.status = 'ready';
+        r.workers.error = '';
+        r.workersAt = Date.now();
+        r.workersStale = false;
+      } catch (err) {
+        if (state.rooms[r.id] !== r) return;
+        r.workers.status = 'error';
+        r.workers.error = errorText(err);
+      }
+      emit();
+    } while (r.workersAgain);
+  })();
+  r.workersFlight = flight;
+  try { await flight; } finally { if (r.workersFlight === flight) r.workersFlight = null; }
 }
 
 // loadInputs reads the room's open acceptances — the detailed list the
@@ -1379,14 +1431,6 @@ export function selection(r) {
   };
 }
 
-// studioKind names a room's direct-generation medium. A fresh room carries
-// the composer's mode; an existing one carries the server's immutable kind.
-export function studioKind(r) {
-  if (!r) return '';
-  if (r.id) return r.info?.runtime === 'studio' ? r.info?.studio || '' : '';
-  return r.studio || '';
-}
-
 export const studioOutputDir = (kind) => kind === 'speech' ? 'audio' : kind || '';
 
 // studioModel resolves the provider catalog entry the studio selection names.
@@ -1500,6 +1544,33 @@ export function setStudioMode(r, kind) {
     effort: 'default', upstream: '', fusionId: '', personaId: 'default',
     studioOptions: cloneMediaOptions(seed.model?.mediaOptions),
   });
+}
+
+// setStudioKindDraft decides what a fresh room's draft keeps when its
+// medium changes: a file gathered under one medium's rules is not a
+// reference of another — a PDF attached in the agent draft is not an
+// image studio's reference, and a video's first frame is not an image
+// studio's Reference 1 — so every non-pick file leaves on any kind
+// change, to or from a studio, and the caller says so. Marks stay: they
+// annotate the page, not the medium. A room that has already been sent
+// keeps its draft. prevKind and nextKind are the kind before and after
+// the change ('image' | 'video' | 'speech' | '', empty for Agent); the
+// toast names where the files came from. Returns the toast text, or null
+// when nothing was cleared.
+const STUDIO_KIND_NAMES = { image: 'Image', video: 'Video', speech: 'Speech' };
+export function setStudioKindDraft(r, prevKind, nextKind) {
+  if (!r || r.id) return null;
+  const prev = STUDIO_KIND_NAMES[prevKind] ? prevKind : '';
+  const next = STUDIO_KIND_NAMES[nextKind] ? nextKind : '';
+  if (prev === next) return null;
+  const drop = (r.files || []).filter((f) => !f.pickId);
+  if (!drop.length) return null;
+  for (const f of drop) { f.abort?.(); if (f.preview) URL.revokeObjectURL(f.preview); }
+  r.files = r.files.filter((f) => f.pickId);
+  emit();
+  return prev
+    ? `References from the ${STUDIO_KIND_NAMES[prev]} studio were cleared.`
+    : 'Files from the Agent draft were cleared.';
 }
 
 // setStudioModel is the one writer for an explicit studio model pick: the
@@ -2168,17 +2239,38 @@ function fileRoomFull(r) {
   return true;
 }
 
-// queueUpload sends one draft file whose chip is already in the draft: it
-// settles to ready with the stored id, or to an error, and f.abort cancels it.
-function queueUpload(f, send, receipt = () => ({})) {
+// uploadInto sends one draft file's bytes and settles it in place: ready
+// with the stored id and the server's sniffed mediaType, or error; f.abort
+// cancels the send. list is the draft the chip rides in — the file joins
+// it first when the caller has not already. onReady runs after a good
+// answer: a studio room uses it to drop a file whose sniffed type the
+// room cannot take.
+export function uploadInto(list, f, send, receipt = () => ({}), onReady) {
+  if (!list.includes(f)) list.push(f);
   const ctl = new AbortController();
   f.abort = () => ctl.abort();
   send(ctl.signal).then((res) => {
     Object.assign(f, { status: 'ready', id: res.upload.id, mediaType: res.upload.mediaType, ...receipt(res.upload) });
+    onReady?.(f);
   }, (e) => {
     if (ctl.signal.aborted) return;
     Object.assign(f, { status: 'error', error: errorText(e) });
   }).finally(() => { f.abort = null; emit(); });
+}
+
+// queueUpload sends one draft file whose chip is already in the draft: it
+// settles to ready with the stored id, or to an error, and f.abort cancels it.
+function queueUpload(r, f, send, receipt = () => ({})) {
+  uploadInto(r.files, f, send, receipt, (file) => {
+    // A studio room keeps only the references its medium accepts. The
+    // server's sniffed mediaType is the authority — the name and the
+    // browser's guess were only the first check — so a file the draft
+    // cannot use leaves as soon as the upload answers.
+    if (!studioKind(r)) return;
+    const verdict = intakeFor(r, { kind: 'files', mediaType: file.mediaType, name: file.name },
+      { inputs: studioModel(r)?.inputModalities || [], held: r.files.filter((x) => x !== file && !x.pickId && mediaKindOf(x.mediaType || x.name) === 'image').length });
+    if (verdict.action === 'refuse') { removeFile(r, file.key); toast(verdict.message, 'info'); }
+  });
 }
 
 // attachFiles uploads files picked, dropped or pasted into the composer.
@@ -2190,20 +2282,56 @@ export function attachFiles(r, list) {
     r.files.push(f);
     if (file.size > MAX_UPLOAD) { f.status = 'error'; f.error = 'Larger than 25 MB'; continue; }
     if (!file.size) { f.status = 'error'; f.error = 'The file is empty'; continue; }
-    queueUpload(f, (signal) => api.upload(file, signal));
+    queueUpload(r, f, (signal) => api.upload(file, signal));
   }
   emit();
 }
 
 // attachWorkspaceFile adds a file the place's folders hold to the draft. The
-// server reads it, so its bytes never pass through the browser.
+// server reads it, so its bytes never pass through the browser. Its preview
+// is the URL the Files pane would open for the same path, set now because
+// the upload answer carries no way back to it.
 export function attachWorkspaceFile(r, file, place) {
   if (fileRoomFull(r)) return false;
-  const f = { key: newRequestId(), name: file.name, size: file.size, mediaType: '', status: 'uploading' };
+  const f = { key: newRequestId(), name: file.name, size: file.size, mediaType: '', status: 'uploading', preview: placeFileURL(r, file.path, place) };
   r.files.push(f);
-  queueUpload(f, (signal) => api.uploadFromFile(file.path, place, signal), (u) => ({ name: u.name, size: u.size }));
+  queueUpload(r, f, (signal) => api.uploadFromFile(file.path, place, signal), (u) => ({ name: u.name, size: u.size }));
   emit();
   return true;
+}
+
+// referenceAction is the offer a studio reply's media makes when its
+// stored file can feed the room's draft: { label, path } for the local
+// file behind a file:// URI, or null. An image studio offers it only to
+// a model that reads images; a video studio only for an image result —
+// the first frame.
+export function referenceAction(room, a) {
+  const kind = studioKind(room);
+  if (kind !== 'image' && kind !== 'video') return null;
+  const uri = a?.uri || '';
+  if (!uri.startsWith('file://')) return null;
+  if (kind === 'image' && !(studioModel(room)?.inputModalities || []).includes('image')) return null;
+  if (kind === 'video' && mediaKindOf(a.mediaType || a.name || uri) !== 'image') return null;
+  return { label: kind === 'image' ? 'Use as reference' : 'Use as first frame', path: uri.slice('file://'.length) };
+}
+
+// useAsReference adds a studio result's stored file to the room's draft
+// as a reference — through the same intake and workspace-upload path a
+// Files-pane attach takes, so the server's answer still decides what the
+// file is.
+export function useAsReference(r, a) {
+  const uri = a?.uri || '';
+  if (!uri.startsWith('file://')) { toast('This result has no local file to reuse.', 'error'); return; }
+  const path = uri.slice('file://'.length);
+  const name = path.split('/').pop() || a.name || 'file';
+  const held = r.files.filter((x) => !x.pickId && mediaKindOf(x.mediaType || x.name) === 'image').length;
+  const verdict = intakeFor(r, { kind: 'files', mediaType: a.mediaType, name },
+    { inputs: studioModel(r)?.inputModalities || [], held });
+  if (verdict.action === 'refuse') { toast(verdict.message, 'info'); return; }
+  if (verdict.action !== 'attach') return;
+  if (attachWorkspaceFile(r, { name, path, size: 0 }, placeParams(r))) {
+    toast(studioKind(r) === 'video' ? 'Added as first frame.' : 'Added as reference.', 'info');
+  }
 }
 
 // annotate adds a mark made on the live page to the draft. It rides the
@@ -2266,22 +2394,106 @@ export function waitingPrompt(room) {
   return answered ? null : msgs[at];
 }
 
+// fileAttachments are a stored message's selectable files: every
+// attachment except the annotation screenshots input resolution appends
+// last — the count of screenshot marks is the tail length, the same rule
+// the server's edit applies.
+export function fileAttachments(msg) {
+  const atts = msg.attachments || [];
+  const shots = (msg.annotations || []).filter((a) => a.screenshot).length;
+  return atts.slice(0, Math.max(0, atts.length - shots));
+}
+
+// keptFileChip is the reference tile the edit sheet draws for one stored
+// attachment it keeps: the attachment's own facts plus the kept index the
+// draft and the remove handler read. uri lets the tile resolve the stored
+// file through the files API — the upload answer never carried one.
+export function keptFileChip(a, i) {
+  return a ? { key: 'keep:' + i, kept: i, name: a.name || 'file', mediaType: a.mediaType || '', size: a.size, status: 'ready', uri: a.uri } : null;
+}
+
+// storedEditBody is the body a message keeps when it is rewritten
+// unchanged: its text and references exactly as stored — reference
+// offsets are bytes into content — and every file attachment kept by
+// index, the screenshot tail excluded.
+export function storedEditBody(msg) {
+  const body = { text: msg.content, keep: fileAttachments(msg).map((_, i) => i) };
+  if (msg.references?.length) body.references = msg.references;
+  return body;
+}
+
+// buildEditBody is the replacement body an edit sheet's draft sends, or
+// null when it would carry nothing: the trimmed text, the kept file
+// indexes — sorted, unique, and inside the message's file attachments —
+// the added files' upload ids in the order they were added, and the
+// references still live in the text as byte offsets.
+export function buildEditBody(msg, draft) {
+  const text = (draft.text || '').trim();
+  const files = fileAttachments(msg).length;
+  const keep = [...new Set((draft.kept || []).filter((i) => Number.isInteger(i) && i >= 0 && i < files))].sort((a, b) => a - b);
+  const uploads = (draft.added || []).filter((f) => f.status === 'ready' && f.id).map((f) => f.id);
+  const references = referencesForSend(draft.text || '', draft.refs || []);
+  if (!text && !keep.length && !uploads.length) return null;
+  const body = { text, keep };
+  if (uploads.length) body.uploads = uploads;
+  if (references.length) body.references = references;
+  return body;
+}
+
+// resumeBody is the turn.resume payload — the picker's per-turn selection
+// only. A resume rewrites nothing, so it never carries a message body,
+// and a studio room never reaches it (retry regenerates through edit
+// instead): the studio fields turnPayload would add are exactly what the
+// server refuses on resume.
+function resumeBody(r) {
+  const s = selection(r);
+  const p = {};
+  if (s.runtime !== 'agent' && !studioKind(r)) {
+    if (s.providerId && s.modelId) { p.providerId = s.providerId; p.modelId = s.modelId; }
+    // Always named, "default" included — the same rule turnPayload keeps.
+    p.effort = s.effort;
+    if (s.upstream) p.upstream = s.upstream;
+  }
+  if (r.sel.workspace !== undefined && r.sel.workspace !== (r.info?.workspace || '')) p.workspace = r.sel.workspace;
+  return p;
+}
+
 export function retry(r) {
   if (isBusy(r)) return;
-  const requestId = command(r, 'resume', { type: 'turn.resume', conversationId: r.id, payload: turnPayload(r, {}, true) });
+  // A studio room has no resume — the server refuses turn.resume there.
+  // Its retry is a regenerate: the waiting prompt goes back through the
+  // edit path carrying the body it was sent with.
+  if (studioKind(r)) {
+    const prompt = waitingPrompt(r);
+    if (!prompt) return;
+    editMessage(r, prompt, storedEditBody(prompt));
+    return;
+  }
+  const requestId = command(r, 'resume', { type: 'turn.resume', conversationId: r.id, payload: resumeBody(r) });
   if (!requestId) return;
   r.pendingOpen = { requestId, kind: 'resume' };
   emit();
 }
 
-export function editMessage(r, msg, text) {
-  text = text.trim();
-  if (!text) return false;
-  const requestId = command(r, 'edit', { type: 'turn.edit', conversationId: r.id, payload: turnPayload(r, { messageId: msg.id, content: text }, true) }, text);
+// editMessage rewrites msg's body and regenerates the turn from it.
+// edit carries the whole replacement: text (trimmed; empty only when kept
+// files or uploads give the message a body), references by byte offset,
+// the file indexes keepAttachments keeps — always sent, [] drops them
+// all — and new upload ids. Annotations and the recording stay with the
+// message; the payload never names them.
+export function editMessage(r, msg, edit) {
+  const text = (edit.text || '').trim();
+  const keep = edit.keep || [];
+  const uploads = edit.uploads || [];
+  if (!text && !keep.length && !uploads.length) return false;
+  const extra = { messageId: msg.id, content: text, keepAttachments: keep };
+  if (edit.references?.length) extra.references = edit.references;
+  if (uploads.length) extra.uploads = uploads;
+  const requestId = command(r, 'edit', { type: 'turn.edit', conversationId: r.id, payload: turnPayload(r, extra, true) }, text);
   if (!requestId) return false;
   r.pendingOpen = {
     requestId, text, kind: 'edit', messageId: msg.id,
-    attachments: msg.attachments || [], annotations: msg.annotations || [], recording: msg.recording || null,
+    attachments: fileAttachments(msg), annotations: msg.annotations || [], recording: msg.recording || null,
   };
   r.failed = null;
   emit();
@@ -2552,12 +2764,16 @@ function onFrame(f) {
       if (!r) return;
       r.infoStale = true;
       r.histStale = true;
+      // A spawn announces itself here: the parent's Workers tab reloads
+      // when the parent is the room on screen, else waits for its open.
+      r.workersStale = true;
       if (state.route.view !== 'chat' || state.route.id !== r.id) { emit(); return; }
       // A pick stored elsewhere is a room change like any other: the list that
       // shows it is stale now, so the read that follows is a real one (and one
       // per change, not one per control that shows it).
       r.agentOptions.at = 0;
       loadAgentOptions(r);
+      loadWorkers(r);
       if (r.infoStatus === 'ready') loadInfo(r);
       if (r.live || r.hist.status !== 'ready') { emit(); return; }
       readNewestPage(r).catch(() => { /* the next load shows it */ });
@@ -2804,6 +3020,14 @@ function onActivity(f) {
     if (!room.info.fusionId) continue;
     if (room.info.sidekickId === f.conversationId) loadSidekick(room);
     else if (!room.info.sidekickId && state.route.id === room.id) loadInfo(room, { force: true });
+  }
+  // A worker's turn moving changes its parent's Workers tab rows. The
+  // parent on screen reloads its worker set now; any other marks it
+  // stale and the next open reads it.
+  for (const room of Object.values(state.rooms)) {
+    if (!room.workers?.items?.some((x) => x.id === f.conversationId)) continue;
+    room.workersStale = true;
+    if (state.route.view === 'chat' && state.route.id === room.id) loadWorkers(room);
   }
   const r = state.rooms[f.conversationId];
   if (!r) return;

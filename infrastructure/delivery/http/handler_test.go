@@ -64,6 +64,19 @@ func (f *fakeConversations) List(context.Context) ([]drepo.ConversationInfo, err
 	return f.infos, f.err
 }
 
+func (f *fakeConversations) Workers(_ context.Context, parentID string) ([]drepo.ConversationInfo, error) {
+	if parentID == "" {
+		return nil, nil
+	}
+	var out []drepo.ConversationInfo
+	for _, i := range f.infos {
+		if i.WorkerOf == parentID {
+			out = append(out, i)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeConversations) History(_ context.Context, id string, start, end int) ([]entity.Message, error) {
 	if _, err := f.Info(context.Background(), id); err != nil {
 		return nil, err
@@ -610,7 +623,7 @@ func TestMessagesCompletedEmptyToolOutput(t *testing.T) {
 // so the UI can tell it apart from model work.
 func TestMessagesDelegatedCallType(t *testing.T) {
 	msg, _ := entity.NewMessage(enum.RoleAssistant, "")
-	call, _ := entity.NewToolCall("call_ws", "workspace", `{"path":"/srv/ws"}`, enum.TooltypeDelegated)
+	call, _ := entity.NewToolCall("call_ws", "project_context", `{"path":"/srv/ws"}`, enum.TooltypeDelegated)
 	call.SetStoredOutput("workspace changed to /srv/ws", "")
 	msg.AddToolCall(call)
 	h := newTestHandler(t, Deps{Conversations: &fakeConversations{

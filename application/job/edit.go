@@ -19,10 +19,19 @@ import (
 // a sealed target is repromoted by the repository.
 type Edit struct {
 	Base
-	Deps    Deps
-	Ctx     context.Context
-	MsgID   string
-	Content string
+	Deps  Deps
+	Ctx   context.Context
+	MsgID string
+	// Input is the replacement body the transport resolved: text,
+	// references, and the payload's uploads as attachments. Execute
+	// merges in the file attachments the owner kept and the message's
+	// annotation screenshots before the rewrite is stored, leaving
+	// Input itself as the resolved input every executor persists.
+	Input valueobject.UserInput
+	// KeepAttachments selects which of the target's file attachments
+	// survive the rewrite: nil keeps them all, a non-nil slice keeps
+	// exactly the listed zero-based indexes in stored order.
+	KeepAttachments *[]int
 	// ProviderID/ModelID/Opts are the caller's per-turn selections — the same
 	// override contract as Send: "" keeps the room's stored binding, a
 	// successful regenerated turn re-binds the overrides to the room.
@@ -135,7 +144,10 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 				recorded = true
 			}
 		}
-		switch err := conv.RewriteFrom(j.MsgID, j.Content); {
+		if err := j.resolveRewrite(ctx, d, conv); err != nil {
+			return err
+		}
+		switch err := conv.RewriteFrom(j.MsgID, j.Input); {
 		case errors.Is(err, aggregate.ErrNotUserMessage):
 			return apperror.New(400, "only user messages are editable", err)
 		case errors.Is(err, aggregate.ErrMessageNotFound):
@@ -172,4 +184,61 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		d.EditEvidence.DiscardEdit(convID, j.MsgID)
 	}
 	return err
+}
+
+// resolveRewrite merges the payload's body with what the stored message
+// keeps: the file attachments the owner selected — all of them when the
+// payload does not say — then the new uploads, then the message's
+// annotation screenshots, which always ride last and are never
+// selectable. A sealed target resolves through LoadAt, the same history
+// the repository's RewriteFrom will repromote. A target that is missing
+// or not the owner's own words is left for RewriteFrom to refuse.
+func (j *Edit) resolveRewrite(ctx context.Context, d Deps, conv *aggregate.Conversation) error {
+	msgs := conv.Messages()
+	var target *entity.Message
+	for i := range msgs {
+		if msgs[i].ID() == j.MsgID {
+			target = &msgs[i]
+			break
+		}
+	}
+	if target == nil {
+		history, err := d.Convs.LoadAt(ctx, j.ConvID(), 0, 0)
+		if err != nil {
+			return err
+		}
+		for i := range history {
+			if history[i].ID() == j.MsgID {
+				target = &history[i]
+				break
+			}
+		}
+	}
+	if target == nil || !target.Editable() {
+		return nil
+	}
+	files := target.FileAttachments()
+	var kept []valueobject.Attachment
+	if j.KeepAttachments == nil {
+		kept = files
+	} else {
+		want := make(map[int]struct{}, len(*j.KeepAttachments))
+		for _, idx := range *j.KeepAttachments {
+			if idx < 0 || idx >= len(files) {
+				return apperror.New(400, "payload.keepAttachments names a file the message does not hold", nil)
+			}
+			want[idx] = struct{}{}
+		}
+		for i, f := range files {
+			if _, ok := want[i]; ok {
+				kept = append(kept, f)
+			}
+		}
+	}
+	atts := make([]valueobject.Attachment, 0, len(kept)+len(j.Input.Attachments)+len(target.Attachments())-len(files))
+	atts = append(atts, kept...)
+	atts = append(atts, j.Input.Attachments...)
+	atts = append(atts, target.Attachments()[len(files):]...)
+	j.Input.Attachments = atts
+	return nil
 }

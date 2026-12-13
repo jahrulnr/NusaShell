@@ -113,7 +113,7 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 		return rules.AllowsMCPServer(server, schema.MCPTransport() == "", schema.MCPTransport())
 	}
 	switch schema.Name() {
-	case "read_file", "read_media", "search", "workspace", "project_context":
+	case "read_file", "read_media", "search", "project_context":
 		return workspace && has(valueobject.AccessReadWorkspace)
 	case "write_file", "apply_patch":
 		return workspace && has(valueobject.AccessWriteWorkspace)
@@ -203,7 +203,7 @@ func contactReplayFilter(ctx context.Context, driver EnvironmentDriver) func(ent
 		if hideMemory && (tc.Name() == "memory" || tc.Name() == "owner" || strings.HasPrefix(tc.Name(), "memory_")) {
 			return false
 		}
-		if hideWorkspace && (tc.Name() == "workspace" || tc.Name() == "project_context") {
+		if hideWorkspace && tc.Name() == "project_context" {
 			return false
 		}
 		if tc.Name() == builtinInventoryTool {

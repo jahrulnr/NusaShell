@@ -84,13 +84,15 @@ test('the studio composer hides persona and agent-only controls', () => {
     assert.equal(host.querySelector('textarea').getAttribute('placeholder'), 'Describe the image…');
     const attach = host.querySelector('input[type="file"]');
     assert.equal(attach.getAttribute('accept'), 'image/*');
-    assert.equal(labels.includes('Attach files'), true, 'an image-input model keeps reference images');
+    assert.equal(labels.includes('Add reference images'), true, 'an image-input model keeps reference images');
 
     chat.setStudioMode(room, 'speech');
     render(html`<${Composer} room=${room} />`, host);
     const speechLabels = [...host.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') || '');
     assert.equal(host.querySelector('textarea').getAttribute('placeholder'), 'Text to read aloud…');
     assert.equal(speechLabels.includes('Attach files'), false, 'speech has no file input');
+    assert.equal(speechLabels.includes('Add reference images'), false, 'speech has no file input');
+    assert.equal(speechLabels.includes('Add a first frame, a last frame, or audio'), false, 'speech has no file input');
   } finally {
     render(null, host);
     host.remove();

@@ -297,23 +297,35 @@ func (c *Conversation) CanManualCompact(keepTail int) bool {
 	return len(c.messages) > keepTail
 }
 
-// RewriteFrom replaces a user message's content and drops every message
-// after it — the edit-and-regenerate primitive: the live history ends at
-// the edited message, so the caller resends the turn from that point.
-// Only messages the aggregate currently holds are candidates; ids outside
-// it report ErrMessageNotFound (sealed archives are the repository's
+// RewriteFrom replaces a user message's text, references, and attachments
+// and drops every message after it — the edit-and-regenerate primitive:
+// the live history ends at the edited message, so the caller resends the
+// turn from that point. Annotations, the recording, and the line's
+// provenance stay as stored: the input carries none of them. Only
+// messages the aggregate currently holds are candidates; ids outside it
+// report ErrMessageNotFound (sealed archives are the repository's
 // concern — see RewriteFrom on the Conversation port).
 //
 // In an agent room the rewrite also drops the agent's session: the agent
 // still remembers the dropped turns, so the next turn opens a fresh
 // session that gets this record's recap instead. A rewrite the repository
 // does on a sealed segment follows the same rule through ForgetAgentSession.
-func (c *Conversation) RewriteFrom(msgID, content string) error {
+func (c *Conversation) RewriteFrom(msgID string, in valueobject.UserInput) error {
 	i, err := c.editTarget(msgID)
 	if err != nil {
 		return err
 	}
-	c.messages[i].SetContent(content)
+	// The text and its selections must agree before anything mutates —
+	// SetReferences validates against the new content.
+	if err := valueobject.CheckReferences(in.Text, in.References); err != nil {
+		return err
+	}
+	m := &c.messages[i]
+	m.SetContent(in.Text)
+	if err := m.SetReferences(in.References); err != nil {
+		return err
+	}
+	m.SetAttachments(in.Attachments)
 	dropped := c.messages[i+1:]
 	c.messages = c.messages[:i+1]
 	// Dead region still aliases the backing array — zero it or every

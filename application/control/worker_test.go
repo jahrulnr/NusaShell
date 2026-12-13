@@ -45,6 +45,105 @@ func TestSpawnWorkerMarksTheRoomAndItsTurn(t *testing.T) {
 	}
 }
 
+// The relay flag marks a parent→worker prompt as the task: a worker spawn's
+// first prompt carries it, an ordinary thread spawn's does not, and of the
+// parent's later sends only the ones aimed at its own worker carry it.
+func TestWorkerRelayMarksTheParentsPrompt(t *testing.T) {
+	app, rooms, turns := setup(t)
+	ctx := context.Background()
+
+	out, err := spawnWorker(t, app, SpawnInput{Prompt: "scan the repo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["threadId"] == "" {
+		t.Fatalf("worker spawn = %+v", out)
+	}
+	select {
+	case r := <-turns.runs:
+		if r.relay == nil || !r.relay.Worker || r.relay.ID != "c_self" {
+			t.Fatalf("worker spawn relay = %+v, want the parent's task record", r.relay)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the worker's first turn never ran")
+	}
+
+	if _, err := app.Spawn(ctx, "c_self", SpawnInput{Prompt: "just chat"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-turns.runs:
+		if r.relay == nil || r.relay.Worker {
+			t.Fatalf("thread spawn relay = %+v, want Worker clear", r.relay)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the thread's first turn never ran")
+	}
+
+	rooms.infos = append(rooms.infos, repository.ConversationInfo{ID: "w_task", WorkerOf: "c_self"})
+	if _, err := app.Send(ctx, "c_self", SendInput{Thread: "w_task", Text: "also check the tests"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-turns.runs:
+		if r.conv != "w_task" || r.relay == nil || !r.relay.Worker {
+			t.Fatalf("parent send ran %+v, want a worker relay", r)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the parent's send never ran")
+	}
+	if _, err := app.Send(ctx, "c_other", SendInput{Thread: "w_task", Text: "unrelated room"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-turns.runs:
+		if r.conv != "w_task" || r.relay == nil || r.relay.Worker {
+			t.Fatalf("unrelated send ran %+v, want Worker clear", r)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the unrelated send never ran")
+	}
+}
+
+// A successful worker spawn tells the parent's open tab through the
+// roomChanged hook — once, with the parent's id. A thread spawn and a
+// refused worker spawn notify nothing.
+func TestWorkerSpawnNotifiesTheParentRoom(t *testing.T) {
+	app, _, _ := setup(t)
+	var changed []string
+	app.OnRoomChanged(func(convID string) { changed = append(changed, convID) })
+
+	if _, err := app.Spawn(context.Background(), "c_self", SpawnInput{Prompt: "plain thread"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(changed) != 0 {
+		t.Fatalf("a thread spawn notified %v", changed)
+	}
+
+	if _, err := spawnWorker(t, app, SpawnInput{Prompt: "scan the repo"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(changed) != 1 || changed[0] != "c_self" {
+		t.Fatalf("worker spawn notified %v, want exactly [c_self]", changed)
+	}
+}
+
+func TestRefusedWorkerSpawnDoesNotNotify(t *testing.T) {
+	app, rooms, turns := setupSteer(t, nil, nil, &fakeSteers{})
+	app.workers = WorkerCaps{MaxConcurrent: 1}
+	rooms.infos = append(rooms.infos, repository.ConversationInfo{ID: "w_live", WorkerOf: "c_self"})
+	turns.setBusy("w_live")
+	var changed []string
+	app.OnRoomChanged(func(convID string) { changed = append(changed, convID) })
+
+	if _, err := spawnWorker(t, app, SpawnInput{Prompt: "x"}); err == nil {
+		t.Fatal("an over-cap worker spawn succeeded")
+	}
+	if len(changed) != 0 {
+		t.Fatalf("a refused spawn notified %v", changed)
+	}
+}
+
 func TestSpawnWorkerRefusesAgentRuntime(t *testing.T) {
 	app, _, _ := setup(t)
 	if _, err := spawnWorker(t, app, SpawnInput{Prompt: "x", Agent: "claude"}); err == nil || !strings.Contains(err.Error(), "provider runtime") {

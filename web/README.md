@@ -145,7 +145,10 @@ not-found view (`MissingView`).
 - **Drag and drop.** A thread or project row dragged from the sidebar onto the
   composer becomes the mention the "@" menu writes, with the same label and
   selection, so the turn carries it. A file or folder dragged from the side
-  pane's Files tab becomes the "/" selection (`./path` and its reference). A
+  pane's Files tab becomes the "/" selection (`./path` and its reference) —
+  except in a studio room, where `lib/studio-intake.js` decides: the file
+  kinds the medium takes attach as references, the rest are refused, and
+  named selections still become mentions. A
   thread dragged onto another project moves into it, and onto *Threads* leaves
   its project: the same write as *Move to project…*, which stays for the
   keyboard and touch. While that write is in flight the row shows *Saving…*,

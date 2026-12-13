@@ -6,6 +6,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // editRoom is a room where an edit of m1 drops the reply and the line after it.
@@ -36,7 +37,7 @@ func TestEditCaptureReadsWhatRewriteFromDrops(t *testing.T) {
 	if len(c.Messages()) != 3 || c.Messages()[0].Content() != "old" {
 		t.Fatal("EditCapture changed the conversation")
 	}
-	if err := c.RewriteFrom("m1", "new"); err != nil {
+	if err := c.RewriteFrom("m1", valueobject.UserInput{Text: "new"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(c.Messages()) != 1 || c.Messages()[0].Content() != "new" {
@@ -49,7 +50,7 @@ func TestEditCaptureReadsWhatRewriteFromDrops(t *testing.T) {
 func TestEditCaptureSurvivesTheRewriteAndLaterAppends(t *testing.T) {
 	c := editRoom(t)
 	_, tail, _ := c.EditCapture("m1")
-	if err := c.RewriteFrom("m1", "new"); err != nil {
+	if err := c.RewriteFrom("m1", valueobject.UserInput{Text: "new"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, text := range []string{"x", "y"} {
@@ -77,7 +78,7 @@ func TestEditCaptureRefusesWhereRewriteFromRefuses(t *testing.T) {
 		if _, _, ok := c.EditCapture(id); ok {
 			t.Fatalf("EditCapture accepted %q", id)
 		}
-		if err := c.RewriteFrom(id, "x"); !errors.Is(err, want) {
+		if err := c.RewriteFrom(id, valueobject.UserInput{Text: "x"}); !errors.Is(err, want) {
 			t.Fatalf("RewriteFrom(%q) = %v, want %v", id, err, want)
 		}
 	}

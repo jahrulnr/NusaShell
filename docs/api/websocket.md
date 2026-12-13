@@ -252,6 +252,9 @@ Common envelope fields:
   "payload": {
     "messageId": "m_9p2xv7kq4f1nz8w0t6jb5r3yce",
     "content": "actually, look at invalidate() in cache.go",
+    "references": [{ "kind": "file", "id": "/home/alice/project/cache.go", "label": "cache.go", "start": 34, "end": 42 }],
+    "keepAttachments": [0],
+    "uploads": ["u_7Q2…"],
     "providerId": "openrouter",
     "modelId": "anthropic/claude-sonnet-4.5",
     "effort": "high"
@@ -260,6 +263,34 @@ Common envelope fields:
 ```
 
 - Same lifecycle as `turn.send` (`turn.opened` → stream → terminal).
+- `payload.messageId` — required; must name a user message. A non-user
+  `messageId` ends the turn `turn.failed` `400`; an id that exists
+  nowhere in history is `404`.
+- `payload.content` — the replacement text. It may be empty only when
+  `keepAttachments` or `uploads` yields at least one file; an empty body
+  with neither is `invalid_argument`.
+- `payload.references` — optional selections in `content`, the same
+  `{kind, id, label, start, end}` shape and byte-offset rule as
+  `turn.send`; absent means no selections. One that does not fit the
+  text fails the same way.
+- `payload.keepAttachments` — optional zero-based indexes into the
+  message's **file** attachments, in stored order. Absent keeps every
+  file attachment (a text-only edit); present — even `[]` — keeps
+  exactly the listed files. Entries must be non-negative integers and
+  distinct (`invalid_argument`); an index past the file count ends the
+  turn `turn.failed` `400` with
+  `payload.keepAttachments names a file the message does not hold`.
+- `payload.uploads` — optional ids from `POST /api/uploads`, at most 10;
+  each becomes an attachment pinned by its sha256, appended after the
+  kept files.
+- The rewrite replaces the message's text, references, and file
+  attachments. Rewritten attachment order: kept files in stored order,
+  then the new uploads, then the message's annotation screenshots —
+  which are never selectable and stay exactly as stored, along with the
+  message's annotations and recording (the payload carries no
+  `annotations` or `recordingId`; those belong to the stored message).
+  A message's file attachments are its stored attachments minus the
+  trailing annotation screenshots.
 - `payload.providerId`, `payload.modelId`, `payload.effort`,
   `payload.upstream`, `payload.workspace` — optional per-turn overrides
   with the same contract as `turn.send` (`""`/absent keeps the stored
@@ -269,10 +300,11 @@ Common envelope fields:
   room.
 - `payload.studioOptions`, `payload.studioParams` — optional replacements
   in the same shapes as `turn.send`; absent keeps the studio room's values.
-  `studio` itself is immutable and is not carried on an edit.
-- A room bound to an external agent takes the edit too, with a payload of
-  `messageId` and `content` (plus `workspace`): the payload names no agent,
-  because the edit runs on the room's own, and a field the payload does not
+  `studio` itself is immutable and is not carried on an edit. A studio
+  edit regenerates from the rewritten message, so its references and
+  kept files are what the model receives.
+- A room bound to an external agent takes the edit too: the payload names
+  no agent, because the edit runs on the room's own, and a field the payload does not
   list — `agentId` included — is `invalid_argument`. An agent has no edit of
   its own, so everything recorded after the target is dropped, the agent's
   session is forgotten, and the agent answers the edited line in a fresh
@@ -280,8 +312,6 @@ Common envelope fields:
   removed from the agent once the turn has run (never when the agent
   handed back the same id). What the agent changed on disk in the dropped
   turns stays changed, and the agent is told so.
-- Only user messages are editable — a non-user `messageId` ends the turn
-  `turn.failed` `400`; an id that exists nowhere in history is `404`.
 - **Preempts:** the edit interrupts the room's running job and cuts ahead
   of queued sends, which then run against the rewritten history. The
   preempted turn ends `turn.failed` `408`.
@@ -674,8 +704,9 @@ nothing was allocated — and no turn frames follow.
 
 `conversation.updated` — a room-level notice **broadcast to every
 connected socket** when a room's stored history changed outside a turn:
-a reply was delivered to a linked chat with files, or the chat sent a
-delivered/read receipt for it. Like `conversation.activity` it carries no
+a reply was delivered to a linked chat with files, the chat sent a
+delivered/read receipt for it, or a worker was spawned by that room (its
+Workers tab reloads). Like `conversation.activity` it carries no
 `seq`, is never journaled, and has no payload; a client showing the room
 reloads its newest messages to pick up `sentFiles` and `receipt`.
 

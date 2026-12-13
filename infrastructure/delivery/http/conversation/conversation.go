@@ -25,6 +25,10 @@ type Reader interface {
 	Info(ctx context.Context, id string) (drepo.ConversationInfo, error)
 	CanCompact(ctx context.Context, id string) (bool, error)
 	List(ctx context.Context) ([]drepo.ConversationInfo, error)
+	// Workers answers every worker room of one parent — the complete set,
+	// decorated like list rows; an unknown or workerless parent answers an
+	// empty set.
+	Workers(ctx context.Context, parentID string) ([]drepo.ConversationInfo, error)
 	History(ctx context.Context, id string, start, end int) ([]entity.Message, error)
 	ContextFooterStats(ctx context.Context, convID, providerID, modelID string) (appconversation.ContextFooterStats, error)
 	// Pending is the room's waiting pick, false when it waits for nothing.

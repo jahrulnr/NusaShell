@@ -1005,7 +1005,7 @@ func TestAgentThreadEditAndRetry(t *testing.T) {
 	}
 
 	// The web sends no runtime with an edit; the thread's own agent runs it.
-	if err := app.Edit(ctx, "c_edit", "", "", msgs[0].ID(), "look closer", appjob.SendOptions{}, nil); err != nil {
+	if err := app.Edit(ctx, "c_edit", "", "", msgs[0].ID(), valueobject.UserInput{Text: "look closer"}, nil, appjob.SendOptions{}, nil); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
 	prompts := rt.Prompts()
@@ -1053,7 +1053,7 @@ func TestEditRemovesTheOldAgentSession(t *testing.T) {
 		t.Fatal("the room holds no agent session before the edit")
 	}
 	msgs, _ := app.History(ctx, "c_retire", 0, 10)
-	if err := app.Edit(ctx, "c_retire", "", "", msgs[0].ID(), "look closer", appjob.SendOptions{}, nil); err != nil {
+	if err := app.Edit(ctx, "c_retire", "", "", msgs[0].ID(), valueobject.UserInput{Text: "look closer"}, nil, appjob.SendOptions{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	info, _ := app.Info(ctx, "c_retire")
@@ -1072,7 +1072,7 @@ func TestEditDoesNotRemoveASessionTheAgentReused(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs, _ := app.History(ctx, "c_reuse", 0, 10)
-	if err := app.Edit(ctx, "c_reuse", "", "", msgs[0].ID(), "look closer", appjob.SendOptions{}, nil); err != nil {
+	if err := app.Edit(ctx, "c_reuse", "", "", msgs[0].ID(), valueobject.UserInput{Text: "look closer"}, nil, appjob.SendOptions{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -1126,7 +1126,7 @@ func TestRoomSwitchesBetweenAgentAndProvider(t *testing.T) {
 	// An edit in an agent room drops the later turns and the agent's
 	// session; the agent answers the edited line afresh.
 	msgs, _ := app.History(ctx, "c_switch", 0, 10)
-	if err := app.Edit(ctx, "c_switch", "", "", msgs[0].ID(), "other", appjob.SendOptions{}, nil); err != nil {
+	if err := app.Edit(ctx, "c_switch", "", "", msgs[0].ID(), valueobject.UserInput{Text: "other"}, nil, appjob.SendOptions{}, nil); err != nil {
 		t.Fatalf("edit err = %v", err)
 	}
 	prompts := rt.Prompts()

@@ -132,7 +132,7 @@ func waitUntil(t *testing.T, ok func() bool) {
 // resume listeners can tell a regenerated reply from a new answer.
 func TestFinishedReportsTheTurnKind(t *testing.T) {
 	h := newHub(t, stubSender{
-		efn: func(context.Context, string, string, string, string, string, appjob.SendOptions, event.TurnEventHandler) error {
+		efn: func(context.Context, string, string, string, string, valueobject.UserInput, *[]int, appjob.SendOptions, event.TurnEventHandler) error {
 			return nil
 		},
 	})

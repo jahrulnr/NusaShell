@@ -2,12 +2,13 @@ package skill
 
 import (
 	"context"
-	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	appskill "github.com/jahrulnr/nusashell/application/skill"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -101,12 +102,23 @@ func TestBuiltinCatalogAndReadThroughTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var catalog drepo.SkillCatalog
-	if err := json.Unmarshal([]byte(result.Text), &catalog); err != nil {
+	catalog, err := store.List(t.Context(), "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(catalog.Skills) != 10 || len(catalog.Diagnostics) != 0 {
 		t.Fatalf("builtins = %+v", catalog)
+	}
+	// The tool answers the same compact render the head carries: the
+	// header, then one "- name [source]: description" line per skill.
+	lines := strings.Split(result.Text, "\n")
+	if len(lines) != len(catalog.Skills)+1 || lines[0] != "Skills you can use. Read a skill's full instructions with read_skill before acting on it." {
+		t.Fatalf("catalog render = %q", result.Text)
+	}
+	for _, skill := range catalog.Skills {
+		if !strings.Contains(result.Text, "- "+skill.Name+" ["+skill.Source+"]") {
+			t.Fatalf("catalog render lacks %s [%s]:\n%s", skill.Name, skill.Source, result.Text)
+		}
 	}
 	readTool, err := NewReadSkillTool(store)
 	if err != nil {
@@ -186,7 +198,7 @@ func TestPluginSkillColonNameWorksThroughTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(catalogResult.Text, `"name": "demo:helper"`) || !strings.Contains(catalogResult.Text, `"source": "plugin"`) {
+	if !strings.Contains(catalogResult.Text, "- demo:helper [plugin]:") {
 		t.Fatalf("plugin catalog rendering = %s", catalogResult.Text)
 	}
 	readTool, _ := NewReadSkillTool(store)
@@ -222,25 +234,9 @@ func TestPluginCommandReadsThroughSkillTool(t *testing.T) {
 	}
 }
 
-// skillsDeltaEntry/skillsDeltaNotice mirror the delta notice's JSON
-// contract — the shape the tests decode, independent of where the
-// renderer lives.
-type skillsDeltaEntry struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Path        string `json:"path"`
-	Source      string `json:"source"`
-}
-
-type skillsDeltaNotice struct {
-	Note    string             `json:"note"`
-	Added   []skillsDeltaEntry `json:"added"`
-	Changed []skillsDeltaEntry `json:"changed"`
-	Removed []string           `json:"removed"`
-}
-
-// deltaFixture builds catalog JSON the way Execute renders it, and a
-// SkillsTool for HydrationDelta calls.
+// deltaFixture builds catalog renders the way Execute produces them —
+// through the shared application renderer — and a SkillsTool for
+// HydrationDelta calls.
 func deltaFixture(t *testing.T) (*SkillsTool, func(...drepo.Skill) string) {
 	t.Helper()
 	catalogTool, err := NewSkillsTool(reposkill.NewLocal(t.TempDir(), "", "", nil))
@@ -253,11 +249,7 @@ func deltaFixture(t *testing.T) (*SkillsTool, func(...drepo.Skill) string) {
 	}
 	render := func(skills ...drepo.Skill) string {
 		t.Helper()
-		raw, err := json.MarshalIndent(drepo.SkillCatalog{Skills: skills}, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(raw)
+		return appskill.RenderCatalog(drepo.SkillCatalog{Skills: skills})
 	}
 	return tool, render
 }
@@ -275,8 +267,8 @@ func TestSkillsDeltaRecordName(t *testing.T) {
 }
 
 // A catalog delta names what the model reads — added, changed, removed —
-// sorted by name with all three lists always present, and compares only
-// description, path, and source: a digest-only edit reports nothing.
+// as line groups sorted by name, and compares the rendered lines whole:
+// a digest-only edit leaves the render identical and reports nothing.
 func TestSkillsHydrationDeltaNoticesChanges(t *testing.T) {
 	tool, render := deltaFixture(t)
 	baseline := render(
@@ -285,43 +277,27 @@ func TestSkillsHydrationDeltaNoticesChanges(t *testing.T) {
 		deltaSkill("gamma", "does gamma", "/skills/gamma/SKILL.md", "plugin", "d1"),
 	)
 	current := render(
-		deltaSkill("alpha", "does alpha v2", "/skills/alpha/SKILL.md", "builtin", "d2"), // description changed
+		deltaSkill("alpha", "does alpha v2", "/skills/alpha/SKILL.md", "builtin", "d2"), // line changed
 		deltaSkill("beta", "does beta", "/skills/beta/SKILL.md", "builtin", "d9"),       // digest only — invisible
 		deltaSkill("zed", "does zed", "/skills/zed/SKILL.md", "workspace", "d1"),        // added, sorts last
 		deltaSkill("abc", "does abc", "/skills/abc/SKILL.md", "global", "d1"),           // added, sorts first
 		// gamma removed
 	)
-	notice, changed, ok := tool.HydrationDelta(baseline, current)
-	if !ok || !changed {
-		t.Fatalf("delta = changed %v ok %v, want true/true", changed, ok)
+	notice, changed, comparable := tool.HydrationDelta(baseline, current)
+	if !comparable || !changed {
+		t.Fatalf("delta = changed %v comparable %v, want true/true", changed, comparable)
 	}
-	var got skillsDeltaNotice
-	if err := json.Unmarshal([]byte(notice), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Added == nil || got.Changed == nil || got.Removed == nil {
-		t.Fatalf("lists must never be null: %+v", got)
-	}
-	if len(got.Added) != 2 || got.Added[0].Name != "abc" || got.Added[1].Name != "zed" {
-		t.Fatalf("added = %+v, want abc+zed sorted by name", got.Added)
-	}
-	if got.Added[0].Description != "does abc" || got.Added[0].Path != "/skills/abc/SKILL.md" || got.Added[0].Source != "global" {
-		t.Fatalf("added entry must carry current values: %+v", got.Added[0])
-	}
-	if len(got.Changed) != 1 || got.Changed[0].Name != "alpha" || got.Changed[0].Description != "does alpha v2" {
-		t.Fatalf("changed = %+v, want alpha at its current values", got.Changed)
-	}
-	if len(got.Removed) != 1 || got.Removed[0] != "gamma" {
-		t.Fatalf("removed = %v, want [gamma]", got.Removed)
-	}
-	if !strings.Contains(got.Note, "skills catalog") {
-		t.Fatalf("note = %q", got.Note)
+	want := "The skills list changed. Skills not named below are unchanged.\n" +
+		"Added:\n- abc [global]: does abc\n- zed [workspace]: does zed\n" +
+		"Changed:\n- alpha [builtin]: does alpha v2\n" +
+		"Removed:\n- gamma"
+	if notice != want {
+		t.Fatalf("notice =\n%s\nwant:\n%s", notice, want)
 	}
 }
 
-// Identical readable fields — even across a digest change — report
-// changed=false, and the rendered notice still carries all three lists so
-// a revert can announce itself with empty ones.
+// Identical readable lines — even across a digest change — report
+// changed=false and an empty notice: there are no empty groups to send.
 func TestSkillsHydrationDeltaDigestOnlyAndRevert(t *testing.T) {
 	tool, render := deltaFixture(t)
 	baseline := render(
@@ -332,64 +308,27 @@ func TestSkillsHydrationDeltaDigestOnlyAndRevert(t *testing.T) {
 		deltaSkill("alpha", "does alpha", "/skills/alpha/SKILL.md", "builtin", "d7"),
 		deltaSkill("beta", "does beta", "/skills/beta/SKILL.md", "builtin", "d8"),
 	)
-	notice, changed, ok := tool.HydrationDelta(baseline, redigested)
-	if !ok || changed {
-		t.Fatalf("digest-only delta = changed %v ok %v, want false/true", changed, ok)
-	}
-	var got skillsDeltaNotice
-	if err := json.Unmarshal([]byte(notice), &got); err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Added) != 0 || len(got.Changed) != 0 || len(got.Removed) != 0 {
-		t.Fatalf("digest-only notice = %+v, want empty lists", got)
-	}
-	if !strings.Contains(notice, `"added": []`) {
-		t.Fatalf("empty lists must render as [], not null:\n%s", notice)
+	notice, changed, comparable := tool.HydrationDelta(baseline, redigested)
+	if !comparable || changed || notice != "" {
+		t.Fatalf("digest-only delta = notice %q changed %v comparable %v, want quiet", notice, changed, comparable)
 	}
 }
 
-// Fields the delta does not read — unknown top-level keys, extra keys on a
-// skill entry — cannot perturb the comparison.
-func TestSkillsHydrationDeltaIgnoresUnknownFields(t *testing.T) {
-	tool, render := deltaFixture(t)
-	baseline := render(
-		deltaSkill("alpha", "does alpha", "/skills/alpha/SKILL.md", "builtin", "d1"),
-	)
-	current := render(
-		deltaSkill("alpha", "does alpha v2", "/skills/alpha/SKILL.md", "builtin", "d1"),
-		deltaSkill("beta", "does beta", "/skills/beta/SKILL.md", "builtin", "d1"),
-	)
-	want, _, _ := tool.HydrationDelta(baseline, current)
-
-	var doc map[string]any
-	if err := json.Unmarshal([]byte(current), &doc); err != nil {
-		t.Fatal(err)
-	}
-	doc["future_catalog_field"] = map[string]any{"x": 1}
-	doc["skills"].([]any)[0].(map[string]any)["unexpected"] = "ignored"
-	raw, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, changed, ok := tool.HydrationDelta(baseline, string(raw))
-	if !ok || !changed || got != want {
-		t.Fatalf("unknown fields perturbed the delta: changed %v ok %v\nwant:\n%s\ngot:\n%s", changed, ok, want, got)
-	}
-}
-
-// A baseline or render that is not a catalog — an error text, a truncated
-// write — cannot be compared: ok=false sends the full render down the
-// new-baseline path instead of guessing a diff.
+// A baseline or render that is not a catalog — the old JSON shape, an
+// error text, an empty side — cannot be compared: comparable=false sends
+// the full render down the new-baseline path instead of guessing a diff.
 func TestSkillsHydrationDeltaUnparseable(t *testing.T) {
 	tool, render := deltaFixture(t)
 	catalog := render(deltaSkill("alpha", "does alpha", "/skills/alpha/SKILL.md", "builtin", "d1"))
+	oldJSON := `{"skills":[{"name":"alpha","description":"does alpha","path":"/skills/alpha/SKILL.md","source":"builtin","digest":"d1"}]}`
 	for _, pair := range [][2]string{
 		{"error: discovery failed", catalog},
-		{catalog, "not json at all"},
+		{oldJSON, catalog},
+		{catalog, "not a catalog"},
 		{"", catalog},
 		{catalog, ""},
 	} {
-		if _, _, ok := tool.HydrationDelta(pair[0], pair[1]); ok {
+		if _, _, comparable := tool.HydrationDelta(pair[0], pair[1]); comparable {
 			t.Fatalf("HydrationDelta(%q, %q) reported comparable", pair[0], pair[1])
 		}
 	}

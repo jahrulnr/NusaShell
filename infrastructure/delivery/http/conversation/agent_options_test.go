@@ -34,6 +34,10 @@ func (r roomReads) CanCompact(context.Context, string) (bool, error) { return fa
 
 func (r roomReads) List(context.Context) ([]drepo.ConversationInfo, error) { return nil, nil }
 
+func (r roomReads) Workers(context.Context, string) ([]drepo.ConversationInfo, error) {
+	return nil, nil
+}
+
 func (r roomReads) History(context.Context, string, int, int) ([]entity.Message, error) {
 	return nil, nil
 }

@@ -1,8 +1,8 @@
 package skill
 
 import (
-	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -28,106 +28,191 @@ func deltaCatalog(names ...string) repository.SkillCatalog {
 
 func mustRender(t *testing.T, catalog repository.SkillCatalog) string {
 	t.Helper()
-	text, err := RenderCatalog(catalog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return text
+	return RenderCatalog(catalog)
 }
 
-// addedNames/changedNames/removedNames decode the notice's three lists —
-// the fields the model reads, sorted by name.
-func noticeLists(t *testing.T, notice string) (added, changed []string, removed []string) {
+// noticeGroups splits a delta notice into its three groups — the line
+// lists under each header, in render order.
+func noticeGroups(t *testing.T, notice string) (added, changed, removed []string) {
 	t.Helper()
-	var doc struct {
-		Added []struct {
-			Name string `json:"name"`
-		} `json:"added"`
-		Changed []struct {
-			Name string `json:"name"`
-		} `json:"changed"`
-		Removed []string `json:"removed"`
+	section := ""
+	for _, line := range strings.Split(notice, "\n") {
+		switch {
+		case strings.HasPrefix(line, "Added:"):
+			section = "added"
+		case strings.HasPrefix(line, "Changed:"):
+			section = "changed"
+		case strings.HasPrefix(line, "Removed:"):
+			section = "removed"
+		case strings.HasPrefix(line, "- ") && section != "":
+			switch section {
+			case "added":
+				added = append(added, line)
+			case "changed":
+				changed = append(changed, line)
+			case "removed":
+				removed = append(removed, strings.TrimPrefix(line, "- "))
+			}
+		}
 	}
-	if err := json.Unmarshal([]byte(notice), &doc); err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range doc.Added {
-		added = append(added, e.Name)
-	}
-	for _, e := range doc.Changed {
-		changed = append(changed, e.Name)
-	}
-	return added, changed, doc.Removed
+	return added, changed, removed
 }
 
-// The delta diffs on the fields the model reads — name, description,
-// path, source — and reports additions, field changes, and removals
-// sorted by name against the baseline it is given.
-func TestCatalogDeltaReportsAddedChangedRemoved(t *testing.T) {
-	baseline := mustRender(t, deltaCatalog("alpha", "beta"))
+// The catalog renders one line per skill, sorted by name, carrying only
+// what the model reads — never the path, digest, or frontmatter keys.
+func TestRenderCatalogCompactSortedLines(t *testing.T) {
+	catalog := repository.SkillCatalog{Skills: []repository.Skill{
+		{Name: "zeta", Description: "last alphabetically", Path: "/skills/zeta/SKILL.md", Source: "workspace", Digest: "d-z", Frontmatter: []repository.SkillField{{Key: "license", Value: "MIT"}}},
+		{Name: "alpha", Description: "first alphabetically", Path: "/skills/alpha/SKILL.md", Source: "builtin", Digest: "d-a", Frontmatter: []repository.SkillField{{Key: "version", Value: "2"}}},
+	}}
+	text := mustRender(t, catalog)
+	want := catalogHeader + "\n- alpha [builtin]: first alphabetically\n- zeta [workspace]: last alphabetically"
+	if text != want {
+		t.Fatalf("render =\n%s\nwant:\n%s", text, want)
+	}
+	for _, banned := range []string{"digest", ".md", "license", "version", "/skills/"} {
+		if strings.Contains(text, banned) {
+			t.Fatalf("render leaks %q:\n%s", banned, text)
+		}
+	}
+}
 
-	catalog := deltaCatalog("alpha", "beta", "gamma")
+// A description's whitespace — newlines and repeats — collapses to one
+// space so every skill stays on its single line.
+func TestRenderCatalogCollapsesDescriptionWhitespace(t *testing.T) {
+	catalog := repository.SkillCatalog{Skills: []repository.Skill{
+		{Name: "alpha", Description: "  does\n\n  alpha   and\tmore  ", Source: "builtin"},
+	}}
+	text := mustRender(t, catalog)
+	want := catalogHeader + "\n- alpha [builtin]: does alpha and more"
+	if text != want {
+		t.Fatalf("render = %q, want %q", text, want)
+	}
+}
+
+// An empty catalog renders nothing — the head omits the section.
+func TestRenderCatalogEmpty(t *testing.T) {
+	if got := RenderCatalog(repository.SkillCatalog{}); got != "" {
+		t.Fatalf("empty catalog render = %q, want \"\"", got)
+	}
+}
+
+// A skill that appears only in current is an Added line — its full
+// current line under the Added header, nothing else.
+func TestCatalogDeltaAddedOnly(t *testing.T) {
+	baseline := mustRender(t, deltaCatalog("alpha"))
+	current := mustRender(t, deltaCatalog("alpha", "gamma"))
+
+	notice, changed, comparable := CatalogDelta(baseline, current)
+	if !comparable || !changed {
+		t.Fatalf("delta = changed %v comparable %v, want true/true", changed, comparable)
+	}
+	added, edited, removed := noticeGroups(t, notice)
+	if len(added) != 1 || added[0] != "- gamma [builtin]: does gamma" || len(edited) != 0 || len(removed) != 0 {
+		t.Fatalf("notice groups = +%v ~%v -%v", added, edited, removed)
+	}
+	if !strings.HasPrefix(notice, "The skills list changed. Skills not named below are unchanged.\nAdded:\n") {
+		t.Fatalf("notice shape = %q", notice)
+	}
+}
+
+// A description edit is a Changed line carrying the new full line.
+func TestCatalogDeltaChangedLine(t *testing.T) {
+	baseline := mustRender(t, deltaCatalog("alpha", "beta"))
+	catalog := deltaCatalog("alpha", "beta")
 	catalog.Skills[0].Description = "does alpha differently"
 	current := mustRender(t, catalog)
 
-	notice, changed, ok := CatalogDelta(baseline, current)
-	if !ok || !changed {
-		t.Fatalf("delta = changed %v ok %v, want a change", changed, ok)
+	notice, changed, comparable := CatalogDelta(baseline, current)
+	if !comparable || !changed {
+		t.Fatalf("delta = changed %v comparable %v, want true/true", changed, comparable)
 	}
-	added, changedNames, removed := noticeLists(t, notice)
-	if len(added) != 1 || added[0] != "gamma" {
-		t.Fatalf("added = %v, want [gamma]", added)
+	added, edited, removed := noticeGroups(t, notice)
+	if len(added) != 0 || len(removed) != 0 {
+		t.Fatalf("notice groups = +%v ~%v -%v, want changed only", added, edited, removed)
 	}
-	if len(changedNames) != 1 || changedNames[0] != "alpha" {
-		t.Fatalf("changed = %v, want [alpha]", changedNames)
-	}
-	if len(removed) != 0 {
-		t.Fatalf("removed = %v, want none", removed)
+	if len(edited) != 1 || edited[0] != "- alpha [builtin]: does alpha differently" {
+		t.Fatalf("changed = %v, want the new alpha line", edited)
 	}
 }
 
-// A digest-only edit is invisible to the model: the entry fields the
-// notice carries did not move, so nothing is reported.
-func TestCatalogDeltaIgnoresDigestOnlyEdits(t *testing.T) {
+// A skill only in prior is Removed by bare name.
+func TestCatalogDeltaRemovedName(t *testing.T) {
+	baseline := mustRender(t, deltaCatalog("alpha", "beta"))
+	current := mustRender(t, deltaCatalog("alpha"))
+
+	notice, changed, comparable := CatalogDelta(baseline, current)
+	if !comparable || !changed {
+		t.Fatalf("delta = changed %v comparable %v, want true/true", changed, comparable)
+	}
+	added, edited, removed := noticeGroups(t, notice)
+	if len(added) != 0 || len(edited) != 0 || len(removed) != 1 || removed[0] != "beta" {
+		t.Fatalf("notice groups = +%v ~%v -%v, want removed [beta]", added, edited, removed)
+	}
+	if !strings.Contains(notice, "\nRemoved:\n- beta") {
+		t.Fatalf("notice lacks the bare removed name:\n%s", notice)
+	}
+}
+
+// Identical renders are comparable and quiet — no notice at all.
+func TestCatalogDeltaQuietWhenIdentical(t *testing.T) {
+	baseline := mustRender(t, deltaCatalog("alpha"))
+	if notice, changed, comparable := CatalogDelta(baseline, baseline); !comparable || changed || notice != "" {
+		t.Fatalf("identical delta = notice %q changed %v comparable %v, want quiet", notice, changed, comparable)
+	}
+	if _, changed, comparable := CatalogDelta("", ""); !comparable || changed {
+		t.Fatalf("empty delta = changed %v comparable %v, want quiet comparable", changed, comparable)
+	}
+}
+
+// A field the render does not carry — digest, path, frontmatter — leaves
+// the text identical, so the delta never sees it.
+func TestCatalogDeltaIgnoresUnrenderedFields(t *testing.T) {
 	baseline := mustRender(t, deltaCatalog("alpha", "beta"))
 	catalog := deltaCatalog("alpha", "beta")
 	catalog.Skills[0].Digest = "d-alpha-v2"
-	catalog.Skills[1].Digest += "+redigest"
+	catalog.Skills[0].Path = "/elsewhere/alpha/SKILL.md"
+	catalog.Skills[0].Frontmatter = []repository.SkillField{{Key: "license", Value: "MIT"}}
 	current := mustRender(t, catalog)
 
-	if _, changed, ok := CatalogDelta(baseline, current); !ok || changed {
-		t.Fatalf("digest-only delta = changed %v ok %v, want no change", changed, ok)
+	if notice, changed, comparable := CatalogDelta(baseline, current); !comparable || changed || notice != "" {
+		t.Fatalf("unrendered-field delta = notice %q changed %v comparable %v, want quiet", notice, changed, comparable)
 	}
 }
 
-// Identical renders report no change — the quiet pass.
-func TestCatalogDeltaQuietWhenIdentical(t *testing.T) {
-	baseline := mustRender(t, deltaCatalog("alpha"))
-	if _, changed, ok := CatalogDelta(baseline, baseline); !ok || changed {
-		t.Fatalf("identical delta = changed %v ok %v, want quiet", changed, ok)
-	}
-}
-
-// A baseline that is not a catalog render — an error text, a non-JSON
-// body — cannot be compared: ok is false and the caller announces the
-// full render as the new baseline. An unknown-but-parseable shape reads
-// as an empty catalog, which is comparable.
+// A baseline in the old indented-JSON shape — or any text that is not a
+// catalog render — is incomparable: the caller announces the full render
+// as the new baseline. Empty against non-empty is incomparable too.
 func TestCatalogDeltaIncomparableBaseline(t *testing.T) {
 	current := mustRender(t, deltaCatalog("alpha"))
-	for _, baseline := range []string{"error: discovery failed", "", "not json either"} {
-		if _, _, ok := CatalogDelta(baseline, current); ok {
-			t.Fatalf("baseline %q compared — want incomparable", baseline)
+	oldJSON := `{
+  "skills": [
+    {
+      "name": "alpha",
+      "description": "does alpha",
+      "path": "/skills/alpha/SKILL.md",
+      "source": "builtin",
+      "digest": "d-alpha"
+    }
+  ]
+}`
+	for _, pair := range [][2]string{
+		{oldJSON, current},
+		{"error: discovery failed", current},
+		{"", current},
+		{current, ""},
+		{current, "not a catalog"},
+	} {
+		if _, _, comparable := CatalogDelta(pair[0], pair[1]); comparable {
+			t.Fatalf("CatalogDelta(%q, %q) reported comparable", pair[0], pair[1])
 		}
-	}
-	if _, _, ok := CatalogDelta(current, "not json either"); ok {
-		t.Fatal("unparseable current compared — want incomparable")
 	}
 }
 
 // The @loon sequence replayed against an advancing announced baseline —
-// the cadence the committed head applies: digest-only edits stay quiet,
-// each pass that adds skills reports exactly the skills that pass added,
-// and a revert reports the removals. Counts are the contract.
+// the cadence the committed head applies: quiet passes stay quiet, each
+// pass that changes skills reports exactly that pass's diff, and a
+// revert reports the removals. Counts are the contract.
 func TestCatalogDeltaLoonReplay(t *testing.T) {
 	catalog := repository.SkillCatalog{}
 	baseline := mustRender(t, catalog)
@@ -139,26 +224,21 @@ func TestCatalogDeltaLoonReplay(t *testing.T) {
 			next++
 		}
 	}
-	redigest := func(n int) {
-		for i := 0; i < n && i < len(catalog.Skills); i++ {
-			catalog.Skills[i].Digest += "+"
-		}
-	}
 	// pass diffs current against baseline and advances it only when a
 	// notice lands — the head's announced baseline does the same: a quiet
 	// pass leaves it standing, an incomparable one re-baselines silently.
 	pass := func() (reported int) {
 		current := mustRender(t, catalog)
-		notice, changed, ok := CatalogDelta(baseline, current)
-		if !ok {
+		notice, changed, comparable := CatalogDelta(baseline, current)
+		if !comparable {
 			baseline = current
 			return -1
 		}
 		if !changed {
 			return 0
 		}
-		added, changedNames, removed := noticeLists(t, notice)
-		reported = len(added) + len(changedNames) + len(removed)
+		added, edited, removed := noticeGroups(t, notice)
+		reported = len(added) + len(edited) + len(removed)
 		baseline = current
 		return reported
 	}
@@ -169,52 +249,35 @@ func TestCatalogDeltaLoonReplay(t *testing.T) {
 	// The first render is the baseline itself — no delta against it.
 	baseline = mustRender(t, catalog)
 
-	redigest(2)
-	if got := pass(); got != 0 {
-		t.Fatalf("pass 2 added = %d, want 0 — digest churn is quiet", got)
-	}
-
 	add(7)
-	redigest(3)
 	if got := pass(); got != 7 {
-		t.Fatalf("pass 3 added = %d, want 7", got)
-	}
-
-	redigest(2)
-	if got := pass(); got != 0 {
-		t.Fatalf("pass 4 added = %d, want 0", got)
+		t.Fatalf("pass 1 added = %d, want 7", got)
 	}
 
 	add(1)
 	if got := pass(); got != 1 {
-		t.Fatalf("pass 5 added = %d, want 1", got)
+		t.Fatalf("pass 2 added = %d, want 1 — the advancing baseline reports only this pass's skill", got)
 	}
-	add(1)
+
+	// A description edit on an existing skill reports as a change.
+	catalog.Skills[0].Description = "does skill-00 differently"
 	if got := pass(); got != 1 {
-		t.Fatalf("pass 6 added = %d, want 1 — the advancing baseline reports only this pass's skill", got)
+		t.Fatalf("pass 3 changed = %d, want 1", got)
 	}
 
-	redigest(4)
-	if got := pass(); got != 0 {
-		t.Fatalf("pass 7 added = %d, want 0", got)
+	// Dropping skills reports removals by bare name, and reverting the
+	// description edit reports the line's change back.
+	catalog.Skills = catalog.Skills[:50] // drops skill-50..skill-53
+	catalog.Skills[0].Description = "does skill-00"
+	notice, changed, comparable := CatalogDelta(baseline, mustRender(t, catalog))
+	if !comparable || !changed {
+		t.Fatalf("revert delta = changed %v comparable %v, want true/true", changed, comparable)
 	}
-	redigest(4)
-	if got := pass(); got != 0 {
-		t.Fatalf("pass 8 added = %d, want 0", got)
+	added, edited, removed := noticeGroups(t, notice)
+	if len(added) != 0 || len(edited) != 1 || edited[0] != "- skill-00 [builtin]: does skill-00" {
+		t.Fatalf("revert groups = +%v ~%v, want the skill-00 line restored", added, edited)
 	}
-	redigest(4)
-	if got := pass(); got != 0 {
-		t.Fatalf("pass 9 added = %d, want 0", got)
-	}
-
-	add(1)
-	redigest(1)
-	if got := pass(); got != 1 {
-		t.Fatalf("pass 10 added = %d, want 1", got)
-	}
-
-	redigest(1)
-	if got := pass(); got != 0 {
-		t.Fatalf("pass 11 added = %d, want 0", got)
+	if len(removed) != 4 || removed[0] != "skill-50" || removed[3] != "skill-53" {
+		t.Fatalf("revert removed = %v, want [skill-50 … skill-53]", removed)
 	}
 }

@@ -272,7 +272,7 @@ func TestAnEffortPickOnAnAgentEditIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	effort := enum.EffortHigh
-	j := &Edit{Deps: d, Ctx: t.Context(), MsgID: before.Messages()[0].ID(), Content: "rewritten", Opts: SendOptions{Effort: effort, Agent: "claude"}}
+	j := &Edit{Deps: d, Ctx: t.Context(), MsgID: before.Messages()[0].ID(), Input: valueobject.UserInput{Text: "rewritten"}, Opts: SendOptions{Effort: effort, Agent: "claude"}}
 	j.Result = make(chan error, 1)
 	j.Bind("room", nil)
 	err = j.Execute(t.Context())
@@ -472,7 +472,7 @@ func TestEditAndResumeApplyThePendingPick(t *testing.T) {
 			var err error
 			switch kind {
 			case "edit":
-				j := &Edit{Deps: d, Ctx: t.Context(), MsgID: room.Messages()[0].ID(), Content: "rewritten", ProviderID: "gw1", ModelID: "m1"}
+				j := &Edit{Deps: d, Ctx: t.Context(), MsgID: room.Messages()[0].ID(), Input: valueobject.UserInput{Text: "rewritten"}, ProviderID: "gw1", ModelID: "m1"}
 				j.Result = make(chan error, 1)
 				j.Bind("room", nil)
 				err = j.Execute(t.Context())

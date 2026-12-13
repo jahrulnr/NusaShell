@@ -85,6 +85,20 @@ export const ticketRef = (ref) => String(ref ?? '').replace(/^#/, '');
 export const fileURL = (cid, path, download = false) =>
   `/api/conversations/${id(cid)}/files` + q({ path, download: download ? 1 : undefined });
 
+// placeFileURL is where the Files pane previews a path in the place: the
+// conversation's files API once the room is saved, the place-scoped files
+// API while the thread is still a draft. A chip that borrows the pane's
+// preview sets it at creation so its tile needs no special case.
+export const placeFileURL = (r, path, place) => r.id
+  ? fileURL(r.id, path)
+  : '/api/files?' + new URLSearchParams({ ...place, path });
+
+// sourceOf is where a piece of media is served from: the local preview of
+// a file still being attached, else the files API for a stored file. A
+// remote address is never fetched on the owner's behalf — it shows as a
+// name only.
+export const sourceOf = (room, a) => a.preview || (a.uri?.startsWith('file:') && room?.id ? fileURL(room.id, a.uri) : '');
+
 export const api = {
   authStatus: () => request('GET', '/api/auth/status'),
   login: (password) => request('POST', '/api/auth/login', { body: { password } }),
@@ -96,6 +110,9 @@ export const api = {
   // the server answers that set whole, so it takes no offset and no limit.
   conversations: (offset = 0, limit = 30, { projectId, channelLinked } = {}) => request('GET', '/api/conversations'
     + q(channelLinked ? { channelLinked: true } : { offset, limit, projectId })),
+  // workers answers one parent's complete worker set — the Workers tab's
+  // rows; the server pages nothing for it, so this resolves to the rows.
+  workers: async (parentId) => (await request('GET', '/api/conversations' + q({ workerOf: parentId })))?.data || [],
   conversation: (cid) => request('GET', `/api/conversations/${id(cid)}`),
   messages: (cid, start, limit = 60) => request('GET', `/api/conversations/${id(cid)}/messages` + q({ start, limit })),
   // annotate sets any of { title, projectId ('' leaves the project), pinned }.

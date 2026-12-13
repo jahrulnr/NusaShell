@@ -92,7 +92,6 @@ import (
 	toolsummary "github.com/jahrulnr/nusashell/infrastructure/service/tool/summary"
 	toolexec "github.com/jahrulnr/nusashell/infrastructure/service/tool/terminal"
 	toolweb "github.com/jahrulnr/nusashell/infrastructure/service/tool/web"
-	toolworkspace "github.com/jahrulnr/nusashell/infrastructure/service/tool/workspace"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"github.com/jahrulnr/nusashell/migration"
@@ -277,16 +276,9 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	if err != nil {
 		return nil, err
 	}
-	// The workspace record is a harness-side hydration tool: registering
-	// it lets its name resolve in every room's catalog while
-	// ToolPermissionSystem keeps it out of the provider's tool list.
-	workspaceRecord, err := toolworkspace.NewWorkspaceTool()
-	if err != nil {
-		return nil, err
-	}
-	// project_context is the second harness-side hydration tool: the
+	// project_context is a harness-side hydration tool: the
 	// environment runs it before each provider call and persists the
-	// AGENTS.md + layout render as a deduped injection record.
+	// AGENTS.md + layout render as a deduped record.
 	projectContext, err := toolproject.NewProjectContextTool(workspaceStore, workspaceRoot)
 	if err != nil {
 		return nil, err
@@ -379,7 +371,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		_ = db.Close()
 		return nil, err
 	}
-	for _, tool := range []dservice.Tool{searchFiles, writeFile, patchFile, execTool, execSession, writeStdin, workspaceRecord, projectContext, skills, readSkill, updatePlan} {
+	for _, tool := range []dservice.Tool{searchFiles, writeFile, patchFile, execTool, execSession, writeStdin, projectContext, skills, readSkill, updatePlan} {
 		tools[tool.Schema().Name()] = tool
 	}
 	// The learned library's reset and per-skill delete share one adapter:

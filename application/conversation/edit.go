@@ -7,6 +7,7 @@ import (
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -23,18 +24,27 @@ import (
 // providerID/modelID/opts are the same per-turn overrides Send takes — "" keeps
 // the stored binding, and a successful regenerated turn re-binds them to
 // the room, so a retry can switch off the model that just failed.
+//
+// in is the whole replacement body — text, references, and new uploads —
+// and keep selects which of the message's file attachments survive
+// (nil keeps them all). Annotations and the recording stay with the
+// message; the edit never carries them.
 func (app *ConversationApp) Edit(
 	ctx context.Context,
 	convID string,
 	providerID string,
 	modelID string,
 	msgID string,
-	content string,
+	in valueobject.UserInput,
+	keep *[]int,
 	opts appjob.SendOptions,
 	onEvent event.TurnEventHandler,
 ) error {
-	if strings.TrimSpace(content) == "" {
-		return apperror.New(400, "empty edit", fmt.Errorf("edit has no replacement text"))
+	if strings.TrimSpace(in.Text) == "" && len(in.Attachments) == 0 && (keep == nil || len(*keep) == 0) {
+		return apperror.New(400, "empty edit", fmt.Errorf("edit has no replacement text, kept files, or uploads"))
+	}
+	if err := valueobject.CheckReferences(in.Text, in.References); err != nil {
+		return apperror.New(400, "invalid references", err)
 	}
 	res := make(chan error, 1)
 	// The app owns the turn's mailbox, exactly as it does for a send: it exists
@@ -46,13 +56,14 @@ func (app *ConversationApp) Edit(
 	}
 	defer app.bindSteering(convID, opts.LiveTurn, opts.Steering)()
 	j := &appjob.Edit{
-		Ctx:        ctx,
-		MsgID:      msgID,
-		Content:    content,
-		ProviderID: providerID,
-		ModelID:    modelID,
-		Opts:       opts,
-		OnEvent:    onEvent,
+		Ctx:             ctx,
+		MsgID:           msgID,
+		Input:           in,
+		KeepAttachments: keep,
+		ProviderID:      providerID,
+		ModelID:         modelID,
+		Opts:            opts,
+		OnEvent:         onEvent,
 	}
 	j.Result = res
 	app.post(convID, j)

@@ -429,7 +429,10 @@ function BossEntry({ row, boss, active, compact }) {
 
 // chats is optional: the linked chats of a room the Channels section lists.
 // Every other list passes none, and the row reads exactly as it always has.
-function ThreadRow({ thread: x, active, compact, projects, onDelete, chats }) {
+// onOpen turns a plain click into an in-pane open (the Workers tab) — a
+// modified click keeps the #/c/ href. actions=false drops the row menu for
+// a surface that offers none, like the Workers tab's read-only rows.
+export function ThreadRow({ thread: x, active, compact, projects, onDelete, chats, onOpen, actions = true }) {
   const s = useStore();
   const [menu, setMenu] = useState(false);
   const press = usePopoverTrigger(menu, setMenu);
@@ -454,6 +457,13 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete, chats }) {
   return html`<div class=${cx('group relative flex items-center rounded-lg', active ? 'bg-hover' : 'hover:bg-hover', deleting && 'opacity-50 pointer-events-none')}
     aria-busy=${deleting || saving || undefined}>
     <a href=${'#/c/' + encodeURIComponent(x.id)} aria-current=${active ? 'page' : undefined} data-thread-row=${x.id}
+      onClick=${onOpen ? (e) => {
+        // A plain click opens the room inside the pane; a modified click
+        // keeps the thread address for a new tab or a copied link.
+        if ((e.button ?? 0) !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        onOpen(x.id);
+      } : undefined}
       title=${chats?.length ? chatTitles(chats) : undefined}
       draggable=${true} onDragStart=${(e) => setDrag(e, { kind: 'conversation', id: x.id, name: x.label || '', detail: x.title || '' })}
       class=${cx('flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 text-[13px]', status || chatLine ? 'min-h-8 py-1' : compact ? 'h-7' : 'h-8', active ? 'text-fg' : 'text-muted hover:text-fg')}>
@@ -462,9 +472,6 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete, chats }) {
       <span class="min-w-0 flex-1 flex flex-col">
         <span class="truncate flex items-center gap-1.5">
           ${x.title || 'Untitled thread'}
-          ${x.workerOf && html`<span role="link" title=${'Worker — opens its parent thread'}
-            onClick=${(e) => { e.preventDefault(); e.stopPropagation(); location.hash = '#/c/' + encodeURIComponent(x.workerOf); }}
-            class="shrink-0 cursor-pointer rounded bg-raised px-1 text-[10px] leading-4 text-faint hover:text-fg">worker</span>`}
         </span>
         ${status
           ? html`<span class=${cx('truncate text-[11px]', failed ? 'text-bad' : 'text-faint')}>${status}</span>`
@@ -479,11 +486,11 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete, chats }) {
           ? html`<span title="Saving: a busy thread takes the change when its turn ends" class="flex items-center gap-1 text-[11px] text-faint shrink-0"><${Spinner} size=${11} /> Saving…</span>`
           : html`<span class=${cx('text-[11px] text-faint shrink-0 max-md:hidden', menu ? 'hidden' : 'group-hover:hidden group-focus-within:hidden')}>${relTime(x.updatedAt)}</span>`}
     </a>
-    <span class=${cx(deleting ? 'hidden' : menu ? 'flex' : 'hidden max-md:flex group-hover:flex group-focus-within:flex')}>
+    ${actions && html`<span class=${cx(deleting ? 'hidden' : menu ? 'flex' : 'hidden max-md:flex group-hover:flex group-focus-within:flex')}>
       <${IconButton} icon="more" size=${14} label=${'Thread actions: ' + (x.title || 'Untitled thread')} class="size-7"
         onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} />
-    </span>
-    <${Popover} open=${menu} onClose=${close} layer="top" placement="bottom-end" label="Thread actions" class="sm:w-56 py-1">
+    </span>`}
+    ${actions && html`<${Popover} open=${menu} onClose=${close} layer="top" placement="bottom-end" label="Thread actions" class="sm:w-56 py-1">
       ${moving
         ? html`<div class="px-3 pt-1.5 pb-1 text-[11px] text-faint">Move to</div>
           ${projects.map((p) => html`<${MenuItem} key=${p.id} icon="layers" disabled=${x.projectId === p.id}
@@ -495,7 +502,7 @@ function ThreadRow({ thread: x, active, compact, projects, onDelete, chats }) {
           <${MenuItem} icon="shield" onClick=${() => { close(); annotateRoom(x.id, { memoryOff: !x.memoryOff }); }}>${x.memoryOff ? 'Use memory here' : 'Keep memory out of here'}</${MenuItem}>
           <div class="my-1 border-t border-line"></div>
           <${MenuItem} icon="trash" danger onClick=${() => { close(); onDelete(); }}>Delete thread</${MenuItem}>`}
-    </${Popover}>
+    </${Popover}>`}
   </div>`;
 }
 

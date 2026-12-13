@@ -36,7 +36,7 @@ func TestRewriteFromActiveTruncates(t *testing.T) {
 	appendMsgs(t, repo, "c1", "u1", "u2", "u3")
 	ids := msgIDs(t, repo, "c1")
 
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], "u2*"); err != nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], valueobject.UserInput{Text: "u2*"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -85,7 +85,7 @@ func TestRewriteFromClearsReferencesWithOldText(t *testing.T) {
 		t.Fatalf("the fixture itself lost its reference: %+v", before[0].References())
 	}
 
-	if err := repo.RewriteFrom(t.Context(), "c1", before[0].ID(), "rewritten"); err != nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", before[0].ID(), valueobject.UserInput{Text: "rewritten"}); err != nil {
 		t.Fatal(err)
 	}
 	all, err := repo.LoadAt(t.Context(), "c1", 0, 0)
@@ -122,7 +122,7 @@ func TestRewriteFromSealedPromotesEra(t *testing.T) {
 	}
 
 	// u4 sits in seg1 — the edit must unseal seg0 + seg1's prefix.
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[3], "u4*"); err != nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[3], valueobject.UserInput{Text: "u4*"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -177,7 +177,7 @@ func TestRewriteFromActiveRecountsSealedHistory(t *testing.T) {
 	if err := compactAt(t, repo, "c1", sum, 2); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[2], "u3*"); err != nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[2], valueobject.UserInput{Text: "u3*"}); err != nil {
 		t.Fatal(err)
 	}
 	info, err := repo.Info(t.Context(), "c1")
@@ -212,7 +212,7 @@ func TestSurgeryStopsAtUncommittedSealedSegment(t *testing.T) {
 	if err := compactAt(t, repo, "c1", sum, 1); err == nil {
 		t.Fatal("compact overwrote an uncommitted sealed era")
 	}
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[2], "u3*"); err == nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[2], valueobject.UserInput{Text: "u3*"}); err == nil {
 		t.Fatal("rewrite proceeded while an uncommitted era was present")
 	}
 	if _, err := repo.Load(t.Context(), "c1"); err == nil {
@@ -260,7 +260,7 @@ func TestRewriteFromSealedPayloadFailureKeepsArchive(t *testing.T) {
 	// untouched.
 	blockAtomicWrites(t, rewritePayload)
 
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], "u2*"); err == nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], valueobject.UserInput{Text: "u2*"}); err == nil {
 		t.Fatal("expected RewriteFrom to fail on the payload write")
 	}
 
@@ -310,7 +310,7 @@ func TestRewriteFromSealedParkFailureRestoresSegments(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], "u2*"); err == nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], valueobject.UserInput{Text: "u2*"}); err == nil {
 		t.Fatal("expected RewriteFrom to fail while parking")
 	}
 
@@ -360,7 +360,7 @@ func TestRewriteFromSealedPublishFailureKeepsArchive(t *testing.T) {
 	}
 	unblock := blockAtomicWrites(t, activeFile)
 
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], "u2*"); err == nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], valueobject.UserInput{Text: "u2*"}); err == nil {
 		t.Fatal("expected RewriteFrom to fail on publish")
 	}
 
@@ -380,7 +380,7 @@ func TestRewriteFromSealedPublishFailureKeepsArchive(t *testing.T) {
 	}
 	// The failure was clean: unblocking lets the edit land.
 	unblock()
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], "u2*"); err != nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], valueobject.UserInput{Text: "u2*"}); err != nil {
 		t.Fatal(err)
 	}
 	all, err := repo.LoadAt(t.Context(), "c1", 0, 0)
@@ -406,7 +406,7 @@ func TestRewriteFromSealedMetaFailureLeavesRecoverableWindow(t *testing.T) {
 	}
 	unblock := blockAtomicWrites(t, metaFile)
 
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], "u2*"); err == nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], valueobject.UserInput{Text: "u2*"}); err == nil {
 		t.Fatal("expected RewriteFrom to fail on the metadata recount")
 	}
 
@@ -479,7 +479,7 @@ func TestRewriteFromSealedSweepsStaleLeftovers(t *testing.T) {
 		t.Fatalf("debris must be invisible to readers: %v", err)
 	}
 
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], "u2*"); err != nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], valueobject.UserInput{Text: "u2*"}); err != nil {
 		t.Fatal(err)
 	}
 	all, err := repo.LoadAt(t.Context(), "c1", 0, 0)
@@ -517,7 +517,7 @@ func TestRewriteFromSweepsPayloadTempSibling(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := repo.RewriteFrom(t.Context(), "c1", "missing-id", "x")
+	err := repo.RewriteFrom(t.Context(), "c1", "missing-id", valueobject.UserInput{Text: "x"})
 	if err == nil || apperror.As(err).StatusCode() != apperror.StatusNotFound {
 		t.Fatalf("RewriteFrom(unknown id) = %v, want 404", err)
 	}
@@ -532,11 +532,11 @@ func TestRewriteFromNotFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	appendMsgs(t, repo, "c1", "u1")
-	err := repo.RewriteFrom(t.Context(), "c1", "m_nope", "x")
+	err := repo.RewriteFrom(t.Context(), "c1", "m_nope", valueobject.UserInput{Text: "x"})
 	if apperror.As(err).StatusCode() != apperror.StatusNotFound {
 		t.Fatalf("rewrite missing id → %v, want 404", err)
 	}
-	if err := repo.RewriteFrom(t.Context(), "nope", "m_x", "x"); apperror.As(err).StatusCode() != 404 {
+	if err := repo.RewriteFrom(t.Context(), "nope", "m_x", valueobject.UserInput{Text: "x"}); apperror.As(err).StatusCode() != 404 {
 		t.Fatalf("rewrite missing room → %v, want 404", err)
 	}
 }
@@ -553,7 +553,7 @@ func TestRewriteFromRejectsNonUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids := msgIDs(t, repo, "c1")
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], "hijack"); apperror.As(err).StatusCode() != 400 {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], valueobject.UserInput{Text: "hijack"}); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("assistant rewrite → %v, want 400", err)
 	}
 }
@@ -574,7 +574,7 @@ func TestRewriteFromDropsPendingCall(t *testing.T) {
 	}
 	ids := msgIDs(t, repo, "c1")
 
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[0], "u1*"); err != nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[0], valueobject.UserInput{Text: "u1*"}); err != nil {
 		t.Fatal(err)
 	}
 	// A patch for the dropped call applies to nothing — no error, no ghost.
@@ -603,7 +603,7 @@ func TestRewriteFromIgnoresPatchWithoutCall(t *testing.T) {
 	}
 	ids := msgIDs(t, repo, "c1")
 
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[0], "u1*"); err != nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[0], valueobject.UserInput{Text: "u1*"}); err != nil {
 		t.Fatal(err)
 	}
 	all, err := repo.LoadAt(t.Context(), "c1", 0, 0)
@@ -637,7 +637,7 @@ func TestRewriteFromKeepsPatchesForRetainedCalls(t *testing.T) {
 	}
 	ids := msgIDs(t, repo, "c1")
 
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], "u2*"); err != nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], valueobject.UserInput{Text: "u2*"}); err != nil {
 		t.Fatal(err)
 	}
 	all, err := repo.LoadAt(t.Context(), "c1", 0, 0)
@@ -677,7 +677,7 @@ func TestRewriteFromKeepsPatchForSealedCall(t *testing.T) {
 	appendMsgs(t, repo, "c1", "u2")
 	ids := msgIDs(t, repo, "c1")
 
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[2], "u1*"); err != nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[2], valueobject.UserInput{Text: "u1*"}); err != nil {
 		t.Fatal(err)
 	}
 	all, err := repo.LoadAt(t.Context(), "c1", 0, 0)
@@ -728,19 +728,19 @@ func TestRewriteFromRefusesChannelActorRecord(t *testing.T) {
 	appendMsgs(t, repo, "c1", "owner words")
 	ids := msgIDs(t, repo, "c1")
 
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[0], "rewritten"); err == nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[0], valueobject.UserInput{Text: "rewritten"}); err == nil {
 		t.Fatal("rewrite of a channel contact's record succeeded")
 	} else if apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("rewrite err = %v, want 400", err)
 	}
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], "rewritten"); err == nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[1], valueobject.UserInput{Text: "rewritten"}); err == nil {
 		t.Fatal("rewrite of an actorless channel record succeeded")
 	} else if apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("rewrite err = %v, want 400", err)
 	}
 	// The owner line behind them still rewrites — the refusal is the
 	// channel provenance, not the position.
-	if err := repo.RewriteFrom(t.Context(), "c1", ids[2], "owner words*"); err != nil {
+	if err := repo.RewriteFrom(t.Context(), "c1", ids[2], valueobject.UserInput{Text: "owner words*"}); err != nil {
 		t.Fatalf("owner rewrite = %v", err)
 	}
 }

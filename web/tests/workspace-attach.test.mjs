@@ -6,6 +6,7 @@ import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as chat from '../lib/chat.js';
 import { state } from '../lib/store.js';
+import { placeFileURL } from '../lib/api.js';
 import { doc, installDOM } from './dom.mjs';
 
 installDOM();
@@ -16,20 +17,34 @@ const { SidePane } = await import('../components/sidepane.js');
 
 const photo = { path: '/w/photo.png', name: 'photo.png', size: 6 };
 
+// The intake rule reads the bound model's inputModalities, so every room
+// here is bound to a catalog model that declares them.
+const MODELS = { image: 'img-1', video: 'vid-1', speech: 'tts-1' };
+const catalog = () => {
+  state.providers = { status: 'ready', error: null, items: [{ id: 'p', name: 'Provider', models: [
+    { id: 'img-1', name: 'Image One', modelType: 'image', inputModalities: ['text', 'image'] },
+    { id: 'vid-1', name: 'Video One', modelType: 'video', inputModalities: ['text', 'image', 'audio'] },
+    { id: 'tts-1', name: 'Speech One', modelType: 'speech', inputModalities: ['text'] },
+  ] }] };
+};
+
 beforeEach(() => {
   state.rooms = {};
   state.toasts = [];
+  state.providers = { status: 'idle', error: null, items: [] };
   calls.length = 0;
+  catalog();
 });
 
 test('an attached workspace file is a chip at once, and settles to its stored receipt', async () => {
   let answer;
   mockApi({ 'POST /api/uploads': () => new Promise((resolve) => { answer = resolve; }) });
   const r = chat.freshRoom();
-  r.studio = 'image';
+  chat.setStudioMode(r, 'image');
   assert.equal(chat.attachWorkspaceFile(r, photo, { workspace: '/w' }), true);
   const chip = r.files[0];
-  assert.deepEqual([chip.name, chip.status, chip.preview], ['photo.png', 'uploading', undefined]);
+  assert.deepEqual([chip.name, chip.status], ['photo.png', 'uploading']);
+  assert.equal(chip.preview, placeFileURL(r, photo.path, { workspace: '/w' }), 'the chip previews through the Files pane URL');
   const post = calls.find((c) => c.method === 'POST');
   assert.equal(post.url, '/api/uploads?workspace=%2Fw');
   assert.deepEqual(post.body, { path: '/w/photo.png' });
@@ -42,7 +57,7 @@ test('an attached workspace file is a chip at once, and settles to its stored re
 test('a workspace file the server refuses settles to an error that names the reason', async () => {
   mockApi({ 'POST /api/uploads': [404, { code: 'not_found', detail: 'the file is missing, unreadable, or not a regular file' }] });
   const r = chat.freshRoom();
-  r.studio = 'image';
+  chat.setStudioMode(r, 'image');
   chat.attachWorkspaceFile(r, photo, { workspace: '/w' });
   await sleep(10);
   assert.equal(r.files[0].status, 'error');
@@ -52,7 +67,7 @@ test('a workspace file the server refuses settles to an error that names the rea
 test('removing a workspace file while it uploads cancels it and leaves no chip', async () => {
   mockApi({ 'POST /api/uploads': () => new Promise(() => {}) });
   const r = chat.freshRoom();
-  r.studio = 'image';
+  chat.setStudioMode(r, 'image');
   chat.attachWorkspaceFile(r, photo, {});
   const chip = r.files[0];
   assert.equal(typeof chip.abort, 'function');
@@ -62,7 +77,7 @@ test('removing a workspace file while it uploads cancels it and leaves no chip',
 
 test('the draft takes at most ten files, workspace files included', () => {
   const r = chat.freshRoom();
-  r.studio = 'image';
+  chat.setStudioMode(r, 'image');
   r.files = Array.from({ length: 10 }, (_, i) => ({ key: `k${i}`, name: `x${i}.png`, status: 'ready' }));
   assert.equal(chat.attachWorkspaceFile(r, photo, {}), false);
   assert.equal(r.files.length, 10);
@@ -84,7 +99,8 @@ async function until(check, ms = 2000) {
 }
 
 // rowsFor renders the Files pane of a draft in one studio and reports the
-// attach controls it offers over the folder's files.
+// attach controls it offers over the folder's files. A fresh room binds its
+// model through setStudioMode; a saved one carries the binding in info.
 async function rowsFor(studio, room = chat.freshRoom()) {
   mockApi({
     'GET /api/roots': { roots: ['/w'] },
@@ -95,8 +111,8 @@ async function rowsFor(studio, room = chat.freshRoom()) {
     ] },
   });
   const r = room;
-  r.studio = studio;
-  r.sel = { workspace: '/w' };
+  if (r.id) r.info = { ...r.info, runtime: 'studio', studio, providerId: 'p', modelId: MODELS[studio] };
+  else { chat.setStudioMode(r, studio); r.sel = { ...r.sel, workspace: '/w' }; }
   const host = doc.createElement('div');
   doc.body.appendChild(host);
   render(html`<${SidePane} room=${r} browser=${{ open: false }} pane="files" setPane=${() => {}} />`, host);
@@ -129,11 +145,10 @@ test('a video studio attaches image and audio rows, and speech attaches nothing'
   } finally { speech.end(); }
 });
 
-test('a thread that already exists keeps its composer as it was', async () => {
+test('a saved studio room attaches the rows its medium takes', async () => {
   const room = chat.room('c_1');
-  room.info = { runtime: 'studio', studio: 'image' };
   const { attached, end } = await rowsFor('image', room);
   try {
-    assert.deepEqual(attached, []);
+    assert.deepEqual(attached, ['a.png']);
   } finally { end(); }
 });

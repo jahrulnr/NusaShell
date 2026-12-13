@@ -37,6 +37,22 @@ func TestRelayHeadNamesTheSender(t *testing.T) {
 	}
 }
 
+// A parent's prompt to its own worker is the task itself: the head says the
+// reply returns through the settlement, not through a send the worker does
+// not have. Every other relay keeps the ordinary head.
+func TestRelayHeadMarksAWorkerTask(t *testing.T) {
+	relay := Relay{ID: "c_P", Label: "giraffe", Title: "Build skill", Worker: true}
+	want := "[Task from parent thread @giraffe Build skill (c_P)]\n" +
+		"[You are this thread's worker: this prompt is your task, to carry out with the tools this room has. Your final reply reaches that thread automatically when your turn ends — do not send it.]\n\n"
+	if relay.Head() != want {
+		t.Fatalf("worker head = %q, want %q", relay.Head(), want)
+	}
+	relay.Worker = false
+	if head := relay.Head(); !strings.HasPrefix(head, "[From thread @giraffe Build skill (c_P)]\n[Your answer here does not reach that thread") {
+		t.Fatalf("ordinary head = %q", head)
+	}
+}
+
 // A title that was itself a head is normalized once, at write time: one bounded
 // line, no nested markers, no extra hop.
 func TestNewRelayFoldsANestedHead(t *testing.T) {
@@ -51,5 +67,20 @@ func TestNewRelayFoldsANestedHead(t *testing.T) {
 	}
 	if first, _, _ := strings.Cut(r.Head(), "\n"); strings.Count(first, "[From") != 1 {
 		t.Fatalf("head echoes a hop: %q", first)
+	}
+}
+
+// The worker head's own markers shed the same way: a relayed worker prompt
+// never smuggles a task head into the next hop's name.
+func TestNewRelayFoldsAWorkerHead(t *testing.T) {
+	noisy := "[Task from parent thread @bear Nested (c_W1ABC)]\n" +
+		"[You are this thread's worker: this prompt is your task.]\n\n" +
+		"scan the repo"
+	r := NewRelay("c_9", "", noisy)
+	if strings.Contains(r.Title, "[Task from parent thread") || strings.Contains(r.Title, "[You are this thread's worker") || strings.Contains(r.Title, "\n") {
+		t.Fatalf("title carries a worker head: %q", r.Title)
+	}
+	if r.Title != "scan the repo" {
+		t.Fatalf("title = %q, want the prompt's own words", r.Title)
 	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // The part text is opaque to the store — an Ask card's JSON record rides
@@ -218,7 +219,7 @@ func TestMessagePartPatchInertAfterRewrite(t *testing.T) {
 	if err := repo.AppendMessagePart(ctx, "c1", m.ID(), elicitationPatchPart()); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.RewriteFrom(ctx, "c1", u.ID(), "edited"); err != nil {
+	if err := repo.RewriteFrom(ctx, "c1", u.ID(), valueobject.UserInput{Text: "edited"}); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := repo.Load(ctx, "c1")

@@ -25,7 +25,7 @@ import (
 // declarations the deferred catalog no longer sends on the wire.
 const mcpInventoryTool = "mcp_inventory"
 
-const mcpSearchDescription = "Search the external MCP tools this room can reach. They are not declared on the wire, so call this first when a task needs a capability the loaded tools lack. A keyword query returns matching refs with short descriptions; prefix the query with select: and comma-separated refs (select:<ref>[,<ref>]) to fetch the full argument schemas of specific tools. Run a tool with mcp_call using the ref it returns."
+const mcpSearchDescription = "Search the owner's external MCP tools this room can reach — only those; built-in tools are never in this catalog. External MCP tools are not declared on the wire: when the task needs one, find it here. A keyword query returns matching refs with short descriptions; prefix the query with select: and comma-separated refs (select:<ref>[,<ref>]) to fetch the full argument schemas of specific tools. Run a tool with mcp_call using the ref it returns."
 
 const mcpSearchParameters = `{
 	"type": "object",

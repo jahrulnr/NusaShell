@@ -5,6 +5,7 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { state } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
+import { placeParams } from '../lib/place.js';
 import { slug, KIND_LABEL } from '../lib/references.js';
 import { Icon } from './icons.js';
 import { cx, Spinner } from './ui.js';
@@ -23,13 +24,6 @@ function mentionChoices(query, currentId) {
     .slice(0, 4)
     .map((p) => ({ kind: 'project', id: p.id, name: slug(p.name), detail: p.name }));
   return [...rooms, ...projects];
-}
-
-// placeParams names where the owner is composing, for the server search.
-export function placeParams(r) {
-  if (r.id) return { conversationId: r.id };
-  if (state.newProjectId) return { projectId: state.newProjectId };
-  return r.sel.workspace ? { workspace: r.sel.workspace } : {};
 }
 
 // useReferenceChoices lists what the trigger at the caret can select.

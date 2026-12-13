@@ -26,6 +26,14 @@ NusaShell installs built-in skills under `<storage.dir>/builtin-skills` at
 startup. `ai-provider-integration` teaches agents to integrate a provider
 API or an ACP agent into the application they are building.
 
+In **Settings → Skills → Built in**, open `media-generation` for six creative
+playbooks (photography, product and marketing visuals, photo editing,
+illustration and diagrams, video, and music) and a guide to NusaShell's media
+tools. In a thread, try: “Use `media-generation` to write a prompt for a website
+hero from my packshot. Leave room for a headline; don't render yet.” A
+prompt-only request does not run media tools. The music playbook writes
+prompts for compatible generators; NusaShell does not generate music natively.
+
 ## Skills admin
 
 Routes take an optional `workspace` query. It selects the workspace skill root the catalog joins; without it, that root is absent.

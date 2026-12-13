@@ -542,7 +542,32 @@ func (m *Message) AddAttachment(a valueobject.Attachment) {
 	m.attachments = append(m.attachments, a)
 }
 
+// SetAttachments replaces the stored attachments — the edit primitive's
+// file half. Order is meaningful: kept files, then new uploads, then the
+// annotation screenshots the message already carried.
+func (m *Message) SetAttachments(atts []valueobject.Attachment) {
+	m.attachments = atts
+}
+
 func (m Message) Attachments() []valueobject.Attachment { return m.attachments }
+
+// FileAttachments are the attachments an edit may keep or drop: every
+// stored attachment except the annotation screenshots, which input
+// resolution appends last and an edit carries over untouched. The count
+// of screenshot annotations is the tail length — the same rule the
+// rewrite applies on the storage record.
+func (m Message) FileAttachments() []valueobject.Attachment {
+	shots := 0
+	for _, a := range m.annotations {
+		if a.Screenshot {
+			shots++
+		}
+	}
+	if shots > len(m.attachments) {
+		shots = len(m.attachments)
+	}
+	return m.attachments[:len(m.attachments)-shots]
+}
 
 // SentFiles are the files this reply took to a chat.
 func (m Message) SentFiles() []valueobject.Attachment { return m.sentFiles }

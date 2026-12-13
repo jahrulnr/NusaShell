@@ -1,7 +1,12 @@
 package job
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -290,7 +295,7 @@ func TestStudioEditRegeneratesAndResumeRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	edit := &Edit{Deps: f.deps, Ctx: t.Context(), MsgID: conv.Messages()[0].ID(), Content: "second", ProviderID: "gw1", ModelID: "img", Opts: SendOptions{StudioParams: &params}}
+	edit := &Edit{Deps: f.deps, Ctx: t.Context(), MsgID: conv.Messages()[0].ID(), Input: valueobject.UserInput{Text: "second"}, ProviderID: "gw1", ModelID: "img", Opts: SendOptions{StudioParams: &params}}
 	edit.Result = make(chan error, 1)
 	edit.Bind("studio", nil)
 	if err := edit.Execute(t.Context()); err != nil {
@@ -312,6 +317,66 @@ func TestStudioEditRegeneratesAndResumeRefuses(t *testing.T) {
 	err = resume.Execute(t.Context())
 	if apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "nothing to resume") {
 		t.Fatalf("resume = %v, want the 409 studio refusal", err)
+	}
+}
+
+// A studio edit regenerates from the rewritten message: keepAttachments
+// and the payload's uploads become the reference images the media
+// provider sees, in stored order — the dropped file never arrives.
+func TestStudioEditKeepAttachmentsReachProvider(t *testing.T) {
+	f := newStudioFixture(t)
+	pngOf := func(r, g, b uint8) []byte {
+		img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+		img.SetRGBA(0, 0, color.RGBA{R: r, G: g, B: b, A: 255})
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	keptPNG, dropPNG, uploadPNG := pngOf(255, 0, 0), pngOf(0, 255, 0), pngOf(0, 0, 255)
+	att := func(png []byte) valueobject.Attachment {
+		a, err := valueobject.NewAttachment("data:image/png;base64,"+base64.StdEncoding.EncodeToString(png), "image/png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	kept, dropped, upload := att(keptPNG), att(dropPNG), att(uploadPNG)
+	if err := sendStudio(t, f.deps, "first", []valueobject.Attachment{kept, dropped}, SendOptions{Studio: enum.ModelTypeImage}); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := f.deps.Convs.Load(t.Context(), "studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := []int{0}
+	edit := &Edit{Deps: f.deps, Ctx: t.Context(), MsgID: conv.Messages()[0].ID(),
+		Input:           valueobject.UserInput{Text: "second", Attachments: []valueobject.Attachment{upload}},
+		KeepAttachments: &keep,
+		ProviderID:      "gw1", ModelID: "img"}
+	edit.Result = make(chan error, 1)
+	edit.Bind("studio", nil)
+	if err := edit.Execute(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.images.reqs) != 2 {
+		t.Fatalf("image calls = %d, want send + edit", len(f.images.reqs))
+	}
+	req := f.images.reqs[1]
+	if len(req.References) != 2 {
+		t.Fatalf("edit references = %+v, want kept file then upload", req.References)
+	}
+	if !bytes.Equal(req.References[0].Data, keptPNG) || !bytes.Equal(req.References[1].Data, uploadPNG) {
+		t.Fatalf("edit references = %d, %d bytes — want kept file then upload in order", len(req.References[0].Data), len(req.References[1].Data))
+	}
+	conv, err = f.deps.Convs.Load(t.Context(), "studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	atts := conv.Messages()[0].Attachments()
+	if len(atts) != 2 || atts[0].URI() != kept.URI() || atts[1].URI() != upload.URI() {
+		t.Fatalf("rewritten attachments = %+v", atts)
 	}
 }
 

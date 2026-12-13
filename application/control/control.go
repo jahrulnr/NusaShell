@@ -163,6 +163,10 @@ type App struct {
 	sidekicks FusionRooms
 	// workers carries the spawn caps; zero fields are uncapped.
 	workers WorkerCaps
+	// roomChanged hears of a room change the conversation broker did not
+	// make itself — a worker spawn admitted here tells the parent's open
+	// tab. Nil means no notice.
+	roomChanged func(convID string)
 
 	mu       sync.Mutex
 	reported map[string]time.Time // the last report of each thread
@@ -209,6 +213,14 @@ func New(ctx context.Context, rooms Rooms, turns Turns, deleter RoomDeleter, que
 	}
 	return &App{rooms: rooms, turns: turns, deleter: deleter, queue: queue, steers: steers, uploads: uploads, projects: projects, projectWriter: projectWriter, chats: chats, outputs: outputs,
 		log: log.With("component", "control"), ctx: ctx, reported: map[string]time.Time{}, models: models, personas: personas, workers: caps}
+}
+
+// OnRoomChanged registers fn to hear of a room changing outside a turn —
+// the same notice ConversationApp.OnChanged sends for the broker's own
+// writes, here for a change the control app makes: a worker spawn admitted
+// by Spawn tells the parent's open tab so its Workers list refreshes.
+func (a *App) OnRoomChanged(fn func(convID string)) {
+	a.roomChanged = fn
 }
 
 // Thread is one thread in a listing.
@@ -673,6 +685,11 @@ func (a *App) Send(ctx context.Context, self string, in SendInput) (result map[s
 		return nil, err
 	}
 	relay := a.relayOrigin(ctx, self)
+	if relay != nil && info.WorkerOf == self {
+		// The parent prompting its own worker: the head marks the prompt
+		// as the task whose answer returns through the settlement.
+		relay.Worker = true
+	}
 	d := delivery{text: text, attachments: attachments, relay: relay, origin: valueobject.TurnOrigin{Kind: enum.TurnOriginConversation}}
 	// A busy room takes the message through its running turn. Acceptance writes
 	// the relay line before delivery; the fold only uses that stored line, so
@@ -977,6 +994,11 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 		opts.WorkerGroup = strings.TrimSpace(in.Group)
 		opts.WorkerEnvelope = workerEnvelope
 		opts.WorkerNotify = in.Notify != nil && *in.Notify
+		if opts.Relay != nil {
+			// The first prompt is the parent's task brief: its head says
+			// so, and the answer returns through the settlement.
+			opts.Relay.Worker = true
+		}
 	}
 	done := a.start(conv.ID(), provider, model, text, opts)
 	info, err := a.awaitAdmission(ctx, conv.ID(), done)
@@ -997,6 +1019,11 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 	thread := a.thread(ctx, self, info)
 	if unadmitted(thread) || thread.Lifecycle == appconversation.LifecycleUnknown {
 		return nil, apperror.New(500, "the first turn was not admitted", nil)
+	}
+	if isWorker && a.roomChanged != nil {
+		// The parent's Workers tab learns of the spawn from this notice —
+		// the worker itself never lists as a thread.
+		a.roomChanged(self)
 	}
 	return map[string]any{"threadId": conv.ID(), "afterSeq": -1, "started": true, "thread": thread}, nil
 }
