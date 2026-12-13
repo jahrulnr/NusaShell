@@ -80,6 +80,7 @@ lib/
   gitdiff.js          line-up of a file's two sides for the diff dialog
   tickets.js          a project's ticket index; links `#N` in prose
   telemetry.js        the Telemetry page's shared filters, loaders, and pure chart/metric rules
+  leaderboard.js      the Leaderboard page's loaders and pure rules (basis labels, grouping, source states, refresh polling)
   diagram.js          Pele seam: preflight gate, SVG scrubber, locked options
   providers.js        provider API styles, named once for every form
   settings.js         the settings document a page edits, and dotted reads
@@ -94,6 +95,7 @@ components/
   pickers.js          model picker, workspace browser, folder switcher, context meter
   settings.js         providers, general settings (account, password), tools, about/update
   telemetry.js        the Telemetry page: usage overview, requests, server log, diagnostics, cross-thread activity, system
+  leaderboard.js      the Leaderboard page: your models' tiers, all-source rows with expandable variants, refresh polling
   charts.js           hand-rolled SVG stacks/sparklines for the Telemetry page
   agents.js           agents: edit, process status, sign-in (in a terminal here)
   terminal.js         xterm terminals: a thread's shell, an agent's sign-in
@@ -106,7 +108,7 @@ components/
   ui.js, icons.js     primitives
 ```
 
-Routes are hash-based: `#/` (new thread), `#/c/<id>`, `#/settings/<section>[/<arg>]`, `#/telemetry/<tab>`.
+Routes are hash-based: `#/` (new thread), `#/c/<id>`, `#/settings/<section>[/<arg>]`, `#/telemetry/<tab>`, `#/leaderboard/<tab>`.
 The server answers a browser navigation to any other path with the shell
 and `404`, so the app routes it: a path-style thread link (`/c/<id>`) is
 rewritten to `/#/c/<id>` and opened, and any other path shows the
@@ -280,6 +282,17 @@ not-found view (`MissingView`).
   server log lasts only until the process restarts; the diagnostic log
   rotates by file. Filters (range, model, purpose, runtime, status,
   thread) are shared across the usage tabs for the session.
+- **Leaderboard.** The Leaderboard page shows the cached SWE-bench and
+  LMArena snapshots (`GET /api/leaderboard`) — read-only, the tier
+  itself is the server's verdict and the client never computes one.
+  **Model saya** lists each configured model's per-source scores, tier
+  badge, and the basis line the verdict carries; unmapped models group
+  under their own header. **Semua leaderboard** searches and sorts the
+  fetched rows, with a harness variant expandable per SWE-bench entry.
+  A source that never fetched says so, a failed refresh keeps the old
+  rows under a stale banner, and a refresh in flight polls the snapshot
+  until the server's flag clears. `POST /api/leaderboard/refresh` only
+  starts the fetch; results arrive through the next read.
 
 ## Development
 

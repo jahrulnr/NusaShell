@@ -34,6 +34,7 @@ import (
 	appgit "github.com/jahrulnr/nusashell/application/git"
 	appguard "github.com/jahrulnr/nusashell/application/guard"
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	appleaderboard "github.com/jahrulnr/nusashell/application/leaderboard"
 	appmcp "github.com/jahrulnr/nusashell/application/mcp"
 	appnotify "github.com/jahrulnr/nusashell/application/notify"
 	appplanusage "github.com/jahrulnr/nusashell/application/planusage"
@@ -67,10 +68,12 @@ import (
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 	repoguard "github.com/jahrulnr/nusashell/infrastructure/repository/guard"
+	repoleaderboard "github.com/jahrulnr/nusashell/infrastructure/repository/leaderboard"
 	repomcpserver "github.com/jahrulnr/nusashell/infrastructure/repository/mcpserver"
 	reporecording "github.com/jahrulnr/nusashell/infrastructure/repository/recording"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 	repothreadview "github.com/jahrulnr/nusashell/infrastructure/repository/threadview"
+	servicebenchmark "github.com/jahrulnr/nusashell/infrastructure/service/benchmark"
 	servicebrowser "github.com/jahrulnr/nusashell/infrastructure/service/browser"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/telegram"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/whatsapp"
@@ -824,6 +827,47 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// The telemetry ledger prunes rows past its 90-day retention at
 	// start and daily after, on the server lifecycle.
 	go eng.telemetry.Run(ctx)
+	// The benchmark leaderboard refreshes its SWE-bench and LMArena
+	// cache daily on the server lifecycle and serves the tiered snapshot
+	// to the WebUI. Thresholds and overrides arrive as validated config
+	// values; an override tier that does not parse is a startup error.
+	lbCache, err := repoleaderboard.New(filepath.Join(eng.storageDir, "leaderboard", "cache.json"))
+	if err != nil {
+		return fmt.Errorf("leaderboard cache: %w", err)
+	}
+	lbCfg := b.Config().Leaderboard
+	lbSettings := appleaderboard.Settings{
+		Thresholds: map[valueobject.BenchmarkSource]valueobject.Thresholds{
+			valueobject.SourceSwebench: {
+				FrontierMin: lbCfg.Thresholds.Swebench.FrontierMin,
+				MidMin:      lbCfg.Thresholds.Swebench.MidMin,
+			},
+			valueobject.SourceArena: {
+				FrontierMin: lbCfg.Thresholds.Arena.FrontierMin,
+				MidMin:      lbCfg.Thresholds.Arena.MidMin,
+			},
+		},
+		Overrides: make(map[string]valueobject.Tier, len(lbCfg.Overrides)),
+	}
+	for key, raw := range lbCfg.Overrides {
+		tier, ok := valueobject.ParseTier(raw)
+		if !ok || tier == valueobject.TierUnknown {
+			return fmt.Errorf("leaderboard override %q: %q is not a tier", key, raw)
+		}
+		lbSettings.Overrides[key] = tier
+	}
+	lbHTTP := &http.Client{}
+	leaderboardSvc := appleaderboard.New(appleaderboard.Deps{
+		Cache: lbCache,
+		Fetchers: map[valueobject.BenchmarkSource]dservice.BenchmarkFetcher{
+			valueobject.SourceSwebench: servicebenchmark.NewSwebench("", lbHTTP),
+			valueobject.SourceArena:    servicebenchmark.NewArena("", lbHTTP),
+		},
+		Providers: eng.providerRepo,
+		Settings:  lbSettings,
+		Lifetime:  ctx,
+	})
+	go leaderboardSvc.Run(ctx)
 	handler := httpdelivery.NewHandler(httpdelivery.Deps{
 		Conversations:      eng.conversations,
 		ConversationWrites: eng.conversations,
@@ -850,6 +894,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Contacts:           eng.contacts,
 		Guard:              eng.guard,
 		Telemetry:          eng.telemetry,
+		Leaderboard:        leaderboardSvc,
 		Fusions:            eng.fusions,
 		Browser:            browsers,
 		BrowserWS:          wsdelivery.NewBrowserHandler(browsers, authorities).Serve,

@@ -37,6 +37,7 @@ import (
 	httpgit "github.com/jahrulnr/nusashell/infrastructure/delivery/http/git"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/hook"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
+	httpleaderboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/leaderboard"
 	httpmcp "github.com/jahrulnr/nusashell/infrastructure/delivery/http/mcp"
 	httpmcpserver "github.com/jahrulnr/nusashell/infrastructure/delivery/http/mcpserver"
 	httpmedia "github.com/jahrulnr/nusashell/infrastructure/delivery/http/media"
@@ -118,6 +119,9 @@ type Deps struct {
 	// Telemetry serves the model-call ledger's usage and listing;
 	// nil registers nothing.
 	Telemetry httptelemetry.Service
+	// Leaderboard serves the benchmark leaderboard snapshot and its
+	// refresh trigger; nil registers nothing.
+	Leaderboard httpleaderboard.Service
 	// Fusions manages lead–sidekick pairs; nil registers nothing.
 	Fusions httpfusion.Service
 	// Browser shows threads' browser sessions; nil leaves the routes
@@ -247,6 +251,7 @@ func NewHandler(d Deps) *gin.Engine {
 	httpcontact.Register(api, d.Contacts)
 	httpcontact.RegisterGuard(api, d.Guard)
 	httptelemetry.Register(api, d.Telemetry)
+	httpleaderboard.Register(api, d.Leaderboard)
 	httpfusion.Register(api, d.Fusions)
 	if d.Profile != nil {
 		httpprofile.Register(api, d.Profile)

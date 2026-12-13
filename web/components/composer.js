@@ -313,6 +313,7 @@ export function Composer({ room }) {
   const studio = studioKind(r);
   const mediaModel = studio ? studioModel(r) : null;
   const ta = useRef();
+  const measure = useRef();
   const [, bump] = useState(0);
   const live = r.live && !r.live.terminal;
   const steering = canSteer(r.live);
@@ -412,13 +413,40 @@ export function Composer({ room }) {
   };
   const unselect = (ref) => { r.refs = refs.filter((x) => x !== ref); bump((n) => n + 1); };
 
-  // Grow with the draft up to a cap; the textarea scrolls past it.
-  useLayoutEffect(() => {
-    const el = ta.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4)) + 'px';
-  }, [r.draft, r.key]);
+  // Grow with the draft up to a cap; the textarea scrolls past it. The
+  // mirror measures scrollHeight so the editor's own height is never reset
+  // mid-keystroke: a transient collapse clamps the transcript scroller and
+  // nothing repins until the next render.
+  const resizeDraft = () => {
+    const el = ta.current, sample = measure.current;
+    if (!el || !sample) return;
+    if (sample.value !== el.value) sample.value = el.value;
+    const next = Math.min(sample.scrollHeight, Math.round(window.innerHeight * 0.4)) + 'px';
+    if (el.style.height !== next) el.style.height = next;
+  };
+  useLayoutEffect(() => { resizeDraft(); }, [r.draft, r.key]);
+  useEffect(() => {
+    const sample = measure.current;
+    if (!sample || typeof ResizeObserver === 'undefined') return;
+    // The mirror's width tracks the editor's (same box, same typography);
+    // its box height is fixed by rows=1 while scrollHeight carries the
+    // content, so observing it cannot loop on the height written here.
+    // RO callbacks run during layout — defer the measure to a frame so it
+    // does not update an ancestor's geometry mid-notification.
+    let frame = 0;
+    const onSample = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => { frame = 0; resizeDraft(); });
+    };
+    const ro = new ResizeObserver(onSample);
+    ro.observe(sample);
+    window.addEventListener('resize', resizeDraft);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', resizeDraft);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [r.key]);
   useEffect(() => { if (window.matchMedia('(pointer:fine)').matches) ta.current?.focus(); }, [r.key]);
   // A draft changed from outside — a quote from the transcript — asks for
   // the caret at r.caret; r.dictate asks for voice input after it.
@@ -630,6 +658,8 @@ export function Composer({ room }) {
         onKeyDown=${onKey} onPaste=${onPaste}
         onKeyUp=${trackCaret} onClick=${trackCaret} onFocus=${trackCaret} onBlur=${() => setCaret(null)}
         class="composer-input"></textarea>
+      <textarea ref=${measure} rows=${1} aria-hidden="true" tabIndex=${-1} readOnly
+        class="composer-input composer-measure"></textarea>
       ${options && html`<div class="sm:hidden flex flex-wrap items-center gap-1.5 px-2 pt-2">
         <${WorkspacePicker} room=${r} />
         <${GenerationPicker} room=${r} />

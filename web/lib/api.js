@@ -439,6 +439,11 @@ export const api = {
   telemetryServerLog: (params) => request('GET', '/api/telemetry/server-log' + q(params)),
   telemetryDiagnostics: (params) => request('GET', '/api/telemetry/diagnostics' + q(params)),
   telemetrySystem: () => request('GET', '/api/telemetry/system'),
+  // Leaderboard reads the cached benchmark snapshot; refresh only starts
+  // the server-side fetch and answers at once — a repeat joins it, so a
+  // short timeout is safe.
+  getLeaderboard: () => request('GET', '/api/leaderboard'),
+  refreshLeaderboard: () => request('POST', '/api/leaderboard/refresh', { timeout: 15_000 }),
   refreshUsage: (kind, subjectId) => request('POST', `/api/usage/${id(kind)}/${id(subjectId)}/refresh`, { timeout: 60_000 }),
   update: () => request('GET', '/api/update'),
   checkUpdate: () => request('POST', '/api/update/check', { timeout: 60_000 }),

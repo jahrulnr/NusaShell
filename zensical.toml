@@ -28,6 +28,7 @@ nav = [
     { "WhatsApp and Telegram" = "tutorials/chat-channels.md" },
     { "Use the browser" = "tutorials/browser.md" },
     { "Schedule automations" = "tutorials/automations.md" },
+    { "See how models rank" = "tutorials/leaderboard.md" },
   ] },
   { "Reference" = [
     { "CLI guide" = "cli-guide.md" },

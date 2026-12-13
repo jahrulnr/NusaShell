@@ -914,6 +914,16 @@ func (noSkillWriter) PendingDeletes(context.Context, enum.SkillRoot) ([]drepo.Sk
 	return nil, nil
 }
 
+type noSkillResets struct{}
+
+func (noSkillResets) ResetLearned(context.Context) (drepo.SkillResetResult, error) {
+	return drepo.SkillResetResult{}, nil
+}
+func (noSkillResets) ResetSummary(context.Context) (drepo.SkillResetSummary, error) {
+	return drepo.SkillResetSummary{}, nil
+}
+func (noSkillResets) CheckResetPending(context.Context) error { return nil }
+
 type noSkillFileDelete struct{}
 
 func (noSkillFileDelete) Name() string { return "" }
@@ -936,6 +946,7 @@ func TestSkillsRoutesRegisterThroughTheConstructor(t *testing.T) {
 		Proposals: noSkillProposals{},
 		Decisions: noSkillDecisions{},
 		Deletions: noSkillDeletions{},
+		Resets:    noSkillResets{},
 		Writer:    noSkillWriter{},
 		Resources: noSkillResources{},
 		Folders:   oneWorkspace{},

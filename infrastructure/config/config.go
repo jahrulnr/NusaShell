@@ -32,6 +32,7 @@ type Config struct {
 	Symbols       SymbolsConfig       `json:"symbols"`
 	Boss          BossConfig          `json:"boss"`
 	Chats         ChatsConfig         `json:"chats"`
+	Leaderboard   LeaderboardConfig   `json:"leaderboard"`
 }
 
 // Normalize runs each section's normalization — invalid values clamp to
@@ -54,6 +55,7 @@ func (c *Config) Normalize() {
 	c.Symbols.Normalize()
 	c.Boss.Normalize()
 	c.Chats.Normalize()
+	c.Leaderboard.Normalize()
 }
 
 // NewConfig returns the defaults — scalar tunables read their `default`
@@ -177,6 +179,9 @@ func validate(raw []byte, strict bool) (Config, error) {
 		return Config{}, apperror.NewInternalError("config load failed", err)
 	}
 	if err := fresh.Chats.validate(); err != nil {
+		return Config{}, apperror.NewInternalError("config load failed", err)
+	}
+	if err := fresh.Leaderboard.validate(); err != nil {
 		return Config{}, apperror.NewInternalError("config load failed", err)
 	}
 	return fresh, nil

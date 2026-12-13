@@ -111,6 +111,8 @@ tags:
     description: ACP agents, their sign-in, and what a running agent asks the owner.
   - name: usage
     description: Cached subscription-plan usage of agents and API providers.
+  - name: leaderboard
+    description: Benchmark leaderboards (SWE-bench, LMArena) and per-model capability tiers.
   - name: automations
     description: Prompts run on a schedule, with their run history.
   - name: channels
@@ -4254,6 +4256,54 @@ paths:
               schema: { $ref: "#/components/schemas/TelemetrySystem" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
+  /api/leaderboard:
+    get:
+      operationId: getLeaderboard
+      tags: [leaderboard]
+      summary: The benchmark leaderboard snapshot
+      description: >
+        The cached SWE-bench and LMArena leaderboards plus every configured
+        model's capability tier. This reads the local cache only — it never
+        fetches upstream; `refreshing` reports whether a refresh is in
+        flight. `sources` is each feed's cache status in fetch order;
+        `swebench` and `arena` are the deduplicated rows (the best
+        single-model result per normalized model key, sibling results under
+        `variants`); `models` is every configured provider model's verdict —
+        tier decided by the owner override first, then SWE-bench, then
+        LMArena — with each source's own matched score beside it. `tier`,
+        `reason`, `score`, `source`, and `harness` describe the deciding
+        match: on an owner `override` or when nothing matched, `score` and
+        `source` are null and `harness` is empty.
+      responses:
+        "200":
+          description: The snapshot.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LeaderboardSnapshot" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/leaderboard/refresh:
+    post:
+      operationId: refreshLeaderboard
+      tags: [leaderboard]
+      summary: Start a leaderboard refresh
+      description: >
+        Fetches both sources in the background and merges each into the
+        cache — a failed source keeps its previous rows and records
+        `lastError`/`lastErrorAt` on its `sources` entry, while the other
+        still updates. Answers `202` immediately; `joined` is true when a
+        refresh was already in flight and this call reused it instead of
+        starting a second. Per-source outcomes are read through
+        `GET /api/leaderboard`.
+      responses:
+        "202":
+          description: Refresh started or joined.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LeaderboardRefresh" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
   /api/access-policies:
     get:
       operationId: listAccessPolicies
@@ -8251,6 +8301,60 @@ components:
         name: { type: string }
         bytes: { type: integer, format: int64 }
         files: { type: integer }
+    LeaderboardSource:
+      type: object
+      description: "One benchmark source's cache status. `fetchedAt` and `lastErrorAt` are null until that event happened; `lastError` is the last failed refresh's message (empty when the last refresh succeeded or none ran)."
+      required: [id, name, sourceUrl, fetchedAt, upstreamDate, lastError, lastErrorAt]
+      properties:
+        id: { type: string, enum: [swebench, arena] }
+        name: { type: string }
+        sourceUrl: { type: string, format: uri }
+        fetchedAt: { type: string, format: date-time, nullable: true }
+        upstreamDate: { type: string, description: "The leaderboard's own publication date when the source exposes one; empty otherwise." }
+        lastError: { type: string }
+        lastErrorAt: { type: string, format: date-time, nullable: true }
+    LeaderboardEntry:
+      type: object
+      description: "One deduplicated leaderboard row — the best single-model result for a normalized model key; `variants` keeps the sibling results (sorted, no scoring effect). `score` is the source's native unit: percent resolved for swebench, rating for arena. `agent` is the harness that earned the score and is absent for arena rows."
+      required: [source, modelDisplay, key, score]
+      properties:
+        source: { type: string, enum: [swebench, arena] }
+        modelDisplay: { type: string }
+        key: { type: string, description: "Normalized match key — sorted lowercase alphanumeric tokens." }
+        score: { type: number, format: double }
+        agent: { type: string }
+        variants: { type: array, items: { $ref: "#/components/schemas/LeaderboardEntry" } }
+    LeaderboardModel:
+      type: object
+      description: "One configured model's leaderboard row. `tier`/`reason`/`score`/`source`/`harness` describe the deciding match — `score` and `source` are null and `harness` empty on an owner `override` or when nothing matched; `swebench`/`arena` are each source's own matched score (null when unmatched there)."
+      required: [providerId, providerName, modelId, modelName, tier, reason, score, source, harness, swebench, arena]
+      properties:
+        providerId: { type: string }
+        providerName: { type: string }
+        modelId: { type: string }
+        modelName: { type: string }
+        tier: { type: string, enum: [frontier, mid, small, unknown] }
+        reason: { type: string, enum: [override, swebench, arena, threshold_unset, unmatched, not_fetched] }
+        score: { type: number, format: double, nullable: true }
+        source: { type: string, enum: [swebench, arena], nullable: true }
+        harness: { type: string }
+        swebench: { type: number, format: double, nullable: true }
+        arena: { type: number, format: double, nullable: true }
+    LeaderboardSnapshot:
+      type: object
+      required: [refreshing, sources, swebench, arena, models]
+      properties:
+        refreshing: { type: boolean, description: "Whether a refresh is in flight." }
+        sources: { type: array, items: { $ref: "#/components/schemas/LeaderboardSource" } }
+        swebench: { type: array, items: { $ref: "#/components/schemas/LeaderboardEntry" } }
+        arena: { type: array, items: { $ref: "#/components/schemas/LeaderboardEntry" } }
+        models: { type: array, items: { $ref: "#/components/schemas/LeaderboardModel" } }
+    LeaderboardRefresh:
+      type: object
+      required: [joined, refreshing]
+      properties:
+        joined: { type: boolean, description: "True when an in-flight refresh was reused rather than a second one started." }
+        refreshing: { type: boolean, description: "Whether a refresh is in flight after this call." }
     GuardCheckpoint:
       type: string
       enum: [input, tool, reply]

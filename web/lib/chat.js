@@ -11,6 +11,7 @@ import { parseCommand, isNativeCommand, catalogRow, loadCommands } from './comma
 import { loadView, startViews } from './views.js';
 import { boardChanged } from './board.js';
 import { TAB_IDS } from './telemetry.js';
+import { TAB_IDS as LB_TAB_IDS, DEFAULT_TAB as LB_DEFAULT_TAB } from './leaderboard.js';
 
 const HISTORY_PAGE = 60;
 const FRESH = 'new';
@@ -495,6 +496,7 @@ function applyRoute() {
     }
   } else if (a === 'settings') state.route = { view: 'settings', section: b || 'providers', arg: h.split('/')[2] };
   else if (a === 'telemetry') state.route = { view: 'telemetry', tab: TAB_IDS.includes(b) ? b : 'overview' };
+  else if (a === 'leaderboard') state.route = { view: 'leaderboard', tab: LB_TAB_IDS.includes(b) ? b : LB_DEFAULT_TAB };
   else state.route = { view: 'home' };
   // Settings' back link returns to the thread (or home) it was opened from.
   if (state.route.view !== 'settings') state.returnTo = location.hash || '#/';

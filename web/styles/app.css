@@ -95,6 +95,10 @@
 .composer-input:focus-visible { outline: none; }
 .composer-input::placeholder { color: var(--faint); }
 
+/* The grow-measurement mirror: same box and typography as the editor, laid
+   out out-of-flow so reading its scrollHeight never disturbs the editor. */
+.composer-measure { position: absolute; inset: 0 auto auto 0; visibility: hidden; overflow: hidden; pointer-events: none; }
+
 /* Animated activity orb used for "working" states. */
 .orb { width: 8px; height: 8px; border-radius: 999px; background: var(--warn); flex: none; }
 .orb.live { animation: orb 1.2s ease-in-out infinite; }
