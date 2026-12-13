@@ -735,7 +735,7 @@ nusashell mcp run <conversation|browser>   # started by NusaShell for its agents
 
 Names are 1–32 lowercase letters, digits, `-`/`_`, and may not take a
 reserved built-in name (`conversation`, `browser`, `memory`, `chat`,
-`board`, `skill`, `fusion`). A provider room reaches a server's tools
+`board`, `skill`, `media`, `fusion`). A provider room reaches a server's tools
 through the harness's `mcp_search` and `mcp_call` tools — discovery by
 keyword or `select:<ref>`, execution by ref — never by the tool's own
 name; agent sessions get the server's tools directly over ACP. Building a

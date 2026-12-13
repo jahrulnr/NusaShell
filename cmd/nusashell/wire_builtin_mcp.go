@@ -24,12 +24,13 @@ func builtinServerNames(catalogs []deliverymcp.Catalog) []string {
 }
 
 // registerBuiltinMCPTools exposes built-in MCP tools to the model runtime,
-// except the skill server: that server is the ACP-facing form of a catalog
-// API/provider rooms already have natively as skills and read_skill. Wrapping
-// it here would duplicate the same capability under skill_* names.
+// except the skill and media servers: provider rooms already carry the same
+// capabilities natively — skills and read_skill, and the media role tools —
+// so wrapping either catalog here would duplicate them under MCP names (for
+// media, the unprefixed wrappers would overwrite the native entries).
 func registerBuiltinMCPTools(ctx context.Context, catalogs []deliverymcp.Catalog, pool *toolmcp.Pool, outputs drepo.ToolOutput, into map[string]dservice.Tool) error {
 	for _, cat := range catalogs {
-		if cat.Name == deliverymcp.SkillServer {
+		if cat.Name == deliverymcp.SkillServer || cat.Name == deliverymcp.MediaServer {
 			continue
 		}
 		prefix := ""

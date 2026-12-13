@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -112,7 +113,7 @@ func TestAgentTurnTelemetryEstimateFillsMissingOutput(t *testing.T) {
 	stub := &promptStub{}
 	stub.fn = func(p dservice.AgentPrompt, _ int, on event.TurnEventHandler) error {
 		p.Conversation.SetAgentSession("sess-1")
-		on(event.NewAgentFinishedEvent(enum.FinishReasonStop, valueobject.Usage{}, telemetry))
+		on(event.NewAgentFinishedEvent(enum.FinishReasonStop, valueobject.Usage{}, telemetry, nil))
 		m, err := entity.NewMessage(enum.RoleAssistant, "agent reply")
 		if err != nil {
 			return err
@@ -138,6 +139,9 @@ func TestAgentTurnTelemetryEstimateFillsMissingOutput(t *testing.T) {
 	if rec.TTFTMS != 80 || rec.OutputSpanMS != 900 {
 		t.Fatalf("measured latencies = ttft %d span %d, want 80/900", rec.TTFTMS, rec.OutputSpanMS)
 	}
+	if rec.CostUSD != nil {
+		t.Fatalf("cost = %v, want nil when the agent reported none", *rec.CostUSD)
+	}
 }
 
 // Exact provider output accounting wins over the visible-text estimate; the
@@ -148,7 +152,7 @@ func TestAgentTurnTelemetryExactUsageWinsOverEstimate(t *testing.T) {
 	stub := &promptStub{}
 	stub.fn = func(p dservice.AgentPrompt, _ int, on event.TurnEventHandler) error {
 		p.Conversation.SetAgentSession("sess-1")
-		on(event.NewAgentFinishedEvent(enum.FinishReasonStop, usage, telemetry))
+		on(event.NewAgentFinishedEvent(enum.FinishReasonStop, usage, telemetry, nil))
 		m, err := entity.NewMessage(enum.RoleAssistant, "agent reply")
 		if err != nil {
 			return err
@@ -173,5 +177,41 @@ func TestAgentTurnTelemetryExactUsageWinsOverEstimate(t *testing.T) {
 	}
 	if rec.TTFTMS != 75 || rec.OutputSpanMS != 800 {
 		t.Fatalf("measured latencies = ttft %d span %d, want 75/800", rec.TTFTMS, rec.OutputSpanMS)
+	}
+}
+
+// The agent's reported per-turn cost lands on the row: the finished
+// reports' non-nil CostUSD values sum into ModelCall.CostUSD.
+func TestAgentTurnRecordsReportedCost(t *testing.T) {
+	c1, c2 := 0.00250916, 0.001
+	stub := &promptStub{}
+	stub.fn = func(p dservice.AgentPrompt, _ int, on event.TurnEventHandler) error {
+		p.Conversation.SetAgentSession("sess-1")
+		on(event.NewAgentFinishedEvent(enum.FinishReasonStop, valueobject.Usage{}, valueobject.AgentTurnTelemetry{}, &c1))
+		on(event.NewAgentFinishedEvent(enum.FinishReasonStop, valueobject.Usage{}, valueobject.AgentTurnTelemetry{}, &c2))
+		m, err := entity.NewMessage(enum.RoleAssistant, "agent reply")
+		if err != nil {
+			return err
+		}
+		m.SetFinishReason(enum.FinishReasonStop)
+		p.Conversation.Append(m)
+		return nil
+	}
+	d := honestDeps(t, stub)
+	calls := &telemetryFake{}
+	d.Calls = calls
+	conv, input := agentRoom(t, d, "room-telemetry-cost", "hello")
+	if err := d.runAgentTurn(t.Context(), conv.ID(), conv, nil, input, nil, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls.recs) != 1 {
+		t.Fatalf("recorded rows = %d, want 1", len(calls.recs))
+	}
+	rec := calls.recs[0]
+	if rec.CostUSD == nil {
+		t.Fatal("cost = nil, want the summed agent-reported cost")
+	}
+	if math.Abs(*rec.CostUSD-0.00350916) > 1e-9 {
+		t.Fatalf("cost = %v, want 0.00350916", *rec.CostUSD)
 	}
 }

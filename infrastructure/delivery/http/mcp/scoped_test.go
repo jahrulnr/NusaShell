@@ -22,13 +22,15 @@ import (
 // it exposes the owner's persistent profiles — so it delegates only under a
 // full-host grant (here narrowed by quota alone); a limited contact naming
 // browser+network is refused on both verbs and its handler never runs, as
-// is memory without owner scope. The owner token is suspended while any
-// scope lives, a released scope is a 401, and the owner token works again
-// after. Catalogs are test echoes only.
+// is memory without owner scope. The media server is refused even when the
+// grant names it: no built-in outside memory and browser delegates to a
+// scoped contact. The owner token is suspended while any scope lives, a
+// released scope is a 401, and the owner token works again after. Catalogs
+// are test echoes only.
 func TestScopedGrantEnforcesMCPPolicy(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	grants := deliverymcp.NewGrants()
-	var memoryCalls, browserCalls int
+	var memoryCalls, browserCalls, mediaCalls int
 	echo := func(name string, calls *int) deliverymcp.Catalog {
 		return deliverymcp.Catalog{
 			Name:  name,
@@ -41,7 +43,7 @@ func TestScopedGrantEnforcesMCPPolicy(t *testing.T) {
 	}
 	r := gin.New()
 	Register(r.Group("/api"), Deps{Grants: grants, Catalogs: []deliverymcp.Catalog{
-		echo("browser", &browserCalls), echo("memory", &memoryCalls),
+		echo("browser", &browserCalls), echo("memory", &memoryCalls), echo("media", &mediaCalls),
 	}})
 	srv := httptest.NewServer(r)
 	defer srv.Close()
@@ -76,18 +78,18 @@ func TestScopedGrantEnforcesMCPPolicy(t *testing.T) {
 	hostToken, releaseHost := grants.ScopedToken(
 		dservice.WithContactAccess(context.Background(), hostRules), "c_1")
 
-	// A limited contact naming browser+network: no host exec, no memory
-	// scope — both servers fail closed.
+	// A limited contact naming browser+network+media: no host exec, no
+	// memory scope — all three servers fail closed.
 	limitedRules := valueobject.AccessRules{
 		Tools:      []valueobject.AccessCategory{valueobject.AccessBrowser, valueobject.AccessNetwork},
-		MCPServers: []string{"browser"},
+		MCPServers: []string{"browser", "media"},
 	}
 	limitedToken, releaseLimited := grants.ScopedToken(
 		dservice.WithContactAccess(context.Background(), limitedRules), "c_1")
 
-	// Limited scope: browser and memory are refused on both verbs and no
-	// handler runs.
-	for _, path := range []string{"/api/mcp/browser", "/api/mcp/memory"} {
+	// Limited scope: browser, memory, and media are refused on both verbs
+	// and no handler runs.
+	for _, path := range []string{"/api/mcp/browser", "/api/mcp/memory", "/api/mcp/media"} {
 		if w := do(http.MethodGet, path, limitedToken, ""); w.Code != http.StatusForbidden {
 			t.Fatalf("limited GET %s = %d, want 403", path, w.Code)
 		}
@@ -95,11 +97,11 @@ func TestScopedGrantEnforcesMCPPolicy(t *testing.T) {
 			t.Fatalf("limited POST %s = %d, want 403", path, w.Code)
 		}
 	}
-	if browserCalls != 0 || memoryCalls != 0 {
-		t.Fatalf("denied catalogs were invoked: browser=%d memory=%d", browserCalls, memoryCalls)
+	if browserCalls != 0 || memoryCalls != 0 || mediaCalls != 0 {
+		t.Fatalf("denied catalogs were invoked: browser=%d memory=%d media=%d", browserCalls, memoryCalls, mediaCalls)
 	}
 
-	// Host scope: browser lists and calls.
+	// Host scope: browser and media list and call.
 	if w := do(http.MethodGet, "/api/mcp/browser", hostToken, ""); w.Code != http.StatusOK {
 		t.Fatalf("host GET browser = %d: %s", w.Code, w.Body.String())
 	}
@@ -108,6 +110,11 @@ func TestScopedGrantEnforcesMCPPolicy(t *testing.T) {
 	}
 	if browserCalls != 1 {
 		t.Fatalf("browser calls = %d, want 1", browserCalls)
+	}
+	// The quota-narrowed host grant is still a scoped contact: media is a
+	// built-in with ambient owner privileges, so it stays refused there too.
+	if w := do(http.MethodGet, "/api/mcp/media", hostToken, ""); w.Code != http.StatusForbidden {
+		t.Fatalf("host GET media = %d, want 403", w.Code)
 	}
 
 	// The owner token is suspended while any scope lives.
@@ -125,5 +132,11 @@ func TestScopedGrantEnforcesMCPPolicy(t *testing.T) {
 	}
 	if w := do(http.MethodGet, "/api/mcp/browser", ownerToken, ""); w.Code != http.StatusOK {
 		t.Fatalf("owner token after release = %d, want 200", w.Code)
+	}
+	if w := do(http.MethodPost, "/api/mcp/media", ownerToken, `{"tool":"ping","arguments":{}}`); w.Code != http.StatusOK {
+		t.Fatalf("owner POST media = %d: %s", w.Code, w.Body.String())
+	}
+	if mediaCalls != 1 {
+		t.Fatalf("media calls = %d, want 1", mediaCalls)
 	}
 }

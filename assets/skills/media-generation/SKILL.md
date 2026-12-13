@@ -11,6 +11,11 @@ The media tools run on the models the owner assigned in Settings → Models.
 Every call costs money, and a video takes minutes, so check the model and
 settle the brief before generating.
 
+In an ACP room the same tools arrive through NusaShell's built-in `media`
+MCP server under these names; `media_models` is its only read-only tool. A
+result names each saved path, and a small image also comes back inline —
+video and audio never do.
+
 ## 1. Check the model first
 
 Call `media_models` before the first generation in a thread, and again after

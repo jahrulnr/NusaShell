@@ -224,7 +224,7 @@ func durableInput(opts appjob.SendOptions) bool {
 		return false
 	}
 	switch opts.Origin.Kind {
-	case enum.TurnOriginCompletion, enum.TurnOriginContinue, enum.TurnOriginEvent:
+	case enum.TurnOriginCompletion, enum.TurnOriginContinue, enum.TurnOriginEvent, enum.TurnOriginAgent:
 		return false
 	}
 	return true

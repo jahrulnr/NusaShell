@@ -136,6 +136,10 @@ type engine struct {
 	// files (images) per thread.
 	tools       map[string]dservice.Tool
 	toolOutputs drepo.ToolOutput
+	// mediaTools are the media role tools provider rooms run natively; the
+	// server also serves the same instances as the "media" MCP catalog for
+	// ACP rooms.
+	mediaTools []dservice.Tool
 	// mcpTools offers the tools of the owner's MCP servers.
 	mcpTools *toolmcp.Registry
 	// planEvents is the registry a room's update_plan calls resolve their
@@ -609,7 +613,11 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	}
 
 	// External agents run as child processes speaking ACP; one runtime
-	// serves every room bound to an agent.
+	// serves every room bound to an agent. The conversation app it reports
+	// agent-started runs to is composed below, so the callback reads it
+	// through the variable assigned there — no held run can exist before
+	// the first turn, which cannot run before the app does.
+	var conversations *appconversation.ConversationApp
 	agentRepo := repoagent.New(filepath.Join(dir, "agents"), secrets)
 	agentRuntime := serviceagent.New(serviceagent.Options{
 		ClientName:       admin.CLIName,
@@ -622,6 +630,11 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		Profile:          profiles,
 		Timezone:         system.LocalTimezone,
 		LoginPath:        system.LoginPath,
+		OnAgentRun: func(convID string) {
+			if conversations != nil {
+				conversations.OnAgentRun(convID)
+			}
+		},
 	})
 	wsDir := filepath.Join(dir, "websearch")
 	if err := os.MkdirAll(wsDir, 0o700); err != nil {
@@ -635,7 +648,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// serve reuses the same instance for admission and the owner API.
 	contactRepo := repocontact.New(db)
 	contacts := appcontact.New(contactRepo, contactRepo, slog.Default())
-	conversations := appconversation.New(convs, providers, environments, cfg, repoconfig.NewLocal(), configPath, terminals, summaryTool,
+	conversations = appconversation.New(convs, providers, environments, cfg, repoconfig.NewLocal(), configPath, terminals, summaryTool,
 		appconversation.WithAgents(agentRepo, agentRepo, agentRuntime),
 		appconversation.WithUtilityWorkspace(wsDir),
 		appconversation.WithNetworkProbe(servicenetwork.NewProbe()),
@@ -699,6 +712,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		logger:         logger,
 		tools:          tools,
 		toolOutputs:    toolOutputs,
+		mediaTools:     mediaTools,
 		mcpTools:       mcpTools,
 		planEvents:     planEvents,
 		agentRepo:      agentRepo,

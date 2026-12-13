@@ -11,7 +11,8 @@ import (
 
 // TurnEvent is a domain event emitted while Send streams a response.
 // Each kind carries its own payload; a finished event carries the finish
-// reason, its usage, and (for an agent turn) the turn's measured telemetry.
+// reason, its usage, and (for an agent turn) the turn's measured telemetry
+// and reported cost.
 type TurnEvent struct {
 	kind              enum.TurnEventKind
 	delta             string
@@ -19,6 +20,7 @@ type TurnEvent struct {
 	finishReason      enum.FinishReason
 	usage             valueobject.Usage
 	telemetry         valueobject.AgentTurnTelemetry
+	costUSD           *float64
 	err               error
 	status            enum.TurnStatus
 	wait              time.Duration
@@ -143,10 +145,11 @@ func NewFinishedEvent(reason enum.FinishReason, usage valueobject.Usage) TurnEve
 
 // NewAgentFinishedEvent is NewFinishedEvent for an ACP agent turn: it also
 // carries what the session's update stream measured — the wait for the agent's
-// first activity and the span its visible answer text arrived over. Harness
+// first activity and the span its visible answer text arrived over — and the
+// turn's agent-reported cost in USD when the agent reports one. Harness
 // streams keep NewFinishedEvent; their numbers are the provider's own.
-func NewAgentFinishedEvent(reason enum.FinishReason, usage valueobject.Usage, t valueobject.AgentTurnTelemetry) TurnEvent {
-	return TurnEvent{kind: enum.TurnEventFinished, finishReason: reason, usage: usage, telemetry: t}
+func NewAgentFinishedEvent(reason enum.FinishReason, usage valueobject.Usage, t valueobject.AgentTurnTelemetry, costUSD *float64) TurnEvent {
+	return TurnEvent{kind: enum.TurnEventFinished, finishReason: reason, usage: usage, telemetry: t, costUSD: costUSD}
 }
 
 func NewErrorEvent(err error) TurnEvent {
@@ -251,6 +254,10 @@ func (e TurnEvent) Usage() valueobject.Usage            { return e.usage }
 func (e TurnEvent) AgentTelemetry() valueobject.AgentTurnTelemetry {
 	return e.telemetry
 }
+
+// CostUSD is an agent finished event's turn cost in USD, as the agent
+// reported it; nil when the agent reports no cost, and on any other event.
+func (e TurnEvent) CostUSD() *float64       { return e.costUSD }
 func (e TurnEvent) Err() error              { return e.err }
 func (e TurnEvent) Status() enum.TurnStatus { return e.status }
 func (e TurnEvent) Wait() time.Duration     { return e.wait }

@@ -21,6 +21,7 @@ func TestTurnOriginNormalizesAndDescribes(t *testing.T) {
 		{"automation without a name", TurnOrigin{Kind: enum.TurnOriginAutomation}, true, "", "an automation run"},
 		{"conversation drops name", TurnOrigin{Kind: enum.TurnOriginConversation, Name: "ignored"}, true, "", "another NusaShell thread"},
 		{"board drops name", TurnOrigin{Kind: enum.TurnOriginBoard, Name: "ignored"}, true, "", "the project board"},
+		{"agent drops name", TurnOrigin{Kind: enum.TurnOriginAgent, Name: "ignored"}, true, "", "a run the agent started on its own"},
 		{"zero value", TurnOrigin{}, false, "", ""},
 		{"unknown kind", TurnOrigin{Kind: "carrier-pigeon"}, false, "", ""},
 	}

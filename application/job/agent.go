@@ -23,7 +23,15 @@ import (
 // its permission requests through the agent's policy and the owner, and
 // tries mid-turn steering; what the agent cannot take becomes a follow-up
 // prompt after the current prompt yields at its next safe point or ends.
-func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, input entity.Message, onEvent event.TurnEventHandler, steers *SteeringInput, origin valueobject.TurnOrigin, model string) (err error) {
+func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, input entity.Message, onEvent event.TurnEventHandler, steers *SteeringInput, origin valueobject.TurnOrigin, model string) error {
+	return d.runAgentTurnMode(ctx, convID, conv, driver, input, onEvent, steers, origin, model, false)
+}
+
+// runAgentTurnMode is the agent turn. follow runs it for a run the room's
+// agent started on its own — a background task it launched finished and it
+// woke itself: there is no input, so no user line, no steering, no contact
+// or always-ask context, and no model pick to normalize or retry.
+func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, input entity.Message, onEvent event.TurnEventHandler, steers *SteeringInput, origin valueobject.TurnOrigin, model string, follow bool) (err error) {
 	if d.Agents == nil || d.AgentRuntime == nil {
 		return apperror.New(503, "agent runtime unavailable", nil)
 	}
@@ -34,46 +42,59 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 		}
 		return err
 	}
-	persona, err := d.RoomPersona(ctx, conv)
-	if err != nil {
-		return err
-	}
-	projectInstructions, err := d.ProjectInstructions(ctx, conv)
-	if err != nil {
-		return err
+	// A follow attaches to the session the room already runs: the persona,
+	// project instructions, contact brief, side picks, and MCP servers a
+	// prompt would send are the session's own, not this turn's to restate.
+	var persona, projectInstructions string
+	if !follow {
+		var perr error
+		persona, perr = d.RoomPersona(ctx, conv)
+		if perr != nil {
+			return perr
+		}
+		projectInstructions, perr = d.ProjectInstructions(ctx, conv)
+		if perr != nil {
+			return perr
+		}
 	}
 	// A channel contact's register brief (ADR-0015 §3) rides the prompt as
 	// standing context; in a group, the sender's own brief also rides
 	// their line. Both are request-time renderings on copies — the stored
 	// input keeps neither.
 	contactBrief := ""
-	if brief, ok := dservice.ContactBriefFrom(ctx); ok {
-		contactBrief = brief.Standing()
-		if brief.Group && d.Contacts != nil {
-			if chat := input.Chat(); chat.Actor != nil && len(chat.Actor.Identities) > 0 {
-				notes, serr := d.Contacts.SpeakerBriefs(ctx, chat.Actor.Identities)
-				if serr != nil {
-					return serr
-				}
-				for _, id := range chat.Actor.Identities {
-					if note, ok := notes[id.Channel+"|"+id.ExternalID]; ok && note.Brief != "" {
-						chat.SpeakerBrief = note.Brief
-						input.SetChat(chat)
-						break
+	if !follow {
+		if brief, ok := dservice.ContactBriefFrom(ctx); ok {
+			contactBrief = brief.Standing()
+			if brief.Group && d.Contacts != nil {
+				if chat := input.Chat(); chat.Actor != nil && len(chat.Actor.Identities) > 0 {
+					notes, serr := d.Contacts.SpeakerBriefs(ctx, chat.Actor.Identities)
+					if serr != nil {
+						return serr
+					}
+					for _, id := range chat.Actor.Identities {
+						if note, ok := notes[id.Channel+"|"+id.ExternalID]; ok && note.Brief != "" {
+							chat.SpeakerBrief = note.Brief
+							input.SetChat(chat)
+							break
+						}
 					}
 				}
 			}
 		}
 	}
 	// A room that runs a fusion side takes the side's session options; its own
-	// picks are not applied.
-	side, hasSide, err := d.RoomSide(ctx, conv)
-	if err != nil {
-		return err
-	}
-	picks := conv.AgentOptions()
-	if hasSide {
-		picks = side.Options()
+	// picks are not applied. A follow sends no options — the live session
+	// already holds them.
+	var picks valueobject.ConfigSelections
+	if !follow {
+		side, hasSide, err := d.RoomSide(ctx, conv)
+		if err != nil {
+			return err
+		}
+		picks = conv.AgentOptions()
+		if hasSide {
+			picks = side.Options()
+		}
 	}
 	// A channel contact's turn runs under the rules admission bound: the
 	// approval callback answers from them before the agent's own policy,
@@ -93,15 +114,17 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	// owner-memory grant restores full replay.
 	conv.SetToolReplayFilter(contactReplayFilter(ctx, driver))
 	var extra []string
-	if scoped {
-		// Admission already resolved and authorized the project's folders;
-		// re-running applyProject mid-turn could move the room's binding.
-		extra = dservice.ExtraFolders(ctx)
-	} else {
-		var err error
-		extra, err = d.applyProject(ctx, conv)
-		if err != nil {
-			return err
+	if !follow {
+		if scoped {
+			// Admission already resolved and authorized the project's folders;
+			// re-running applyProject mid-turn could move the room's binding.
+			extra = dservice.ExtraFolders(ctx)
+		} else {
+			var err error
+			extra, err = d.applyProject(ctx, conv)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	dir := TurnWorkspace(conv, driver)
@@ -210,7 +233,7 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	}
 	var servers []dservice.MCPServer
 	var releaseMCP func()
-	if d.MCPServers != nil {
+	if !follow && d.MCPServers != nil {
 		servers, releaseMCP = d.MCPServers(ctx, convID, conv.FusionID())
 	}
 	if releaseMCP != nil {
@@ -244,13 +267,26 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 	// An explicit Retry skips the pause once. A later automatic retry
 	// of this same turn still waits.
 	release := pauseReleased(ctx)
-	defer func() { d.settleOutcome(ctx, convID, conv, err) }()
+	// A follow that finds no held run did nothing: it gives the room's
+	// previous outcome back itself and skips the settle below, which would
+	// otherwise read the restored failure as this turn's own.
+	settle := true
+	defer func() {
+		if settle {
+			d.settleOutcome(ctx, convID, conv, err)
+		}
+	}()
 	for {
 		if perr := waitAgentPause(ctx, agent.ID(), conv.ModelID(), conv.Upstream(), release); perr != nil {
 			ClearAgentHold(convID)
 			return perr
 		}
 		release = false
+		// The outcome triple startOutcome is about to overwrite: a follow
+		// that finds no held run hands it back untouched.
+		prevTerminal := conv.Terminal()
+		prevFailure, prevFailed := conv.Failure()
+		prevInterruption, prevInterrupted := conv.Interruption()
 		// Each prompt — a follow-up for steering included — is a turn the
 		// agent may die under; it stores running until its outcome lands.
 		if perr := d.startOutcome(ctx, conv); perr != nil {
@@ -344,7 +380,7 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 		}
 		attempted := conv.ModelID()
 		var writeTranscript func(context.Context) (dservice.ThreadTranscript, error)
-		if !restricted && d.ToolOutputs != nil {
+		if !follow && !restricted && d.ToolOutputs != nil {
 			inputID := input.ID()
 			writeTranscript = func(tctx context.Context) (dservice.ThreadTranscript, error) {
 				return d.writeThreadTranscript(tctx, conv, inputID)
@@ -361,12 +397,33 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 				guardFeedback = fb
 			}
 		}
-		err := d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback}, emit, approve)
+		if follow {
+			err = d.AgentRuntime.Follow(ctx, dservice.AgentFollow{Agent: agent, Conversation: conv, Workspace: dir, Elicit: elicit}, emit, approve)
+		} else {
+			err = d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback}, emit, approve)
+		}
 		stopLive()
 		steering.Wait()
 		mu.Lock()
 		pending := reports.drain()
 		mu.Unlock()
+		if follow && err == nil && len(conv.Messages()) == before {
+			// The runtime found no held run: it appended nothing, so the
+			// turn owes no outcome, no telemetry row, and no fact. Give
+			// back the outcome triple startOutcome borrowed and leave —
+			// the room reads exactly as it stood.
+			switch {
+			case prevFailed:
+				conv.Fail(prevFailure)
+			case prevInterrupted:
+				conv.Interrupt(prevInterruption)
+			default:
+				conv.SetTerminal(prevTerminal)
+			}
+			_ = d.Convs.SaveOutcome(context.WithoutCancel(ctx), conv)
+			settle = false
+			return nil
+		}
 		applied, invalidated := applyTurnReturn(conv, pending, err)
 		// Telemetry: one row per Prompt attempt, before any retry branch
 		// can continue the loop — a retried attempt is its own row. Usage
@@ -377,10 +434,16 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 		if d.Calls != nil {
 			var usage valueobject.Usage
 			var telemetry valueobject.AgentTurnTelemetry
+			var costUSD float64
+			var costSeen bool
 			for _, ev := range pending {
 				if ev.Kind() == enum.TurnEventFinished {
 					usage = usage.Add(ev.Usage())
 					telemetry = ev.AgentTelemetry()
+					if c := ev.CostUSD(); c != nil {
+						costUSD += *c
+						costSeen = true
+					}
 				}
 			}
 			call := valueobject.ModelCall{
@@ -404,6 +467,11 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 				call.Output = telemetry.OutputEstimate
 				call.OutputEstimated = true
 			}
+			// The agent's own reported cost, summed over the attempt's
+			// finished reports; nil when none carried one.
+			if costSeen {
+				call.CostUSD = &costUSD
+			}
 			if err != nil {
 				appErr := apperror.As(err)
 				call.Failed = true
@@ -417,7 +485,7 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 			d.Log.Debug("agent turn return applied", "conversation", convID, "reports", len(pending),
 				"contextUsed", applied.Used(), "contextSize", applied.Size(), "sessionInvalidated", invalidated)
 		}
-		if err != nil && modelNotOffered(err) {
+		if !follow && err != nil && modelNotOffered(err) {
 			if model != "" && priorModel != model {
 				conv.SetModelID(priorModel)
 			} else {
@@ -433,7 +501,10 @@ func (d Deps) runAgentTurn(ctx context.Context, convID string, conv *aggregate.C
 				}
 			}
 		}
-		if class, ok := apperror.AgentClass(err); ok && class == apperror.AgentClassRateLimited {
+		// A follow runs once: the held run it attached to is consumed by the
+		// first call, so a retry could only find nothing and report a
+		// completed turn that did no work.
+		if class, ok := apperror.AgentClass(err); !follow && ok && class == apperror.AgentClassRateLimited {
 			var delay time.Duration
 			var delayed interface{ RetryAfter() time.Duration }
 			if errors.As(err, &delayed) {

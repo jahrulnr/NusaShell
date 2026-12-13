@@ -32,6 +32,25 @@ func (app *ConversationApp) OnCompletion(convID string, c dservice.Completion) {
 	app.wakeFor(convID)
 }
 
+// OnAgentRun queues one follow turn for a run the room's agent started on
+// its own — a background task it launched finished and it woke itself.
+// The runtime fires this once per held run, outside the room's worker, so
+// the ordinary queue is the right one: the job waits behind whatever the
+// room is running and claims the oldest held run when it executes — runs
+// held before it ran all get their turns, in order. A deleted room or an
+// unknown conversation is the job's own no-op; a refused admission leaves
+// the run held for the next one's claim.
+func (app *ConversationApp) OnAgentRun(convID string) {
+	if convID == "" {
+		return
+	}
+	if _, err := app.post(convID, &appjob.AgentFollow{Ctx: context.Background()}); err != nil {
+		if log := app.depsSnapshot().Log; log != nil {
+			log.Warn("agent follow not queued", "conversation", convID, "error", err)
+		}
+	}
+}
+
 // wakeFor queues one wake turn when the room is idle and under the cap. A busy or
 // queued room keeps the record pending without a job of its own: the running turn
 // renders it on its next hydration step.

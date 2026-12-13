@@ -26,7 +26,7 @@ Vocabulary used everywhere in code and docs:
 | Chat | One conversation on a channel (a DM or a group), linked to one room | a WhatsApp group |
 | Label | A room's short `@handle` that a chat uses to pick it (`/room @label`) | `@otter` |
 | Routing | Where a room's replies go: the asking chat, every linked chat, and whether approvals are asked in chat | |
-| MCP server | A tool server a room reaches over the Model Context Protocol; built in: `conversation`, `browser`, `memory`, `chat`, `board`, `skill`, and conditionally `fusion` | `browser` |
+| MCP server | A tool server a room reaches over the Model Context Protocol; built in: `conversation`, `browser`, `memory`, `chat`, `board`, `skill`, `media`, and conditionally `fusion` | `browser` |
 | Browser session | A room's own tab in the server's headless browser, driven by the `browser` tools and watched live | |
 
 This document describes the layers, the rules that keep them honest, and
@@ -474,6 +474,66 @@ a crash signature and dropped. `Compact` seals a prefix into the next
 numbered segment; `RewriteFrom` truncates `active.jsonl` or repromotes a
 sealed era when the edit target predates it. Details live in
 [persistence.md](./persistence.md).
+
+### 7. Agent sessions: held runs, follows, and the reaper
+
+An agent room's turns ride the same path to `job.Send`, then branch to
+`runAgentTurn` (`application/job/agent.go`) and the `AgentRuntime` port —
+implemented over ACP in `infrastructure/service/agent/`, one child
+process per agent, one live session per room. What makes the agent path
+its own lifecycle is that the session outlives the turn: the agent keeps
+working between prompts — background tasks it launched finish and wake
+it — and those wakes arrive as `session/update` notifications with no
+prompt in flight.
+
+The runtime holds them rather than dropping them
+(`infrastructure/service/agent/follow.go`). Content updates arriving
+while no turn is claimed open a **held run**: decoded updates buffered
+in order, capped at 2000 per run and 16 runs per session. A run closes
+on the adapter's own terminator — Claude Code marks it with a
+`_meta._claude/origin` usage update — or, for adapters without the
+marker, after 60 seconds of quiet with no tool call still pending. Each
+opening fires `OnAgentRun` once; `ConversationApp.OnAgentRun` answers
+with one `AgentFollow` job (`application/job/follow.go`) posted through
+the ordinary room queue, so the follow waits behind whatever the room is
+running and claims the **oldest** held run when it executes — runs held
+before it ran all get their turns, in order. `runAgentTurnMode` runs the
+same turn path with `follow=true`: the runtime's `Follow` attaches to
+the held run, replays the buffer then streams live updates through the
+same sink Prompt builds, and appends the assistant message itself. The
+follow skips every input-only step — no user line, no steering, no
+contact or always-ask context, no model pick to normalize or retry —
+and records origin `agent`, which like `completion` and `continue` does
+not reset the machine-turn budget, carries no durable input, stays
+visible to notify and channel mirroring, and answers elicitations the
+same way a prompted turn does. A `Prompt` that claims the session while
+runs are held drains them all into its own sink first — the agent
+merges an in-flight notification into the prompt's run anyway.
+
+A permission or elicitation request that arrives while a run is held —
+and no turn is claimed — waits for a sink to attach, up to two minutes,
+then routes to whoever claims the run: the Follow's approver, or the
+absorbing Prompt's. Unanswered at the deadline it cancels, exactly as it
+would have with no run held.
+
+The turn leaves no trace when there is nothing to follow: `Follow`
+returns nil having appended nothing, the job hands the room's previous
+outcome triple back (the `running` word `startOutcome` stored is
+restored), skips the settle, and publishes no `TurnFact` — no listener
+announces a turn that did not happen. The live journal still opens and
+closes around the attempt, the same as any job-opened turn.
+
+`ReapIdle` reads the same state before stopping a process. Per session
+the runtime tracks the agent-launched background tasks it has seen — a
+set of task ids, deduplicated across repeated updates, retiring
+oldest-first on each task-notification terminator — plus the last
+background activity. A process stays alive while any session has open
+tasks within a six-hour ceiling, **or** while any session holds runs
+nobody has claimed: held updates never touch the session's last-use
+stamp, so without the second rule a room busy past the idle timeout
+would lose its buffered run to the reaper. The stated limit: a process
+that dies — crash, restart, shutdown — loses its pending notifications
+with it; there is no replay, and the room simply never sees that run.
 
 ## Decisions worth their rationale
 

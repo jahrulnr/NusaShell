@@ -20,6 +20,8 @@ func parseTurnKind(kind string) (turnKind, bool) {
 		return turnEdit, true
 	case "resume":
 		return turnResume, true
+	case "follow":
+		return turnFollow, true
 	}
 	return 0, false
 }

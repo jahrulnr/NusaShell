@@ -21,13 +21,17 @@ const (
 	// TurnOriginContinue is a turn the harness started to continue an
 	// interrupted turn by itself. It carries no owner message behind it.
 	TurnOriginContinue TurnOriginKind = "continue"
+	// TurnOriginAgent is a run the room's agent started on its own — a
+	// background task it launched finished and it woke itself. It carries
+	// no owner message behind it.
+	TurnOriginAgent TurnOriginKind = "agent"
 )
 
 func (k TurnOriginKind) String() string { return string(k) }
 
 func ParseTurnOriginKind(v string) (TurnOriginKind, bool) {
 	switch k := TurnOriginKind(v); k {
-	case TurnOriginWeb, TurnOriginChannel, TurnOriginAutomation, TurnOriginConversation, TurnOriginBoard, TurnOriginCompletion, TurnOriginEvent, TurnOriginContinue:
+	case TurnOriginWeb, TurnOriginChannel, TurnOriginAutomation, TurnOriginConversation, TurnOriginBoard, TurnOriginCompletion, TurnOriginEvent, TurnOriginContinue, TurnOriginAgent:
 		return k, true
 	}
 	return "", false

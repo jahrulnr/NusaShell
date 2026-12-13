@@ -2,7 +2,9 @@
 // "conversation" (work with threads and projects), "browser" (drive this
 // thread's browser), "memory" (remember the owner and their work across
 // threads), "chat", "board", "skill" (read the builtin, learned, and
-// plugin skill catalog), and conditionally "fusion". A Catalog is a server's tools plus a
+// plugin skill catalog), "media" (the media roles' generate, speak,
+// transcribe, and check tools), and conditionally "fusion". A Catalog is a
+// server's tools plus a
 // call bound to the thread it serves. The same catalogs reach ACP agents through a relay
 // child process and the model runtime through an in-process connection.
 package deliverymcp

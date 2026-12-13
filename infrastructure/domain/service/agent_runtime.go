@@ -103,6 +103,22 @@ type AgentPrompt struct {
 	OnStarted func()
 }
 
+// AgentFollow is a run the agent started on its own — a background task it
+// launched finished and it woke itself — on the room's live session.
+type AgentFollow struct {
+	// Agent is the launch configuration the room's session runs under.
+	Agent *aggregate.Agent
+	// Conversation is the live room. Follow appends exactly one assistant
+	// message to it when a held run exists.
+	Conversation *aggregate.Conversation
+	// Workspace is the directory the agent works in — same meaning as
+	// AgentPrompt.Workspace, for the sink's attachments.
+	Workspace string
+	// Elicit asks the owner for input the agent requests; nil declines
+	// every request. Same meaning as AgentPrompt.Elicit.
+	Elicit Elicitor
+}
+
 // AgentOption is one of an agent's session options (a mode, a model
 // parameter, …) other than the model itself.
 type AgentOption struct {
@@ -236,6 +252,13 @@ var ErrAgentModelRefused = errors.New("the agent refused the model")
 // callers that need ordering serialize inside them.
 type AgentRuntime interface {
 	Prompt(ctx context.Context, p AgentPrompt, onEvent event.TurnEventHandler, approve Approver) error
+	// Follow attaches to a run the agent started without a prompt on the
+	// room's live session and records it like a prompted turn: events
+	// stream through onEvent, permissions go to approve, and the
+	// assistant message is appended — partial and stamped interrupted
+	// when ctx ends first. With no such run held for the room it returns
+	// nil and appends nothing.
+	Follow(ctx context.Context, p AgentFollow, onEvent event.TurnEventHandler, approve Approver) error
 	// Models lists the models the agent offers — empty when the agent
 	// does not let clients choose.
 	Models(ctx context.Context, agent *aggregate.Agent) ([]AgentModel, error)
@@ -298,8 +321,9 @@ type AgentRuntime interface {
 	// Warm starts the agent's process ahead of its first prompt.
 	Warm(ctx context.Context, agent *aggregate.Agent) error
 	// ReapIdle stops the processes of agents that ran nothing for maxIdle,
-	// except those kept resident (Agent.AutoStart). A room's next prompt
-	// starts the process again and restores its session.
+	// except those kept resident (Agent.AutoStart) and those still holding
+	// an agent-launched background task inside its idle ceiling. A room's
+	// next prompt starts the process again and restores its session.
 	ReapIdle(maxIdle time.Duration)
 	// Reload stops the processes of one agent so the next prompt launches
 	// it with its current configuration.

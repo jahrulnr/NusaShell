@@ -830,8 +830,17 @@ paid call. It reports each role's model or the reason a request would fail,
 what the model reads, the saved options, and the provider's options for the
 pinned upstream (or up to eight upstreams when none is pinned). A failed
 capability read becomes that role's note rather than the tool's error. The
-builtin `media-generation` skill tells the model to call it first. The tools
-exist only in the harness runtime; an ACP agent brings its own.
+builtin `media-generation` skill tells the model to call it first. ACP rooms
+reach the same five tools as the built-in `media` MCP server
+(`delivery/mcp/media.go`): the catalog runs the identical tool instances with
+the calling thread's conversation id and workspace bound, and a call's
+answer is the tool's text plus one line per attachment naming its absolute
+saved path — an `image/*` attachment of at most 1 MiB also comes back
+inline as an MCP image block, while larger images and every video and audio
+file stay path-only because the protocol carries text and images and nothing
+else. A tool failure, an unassigned role's refusal included, answers as an
+error result rather than a protocol error, and `media_models` alone is
+read-only.
 Input paths follow `read_media`'s rules — workspace-relative through the
 repository session (traversal and symlink escapes fail), absolute through
 `Workspace.OpenHost` — with the type sniffed from the bytes (Ogg and audio-only

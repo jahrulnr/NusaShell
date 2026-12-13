@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"mime"
 	"net/url"
 	"os"
@@ -78,6 +79,9 @@ type turnSink struct {
 	promptedAt   int64
 	lastUpdateAt int64
 	measure      turnMeasure
+	// cost is the session's cumulative-cost watermark the turn closes into
+	// its finished event; nil for a sink no session owns.
+	cost *agentCost
 }
 
 // turnMeasure is what one prompt's update stream measured. Every stamp is unix
@@ -781,6 +785,31 @@ func parseDevinMeta(raw json.RawMessage) devinMeta {
 
 func (m devinMeta) parent() string { return m.Context.ParentAgentID }
 
+// claudeMeta is the adapter-local recognition table for Claude Code's ACP
+// dialect: the background task a tool response launched, and the origin
+// marker an agent-initiated run ends with. claudeCode and _claude keys
+// never cross into records.
+type claudeMeta struct {
+	ClaudeCode struct {
+		ToolResponse *struct {
+			BackgroundTaskID string `json:"backgroundTaskId"`
+		} `json:"toolResponse"`
+	} `json:"claudeCode"`
+	Origin *struct {
+		Kind     string `json:"kind"`
+		Producer string `json:"producer"`
+		RunID    string `json:"runId"`
+	} `json:"_claude/origin"`
+}
+
+func parseClaudeMeta(raw json.RawMessage) claudeMeta {
+	var m claudeMeta
+	if len(raw) == 0 || json.Unmarshal(raw, &m) != nil {
+		return claudeMeta{}
+	}
+	return m
+}
+
 // selfDescribingToolUpdate reports the only case in which an update may
 // introduce a record: it carries enough truth to be a record rather than a
 // pulse — a title, a kind, or input.
@@ -1175,7 +1204,12 @@ func (t *turnSink) finish(res acp.PromptResult, callErr error, cancelled bool) (
 	msg.SetParts(t.parts)
 	msg.SetFinishReason(reason)
 	u := usage(res.Usage)
-	t.emit(event.NewAgentFinishedEvent(reason, u, t.telemetryLocked(u)))
+	telemetry := t.telemetryLocked(u)
+	var costUSD *float64
+	if t.cost != nil {
+		costUSD = t.cost.close()
+	}
+	t.emit(event.NewAgentFinishedEvent(reason, u, telemetry, costUSD))
 	return &msg, nil
 }
 
@@ -1195,6 +1229,63 @@ func (t *turnSink) telemetryLocked(u valueobject.Usage) valueobject.AgentTurnTel
 		out.OutputEstimate = t.measure.visibleChars / 4
 	}
 	return out
+}
+
+// agentCost is a session's watermark over the cumulative dollar cost its
+// agent reports in usage_update. The report is a running total for the
+// whole agent session, not a per-turn figure, so a turn's cost is the
+// growth since the previous turn closed: charged is the cumulative already
+// attributed to finished turns, latest the last USD cumulative observed.
+// A session opened fresh starts charged at 0; a resumed one — session/load,
+// or a runtime restart — has no baseline, and its first reporting turn only
+// establishes it, because the agent's total already carries the earlier
+// turns.
+type agentCost struct {
+	mu       sync.Mutex
+	charged  float64 // cumulative already attributed to finished turns
+	latest   float64 // last USD cumulative observed
+	observed bool    // latest is meaningful — a USD cost was reported
+	baseline bool    // charged is established; false only for a resumed session before its first close
+}
+
+// observe records one USD cumulative the agent reported. An unusable amount
+// — negative, NaN, or infinite — is not a cumulative and is ignored.
+func (c *agentCost) observe(amount float64) {
+	if math.IsNaN(amount) || math.IsInf(amount, 0) || amount < 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.latest, c.observed = amount, true
+}
+
+// close answers the cost the turn that just ended may claim and moves the
+// watermark forward. The answer is nil when there is no USD baseline to
+// difference against: the session never reported a cost, or a resumed
+// session's first reporting turn is still establishing it — that turn's
+// spend stays uncharged rather than billing the session's whole history to
+// it. A cumulative that fell below charged is a reset (the agent's /clear,
+// a fresh agent-side session): the whole new cumulative is this turn's
+// cost. Anything else is the growth since the last close, 0 included.
+func (c *agentCost) close() *float64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.observed {
+		return nil
+	}
+	if !c.baseline {
+		c.charged, c.baseline = c.latest, true
+		return nil
+	}
+	var delta float64
+	switch {
+	case c.latest < c.charged:
+		delta = c.latest
+	case c.latest > c.charged:
+		delta = c.latest - c.charged
+	}
+	c.charged = c.latest
+	return &delta
 }
 
 // finishReason maps an ACP stop reason onto the normalized set.

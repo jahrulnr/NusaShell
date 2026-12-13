@@ -61,7 +61,7 @@ func (app *ConversationApp) Send(
 	opts appjob.SendOptions,
 	onEvent event.TurnEventHandler,
 ) (SendResult, error) {
-	if opts.Origin.Kind != enum.TurnOriginCompletion && opts.Origin.Kind != enum.TurnOriginContinue {
+	if opts.Origin.Kind != enum.TurnOriginCompletion && opts.Origin.Kind != enum.TurnOriginContinue && opts.Origin.Kind != enum.TurnOriginAgent {
 		// An owner, relay, channel, or automation turn intervenes: the wake
 		// budget fills again.
 		app.noteOwnerTurn(convID)

@@ -573,7 +573,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			return 0, errors.New("NusaBoss is not ready")
 		}
 		return boss.NotifyOwner(ctx, convID, text, urgent)
-	}, chatLoc), deliverymcp.Board(boardApp, control.ReadAttachment), deliverymcp.Skill(skillRuntime), deliverymcp.Fusion(control)}
+	}, chatLoc), deliverymcp.Board(boardApp, control.ReadAttachment), deliverymcp.Skill(skillRuntime), deliverymcp.Media(eng.mediaTools, eng.conversations.Workspace), deliverymcp.Fusion(control)}
 	mcpPool := toolmcp.NewPool()
 	closeMCPPool := sync.OnceFunc(func() { mcpPool.Close() })
 	defer closeMCPPool()

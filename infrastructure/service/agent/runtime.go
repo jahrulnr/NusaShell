@@ -65,6 +65,10 @@ type Options struct {
 	// Catalog persists each agent's last seen offered surface; nil leaves
 	// the picker with only the live session and the probe cache.
 	Catalog drepo.AgentCatalogStore
+	// OnAgentRun runs once when an agent starts a run on its own — a
+	// background task it launched finished and it woke itself — on a
+	// session with no turn attached. Nil ignores them.
+	OnAgentRun func(conversationID string)
 	// Profile is the owner's soul.md and user.md, sent ahead of a session's
 	// first prompt and again whenever the owner changes it; nil sends none.
 	// Timezone names the owner's zone in it.
@@ -235,6 +239,31 @@ type session struct {
 	// instructions are the session's standing instructions, with the folders
 	// the room works in, as a system prompt would carry them.
 	instructions string
+	// cost is the session's cumulative-cost watermark: the agent's
+	// usage_update cost is a running total, and each finished turn claims
+	// the growth since the last one.
+	cost agentCost
+	// held is the queue of runs the agent started on its own — background
+	// tasks it launched finished and it woke itself — in the order they
+	// opened, each buffered until a Follow or a Prompt claims it. Only
+	// the tail can still be open.
+	held []*heldRun
+	// heldCapped latches the one warn the queue cap logs per overflow.
+	heldCapped bool
+	// turnRun is the held run the live turn sink is following — set only
+	// by Follow. Once it closes, later updates belong to the next held
+	// run and route back to the buffer instead of this sink.
+	turnRun *heldRun
+	// bgTasks are the background task ids the agent launched on this
+	// session and has not yet reported finished, oldest first; bgSeen
+	// dedupes the repeated updates one launch produces, and
+	// lastBackground is the freshest sighting — the idle reaper's input.
+	bgTasks        []string
+	bgSeen         map[string]bool
+	lastBackground time.Time
+	// wake is closed and replaced on every turn or held-run transition,
+	// waking requests that wait for a sink to attach.
+	wake chan struct{}
 }
 
 // preamble is what a session's first ordinary input carries ahead of the
@@ -268,6 +297,18 @@ func (s *session) activeTurn() *turnSink {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.turn
+}
+
+// observeCost feeds the session's cost watermark from a usage_update's
+// cost block. Only USD becomes a number — another currency, or none, leaves
+// the watermark where it was. The observation lands whether or not a turn
+// is running, so spend reported between turns is still claimed by the next
+// turn that closes.
+func (s *session) observeCost(c *acp.Cost) {
+	if c == nil || !strings.EqualFold(strings.TrimSpace(c.Currency), "USD") {
+		return
+	}
+	s.cost.observe(c.Amount)
 }
 
 // fingerprint changes whenever the launch configuration does, so a prompt
@@ -622,7 +663,9 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 	catalogModels, catalogCurrent, catalogModelsKnown := sessionCatalogModels(&state)
 	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, folders: folders, tools: tools, alwaysAsk: alwaysAsk, configs: state.ConfigOptions, modes: state.Modes,
 		configSeq: configSeq, modesSeq: modesSeq, catalogModels: catalogModels, catalogModelsKnown: catalogModelsKnown, catalogCurrent: catalogCurrent,
-		instructions: instructions, warned: map[string]bool{}, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced)}}
+		cost:         agentCost{baseline: !restored},
+		instructions: instructions, warned: map[string]bool{}, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced)},
+		bgSeen: map[string]bool{}, wake: make(chan struct{})}
 	p.mu.Lock()
 	// Notifications and requests are routed by session id, so an agent that
 	// hands two threads the same id would mix them up: one thread would see
@@ -878,16 +921,29 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 			return a, err
 		}
 	}
+	sink.cost = &s.cost
 	s.mu.Lock()
 	if s.turn != nil {
 		s.mu.Unlock()
 		return apperror.New(409, "agent session is already running a turn", nil)
 	}
 	s.turn = sink
+	for _, held := range s.held {
+		// Runs the agent started on its own merge into this prompt's
+		// stream anyway: replay what each buffered, oldest first, then
+		// drop them — a later Follow finds nothing held. The open tail's
+		// later updates keep flowing to this sink live.
+		for _, u := range held.buffered() {
+			sink.update(u)
+		}
+	}
+	s.held = nil
+	s.signalLocked()
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		s.turn = nil
+		s.signalLocked()
 		s.mu.Unlock()
 	}()
 	// The session is claimed before the prompt renders: rendering takes
@@ -1847,8 +1903,9 @@ func (r *Runtime) Warm(ctx context.Context, a *aggregate.Agent) error {
 
 // ReapIdle stops the processes that ran nothing for maxIdle. Their rooms
 // keep their session handles, so the next prompt starts the process again
-// and restores the session. A process kept resident, or with an operation in
-// flight, stays.
+// and restores the session. A process kept resident, with an operation in
+// flight, or holding an agent-launched background task still inside
+// backgroundTaskIdleCeiling stays.
 func (r *Runtime) ReapIdle(maxIdle time.Duration) {
 	r.mu.Lock()
 	var idle []*proc
@@ -1856,7 +1913,7 @@ func (r *Runtime) ReapIdle(maxIdle time.Duration) {
 		p.mu.Lock()
 		stale := !p.dead && !p.autoStart && p.busy == 0 && time.Since(p.lastUse) >= maxIdle
 		p.mu.Unlock()
-		if !stale {
+		if !stale || p.holdsAgentWork() {
 			continue
 		}
 		delete(r.procs, id)
@@ -2031,7 +2088,24 @@ func (h *handler) OnNotification(method, sessionID string, raw json.RawMessage, 
 		s.mu.Unlock()
 		return
 	}
-	if t := s.activeTurn(); t != nil {
+	if u.SessionUpdate == "usage_update" {
+		s.observeCost(u.Cost)
+	}
+	h.runtime.observeBackground(s, u)
+	s.mu.Lock()
+	t := s.turn
+	live := t != nil && (s.turnRun == nil || !s.turnRun.isClosed())
+	if live {
+		if s.turnRun != nil {
+			// A claimed held run keeps its close bookkeeping while its
+			// updates flow to the attached sink.
+			s.turnRun.track(u)
+		}
+	} else {
+		h.runtime.heldUpdate(s, u)
+	}
+	s.mu.Unlock()
+	if live {
 		t.update(u)
 	}
 }
@@ -2050,7 +2124,7 @@ func (h *handler) OnRequest(ctx context.Context, method string, params json.RawM
 		if s == nil {
 			return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "unknown session"}
 		}
-		t := s.activeTurn()
+		t := s.turnForRequest(ctx)
 		if t == nil {
 			return valueobject.ElicitationAnswer{Action: "cancel"}, nil
 		}
@@ -2097,11 +2171,10 @@ func (h *handler) OnRequest(ctx context.Context, method string, params json.RawM
 	if s == nil {
 		return cancelledPermission(), nil
 	}
-	t := s.activeTurn()
-	if t == nil {
-		return cancelledPermission(), nil
+	if t := s.turnForRequest(ctx); t != nil {
+		return t.permission(ctx, req), nil
 	}
-	return t.permission(ctx, req), nil
+	return cancelledPermission(), nil
 }
 
 func (h *handler) OnStderr(line string) {

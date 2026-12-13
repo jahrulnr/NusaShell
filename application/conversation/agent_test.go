@@ -69,6 +69,12 @@ type scriptedAgent struct {
 	// emptyLive makes the reading answer what a live session that has offered
 	// nothing yet answers: no options, and the transient OptionsEmpty state.
 	emptyLive bool
+	// follows counts the runs Follow attached to; followText is the reply a
+	// held run appends ("" appends nothing, like a runtime that found no
+	// held run), and followErr fails the call outright.
+	follows    int
+	followText string
+	followErr  error
 }
 
 func (a *scriptedAgent) Prompt(ctx context.Context, p dservice.AgentPrompt, onEvent event.TurnEventHandler, approve dservice.Approver) error {
@@ -273,6 +279,30 @@ func (a *scriptedAgent) SignInCommand(context.Context, *aggregate.Agent, string)
 }
 func (a *scriptedAgent) Logout(context.Context, *aggregate.Agent) error { return nil }
 func (a *scriptedAgent) Shutdown(context.Context) error                 { return nil }
+
+// Follow attaches to a run the agent started on its own. The scripted agent
+// records the call and, when followText is set, appends the reply a held
+// run produced — the same append the real runtime makes before it returns.
+func (a *scriptedAgent) Follow(_ context.Context, p dservice.AgentFollow, onEvent event.TurnEventHandler, _ dservice.Approver) error {
+	a.mu.Lock()
+	a.follows++
+	text, err := a.followText, a.followErr
+	a.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if text == "" {
+		return nil
+	}
+	msg, _ := entity.NewMessage(enum.RoleAssistant, text)
+	msg.SetAuthor(valueobject.Author{AgentID: p.Agent.ID()})
+	msg.SetFinishReason(enum.FinishReasonStop)
+	p.Conversation.Append(msg)
+	onEvent(event.NewDeltaEvent(text))
+	usage, _ := valueobject.NewUsage(0, 0, 0, 0)
+	onEvent(event.NewFinishedEvent(enum.FinishReasonStop, usage))
+	return nil
+}
 
 // agentFixture wires a provider stub (capturing request bodies) and the
 // scripted agent into one app.

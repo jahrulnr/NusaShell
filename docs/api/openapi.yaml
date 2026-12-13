@@ -3623,7 +3623,7 @@ paths:
 
   /api/mcp/{server}:
     parameters:
-      - { name: server, in: path, required: true, schema: { type: string, enum: [conversation, browser, memory, chat, board, skill, fusion] }, description: A built-in tool server. }
+      - { name: server, in: path, required: true, schema: { type: string, enum: [conversation, browser, memory, chat, board, skill, media, fusion] }, description: A built-in tool server. }
     get:
       operationId: listBuiltinMcpTools
       tags: [mcp]
@@ -3631,7 +3631,7 @@ paths:
       description: |
         The relay `nusashell mcp run <server>` uses for ACP agents, so they
         reach the built-in `conversation`, `browser`, `memory`, `chat`,
-        `board`, `skill`, and conditionally `fusion` tool servers. It needs
+        `board`, `skill`, `media`, and conditionally `fusion` tool servers. It needs
         no owner session: a per-thread token, sent as `Authorization: Bearer <token>`,
         identifies the thread; a missing or unknown token is `401`. A
         restricted contact turn's expiring token is checked against the
@@ -4153,6 +4153,11 @@ paths:
         the agent reported no usage — and `outputSpanMs` is the span that text
         arrived over: the basis of an agent row's speed, printed `~x tok/s` in
         the WebUI and `0` when the text arrived in fewer than two updates.
+        For an agent row whose agent is Devin, `input`, `cacheRead`,
+        `cacheWrite`, and `output` come from ACP `PromptResponse.usage`, which
+        covers only the prompt turn's last model request — a turn that ran
+        several requests is undercounted — and `costUsd` stays null because
+        Devin reports no cost.
         `before` pages older rows (a call id); `next` is
         the last row's id when a full page came back, else `null`. `status`
         filters to successful (`ok`) or failed (`error`) calls. A room that no
@@ -8173,7 +8178,7 @@ components:
         output: { type: integer }
         outputEstimated: { type: boolean, description: "True when output is an estimate for an ACP agent turn; never feeds cost." }
         outputSpanMs: { type: integer, format: int64, description: "Agent rows: first to last visible answer-text update, the basis of the speed estimate; 0 when unmeasurable." }
-        costUsd: { type: number, format: double, nullable: true, description: "Null when the model has no price set, or for an agent turn." }
+        costUsd: { type: number, format: double, nullable: true, description: "Null when unpriced — a harness call on a model with no price set, or an agent turn whose agent reports no cost. An agent row otherwise carries the agent-reported per-turn cost in USD." }
         durationMs: { type: integer, format: int64 }
         ttftMs: { type: integer, format: int64 }
         requestBytes: { type: integer }

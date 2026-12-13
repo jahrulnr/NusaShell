@@ -706,7 +706,9 @@ resync) change no room state and send nothing.
 
 - `state` — `"opened"` when the room gained a live turn; `"completed"`
   or `"failed"` mirroring the turn's terminal type when it ended.
-- `kind` — `"send"`, `"edit"`, or `"resume"`.
+- `kind` — `"send"`, `"edit"`, `"resume"`, or `"follow"` — the last a
+  turn the room's agent started on its own (a finished background task
+  waking it), which carries no user line.
 - `payload.requestId` — the opening command's id when a socket opened
   the turn, and empty when a queue or machine turn did. The field
   stays; it is not dropped. An empty id matches no tab's pending
@@ -715,7 +717,9 @@ resync) change no room state and send nothing.
   notice drives discovery. Opaque to every other tab. The frame itself
   carries no top-level `requestId` — it answers no command.
 - `payload.origin` — where the turn came from: `"web"`, `"channel"`,
-  `"automation"`, `"conversation"`, or `"completion"`.
+  `"automation"`, `"conversation"`, `"board"`, `"completion"`,
+  `"event"`, `"continue"`, or `"agent"` — the last a run the room's
+  agent started on its own.
 
 ### Room queue
 

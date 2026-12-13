@@ -25,8 +25,10 @@ func CutErrorMessage(s string) string {
 // ModelCall is one recorded model call — a provider request the harness
 // made, or one agent turn — the telemetry row behind the owner's usage
 // pages. Token counters follow the Usage convention: Input is the
-// UNCACHED input count. CostUSD is nil when the model has no price set
-// (all four rates zero) or the call was an agent turn.
+// UNCACHED input count. CostUSD is nil when the call carried no cost: a
+// harness call on a model with no price set (all four rates zero), or an
+// agent turn whose agent reports none — an agent row otherwise holds the
+// agent-reported per-turn cost in USD.
 type ModelCall struct {
 	ID             int64
 	At             time.Time

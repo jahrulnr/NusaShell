@@ -508,6 +508,8 @@ func (app *ConversationApp) submit(convID string, j queuedJob, detached bool, re
 			x.Deps = deps
 		case *appjob.Wake:
 			x.Deps = deps
+		case *appjob.AgentFollow:
+			x.Deps = deps
 		}
 		if app.shuttingDown {
 			app.mu.Unlock()

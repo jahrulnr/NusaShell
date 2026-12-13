@@ -577,8 +577,9 @@ of the answer), `NewToolCallEvent` (completed call), `NewToolOutputEvent`
 (live chunk from a running call, with the call id riding in `ToolCall()` so
 parallel calls stay attributable), `NewFinishedEvent` (finish reason plus
 usage), `NewAgentFinishedEvent` (the same for an ACP turn, plus what its update
-stream measured: the wait for the agent's first activity and the span its
-visible answer text arrived over), `NewErrorEvent`. `TurnEventHandler` is a synchronous `func` —
+stream measured: the wait for the agent's first activity, the span its
+visible answer text arrived over, and the turn's agent-reported cost in USD
+when the agent reports one), `NewErrorEvent`. `TurnEventHandler` is a synchronous `func` —
 slow handlers apply backpressure on the read loop, and implementations
 must not invoke it concurrently.
 

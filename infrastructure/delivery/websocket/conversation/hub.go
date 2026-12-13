@@ -106,16 +106,20 @@ const (
 	turnSend turnKind = iota
 	turnEdit
 	turnResume
+	turnFollow
 )
 
 // String is the wire word naming the opening command — "send", "edit",
-// or "resume" — shared by the room-activity notice and ActiveTurn.
+// "resume", or "follow" — shared by the room-activity notice and
+// ActiveTurn.
 func (k turnKind) String() string {
 	switch k {
 	case turnEdit:
 		return "edit"
 	case turnResume:
 		return "resume"
+	case turnFollow:
+		return "follow"
 	default:
 		return "send"
 	}

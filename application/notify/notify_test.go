@@ -321,6 +321,19 @@ func TestConversationTurnStillNotifies(t *testing.T) {
 	}
 }
 
+// An agent-started run is the result the agent promised the owner — a
+// background task it launched finishing and it continuing on its own — so
+// its finish notifies like any owner-facing reply, never silenced as a
+// machine turn.
+func TestAgentOriginTurnNotifies(t *testing.T) {
+	app, s := setup(t, true)
+	app.TurnFinished("c_1", "follow", valueobject.TurnOrigin{Kind: enum.TurnOriginAgent}, false, nil, valueobject.TurnFact{})
+	got := waitFor(t, s, 1)
+	if len(got) != 1 || got[0].Category != enum.NotificationReplyReady {
+		t.Fatalf("an agent-origin turn's reply should notify: %+v", got)
+	}
+}
+
 func TestWebTurnEndNotifiesWithRoomTitle(t *testing.T) {
 	app, s := setup(t, true)
 	app.TurnFinished("c_1", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, false, nil, valueobject.TurnFact{})

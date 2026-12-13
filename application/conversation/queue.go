@@ -37,7 +37,7 @@ func (app *ConversationApp) OnQueueChanged(fn func(convID string)) {
 // runs — a server that stops first loses the message, and its sender was told
 // only that it was accepted.
 func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, modelID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions) (int, error) {
-	if opts.Origin.Kind != enum.TurnOriginCompletion && opts.Origin.Kind != enum.TurnOriginEvent && opts.Origin.Kind != enum.TurnOriginContinue {
+	if opts.Origin.Kind != enum.TurnOriginCompletion && opts.Origin.Kind != enum.TurnOriginEvent && opts.Origin.Kind != enum.TurnOriginContinue && opts.Origin.Kind != enum.TurnOriginAgent {
 		app.noteOwnerTurn(convID)
 	}
 	// Capacity is preflighted before provenance is written: an uncontended full

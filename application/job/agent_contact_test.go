@@ -147,6 +147,58 @@ func TestAgentTurnContactApprovalAnswer(t *testing.T) {
 	}
 }
 
+// A contact-scoped agent turn attaches only the built-in MCP servers its
+// rules delegate. The media catalog is a built-in like the rest: even a
+// grant naming it explicitly cannot attach it — AllowsMCPServer's default
+// branch refuses every bundled server but memory and browser. The picker
+// below applies that same predicate the server wiring does, over the full
+// built-in set, so the assertion reads what the room would actually get.
+func TestAgentTurnContactCannotAttachMediaServer(t *testing.T) {
+	dir := t.TempDir()
+	stub := &approveStub{}
+	d := honestDeps(t, stub)
+	agent, err := aggregate.NewAgent("claude", "Claude", "claude", nil, enum.ApprovalPolicyAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Agents.Save(t.Context(), &agent); err != nil {
+		t.Fatal(err)
+	}
+	var pickerScoped bool
+	var servers []dservice.MCPServer
+	d.MCPServers = func(ctx context.Context, convID, fusionID string) ([]dservice.MCPServer, func()) {
+		rules, scoped := dservice.ContactAccessFrom(ctx)
+		pickerScoped = scoped
+		for _, name := range []string{"conversation", "browser", "memory", "chat", "board", "skill", "media"} {
+			if rules.AllowsMCPServer(name, true, "") {
+				servers = append(servers, dservice.MCPServer{Name: name})
+			}
+		}
+		return servers, nil
+	}
+	conv, input := agentRoom(t, d, "room-media-contact", "hello")
+	conv.SetWorkspace(dir)
+	rules := valueobject.AccessRules{
+		Tools:      []valueobject.AccessCategory{valueobject.AccessReadWorkspace, valueobject.AccessWriteWorkspace, valueobject.AccessNetwork, valueobject.AccessBrowser},
+		Folders:    []string{dir},
+		Runtimes:   []enum.Runtime{enum.RuntimeAgent},
+		Projects:   []string{"*"},
+		MCPServers: []string{"media", "browser"},
+	}
+	ctx := dservice.WithContactAccess(t.Context(), rules)
+	if err := d.runAgentTurn(ctx, conv.ID(), conv, nil, input, nil, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginChannel}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !pickerScoped {
+		t.Fatal("the MCP server picker ran without the contact's rules — the turn was not scoped")
+	}
+	for _, s := range stub.prompt.MCPServers {
+		if s.Name == "media" {
+			t.Fatalf("the agent prompt carries the media server for a scoped contact: %+v", stub.prompt.MCPServers)
+		}
+	}
+}
+
 // A retry re-runs the authority of the room's last real user line: one a
 // channel contact wrote re-resolves that sender and binds the contact's
 // rules again — the resume stays scoped, never the owner's reach.
