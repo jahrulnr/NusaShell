@@ -53,13 +53,13 @@ type swebenchEntry struct {
 // distinct Model: tags — are dropped here because only the wire shape
 // (tags, display) can tell; key grouping is the domain's dedupe.
 func (s *Swebench) Fetch(ctx context.Context) (valueobject.FetchedBenchmark, error) {
-	body, err := get(ctx, s.client, s.rawURL, swebenchCap)
+	body, err := getWithRetry(ctx, s.client, s.rawURL, swebenchCap)
 	if err != nil {
-		return valueobject.FetchedBenchmark{}, err
+		return valueobject.FetchedBenchmark{}, fmt.Errorf("swebench: %w", err)
 	}
 	var doc swebenchDoc
 	if err := json.Unmarshal(body, &doc); err != nil {
-		return valueobject.FetchedBenchmark{}, fmt.Errorf("swebench: decode %s: %w", s.rawURL, err)
+		return valueobject.FetchedBenchmark{}, fmt.Errorf("swebench: decode document: %w", err)
 	}
 	entries := make([]valueobject.BenchmarkEntry, 0)
 	upstream := ""
@@ -81,6 +81,7 @@ func (s *Swebench) Fetch(ctx context.Context) (valueobject.FetchedBenchmark, err
 				Key:          valueobject.NameKey(r.ModelDisplay),
 				Score:        r.Resolved,
 				Agent:        r.Agent,
+				Submitted:    r.Date,
 			})
 		}
 	}

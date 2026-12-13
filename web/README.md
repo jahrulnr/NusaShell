@@ -285,14 +285,19 @@ not-found view (`MissingView`).
 - **Leaderboard.** The Leaderboard page shows the cached SWE-bench and
   LMArena snapshots (`GET /api/leaderboard`) — read-only, the tier
   itself is the server's verdict and the client never computes one.
-  **Model saya** lists each configured model's per-source scores, tier
-  badge, and the basis line the verdict carries; unmapped models group
-  under their own header. **Semua leaderboard** searches and sorts the
-  fetched rows, with a harness variant expandable per SWE-bench entry.
-  A source that never fetched says so, a failed refresh keeps the old
-  rows under a stale banner, and a refresh in flight polls the snapshot
-  until the server's flag clears. `POST /api/leaderboard/refresh` only
-  starts the fetch; results arrive through the next read.
+  **My models** groups each configured model's effort rows under one
+  header — the model-level SWE-bench percent on the first row only,
+  each effort row's LMArena rating with its interval and votes — with
+  tier badges, basis lines, and the matched upstream name; unmapped
+  rows group under their own counted header, ambiguous matches
+  expanding to their candidates. **All leaderboards** searches and
+  sorts the fetched rows — submit dates on SWE-bench, effort and
+  interval on LMArena — with harness variants and ambiguous candidates
+  expandable. A source that never fetched says so, a failed refresh
+  keeps the old rows under a stale banner, and a refresh in flight
+  polls the snapshot until the server's flag clears.
+  `POST /api/leaderboard/refresh` only starts the fetch; results arrive
+  through the next read.
 
 ## Development
 

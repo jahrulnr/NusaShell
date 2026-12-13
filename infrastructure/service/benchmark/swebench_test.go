@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
@@ -68,6 +69,7 @@ func TestSwebenchFetch(t *testing.T) {
 }
 
 func TestSwebenchFetchHTTPError(t *testing.T) {
+	stubRetryTiming(t, []time.Duration{time.Millisecond, time.Millisecond}, time.Second)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))

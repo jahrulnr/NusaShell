@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
@@ -129,5 +130,35 @@ func TestSaveConcurrentSources(t *testing.T) {
 	}
 	if len(cache) != 2 {
 		t.Fatalf("cache lost a source: %+v", cache)
+	}
+}
+
+func TestSaveLoadKeepsEntryFields(t *testing.T) {
+	store, _ := newStore(t)
+	ctx := context.Background()
+	lower, upper := 1500.0, 1600.0
+	votes := 4255
+	snapshot := valueobject.SourceSnapshot{
+		Entries: []valueobject.BenchmarkEntry{{
+			Source: valueobject.SourceArena, ModelDisplay: "Claude Opus 5 (High)",
+			Key: "5 claude opus", Score: 1550, Effort: enum.EffortHigh,
+			Submitted: "2026-11-22", RatingLower: &lower, RatingUpper: &upper,
+			VoteCount: &votes, Ambiguous: true,
+		}},
+		FetchedAt: time.Now(),
+	}
+	if err := store.Save(ctx, valueobject.SourceArena, snapshot); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	cache, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got := cache[valueobject.SourceArena].Entries[0]
+	if got.Effort != enum.EffortHigh || got.Submitted != "2026-11-22" ||
+		got.RatingLower == nil || *got.RatingLower != lower ||
+		got.RatingUpper == nil || *got.RatingUpper != upper ||
+		got.VoteCount == nil || *got.VoteCount != votes || !got.Ambiguous {
+		t.Fatalf("round-trip entry = %+v", got)
 	}
 }

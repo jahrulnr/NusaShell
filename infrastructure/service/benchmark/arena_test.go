@@ -8,8 +8,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -110,8 +113,36 @@ func TestArenaFetchPages(t *testing.T) {
 	}
 	e := got.Entries[0]
 	if e.Source != valueobject.SourceArena || e.ModelDisplay != "Gemini 4 Carbon (High)" ||
-		e.Key != "4 carbon gemini high" || e.Score != 1538.9 || e.Agent != "" {
+		e.Key != "4 carbon gemini" || e.Effort != enum.EffortHigh ||
+		e.Score != 1538.9 || e.Agent != "" || e.Submitted != "2026-11-22" {
 		t.Fatalf("entry = %+v", e)
+	}
+}
+
+func TestArenaFetchReportsFailingPage(t *testing.T) {
+	stubRetryTiming(t, []time.Duration{time.Millisecond}, time.Second)
+	all := arenaRows(150)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		offset, _ := strconv.Atoi(q.Get("offset"))
+		if offset == 0 {
+			_, _ = w.Write([]byte(arenaPageJSON(all[:100], 150, false)))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer srv.Close()
+
+	_, err := NewArena(srv.URL, srv.Client()).Fetch(context.Background())
+	if err == nil {
+		t.Fatal("expected error when page 2 fails")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "arena: page 2 failed") || !strings.Contains(msg, "HTTP 400") {
+		t.Fatalf("error = %q, want the failing page named", msg)
+	}
+	if strings.Contains(msg, srv.URL) || strings.Contains(msg, "?") {
+		t.Fatalf("error %q leaks the URL", msg)
 	}
 }
 

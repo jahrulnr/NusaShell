@@ -43,9 +43,12 @@ func NewArena(baseURL string, client *http.Client) *Arena {
 type arenaPage struct {
 	Rows []struct {
 		Row struct {
-			ModelName          string  `json:"model_name"`
-			Rating             float64 `json:"rating"`
-			LeaderboardPublish string  `json:"leaderboard_publish_date"`
+			ModelName          string   `json:"model_name"`
+			Rating             float64  `json:"rating"`
+			RatingLower        *float64 `json:"rating_lower"`
+			RatingUpper        *float64 `json:"rating_upper"`
+			VoteCount          *float64 `json:"vote_count"`
+			LeaderboardPublish string   `json:"leaderboard_publish_date"`
 		} `json:"row"`
 	} `json:"rows"`
 	NumRowsTotal int  `json:"num_rows_total"`
@@ -60,9 +63,9 @@ func (a *Arena) Fetch(ctx context.Context) (valueobject.FetchedBenchmark, error)
 	entries := make([]valueobject.BenchmarkEntry, 0)
 	upstream := ""
 	for offset, page := 0, 0; page < arenaPageCap; page++ {
-		body, err := get(ctx, a.client, a.pageURL(offset), arenaBodyCap)
+		body, err := getWithRetry(ctx, a.client, a.pageURL(offset), arenaBodyCap)
 		if err != nil {
-			return valueobject.FetchedBenchmark{}, err
+			return valueobject.FetchedBenchmark{}, fmt.Errorf("arena: page %d failed: %w", page+1, err)
 		}
 		var p arenaPage
 		if err := json.Unmarshal(body, &p); err != nil {
@@ -75,12 +78,22 @@ func (a *Arena) Fetch(ctx context.Context) (valueobject.FetchedBenchmark, error)
 			if r.Row.LeaderboardPublish > upstream {
 				upstream = r.Row.LeaderboardPublish
 			}
-			entries = append(entries, valueobject.BenchmarkEntry{
+			key, effort := valueobject.ArenaKey(r.Row.ModelName)
+			entry := valueobject.BenchmarkEntry{
 				Source:       valueobject.SourceArena,
 				ModelDisplay: r.Row.ModelName,
-				Key:          valueobject.NameKey(r.Row.ModelName),
+				Key:          key,
 				Score:        r.Row.Rating,
-			})
+				Effort:       effort,
+				Submitted:    r.Row.LeaderboardPublish,
+				RatingLower:  r.Row.RatingLower,
+				RatingUpper:  r.Row.RatingUpper,
+			}
+			if r.Row.VoteCount != nil {
+				votes := int(*r.Row.VoteCount)
+				entry.VoteCount = &votes
+			}
+			entries = append(entries, entry)
 		}
 		offset += len(p.Rows)
 		if len(p.Rows) < arenaPageSize || (p.NumRowsTotal > 0 && offset >= p.NumRowsTotal) {

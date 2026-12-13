@@ -848,6 +848,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			},
 		},
 		Overrides: make(map[string]valueobject.Tier, len(lbCfg.Overrides)),
+		Aliases:   make(map[string]string, len(lbCfg.Aliases)),
 	}
 	for key, raw := range lbCfg.Overrides {
 		tier, ok := valueobject.ParseTier(raw)
@@ -855,6 +856,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			return fmt.Errorf("leaderboard override %q: %q is not a tier", key, raw)
 		}
 		lbSettings.Overrides[key] = tier
+	}
+	for key, raw := range lbCfg.Aliases {
+		lbSettings.Aliases[key] = strings.TrimSpace(raw)
 	}
 	lbHTTP := &http.Client{}
 	leaderboardSvc := appleaderboard.New(appleaderboard.Deps{

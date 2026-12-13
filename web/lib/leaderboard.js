@@ -7,8 +7,8 @@
 import { api } from './api.js';
 
 export const TABS = [
-  { id: 'mine', label: 'Model saya', icon: 'bot' },
-  { id: 'all', label: 'Semua leaderboard', icon: 'layers' },
+  { id: 'mine', label: 'My models', icon: 'bot' },
+  { id: 'all', label: 'All leaderboards', icon: 'layers' },
 ];
 export const TAB_IDS = TABS.map((t) => t.id);
 export const DEFAULT_TAB = 'mine';
@@ -29,33 +29,47 @@ export const startLeaderboardRefresh = () => api.refreshLeaderboard();
 export const neverFetched = (sources) => (sources || []).every((s) => !s.fetchedAt);
 
 // unfetchedSources are the sources with no successful fetch yet; the
-// page gives each its own "belum pernah fetch" note while the others
-// render their data.
+// page gives each its own "has not been fetched yet" note while the
+// others render their data.
 export const unfetchedSources = (sources) => (sources || []).filter((s) => !s.fetchedAt);
 
-// staleSources are the sources whose last refresh failed; each gets a
-// stale banner and the old data stays visible.
-export const staleSources = (sources) => (sources || []).filter((s) => s.lastError);
+// staleSources are the sources whose last refresh failed while holding
+// data — each gets a stale banner and the old rows stay visible. A
+// source that never fetched is not stale: its note carries the error.
+export const staleSources = (sources) => (sources || []).filter((s) => s.lastError && s.fetchedAt);
 
 // ---------- model rows ----------
 
-// modelName is the row's display name: the catalog's name when it has
-// one, the model id otherwise — a display fallback, never a state.
-export const modelName = (m) => m.modelName || m.modelId;
+// UNMAPPED_REASONS are the verdicts that land a row in the Unmapped
+// section — every other reason is a judged row. threshold_unset stays
+// mapped: the source matched, only its cutoffs are missing.
+const UNMAPPED_REASONS = new Set(['unmatched', 'not_fetched', 'alias_not_found', 'ambiguous_match']);
 
-// modelDetail is the row's second line: the provider always, plus the
-// match id when a friendlier name already took the first line.
-export const modelDetail = (m) => (m.modelName ? `${m.providerName} · ${m.modelId}` : m.providerName);
-
-// groupModels splits the configured models into the judged rows and the
-// explicitly unmapped ones — unmatched rows are grouped under their own
-// header, never dropped.
+// groupModels splits the server's effort rows into judged and unmapped
+// model groups, preserving server order — the default row first, then
+// catalog effort order. A group is one configured model inside one
+// section: a model whose rows split across the boundary gets a header
+// in each, carrying only that section's rows.
 export function groupModels(models) {
-  const mapped = [];
-  const unmatched = [];
-  for (const m of models || []) (m.reason === 'unmatched' ? unmatched : mapped).push(m);
-  return { mapped, unmatched };
+  const out = { mapped: [], unmapped: [] };
+  const seen = { mapped: new Map(), unmapped: new Map() };
+  for (const m of models || []) {
+    const sec = UNMAPPED_REASONS.has(m.reason) ? 'unmapped' : 'mapped';
+    const key = `${m.providerId}${m.modelId}`;
+    let g = seen[sec].get(key);
+    if (!g) {
+      g = { key, providerId: m.providerId, providerName: m.providerName, modelId: m.modelId, modelName: m.modelName || '', rows: [] };
+      seen[sec].set(key, g);
+      out[sec].push(g);
+    }
+    g.rows.push(m);
+  }
+  return out;
 }
+
+// unmappedCount is the Unmapped header's number: effort rows, not
+// models — the section lists rows.
+export const unmappedCount = (unmapped) => (unmapped || []).reduce((n, g) => n + g.rows.length, 0);
 
 // ---------- basis ----------
 
@@ -73,11 +87,61 @@ export function fmtScore(source, score) {
 const TIER_LABELS = { frontier: 'Frontier', mid: 'Mid', small: 'Small', unknown: 'Unknown' };
 export const tierLabel = (tier) => TIER_LABELS[tier] || tier || 'Unknown';
 
+// ---------- effort ----------
+
+// EFFORT_LABELS names each wire effort value; "default" and the empty
+// string are both the effort-unset row.
+const EFFORT_LABELS = {
+  '': 'Default effort', default: 'Default effort',
+  none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium',
+  high: 'High', xhigh: 'xHigh', max: 'Max',
+};
+export const effortLabel = (e) => EFFORT_LABELS[e] || e || 'Default effort';
+
+// ---------- rating interval and votes ----------
+
+const fmtNum = (v) => String(Math.round(v));
+
+// ratingCi renders an Arena rating interval "1498–1530"; empty when the
+// source reported no bounds.
+const ratingCi = (a) => (a && a.ratingLower != null && a.ratingUpper != null
+  ? `${fmtNum(a.ratingLower)}–${fmtNum(a.ratingUpper)}` : '');
+
+const fmtVotes = (n) => `${n.toLocaleString('en-US')} votes`;
+
+// arenaDetail is the CI + vote line under an Arena rating — display
+// text only, never an input to any tier.
+export function arenaDetail(a) {
+  if (!a) return '';
+  return [ratingCi(a), a.voteCount != null ? fmtVotes(a.voteCount) : ''].filter(Boolean).join(' · ');
+}
+
+// entryDetail is the subtitle under an "All leaderboards" row: the SWE
+// submit date, or the Arena effort plus its CI and votes.
+export function entryDetail(e, source) {
+  if (source === 'swebench') return e.submitted ? `Submitted ${e.submitted}` : '';
+  return [effortLabel(e.effort), ratingCi(e), e.voteCount != null ? fmtVotes(e.voteCount) : ''].filter(Boolean).join(' · ');
+}
+
+// candidateDetail is the muted tail of a candidate line — the fields
+// that tell rival benchmark rows apart: effort (Arena only), the score
+// in its own unit, and the SWE submit date when present.
+export function candidateDetail(c) {
+  return [
+    c.source === 'arena' ? effortLabel(c.effort) : '',
+    fmtScore(c.source, c.score),
+    c.submitted ? `Submitted ${c.submitted}` : '',
+  ].filter(Boolean).join(' · ');
+}
+
+// ---------- basis ----------
+
 // basisLabel is the verdict's basis line, built only from server
-// fields: the reason picks the label and score/source/harness fill it.
-// The three unknown reasons stay distinct — a missing threshold, no
-// benchmark match, and a source never fetched ask the owner for
-// different actions.
+// fields: the reason picks the label and score/source/harness/effort/
+// candidates fill it. Every unknown reason stays distinct — a missing
+// threshold, no benchmark match, an ambiguous candidate set, a pinned
+// name absent from the fetch, and a source never fetched ask the owner
+// for different actions.
 export function basisLabel(m) {
   switch (m.reason) {
     case 'override':
@@ -85,15 +149,19 @@ export function basisLabel(m) {
     case 'swebench':
       return `SWE-bench · ${fmtScore('swebench', m.score)}${m.harness ? ' · ' + m.harness : ''}`;
     case 'arena':
-      return `LMArena · ${fmtScore('arena', m.score)}`;
+      return `LMArena · ${fmtScore('arena', m.score)} · ${effortLabel(m.effort)}`;
     case 'threshold_unset': {
       const name = m.source === 'arena' ? 'LMArena' : m.source === 'swebench' ? 'SWE-bench' : '';
-      return name ? `${name} ${fmtScore(m.source, m.score)} · ambang belum disetel` : 'Ambang belum disetel';
+      return name ? `${name}: threshold not set` : 'Threshold not set';
     }
     case 'unmatched':
-      return 'Tidak terpetakan';
+      return 'No benchmark match';
     case 'not_fetched':
-      return 'Belum pernah fetch';
+      return 'Never fetched';
+    case 'ambiguous_match':
+      return `Ambiguous: ${(m.candidates || []).length} candidates. Pin one with leaderboard.aliases.`;
+    case 'alias_not_found':
+      return 'Pinned name not in the latest fetch. Check leaderboard.aliases.';
     default:
       return '';
   }
@@ -102,7 +170,7 @@ export function basisLabel(m) {
 // ---------- leaderboard rows ----------
 
 // searchEntries narrows leaderboard rows by display name,
-// case-insensitive — the one query both sections of "Semua leaderboard"
+// case-insensitive — the one query both sections of "All leaderboards"
 // share.
 export function searchEntries(entries, query) {
   const q = (query || '').trim().toLowerCase();
@@ -120,6 +188,24 @@ export function sortByScore(entries, dir) {
     sign * ((a.score || 0) - (b.score || 0)) || (a.modelDisplay || '').localeCompare(b.modelDisplay || ''));
 }
 
+// ambigKey is the (key, effort) bucket an ambiguous entry belongs to —
+// the rows the server could not tell apart.
+export const ambigKey = (e) => `${e.key}${e.effort || ''}`;
+
+// ambiguousGroups buckets the flagged entries so an ambiguous row can
+// name its rival candidates. Display grouping only: the client never
+// picks a winner.
+export function ambiguousGroups(entries) {
+  const groups = new Map();
+  for (const e of entries || []) {
+    if (!e.ambiguous) continue;
+    const key = ambigKey(e);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(e);
+  }
+  return groups;
+}
+
 // ---------- refresh polling ----------
 
 // pollStep is the refresh watcher's decision after each snapshot read:
@@ -133,13 +219,14 @@ export function pollStep(refreshing, elapsedMs) {
 
 // ---------- stamps ----------
 
-// fmtStamp renders a cache timestamp as "Dec 13, 14:03" — the stale
-// banner's fetched-at and last-error times. Unparseable input is ''.
+// fmtStamp renders a cache timestamp as "Dec 13, 13:19" — the stale
+// banner's and unfetched note's times, always English regardless of the
+// browser locale. Unparseable input is ''.
 export function fmtStamp(iso) {
   const d = new Date(iso);
   if (!iso || Number.isNaN(d.getTime())) return '';
   try {
-    return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
+    return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
   } catch {
     return iso;
   }

@@ -78,3 +78,64 @@ func TestLeaderboardConfigValidEdgeCases(t *testing.T) {
 		}
 	}
 }
+
+func TestLeaderboardAliasesParse(t *testing.T) {
+	c, err := Validate([]byte(`{
+		"leaderboard": {
+			"aliases": {
+				"prov_a:anthropic/claude-opus-5.5:high": "Claude Opus 5.5 (High)",
+				"prov_b:openrouter/x:free:default": "Qwen3 Coder (2025-07-31)",
+				"prov_c:m:max": "  Padded Name  "
+			}
+		}
+	}`))
+	if err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	aliases := c.Leaderboard.Aliases
+	if aliases["prov_a:anthropic/claude-opus-5.5:high"] != "Claude Opus 5.5 (High)" {
+		t.Fatalf("aliases = %+v", aliases)
+	}
+	// Model ids may contain ":" — provider is the first segment, effort
+	// the last, model everything between.
+	if aliases["prov_b:openrouter/x:free:default"] != "Qwen3 Coder (2025-07-31)" {
+		t.Fatalf("colon model id not preserved: %+v", aliases)
+	}
+	// Normalize trims the pinned display name.
+	if aliases["prov_c:m:max"] != "Padded Name" {
+		t.Fatalf("alias value not trimmed: %+v", aliases)
+	}
+}
+
+func TestLeaderboardAliasesValidation(t *testing.T) {
+	for name, tc := range map[string]struct {
+		doc string
+	}{
+		"missing effort":       {`{"leaderboard":{"aliases":{"p:m":"X"}}}`},
+		"empty provider":       {`{"leaderboard":{"aliases":{"": "X"}}}`},
+		"empty provider colon": {`{"leaderboard":{"aliases":{":m:high":"X"}}}`},
+		"empty model":          {`{"leaderboard":{"aliases":{"p::high":"X"}}}`},
+		"empty effort":         {`{"leaderboard":{"aliases":{"p:m:":"X"}}}`},
+		"invalid effort":       {`{"leaderboard":{"aliases":{"p:m:bogus":"X"}}}`},
+		"uppercase effort":     {`{"leaderboard":{"aliases":{"p:m:High":"X"}}}`},
+		"empty value":          {`{"leaderboard":{"aliases":{"p:m:high":""}}}`},
+		"whitespace value":     {`{"leaderboard":{"aliases":{"p:m:high":"   "}}}`},
+		"non-string value":     {`{"leaderboard":{"aliases":{"p:m:high":3}}}`},
+	} {
+		if _, err := Validate([]byte(tc.doc)); err == nil {
+			t.Errorf("%s: expected validation error for %s", name, tc.doc)
+		}
+	}
+}
+
+func TestLeaderboardAliasesValidEdgeCases(t *testing.T) {
+	for name, doc := range map[string]string{
+		"default effort": `{"leaderboard":{"aliases":{"p:m:default":"X"}}}`,
+		"every level":    `{"leaderboard":{"aliases":{"p:m:none":"A","p:m:minimal":"B","p:m:low":"C","p:m:medium":"D","p:m:xhigh":"E"}}}`,
+		"colon in model": `{"leaderboard":{"aliases":{"p:a:b:c:high":"X"}}}`,
+	} {
+		if _, err := Validate([]byte(doc)); err != nil {
+			t.Errorf("%s: unexpected error: %v", name, err)
+		}
+	}
+}

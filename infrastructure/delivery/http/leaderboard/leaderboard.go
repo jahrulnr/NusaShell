@@ -68,21 +68,47 @@ type sourceDTO struct {
 	LastErrorAt  *string `json:"lastErrorAt"`
 }
 
-// modelDTO flattens one configured model's verdict: tier/reason/score/
-// source/harness describe the deciding match (all empty on override or
-// no match), while swebench/arena carry each source's own matched score.
+// modelDTO is one provider row's leaderboard verdict. tier/reason/
+// score/source/harness/matchedDisplay describe the deciding match;
+// swebench and arena carry each source's own matched entry for this row
+// (swebench is model-level — identical on every effort row — while
+// arena is this effort row's); candidates lists the rows an ambiguous
+// match could have meant and is [] otherwise.
 type modelDTO struct {
-	ProviderID   string                       `json:"providerId"`
-	ProviderName string                       `json:"providerName"`
-	ModelID      string                       `json:"modelId"`
-	ModelName    string                       `json:"modelName"`
-	Tier         string                       `json:"tier"`
-	Reason       string                       `json:"reason"`
-	Score        *float64                     `json:"score"`
-	Source       *valueobject.BenchmarkSource `json:"source"`
-	Harness      string                       `json:"harness"`
-	Swebench     *float64                     `json:"swebench"`
-	Arena        *float64                     `json:"arena"`
+	ProviderID     string                       `json:"providerId"`
+	ProviderName   string                       `json:"providerName"`
+	ModelID        string                       `json:"modelId"`
+	ModelName      string                       `json:"modelName"`
+	Effort         string                       `json:"effort"`
+	Tier           string                       `json:"tier"`
+	Reason         string                       `json:"reason"`
+	Source         *valueobject.BenchmarkSource `json:"source"`
+	Score          *float64                     `json:"score"`
+	Harness        string                       `json:"harness"`
+	MatchedDisplay *string                      `json:"matchedDisplay"`
+	Swebench       *swebenchMatchDTO            `json:"swebench"`
+	Arena          *arenaMatchDTO               `json:"arena"`
+	Candidates     []valueobject.BenchmarkEntry `json:"candidates"`
+}
+
+// swebenchMatchDTO is the model-level SWE-bench match: the score's
+// harness and submit date ride along for display.
+type swebenchMatchDTO struct {
+	Score     float64 `json:"score"`
+	Display   string  `json:"display"`
+	Harness   string  `json:"harness"`
+	Submitted string  `json:"submitted"`
+}
+
+// arenaMatchDTO is the effort row's Arena match. ratingLower,
+// ratingUpper, and voteCount are display-only — they never feed the
+// tier decision, which reads the point estimate alone.
+type arenaMatchDTO struct {
+	Rating      float64  `json:"rating"`
+	Display     string   `json:"display"`
+	RatingLower *float64 `json:"ratingLower"`
+	RatingUpper *float64 `json:"ratingUpper"`
+	VoteCount   *int     `json:"voteCount"`
 }
 
 func snapshotJSON(snap appleaderboard.Snapshot, refreshing bool) snapshotDTO {
@@ -100,18 +126,25 @@ func snapshotJSON(snap appleaderboard.Snapshot, refreshing bool) snapshotDTO {
 	}
 	models := make([]modelDTO, 0, len(snap.Models))
 	for _, m := range snap.Models {
+		effort := "default"
+		if m.Effort != "" {
+			effort = m.Effort.String()
+		}
 		models = append(models, modelDTO{
-			ProviderID:   m.ProviderID,
-			ProviderName: m.ProviderName,
-			ModelID:      m.ModelID,
-			ModelName:    m.ModelName,
-			Tier:         m.Verdict.Tier.String(),
-			Reason:       m.Verdict.Reason.String(),
-			Score:        m.Verdict.Score,
-			Source:       m.Verdict.Source,
-			Harness:      m.Verdict.Harness,
-			Swebench:     m.Swebench,
-			Arena:        m.Arena,
+			ProviderID:     m.ProviderID,
+			ProviderName:   m.ProviderName,
+			ModelID:        m.ModelID,
+			ModelName:      m.ModelName,
+			Effort:         effort,
+			Tier:           m.Verdict.Tier.String(),
+			Reason:         m.Verdict.Reason.String(),
+			Score:          m.Verdict.Score,
+			Source:         m.Verdict.Source,
+			Harness:        m.Verdict.Harness,
+			MatchedDisplay: matchedDisplay(m.Verdict.Match),
+			Swebench:       swebenchMatch(m.Swebench),
+			Arena:          arenaMatch(m.Arena),
+			Candidates:     nonNilEntries(m.Verdict.Candidates),
 		})
 	}
 	return snapshotDTO{
@@ -120,6 +153,41 @@ func snapshotJSON(snap appleaderboard.Snapshot, refreshing bool) snapshotDTO {
 		Swebench:   nonNilEntries(snap.Swebench),
 		Arena:      nonNilEntries(snap.Arena),
 		Models:     models,
+	}
+}
+
+// matchedDisplay is the upstream display the deciding match used;
+// null when the verdict matched nothing single — none or ambiguous.
+func matchedDisplay(e *valueobject.BenchmarkEntry) *string {
+	if e == nil {
+		return nil
+	}
+	display := e.ModelDisplay
+	return &display
+}
+
+func swebenchMatch(e *valueobject.BenchmarkEntry) *swebenchMatchDTO {
+	if e == nil {
+		return nil
+	}
+	return &swebenchMatchDTO{
+		Score:     e.Score,
+		Display:   e.ModelDisplay,
+		Harness:   e.Agent,
+		Submitted: e.Submitted,
+	}
+}
+
+func arenaMatch(e *valueobject.BenchmarkEntry) *arenaMatchDTO {
+	if e == nil {
+		return nil
+	}
+	return &arenaMatchDTO{
+		Rating:      e.Score,
+		Display:     e.ModelDisplay,
+		RatingLower: e.RatingLower,
+		RatingUpper: e.RatingUpper,
+		VoteCount:   e.VoteCount,
 	}
 }
 

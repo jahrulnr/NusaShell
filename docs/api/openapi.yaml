@@ -4263,17 +4263,24 @@ paths:
       summary: The benchmark leaderboard snapshot
       description: >
         The cached SWE-bench and LMArena leaderboards plus every configured
-        model's capability tier. This reads the local cache only — it never
-        fetches upstream; `refreshing` reports whether a refresh is in
-        flight. `sources` is each feed's cache status in fetch order;
-        `swebench` and `arena` are the deduplicated rows (the best
-        single-model result per normalized model key, sibling results under
-        `variants`); `models` is every configured provider model's verdict —
-        tier decided by the owner override first, then SWE-bench, then
-        LMArena — with each source's own matched score beside it. `tier`,
-        `reason`, `score`, `source`, and `harness` describe the deciding
-        match: on an owner `override` or when nothing matched, `score` and
-        `source` are null and `harness` is empty.
+        model row's capability tier — one row per model at one effort.
+        This reads the local cache only — it never fetches upstream;
+        `refreshing` reports whether a refresh is in flight. `sources` is
+        each feed's cache status in fetch order; `swebench` and `arena`
+        are the deduplicated rows (one per source, key, and effort —
+        `ambiguous` rows never match silently, SWE-bench sibling harness
+        results under `variants`); `models` is every provider row's
+        verdict — tier decided by the owner override first, then
+        SWE-bench, then LMArena (key+effort, or the owner's alias pin on
+        the exact upstream display). `tier`, `reason`, `source`, `score`,
+        `harness`, and `matchedDisplay` describe the deciding match: an
+        `override` still shows the benchmark match's fields when one
+        exists, `ambiguous_match` names the candidates' source with
+        `score`/`matchedDisplay` null, and `candidates` lists the rows the
+        ambiguous match could have meant. `swebench`/`arena` on a model row are each
+        source's own matched entry under the plain lookup — `ratingLower`,
+        `ratingUpper`, and `voteCount` are display-only and never feed
+        `tier`.
       responses:
         "200":
           description: The snapshot.
@@ -8315,31 +8322,59 @@ components:
         lastErrorAt: { type: string, format: date-time, nullable: true }
     LeaderboardEntry:
       type: object
-      description: "One deduplicated leaderboard row — the best single-model result for a normalized model key; `variants` keeps the sibling results (sorted, no scoring effect). `score` is the source's native unit: percent resolved for swebench, rating for arena. `agent` is the harness that earned the score and is absent for arena rows."
+      description: "One deduplicated leaderboard row — one row per (source, key, effort). `score` is the source's native unit: percent resolved for swebench, rating for arena. `agent` is the harness that earned the score and is absent for arena rows. `effort` is the Arena reasoning effort the upstream name stated (absent when unstated); `submitted` is the row's upstream date; `ratingLower`/`ratingUpper`/`voteCount` are Arena display metadata; `ambiguous` marks rows whose key is claimed by more than one display or duplicated upstream — they never match silently; `variants` keeps SWE-bench sibling harness results (sorted, no scoring effect)."
       required: [source, modelDisplay, key, score]
       properties:
         source: { type: string, enum: [swebench, arena] }
         modelDisplay: { type: string }
-        key: { type: string, description: "Normalized match key — sorted lowercase alphanumeric tokens." }
+        key: { type: string, description: "Normalized match key — sorted lowercase alphanumeric tokens of the base name (effort tokens excluded)." }
         score: { type: number, format: double }
         agent: { type: string }
+        effort: { type: string, enum: [none, minimal, low, medium, high, xhigh, max], description: "Arena reasoning effort parsed from the upstream name; absent when unstated." }
+        submitted: { type: string, description: "The row's upstream date (SWE-bench submit date or Arena publish date)." }
+        ratingLower: { type: number, format: double, nullable: true }
+        ratingUpper: { type: number, format: double, nullable: true }
+        voteCount: { type: integer, nullable: true }
+        ambiguous: { type: boolean, description: "True when the row's key is claimed by more than one display or duplicated upstream; such rows never match a provider row silently." }
         variants: { type: array, items: { $ref: "#/components/schemas/LeaderboardEntry" } }
+    LeaderboardSwebenchMatch:
+      type: object
+      description: "The model-level SWE-bench match — identical on every effort row of the model."
+      required: [score, display, harness, submitted]
+      properties:
+        score: { type: number, format: double }
+        display: { type: string }
+        harness: { type: string }
+        submitted: { type: string }
+    LeaderboardArenaMatch:
+      type: object
+      description: "This effort row's LMArena match under the plain key+effort lookup. `ratingLower`/`ratingUpper`/`voteCount` are display-only and never feed the tier decision."
+      required: [rating, display, ratingLower, ratingUpper, voteCount]
+      properties:
+        rating: { type: number, format: double }
+        display: { type: string }
+        ratingLower: { type: number, format: double, nullable: true }
+        ratingUpper: { type: number, format: double, nullable: true }
+        voteCount: { type: integer, nullable: true }
     LeaderboardModel:
       type: object
-      description: "One configured model's leaderboard row. `tier`/`reason`/`score`/`source`/`harness` describe the deciding match — `score` and `source` are null and `harness` empty on an owner `override` or when nothing matched; `swebench`/`arena` are each source's own matched score (null when unmatched there)."
-      required: [providerId, providerName, modelId, modelName, tier, reason, score, source, harness, swebench, arena]
+      description: "One provider row's leaderboard verdict — a model at one effort. `tier`/`reason`/`source`/`score`/`harness`/`matchedDisplay` describe the deciding match — owner override first, then SWE-bench, then LMArena (key+effort, or the owner's alias pin on the exact upstream display). An `override` still shows the benchmark match's fields when one exists; `ambiguous_match` sets `source` to the candidates' source with `score`/`matchedDisplay` null and `harness` empty; `candidates` lists every entry an ambiguous match could have meant (`[]` otherwise). `swebench`/`arena` are each source's own matched entry under the plain lookup (null when unmatched there)."
+      required: [providerId, providerName, modelId, modelName, effort, tier, reason, source, score, harness, matchedDisplay, swebench, arena, candidates]
       properties:
         providerId: { type: string }
         providerName: { type: string }
         modelId: { type: string }
         modelName: { type: string }
+        effort: { type: string, enum: [default, none, minimal, low, medium, high, xhigh, max], description: "\"default\" for the effort-unset row, else the effort level." }
         tier: { type: string, enum: [frontier, mid, small, unknown] }
-        reason: { type: string, enum: [override, swebench, arena, threshold_unset, unmatched, not_fetched] }
-        score: { type: number, format: double, nullable: true }
+        reason: { type: string, enum: [override, swebench, arena, threshold_unset, unmatched, not_fetched, ambiguous_match, alias_not_found] }
         source: { type: string, enum: [swebench, arena], nullable: true }
-        harness: { type: string }
-        swebench: { type: number, format: double, nullable: true }
-        arena: { type: number, format: double, nullable: true }
+        score: { type: number, format: double, nullable: true, description: "Point estimate of the deciding match; null when none." }
+        harness: { type: string, description: "SWE-bench harness of the deciding match; empty otherwise." }
+        matchedDisplay: { type: string, nullable: true, description: "Upstream display the deciding match used; null when no single match." }
+        swebench: { anyOf: [{ $ref: "#/components/schemas/LeaderboardSwebenchMatch" }, { type: "null" }] }
+        arena: { anyOf: [{ $ref: "#/components/schemas/LeaderboardArenaMatch" }, { type: "null" }] }
+        candidates: { type: array, items: { $ref: "#/components/schemas/LeaderboardEntry" }, description: "Every entry an ambiguous_match could have meant; [] otherwise." }
     LeaderboardSnapshot:
       type: object
       required: [refreshing, sources, swebench, arena, models]

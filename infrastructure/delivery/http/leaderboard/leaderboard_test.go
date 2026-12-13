@@ -261,19 +261,35 @@ func TestGetAfterRefresh(t *testing.T) {
 	sweModel := modelRow(t, body, "anthropic/claude-sonnet-4.5")
 	if sweModel["tier"] != "mid" || sweModel["reason"] != "swebench" ||
 		sweModel["score"] != 72.5 || sweModel["source"] != "swebench" ||
-		sweModel["harness"] != "Sonar Foundation Agent" || sweModel["swebench"] != 72.5 ||
-		sweModel["arena"] != nil {
+		sweModel["harness"] != "Sonar Foundation Agent" ||
+		sweModel["effort"] != "default" || sweModel["matchedDisplay"] != "Claude Sonnet 4.5" {
 		t.Fatalf("swebench model row = %v", sweModel)
+	}
+	sweMatch, _ := sweModel["swebench"].(map[string]any)
+	if sweMatch["score"] != 72.5 || sweMatch["display"] != "Claude Sonnet 4.5" ||
+		sweMatch["harness"] != "Sonar Foundation Agent" {
+		t.Fatalf("swebench match = %v", sweMatch)
+	}
+	if sweModel["arena"] != nil {
+		t.Fatalf("arena match must be null: %v", sweModel["arena"])
 	}
 	arenaModel := modelRow(t, body, "openai/gpt-5")
 	if arenaModel["tier"] != "frontier" || arenaModel["reason"] != "arena" ||
 		arenaModel["score"] != float64(1500) || arenaModel["source"] != "arena" ||
-		arenaModel["arena"] != float64(1500) || arenaModel["swebench"] != nil {
+		arenaModel["matchedDisplay"] != "GPT-5" {
 		t.Fatalf("arena model row = %v", arenaModel)
+	}
+	arenaMatch, _ := arenaModel["arena"].(map[string]any)
+	if arenaMatch["rating"] != float64(1500) || arenaMatch["display"] != "GPT-5" {
+		t.Fatalf("arena match = %v", arenaMatch)
+	}
+	if arenaModel["swebench"] != nil {
+		t.Fatalf("swebench match must be null: %v", arenaModel["swebench"])
 	}
 	unknown := modelRow(t, body, "other/unknown")
 	if unknown["tier"] != "unknown" || unknown["reason"] != "unmatched" ||
-		unknown["score"] != nil || unknown["swebench"] != nil || unknown["arena"] != nil {
+		unknown["score"] != nil || unknown["swebench"] != nil || unknown["arena"] != nil ||
+		unknown["matchedDisplay"] != nil {
 		t.Fatalf("unmatched model row = %v", unknown)
 	}
 
@@ -281,7 +297,7 @@ func TestGetAfterRefresh(t *testing.T) {
 	// on the same cache — matched and unmatched alike.
 	for _, raw := range arrayOf(t, body, "models") {
 		m, _ := raw.(map[string]any)
-		v, err := svc.Verdict(context.Background(), m["providerId"].(string), m["modelId"].(string))
+		v, err := svc.Verdict(context.Background(), m["providerId"].(string), m["modelId"].(string), "")
 		if err != nil {
 			t.Fatalf("Verdict: %v", err)
 		}
@@ -448,5 +464,132 @@ func TestPostRefreshIsAcceptedAndSingleFlight(t *testing.T) {
 	_, getBody = do(t, r, http.MethodGet, "/api/leaderboard")
 	if getBody["refreshing"] != false {
 		t.Fatalf("refreshing after flight = %v", getBody["refreshing"])
+	}
+}
+
+func providerWithEfforts(t *testing.T, id string, modelID string, efforts ...enum.Effort) aggregate.Provider {
+	t.Helper()
+	p, err := aggregate.NewProvider(id, "Provider "+id, "https://example.com", enum.StyleCompletion)
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	model, err := entity.NewModel(modelID)
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	model.SetSupportedEfforts(efforts)
+	p.SetModels([]entity.Model{model})
+	return p
+}
+
+func modelRowAt(t *testing.T, body map[string]any, modelID, effort string) map[string]any {
+	t.Helper()
+	for _, raw := range arrayOf(t, body, "models") {
+		m, _ := raw.(map[string]any)
+		if m["modelId"] == modelID && m["effort"] == effort {
+			return m
+		}
+	}
+	t.Fatalf("no model row for %s effort %s in %v", modelID, effort, body["models"])
+	return nil
+}
+
+func TestGetModelRowWireShape(t *testing.T) {
+	lower, upper := 1498.0, 1530.0
+	votes := 2311
+	swe := &fakeFetcher{result: valueobject.FetchedBenchmark{
+		Entries: []valueobject.BenchmarkEntry{{
+			Source: valueobject.SourceSwebench, ModelDisplay: "Claude Sonnet 4.5",
+			Key: "4 5 claude sonnet", Score: 72.5, Agent: "Sonar Foundation Agent",
+			Submitted: "2025-10-15",
+		}},
+		UpstreamDate: "2026-02-26",
+	}}
+	arena := &fakeFetcher{result: valueobject.FetchedBenchmark{
+		Entries: []valueobject.BenchmarkEntry{
+			{
+				Source: valueobject.SourceArena, ModelDisplay: "Claude Opus 5.5 (High)",
+				Key: "5 5 claude opus", Score: 1514, Effort: enum.EffortHigh,
+				RatingLower: &lower, RatingUpper: &upper, VoteCount: &votes,
+			},
+			{
+				Source: valueobject.SourceArena, ModelDisplay: "Twin A", Key: "a twin", Score: 1400, Effort: enum.EffortHigh,
+			},
+			{
+				Source: valueobject.SourceArena, ModelDisplay: "Twin A", Key: "a twin", Score: 1390, Effort: enum.EffortHigh, Ambiguous: true,
+			},
+		},
+		UpstreamDate: "2026-11-22",
+	}}
+	providers := fakeProviders{list: []aggregate.Provider{
+		providerWithEfforts(t, "prov_a", "anthropic/claude-opus-5.5", enum.EffortHigh),
+		providerWithEfforts(t, "prov_b", "vendor/twin-a", enum.EffortHigh),
+	}}
+	settings := appleaderboard.Settings{
+		Thresholds: map[valueobject.BenchmarkSource]valueobject.Thresholds{
+			valueobject.SourceSwebench: {FrontierMin: f64p(80), MidMin: f64p(50)},
+			valueobject.SourceArena:    {FrontierMin: f64p(1400), MidMin: f64p(1200)},
+		},
+	}
+	svc := newService(t, fetchers(swe, arena), providers, settings)
+	svc.Refresh(context.Background())
+	_, body := do(t, router(t, svc), http.MethodGet, "/api/leaderboard")
+
+	// The high-effort row: matched arena entry with rating CI and votes.
+	high := modelRowAt(t, body, "anthropic/claude-opus-5.5", "high")
+	wantKeys := map[string]bool{
+		"providerId": true, "providerName": true, "modelId": true, "modelName": true,
+		"effort": true, "tier": true, "reason": true, "source": true, "score": true,
+		"harness": true, "matchedDisplay": true, "swebench": true, "arena": true, "candidates": true,
+	}
+	if len(high) != len(wantKeys) {
+		t.Fatalf("model row keys = %v", high)
+	}
+	for k := range high {
+		if !wantKeys[k] {
+			t.Fatalf("unexpected key %q in model row: %v", k, high)
+		}
+	}
+	if high["tier"] != "frontier" || high["reason"] != "arena" || high["score"] != float64(1514) ||
+		high["source"] != "arena" || high["matchedDisplay"] != "Claude Opus 5.5 (High)" {
+		t.Fatalf("high row verdict = %v", high)
+	}
+	am, _ := high["arena"].(map[string]any)
+	if am["rating"] != float64(1514) || am["display"] != "Claude Opus 5.5 (High)" ||
+		am["ratingLower"] != lower || am["ratingUpper"] != upper || am["voteCount"] != float64(votes) {
+		t.Fatalf("arena match = %v", am)
+	}
+	// swebench/arena are objects-or-null now — never the old flat numbers.
+	if _, isNum := high["swebench"].(float64); isNum {
+		t.Fatalf("swebench must be an object or null, got %v", high["swebench"])
+	}
+	if high["swebench"] != nil {
+		t.Fatalf("swebench must be null (no swe match for this model): %v", high["swebench"])
+	}
+	if cands := arrayOf(t, high, "candidates"); len(cands) != 0 {
+		t.Fatalf("candidates = %v, want []", cands)
+	}
+
+	// The default row of the same model: effort "" matches no arena row.
+	def := modelRowAt(t, body, "anthropic/claude-opus-5.5", "default")
+	if def["reason"] != "unmatched" || def["arena"] != nil || def["matchedDisplay"] != nil {
+		t.Fatalf("default row = %v", def)
+	}
+
+	// The ambiguous pair: two candidates, no single match anywhere.
+	amb := modelRowAt(t, body, "vendor/twin-a", "high")
+	if amb["reason"] != "ambiguous_match" || amb["tier"] != "unknown" ||
+		amb["score"] != nil || amb["matchedDisplay"] != nil || amb["arena"] != nil {
+		t.Fatalf("ambiguous row = %v", amb)
+	}
+	cands := arrayOf(t, amb, "candidates")
+	if len(cands) != 2 {
+		t.Fatalf("candidates = %v, want 2", cands)
+	}
+	for _, raw := range cands {
+		c, _ := raw.(map[string]any)
+		if c["modelDisplay"] != "Twin A" || c["ambiguous"] != true || c["effort"] != "high" {
+			t.Fatalf("candidate = %v", c)
+		}
 	}
 }

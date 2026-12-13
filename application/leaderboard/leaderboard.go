@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -24,6 +26,10 @@ const (
 	// maxCacheAge is how old the oldest source snapshot may be before Run
 	// refreshes at start.
 	maxCacheAge = 24 * time.Hour
+	// sourceFetchTimeout bounds one source's fetch leg: the worst case is
+	// every page of a source paying getWithRetry's attempts and backoff,
+	// so without it one stalled upstream holds the whole flight open.
+	sourceFetchTimeout = 5 * time.Minute
 )
 
 // sources is the fixed fetch order — also the display order of SourceView.
@@ -35,11 +41,16 @@ type ProviderModels interface {
 	List(ctx context.Context) ([]aggregate.Provider, error)
 }
 
-// Settings carries the owner-configured thresholds and overrides into the
-// use case as values; config parsing stays in infrastructure/config.
+// Settings carries the owner-configured thresholds, overrides, and
+// aliases into the use case as values; config parsing stays in
+// infrastructure/config.
 type Settings struct {
 	Thresholds map[valueobject.BenchmarkSource]valueobject.Thresholds
 	Overrides  map[string]valueobject.Tier
+	// Aliases pins a provider row's Arena match to an exact upstream
+	// display name, keyed "<providerId>:<modelId>:<wireEffort>" where
+	// wireEffort is "default" for the effort-unset row.
+	Aliases map[string]string
 }
 
 // Deps are the use case's outside capabilities.
@@ -78,17 +89,19 @@ type SourceView struct {
 	LastErrorAt  time.Time
 }
 
-// ModelBenchmark is one configured model's leaderboard row: its verdict
-// plus the score each source matched it with, nil where unmatched.
+// ModelBenchmark is one configured model row's leaderboard entry: a
+// model at one effort ("" = the default row), its verdict, and the
+// entry each source matched it with — nil where unmatched or ambiguous.
 type ModelBenchmark struct {
 	ProviderID   string
 	ProviderName string
 	ModelID      string
 	ModelName    string
+	Effort       enum.Effort
 	Key          string
 	Verdict      valueobject.Verdict
-	Swebench     *float64
-	Arena        *float64
+	Swebench     *valueobject.BenchmarkEntry
+	Arena        *valueobject.BenchmarkEntry
 }
 
 // Snapshot is the leaderboard read model: per-source cache status, the
@@ -125,28 +138,43 @@ func New(deps Deps) *Service {
 	return &Service{deps: deps, now: now}
 }
 
-// Verdict decides one model's tier from the cache alone — no network.
-// providerID and modelID name the configured model; the override lookup
-// key is "<providerId>:<modelId>".
-func (s *Service) Verdict(ctx context.Context, providerID, modelID string) (valueobject.Verdict, error) {
+// Verdict decides one model row's tier from the cache alone — no
+// network. providerID and modelID name the configured model, effort its
+// row ("" = default); the override lookup key is
+// "<providerId>:<modelId>" and stays effort-independent.
+func (s *Service) Verdict(ctx context.Context, providerID, modelID string, effort enum.Effort) (valueobject.Verdict, error) {
 	cache, err := s.deps.Cache.Load(ctx)
 	if err != nil {
 		return valueobject.Verdict{}, err
 	}
-	return s.decide(cache, providerID, modelID), nil
+	return s.decide(cache, providerID, modelID, effort), nil
 }
 
 // decide is the shared path Verdict and Snapshot both take: cache plus
 // settings in, the domain's Decide out.
-func (s *Service) decide(cache drepo.BenchmarkCache, providerID, modelID string) valueobject.Verdict {
-	in := valueobject.TierInput{Key: valueobject.NameKey(modelID)}
+func (s *Service) decide(cache drepo.BenchmarkCache, providerID, modelID string, effort enum.Effort) valueobject.Verdict {
+	return valueobject.Decide(s.tierInput(cache, providerID, modelID, effort))
+}
+
+// tierInput assembles everything Decide reads for one provider row —
+// key, effort, override, alias pin, and both sources' cache inputs.
+func (s *Service) tierInput(cache drepo.BenchmarkCache, providerID, modelID string, effort enum.Effort) valueobject.TierInput {
+	in := valueobject.TierInput{Key: valueobject.NameKey(modelID), Effort: effort}
 	if tier, ok := s.deps.Settings.Overrides[providerID+":"+modelID]; ok {
 		t := tier
 		in.Override = &t
 	}
+	wireEffort := "default"
+	if effort != "" {
+		wireEffort = effort.String()
+	}
+	if alias, ok := s.deps.Settings.Aliases[providerID+":"+modelID+":"+wireEffort]; ok {
+		a := alias
+		in.ArenaAlias = &a
+	}
 	in.Swebench = s.sourceInput(cache, valueobject.SourceSwebench)
 	in.Arena = s.sourceInput(cache, valueobject.SourceArena)
-	return valueobject.Decide(in)
+	return in
 }
 
 func (s *Service) sourceInput(cache drepo.BenchmarkCache, source valueobject.BenchmarkSource) valueobject.SourceInput {
@@ -200,20 +228,24 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 		for _, m := range prov.Models() {
 			modelID := m.ID()
 			key := valueobject.NameKey(modelID)
-			mb := ModelBenchmark{
-				ProviderID:   prov.ID(),
-				ProviderName: prov.Name(),
-				ModelID:      modelID,
-				ModelName:    m.Name(),
-				Key:          key,
-				Verdict:      s.decide(cache, prov.ID(), modelID),
+			for _, effort := range effortRows(m) {
+				in := s.tierInput(cache, prov.ID(), modelID, effort)
+				mb := ModelBenchmark{
+					ProviderID:   prov.ID(),
+					ProviderName: prov.Name(),
+					ModelID:      modelID,
+					ModelName:    m.Name(),
+					Effort:       effort,
+					Key:          key,
+					Verdict:      valueobject.Decide(in),
+				}
+				mb.Swebench = matchedEntry(valueobject.MatchEntries(in.Swebench.Entries, key, "", valueobject.SourceSwebench))
+				mb.Arena = matchedEntry(valueobject.ArenaMatches(in))
+				out.Models = append(out.Models, mb)
 			}
-			mb.Swebench = matchedScore(cache[valueobject.SourceSwebench].Entries, key)
-			mb.Arena = matchedScore(cache[valueobject.SourceArena].Entries, key)
-			out.Models = append(out.Models, mb)
 		}
 	}
-	sort.Slice(out.Models, func(i, j int) bool {
+	sort.SliceStable(out.Models, func(i, j int) bool {
 		a, b := out.Models[i], out.Models[j]
 		if a.ProviderID != b.ProviderID {
 			return a.ProviderID < b.ProviderID
@@ -223,16 +255,31 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 	return out, nil
 }
 
-// matchedScore returns the score of the deduplicated row a model key hit
-// in one source, or nil when nothing matched.
-func matchedScore(entries []valueobject.BenchmarkEntry, key string) *float64 {
-	for _, e := range entries {
-		if e.Key == key {
-			score := e.Score
-			return &score
+// effortRows is one model's leaderboard row set: the default row first,
+// then one row per catalog-declared effort in catalog order. "default"
+// and the zero value are the default row itself, never a second row.
+func effortRows(m entity.Model) []enum.Effort {
+	rows := []enum.Effort{""}
+	for _, e := range m.SupportedEfforts() {
+		if e == "" || e == enum.EffortDefault {
+			continue
 		}
+		rows = append(rows, e)
 	}
-	return nil
+	return rows
+}
+
+// matchedEntry returns the single entry a row hits — nil when nothing
+// matched and nil when the match is ambiguous, since neither names one
+// row the page could show as "the" match. The caller picks the match set
+// (MatchEntries for the model-level SWE card, ArenaMatches — the same
+// step Decide runs — for the effort row's Arena card).
+func matchedEntry(matches []valueobject.BenchmarkEntry) *valueobject.BenchmarkEntry {
+	if len(matches) != 1 {
+		return nil
+	}
+	e := matches[0]
+	return &e
 }
 
 // Start begins a refresh on the Lifetime context unless one is running;
@@ -313,7 +360,9 @@ func (s *Service) refreshSource(source valueobject.BenchmarkSource, now time.Tim
 		res.Error = "no fetcher configured"
 		return res
 	}
-	fetched, err := fetcher.Fetch(s.deps.Lifetime)
+	fetchCtx, cancel := context.WithTimeout(s.deps.Lifetime, sourceFetchTimeout)
+	fetched, err := fetcher.Fetch(fetchCtx)
+	cancel()
 	if err != nil {
 		res.Error = err.Error()
 		if saveErr := s.failOpen(source, err, now); saveErr != nil {
