@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -173,7 +172,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// brief (ADR-0015 §3) joins it for this turn only — rendered at request
 	// time, never stored with the room, and never part of the head.
 	if conv.SystemPrompt() == "" {
-		if err := d.syncSystemHead(ctx, convID, conv, driver); err != nil {
+		if err := d.syncSystemHead(ctx, conv, driver, origin); err != nil {
 			return err
 		}
 		if brief, ok := dservice.ContactBriefFrom(ctx); ok {
@@ -361,38 +360,18 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				return err
 			}
 		}
-		// Context records — the turn's origin, the deferred inventories,
-		// the environment's tool snapshots, and pending completions — are
-		// canonical room announcements delivered as harness reminders.
-		// They belong to unconfined turns only: a confined contact's
-		// replay hides every reminder line, so writing one would move an
+		// Standing context is canonical room state: the committed head
+		// carries every section, and one syncContext pass at the step
+		// boundary diffs them all — section changes, removals, the turn's
+		// origin, the worker note, pending completions — into a single
+		// harness reminder.
+		// It belongs to unconfined turns only: a confined contact's replay
+		// hides every reminder line, so writing one would move an
 		// announced baseline — or spend a completion — its audience never
-		// saw. Where the turn came from stays out of the committed head:
-		// the head is frozen for the room's life, so per-turn facts can
-		// never join it; a reminder lands only when the origin differs
-		// from the last announced one. The deferred catalogs' accessible
-		// refs ride the same way — a snapshot lands only when the name
-		// set changes. The environment renders its system tool snapshots
-		// each step; unchanged ones dedup away so only semantic change
-		// costs a reminder, and a record a contact's access denies never
-		// renders.
+		// saw; its fresh per-turn prompt already carries the sections its
+		// grant allows plus the origin.
 		if !dservice.ConfinedWorkspace(ctx) {
-			if err := d.appendOriginContext(ctx, convID, conv, origin); err != nil {
-				return err
-			}
-			if err := d.appendWorkerContext(ctx, convID, conv); err != nil {
-				return err
-			}
-			if err := d.appendMCPInventoryContext(ctx, convID, conv); err != nil {
-				return err
-			}
-			if err := d.appendBuiltinInventoryContext(ctx, convID, conv, driver); err != nil {
-				return err
-			}
-			if err := d.appendToolContexts(ctx, convID, conv, driver); err != nil {
-				return err
-			}
-			if err := d.appendCompletionReminder(ctx, convID, conv); err != nil {
+			if err := d.syncContext(ctx, convID, conv, driver, origin); err != nil {
 				return err
 			}
 		}
@@ -1385,40 +1364,6 @@ func hasMessage(conv *aggregate.Conversation, id string) bool {
 		}
 	}
 	return false
-}
-
-// appendOriginContext records where the turn came from as one harness
-// reminder, appended before the provider call it informs. It stays out
-// of the system prompt so the cached prefix never changes with the
-// transport, and out of the committed head because per-turn facts can
-// never join it. The announced baseline is the structured origin: a
-// reminder lands only when this turn's origin differs from the last one
-// announced — the same origin repeated costs nothing, a different one —
-// or a sealed one after compaction — is told again.
-func (d Deps) appendOriginContext(ctx context.Context, convID string, conv *aggregate.Conversation, origin valueobject.TurnOrigin) error {
-	origin, ok := origin.Normalized()
-	if !ok {
-		return nil
-	}
-	raw, err := json.Marshal(origin)
-	if err != nil {
-		return apperror.New(500, "turn origin marshal failed", err)
-	}
-	return d.announceContext(ctx, convID, conv, "origin", string(raw),
-		entity.RecordReminder("origin", "turn origin: "+origin.Description()))
-}
-
-// appendWorkerContext tells a read-envelope worker room what it is: whose
-// worker it is and that its tools are read-only, so a missing write or
-// send tool reads as the envelope, not as something to search for. The
-// baseline is fixed for the room's life, so it lands once.
-func (d Deps) appendWorkerContext(ctx context.Context, convID string, conv *aggregate.Conversation) error {
-	if conv.WorkerOf() == "" || conv.WorkerEnvelope() != enum.WorkerEnvelopeRead {
-		return nil
-	}
-	baseline := `{"workerOf":` + strconv.Quote(conv.WorkerOf()) + `,"envelope":"read"}`
-	text := "this room is a read-only worker of thread " + conv.WorkerOf() + ". Its tools are read operations only: no write, exec, spawn, send, generate, or browser action is offered here, and neither tool_load nor mcp_search can add one. Carry out the task from the parent with these tools; your final reply returns to the parent automatically. When a step needs a tool this room lacks, skip it and say so in that reply instead of searching for it."
-	return d.announceContext(ctx, convID, conv, "worker", baseline, entity.RecordReminder("worker", text))
 }
 
 // pendingCalls returns the model-originated calls still awaiting output on

@@ -538,6 +538,12 @@ func (c *Conversation) Announce(section, text string) {
 	c.announced[section] = text
 }
 
+// Unannounce drops one announced baseline without telling the model —
+// for keys this binary no longer recognizes.
+func (c *Conversation) Unannounce(key string) {
+	delete(c.announced, key)
+}
+
 // SetTools records this conversation's registered tool catalog — including
 // harness-side `ToolPermissionSystem` entries like the workspace record.
 // Adapters emit only the `CallableByAgent` subset as the provider's tool

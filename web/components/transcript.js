@@ -3,7 +3,7 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEnds, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEnds, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
@@ -639,11 +639,18 @@ function Thoughts({ room, item, live }) {
   </div>`;
 }
 
-// ContextNote is one context note the model read: folded, body one click away.
+// ContextNote is one context note the model read: folded, body one click
+// away. A note can bundle several changed records — each <system-reminder>
+// block renders in order, separated by a rule; a single block reads exactly
+// as it always did.
 function ContextNote({ item }) {
+  const bodies = reminderBodies(item.msg.content);
+  const rule = html`<hr class="border-0 border-t border-line my-2" />`;
   return html`<details class="text-[13px] text-muted">
     <summary class="cursor-pointer py-1">Context note</summary>
-    <pre class="rawtext mt-1">${reminderBody(item.msg.content)}</pre>
+    ${bodies.length < 2
+      ? html`<pre class="rawtext mt-1">${reminderBody(item.msg.content)}</pre>`
+      : bodies.map((body, i) => html`<div key=${i}>${i > 0 && rule}<pre class="rawtext mt-1">${body}</pre></div>`)}
   </details>`;
 }
 
@@ -652,6 +659,11 @@ function Activity({ room, item, live, cwd }) {
   const tools = item.items.filter((x) => x.kind === 'tool');
   const notes = item.items.filter((x) => x.kind === 'note');
   if (!tools.length && !notes.length) return item.items.map((x) => html`<${Thoughts} key=${x.id} room=${room} item=${x} live=${live} />`);
+  // A work row holding one note alone IS the note: render it directly so
+  // "Context note" is a single disclosure, not a row that opens another.
+  if (item.items.length === 1 && item.items[0].kind === 'note') {
+    return html`<${ContextNote} key=${item.items[0].id} item=${item.items[0]} />`;
+  }
   // The same value the rows read decides the count: a failure is an exit, a
   // signal, or a failed call; a timeout is its own number. A stop and a cancel
   // are deliberate and are not counted against the group.

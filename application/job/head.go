@@ -2,12 +2,11 @@ package job
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/jahrulnr/nusashell/application/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
@@ -17,9 +16,9 @@ import (
 // inside the system prompt, instead of re-injected as records every step.
 // Its sections are fixed and named; the base prompt — the conversation
 // template plus the resident role — is code, never announced, and joins the
-// head unheaded. What changes after the commit reaches the model as one
-// harness reminder per changed section, and the announced texts — never
-// the head string — are the baseline those reminders diff against.
+// head unheaded. What changes after the commit reaches the model bundled
+// into one harness reminder per step boundary, and the announced texts —
+// never the head string — are the baseline those reminders diff against.
 const (
 	headPersona   = "persona"
 	headProject   = "project"
@@ -27,112 +26,63 @@ const (
 	headWorkspace = "workspace"
 )
 
-// headSectionOrder fixes the order sections join the head and the order
-// change and removal reminders land in.
-var headSectionOrder = []string{headPersona, headProject, headSkills, headWorkspace}
+// contextSectionPinned fixes where the standing context records the owner
+// knows by name sit in the head: owner profile, memory, project layout.
+// Every other system tool-context record sorts by name after them, ahead
+// of the two computed inventories.
+var contextSectionPinned = []string{"owner", "memory", "project_context"}
 
 // headSection is one named slice of the committed head: the text the head
 // carries and the announced baseline diffs against. Empty text never
 // reaches the head — an absent section is omitted, not rendered blank.
+// record is non-nil when the section is a driver-rendered tool-context
+// record, which carries its own change contract (Dedup, Delta).
 type headSection struct {
-	name string
-	text string
+	name   string
+	text   string
+	record *ToolContext
 }
 
-// syncSystemHead maintains the room's committed head for this turn. The
-// committed state — the head string and the announced baselines — belongs
-// to unconfined turns only: a confined contact's turn renders a fresh
-// prompt of just the sections its grant allows and returns before any
-// commit, announce, or reminder, so owner context never reaches it
-// through the shared head and its turn never moves the baseline the
-// owner's next turn diffs against. Unconfined turns read the frozen head
-// itself — byte-identical every turn, changes arriving as reminders —
-// computed under the room's own unscoped view.
-//
-// First commit (!HeadCommitted) stores the canonical join and announces
-// every section silently. Later turns diff each canonical section against
-// its announced text: a difference appends one harness reminder and
-// advances the baseline; a vanished section announces its removal unless
-// this turn could not evaluate it. The head string itself is never
-// rewritten — a fold is what discards it, and the next turn commits anew
-// without announcing what the rebuilt head already covers.
-func (d Deps) syncSystemHead(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver) error {
+// syncSystemHead sets the turn's system prompt from the room's committed
+// head. The committed state — the head string and the announced baselines
+// — belongs to unconfined turns only: a confined contact's turn renders a
+// fresh prompt of just the sections its grant allows, plus the turn's
+// origin as a final context section, and returns before any commit,
+// announce, or reminder, so owner context never reaches it through the
+// shared head and its turn never moves the baseline the owner's next turn
+// diffs against. An unconfined turn whose head is already committed reads
+// the frozen head itself — byte-identical every turn, changes arriving as
+// step-boundary reminders — while a room without one commits the canonical
+// join and announces every section silently.
+func (d Deps) syncSystemHead(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver, origin valueobject.TurnOrigin) error {
 	base := prompt.ConversationPrompt(conv.Resident() || conv.WatchOf() != "", "", "")
 	if dservice.ConfinedWorkspace(ctx) {
-		wire, _, err := d.headSections(ctx, conv, driver)
+		sections, _, err := d.headSections(ctx, conv, driver)
 		if err != nil {
 			return err
 		}
-		conv.SetSystemPrompt(joinHead(base, wire))
+		if o, ok := origin.Normalized(); ok {
+			sections = append(sections, headSection{name: "origin", text: "turn origin: " + o.Description()})
+		}
+		conv.SetSystemPrompt(joinHead(base, sections))
 		return nil
 	}
-	canon, failed, err := d.headSections(d.headCanonCtx(ctx, conv, driver), conv, driver)
+	if conv.HeadCommitted() {
+		conv.SetSystemPrompt(conv.Head())
+		return nil
+	}
+	sections, _, err := d.headSections(d.headCanonCtx(ctx, conv, driver), conv, driver)
 	if err != nil {
 		return err
 	}
-	head := joinHead(base, canon)
-	if conv.HeadCommitted() {
-		conv.SetSystemPrompt(conv.Head())
-	} else {
-		conv.SetSystemPrompt(head)
+	head := joinHead(base, sections)
+	conv.SetSystemPrompt(head)
+	announced := make(map[string]string, len(sections))
+	for _, s := range sections {
+		announced[s.name] = s.text
 	}
-	if !conv.HeadCommitted() {
-		announced := make(map[string]string, len(canon))
-		for _, s := range canon {
-			announced[s.name] = s.text
-		}
-		conv.CommitHead(head, announced)
-		return d.Convs.Save(ctx, conv)
-	}
-	announced := conv.Announced()
-	current := make(map[string]string, len(canon))
-	for _, s := range canon {
-		current[s.name] = s.text
-	}
-	changed := false
-	for _, s := range canon {
-		prior, ok := announced[s.name]
-		if ok && prior == s.text {
-			continue
-		}
-		body := s.text
-		if s.name == headSkills && ok {
-			// The catalog diffs line by line on what the render carries,
-			// so a field the model never reads cannot produce a notice:
-			// the baseline keeps the last announced text and the next
-			// real change still diffs against what the model was told.
-			// An incomparable baseline announces the full render.
-			if notice, deltaChanged, comparable := skill.CatalogDelta(prior, s.text); comparable {
-				if !deltaChanged {
-					continue
-				}
-				body = notice
-			}
-		}
-		if err := d.appendHeadReminder(ctx, convID, conv, "Head section \""+s.name+"\" changed:\n\n"+body); err != nil {
-			return err
-		}
-		conv.Announce(s.name, s.text)
-		changed = true
-	}
-	for _, name := range headSectionOrder {
-		if _, present := current[name]; present {
-			continue
-		}
-		prior, ok := announced[name]
-		if !ok || prior == "" || failed[name] {
-			continue
-		}
-		if err := d.appendHeadReminder(ctx, convID, conv, "Head section \""+name+"\" was removed."); err != nil {
-			return err
-		}
-		conv.Announce(name, "")
-		changed = true
-	}
-	if changed {
-		return d.Convs.Save(ctx, conv)
-	}
-	return nil
+	conv.CommitHead(head, announced)
+	return d.Convs.Save(ctx, conv)
 }
 
 // headCanonCtx is the room's own view of its standing context: the turn's
@@ -161,10 +111,12 @@ func (d Deps) HeadPrompt(ctx context.Context, conv *aggregate.Conversation, driv
 
 // headSections renders the room's standing sections in head order under
 // the context it is given — the canonical unscoped view for committed
-// state, the turn's own view for what this audience's prompt may carry.
-// failed names a section this call could not evaluate (only the skills
-// catalog can fail soft): its announced baseline must survive, so the
-// removal pass skips it.
+// state, the turn's own view for what this audience's prompt may carry:
+// persona, project, skills, workspace, the pinned context records, every
+// other admitted tool-context record by name, then the two computed
+// inventories. failed names a section this call could not evaluate (only
+// the skills catalog can fail soft): its announced baseline must survive,
+// so the removal pass skips it.
 func (d Deps) headSections(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver) ([]headSection, map[string]bool, error) {
 	persona, err := d.RoomPersona(ctx, conv)
 	if err != nil {
@@ -172,14 +124,14 @@ func (d Deps) headSections(ctx context.Context, conv *aggregate.Conversation, dr
 	}
 	var sections []headSection
 	if persona != "" {
-		sections = append(sections, headSection{headPersona, persona})
+		sections = append(sections, headSection{headPersona, persona, nil})
 	}
 	instructions, err := d.ProjectInstructions(ctx, conv)
 	if err != nil {
 		return nil, nil, err
 	}
 	if block := prompt.ProjectInstructionsPrompt(instructions); block != "" {
-		sections = append(sections, headSection{headProject, block})
+		sections = append(sections, headSection{headProject, block, nil})
 	}
 	skills, failed, err := d.headSkillsSection(ctx, driver)
 	if err != nil {
@@ -193,9 +145,63 @@ func (d Deps) headSections(ctx context.Context, conv *aggregate.Conversation, dr
 	dir := dservice.WorkspaceDir(ctx)
 	rules, scoped := dservice.ContactAccessFrom(ctx)
 	if !scoped || rules.Unrestricted() || (dir != "" && rules.AllowsTool(valueobject.AccessReadWorkspace)) {
-		sections = append(sections, headSection{headWorkspace, workspaceSectionText(dir, dservice.ExtraFolders(ctx))})
+		sections = append(sections, headSection{headWorkspace, workspaceSectionText(dir, dservice.ExtraFolders(ctx)), nil})
+	}
+	records, err := headContextRecords(ctx, driver)
+	if err != nil {
+		return nil, nil, err
+	}
+	sections = append(sections, records...)
+	if text := mcpInventoryText(ctx, conv); text != "" {
+		sections = append(sections, headSection{name: mcpInventoryTool, text: text})
+	}
+	if text := builtinInventoryText(ctx, conv, driver); text != "" {
+		sections = append(sections, headSection{name: builtinInventoryTool, text: text})
 	}
 	return sections, failed, nil
+}
+
+// headContextRecords renders every admitted system tool-context record as
+// a head section: the pinned names first, the rest sorted by record name.
+// The skills catalog tool stays out — its own section above already
+// carries the catalog — and a record the turn's access rules deny never
+// renders.
+func headContextRecords(ctx context.Context, driver EnvironmentDriver) ([]headSection, error) {
+	skip := map[string]bool{headSkills: true}
+	for _, schema := range driver.ToolSchemas() {
+		if !restrictedToolAllowed(ctx, schema) {
+			skip[schema.Name()] = true
+		}
+	}
+	contexts, err := driver.ToolContexts(ctx, skip)
+	if err != nil {
+		return nil, err
+	}
+	records := make(map[string]*ToolContext, len(contexts))
+	for i := range contexts {
+		if contexts[i].Output != "" {
+			records[contexts[i].Name] = &contexts[i]
+		}
+	}
+	var sections []headSection
+	emit := func(name string) {
+		if r, ok := records[name]; ok {
+			sections = append(sections, headSection{name: name, text: r.Output, record: r})
+			delete(records, name)
+		}
+	}
+	for _, name := range contextSectionPinned {
+		emit(name)
+	}
+	rest := make([]string, 0, len(records))
+	for name := range records {
+		rest = append(rest, name)
+	}
+	slices.Sort(rest)
+	for _, name := range rest {
+		emit(name)
+	}
+	return sections, nil
 }
 
 // headSkillsSection renders the skills catalog as the compact lines the
@@ -212,7 +218,7 @@ func (d Deps) headSkillsSection(ctx context.Context, driver EnvironmentDriver) (
 	if err != nil {
 		return headSection{}, map[string]bool{headSkills: true}, nil
 	}
-	return headSection{headSkills, skill.RenderCatalog(catalog)}, nil, nil
+	return headSection{headSkills, skill.RenderCatalog(catalog), nil}, nil, nil
 }
 
 // headSkillsVisible is the catalog's audience gate, the same verdict the
@@ -238,6 +244,80 @@ func workspaceSectionText(dir string, extra []string) string {
 	return "workspace changed to " + shown
 }
 
+// changeBody answers the block body one section contributes at a step
+// boundary and whether it changed at all. announced reports whether a
+// baseline exists; prior is its text. The skills catalog diffs line by
+// line on what the render carries, so a field the model never reads
+// cannot produce a notice; a Delta-declaring record diffs through its
+// own notice; every other record compares Dedup-normalized; plain
+// sections compare verbatim. A skip leaves the announced baseline where
+// it stands.
+func (s headSection) changeBody(prior string, announced bool) (string, bool) {
+	if !announced {
+		return s.text, true
+	}
+	switch {
+	case s.name == headSkills:
+		notice, changed, comparable := skill.CatalogDelta(prior, s.text)
+		if !comparable {
+			return s.text, true
+		}
+		if !changed {
+			return "", false
+		}
+		return notice, true
+	case s.record != nil && s.record.Delta != nil:
+		notice, changed, comparable := s.record.Delta(prior, s.record.Output)
+		if !comparable {
+			return s.text, true
+		}
+		if !changed {
+			return "", false
+		}
+		return notice, true
+	case s.record != nil:
+		dedup := s.record.Dedup
+		if dedup == nil {
+			dedup = func(text string) string { return text }
+		}
+		if dedup(prior) == dedup(s.text) {
+			return "", false
+		}
+		return s.text, true
+	default:
+		if prior == s.text {
+			return "", false
+		}
+		return s.text, true
+	}
+}
+
+// sectionRank orders section names the way the head does — the fixed
+// sections, the pinned context records, every other record name, then
+// the two computed inventories — so removal blocks land in head order.
+func sectionRank(name string) int {
+	switch name {
+	case headPersona:
+		return 0
+	case headProject:
+		return 1
+	case headSkills:
+		return 2
+	case headWorkspace:
+		return 3
+	case mcpInventoryTool:
+		return 8
+	case builtinInventoryTool:
+		return 9
+	}
+	for i, pinned := range contextSectionPinned {
+		if name == pinned {
+			return 4 + i
+		}
+	}
+	return 7
+}
+
 // joinHead renders the system prompt the aggregate carries: the base
 // prompt, then each non-empty section in head order.
 func joinHead(base string, sections []headSection) string {
@@ -252,47 +332,18 @@ func joinHead(base string, sections []headSection) string {
 
 // headBlock renders one section inside the prompt. The persona joins bare
 // — the same slot ConversationPrompt gave it — and the project block
-// carries its own framing; the catalog and the binding get a heading so
-// the model can tell standing JSON from prose.
+// carries its own framing; the catalog and the binding keep their
+// headings, and every other standing section announces itself as a named
+// context block so the model can tell it from prose.
 func headBlock(s headSection) string {
 	switch s.name {
+	case headPersona, headProject:
+		return s.text
 	case headSkills:
 		return "# Skills\n\n" + s.text
 	case headWorkspace:
 		return "# Workspace\n\n" + s.text
 	default:
-		return s.text
+		return "# Context: " + s.name + "\n\n" + s.text
 	}
-}
-
-// appendHeadReminder persists one section change as a harness user line —
-// machine provenance the model reads as input, never owner text. inner is
-// the reminder's content between the tags.
-func (d Deps) appendHeadReminder(ctx context.Context, convID string, conv *aggregate.Conversation, inner string) error {
-	user, err := entity.NewUserMessage(valueobject.UserInput{Text: entity.ReminderText(inner)})
-	if err != nil {
-		return err
-	}
-	user.SetUserType(enum.LLMUserTypeHarness)
-	conv.Append(user)
-	_, err = d.Convs.AppendMessage(ctx, convID, user)
-	return err
-}
-
-// announceContext delivers one step-level context record as a harness
-// reminder when the announced baseline for key differs from baseline —
-// the value Announce stores and the next pass diffs against. inner is the
-// reminder body. A matching baseline writes nothing: the model already
-// holds that state. The reminder persists immediately; the baseline
-// rides the step's own meta save, so a crashed step re-announces rather
-// than loses the record.
-func (d Deps) announceContext(ctx context.Context, convID string, conv *aggregate.Conversation, key, baseline, inner string) error {
-	if prior, ok := conv.Announced()[key]; ok && prior == baseline {
-		return nil
-	}
-	if err := d.appendHeadReminder(ctx, convID, conv, inner); err != nil {
-		return err
-	}
-	conv.Announce(key, baseline)
-	return nil
 }

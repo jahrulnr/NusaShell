@@ -61,18 +61,30 @@ test('consecutive notes and tools between two messages fold into one work row', 
   render(null, host);
 });
 
-test('a lone note between a prompt and a reply is a one-line work row', async () => {
+test('a lone note between a prompt and a reply is one disclosure', async () => {
   const host = mountTranscript(roomForTranscript([
     { id: 'u2', role: 'user', userType: 'origin', content: 'Do the thing' },
-    note('lone1', 'only'),
+    {
+      id: 'b1', role: 'user', userType: 'harness',
+      content: '<system-reminder>\nContext record "origin":\n\nturn origin: web\n</system-reminder>\n\n'
+        + '<system-reminder>\nContext record "worker":\n\nthis room is a read-only worker of thread c_parent.\n</system-reminder>',
+    },
     { id: 'a2', role: 'assistant', content: 'All done.' },
   ]));
-  const button = activityButton(host, 'Context note');
-  assert.ok(button, 'the lone note folds into its own work row');
-  assert.equal(button.textContent.trim(), 'Context note');
-  assert.equal(noteSummary(host).length, 0, 'the body stays folded');
-  button.click();
-  await sleep(0);
-  assert.equal(noteSummary(host).length, 1, 'opening the row shows the note');
+  const disclosures = host.querySelectorAll('details');
+  assert.equal(disclosures.length, 1, 'the lone note is one disclosure, not a row around another');
+  const summaries = noteSummary(host);
+  assert.equal(summaries.length, 1, 'one Context note summary');
+  assert.equal(summaries[0].textContent.trim(), 'Context note');
+  assert.equal(buttons(host).filter((b) => b.textContent.includes('Context note')).length, 0, 'no work row wraps the note');
+  assert.equal(disclosures[0].hasAttribute('open'), false, 'closed: the body stays hidden');
+  // The browser toggles details.open on the summary click; the shim sets it.
+  disclosures[0].setAttribute('open', '');
+  disclosures[0].open = true;
+  assert.equal(noteSummary(host).length, 1, 'no nested Context note inside the same disclosure');
+  const bodies = disclosures[0].querySelectorAll('pre');
+  assert.equal(bodies.length, 2, 'every bundled block renders inside the same disclosure');
+  assert.ok(disclosures[0].textContent.includes('turn origin: web'));
+  assert.ok(disclosures[0].textContent.includes('read-only worker of thread c_parent'));
   render(null, host);
 });

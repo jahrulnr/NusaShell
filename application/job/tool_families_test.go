@@ -477,42 +477,23 @@ func TestRunTurnToolLoadDispatch(t *testing.T) {
 	}
 }
 
-// inventoryBaseline is the announced snapshot the builtin_inventory
-// reminders carry — the inactive-family set as JSON.
-func inventoryBaseline(conv *aggregate.Conversation) (string, bool) {
-	baseline, seen := conv.Announced()[builtinInventoryTool]
-	return baseline, seen
-}
-
-type inventoryInput struct {
-	Families []struct {
-		Name  string   `json:"name"`
-		Tools []string `json:"tools"`
-	} `json:"families"`
-}
-
-func decodeInventory(t *testing.T, raw string) inventoryInput {
-	t.Helper()
-	var in inventoryInput
-	if err := json.Unmarshal([]byte(raw), &in); err != nil {
-		t.Fatalf("inventory baseline is not JSON: %q", raw)
+// inventoryFamily returns the member list one family line carries in the
+// builtin_inventory section text — "name: a, b, c" — or nil when the
+// family is not listed.
+func inventoryFamily(text, name string) []string {
+	for _, line := range strings.Split(text, "\n") {
+		if rest, ok := strings.CutPrefix(line, name+": "); ok {
+			return strings.Split(rest, ", ")
+		}
 	}
-	return in
+	return nil
 }
 
-func inventoryNames(in inventoryInput) []string {
-	names := make([]string, 0, len(in.Families))
-	for _, f := range in.Families {
-		names = append(names, f.Name)
-	}
-	return names
-}
-
-// The inventory announcement lists every not-yet-active family in table
-// order with its policy-admitted member names, lands once per
-// activation change, and closes with the empty snapshot when the last
-// family activates — the same write rules mcp_inventory follows.
-func TestBuiltinInventoryRecordLifecycle(t *testing.T) {
+// The inventory section lists every not-yet-active family in table order
+// with its policy-admitted member names, commits silently with the head,
+// lands one change block per activation, and closes with the empty-state
+// line when the last family activates.
+func TestBuiltinInventorySectionLifecycle(t *testing.T) {
 	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "hi")
 	if err := conv.SetProject("p_1"); err != nil {
@@ -521,62 +502,62 @@ func TestBuiltinInventoryRecordLifecycle(t *testing.T) {
 	driver := familyDriver(t)
 	ctx := t.Context()
 
-	if err := d.appendBuiltinInventoryContext(ctx, conv.ID(), conv, driver); err != nil {
+	if err := d.syncSystemHead(ctx, conv, driver, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
-	baseline, seen := inventoryBaseline(conv)
+	baseline, seen := conv.Announced()[builtinInventoryTool]
 	if !seen {
 		t.Fatal("no builtin_inventory baseline announced")
 	}
-	in := decodeInventory(t, baseline)
 	wantFamilies := []string{"browser", "media", "chat", "board", "conversation", "memory"}
-	if got := inventoryNames(in); !slices.Equal(got, wantFamilies) {
-		t.Fatalf("inactive families = %v, want %v", got, wantFamilies)
+	at := -1
+	for _, name := range wantFamilies {
+		line := strings.Index(baseline, "\n"+name+": ")
+		if line <= at {
+			t.Fatalf("family %s out of order or missing in baseline:\n%s", name, baseline)
+		}
+		at = line
 	}
-	browser := in.Families[0]
-	if !slices.Equal(browser.Tools, []string{"browser_click", "browser_navigate", "browser_snapshot"}) {
-		t.Fatalf("browser members = %v", browser.Tools)
+	if got := inventoryFamily(baseline, "browser"); !slices.Equal(got, []string{"browser_click", "browser_navigate", "browser_snapshot"}) {
+		t.Fatalf("browser members = %v", got)
 	}
-	reminders := recordReminders(conv, builtinInventoryTool)
-	if len(reminders) != 1 || !strings.Contains(reminders[0], "browser_navigate") || !strings.Contains(reminders[0], "tool_load") {
-		t.Fatalf("inventory reminders = %v, want member names and the loader hint", reminders)
+	if !strings.Contains(baseline, "tool_load") {
+		t.Fatalf("baseline lacks the loader hint:\n%s", baseline)
 	}
 
 	// Same state again — the announced baseline already cites it.
-	if err := d.appendBuiltinInventoryContext(ctx, conv.ID(), conv, driver); err != nil {
+	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := recordReminders(conv, builtinInventoryTool); len(got) != 1 {
-		t.Fatalf("unchanged set wrote %d reminders, want 1", len(got))
+	if got := sectionReminders(conv, builtinInventoryTool); len(got) != 0 {
+		t.Fatalf("unchanged set wrote %d blocks, want 0", len(got))
 	}
 
 	// Activation rewrites once: browser leaves the inactive list.
 	conv.ActivateToolFamilies("browser")
-	if err := d.appendBuiltinInventoryContext(ctx, conv.ID(), conv, driver); err != nil {
+	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
-	baseline, _ = inventoryBaseline(conv)
-	in = decodeInventory(t, baseline)
-	if got := inventoryNames(in); slices.Contains(got, "browser") || len(got) != 5 {
-		t.Fatalf("post-activation families = %v, want the five others", got)
+	baseline = conv.Announced()[builtinInventoryTool]
+	if got := inventoryFamily(baseline, "browser"); got != nil {
+		t.Fatalf("post-activation baseline still lists browser: %v", got)
 	}
-	if got := recordReminders(conv, builtinInventoryTool); len(got) != 2 {
-		t.Fatalf("activation wrote %d reminders total, want 2", len(got))
+	if got := sectionReminders(conv, builtinInventoryTool); len(got) != 1 {
+		t.Fatalf("activation wrote %d blocks total, want 1", len(got))
 	}
 
-	// The last activation closes the set with the empty snapshot.
+	// The last activation closes the set with the empty-state line.
 	conv.ActivateToolFamilies("media", "chat", "board", "conversation", "memory")
-	if err := d.appendBuiltinInventoryContext(ctx, conv.ID(), conv, driver); err != nil {
+	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
-	baseline, _ = inventoryBaseline(conv)
-	in = decodeInventory(t, baseline)
-	if len(in.Families) != 0 {
-		t.Fatalf("closing snapshot families = %v, want empty", inventoryNames(in))
+	baseline = conv.Announced()[builtinInventoryTool]
+	if baseline != "no deferred built-in tool families remain unloaded for this room" {
+		t.Fatalf("closing baseline = %q", baseline)
 	}
-	reminders = recordReminders(conv, builtinInventoryTool)
-	if len(reminders) != 3 || !strings.Contains(reminders[2], "no deferred built-in tool families remain") {
-		t.Fatalf("closing reminder = %v", reminders)
+	reminders := sectionReminders(conv, builtinInventoryTool)
+	if len(reminders) != 2 || !strings.Contains(reminders[1], "no deferred built-in tool families remain") {
+		t.Fatalf("closing block = %v", reminders)
 	}
 }
 
@@ -607,20 +588,18 @@ func TestBuiltinInventoryPolicyFilter(t *testing.T) {
 	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "hi")
 
-	if err := d.appendBuiltinInventoryContext(ctx, conv.ID(), conv, driver); err != nil {
-		t.Fatal(err)
+	text := builtinInventoryText(ctx, conv, driver)
+	if text == "" {
+		t.Fatal("scoped inventory rendered nothing")
 	}
-	baseline, seen := inventoryBaseline(conv)
-	if !seen {
-		t.Fatal("no builtin_inventory baseline announced")
-	}
-	in := decodeInventory(t, baseline)
-	if got := inventoryNames(in); !slices.Equal(got, []string{"memory"}) {
-		t.Fatalf("scoped families = %v, want [memory] only", got)
+	for _, banned := range []string{"\nbrowser: ", "\nmedia: ", "\nchat: ", "\nboard: ", "\nconversation: "} {
+		if strings.Contains(text, banned) {
+			t.Fatalf("scoped inventory listed a denied family %q:\n%s", banned, text)
+		}
 	}
 	want := []string{"memory_forget", "memory_mark", "memory_recall"}
-	if !slices.Equal(in.Families[0].Tools, want) {
-		t.Fatalf("memory members = %v, want %v", in.Families[0].Tools, want)
+	if got := inventoryFamily(text, "memory"); !slices.Equal(got, want) {
+		t.Fatalf("memory members = %v, want %v", got, want)
 	}
 }
 
@@ -632,16 +611,8 @@ func TestBuiltinInventoryResidentHasNoChat(t *testing.T) {
 	conv.SetResident(true)
 	driver := familyDriver(t)
 
-	if err := d.appendBuiltinInventoryContext(t.Context(), conv.ID(), conv, driver); err != nil {
-		t.Fatal(err)
-	}
-	baseline, seen := inventoryBaseline(conv)
-	if !seen {
-		t.Fatal("no builtin_inventory baseline announced")
-	}
-	in := decodeInventory(t, baseline)
-	if slices.Contains(inventoryNames(in), "chat") {
-		t.Fatalf("resident inventory listed the exempt chat family: %v", inventoryNames(in))
+	if got := builtinInventoryText(t.Context(), conv, driver); strings.Contains(got, "\nchat: ") {
+		t.Fatalf("resident inventory listed the exempt chat family:\n%s", got)
 	}
 }
 
@@ -886,8 +857,11 @@ func TestDirectCallActiveFamilySkipsActivationWrite(t *testing.T) {
 	savesB := new(int)
 	run(t, active, savesB)
 
-	if *savesA != *savesB+1 {
-		t.Fatalf("saves inactive=%d active=%d, want exactly one extra for the activation", *savesA, *savesB)
+	// The inactive room pays two writes the active one skips: the
+	// activation's own persist, then the step boundary's announce save
+	// for the rewritten builtin_inventory section.
+	if *savesA != *savesB+2 {
+		t.Fatalf("saves inactive=%d active=%d, want exactly two extra for the activation and its inventory announce", *savesA, *savesB)
 	}
 	if got := active.ToolFamilies(); !slices.Equal(got, []string{"browser"}) {
 		t.Fatalf("active room families drifted: %v", got)
@@ -940,35 +914,20 @@ func TestBuiltinInventoryBoardFollowsProject(t *testing.T) {
 	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	driver := familyDriver(t)
 
-	boardMembers := func(t *testing.T, conv *aggregate.Conversation) []string {
-		t.Helper()
-		if err := d.appendBuiltinInventoryContext(t.Context(), conv.ID(), conv, driver); err != nil {
-			t.Fatal(err)
-		}
-		baseline, seen := inventoryBaseline(conv)
-		if !seen {
-			t.Fatal("no inventory baseline announced")
-		}
-		in := decodeInventory(t, baseline)
-		for _, f := range in.Families {
-			if f.Name == "board" {
-				return f.Tools
-			}
-		}
-		return nil
+	boardMembers := func(conv *aggregate.Conversation) []string {
+		return inventoryFamily(builtinInventoryText(t.Context(), conv, driver), "board")
 	}
 
 	plain := seedRoom(t, d.Convs, "plain", "hi")
-	if got := boardMembers(t, plain); len(got) != 0 {
+	if got := boardMembers(plain); len(got) != 0 {
 		t.Fatalf("project-less inventory listed board members %v", got)
 	}
 	// And no other family's member list carries a board_* name either.
-	baseline, _ := inventoryBaseline(plain)
-	in := decodeInventory(t, baseline)
-	for _, f := range in.Families {
-		for _, name := range f.Tools {
+	text := builtinInventoryText(t.Context(), plain, driver)
+	for _, line := range strings.Split(text, "\n") {
+		for _, name := range strings.Split(strings.TrimPrefix(line[strings.Index(line, ":")+1:], " "), ", ") {
 			if strings.HasPrefix(name, "board_") {
-				t.Fatalf("project-less inventory leaked %s under family %s", name, f.Name)
+				t.Fatalf("project-less inventory leaked %s in line %q", name, line)
 			}
 		}
 	}
@@ -978,7 +937,7 @@ func TestBuiltinInventoryBoardFollowsProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"board_archive", "board_create", "board_delete", "board_restore", "board_unwatch", "board_watch"}
-	if got := boardMembers(t, project); !slices.Equal(got, want) {
+	if got := boardMembers(project); !slices.Equal(got, want) {
 		t.Fatalf("project inventory board members = %v, want %v", got, want)
 	}
 }
@@ -1061,5 +1020,39 @@ func TestBuiltinInventoryReplayFilter(t *testing.T) {
 	}
 	if filter(record(`{not json`)) {
 		t.Fatal("unreadable inventory payload replayed — must fail closed")
+	}
+}
+
+// A tool_load activation mid-turn reaches the model at the next step
+// boundary as ONE harness message carrying ONE builtin_inventory block —
+// the family that just activated leaves the deferred list.
+func TestRunTurnToolLoadAnnouncesOneInventoryBlock(t *testing.T) {
+	d := Deps{
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 6},
+		SummaryTool: mustSummaryTool(t),
+	}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	driver := familyDriver(t)
+
+	probe := &turnWireProbe{t: t, calls: []scriptedCall{
+		{name: toolLoadTool, input: `{"families":["browser"]}`},
+	}}
+	if err := d.runTurn(t.Context(), conv.ID(), conv, driver, nil, entity.Model{}, probe, nil, nil, valueobject.TurnOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(probe.wires) != 2 {
+		t.Fatalf("turn made %d provider requests, want 2", len(probe.wires))
+	}
+	reminders := headReminders(conv)
+	if len(reminders) != 1 {
+		t.Fatalf("harness messages = %d, want exactly 1 bundled note:\n%v", len(reminders), reminders)
+	}
+	blocks := reminderBlocks(conv)
+	if len(blocks) != 1 || !strings.HasPrefix(blocks[0], `Head section "builtin_inventory" changed:`) {
+		t.Fatalf("bundled note is not the single builtin_inventory block:\n%v", blocks)
+	}
+	if strings.Contains(blocks[0], "\nbrowser: ") {
+		t.Fatalf("the announced inventory still lists the activated family:\n%s", blocks[0])
 	}
 }

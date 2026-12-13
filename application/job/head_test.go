@@ -193,8 +193,8 @@ func TestCommittedHeadDeliversSectionsAndStaysFrozen(t *testing.T) {
 
 // The workspace section announces under its own name only: the retired
 // workspace tool's per-step record — keyed "workspace\x00{...}" beside
-// the section — is gone, while a surviving system tool still records
-// under its own name. The compact catalog carries no digest and no JSON
+// the section — is gone, while a surviving system tool commits as its
+// own named section. The compact catalog carries no digest and no JSON
 // shape into the prompt.
 func TestHeadAnnouncesWorkspaceSectionWithoutToolRecord(t *testing.T) {
 	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
@@ -215,17 +215,13 @@ func TestHeadAnnouncesWorkspaceSectionWithoutToolRecord(t *testing.T) {
 	if _, ok := announced[headWorkspace]; !ok {
 		t.Fatalf("announced lacks the workspace section: %v", announced)
 	}
-	foundRecord := false
 	for key := range announced {
-		if strings.HasPrefix(key, headWorkspace+"\x00") {
-			t.Fatalf("announced carries a workspace tool record key %q", key)
-		}
-		if strings.HasPrefix(key, "project_context\x00") {
-			foundRecord = true
+		if strings.Contains(key, "\x00") {
+			t.Fatalf("announced carries a retired record key %q", key)
 		}
 	}
-	if !foundRecord {
-		t.Fatal("the surviving system tool's record never announced — the check above proves nothing")
+	if _, ok := announced["project_context"]; !ok {
+		t.Fatal("the surviving system tool's section never announced — the check above proves nothing")
 	}
 	prompt := svc.calls[0].prompt
 	for _, banned := range []string{"digest", `"skills": [`} {

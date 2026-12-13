@@ -375,10 +375,10 @@ func TestSendContactAccessFailures(t *testing.T) {
 	}
 }
 
-// A confined contact turn renders no hydration context at all: reminders
-// are canonical room announcements its replay would hide anyway, so the
-// turn skips the whole discovery pass — a tool the grant denies never
-// executes, and one it allows does not run for a record nobody reads.
+// A confined contact turn renders exactly the sections its grant allows:
+// the allowed record executes for the fresh prompt — the chapter-3 fix —
+// while a tool the grant denies never runs and never reaches the prompt.
+// The turn still commits, announces, and writes nothing.
 func TestContactAccessDeniesHydration(t *testing.T) {
 	dir := t.TempDir()
 	deniedRan, allowedRan := false, false
@@ -390,7 +390,7 @@ func TestContactAccessDeniesHydration(t *testing.T) {
 		}
 		return &hydrationSpy{schema: s, ran: ran, text: name + " context"}
 	}
-	svc := &scriptedTurn{}
+	svc := &headRecordingSvc{}
 	contacts := &fakeContactAccess{adm: admittedContact(contactRules(dir))}
 	d := contactJobDeps(t, svc, contacts, dir)
 	bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
@@ -406,8 +406,21 @@ func TestContactAccessDeniesHydration(t *testing.T) {
 	if deniedRan {
 		t.Fatal("a denied tool ran during hydration")
 	}
-	if allowedRan {
-		t.Fatal("a confined turn hydrated a record its replay cannot read")
+	if !allowedRan {
+		t.Fatal("the confined render skipped a record its grant allows")
+	}
+	if len(svc.calls) == 0 {
+		t.Fatal("the confined turn never reached the provider")
+	}
+	prompt := svc.calls[len(svc.calls)-1].prompt
+	if !strings.Contains(prompt, "# Context: project_context") || !strings.Contains(prompt, "project_context context") {
+		t.Fatalf("confined prompt lacks the allowed section:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "mystery_probe") {
+		t.Fatalf("confined prompt leaked a denied record:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "# Context: origin") || !strings.Contains(prompt, "turn origin: chat channel telegram") {
+		t.Fatalf("confined prompt lacks the origin section:\n%s", prompt)
 	}
 	conv, err := d.Convs.Load(t.Context(), "room")
 	if err != nil {

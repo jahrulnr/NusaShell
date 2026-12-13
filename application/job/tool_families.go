@@ -11,7 +11,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
-	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // toolLoadTool is the harness-owned loader every room is offered: one call
@@ -194,24 +193,22 @@ func (d Deps) toolLoad(ctx context.Context, convID string, conv *aggregate.Conve
 // for the member declarations an inactive family keeps off the wire.
 const builtinInventoryTool = "builtin_inventory"
 
-// appendBuiltinInventoryContext announces which deferred built-in families
-// the room has not activated — each with the member names the turn's
-// policy still admits — as one harness reminder beside the MCP
-// inventory. Families list in table order; a family whose members are
-// all filtered out is dropped, and the resident room's exempt chat
-// family is never listed. The announced baseline is the snapshot
-// itself: it rewrites only when the inactive set changes — activation
-// moves history once — and the empty snapshot lands when the last family
-// activates, so the model never trusts a stale list.
-func (d Deps) appendBuiltinInventoryContext(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver) error {
+// builtinInventoryText is the builtin_inventory head section's content:
+// the deferred built-in families the room has not activated, each with
+// the member names the turn's policy still admits, in table order.
+// Families whose members are all filtered out drop, and the resident
+// room's exempt chat family is never listed. "" while a room that never
+// had deferred members has nothing to say; once it has, an emptied list
+// reports itself so the model never trusts a stale one.
+func builtinInventoryText(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver) string {
 	resident := conv.Resident()
 	active := make(map[string]bool, len(conv.ToolFamilies()))
 	for _, name := range conv.ToolFamilies() {
 		active[name] = true
 	}
 	type familyTools struct {
-		Name  string   `json:"name"`
-		Tools []string `json:"tools"`
+		name  string
+		tools []string
 	}
 	families := []familyTools{}
 	for _, f := range toolFamilies {
@@ -227,26 +224,18 @@ func (d Deps) appendBuiltinInventoryContext(ctx context.Context, convID string, 
 		if len(members) == 0 {
 			continue
 		}
-		families = append(families, familyTools{Name: f.name, Tools: members})
+		families = append(families, familyTools{name: f.name, tools: members})
 	}
-	input, err := json.Marshal(struct {
-		Families []familyTools `json:"families"`
-	}{Families: families})
-	if err != nil {
-		return apperror.New(500, "builtin inventory marshal failed", err)
-	}
-	baseline := string(input)
 	if _, seen := conv.Announced()[builtinInventoryTool]; !seen && len(families) == 0 {
-		return nil // never any deferred members — no record to keep honest
+		return ""
 	}
-	output := "no deferred built-in tool families remain unloaded for this room"
-	if len(families) > 0 {
-		var b strings.Builder
-		b.WriteString("deferred built-in tool families this room has not loaded — activate with tool_load:\n")
-		for _, f := range families {
-			fmt.Fprintf(&b, "%s: %s\n", f.Name, strings.Join(f.Tools, ", "))
-		}
-		output = strings.TrimSuffix(b.String(), "\n")
+	if len(families) == 0 {
+		return "no deferred built-in tool families remain unloaded for this room"
 	}
-	return d.announceContext(ctx, convID, conv, builtinInventoryTool, baseline, entity.RecordReminder(builtinInventoryTool, output))
+	var b strings.Builder
+	b.WriteString("deferred built-in tool families this room has not loaded — activate with tool_load:\n")
+	for _, f := range families {
+		fmt.Fprintf(&b, "%s: %s\n", f.name, strings.Join(f.tools, ", "))
+	}
+	return strings.TrimSuffix(b.String(), "\n")
 }

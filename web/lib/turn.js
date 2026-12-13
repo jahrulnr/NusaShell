@@ -502,6 +502,27 @@ export function reminderBody(text) {
   return t.slice('<system-reminder>'.length, end).trim();
 }
 
+// reminderBodies unwraps every <system-reminder> block one harness
+// message carries, in order: a step boundary can bundle several changed
+// records into a single note. [] when the text does not open with the
+// tag; a block that never closes ends the list rather than leaking its
+// envelope into a body.
+export function reminderBodies(text) {
+  const t = String(text ?? '');
+  const open = '<system-reminder>';
+  const close = '</system-reminder>';
+  if (!t.startsWith(open)) return [];
+  const bodies = [];
+  let rest = t;
+  while (rest.startsWith(open)) {
+    const end = rest.indexOf(close);
+    if (end < 0) break;
+    bodies.push(rest.slice(open.length, end).trim());
+    rest = rest.slice(end + close.length).replace(/^\s+/, '');
+  }
+  return bodies;
+}
+
 // A tool's stored output signals failure by convention.
 // closeStatus reads the status line exec closes its output with: how the
 // process ended, and — for an exit — how long it ran. The line is data the

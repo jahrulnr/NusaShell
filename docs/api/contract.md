@@ -1540,10 +1540,12 @@ The success path is `acp.subagent.success` `true` once the turn has finished. Th
 path`), edited in Settings → Profile, through `PUT /api/profile`, or by
 hand. Only the owner changes them; no assistant turn does.
 
-Every thread reads them. A harness turn carries them as the system-only
-`owner` hydration record — the machine's time zone, then `soul.md` and
-`user.md` — written before a provider call and again only when the text
-changes or a fold sealed the previous one. An agent session receives the
+Every thread reads them. A harness turn carries them as the `owner`
+section of its committed system head — the machine's time zone, then
+`soul.md` and `user.md` — sent once and again only when the text changes
+or a fold sealed the previous head. A harness context note may carry
+several `<system-reminder>` blocks, one per changed record, delivered
+together at one step boundary. An agent session receives the
 profile before its first prompt. Within that session it receives it again
 only after the text changes. Replacing the session — including a
 workspace/folder rebind — starts a new cadence, so the replacement session's

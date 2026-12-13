@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, turnEnds, toolRoom, shortHandle, reminderBody } from '../lib/turn.js';
+import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, turnEnds, toolRoom, shortHandle, reminderBody, reminderBodies } from '../lib/turn.js';
 
 const turn = () => newTurn({ turnId: 't1', requestId: 'r1', conversationId: 'c1', kind: 'send' });
 const frame = (type, payload, seq) => ({ type, payload, seq });
@@ -237,6 +237,23 @@ test('reminderBody shows a context reminder without its envelope', () => {
   assert.equal(reminderBody('[Continued by NusaShell after a restart]'), '[Continued by NusaShell after a restart]');
   assert.equal(reminderBody('<system-reminder>\nunterminated'), '<system-reminder>\nunterminated');
   assert.equal(reminderBody(''), '');
+});
+
+test('reminderBodies unwraps every block of a bundled note in order', () => {
+  const three = '<system-reminder>\nContext record "skills":\n\nAdded:\n- beta\n</system-reminder>\n\n'
+    + '<system-reminder>\nContext record "memory":\n\nmem-2\n</system-reminder>\n\n'
+    + '<system-reminder>\nContext record "origin":\n\nturn origin: web\n</system-reminder>';
+  assert.deepEqual(reminderBodies(three), [
+    'Context record "skills":\n\nAdded:\n- beta',
+    'Context record "memory":\n\nmem-2',
+    'Context record "origin":\n\nturn origin: web',
+  ]);
+  assert.deepEqual(
+    reminderBodies('<system-reminder>\nonly one\n</system-reminder>'),
+    ['only one'],
+  );
+  assert.deepEqual(reminderBodies('owner text, no envelope'), []);
+  assert.deepEqual(reminderBodies(''), []);
 });
 
 test('an assistant message with only content and tool calls still reads in order', () => {

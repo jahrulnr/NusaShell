@@ -123,34 +123,25 @@ func deferredNameSet(schemas []valueobject.ToolSchema) map[string]valueobject.To
 	return set
 }
 
-// appendMCPInventoryContext announces the room's accessible external MCP
-// refs as one harness reminder beside the workspace and origin
-// announcements. The announced baseline is the refs snapshot itself: a
-// reminder lands only when the name set changes — a description-only
-// refresh leaves tools[] and history untouched — and an empty snapshot
-// lands when the last entry disappears, so the model never trusts a stale
-// list. A room that never had external tools announces nothing.
-func (d Deps) appendMCPInventoryContext(ctx context.Context, convID string, conv *aggregate.Conversation) error {
+// mcpInventoryText is the mcp_inventory head section's content: the
+// room's accessible external MCP refs as one line, or the empty-state
+// sentence once the room has ever carried refs. "" while a room that
+// never had external tools has nothing to say — the section stays out of
+// the head. The name set is the whole render, so a description-only
+// refresh cannot move it and an emptied catalog reports itself.
+func mcpInventoryText(ctx context.Context, conv *aggregate.Conversation) string {
 	deferred := deferredToolsFrom(ctx)
 	refs := make([]string, 0, len(deferred))
 	for _, s := range deferred {
 		refs = append(refs, s.Name())
 	}
-	input, err := json.Marshal(struct {
-		Refs []string `json:"refs"`
-	}{Refs: refs})
-	if err != nil {
-		return apperror.New(500, "mcp inventory marshal failed", err)
-	}
-	baseline := string(input)
 	if _, seen := conv.Announced()[mcpInventoryTool]; !seen && len(refs) == 0 {
-		return nil // never any external tools — no record to keep honest
+		return ""
 	}
-	output := "no external MCP tools are available to this room"
-	if len(refs) > 0 {
-		output = "external MCP tools reachable through mcp_search and mcp_call: " + strings.Join(refs, ", ")
+	if len(refs) == 0 {
+		return "no external MCP tools are available to this room"
 	}
-	return d.announceContext(ctx, convID, conv, mcpInventoryTool, baseline, entity.RecordReminder(mcpInventoryTool, output))
+	return "external MCP tools reachable through mcp_search and mcp_call: " + strings.Join(refs, ", ")
 }
 
 // mcpSearch answers one mcp_search call against the turn's deferred
